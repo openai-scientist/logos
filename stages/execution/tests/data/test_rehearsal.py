@@ -8,7 +8,7 @@ from logos_analysis.twin import draw_twin, twin_card
 from logos_contract import AnalysisPlan, DatasetSnapshot
 from logos_tables.ops import OPS
 
-from logos_execution.data.rehearsal import cards, rehearse
+from logos_execution.data.rehearsal import cards, extend_card, rehearse
 from tests.data.builders import program, survey
 
 DICTIONARY = [
@@ -138,3 +138,16 @@ def test_a_release_answer_that_holds_a_cell_is_withheld_from_the_card_and_the_re
     assert entry["problem"] and "withheld" in entry["problem"]
     assert cards(plan, _snapshot(), frame, 5) == {}
     assert TOKEN not in json.dumps(entry)
+
+
+@pytest.mark.parametrize(("measure", "described"), [("nominal", "nominal"), ("scale", "scale")])
+def test_numbers_that_name_a_category_are_described_as_one(frame, measure, described):
+    """Course codes are numbers whose mean means nothing: a numeric column the dictionary reads as
+    nominal is released by its labels, so a model enters it as indicators; a scale stays one."""
+    codes = frame.assign(code=[(33, 171, 9147, 9991)[i % 4] for i in range(len(frame))])
+    row = {"column": "code", "type": "numeric", "measure": measure}
+    snapshot = DatasetSnapshot(id="snap", version=1, fitness="fit", dictionary=[*DICTIONARY, row])
+    plan = _plan(frame)
+    (card,) = cards(plan, snapshot, frame, 5).values()
+    wider, _ = extend_card(plan, "H1", card, snapshot, codes, "code", 5)
+    assert wider.variable("code").measure == described

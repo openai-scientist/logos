@@ -1172,6 +1172,10 @@ def _nothing(findings: list[str]) -> dict[str, Any]:
     return {"readings": [], "findings": findings}
 
 
+#: A finding about one hypothesis starts with its id.
+_HID = re.compile(r"^H\w* ")
+
+
 def _blocking(interpretation: dict[str, Any]) -> list[str]:
     findings = interpretation.get("findings") or []
     return [finding for finding in findings if not finding.startswith("wording to review")]
@@ -1290,9 +1294,58 @@ async def interpret(ctx: RunContext, ws: Workspace) -> dict[str, Any]:
         return {"ok": False, "findings": stored["findings"]}
     task = task_for(ctx, ws)
     nonce = nonce_for(ctx, "interpretation")
+    frozen = accepted_ids(ws)
+    # one call per hypothesis: a reading of every hypothesis in one answer is long enough that the
+    # model is silent past the proxy's limit in front of the provider, and the call fails whole
+    pieces = []
+    for one in _each(task):
+        hid = one.hypotheses[0][0]["id"]
+        if hid in frozen and previous.get("readings"):
+            continue  # the reading of an accepted claim stays as it is
+        pieces.append(await _read(ctx, one, nonce, previous))
+    stored = _joined(pieces)
+    if not (previous.get("readings") or frozen):
+        put(ws, KEY, stored, Actor.agent)
+    elif stored["readings"]:
+        stored = _merged(task, previous, stored, frozen)
+        put(ws, KEY, stored, Actor.agent)
+    return {"ok": not _blocking(stored), "findings": stored["findings"]}
+
+
+def _each(task: Task) -> list[Task]:
+    """``task`` cut into one task per hypothesis, each with that hypothesis's records and facts."""
+    return [
+        Task(
+            [pair],
+            {hid: task.records.get(hid, {})},
+            {hid: task.facts.get(hid, {})},
+            task.columns,
+        )
+        for pair in task.hypotheses
+        for hid in [pair[0]["id"]]
+    ]
+
+
+def _joined(pieces: list[dict[str, Any]]) -> dict[str, Any]:
+    """The interpretations of single hypotheses as one: readings and findings in order, each fact
+    once."""
+    facts = {f["key"]: f for piece in pieces for f in piece.get("facts") or []}
+    return {
+        "readings": [r for piece in pieces for r in piece["readings"]],
+        "findings": [f for piece in pieces for f in piece["findings"]],
+        **({"facts": list(facts.values())} if facts else {}),
+    }
+
+
+async def _read(
+    ctx: RunContext, task: Task, nonce: str, previous: dict[str, Any]
+) -> dict[str, Any]:
+    """The checked interpretation of the one hypothesis of ``task``, from one model call."""
+    hid = task.hypotheses[0][0]["id"]
     request = task_of(task, nonce)
-    if problems := _blocking(previous):
-        request["previous_findings"] = [frame(problem, nonce) for problem in problems]
+    own = [p for p in _blocking(previous) if not _HID.match(p) or p.startswith(f"{hid} ")]
+    if own:
+        request["previous_findings"] = [frame(problem, nonce) for problem in own]
 
     def validate(args: dict[str, Any], trace: Any) -> tuple[_Answer | None, list[str]]:
         """The rules check each try but the last: the last try is kept and each part that still
@@ -1324,16 +1377,8 @@ async def interpret(ctx: RunContext, ws: Workspace) -> dict[str, Any]:
     )
     if result is None or result.output is None:
         why = result.reason if result is not None else "the call ran out of time"
-        stored = _nothing([f"the model gave no interpretation: {why}"])
-    else:
-        stored = published(task, result.output)
-    frozen = accepted_ids(ws)
-    if not (previous.get("readings") or frozen):
-        put(ws, KEY, stored, Actor.agent)
-    elif stored["readings"]:
-        stored = _merged(task, previous, stored, frozen)
-        put(ws, KEY, stored, Actor.agent)
-    return {"ok": not _blocking(stored), "findings": stored["findings"]}
+        return _nothing([f"{hid} reading: the model gave no interpretation: {why}"])
+    return published(task, result.output)
 
 
 def interpret_tool(ws: Workspace) -> Tool[Any]:

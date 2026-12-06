@@ -107,7 +107,7 @@ def interpretation_answer(task: str, retry: str = "") -> dict[str, Any]:
         return {"readings": []}
     hypotheses = request["hypotheses"]
     readings = []
-    for i, h in enumerate(hypotheses):
+    for h in hypotheses:
         ref = h["records"][0]["id"]
         reading = {
             "hypothesis_id": h["hypothesis_id"],
@@ -130,7 +130,7 @@ def interpretation_answer(task: str, retry: str = "") -> dict[str, Any]:
                 "would_change": "nothing",
             },
         }
-        if i == 0:
+        if h["hypothesis_id"] == "H1":
             del reading["left_out"][TYPED_NUMBER]
             text = "The gap is 0.4 points, under the margin."
             if repairing:
@@ -878,7 +878,8 @@ def test_an_explore_round_that_confirms_nothing_ends_with_an_exploratory_result_
 async def test_the_bundle_publishes_one_finding_per_hypothesis_from_the_claim_and_the_records(
     tmp_path,
 ):
-    """H2 is a plain result; H4 rests on the order of need that an agent stated; H3 turns on the
+    """H2 is a plain result; H4 rests on the order of need that an agent stated, and moving it
+    reads otherwise, so its claim is exploratory under adjustment_flips; H3 turns on the
     order of severity that nobody stated, so it holds both locked answers and the question whose
     reply selects one; H5 computes no estimate, so its claim is withheld with the reason."""
     script = full_script(("H1", "H2", "H3", "H4", "H5"))
@@ -908,8 +909,8 @@ async def test_the_bundle_publishes_one_finding_per_hypothesis_from_the_claim_an
     assert not [p for p in plain.premises if p.kind == COLUMN_TIME]
 
     resting = findings["H4"]
-    assert resting.claim == claims["H4"] == "supported"
-    assert "adjustment_flips" in resting.codes and resting.decisive is None
+    assert resting.claim == claims["H4"] == "exploratory"
+    assert resting.codes[0] == "adjustment_flips" and resting.decisive is None
     (premise,) = [p for p in resting.premises if p.kind == COLUMN_TIME]
     assert (premise.subject, premise.state, premise.by, premise.reason, premise.record_id) == (
         "need",

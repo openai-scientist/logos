@@ -643,9 +643,12 @@ def fork_purposes(plan: AnalysisPlan, hid: str) -> list[tuple[Mapping[str, Any],
 def forks_crossing_zero(
     plan: AnalysisPlan, hid: str, results: Mapping[str, Mapping[str, Any]]
 ) -> list[str]:
-    """The sentences of the forks of a hypothesis whose interval holds zero while the interval of
-    its main result does not (a fork sealed ``reported_only`` is left out: it shows what the
-    planned set removes and never bears on the claim)."""
+    """The sentences of the robustness forks of a hypothesis whose interval holds zero while the
+    interval of its main result does not. A fork sealed ``reported_only`` is left out: it shows
+    what the planned set removes and never bears on the claim. So is an adjustment comparison (a
+    fork that moves a column of unconfirmed timing, or another set): a result that changes with
+    the adjustment is ``adjustment_dependent`` or ``adjustment_flips``, never fragile, as
+    ``_is_comparison`` reads it."""
     main = _hypotheses(plan)[hid]["program"]["experiment_id"]
     base = (results.get(main) or {}).get("estimate") or {}
     if base.get("ci_low") is None or base.get("ci_high") is None:
@@ -656,7 +659,7 @@ def forks_crossing_zero(
     for fork, purpose in fork_purposes(plan, hid):
         own = (results.get(fork["program"]["experiment_id"]) or {}).get("estimate") or {}
         low, high = own.get("ci_low"), own.get("ci_high")
-        if purpose == FORK_REPORTED_ONLY or low is None or high is None:
+        if purpose != ROBUSTNESS_CHECK or low is None or high is None:
             continue
         if low <= 0 <= high:
             found.append(

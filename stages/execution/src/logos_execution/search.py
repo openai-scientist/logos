@@ -294,7 +294,9 @@ def _first(value: Any) -> str | None:
 def _written(step: dict[str, Any]) -> list[str]:
     """The new columns ``step`` writes, as the analysis frame writes them: ``into`` when it is a
     name the step does not read."""
-    made = Transform(kind=step["kind"], variables=step["variables"], into=step.get("into"))
+    made = Transform(
+        kind=step["kind"], variables=step["variables"], into=step.get("into"), cut=step.get("cut")
+    )
     return [n for n, _ in writes(made) if n not in step["variables"]]
 
 
@@ -317,7 +319,17 @@ def derivations(program: dict[str, Any]) -> list[dict[str, Any]]:
     needed, kept = set(roles), []
     for step in reversed(steps):
         if step["into"] in needed:
-            kept.append({k: step[k] for k in ("kind", "variables", "levels", "into")})
+            kept.append(
+                {
+                    **{k: step[k] for k in ("kind", "variables", "levels", "into")},
+                    # the recipe's own numbers and labels travel with it
+                    **{
+                        k: step[k]
+                        for k in ("cut", "against", "scores")
+                        if step.get(k) not in (None, [], {})
+                    },
+                }
+            )
             needed |= set(step["variables"])
     return kept[::-1]
 

@@ -27,6 +27,8 @@ from logos_execution.report.judge import (
 )
 from logos_execution.report.rivals import finding, name_of
 from logos_execution.report_words import say
+from logos_execution.table_one import OUTCOME as T1_OUTCOME
+from logos_execution.table_one import PLANNED as T1_PLANNED
 
 _SIGNIFICANT_DIGITS = 4
 _TIER_WORDS = {
@@ -441,8 +443,12 @@ def _hypothesis_lines(
     flags = verdict.get("flags") or []
     stated = item.get("claim_type") or ""
     claim = held_claim(stated, verdict.get("claim_ceiling"))
+    statement = " ".join(str(item.get("statement") or "").split())
+    claim_words = re.match(r"^(.+?[.?!])(\s|$)", statement)
+    claim_words = (claim_words.group(1) if claim_words else statement).rstrip(".")
+    primary = " (primary)" if item.get("role") == "primary" else ""
     lines = [
-        f"## {hid}",
+        f"## {hid}{primary}" + (f": {claim_words}" if claim_words else ""),
         "",
         f"- Role: {fmt(item.get('role'))}; label: {fmt(item.get('label'))}; "
         f"claim type: {fmt(claim or None)}" + (f" (stated as {stated})" if claim != stated else ""),
@@ -1388,14 +1394,34 @@ def _resolved(text: str, facts: dict[str, dict[str, Any]]) -> str:
     """``text`` with each mark replaced by its value and unit; a mark with no value stays. A
     source or general-knowledge mark the agent wrote reads as the researcher sees it elsewhere."""
 
+    shown = show_marks(text)
+
     def value(match: re.Match[str]) -> str:
         fact = facts.get(match.group(1))
         if fact is None:
             return match.group(0)
-        unit = str(fact.get("unit") or "")
-        return f"{fmt(fact.get('value'))}{f' {unit}' if unit else ''}"
+        # the sentence the number stands in, without its marks: a unit it already names is not
+        # said again after each number
+        start = max(shown.rfind(". ", 0, match.start()), 0)
+        end = shown.find(". ", match.end())
+        sentence = _MARK.sub(" ", shown[start : end if end >= 0 else len(shown)])
+        return f"{fmt(fact.get('value'))}{_unit_after(fact, sentence)}"
 
-    return _MARK.sub(value, show_marks(text))
+    return _MARK.sub(value, shown)
+
+
+#: Words of a unit that, said by the text just after a number, mean the unit is already there.
+_UNIT_SAID = re.compile(r"odds|log|probabilit|marginal|percent|points?\b|units?\b|per\b", re.I)
+
+
+def _unit_after(fact: dict[str, Any], after: str) -> str:
+    """The unit of ``fact`` to print after its number: in words, cut before its gloss, and left
+    out when the sentence ``after`` (the number's own, without marks) already names a unit."""
+    unit = str(fact.get("unit") or "").strip()
+    if not unit or _UNIT_SAID.search(after):
+        return ""
+    unit = re.split(r"\s*[,(]", unit.replace("_", " "), maxsplit=1)[0].strip()
+    return f" {unit}" if unit else ""
 
 
 def _case(text: str) -> str:
@@ -1541,6 +1567,218 @@ def _claim_lines(bundle: EvidenceBundle, hid: str, language: str) -> list[str]:
     return [say(key, language) + said, ""]
 
 
+def _summary_lines(bundle: EvidenceBundle, plan: AnalysisPlan, language: str) -> list[str]:
+    """The main results as one table: a row per planned hypothesis in the family's order, with
+    the estimate, its 95% interval, the adjusted p, the rows, the verdict and the grade, every
+    number as the bundle holds it (SAMPL; STROBE 16)."""
+    items = {h["id"]: h for h in plan.hypotheses}
+    mains = {h["program"]["experiment_id"]: h["id"] for h in plan.hypotheses}
+    results = {r["experiment_id"]: r for r in bundle.confirmatory_results}
+    rows = []
+    for verdict in bundle.verdicts:
+        hid = mains.get(verdict["experiment_id"])
+        if hid is None:
+            continue
+        estimate = (results.get(verdict["experiment_id"]) or {}).get("estimate") or {}
+        interval = (
+            f"[{fmt(estimate['ci_low'])}, {fmt(estimate['ci_high'])}]"
+            if estimate.get("ci_low") is not None
+            else "not computed"
+        )
+        rows.append(
+            [
+                hid,
+                fmt(items[hid].get("role")),
+                str(estimate.get("metric") or "").replace("_", " ") or "not computed",
+                fmt(estimate.get("value")) if estimate else "not computed",
+                interval,
+                fmt_p(verdict.get("p_adjusted")),
+                fmt(estimate.get("n_used")) if estimate else "-",
+                verdict["verdict"].replace("_", " "),
+                (bundle.grade.get(hid) or {}).get("grade", "-"),
+            ]
+        )
+    if not rows:
+        return []
+    header = say("r_summary_header", language).split("|")
+    return [
+        say("r_summary_head", language),
+        "",
+        say("r_summary_note", language),
+        "",
+        *_table(header, rows),
+        "",
+    ]
+
+
+def _rows_lines(bundle: EvidenceBundle, language: str) -> list[str]:
+    """The rows of each part of the split and, for each planned program, the rows it started from
+    and used after its last step, with the cells that were missing (STROBE 13)."""
+    flow = next(
+        (
+            t.get("data") or {}
+            for t in bundle.tables_and_figures or []
+            if t.get("chart_key") == "flow_diagram"
+        ),
+        None,
+    )
+    if not flow:
+        return []
+    parts = flow.get("rows_by_part") or {}
+    lines = [say("r_rows_head", language), ""]
+    if parts:
+        said = ", ".join(
+            say("r_rows_part", language, rows=fmt(n), part=part) for part, n in parts.items()
+        )
+        lines += [say("r_rows_parts", language, parts=said), ""]
+    for eid, steps in (flow.get("programs") or {}).items():
+        if not steps:
+            continue
+        last = steps[-1]
+        missing = last.get("missing") or {}
+        cells = ", ".join(f"{column} {count}" for column, count in missing.items())
+        lines.append(
+            say(
+                "r_rows_program",
+                language,
+                eid=eid,
+                start=fmt(steps[0].get("rows")),
+                used=fmt(last.get("rows")),
+                step=str(last.get("step") or ""),
+                missing=say("r_rows_missing", language, cells=cells) if cells else "",
+            )
+        )
+    return [*lines, ""]
+
+
+def _signed(value: Any) -> float | None:
+    """A number the table operation gives as a size and a sign (``{"abs", "negative"}``)."""
+    if isinstance(value, dict) and isinstance(value.get("abs"), int | float):
+        return -float(value["abs"]) if value.get("negative") else float(value["abs"])
+    return float(value) if isinstance(value, int | float) else None
+
+
+def _group_words(group: dict[str, Any], language: str) -> str:
+    """The heading of one exposure group: its label and the cut points that bound it."""
+    label = str(group.get("label") or "")
+    if label in ("low", "middle", "high"):
+        label = say(f"r_t1_{label}", language)
+    above, up_to = _signed(group.get("above")), _signed(group.get("up_to"))
+    if above is not None and up_to is not None:
+        return say("r_t1_between", language, label=label, low=fmt(above), high=fmt(up_to))
+    if up_to is not None:
+        return say("r_t1_up_to", language, label=label, high=fmt(up_to))
+    if above is not None:
+        return say("r_t1_above", language, label=label, low=fmt(above))
+    return label
+
+
+def _table_one_body(groups: list[dict[str, Any]], language: str) -> list[str]:
+    """The rows of one Table 1 under its header: the rows of each group, then each column the
+    plan reads, a number as mean (SD) and a category as count (share) of each level."""
+    body = [
+        f"| {say('r_t1_rows', language)} | " + " | ".join(fmt(g.get("n")) for g in groups) + " |"
+    ]
+    names = list(
+        dict.fromkeys(
+            c.get("column")
+            for g in groups
+            for c in g.get("columns") or []
+            if c.get("role") in (T1_OUTCOME, T1_PLANNED)
+        )
+    )
+    for name in names:
+        cells = [
+            next((c for c in g.get("columns") or [] if c.get("column") == name), {}) for g in groups
+        ]
+        if next(c for c in cells if c).get("kind") == "numeric":
+            shown = [
+                f"{fmt(_signed(c.get('mean')))} ({fmt(c.get('sd'))})"
+                if c.get("mean") is not None
+                else "—"
+                for c in cells
+            ]
+            body.append(f"| {say('r_t1_mean', language, name=name)} | " + " | ".join(shown) + " |")
+            continue
+        totals: Counter[str] = Counter()
+        for c in cells:
+            for level in c.get("levels") or []:
+                totals[str(level.get("label"))] += int(level.get("count") or 0)
+        for label, _ in totals.most_common():
+            shown = []
+            for c in cells:
+                level = next(
+                    (lv for lv in c.get("levels") or [] if str(lv.get("label")) == label), None
+                )
+                shown.append(
+                    f"{fmt(level.get('count'))} ({format(level.get('share'), '.3g')})"
+                    if level and isinstance(level.get("share"), int | float)
+                    else "—"
+                )
+            body.append(
+                f"| {say('r_t1_level', language, name=name, label=label)} | "
+                + " | ".join(shown)
+                + " |"
+            )
+    return body
+
+
+def _table_one_lines(bundle: EvidenceBundle, language: str) -> list[str]:
+    """Table 1 of each hypothesis (STROBE 14a): the rows of each group of its exposure and, for
+    its outcome and the columns its plan adjusts for, the mean (SD) of a number or the count and
+    share of each level of a category; a comparison's extra columns stay in the bundle. A group
+    or a level too small to show is left out by the table operation, never here. A hypothesis
+    whose table holds the same rows as an earlier one names that one instead of repeating it."""
+    record = next(
+        (
+            t.get("data") or {}
+            for t in bundle.tables_and_figures or []
+            if t.get("chart_key") == "table_one"
+        ),
+        None,
+    )
+    hypotheses = (record or {}).get("hypotheses") or {}
+    if not hypotheses:
+        return []
+    lines = [say("r_t1_head", language), "", say("r_t1_note", language), ""]
+    seen: dict[tuple[str, ...], str] = {}
+    for hid, table in hypotheses.items():
+        groups = table.get("groups") or []
+        if not groups:
+            continue
+        lines += [say("r_t1_hypothesis", language, hid=hid, exposure=table.get("exposure")), ""]
+        header = "| | " + " | ".join(_group_words(g, language) for g in groups) + " |"
+        body = _table_one_body(groups, language)
+        key = (header, *sorted(body))
+        if key in seen:
+            lines += [say("r_t1_same", language, hid=seen[key]), ""]
+            continue
+        seen[key] = hid
+        lines += [header, "|---|" + "---:|" * len(groups), *body, ""]
+    if gaps := (record or {}).get("gaps"):
+        lines += [say("r_t1_gaps", language, gaps="; ".join(map(str, gaps))), ""]
+    return lines
+
+
+def _deviation_lines(bundle: EvidenceBundle, language: str) -> list[str]:
+    """Each change from the locked plan as one row: what was planned, what was done instead, why,
+    when and what it did to the result (Willroth & Atherton, 2024)."""
+    lines = [say("r_deviations", language), ""]
+    if not bundle.deviation_log:
+        return [*lines, say("r_deviation_none", language), ""]
+    rows = [
+        [
+            str(e.get("original") or "-"),
+            str(e.get("what") or "-"),
+            str(e.get("why") or "-"),
+            str(e.get("at") or "-"),
+            str(e.get("impact") or "-"),
+        ]
+        for e in bundle.deviation_log
+    ]
+    return [*lines, *_table(say("r_deviation_header", language).split("|"), rows), ""]
+
+
 def results_md(
     bundle: EvidenceBundle,
     plan: AnalysisPlan,
@@ -1563,9 +1801,11 @@ def results_md(
         say("r_bundle_line", language, id=bundle.id, version=bundle.version),
         "",
     ]
+    out += _summary_lines(bundle, plan, language)
     out += _answer_lines(bundle.interpretation, language)
     out += _road_lines(bundle, plan, split, language)
-    out += _tree_lines(bundle, language)
+    out += _rows_lines(bundle, language)
+    out += _table_one_lines(bundle, language)
     out += _method_lines(bundle)
     for verdict in bundle.verdicts:
         if verdict["experiment_id"] not in main_ids:
@@ -1588,17 +1828,16 @@ def results_md(
         out += _claim_lines(bundle, verdict["hypothesis_id"], language)
         out += _interpretation_lines(bundle.interpretation, verdict["hypothesis_id"])
     out += _no_reading_lines(bundle.interpretation)
-    out += _computed_lines(bundle, plan)
-    out += _evidence_lines(bundle, plan, language)
     out += _robustness_lines(bundle, language)
     out += _limit_lines(bundle, plan, language)
-    out += [say("r_deviations", language), ""]
-    out += [f"- {_pairs(entry)}" for entry in bundle.deviation_log] or [
-        say("r_none_recorded", language)
-    ]
-    out += [""]
+    out += _deviation_lines(bundle, language)
+    # what the search found on the exploration rows comes after every confirmatory answer
+    out += _tree_lines(bundle, language)
     out += _candidate_lines(bundle)
     out += _replicator_lines(bundle)
     out += _forecast_lines(bundle, plan, lock)
     out += _not_studied_lines(plan)
+    # the plan's computed inputs and the state labels close the record, as its appendix
+    out += _computed_lines(bundle, plan)
+    out += _evidence_lines(bundle, plan, language)
     return "\n".join(out).rstrip("\n") + "\n"

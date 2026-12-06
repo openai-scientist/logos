@@ -122,7 +122,9 @@ def _researcher_approval(
                 description=say("unseal_not_now_does", lang),
             ),
         ],
-        NOT_NOW,
+        # the plan is locked and every program committed: opening is the next step. Only the
+        # researcher's own answer opens it (below), so the recommendation never opens anything.
+        APPROVE,
         say("unseal_why", lang),
         header=HEADER,
         action=UNSEAL.name,

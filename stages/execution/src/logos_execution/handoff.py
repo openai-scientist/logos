@@ -605,4 +605,4 @@ def build_results_md(ws: Workspace) -> str:
 
 def build_finding_md(ws: Workspace) -> str | None:
     """The finding of each hypothesis as one page a researcher reads (``report.finding_md``)."""
-    return finding_markdown(build_bundle(ws).model_dump(mode="json"), ws.ctx.language)
+    return finding_markdown(build_bundle(ws).model_dump(mode="json"), ws.ctx.language, plan_of(ws))

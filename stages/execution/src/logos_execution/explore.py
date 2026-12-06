@@ -644,7 +644,7 @@ def build_finding_md(ws: Workspace) -> str:
     """``finding.md`` of an explore round: the search in words and what it kept, labelled
     exploratory; a search that kept nothing says so, so the page is never empty."""
     bundle = build_bundle(ws).model_dump(mode="json", by_alias=True)
-    text = finding_markdown(bundle, ws.ctx.language) or ""
+    text = finding_markdown(bundle, ws.ctx.language, plan_of(ws)) or ""
     if not tree.tree_summary(ws)["kept"]:
         text = f"{text.rstrip()}\n\n{say('f_no_tree_nodes', ws.ctx.language)}\n"
     return _labelled(text, ws)

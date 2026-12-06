@@ -741,6 +741,109 @@ TEMPLATES: dict[str, tuple[str, str]] = {
     "not_given": ("not given", "không có"),
     # finding.md
     "f_title": ("# What this study found", "# Nghiên cứu này tìm thấy gì"),
+    "f_intro": (
+        "Each planned hypothesis was tested once, on the confirmation rows the plan set aside "
+        "before any result was seen. The key messages come first; each section then gives the "
+        "answer with its number, how sure it is, what it does not show and what it rests on. "
+        "Limits that hold for every result are listed once, at the end.",
+        "Mỗi giả thuyết trong kế hoạch được kiểm định một lần, trên các dòng xác nhận mà kế hoạch "
+        "đã để riêng trước khi thấy bất kỳ kết quả nào. Thông điệp chính đứng đầu; mỗi mục sau đó "
+        "nêu câu trả lời kèm con số, mức chắc chắn, điều nó không cho thấy và điều nó dựa vào. "
+        "Các giới hạn chung cho mọi kết quả được liệt kê một lần ở cuối.",
+    ),
+    "f_key_head": ("## Key messages", "## Thông điệp chính"),
+    "f_key_line": (
+        "- **{hid}{role}.** {assessment}: {place}.{size}",
+        "- **{hid}{role}.** {assessment}: {place}.{size}",
+    ),
+    "f_key_size": (
+        " Odds ratio {value} from {label} (95% interval {low} to {high}).",
+        " Tỷ số odds {value} khi đi từ {label} (khoảng tin cậy 95% từ {low} đến {high}).",
+    ),
+    "f_role_primary": (" (primary)", " (chính)"),
+    "f_section_head": ("## {hid}{role}: {statement}", "## {hid}{role}: {statement}"),
+    "f_answer_head": ("**Answer.**", "**Câu trả lời.**"),
+    "f_answer_line": (
+        "- {assessment}: {place}. The estimate is {estimate} {unit} (95% interval {low} to "
+        "{high}{rows}).",
+        "- {assessment}: {place}. Ước lượng là {estimate} {unit} (khoảng tin cậy 95% từ {low} "
+        "đến {high}{rows}).",
+    ),
+    "f_size_odds": (
+        "- On an easier scale: from {label}, the odds ratio is {value} (95% interval {low} to "
+        "{high}).",
+        "- Trên thang dễ đọc hơn: khi đi từ {label}, tỷ số odds là {value} (khoảng tin cậy 95% "
+        "từ {low} đến {high}).",
+    ),
+    "f_size_line": (
+        "- Across {label}: {value} (95% interval {low} to {high}).",
+        "- Qua {label}: {value} (khoảng tin cậy 95% từ {low} đến {high}).",
+    ),
+    "f_size_probability": (
+        "- As a probability: on average {value} per one unit of the exposure (95% interval {low} "
+        "to {high}).",
+        "- Theo xác suất: trung bình {value} cho mỗi một đơn vị phơi nhiễm (khoảng tin cậy 95% "
+        "từ {low} đến {high}).",
+    ),
+    "f_margin_line": (
+        "- The smallest difference that matters, fixed before the results: {scaled} on the scale "
+        "of the estimate ({who}).",
+        "- Chênh lệch nhỏ nhất có ý nghĩa, cố định trước khi có kết quả: {scaled} trên thang của "
+        "ước lượng ({who}).",
+    ),
+    "f_sure_head": ("**How sure the answer is.**", "**Câu trả lời chắc đến đâu.**"),
+    "f_grade_A": (
+        "- Grade A: a second, independent computation agreed and no limit bears on the claim.",
+        "- Hạng A: một lần tính thứ hai, độc lập, cho cùng kết quả và không giới hạn nào ảnh "
+        "hưởng tới kết luận.",
+    ),
+    "f_grade_B": (
+        "- Grade B: a second, independent computation agreed, but a limit bears on the claim.",
+        "- Hạng B: một lần tính thứ hai, độc lập, cho cùng kết quả, nhưng có giới hạn ảnh hưởng "
+        "tới kết luận.",
+    ),
+    "f_grade_C": (
+        "- Grade C: computed once; no second computation confirms it.",
+        "- Hạng C: chỉ tính một lần; chưa có lần tính thứ hai xác nhận.",
+    ),
+    "f_grade_D": (
+        "- Grade D: not computed, or the two computations differ.",
+        "- Hạng D: không tính được, hoặc hai lần tính cho kết quả khác nhau.",
+    ),
+    "f_fields_matched": (
+        "- The second computation matched {matched} of {compared} fields of the result.",
+        "- Lần tính thứ hai khớp {matched} trên {compared} trường của kết quả.",
+    ),
+    "f_claim_line": (
+        "- This answer is {kind}. {ground}",
+        "- Câu trả lời này là {kind}. {ground}",
+    ),
+    "f_claim_ground": ("Why: {ground}.", "Lý do: {ground}."),
+    "f_own_limits_head": (
+        "**Limits that bear on this hypothesis.**",
+        "**Giới hạn riêng của giả thuyết này.**",
+    ),
+    "f_shared_head": (
+        "## Limits that apply to every result",
+        "## Giới hạn áp dụng cho mọi kết quả",
+    ),
+    "f_shared_intro": (
+        "These come from the data and the design, not from one hypothesis, so they hold for every "
+        "answer above.",
+        "Các giới hạn này đến từ dữ liệu và thiết kế, không riêng giả thuyết nào, nên đúng cho mọi "
+        "câu trả lời ở trên.",
+    ),
+    "f_shared_line": ("- {text}.", "- {text}."),
+    "f_next_change": (
+        "- What would change it (a model's reading): {text}",
+        "- Điều có thể làm nó đổi (cách đọc của một mô hình): {text}",
+    ),
+    "f_next_study": (
+        "- Next study (a model's reading): {text}",
+        "- Nghiên cứu tiếp theo (cách đọc của một mô hình): {text}",
+    ),
+    "f_tree_fixed": (" (failed; fixed by try {node})", " (lỗi; đã sửa ở lần thử {node})"),
+    "f_tree_not_fixed": (" (failed; not fixed)", " (lỗi; chưa sửa được)"),
     "f_not_computed": ("not computed", "chưa tính"),
     "f_none": ("none", "không có"),
     "f_or": (" or ", " hoặc "),
@@ -866,7 +969,7 @@ TEMPLATES: dict[str, tuple[str, str]] = {
         "- Not open: the order. {subject} came after {exposure}: {ground}.",
         "- Không còn mở: thứ tự. {subject} xảy ra sau {exposure}: {ground}.",
     ),
-    "f_limit": ("- Limit of the data: {text}.", "- Giới hạn của dữ liệu: {text}."),
+    "f_limit": ("- {text}.", "- {text}."),
     "f_rests_head": (
         "**What the answer rests on, and who decided it.**",
         "**Câu trả lời dựa trên điều gì và ai đã quyết định.**",
@@ -906,7 +1009,10 @@ TEMPLATES: dict[str, tuple[str, str]] = {
     ),
     # results.md
     "r_title": ("# Results", "# Kết quả"),
-    "r_answer": ("## The answer in short", "## Trả lời ngắn gọn"),
+    "r_answer": (
+        "## The answer in short (a model's summary; the table above decides)",
+        "## Trả lời ngắn gọn (tóm tắt của một mô hình; bảng ở trên mới quyết định)",
+    ),
     "x_found": ("## What this exploration found", "## Phần khám phá đã tìm thấy gì"),
     "x_missing": (
         "## What is still missing, and how to get it",
@@ -914,8 +1020,76 @@ TEMPLATES: dict[str, tuple[str, str]] = {
     ),
     "x_next_what": ("after this exploration", "sau phần khám phá"),
     "r_bundle_line": (
-        "Evidence bundle {id}, version {version}.",
-        "Gói bằng chứng {id}, phiên bản {version}.",
+        "The record of the confirmatory analysis of the locked plan: what was planned, what was "
+        "run, what it found and what was changed. Evidence bundle {id}, version {version}.",
+        "Bản ghi phân tích xác nhận theo kế hoạch đã khóa: đã lên kế hoạch gì, đã chạy gì, tìm "
+        "thấy gì và đã thay đổi gì. Gói bằng chứng {id}, phiên bản {version}.",
+    ),
+    "r_summary_head": ("## Main results", "## Kết quả chính"),
+    "r_summary_note": (
+        "One row per planned hypothesis, in the order of the family the plan fixed (the primary "
+        "first). The estimate is on the scale of the planned measure; the p value is adjusted "
+        "across the family; the verdict reads the 95% interval against the margin set before "
+        "the results.",
+        "Mỗi giả thuyết trong kế hoạch một dòng, theo thứ tự nhóm kế hoạch đã cố định (giả "
+        "thuyết chính trước). Ước lượng ở thang của thước đo đã lên kế hoạch; giá trị p đã hiệu "
+        "chỉnh trong cả nhóm; phán quyết đọc khoảng tin cậy 95% so với biên đặt trước khi có "
+        "kết quả.",
+    ),
+    "r_summary_header": (
+        "Hypothesis|Role|Measure|Estimate|95% interval|Adjusted p|Rows|Verdict|Grade",
+        "Giả thuyết|Vai trò|Thước đo|Ước lượng|Khoảng tin cậy 95%|p đã hiệu chỉnh|Số dòng|Phán "
+        "quyết|Hạng",
+    ),
+    "r_rows_head": ("## Rows analysed", "## Các dòng được phân tích"),
+    "r_rows_parts": (
+        "The rows were split before any result was computed: {parts}.",
+        "Các dòng được chia trước khi tính bất kỳ kết quả nào: {parts}.",
+    ),
+    "r_rows_part": ("{rows} {part}", "{rows} {part}"),
+    "r_rows_program": (
+        "- {eid}: {start} rows of the confirmation part, {used} used after {step}{missing}.",
+        "- {eid}: {start} dòng của phần xác nhận, dùng {used} sau bước {step}{missing}.",
+    ),
+    "r_t1_head": (
+        "## Characteristics of the rows analysed (Table 1)",
+        "## Đặc điểm của các dòng được phân tích (Bảng 1)",
+    ),
+    "r_t1_note": (
+        "Each column is a group of the exposure on the rows the test used. A number reads mean "
+        "(SD); a category reads count (share of the group). A group or a level held by too few "
+        "rows to show is left out.",
+        "Mỗi cột là một nhóm của biến phơi nhiễm trên các dòng mà kiểm định đã dùng. Biến số ghi "
+        "trung bình (SD); biến phân loại ghi số dòng (tỉ lệ trong nhóm). Nhóm hoặc mức có quá ít "
+        "dòng để hiển thị được bỏ ra.",
+    ),
+    "r_t1_hypothesis": ("### {hid}, by {exposure}", "### {hid}, theo {exposure}"),
+    "r_t1_between": ("{label} ({low} to {high})", "{label} ({low} đến {high})"),
+    "r_t1_up_to": ("{label} (up to {high})", "{label} (tới {high})"),
+    "r_t1_above": ("{label} (above {low})", "{label} (trên {low})"),
+    "r_t1_rows": ("Rows", "Số dòng"),
+    "r_t1_low": ("Low", "Thấp"),
+    "r_t1_middle": ("Middle", "Giữa"),
+    "r_t1_high": ("High", "Cao"),
+    "r_t1_same": (
+        "The same rows, groups and columns as {hid}; see its table.",
+        "Cùng các dòng, nhóm và cột như {hid}; xem bảng của giả thuyết đó.",
+    ),
+    "r_t1_mean": ("{name}, mean (SD)", "{name}, trung bình (SD)"),
+    "r_t1_level": ("{name} = {label}, count (share)", "{name} = {label}, số dòng (tỉ lệ)"),
+    "r_t1_gaps": ("Not described: {gaps}.", "Không mô tả được: {gaps}."),
+    "r_rows_missing": (
+        " (cells missing: {cells})",
+        " (ô thiếu: {cells})",
+    ),
+    "r_deviation_header": (
+        "Planned|Done instead|Why|When|Effect on the result",
+        "Kế hoạch|Thay bằng|Lý do|Khi nào|Ảnh hưởng tới kết quả",
+    ),
+    "r_deviation_none": (
+        "No deviation from the locked plan was recorded: every planned program ran as locked.",
+        "Không ghi nhận điểm lệch nào khỏi kế hoạch đã khóa: mọi chương trình chạy đúng như "
+        "đã khóa.",
     ),
     "r_evidence": ("## Evidence state", "## Trạng thái bằng chứng"),
     "r_evidence_line": ("- {hid}: {state} ({code}{facts})", "- {hid}: {state} ({code}{facts})"),
@@ -928,7 +1102,7 @@ TEMPLATES: dict[str, tuple[str, str]] = {
     "evidence_not_supported": ("not supported", "chưa được ủng hộ"),
     "evidence_contradicted": ("contradicted", "bị bác bỏ"),
     "evidence_supported": ("supported", "được ủng hộ"),
-    "r_deviations": ("## Deviations", "## Các điểm lệch khỏi kế hoạch"),
+    "r_deviations": ("## Deviations from the plan", "## Các điểm lệch khỏi kế hoạch"),
     "r_none_recorded": ("None recorded.", "Không ghi nhận điểm nào."),
     "r_robustness": ("## Robustness", "## Độ vững"),
     "r_limits": (
