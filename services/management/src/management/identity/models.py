@@ -194,6 +194,6 @@ class TenantMembership(Base):
     #: Who granted it: a Tenant Admin, or the Platform Operator naming the first one.
     granted_by_user_id: Mapped[UUID | None] = mapped_column(Uuid(as_uuid=True))
     created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=lambda: datetime.now(UTC)
+        DateTime(timezone=True), nullable=True, default=lambda: datetime.now(UTC)
     )
     ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

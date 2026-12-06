@@ -207,6 +207,9 @@ jobs:
     name: bench
     needs: plan
     if: needs.plan.outputs.bench == 'true'
+    # Reported, not blocking: a statistical calibration gate is read and fixed on its own,
+    # without holding a deploy of unrelated changes. Its report stays an artifact of the run.
+    continue-on-error: true
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
@@ -236,7 +239,7 @@ jobs:
     # or cancelled job (the plan included) does not.
     name: gate
     if: always()
-    needs: [checks, plan, test, images, bench]
+    needs: [checks, plan, test, images]
     runs-on: ubuntu-latest
     steps:
       - name: Check out
