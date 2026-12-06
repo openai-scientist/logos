@@ -343,7 +343,7 @@ def writes(transform: Transform) -> list[tuple[str, list[str]]]:
     which writes ``into`` from all of them (none without ``into``). ``collapse`` and ``binarize``
     read the first variable only."""
     names = transform.variables
-    if transform.kind in ("scale_sum", "scale_mean", *PAIR_KINDS):
+    if transform.kind in ("scale_sum", "scale_mean", "at_least", *PAIR_KINDS):
         return [(transform.into, list(names))] if transform.into else []
     if transform.kind in ("collapse", "binarize"):
         return [(transform.into or names[0], names[:1])]
@@ -389,6 +389,9 @@ def _apply(transform: Transform, columns: _Columns, variables: dict[str, Variabl
         name = names[0]
         text = columns.text(name)
         out = text.where(text.isna(), np.where(text.isin(transform.levels), "1", "0"))
+        if transform.against:
+            # a row of a label neither named nor compared against is left out of the comparison
+            out = out.where(text.isin([*transform.levels, *transform.against]))
         target = written[0]
         columns.series[target] = out
         columns.levels[target] = list(BINARY_LEVELS)
@@ -420,6 +423,11 @@ def _apply(transform: Transform, columns: _Columns, variables: dict[str, Variabl
             values = columns.numeric(name)
             columns.series[target] = np.log(values.where(values > 0))
             columns.levels.pop(target, None)
+    elif kind == "at_least":
+        values = columns.numeric(names[0])
+        # 1 at or above the cut the plan fixed, 0 below it; an empty cell stays empty
+        columns.series[written[0]] = (values >= transform.cut).astype(float).where(values.notna())
+        columns.levels.pop(written[0], None)
     elif kind == "zscore":
         for name, target in zip(names, written, strict=True):
             values = columns.numeric(name)
