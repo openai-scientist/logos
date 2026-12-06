@@ -532,6 +532,32 @@ def concept_label(protocol: dict[str, Any] | None, side: str, key: str) -> str:
     return _concept_label(protocol, side, key)
 
 
+def _directions_in_words(
+    dirs: dict[str, int], exposure: str, outcome: str, *, falling_is_good: bool, unclear: bool
+) -> str:
+    """The direction counts of a cell (cards read on the good side of the outcome) in the words of
+    the pair, so a reader sees which way the outcome moves and not a sign: "2 find lower dropout
+    with higher grades". Where the good side of the outcome is unclear, the counts say good or bad
+    side."""
+    if unclear:
+        words = {
+            "positive": "the outcome on its good side",
+            "negative": "the outcome on its bad side",
+        }
+    else:
+        good, bad = ("lower", "higher") if falling_is_good else ("higher", "lower")
+        words = {
+            "positive": f"{good} {outcome} with higher {exposure}",
+            "negative": f"{bad} {outcome} with higher {exposure}",
+        }
+    words |= {"null": "no change", "mixed": "results that disagree"}
+    return ", ".join(
+        f"{count} {'finds' if count == 1 else 'find'} {words.get(direction, direction)}"
+        for direction, count in dirs.items()
+        if count
+    )
+
+
 def emit_evidence_map(ctx: Any, ws: Any, evidence_map: Any) -> None:
     protocol = ws.get("protocol") if ws is not None else None
     cells = list(getattr(evidence_map, "cells", None) or [])
@@ -547,12 +573,16 @@ def emit_evidence_map(ctx: Any, ws: Any, evidence_map: Any) -> None:
         if card_ids:
             cluster_idx += 1
             cid = f"C{cluster_idx}"
-            dir_summary = ", ".join(
-                f"{count} {direction}" for direction, count in dirs.items() if count
+            dir_summary = _directions_in_words(
+                dirs,
+                exp_label,
+                out_label,
+                falling_is_good=bool(getattr(cell, "falling_is_good", False)),
+                unclear=bool(getattr(cell, "direction_unclear", False)),
             )
             studies = "study" if len(card_ids) == 1 else "studies"
             claim = (
-                f"{dir_summary} across {len(card_ids)} {studies}"
+                f"{len(card_ids)} {studies}: {dir_summary}"
                 f"{f' (certainty: {certainty})' if certainty else ''}."
                 if dir_summary
                 else f"{len(card_ids)} {studies} mapped to this pair."

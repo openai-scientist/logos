@@ -620,6 +620,10 @@ def prior_effect_range(
             named = effect.get("exposure_column")
             if exposure_columns is not None and named is not None and named not in exposure_columns:
                 continue
+            # a number for the low end of the exposure ("failing" against "passing") is a size of
+            # the opposite contrast, on its own scale: it guides the direction only
+            if effect.get("exposure_low_end"):
+                continue
             if pair and effect.get("value") is not None:
                 measure = measure_family(effect["measure"])
                 if measure != UNCLEAR:

@@ -300,6 +300,15 @@ def test_the_certainty_ceiling_equals_the_hand_scored_cell(
     assert cell.certainty == level and len(cell.certainty_reasons) == reasons
 
 
+def test_a_card_worded_on_the_low_end_of_the_exposure_counts_for_the_concept_rising():
+    # "high remote work lowers burnout" and "no remote work lowers burnout" disagree on the concept
+    high = effect("remote", "satisfaction", "negative", outcome_good="down")
+    low = effect("remote", "satisfaction", "negative", outcome_good="down", exposure_low_end=True)
+    cards = [card("high", [high]), card("low", [low])]
+    built = build_map(PROTOCOL, cards, [appraisal("high", Design.cohort)], None)
+    assert cell_of(built, "remote", "satisfaction").directions == {"positive": 1, "negative": 1}
+
+
 def test_a_cell_whose_outcome_side_the_agent_cannot_name_claims_no_share_in_a_direction():
     cards = [card("c1", [effect("remote", "satisfaction", "negative", outcome_good="down")])]
     appraisals = [appraisal("c1", Design.cohort)]
