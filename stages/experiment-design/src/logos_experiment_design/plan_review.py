@@ -260,8 +260,14 @@ def _sesoi(ws: Workspace, hid: str) -> dict[str, Any]:
     rule = plan_module._rule(ws, hid)  # noqa: SLF001
     if rule is None:
         return {}
+    from logos_experiment_design.tools import margin  # noqa: PLC0415
+
     kind = rule.get("sesoi_source_kind")
+    # the record holds the margin on the scale it was given (percentage points of the share of an
+    # event), the rule as the test reads it: both are shown, so they are not read as two sizes
+    stated = (margin.read(ws, hid) or {}).get("stated")
     return {
+        **({"stated": {k: stated[k] for k in ("value", "unit", "event")}} if stated else {}),
         "value": rule.get("sesoi"),
         "unit": rule.get("sesoi_unit") or rule.get("metric"),
         "direction": rule.get("direction"),
@@ -581,7 +587,7 @@ def _hypothesis_lines(h: Mapping[str, Any], lang: str) -> list[str]:
             say(
                 "margin",
                 lang,
-                value=_value(sesoi["value"]),
+                value=_margin_value(sesoi, lang),
                 by=sesoi["set_by"],
                 reason=_value(sesoi.get("source")),
             )
@@ -621,6 +627,13 @@ def _hypothesis_lines(h: Mapping[str, Any], lang: str) -> list[str]:
     return lines
 
 
+def _margin_value(sesoi: Mapping[str, Any], lang: str) -> str:
+    """The margin as the test reads it, in its unit, and as it was stated when code converted it."""
+    shown = f"{_value(sesoi['value'])} {sesoi.get('unit') or ''}".strip()
+    said = sesoi.get("stated")
+    return f"{shown} ({say('margin_stated', lang, **said)})" if said else shown
+
+
 def text(review: Mapping[str, Any]) -> str:
     """The whole review in the language of the object, from the object alone; no part is cut."""
     lang = review["language"]
@@ -653,13 +666,17 @@ def text(review: Mapping[str, Any]) -> str:
     for h in review["hypotheses"]:
         lines += ["", *_hypothesis_lines(h, lang)]
     lines += ["", say("decisions", lang)]
+    stated = {
+        h["id"]: h["sesoi"]["stated"] for h in review["hypotheses"] if h["sesoi"].get("stated")
+    }
     for d in review["decisions"]:
+        said = stated.get(d["subject"]) if d["kind"] == MARGIN else None
         lines.append(
             say(
                 "decision",
                 lang,
                 id=d["id"],
-                value=_value(d["value"]),
+                value=say("margin_stated", lang, **said) if said else _value(d["value"]),
                 by=d["by"],
                 status=d["status"],
                 editable=say("editable" if d["editable"] else "not_editable", lang),

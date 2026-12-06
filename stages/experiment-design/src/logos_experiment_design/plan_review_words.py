@@ -54,6 +54,10 @@ TEMPLATES: dict[str, tuple[str, str]] = {
         "  Smallest effect that matters: {value} (set by {by}; {reason})",
         "  Hiệu ứng nhỏ nhất đáng kể: {value} (do {by} đặt; {reason})",
     ),
+    "margin_stated": (
+        "{value} {unit} of the share of {event}",
+        "{value} {unit} của tỷ lệ {event}",
+    ),
     "margin_unset": (
         "  Smallest effect that matters: not set",
         "  Hiệu ứng nhỏ nhất đáng kể: chưa đặt",
