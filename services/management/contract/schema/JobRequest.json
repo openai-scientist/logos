@@ -882,8 +882,27 @@
     },
     "Transform": {
       "additionalProperties": false,
-      "description": "A change to variables made before the analysis. ``ratio``, ``difference`` and ``product``\nderive a new numeric column from two columns, ``variables[0]`` and ``variables[1]`` in that\norder (a over b, a minus b, a times b); a ratio is undefined where the divisor is 0.",
+      "description": "A change to variables made before the analysis. ``ratio``, ``difference`` and ``product``\nderive a new numeric column from two columns, ``variables[0]`` and ``variables[1]`` in that\norder (a over b, a minus b, a times b); a ratio is undefined where the divisor is 0.\n``at_least`` derives a 0/1 column from one numeric column: 1 where it is at least ``cut``, 0\nbelow it, empty where it is empty. The cut is a number fixed in the plan before the lock (a\nquantile of the exploration rows), never learned from the rows the analysis reads.\n``binarize`` makes ``levels`` \"1\" and every other label \"0\"; with ``against`` it makes those\nlabels \"0\" and leaves a row of any third label empty, so the comparison is the named labels\nagainst those, and the rows of the others are left out of it.",
       "properties": {
+        "against": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Against",
+          "type": "array"
+        },
+        "cut": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cut"
+        },
         "into": {
           "anyOf": [
             {
@@ -907,7 +926,8 @@
             "zscore",
             "ratio",
             "difference",
-            "product"
+            "product",
+            "at_least"
           ],
           "title": "Kind",
           "type": "string"

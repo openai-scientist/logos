@@ -3,8 +3,11 @@
     "card_ids": [
       "card-W1"
     ],
+    "cell": "",
+    "certainty_reasons": [],
     "claim": "BM25 holds recall on long documents.",
     "id": "C1",
+    "lifted": [],
     "title": "Lexical baselines"
   },
   "key": "cluster:C1",

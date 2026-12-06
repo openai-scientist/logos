@@ -40,6 +40,7 @@ DERIVE_KINDS = (
     "binarize",
     "collapse",
     "reverse",
+    "at_least",
 )
 #: Why a confirm bundle gave no result, the only account of it before the unseal.
 ConfirmFailure = Literal[

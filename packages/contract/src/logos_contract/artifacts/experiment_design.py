@@ -71,7 +71,13 @@ PAIR_KINDS = ("ratio", "difference", "product")
 class Transform(_Strict):
     """A change to variables made before the analysis. ``ratio``, ``difference`` and ``product``
     derive a new numeric column from two columns, ``variables[0]`` and ``variables[1]`` in that
-    order (a over b, a minus b, a times b); a ratio is undefined where the divisor is 0."""
+    order (a over b, a minus b, a times b); a ratio is undefined where the divisor is 0.
+    ``at_least`` derives a 0/1 column from one numeric column: 1 where it is at least ``cut``, 0
+    below it, empty where it is empty. The cut is a number fixed in the plan before the lock (a
+    quantile of the exploration rows), never learned from the rows the analysis reads.
+    ``binarize`` makes ``levels`` "1" and every other label "0"; with ``against`` it makes those
+    labels "0" and leaves a row of any third label empty, so the comparison is the named labels
+    against those, and the rows of the others are left out of it."""
 
     kind: Literal[
         "reverse",
@@ -84,11 +90,14 @@ class Transform(_Strict):
         "ratio",
         "difference",
         "product",
+        "at_least",
     ]
     variables: list[str] = Field(min_length=1)
     levels: list[str] = Field(default_factory=list)  # collapse and binarize
     into: str | None = None  # name of the derived variable
     scores: dict[str, float] = Field(default_factory=dict, exclude_if=lambda scores: not scores)
+    cut: float | None = Field(None, allow_inf_nan=False, exclude_if=lambda cut: cut is None)
+    against: list[str] = Field(default_factory=list, exclude_if=lambda against: not against)
 
     @model_validator(mode="after")
     def pair_names_its_output(self) -> Self:
@@ -98,6 +107,14 @@ class Transform(_Strict):
             raise ValueError(f"a {self.kind} transform writes a new column, not one it reads")
         if self.scores and (self.kind != "scale_mean" or len(self.variables) != 1 or not self.into):
             raise ValueError("scores need a scale_mean transform with one input and an output")
+        if (self.cut is not None) != (self.kind == "at_least"):
+            raise ValueError("an at_least transform needs a cut, and only it takes one")
+        if self.against and (self.kind != "binarize" or set(self.against) & set(self.levels)):
+            raise ValueError("against belongs to a binarize transform and names other labels")
+        if self.kind == "at_least" and (
+            len(self.variables) != 1 or not self.into or self.into in self.variables
+        ):
+            raise ValueError("an at_least transform reads one variable and writes a new column")
         return self
 
 

@@ -11,6 +11,11 @@
           "title": "Caveats",
           "type": "array"
         },
+        "cell": {
+          "default": "",
+          "title": "Cell",
+          "type": "string"
+        },
         "conditions": {
           "anyOf": [
             {

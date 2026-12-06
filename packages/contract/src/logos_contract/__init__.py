@@ -69,6 +69,7 @@ from .envelope import (
     UnsealResult,
     result_sha256,
 )
+from .erp import ErpSection, ErpSectionRef
 from .events import (
     EXPLORATION_NODE_ADDED,
     LIFECYCLE_TYPES,
@@ -265,6 +266,8 @@ __all__ = [
     "ContributionType",
     "Coverage",
     "DatasetSnapshot",
+    "ErpSection",
+    "ErpSectionRef",
     "EvidenceBundle",
     "Fitness",
     "HandoffObject",

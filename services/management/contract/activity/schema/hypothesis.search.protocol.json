@@ -1,0 +1,197 @@
+{
+  "$defs": {
+    "ProtocolConcept": {
+      "additionalProperties": true,
+      "properties": {
+        "columns": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Columns",
+          "type": "array"
+        },
+        "key": {
+          "title": "Key",
+          "type": "string"
+        },
+        "label": {
+          "title": "Label",
+          "type": "string"
+        },
+        "terms": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Terms",
+          "type": "array"
+        }
+      },
+      "required": [
+        "key",
+        "label"
+      ],
+      "title": "ProtocolConcept",
+      "type": "object"
+    },
+    "ProtocolLens": {
+      "additionalProperties": true,
+      "properties": {
+        "cell": {
+          "default": "",
+          "title": "Cell",
+          "type": "string"
+        },
+        "string": {
+          "title": "String",
+          "type": "string"
+        },
+        "why": {
+          "default": "",
+          "title": "Why",
+          "type": "string"
+        }
+      },
+      "required": [
+        "string"
+      ],
+      "title": "ProtocolLens",
+      "type": "object"
+    }
+  },
+  "$id": "urn:research-contract:hypothesis.search.protocol",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": true,
+  "description": "One version of the review protocol, sent when it is written and again when it is locked.",
+  "properties": {
+    "amendment_reason": {
+      "default": "",
+      "title": "Amendment Reason",
+      "type": "string"
+    },
+    "comparator": {
+      "default": "",
+      "title": "Comparator",
+      "type": "string"
+    },
+    "exclusion": {
+      "default": [],
+      "items": {
+        "type": "string"
+      },
+      "title": "Exclusion",
+      "type": "array"
+    },
+    "exposures": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/ProtocolConcept"
+      },
+      "title": "Exposures",
+      "type": "array"
+    },
+    "inclusion": {
+      "default": [],
+      "items": {
+        "type": "string"
+      },
+      "title": "Inclusion",
+      "type": "array"
+    },
+    "key": {
+      "minLength": 1,
+      "title": "Key",
+      "type": "string"
+    },
+    "kind_of_person": {
+      "default": "",
+      "title": "Kind Of Person",
+      "type": "string"
+    },
+    "lenses": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/ProtocolLens"
+      },
+      "title": "Lenses",
+      "type": "array"
+    },
+    "locked": {
+      "default": false,
+      "title": "Locked",
+      "type": "boolean"
+    },
+    "outcomes": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/ProtocolConcept"
+      },
+      "title": "Outcomes",
+      "type": "array"
+    },
+    "question": {
+      "default": "",
+      "title": "Question",
+      "type": "string"
+    },
+    "scope": {
+      "minLength": 1,
+      "title": "Scope",
+      "type": "string"
+    },
+    "search_strings": {
+      "default": [],
+      "items": {
+        "type": "string"
+      },
+      "title": "Search Strings",
+      "type": "array"
+    },
+    "sources": {
+      "default": [],
+      "items": {
+        "type": "string"
+      },
+      "title": "Sources",
+      "type": "array"
+    },
+    "stop_rule": {
+      "anyOf": [
+        {
+          "additionalProperties": {
+            "type": "integer"
+          },
+          "type": "object"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Stop Rule"
+    },
+    "stratum": {
+      "default": "",
+      "title": "Stratum",
+      "type": "string"
+    },
+    "version": {
+      "minimum": 1,
+      "title": "Version",
+      "type": "integer"
+    },
+    "year_min": {
+      "default": 0,
+      "title": "Year Min",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "key",
+    "scope",
+    "version"
+  ],
+  "title": "SearchProtocol",
+  "type": "object"
+}
