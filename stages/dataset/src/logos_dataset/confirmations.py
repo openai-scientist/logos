@@ -445,13 +445,51 @@ def snapshot(ws: Workspace) -> list[Confirmation]:
     return [Confirmation.model_validate(a) for a in recorded(ws)["answers"]]
 
 
+#: What an answer about a suspect code, a time or the 0s of the outcome says, as the card prints it.
+_CODE_SAID = {CODE_MISSING: "read as missing", CODE_KEEP: "kept as a real value"}
+_TIME_SAID = {
+    "before": "recorded before the exposure",
+    "concurrent": "recorded at the same time as the exposure",
+    "after": "recorded after the exposure",
+    "unknown": "when it was recorded is not known",
+}
+_FLOOR_SAID = {
+    outcome_floor.KEEP: "the 0s are real lowest values",
+    outcome_floor.EXCLUDE: "the 0s are values nobody measured",
+}
+
+
+def _said(kind: str, answer: dict[str, Any]) -> str:
+    """What the researcher answered, in the words the card prints; empty for an answer it cannot
+    state."""
+    if kind == CODE_KIND:
+        values = answer.get("values") or {}
+        return "; ".join(f"{v} {_CODE_SAID.get(s, s)}" for v, s in values.items())
+    if kind == TIME_KIND:
+        return _TIME_SAID.get(str(answer.get("tier")), "")
+    if kind == outcome_floor.KIND:
+        return _FLOOR_SAID.get(str(answer.get("status")), "")
+    if kind == "na_word":
+        return f'"{answer.get("word")}" means no answer' if answer.get("word") else ""
+    if kind == "key_meaning":
+        return str(answer.get("meaning") or "")
+    if answer.get("status") == "not_ordered":
+        return "the labels have no order"
+    labels = [x["label"] if isinstance(x, dict) else str(x) for x in answer.get("labels") or []]
+    return " < ".join(labels)
+
+
 def lines(ws: Workspace) -> list[str]:
-    """One line per answer for the data card, naming an answer an earlier run gave."""
+    """One line per answer for the data card, with what it says, naming an answer an earlier run
+    gave."""
     out = []
     for a in snapshot(ws):
         run = f" (run {a.from_run_id})" if a.from_run_id else ""
         where = f"confirmed at an earlier run on the same file{run}, {a.at}" if a.earlier else a.at
-        out.append(f"- {a.kind.replace('_', ' ')} of {a.column}: {where}")
+        said = _said(a.kind, a.answer if isinstance(a.answer, dict) else {})
+        out.append(
+            f"- {a.kind.replace('_', ' ')} of {a.column}: {f'{said} ({where})' if said else where}"
+        )
     out += [
         f"- {a['kind'].replace('_', ' ')} of {a['column']}: kept as an assumption of an auto run, "
         f"{a['at']}; the researcher has not confirmed it"
