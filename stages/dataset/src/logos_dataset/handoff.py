@@ -750,6 +750,7 @@ def build_snapshot(ws: Workspace) -> DatasetSnapshot:
                 attributes or {},
                 pairs,
                 _standing_split(ws).get("arms"),
+                ws.get("plan_requirements") or [],
             )
         ],
         "data_checks": _data_checks(ws),

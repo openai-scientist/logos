@@ -233,7 +233,11 @@ def _store_unplaced(ws: Any, args: MapArgs, listed: dict[str, list[str]]) -> Non
             stored.append(
                 PlanRequirement(
                     column=column,
-                    what=f"place {', '.join(left)} of {column}: the question does not name them",
+                    what=(
+                        f"the question names {', '.join(r.levels)} of {column} and not "
+                        f"{', '.join(left)}: decide whether those rows are compared against it "
+                        "or left out"
+                    ),
                     reason=(
                         "the column is recoded for this question and these levels fit none of "
                         "the levels it names"

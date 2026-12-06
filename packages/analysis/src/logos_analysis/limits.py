@@ -93,11 +93,55 @@ def _allocation(
     )
 
 
+def _placement(column: str, program: Mapping[str, Any]) -> str | None:
+    """How one program places the levels of ``column``: through a filter of its rows or a binarize
+    of the column, as the words a reader needs; None when the program reads the column as it is,
+    and empty when it does not read the column at all."""
+    if any(f.get("variable") == column for f in program.get("population") or []):
+        return f"the plan keeps the rows of chosen levels of {column}"
+    for t in program.get("transforms") or []:
+        if column not in (t.get("variables") or []):
+            continue
+        levels = ", ".join(str(v) for v in t.get("levels") or [])
+        if t.get("kind") == "binarize" and levels:
+            against = [str(v) for v in t.get("against") or []]
+            return (
+                f"the plan compares {levels} of {column} against {', '.join(against)} and leaves "
+                "the rows of any other level out"
+                if against
+                else f"the plan compares {levels} of {column} against every other level"
+            )
+        return f"the plan recodes {column} before the test reads it"
+    read = {str(c) for key in ("exposure", "outcome", "covariates") for c in program.get(key) or []}
+    return None if column in read else ""
+
+
+def _plan_requirement(
+    record: Record, snapshot: Mapping[str, Any], programs: Programs, hypotheses: Programs = ()
+) -> str | None:
+    """A requirement recorded on a column of the question: once every program that reads the column
+    places its levels (a filter or a binarize), the limit states how the plan placed them; a program
+    that reads the column as it is keeps the requirement as the record states it."""
+    columns = [c for c in str(record["subject"]).split(",") if c]
+    if not columns or not programs:
+        return str(record["text"])
+    said: list[str] = []
+    for column in columns:
+        for program in programs:
+            placed = _placement(column, program)
+            if placed is None:
+                return str(record["text"])
+            if placed:
+                said.append(placed)
+    return "; ".join(dict.fromkeys(said)) or None
+
+
 #: The settler of each kind of limit record: the new text, or None when the limit no longer holds.
 _SETTLERS: dict[str, Callable[[Record, Mapping[str, Any], Programs, Programs], str | None]] = {
     "measurement": _measurement,
     "covariates": _covariates,
     "allocation": _allocation,
+    "plan_requirement": _plan_requirement,
 }
 
 

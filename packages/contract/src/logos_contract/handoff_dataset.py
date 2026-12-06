@@ -291,11 +291,12 @@ class PairDimension(_Fact):
 
 class DataLimit(_Fact):
     """One limit of the data as a record: the rule that raised it, its ``kind`` (``measurement``,
-    ``covariates``, ``allocation``), what it is about (``subject``: columns, a pair as
-    ``exposure/outcome``, ``allocation``), its default ``text`` and ``settled_by``, the later
-    record that settles or rewords it (``measurement``, ``plan.covariates``,
-    ``split.allocation``). A reader that holds that record re-evaluates the limit. ``arms`` are
-    the row counts of the two groups of the weakest comparison, on an allocation limit."""
+    ``covariates``, ``allocation``, ``plan_requirement``), what it is about (``subject``: columns,
+    a pair as ``exposure/outcome``, ``allocation``), its default ``text`` and ``settled_by``, the
+    later record that settles or rewords it (``measurement``, ``plan.covariates``,
+    ``split.allocation``, ``plan.programs``). A reader that holds that record re-evaluates the
+    limit. ``arms`` are the row counts of the two groups of the weakest comparison, on an
+    allocation limit."""
 
     rule: str = Field(min_length=1)
     kind: str = Field(min_length=1)

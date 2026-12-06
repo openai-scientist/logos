@@ -130,10 +130,12 @@ def limit_records(
     attributes: Mapping[str, Any],
     pairs: Sequence[Any] = (),
     arms: Sequence[int] | None = None,
+    plan_requirements: Sequence[Mapping[str, Any]] = (),
 ) -> list[DataLimit]:
     """The limits a later record can settle, from the rules that fired (``rules`` and ``reasons``
-    run in step) and the pairs whose positivity waits for the covariates of a plan. The other
-    limits stay text in ``table_limits``."""
+    run in step) and the pairs whose positivity waits for the covariates of a plan. A requirement
+    recorded on a column of the question is settled by the programs that place its levels. The
+    other limits stay text in ``table_limits``."""
     found: list[DataLimit] = []
     for rule, text in zip(rules, reasons, strict=True):
         if rule == "self_report":
@@ -156,6 +158,20 @@ def limit_records(
                     text=text,
                     settled_by="split.allocation",
                     arms=None if arms is None else [int(a) for a in arms],
+                )
+            )
+        elif rule == "plan_requirement":
+            question_columns = {r.get("column") for r in question_map} - {None}
+            columns = sorted(
+                {str(c) for p in plan_requirements if (c := p.get("column")) in question_columns}
+            )
+            found.append(
+                DataLimit(
+                    rule=rule,
+                    kind="plan_requirement",
+                    subject=",".join(columns),
+                    text=text,
+                    settled_by="plan.programs",
                 )
             )
     found += [
