@@ -263,12 +263,15 @@ def _dated(ctx, ws):
     one_row(ctx, ws, column="JobSat", time_axis="after", time_quote=AFTER)
 
 
-def _researcher(ctx, cards, option=confirmations.TIME_ACCEPT, typed=""):
-    """A researcher who answers every card with ``option`` and ``typed``, counting the cards."""
+def _researcher(ctx, cards, option=confirmations.TIME_ACCEPT, typed="", shown=None):
+    """A researcher who answers every card with ``option`` and ``typed``, counting the cards and
+    keeping in ``shown`` the data each card carried."""
 
-    def ask(question, options, recommended, why, **_):
+    def ask(question, options, recommended, why, **given):
         assert 2 <= len(options) <= 3  # the bound ``ctx.ask`` enforces
         cards.append([o.id for o in options])
+        if shown is not None:
+            shown.append(given.get("data"))
         return answered(
             ctx, option_id=option, label=option, text=typed, by="researcher", gate_id="g-test"
         )
@@ -358,12 +361,15 @@ def test_the_grouped_timing_card_makes_the_tiers_the_researchers(
     _dated(ctx, ws)
     if file_states:
         with_row(ws, "JobSat", time_claim={**row_of(ws, "JobSat")["time_claim"], "source": "file"})
-    cards = []
-    ctx.ask = _researcher(ctx, cards, option, typed)
+    cards, shown = [], []
+    ctx.ask = _researcher(ctx, cards, option, typed, shown)
     confirmations.ask_timing(ctx, ws)
     confirmations.ask_timing(ctx, ws)  # asked once
 
     assert len(cards) == 1
+    # the card carries every time it asks about as data, so an approval confirms what was shown
+    rows = {r["column"]: r["tier"] for r in shown[0]["rows"] if r["tier"] != "unknown"}
+    assert rows == {"WorkExp": "before", "JobSat": "after"}
     snapshot = build_snapshot(ws)
     for column, tier in (("WorkExp", remote_work), ("JobSat", "after")):
         record = ledger.in_force(ledger.held(ws), COLUMN_TIME, column)

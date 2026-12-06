@@ -1211,6 +1211,27 @@ def _time_groups(items: list[dict[str, Any]]) -> list[str]:
     ]
 
 
+def time_data(items: list[dict[str, Any]], exposure: str | None) -> dict[str, Any]:
+    """The times a card asks about, as data beside its words: each column with the time the stage
+    proposes and the passage it rests on. The words of a card are cut to the length of a gate, so
+    the columns an approval confirms travel whole here."""
+    return {
+        "kind": TIME_KIND,
+        "reference": exposure or "",
+        "rows": [
+            {
+                "column": i["column"],
+                "tier": i["tier"],
+                "end": i["end"],
+                "quote": i["quote"],
+                "locator": i["locator"],
+                "agrees": i["agrees"],
+            }
+            for i in items
+        ],
+    }
+
+
 def _time_question(items: list[dict[str, Any]], exposure: str | None) -> str:
     """The card when the agent wrote no question: the tiers in groups with the passages they rest
     on, and how to type an answer. It states no fact beyond the groups."""
@@ -1810,6 +1831,7 @@ def _ask_times(
             header=TIME_HEADER,
             action=TIME_ACTION,
             counted=False,  # code asks it, not the agent, so it spends none of the agent's asks
+            data=time_data(members, exposure),
             **agent_words(ws, said, "\n".join(_time_line(i) for i in members)),
         )
         for question, options, default, members, why in cards
