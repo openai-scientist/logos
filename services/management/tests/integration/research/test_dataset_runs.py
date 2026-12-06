@@ -384,7 +384,8 @@ async def test_a_refined_question_needs_its_own_researcher_approval(env, approve
     )
     assert reviewed.status_code == 200, reviewed.text
     accepted = await client.post(
-        f"{stage_url}/accept", json={"selection": {"hypothesis_ids": ["H1"]}},
+        f"{stage_url}/accept",
+        json={"selection": {"hypothesis_ids": ["H1"]}},
         headers=_headers(session),
     )
     assert accepted.status_code == 200, accepted.text
