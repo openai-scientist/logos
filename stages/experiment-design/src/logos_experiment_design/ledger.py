@@ -49,6 +49,7 @@ from logos_contract.handoff_decisions import (
 from logos_engine import statements
 from logos_engine.context import RunContext
 from logos_engine.decisions import (
+    HYPOTHESIS_KINDS,
     OBJECT,
     DecisionRefused,
     citing_the_running_answer,
@@ -123,10 +124,6 @@ def seed(ws: Workspace, upstream: Sequence[Decision], earlier: Sequence[Decision
     ws.put(OBJECT, [r.model_dump(mode="json") for r in [*upstream, *earlier]], Actor.code)
 
 
-#: The kinds whose subject is a hypothesis id, which follows the order of a run's hypotheses: the
-#: record names the pair of columns it is about (``pair_ref``), and a later run reads it for the
-#: hypothesis that has the same pair.
-HYPOTHESIS_KINDS = (MARGIN, STUDENT_FORECAST, EXPOSURE_FORM, ADJUSTMENT_SET)
 _PAIR = "pair:"
 
 
@@ -160,8 +157,16 @@ def earlier_answers(ctx: RunContext, hypotheses: Sequence[dict[str, Any]] = ()) 
             if hid is None:
                 continue
             added = record.subject.endswith(CODE_ADDED_SUFFIX)
+            subject = code_added_subject(hid) if added else hid
+            # the id names the subject too: an id that kept the earlier run's hypothesis would
+            # show the researcher a hypothesis this run does not have
+            named = f"{record.kind}:{record.subject}"
+            rest = record.id.removeprefix(named) if record.id.startswith(named) else None
             record = record.model_copy(
-                update={"subject": code_added_subject(hid) if added else hid}
+                update={
+                    "subject": subject,
+                    **({"id": f"{record.kind}:{subject}{rest}"} if rest is not None else {}),
+                }
             )
         found.append(record)
     # the columns code added rest on the set as it is carried now: the Platform renamed its record

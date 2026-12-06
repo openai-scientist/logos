@@ -458,6 +458,14 @@ def object_guard(
     return Reviewer(name, frozenset(taxonomy), review, check)
 
 
+#: What a revision that answers the researcher's requests is told about closing them: the finish
+#: is refused while one is open, so a revision that learns it only at its finish has no turn left.
+CLOSE_REQUESTS = (
+    "\n\nClose each request of the researcher with answer_request as soon as you have done or "
+    "declined it (several in one call with `answers`); finish is refused while one is open."
+)
+
+
 class Revised(BaseModel):
     note: str
 
@@ -493,6 +501,7 @@ def agent_fix(
                 f"  problem: {f.failure_scenario}\n  fix: {f.fix}"
                 for f in findings
             )
+            + (CLOSE_REQUESTS if waiting else "")
         )
         result = await run_agent(
             ctx,
@@ -505,7 +514,12 @@ def agent_fix(
             # with no request open keeps every tool
             tools=revision_tools() if waiting else current_tools(),
             finish=Finish(Revised, lambda *_: unanswered(ws) if close_requests else []),
-            limits=AgentLimits(max_turns=turns, max_tokens=cap),
+            # two turns more for each open request, as the token share grows: each needs the
+            # call that does it and the answer_request that closes it, and closing them must not
+            # be cut by the cap the repair alone needs
+            limits=AgentLimits(
+                max_turns=None if turns is None else turns + 2 * waiting, max_tokens=cap
+            ),
         )
         after = flatten(render(ws))
         changed = frozenset(

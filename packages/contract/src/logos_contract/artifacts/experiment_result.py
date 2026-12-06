@@ -1317,9 +1317,16 @@ class StudyEffect(_Open):
     value: float | None = None
     ci_low: float | None = None
     ci_high: float | None = None
+    #: What happens to the outcome as the study measured it when ``exposure_text`` rises or is
+    #: present.
     direction: str | None = None
     unit: str | None = None
     quote: str = ""
+    #: The study's own words for the exposure of this effect; empty when the card has none.
+    exposure_text: str = ""
+    #: True when ``exposure_text`` names the low end of the exposure ("low grades"), so the
+    #: exposure of the pair rises as it falls and ``direction`` turns over for the pair.
+    exposure_low_end: bool = False
 
 
 class PairStudy(_Open):

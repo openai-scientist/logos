@@ -46,7 +46,10 @@ NONE, PROPOSAL, TYPE = "none", "proposal", "type"
 _LINE_MAX = 150
 #: The most characters of the Engineer's reasons on the card; the rest is in the background.
 _CARD_REASONS = 170
-_REASONS_MAX = 400
+#: How long the reasons should be, in words, as the field asks; the schema's cap is far above it,
+#: because a provider that honours the cap cuts the text where it falls, mid-sentence.
+_REASONS_WORDS = 70
+_REASONS_MAX = 1_500
 
 
 #: The object the exploration reviewer reads and the most characters of it.
@@ -307,7 +310,8 @@ def _text(
         )
     )
     lines.append(say("choose_type_hint", lang))
-    return with_background("\n".join(lines), _background(ws, nodes, risks, proposed, reasons))
+    # a blank line between the parts, so each finding and the proposal read as their own line
+    return with_background("\n\n".join(lines), _background(ws, nodes, risks, proposed, reasons))
 
 
 def _ask(
@@ -352,6 +356,20 @@ def _ask(
         recommended=PROPOSAL if proposed else NONE,
         why=say("choose_why", lang),
     )
+
+
+def finding_choice_data(risks: list[dict[str, Any]], reasons: str) -> dict[str, Any]:
+    """What the question of the findings carries beside its words (``Gate.data``): the reader's
+    risks and the proposal's reasons in full, which the card names but cannot hold."""
+    return {
+        "finding_choice": {
+            "risks": [
+                {"category": r["category"], "text": _cut(r["failure_scenario"] or r["evidence"])}
+                for r in risks[:MAX_RISKS]
+            ],
+            "reasons": " ".join(reasons.split()),
+        }
+    }
 
 
 def parse_numbers(text: str, size: int) -> list[int] | None:
@@ -472,18 +490,19 @@ class ChooseArgs(BaseModel):
     reasons: str = Field(
         min_length=1,
         max_length=_REASONS_MAX,
-        description="In the run language and in plain words. Open with what the exploration "
-        "found about the researcher's question, then how far that holds (what each finding "
-        "rests on, what the tree tried against it and what it could not tell), then why these "
-        "findings or none. A number appears only as a {{ref:...}} mark; the researcher reads "
-        "each finding's computed numbers beside it.",
+        description=f"In the run language and in plain words, at most {_REASONS_WORDS} words "
+        "in whole sentences. Open with what the exploration found about the researcher's "
+        "question, then how far that holds (what each finding rests on, what the tree tried "
+        "against it and what it could not tell), then why these findings or none. A number "
+        "appears only as a {{ref:...}} mark; the researcher reads each finding's computed "
+        "numbers beside it.",
     )
     next_step: str = Field(
         default="",
         max_length=_REASONS_MAX,
         description="What is still missing to answer the question and how the researcher can "
         "get it (a fact only they know, a column to record, data to collect, an analysis to "
-        "run). Same language and number rule as reasons.",
+        "run). Same language, length and number rule as reasons.",
     )
 
 
@@ -532,7 +551,8 @@ def _choose(
         return {"ok": True, "chosen": [], **_risks(risks)}
     ids = [n["node_id"] for n in nodes]
     proposed = [ids.index(i) + 1 for i in args.findings]
-    ask = _ask(ws, nodes, proposed, args.reasons, risks)
+    reasons = tree.fill_refs(ws, args.reasons)  # the researcher reads the values, not the marks
+    ask = _ask(ws, nodes, proposed, reasons, risks)
     assert ask is not None  # nodes is not empty
     answer = ctx.ask(
         ask.text,
@@ -540,6 +560,7 @@ def _choose(
         ask.recommended,
         ask.why,
         header=ask.header,
+        data=finding_choice_data(risks, reasons),
         action="execution.choose_findings",
         counted=False,  # code asks, not the agent: it spends none of the agent's questions
     )

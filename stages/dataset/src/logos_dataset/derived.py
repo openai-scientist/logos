@@ -54,7 +54,7 @@ from logos_dataset.data.recipe import (
     UNPLACED_PREFIX,
 )
 from logos_dataset.data.split import SplitDecision, decide_split
-from logos_dataset.finding_text import with_zero_answer
+from logos_dataset.finding_text import with_code_answer, with_zero_answer
 from logos_dataset.workspace import (
     CODE_KEEP,
     CODE_KIND,
@@ -1368,6 +1368,7 @@ def pair_facts(ws: Workspace) -> PairFacts:
 
     counted = ws.get("pair_complete") or {}
     said_zero = outcome_floor.answers(ws)
+    codes = code_answers(ws)
     return PairFacts(
         question_map=[
             {
@@ -1384,7 +1385,12 @@ def pair_facts(ws: Workspace) -> PairFacts:
         n_rows=counted.get("rows"),
         confirmation_share=drawn_confirmation_share(ws),
         findings=[
-            Finding.model_validate(with_zero_answer(f, said_zero.get((f["columns"] or [""])[0])))
+            Finding.model_validate(
+                with_code_answer(
+                    with_zero_answer(f, said_zero.get((f["columns"] or [""])[0])),
+                    codes.get(f["id"]),
+                )
+            )
             for f in findings_of(ws)
         ],
         attributes=ws.get("source_attributes") or {},

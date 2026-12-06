@@ -665,6 +665,14 @@ TEMPLATES: dict[str, tuple[str, str]] = {
         "Mở niêm phong kết quả xác nhận của bản khóa {lock} bây giờ? {n} kết quả được mở cùng "
         "lúc. Không thể hoàn tác: đã xem kết quả thì không thể quay lại như chưa xem.\n{opened}",
     ),
+    "unseal_ask_exploratory": (
+        "Open the sealed results of lock {lock} now? The plan was locked as exploratory, so none "
+        "of them is a confirmatory result. {n} results are released at once. This cannot be "
+        "undone: once you have seen them, you cannot go back to not having seen them.\n{opened}",
+        "Mở niêm phong kết quả của bản khóa {lock} bây giờ? Kế hoạch được khóa là khám phá, nên "
+        "không kết quả nào là kết quả xác nhận. {n} kết quả được mở cùng lúc. Không thể hoàn tác: "
+        "đã xem kết quả thì không thể quay lại như chưa xem.\n{opened}",
+    ),
     "unseal_line": ("- {hid}: {kind}", "- {hid}: {kind}"),
     "unseal_line_fork": ("- {hid}: fork {entry}", "- {hid}: nhánh {entry}"),
     "unseal_line_search": ("- search result {entry}", "- kết quả tìm kiếm {entry}"),
@@ -750,6 +758,19 @@ TEMPLATES: dict[str, tuple[str, str]] = {
         "đã để riêng trước khi thấy bất kỳ kết quả nào. Thông điệp chính đứng đầu; mỗi mục sau đó "
         "nêu câu trả lời kèm con số, mức chắc chắn, điều nó không cho thấy và điều nó dựa vào. "
         "Các giới hạn chung cho mọi kết quả được liệt kê một lần ở cuối.",
+    ),
+    "f_intro_exploratory": (
+        "Each planned hypothesis was tested once, by the analysis the plan locked before this run "
+        "computed any result. The rows it read were not fresh for this test, so no answer here is "
+        "a confirmation: each is exploratory. The key messages come first; each section then "
+        "gives the answer with its number, how sure it is, what it does not show and what it "
+        "rests on. Limits that hold for every result are listed once, at the end.",
+        "Mỗi giả thuyết trong kế hoạch được kiểm định một lần, bằng phân tích mà kế hoạch đã khóa "
+        "trước khi lần chạy này tính bất kỳ kết quả nào. Các dòng được đọc không còn mới cho kiểm "
+        "định này, nên không câu trả lời nào ở đây là xác nhận: mỗi câu trả lời đều mang tính "
+        "khám phá. Thông điệp chính đứng đầu; mỗi mục sau đó nêu câu trả lời kèm con số, mức chắc "
+        "chắn, điều nó không cho thấy và điều nó dựa vào. Các giới hạn chung cho mọi kết quả được "
+        "liệt kê một lần ở cuối.",
     ),
     "f_key_head": ("## Key messages", "## Thông điệp chính"),
     "f_key_line": (

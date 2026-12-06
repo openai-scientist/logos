@@ -25,7 +25,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from logos_hypothesis.framing import RULE, frame, nonce_for
 
 from . import construct
-from .models import Card, EffectSupport, Protocol, QuoteSupport
+from .models import Card, EffectSupport, Protocol, QuoteSupport, concept_direction
 from .reading import reading_options
 
 #: The longest reason a judgment may give, in characters.
@@ -147,7 +147,13 @@ def claim_text(effect_index: int, card: Card, protocol: Protocol) -> str:
     parts = [
         f"exposure {_side(protocol, 'exposure', effect.exposure)}, "
         f"outcome {_side(protocol, 'outcome', effect.outcome)}",
-        f"direction {effect.direction}",
+        f"direction {effect.direction}"
+        + (
+            f" for {effect.exposure_text!r}, the low end of the exposure, so "
+            f"{concept_direction(effect)} as the exposure rises"
+            if effect.exposure_low_end
+            else ""
+        ),
         f"measure {effect.measure}",
     ]
     for label, number in (

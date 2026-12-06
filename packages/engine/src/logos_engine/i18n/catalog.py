@@ -155,7 +155,7 @@ _STEP_VI = {
     "hypothesis": "giả thuyết",
     "experiment_design": "thiết kế thí nghiệm",
 }
-NOT_DONE_BUDGET_VI = "chưa làm: hết ngân sách của lượt sửa"
+NOT_DONE_BUDGET_VI = "chưa làm: lượt sửa đã kết thúc trước khi làm xong"
 
 #: How code says the table tells a rival from a hypothesis (``rivals.distinguish``), in Vietnamese;
 #: a note with no entry stays as written.

@@ -33,8 +33,8 @@ from logos_engine.decisions import of_workspace
 from logos_engine.harness import Workspace
 from logos_engine.jobs import NO_RUNNER
 
-from logos_execution import handoff, quantity, rivals, search, tree
-from logos_execution.data.results import FORK, program_result
+from logos_execution import branches, handoff, quantity, rivals, search, tree
+from logos_execution.data.results import DIAGNOSTIC_MEASURES, FORK, program_result
 from logos_execution.data.tables import part_rows
 from logos_execution.names import ENGINE_KEY, TREE
 from logos_execution.report.finding_md import finding_markdown
@@ -142,7 +142,8 @@ def _seed(node_id: str) -> int:
 
 
 def _run_registry(ctx: RunContext, ws: Workspace, node: dict[str, Any]) -> None:
-    """The plan's program on the exploration rows through the registry, with its own p-value."""
+    """The plan's program on the exploration rows through the registry, with its own p-value and
+    the branches the plan registered for a fit that separates, as on the confirmation rows."""
     hypothesis = _hypothesis(ws, node["hypothesis_id"])
     program = IndexedExperiment.model_validate(node["program"] or hypothesis["program"])
     found = held(ctx, ws)
@@ -156,10 +157,14 @@ def _run_registry(ctx: RunContext, ws: Workspace, node: dict[str, Any]) -> None:
         _seed(node["node_id"]),
         limits_of(ws).permutation_k,
         kind=FORK,
+        merge_rare_below=branches.separation_rows(plan_of(ws)),
     )
     estimate = result.get("estimate")
     if estimate is None:
-        _fail(node, "not computed by the registry")
+        why = result.get("not_computed")
+        if why in DIAGNOSTIC_MEASURES:  # a check the fit failed: say what it measures
+            why = f"the {why} check failed ({DIAGNOSTIC_MEASURES[why]})"
+        _fail(node, "not computed by the registry" + (f": {why}" if why else ""))
         return
     bad = [
         str(d.get("check"))
@@ -622,7 +627,7 @@ def _labelled(text: str, ws: Workspace) -> str:
     said = ""
     for heading, key in (("x_found", "reasons"), ("x_missing", "next_step")):
         if words := proposal.get(key):
-            said += f"\n{say(heading, lang)}\n\n{show_marks(words)}\n"
+            said += f"\n{say(heading, lang)}\n\n{show_marks(tree.fill_refs(ws, words))}\n"
     return f"{title}\n\n{say('f_exploratory', lang)}\n{said}{rest}"
 
 

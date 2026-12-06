@@ -233,7 +233,11 @@ def _store_unplaced(ws: Any, args: MapArgs, listed: dict[str, list[str]]) -> Non
             stored.append(
                 PlanRequirement(
                     column=column,
-                    what=f"place {', '.join(left)} of {column}: the question does not name them",
+                    what=(
+                        f"the question names {', '.join(r.levels)} of {column} and not "
+                        f"{', '.join(left)}: decide whether those rows are compared against it "
+                        "or left out"
+                    ),
                     reason=(
                         "the column is recoded for this question and these levels fit none of "
                         "the levels it names"
@@ -1094,13 +1098,18 @@ def _define_outcome(ctx: RunContext, raw: Any, *, awaiting: bool = False) -> dic
         },
         Actor.agent,
     )
+    # the approval of the researcher makes the column's role theirs, as it makes the outcome theirs
+    mark = "researcher" if approved else "model"
     dictionary = [
-        {**r, "role": "outcome", "source_marks": {**r["source_marks"], "role": "model"}}
+        {**r, "role": "outcome", "source_marks": {**r["source_marks"], "role": mark}}
         if r["column"] == args.column
         else r
         for r in dictionary_of(ws)
     ]
-    put(ws, "dictionary", dictionary)
+    if approved:
+        put(ws, "dictionary", dictionary, Actor.user, answer_ref=answer_ref())
+    else:
+        put(ws, "dictionary", dictionary)
     if answered_by() == "researcher" and not is_exploring(ws):
         # approving this column as the outcome is the researcher's confirmation of the map's row
         # for it, so no later question asks the same thing again

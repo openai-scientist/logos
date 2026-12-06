@@ -244,6 +244,8 @@ def _effect(e: Mapping[str, Any]) -> dict[str, Any]:
         "direction": _text(e.get("direction")),
         "unit": _text(e.get("unit")),
         "quote": str(e.get("quote") or ""),
+        "exposure_text": str(e.get("exposure_text") or ""),
+        "exposure_low_end": bool(e.get("exposure_low_end")),
     }
 
 

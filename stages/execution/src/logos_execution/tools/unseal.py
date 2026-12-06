@@ -17,7 +17,7 @@ from logos_execution import judging, programs, search
 from logos_execution.names import ENGINE_KEY
 from logos_execution.report_words import say
 from logos_execution.tools.common import refuse
-from logos_execution.workspace import lock_of, mapping, plan_of, put, sealed
+from logos_execution.workspace import all_rows_chosen, lock_of, mapping, plan_of, put, sealed
 
 UNSEAL = CATALOGUE["execution.unseal"]
 _SHOWN = 3  # problems named in one reason
@@ -102,9 +102,11 @@ def _researcher_approval(
     else ``("", why not)``. An answer the agent or a default gave never opens the results, and
     the stored answer of a question is the same after a stop, so a rerun asks nothing twice."""
     lang = ws.ctx.language
+    # a plan locked as exploratory holds no confirmatory result: the question does not call it one
+    asked = "unseal_ask_exploratory" if all_rows_chosen(ws) else "unseal_ask"
     answer = ctx.ask(
         say(
-            "unseal_ask",
+            asked,
             lang,
             lock=lock_id,
             n=len(entry_ids),

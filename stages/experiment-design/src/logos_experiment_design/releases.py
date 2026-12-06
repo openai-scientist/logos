@@ -259,12 +259,15 @@ def spread_args(ws: Workspace, name: str) -> dict[str, Any]:
 
 
 def _numeric_column(ws: Workspace, name: str) -> dict[str, Any]:
-    return {
-        "name": name,
-        "kind": "numeric",
-        "levels": [],
-        "missing": list(variables_of(ws)[name].get("missing_values") or []),
-    }
+    """A numeric column as a spread reads it: the dictionary's missing values and the codes a
+    program of the plan reads as missing in it (a 0 the researcher called no grade), so the spread
+    is that of the values a test reads and not one widened by a code."""
+    codes: list[Any] = list(variables_of(ws)[name].get("missing_values") or [])
+    for program in mapping(ws, "programs").values():
+        for rule in (program or {}).get("missing_codes") or []:
+            if rule.get("variable") == name:
+                codes += [c for c in rule.get("codes") or [] if c not in codes]
+    return {"name": name, "kind": "numeric", "levels": [], "missing": codes}
 
 
 def released_sd(ws: Workspace, name: str) -> float | None:

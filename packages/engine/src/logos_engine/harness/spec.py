@@ -24,7 +24,7 @@ from logos_contract.base import ContractModel, Severity
 from pydantic import BaseModel, Field, create_model
 
 from ..budget import StageCapReached
-from ..context import AskOption, RunContext
+from ..context import Answer, AskOption, RunContext
 from ..spec import EngineSpec, OutputValue, SpecError, Step, StepResult
 from . import requests
 from .account import writer as account_writer
@@ -295,6 +295,10 @@ class HarnessSpec:
     #: stage's agent answers each challenge before the question that commits the records: before
     #: a reviewed action is asked, and after the review of the stage's end.
     review_records: Callable[[Workspace], Sequence[Any]] | None = None
+    #: Set, says by its anchor whether a finding names a record the hand-off leaves out (a
+    #: candidate the researcher did not pick): such a finding is published closed, as it no
+    #: longer bears on what the next stage receives; it stays in the review for the trail.
+    left_out: Callable[[Workspace], Callable[[str], bool]] | None = None
     #: Whether the agent that answers the challenges has the stage's tools that ask no researcher,
     #: to change a record before it answers; off, it can only keep a record (or restate the
     #: parts of a role).
@@ -395,10 +399,11 @@ class HarnessSpec:
     #: What code records when the researcher accepts the stage at that question.
     on_stage_accepted: Callable[[Workspace], None] | None = None
     #: What code does with a researcher's note at the end of the stage, given the context, the
-    #: workspace and the note: it runs right after the note is stored (``RESEARCHER_NOTES``) and
-    #: before the stage revises, off the event loop, so code acts on the words before the agent
-    #: reads them. It must change nothing when the note says nothing it reads.
-    on_note: Callable[[RunContext, Workspace, str], None] | None = None
+    #: workspace, the note and the answer that carried it, so what code writes cites that gate: it
+    #: runs right after the note is stored (``RESEARCHER_NOTES``) and before the stage revises, off
+    #: the event loop, so code acts on the words before the agent reads them. It must change
+    #: nothing when the note says nothing it reads.
+    on_note: Callable[[RunContext, Workspace, str, Answer], None] | None = None
     #: True makes each numbered part or line of a researcher's note at the stage review its own
     #: request, and a send-back with no second question replies once for each of them.
     split_note: bool = False
@@ -727,20 +732,27 @@ async def _publish_findings(
     review = state.review
     if review is None:
         return
+    answered = _changed_by_answer(h, ws)
+    left_out = h.left_out(ws) if h.left_out is not None else (lambda anchor: False)
     findings = wire_findings(
         review,
         can_fix=h.fix is not None and h.fix is not no_fix and ctx.settings.repair_enabled,
-        changed=_changed_by_answer(h, ws),
+        changed=lambda anchor, evidence: answered(anchor, evidence) or left_out(anchor),
     )
     error = review.get("stopped")
     if ws.get(REVIEWERS_FAILED) and not error:
         error = "The independent review did not receive every answer."
     round_no = max(int(review.get("rounds") or 1), 1)
     # ``passed`` of the wire follows blocking findings only; a major finding nobody resolved is
-    # not a pass, so the event says so in its error field and names how many stay open
-    open_major = sum(1 for f in findings if f.severity is Severity.major and f.open)
-    if open_major and not error:
-        error = f"{open_major} major finding(s) of the review are still open at hand-off"
+    # not a pass, so the event says so in its error field and names how many stay open; a
+    # blocking finding fails the review first, so it is named first
+    still = [
+        f"{count} {severity.value}"
+        for severity in (Severity.blocking, Severity.major)
+        if (count := sum(1 for f in findings if f.severity is severity and f.open))
+    ]
+    if still and not error:
+        error = f"{' and '.join(still)} finding(s) of the review are still open at hand-off"
     # A review that did not run to its end is published too, with its reason: no artifact at all
     # reads as a stage nobody reviewed, and an empty one as a clean review.
     await ctx.publish_review(
@@ -1176,7 +1188,7 @@ def to_engine_spec(h: HarnessSpec) -> EngineSpec:
                     summary=with_challenges if h.review_records is not None else summary,
                     header=h.stage_review_header,
                     on_accepted=h.on_stage_accepted,
-                    on_note=(lambda w, n: h.on_note(ctx, w, n)) if h.on_note else None,
+                    on_note=(lambda w, n, a: h.on_note(ctx, w, n, a)) if h.on_note else None,
                     reads=h.review_reads,
                     once=owed_request(ctx.request),
                     split_note=h.split_note,

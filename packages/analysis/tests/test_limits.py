@@ -125,10 +125,48 @@ def planned(power: float | None, needed: float | None = 0.8) -> dict:
     ],
 )
 def test_the_allocation_limit_follows_the_real_arms_and_the_planned_power(arms, power, shown):
-    found = limits_in_force(
-        allocation_snapshot(arms), planned(power), ["H1"], [UNDERPOWERED]
-    )
+    found = limits_in_force(allocation_snapshot(arms), planned(power), ["H1"], [UNDERPOWERED])
     assert len(found) == (1 if shown else 0)
     for text, _ in found:
         assert all(word in text for word in shown)
         assert "equal" not in text or text == UNDERPOWERED
+
+
+REQUIREMENT = "the analysis plan must follow a requirement recorded on Target"
+REQUIREMENT_RECORD = {
+    "rule": "plan_requirement",
+    "kind": "plan_requirement",
+    "subject": "Target",
+    "text": REQUIREMENT,
+    "settled_by": "plan.programs",
+}
+BINARIZED = {
+    "exposure": ["grade"],
+    "outcome": ["Target = Dropout"],
+    "transforms": [
+        {
+            "kind": "binarize",
+            "variables": ["Target"],
+            "levels": ["Dropout"],
+            "against": ["Graduate"],
+        }
+    ],
+}
+
+
+@pytest.mark.parametrize(
+    ("programs", "stays"),
+    [
+        # control: a program reads the column as it is, so the requirement is not met
+        ([BINARIZED, {"exposure": ["grade"], "outcome": ["Target"]}], True),
+        # every program that reads the column places its levels
+        ([BINARIZED], False),
+        ([BINARIZED, {"exposure": ["grade"], "outcome": ["age"]}], False),
+    ],
+)
+def test_a_requirement_on_a_column_stays_until_every_program_places_its_levels(programs, stays):
+    the_plan = {"hypotheses": [{"id": f"H{i}", "program": p} for i, p in enumerate(programs)]}
+    hids = [h["id"] for h in the_plan["hypotheses"]]
+    found = limits_in_force({"limit_records": [REQUIREMENT_RECORD]}, the_plan, hids, [REQUIREMENT])
+    assert (found[0][0] == REQUIREMENT) is stays
+    assert len(found) == 1 and found[0][1]["settled_by"] == "plan.programs"

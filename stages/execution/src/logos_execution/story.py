@@ -152,6 +152,17 @@ def _specifications(b: StoryBuilder, ws: Workspace, main_ids: set[str]) -> None:
                 f"plan:{hypothesis['id']}",
                 unit=str(rule.get("sesoi_unit") or ""),
             )
+            # who set the margin, so a text never calls an agent's proposal the researcher's
+            by = str(rule.get("sesoi_set_by") or "")
+            b.fact(
+                f"v.{hypothesis['id']}.margin_set_by",
+                "the researcher"
+                if by == "researcher" and not rule.get("sesoi_unconfirmed")
+                else "the agent, as a proposal the researcher did not confirm"
+                if by == "agent"
+                else by or "not recorded",
+                f"plan:{hypothesis['id']}",
+            )
     tests = [*listing(ws, "rival_tests"), *listing(ws, "post_hoc")]
     entries = [*handoff.all_results(ws).values(), *tests]
     for entry in entries:

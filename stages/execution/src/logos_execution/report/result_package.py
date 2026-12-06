@@ -59,7 +59,7 @@ from logos_engine.erp import (
 from logos_engine.harness import Actor, Workspace
 from logos_tables.split import split_seed
 
-from logos_execution import handoff, search
+from logos_execution import handoff, search, tree
 from logos_execution.data.lockcheck import program_hash
 from logos_execution.data.tables import column_facts, primary_source
 from logos_execution.names import HYPOTHESIS_SET, LITERATURE
@@ -3174,10 +3174,9 @@ def published(built: ExperimentResultPackage, ws: Workspace) -> dict[str, Any]:
     proposal = choice.get("proposal") or {}
     if proposal and not choice.get("chosen"):
         # a study that ends at exploration still says what was learned and what would add to it;
-        # a reference mark names a value the tree holds and is no quoted fact of the package
+        # a reference mark is filled with the value the tree computed for it
         why, test = (
-            re.sub(r"\{\{ref:([^}]*)\}\}", r"\1", str(proposal.get(key) or ""))
-            for key in ("reasons", "next_step")
+            tree.fill_refs(ws, str(proposal.get(key) or "")) for key in ("reasons", "next_step")
         )
         package["results"]["next_steps"].append(
             {"what": say("x_next_what", lang), "why": why, "test": test}

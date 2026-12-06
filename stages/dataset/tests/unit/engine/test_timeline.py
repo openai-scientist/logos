@@ -11,6 +11,7 @@ from logos_contract.handoff_decisions import (
 )
 from logos_engine.context import Answer
 from logos_engine.decisions import researcher_answer
+from logos_engine.harness import requests
 from logos_engine.testing.gate import answered
 
 from logos_dataset import confirmations, documents, ledger
@@ -262,12 +263,15 @@ def _dated(ctx, ws):
     one_row(ctx, ws, column="JobSat", time_axis="after", time_quote=AFTER)
 
 
-def _researcher(ctx, cards, option=confirmations.TIME_ACCEPT, typed=""):
-    """A researcher who answers every card with ``option`` and ``typed``, counting the cards."""
+def _researcher(ctx, cards, option=confirmations.TIME_ACCEPT, typed="", shown=None):
+    """A researcher who answers every card with ``option`` and ``typed``, counting the cards and
+    keeping in ``shown`` the data each card carried."""
 
-    def ask(question, options, recommended, why, **_):
+    def ask(question, options, recommended, why, **given):
         assert 2 <= len(options) <= 3  # the bound ``ctx.ask`` enforces
         cards.append([o.id for o in options])
+        if shown is not None:
+            shown.append(given.get("data"))
         return answered(
             ctx, option_id=option, label=option, text=typed, by="researcher", gate_id="g-test"
         )
@@ -357,12 +361,15 @@ def test_the_grouped_timing_card_makes_the_tiers_the_researchers(
     _dated(ctx, ws)
     if file_states:
         with_row(ws, "JobSat", time_claim={**row_of(ws, "JobSat")["time_claim"], "source": "file"})
-    cards = []
-    ctx.ask = _researcher(ctx, cards, option, typed)
+    cards, shown = [], []
+    ctx.ask = _researcher(ctx, cards, option, typed, shown)
     confirmations.ask_timing(ctx, ws)
     confirmations.ask_timing(ctx, ws)  # asked once
 
     assert len(cards) == 1
+    # the card carries every time it asks about as data, so an approval confirms what was shown
+    rows = {r["column"]: r["tier"] for r in shown[0]["rows"] if r["tier"] != "unknown"}
+    assert rows == {"WorkExp": "before", "JobSat": "after"}
     snapshot = build_snapshot(ws)
     for column, tier in (("WorkExp", remote_work), ("JobSat", "after")):
         record = ledger.in_force(ledger.held(ws), COLUMN_TIME, column)
@@ -370,6 +377,37 @@ def test_the_grouped_timing_card_makes_the_tiers_the_researchers(
         claim = snapshot.timeline.columns[column]
         assert (claim.source, claim.status, claim.value) == ("researcher", "confirmed", tier)
     assert snapshot.timeline.precedes("WorkExp", "JobSat") is (remote_work == "before")
+
+
+@pytest.mark.parametrize(
+    ("by", "theirs"),
+    [("researcher", True), ("agent", False)],  # True: the positive control
+)
+def test_times_a_send_back_note_sets_are_the_researchers_only_when_they_sent_it(state, by, theirs):
+    """S4: the time lines of a note sent back at the stage review, a numbered line and a group
+    line included, are the researcher's answer citing their gate; any other line is not read. A
+    request of the note made only of times so written is done; any other stays open."""
+    ctx, ws = state
+    _dated(ctx, ws)
+    note = "1) WorkExp: after\n2) unknown: JobSat\n3) Please also shorten the summary."
+    made = requests.add(ws, requests.split(note), "dataset")
+    answer = answered(ctx, option_id="other", label="other", text=note, by=by, gate_id="g-review")
+
+    assert confirmations.read_note_times(ws, note, answer) is theirs
+
+    states = {r["id"]: r["state"] for r in requests.held(ws)}
+    times_done = requests.DONE if theirs else requests.OPEN
+    assert [states[r["id"]] for r in made] == [times_done, times_done, requests.OPEN]
+
+    for column, tier in (("WorkExp", "after"), ("JobSat", "unknown")):
+        record = researcher_answer(ledger.held(ws), COLUMN_TIME, column)
+        assert (
+            record is not None and (record.status, record.value) == ("confirmed", tier)
+        ) is theirs
+        assert (record is not None and record.answer_ref == "gate:g-review") is theirs
+    # a tier they set places the column; an unknown places nothing
+    claim = build_snapshot(ws).timeline.columns["WorkExp"]
+    assert (claim.source == "researcher" and claim.value == "after") is theirs
 
 
 @pytest.mark.parametrize(("agrees", "shown"), [(True, "before"), (False, "unknown")])

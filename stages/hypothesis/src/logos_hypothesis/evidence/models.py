@@ -418,13 +418,18 @@ class Effect(_Record):
     value: float | None = None
     ci_low: float | None = None
     ci_high: float | None = None
-    #: What happens to the outcome as the study measured it when the exposure rises or is present.
+    #: What happens to the outcome as the study measured it when ``exposure_text`` rises or is
+    #: present.
     direction: Direction
     quote: str  # every number above appears in it
     #: The study's own words for the exposure and the outcome of this result, from the abstract.
     #: Empty on an effect stored before the fields existed, and left out then.
     exposure_text: str = Field("", exclude_if=lambda text: not text)
     outcome_text: str = Field("", exclude_if=lambda text: not text)
+    #: True when ``exposure_text`` names the low end, the absence or the failure of the exposure
+    #: concept ("low grades", "failing a course" for grades), so the concept rises as it falls.
+    #: Left out when false.
+    exposure_low_end: bool = Field(False, exclude_if=lambda low: not low)
     kind: EffectKind | None = Field(None, exclude_if=lambda kind: kind is None)
     #: The column of the exposure concept that measures ``exposure_text``; None when none does.
     exposure_column: str | None = Field(None, exclude_if=lambda column: column is None)
@@ -446,16 +451,26 @@ class Effect(_Record):
 _OPPOSITE: dict[str, Direction] = {"positive": "negative", "negative": "positive"}
 
 
-def direction_std(effect: Effect) -> Direction | None:
-    """The direction of an effect read on the good side of its outcome, so that fewer deaths and
-    better recovery count the same way: positive means the exposure goes with a better outcome.
-    A descriptive result relates nothing, so it has none. Without a good side the direction stays
-    as the study measured it."""
-    if effect.kind == "descriptive":
-        return None
-    if effect.outcome_good == "down":
+def concept_direction(effect: Effect) -> Direction:
+    """What happens to the outcome as the exposure concept rises: the study's direction, turned
+    over when the study words the exposure as its low end."""
+    if effect.exposure_low_end:
         return _OPPOSITE.get(effect.direction, effect.direction)
     return effect.direction
+
+
+def direction_std(effect: Effect) -> Direction | None:
+    """The direction of an effect read on the good side of its outcome as the exposure concept
+    rises, so that fewer deaths and better recovery count the same way, and "low grades raise
+    dropout" counts as "higher grades lower it": positive means the exposure goes with a better
+    outcome. A descriptive result relates nothing, so it has none. Without a good side the
+    direction stays as the concept direction."""
+    if effect.kind == "descriptive":
+        return None
+    direction = concept_direction(effect)
+    if effect.outcome_good == "down":
+        return _OPPOSITE.get(direction, direction)
+    return direction
 
 
 class Card(_Record):

@@ -612,7 +612,11 @@ def finding_markdown(
     shared = frozenset(set.intersection(*texts)) if len(texts) > 1 else frozenset()
     lines = [_t("f_title", language), ""]
     if findings:
-        lines += [_t("f_intro", language), "", _t("f_key_head", language), ""]
+        # the confirmation rows "set aside before any result was seen" hold only for a finding
+        # that is not exploratory: rows an earlier run opened, or every row, are not fresh
+        fresh = not any(f.claim == "exploratory" for f in findings)
+        intro = "f_intro" if fresh else "f_intro_exploratory"
+        lines += [_t(intro, language), "", _t("f_key_head", language), ""]
         lines += [
             _key_line(bundle, f, items.get(f.hypothesis_id) or {}, language) for f in findings
         ]

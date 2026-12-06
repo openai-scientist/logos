@@ -105,6 +105,11 @@ Rules, all checked by code:
 - direction is read for the exposure as it rises or is present, never for its fall. When the
   abstract words the exposure as a fall ("a decline of 1 session was associated with higher SBP"),
   give the opposite direction ("negative": the outcome falls when the exposure rises).
+- exposure_low_end is true when exposure_text names the low end, the absence or the failure of
+  the task's exposure concept ("low grades" or "failing a course" for a concept of grades, "no
+  exercise" for one of exercise), so the concept rises as exposure_text falls. direction stays
+  the one of exposure_text as the abstract words it; code turns it over for the concept. Leave it
+  false when exposure_text is the concept itself or its high end.
 - value, ci_low and ci_high are numbers that appear in that effect's quote. If the quote says
   "decreased by 0.3", the value may be -0.3. Leave a number null when the abstract does not give it.
 - value is the effect itself, never a sample size, a year or a p-value. ci_low is not above

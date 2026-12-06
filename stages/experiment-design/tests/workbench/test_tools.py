@@ -481,6 +481,8 @@ def test_the_set_a_researcher_approved_at_an_earlier_lock_is_the_main_set_of_a_r
     with bound_workspace(ws):
         taken = ledger.earlier_answers(ctx, hypotheses_of(ws))
         assert [(r.subject, r.value) for r in taken] == [("H1", approved)]
+        # the id names this run's hypothesis, as the subject does
+        assert [r.id for r in taken] == ["adjustment_set:H1#sel@run-earlier-0001"]
         held = [*ws.get(ledger.OBJECT), *(r.model_dump(mode="json") for r in taken)]
         ws.put(ledger.OBJECT, held, Actor.code)
         from logos_experiment_design.workbench import build

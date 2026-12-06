@@ -35,7 +35,7 @@ from logos_engine import typed_words
 from logos_engine.answering import under_answer
 from logos_engine.ask_text import with_background
 from logos_engine.context import AskOption, RunContext
-from logos_engine.harness import Actor, Workspace, owed
+from logos_engine.harness import Actor, Workspace, owed, requests
 from logos_engine.harness.loop import wait_for_derived
 from logos_engine.harness.permissions import policy_for
 from logos_engine.i18n import add_words
@@ -445,13 +445,51 @@ def snapshot(ws: Workspace) -> list[Confirmation]:
     return [Confirmation.model_validate(a) for a in recorded(ws)["answers"]]
 
 
+#: What an answer about a suspect code, a time or the 0s of the outcome says, as the card prints it.
+_CODE_SAID = {CODE_MISSING: "read as missing", CODE_KEEP: "kept as a real value"}
+_TIME_SAID = {
+    "before": "recorded before the exposure",
+    "concurrent": "recorded at the same time as the exposure",
+    "after": "recorded after the exposure",
+    "unknown": "when it was recorded is not known",
+}
+_FLOOR_SAID = {
+    outcome_floor.KEEP: "the 0s are real lowest values",
+    outcome_floor.EXCLUDE: "the 0s are values nobody measured",
+}
+
+
+def _said(kind: str, answer: dict[str, Any]) -> str:
+    """What the researcher answered, in the words the card prints; empty for an answer it cannot
+    state."""
+    if kind == CODE_KIND:
+        values = answer.get("values") or {}
+        return "; ".join(f"{v} {_CODE_SAID.get(s, s)}" for v, s in values.items())
+    if kind == TIME_KIND:
+        return _TIME_SAID.get(str(answer.get("tier")), "")
+    if kind == outcome_floor.KIND:
+        return _FLOOR_SAID.get(str(answer.get("status")), "")
+    if kind == "na_word":
+        return f'"{answer.get("word")}" means no answer' if answer.get("word") else ""
+    if kind == "key_meaning":
+        return str(answer.get("meaning") or "")
+    if answer.get("status") == "not_ordered":
+        return "the labels have no order"
+    labels = [x["label"] if isinstance(x, dict) else str(x) for x in answer.get("labels") or []]
+    return " < ".join(labels)
+
+
 def lines(ws: Workspace) -> list[str]:
-    """One line per answer for the data card, naming an answer an earlier run gave."""
+    """One line per answer for the data card, with what it says, naming an answer an earlier run
+    gave."""
     out = []
     for a in snapshot(ws):
         run = f" (run {a.from_run_id})" if a.from_run_id else ""
         where = f"confirmed at an earlier run on the same file{run}, {a.at}" if a.earlier else a.at
-        out.append(f"- {a.kind.replace('_', ' ')} of {a.column}: {where}")
+        said = _said(a.kind, a.answer if isinstance(a.answer, dict) else {})
+        out.append(
+            f"- {a.kind.replace('_', ' ')} of {a.column}: {f'{said} ({where})' if said else where}"
+        )
     out += [
         f"- {a['kind'].replace('_', ' ')} of {a['column']}: kept as an assumption of an auto run, "
         f"{a['at']}; the researcher has not confirmed it"
@@ -1173,6 +1211,27 @@ def _time_groups(items: list[dict[str, Any]]) -> list[str]:
     ]
 
 
+def time_data(items: list[dict[str, Any]], exposure: str | None) -> dict[str, Any]:
+    """The times a card asks about, as data beside its words: each column with the time the stage
+    proposes and the passage it rests on. The words of a card are cut to the length of a gate, so
+    the columns an approval confirms travel whole here."""
+    return {
+        "kind": TIME_KIND,
+        "reference": exposure or "",
+        "rows": [
+            {
+                "column": i["column"],
+                "tier": i["tier"],
+                "end": i["end"],
+                "quote": i["quote"],
+                "locator": i["locator"],
+                "agrees": i["agrees"],
+            }
+            for i in items
+        ],
+    }
+
+
 def _time_question(items: list[dict[str, Any]], exposure: str | None) -> str:
     """The card when the agent wrote no question: the tiers in groups with the passages they rest
     on, and how to type an answer. It states no fact beyond the groups."""
@@ -1296,20 +1355,47 @@ def _without_column(word: str, columns: set[str]) -> str:
     return word
 
 
+#: A list mark or number before a typed line ("2) ", "- "), which is not part of the line.
+_LINE_MARK = re.compile(r"^\s*(?:[-*\u2022]|\(?\d{1,2}[.)])\s*")
+
+
+def _group_times(name: str, word: str, columns: set[str]) -> dict[str, str] | None:
+    """A ``time: column, column`` line: the time for each column it lists, or None when the part
+    before the colon is not a time word alone. Every listed name must be a column of the timeline,
+    so a list that names something else is not read as a group."""
+    said = typed_words.canonical(typed_words.TIMES, name)
+    if said is None:
+        return None
+    listed = [c.strip().rstrip(".") for c in word.split(",") if c.strip().rstrip(".")]
+    if not listed or any(c not in columns for c in listed):
+        return None
+    return dict.fromkeys(listed, said)
+
+
 def _typed_times(text: str, columns: set[str]) -> tuple[dict[str, str], list[str]]:
-    """The exceptions the researcher typed (``column: word`` split at ``;`` or a new line), read
-    one line at a time against ``columns``: the times of the lines that are valid and, for every
-    line, the decided line that says it was applied or why it was not read. A line that is not
-    valid never voids the others."""
+    """The exceptions the researcher typed (``column: word``, or ``word: column, column`` for
+    several columns of one time, split at ``;`` or a new line), read one line at a time against
+    ``columns``: the times of the lines that are valid and, for every line, the decided line that
+    says it was applied or why it was not read. A line that is not valid never voids the
+    others."""
     found: dict[str, str] = {}
     echoes: list[str] = []
-    for part in (p.strip() for p in re.split(r"[;\n]", text)):
+    for part in (_LINE_MARK.sub("", p).strip() for p in re.split(r"[;\n]", text)):
         if not part:
             continue
         name, sep, word = part.partition(":")
         if not sep:
             name, sep, word = part.partition("=")
         name = name.strip()
+        group = _group_times(name, word, columns) if sep and name not in columns else None
+        if group:
+            found.update(group)
+            said_word = next(iter(group.values()))
+            echoes.append(
+                f'{typed_words.ECHO_HEAD}{part}"{typed_words.ECHO_TIME_APPLIED}'
+                f"{', '.join(group)} {said_word}."
+            )
+            continue
         said = (
             typed_words.canonical(typed_words.TIMES, _without_column(word, columns))
             if sep
@@ -1378,6 +1464,100 @@ def _apply_times(
     if kept:
         grouped = {"tiers": kept, "edited": edited}
         _apply(ws, {"kind": TIME_KIND, "column": next(iter(kept)), "answer": grouped}, answer)
+
+
+def note_time_lines(text: str, columns: set[str]) -> str:
+    """The lines of a free note that are written as times: ``column: word`` or
+    ``word: column, column``. The rest of the note is about other things and is not echoed as a
+    timing line that was not read."""
+    kept = []
+    for raw in re.split(r"[;\n]", text):
+        part = _LINE_MARK.sub("", raw).strip()
+        name, sep, word = part.partition(":")
+        if not sep:
+            name, sep, word = part.partition("=")
+        name = name.strip()
+        if sep and (name in columns or _group_times(name, word, columns) is not None):
+            kept.append(part)
+    return "\n".join(kept)
+
+
+def read_note_times(ws: Workspace, note: str, answer: Any) -> bool:
+    """The times the researcher set in a send-back note, read as the typed lines of the timing
+    card are (``_typed_times``) and written as their answer, citing the gate they answered: the
+    time of each column, a time other than the one proposed replacing it. Each line written as a
+    time is echoed as applied or not read. A note with no such line, or an answer that is not the
+    researcher's, changes nothing. True when a time was written."""
+    timeline = derived.timeline_of(ws)
+    if timeline is None or answer is None or answer.by != "researcher":
+        return False
+    exposure = time_reading.anchors(ws)[0]
+    keys = {r["column"] for r in dictionary_of(ws) if r.get("role") == "key"}
+    columns = {c for c in timeline.columns if c not in keys and c != exposure}
+    lines = note_time_lines(note, columns)
+    if not lines:
+        return False
+    given, echoes = _typed_times(lines, columns)
+    for line in echoes:
+        ws.note_decided(line)
+    if not given:
+        return False
+    proposed = {
+        c: str(timeline.columns[c].value) if timeline.columns[c].value in TIME_TIERS else "unknown"
+        for c in given
+    }
+    edited = sorted(c for c, w in given.items() if w != proposed[c])
+    now = datetime.now(UTC).date().isoformat()
+    with under_answer(answer.ref("timing")):
+        # every time here is one the researcher wrote, so each is kept as theirs, ``unknown`` too
+        _apply(
+            ws,
+            {
+                "kind": TIME_KIND,
+                "column": next(iter(given)),
+                "answer": {"tiers": given, "edited": edited},
+            },
+            answer,
+        )
+        _record(ws, _time_records(given), now, earlier=False, answer=answer)
+    _close_time_requests(ws, columns, given)
+    return True
+
+
+#: What a request of the note that only set times was done by, as the researcher reads it.
+SET_BY_NOTE = "the times your note set, recorded as your answer"
+
+
+def _line_times(part: str, columns: set[str]) -> dict[str, str] | None:
+    """The times one typed line sets (``column: word`` or ``word: column, column``); None when the
+    line is not read as times."""
+    name, sep, word = part.partition(":")
+    if not sep:
+        name, sep, word = part.partition("=")
+    name = name.strip()
+    if not sep:
+        return None
+    if name not in columns:
+        return _group_times(name, word, columns)
+    said = typed_words.canonical(typed_words.TIMES, _without_column(word, columns))
+    return {name: said} if said is not None else None
+
+
+def _close_time_requests(ws: Workspace, columns: set[str], given: dict[str, str]) -> None:
+    """Close as done each open request of the note whose every line is a time code has just
+    written as the researcher's: its record is the proof, and the agent has no tool that sets
+    their times. A request with any other line stays open for the agent."""
+    for request in requests.open_of(ws):
+        parts = [
+            p
+            for p in (_LINE_MARK.sub("", x).strip() for x in re.split(r"[;\n]", request["quote"]))
+            if p
+        ]
+        read = [_line_times(p, columns) for p in parts]
+        if parts and all(
+            t is not None and all(given.get(c) == w for c, w in t.items()) for t in read
+        ):
+            requests.close(ws, request["id"], SET_BY_NOTE)
 
 
 def _time_records(given: dict[str, str]) -> list[dict[str, Any]]:
@@ -1562,8 +1742,8 @@ def _decide_times(
         if open_:
             said.append(f"no document passage dates {short_list(open_)}, so the time stays a limit")
         ws.note_decided(
-            f"Timing: {'; '.join(said)}. To set a time yourself, name the column and before, "
-            "concurrent, after or unknown in your note."
+            f"Timing: {'; '.join(said)}. To set a time yourself, write a line in your note such as "
+            '"Column: before" (or concurrent, after, unknown), or "before: Column A, Column B".'
         )
     return rest, owed_items
 
@@ -1651,6 +1831,7 @@ def _ask_times(
             header=TIME_HEADER,
             action=TIME_ACTION,
             counted=False,  # code asks it, not the agent, so it spends none of the agent's asks
+            data=time_data(members, exposure),
             **agent_words(ws, said, "\n".join(_time_line(i) for i in members)),
         )
         for question, options, default, members, why in cards

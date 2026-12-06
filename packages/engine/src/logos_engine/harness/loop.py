@@ -267,8 +267,9 @@ _edits: ContextVar[frozenset[str]] = ContextVar("harness_edit_tools", default=fr
 
 def revision_tools() -> list[Tool[Any]]:
     """The tools of ``current_tools`` a revision needs, and no more: the tools that record or
-    edit (every group but reading, computing, spending, accepting and unsealing), the closing of a
-    request, and the look at an object. Each tool the agent is offered costs its schema in every
+    edit (every group but reading, computing, spending, accepting and unsealing, and a reading or
+    computing tool that changes the workspace), the closing of a request, and the look at an
+    object. Each tool the agent is offered costs its schema in every
     turn, so a revision that answers requests is not offered the rest."""
     keep = _edits.get() | {"answer_request", "read_object"}
     return [t for t in current_tools() if t.name in keep]
@@ -302,7 +303,12 @@ def bound_tools(spec: "HarnessSpec", pipeline: ActionPipeline) -> Iterator[None]
     )
     edits = _edits.set(
         frozenset(
-            ht.tool.name for ht in spec.tools if action_of(spec, ht.action).group not in _NOT_EDITS
+            ht.tool.name
+            for ht in spec.tools
+            if (group := action_of(spec, ht.action).group) not in _NOT_EDITS
+            # a tool that puts a question to the researcher and records the answer is a reading
+            # by its group, yet it is how a request about timing or a code gets done
+            or (group is ActionGroup.read_compute and ht.tool.mutates)
         )
     )
     try:

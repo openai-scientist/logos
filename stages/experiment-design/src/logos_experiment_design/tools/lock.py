@@ -300,11 +300,23 @@ def _covariates(ws: Workspace, hid: str) -> list[str]:
     return list((mapping(ws, "programs").get(hid) or {}).get("covariates") or [])
 
 
+def _reads_every_row(ws: Workspace) -> bool:
+    """Whether the locked programs read every row of the file, the reserve included: the plan
+    chose no confirmation part and its programs were not built to read the confirmation part."""
+    if split_kind(ws) != ALL_ROWS:
+        return False
+    # the programs were built before the choice and keep the rows they read
+    reads = {str(p.get("rows") or "") for p in mapping(ws, "programs").values()}
+    return reads != {"confirmation"}
+
+
 def _split_words(ws: Workspace) -> str:
     split = split_of(ws)
     fractions = split.get("fractions") or {}
     lang = ws.ctx.language
     if split_kind(ws) == ALL_ROWS:
+        if not _reads_every_row(ws):
+            return say("split_all_rows_confirmation", lang)
         return say("split_all_rows", lang)
     if not fractions:
         return say("split_none", lang)
@@ -706,7 +718,9 @@ def partition_lines(ws: Workspace) -> list[str]:
     else:
         lines = [say("partition_sealed", lang)]
     if reserve := part_rows(ws, "reserve"):
-        lines.append(say("partition_reserve", lang, n=reserve))
+        # a plan on every row reads the reserve too: it is not kept apart for a later confirmation
+        key = "partition_reserve_read" if _reads_every_row(ws) else "partition_reserve"
+        lines.append(say(key, lang, n=reserve))
     return lines
 
 
@@ -1049,8 +1063,8 @@ def object_to_lock(_ctx: RunContext, _args: Any, chosen: str) -> dict[str, Any] 
             answer_ref=answer_ref(),
         )
         return {
-            "next": "the researcher chose to lock this plan as exploratory, with every row and no "
-            "confirmatory claim; call lock_plan again, which asks them to lock it"
+            "next": "the researcher chose to lock this plan as exploratory, with no confirmatory "
+            "claim; call lock_plan again, which asks them to lock it"
         }
     if chosen != OBJECT:
         return None

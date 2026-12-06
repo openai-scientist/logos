@@ -457,7 +457,7 @@ async def ask_stage_review(
     policy_chosen: bool = False,
     summary: Callable[[Workspace], list[str]] | None = None,
     on_accepted: Callable[[Workspace], None] | None = None,
-    on_note: Callable[[Workspace, str], None] | None = None,
+    on_note: Callable[[Workspace, str, Answer], None] | None = None,
     header: str = "",
     reads: Sequence[str] = (),
     once: bool = False,
@@ -503,7 +503,7 @@ async def ask_stage_review(
     state.stage_review = review
     forced = False  # the one extra round after an accept over an open request
     from_note: list[str] = []  # the ids of the requests the last note made
-    # set when a revision ran out of budget with requests open: the question comes again once,
+    # set when a revision ended with requests open: the question comes again once,
     # so the researcher reads what was done and what was not before the stage goes on
     asked_again = reasked = False
     revised_note = ""  # the note the last revision acted on
@@ -693,7 +693,7 @@ async def ask_stage_review(
         journal.save()
         if on_note is not None and note not in (_OPEN_REQUESTS, _NO_NOTE):
             # the researcher's own words, read by code before the agent revises
-            await asyncio.to_thread(on_note, ws, note)
+            await asyncio.to_thread(on_note, ws, note, answer)
             journal.save()
         if last:
             # a note at the last round has no revision: its requests are closed as not done

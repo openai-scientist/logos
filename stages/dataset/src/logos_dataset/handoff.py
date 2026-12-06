@@ -63,7 +63,7 @@ from logos_dataset.derived import (
     verdict,
 )
 from logos_dataset.figure import flow_svg
-from logos_dataset.finding_text import with_zero_answer
+from logos_dataset.finding_text import with_code_answer, with_zero_answer
 from logos_dataset.jsonsafe import to_jsonable
 from logos_dataset.sensitive import marks_of
 from logos_dataset.tools.data_source import DATA_SOURCE, uploaded
@@ -75,6 +75,7 @@ from logos_dataset.workspace import (
     PRIMARY,
     anomalies_of,
     card_shown,
+    code_answers,
     current_leads,
     dictionary_of,
     findings_of,
@@ -605,9 +606,16 @@ def _found_by_agent(
 
 def _findings_as_answered(ws: Workspace) -> list[dict[str, Any]]:
     """The findings with the closing sentence of a zero-outcome finding read from the researcher's
-    answer, so the card and the snapshot never say a 0 they excluded still counts as real."""
+    answer, so the card and the snapshot never say a 0 they excluded still counts as real, and a
+    suspect code with the reading they gave of it."""
     said = outcome_floor.answers(ws)
-    return [with_zero_answer(f, said.get((f["columns"] or [""])[0])) for f in findings_of(ws)]
+    codes = code_answers(ws)
+    return [
+        with_code_answer(
+            with_zero_answer(f, said.get((f["columns"] or [""])[0])), codes.get(f["id"])
+        )
+        for f in findings_of(ws)
+    ]
 
 
 def _audit_gaps(ws: Workspace) -> dict[str, str]:
@@ -742,6 +750,7 @@ def build_snapshot(ws: Workspace) -> DatasetSnapshot:
                 attributes or {},
                 pairs,
                 _standing_split(ws).get("arms"),
+                ws.get("plan_requirements") or [],
             )
         ],
         "data_checks": _data_checks(ws),
