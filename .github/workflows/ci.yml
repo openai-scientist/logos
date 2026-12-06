@@ -1,7 +1,8 @@
 name: CI
 
 # One workflow, six jobs: checks, plan, test (one per project the plan selects), images, bench and
-# gate. Every pull request into dev or main runs it; a push to dev or main runs every test.
+# gate. Every pull request into dev or main runs it; a push to dev or main runs the tests of what
+# it changed, and the nightly run every test.
 on:
   pull_request:
     branches: [dev, main]
@@ -62,7 +63,8 @@ jobs:
 
   plan:
     # A pull request tests what the branch can break (the feature tier: the import graph of the
-    # diff against the base, slow tests too); every other run tests every project. The recovery
+    # diff against the base, slow tests too); a push tests its own diff; the nightly and manual
+    # runs test every project. The recovery
     # bench runs when a pull request or a push changes the registry, the judge or the bench, and
     # on a manual run. Map: scripts/lanes.toml.
     name: plan
@@ -85,9 +87,14 @@ jobs:
         env:
           EVENT: ${{ github.event_name }}
           BASE: ${{ github.base_ref }}
+          BEFORE: ${{ github.event.before }}
         run: |
           if [ "$EVENT" = pull_request ]; then
             select="--base origin/$BASE --tier feature"
+          elif [ "$EVENT" = push ] && git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
+            # The pull request already tested this code; a push tests what it changed since the
+            # previous head, as a pull request does. The nightly and manual runs test everything.
+            select="--base $BEFORE --tier feature"
           else
             select="--full --tier critical"
           fi
