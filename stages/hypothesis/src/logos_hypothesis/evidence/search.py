@@ -99,6 +99,10 @@ def build_prisma(
         by_source[entry["source"]] = by_source.get(entry["source"], 0) + entry["hits"]
     excluded = [s for s in screening if not s["include"]]
     no_cell = sum(1 for s in screening if s["include"] and not kept_for(s)[0])
+    # a researcher's decision is stored last, and only where it differs from the screeners'
+    by_researcher = [
+        s for s in screening if (s.get("decisions") or [{}])[-1].get("screener") == "user"
+    ]
     return Prisma(
         identified=identified,
         duplicates_removed=max(identified - len(records), 0),
@@ -111,6 +115,8 @@ def build_prisma(
         identified_by_source=by_source,
         not_screened=len(left_out),
         not_screened_by_reason=dict(Counter(NotScreenedReason(n["reason"]) for n in left_out)),
+        excluded_by_researcher=sum(1 for s in by_researcher if not s["include"]),
+        included_by_researcher=sum(1 for s in by_researcher if s["include"]),
     )
 
 

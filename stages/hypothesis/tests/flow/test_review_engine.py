@@ -42,7 +42,13 @@ CASE = {
     "problem": {"text": "How does remote work relate to job satisfaction and pay of developers?"},
     "domains": ["software engineering"],
 }
-POLICY = {"presets": {"hypothesis": "autopilot"}, "presence": "present"}
+# Autopilot runs a content judgment by itself; the researcher still approves the set here, so the
+# runs below test the question that a researcher who asks to approve it is put.
+POLICY = {
+    "presets": {"hypothesis": "autopilot"},
+    "overrides": {SELECT_SET: "must_ask"},
+    "presence": "present",
+}
 # The search strings code composes from the concepts of PROTOCOL; the third round comes from a
 # term added to the exposure.
 ROUND_1 = "Remote work Job satisfaction"
@@ -558,6 +564,14 @@ async def gap_gate(h: EngineHarness, run: str) -> dict[str, Any]:
     skipped = await h.answer(run, first["gate_id"], action="answer", option_id="skip")
     assert skipped.status_code == 200, skipped.text
     gate = await next_gate(h, run, first)
+    # the researcher's checks of a round (screening, findings, certainty) come before the gaps;
+    # agreeing with one keeps what the screeners, the extractor and code decided
+    while GAP_QUESTION not in gate["prompt"] and "agree" in [
+        o["option_id"] for o in gate["options"]
+    ]:
+        agreed = await h.answer(run, gate["gate_id"], action="answer", option_id="agree")
+        assert agreed.status_code == 200, agreed.text
+        gate = await next_gate(h, run, gate)
     assert GAP_QUESTION in gate["prompt"]
     # the agent proposed G1, so its proposal is the first option and the recommended one
     assert [o["option_id"] for o in gate["options"]][:2] == ["proposal", "choose"]
@@ -676,8 +690,9 @@ async def test_light_run_publishes_four_artifacts_with_every_contract_item_green
         screening = files["literature_base.json"][1]["screening"]
         assert sum(1 for s in screening if len(s["decisions"]) >= 2) == 7
         assert (model.structured["second"], model.structured["third"]) == (1, 1)
-        # the question for the student's claim, the gaps, then the selection
-        assert h.platform.types().count("run.gate_opened") == 3
+        # the question for the student's claim, the researcher's checks of the round (screening,
+        # findings, certainty), the gaps, then the selection
+        assert h.platform.types().count("run.gate_opened") == 6
         assert [x.origin for x in artifact.hypotheses] == ["literature", "literature"]  # no claim
 
 

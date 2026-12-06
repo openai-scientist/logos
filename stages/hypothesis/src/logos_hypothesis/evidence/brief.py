@@ -45,6 +45,7 @@ from logos_hypothesis.evidence.evidence_map import (
     indirect_card_ids,
     prior_effect_range,
     refuted_effects,
+    set_aside_cards,
     size_exclusions,
 )
 from logos_hypothesis.falsification import sesoi_suggestion
@@ -211,7 +212,8 @@ def _refusal(ws: Workspace, args: WriteBriefArgs) -> str | None:
     cells = {(c["exposure"], c["outcome"]) for c in _cells(ws)}
     if not cells:
         return "the evidence map has no cell to brief; build the map first"
-    cards = {c["card_id"] for c in ws.get("cards") or []}
+    aside = set_aside_cards(ws)
+    cards = {c["card_id"] for c in ws.get("cards") or [] if c["card_id"] not in aside}
     columns = _concept_columns(ws)
     known = set(snapshot_view.dictionary(ws.get("snapshot") or {})) if ws.get("snapshot") else set()
     problems: list[str] = []
@@ -353,7 +355,8 @@ def check_brief(ws: Workspace) -> CheckResult:
     ]
     if missing:
         return CheckResult(False, "write the brief of these cells: " + ", ".join(missing))
-    cards = {c["card_id"] for c in ws.get("cards") or []}
+    aside = set_aside_cards(ws)
+    cards = {c["card_id"] for c in ws.get("cards") or [] if c["card_id"] not in aside}
     gone = sorted(
         {
             c

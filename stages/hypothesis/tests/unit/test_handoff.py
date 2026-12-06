@@ -829,3 +829,73 @@ def test_a_card_that_states_a_theory_carries_it_and_the_hypotheses_drawn_on_it_n
     assert drawn and all(h.theory_refs == [first.card_id] for h in drawn)
     others = [h for h in build_hypotheses(ws).hypotheses if first.card_id not in h.evidence_refs]
     assert all(h.theory_refs == [] for h in others)
+
+
+class _Asked:
+    """A run context that answers each check with ``answers`` in turn."""
+
+    def __init__(self, *answers: Answer):
+        self.settings = HypothesisSettings()
+        self.request = None
+        self.answers = list(answers)
+        self.data: list[dict[str, Any]] = []
+
+    async def ask_async(self, question, options, recommended, why, **kwargs):
+        del question, options, recommended, why
+        self.data.append(kwargs["data"])
+        return self.answers.pop(0)
+
+
+def _check(option: str, by: str, gate: str, text: str = "", **params: Any) -> Answer:
+    return Answer(option_id=option, label=option, text=text, by=by, gate_id=gate, params=params)
+
+
+@pytest.mark.parametrize("by", ["researcher", "agent"])
+def test_only_the_researchers_checks_change_the_literature_base(by):
+    """The literature base experiment design reads carries the researcher's checks: a record
+    they kept against the screener, a card whose findings they set aside and a downgrade they
+    lifted with a reason. The same marks in an answer that is not theirs change nothing."""
+    import asyncio
+
+    from logos_hypothesis.evidence import researcher_checks
+
+    ws = workspace()
+    ctx = _Asked(
+        _check("change", by, "screen", reversed=["p-3", "p-unknown"]),
+        _check("change", by, "findings", "the quote says the opposite", set_aside=["card-p-2"]),
+        _check("change", by, "certainty", "one study is enough here", lifted=[]),
+    )
+    sides = [OutcomeSide(outcome="satisfaction", good="up"), OutcomeSide(outcome="pay", good="up")]
+    with bound_workspace(ws):
+        asyncio.run(researcher_checks.screening_check(ctx, ws, ["p-1", "p-2", "p-3"]))
+        asyncio.run(researcher_checks.findings_check(ctx, ws, ["card-p-1", "card-p-2"]))
+        _build_map_tool(
+            SimpleNamespace(settings=HypothesisSettings()), BuildMapArgs(outcome_sides=sides)
+        )
+        rows = researcher_checks.certainty_rows(ws)
+        imprecision = next(r["id"] for r in rows if r["domain"] == "imprecision")
+        ctx.answers[0] = ctx.answers[0].model_copy(update={"params": {"lifted": [imprecision]}})
+        asyncio.run(researcher_checks.certainty_check(ctx, ws))
+        _build_map_tool(SimpleNamespace(settings=HypothesisSettings()), BuildMapArgs())
+    base = build_literature_base(ws)
+    screening = {s["record_id"]: s for s in base.screening}
+    cards = {c["card_id"]: c for c in base.evidence_cards}
+    cell = next(c for c in base.evidence_map["cells"] if c["outcome"] == "satisfaction")
+    assert [r["id"] for r in ctx.data[0]["rows"]] == ["p-1", "p-2", "p-3"]
+    if by == "agent":
+        assert screening["p-3"]["include"] is False
+        assert "included_by_researcher" not in base.prisma_flow
+        assert "set_aside_by_researcher" not in cards["card-p-2"]
+        assert cell["card_ids"] == ["card-p-1", "card-p-2"]
+        assert "certainty_lifted" not in cell
+        return
+    assert screening["p-3"]["include"] is True
+    assert screening["p-3"]["decisions"][-1]["screener"] == "user"
+    assert base.prisma_flow["included_by_researcher"] == 1
+    assert cards["card-p-2"]["set_aside_by_researcher"] == "the quote says the opposite"
+    assert cell["card_ids"] == ["card-p-1"]
+    assert cell["certainty_lifted"] == [
+        {"reason": next(r["reason"] for r in rows if r["id"] == imprecision),
+         "note": "one study is enough here"}
+    ]  # fmt: skip
+    assert not any(r.startswith("imprecision") for r in cell["certainty_reasons"])

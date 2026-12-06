@@ -51,7 +51,12 @@ from logos_hypothesis import (
 )
 from logos_hypothesis.evidence import brief, findings, synthesis
 from logos_hypothesis.evidence.concept import CONCEPT_MATCH
-from logos_hypothesis.evidence.evidence_map import literature_summary, placed_effects, thin_cells
+from logos_hypothesis.evidence.evidence_map import (
+    literature_summary,
+    placed_effects,
+    set_aside_cards,
+    thin_cells,
+)
 from logos_hypothesis.evidence.models import (
     Card,
     EvidenceMap,
@@ -614,7 +619,16 @@ def build_literature_base(ws: Workspace) -> LiteratureBase:
     records = ws.get("records") or []
     screening = ws.get("screening") or []
     included = {s["record_id"] for s in screening if s["include"]}
-    cards = [{**c, "reference_key": c["record_id"]} for c in cards_with_support(ws)]
+    aside = set_aside_cards(ws)
+    # a card whose findings the researcher set aside stays in the base, marked with their note
+    cards = [
+        {
+            **c,
+            "reference_key": c["record_id"],
+            **({"set_aside_by_researcher": aside[c["card_id"]]} if c["card_id"] in aside else {}),
+        }
+        for c in cards_with_support(ws)
+    ]
     cited = [Record.model_validate(r) for r in records if r["record_id"] in included]
     return LiteratureBase(
         id=LITERATURE_BASE_ID,

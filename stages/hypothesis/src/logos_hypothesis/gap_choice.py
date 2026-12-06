@@ -25,7 +25,15 @@ from logos_engine.harness.permissions import policy_for
 from logos_engine.harness.questions import owed
 from pydantic import BaseModel, Field
 
-from logos_hypothesis import earlier, gaps, hypotheses, ledger, live_events, snapshot_view, time_order
+from logos_hypothesis import (
+    earlier,
+    gaps,
+    hypotheses,
+    ledger,
+    live_events,
+    snapshot_view,
+    time_order,
+)
 from logos_hypothesis.checkpoints import CHECKPOINTS
 from logos_hypothesis.evidence.models import Protocol
 from logos_hypothesis.framing import RULE, frame, nonce_for
@@ -44,10 +52,7 @@ _OPTIONS = [
 _ASKED = AskOption(id=QUESTION, label="Work on every gap my question asks about")
 #: Offered, and recommended, when the agent proposed the gaps.
 _PROPOSED = AskOption(id=PROPOSAL, label="Work on the gaps the agent proposes")
-_WHY = (
-    "The gaps are ranked by code. The hypotheses are proposed only for the gaps you choose; the "
-    "run never waits for a choice."
-)
+_WHY = "The gaps are ranked by code. The hypotheses are proposed only for the gaps you choose."
 #: The most gaps the question lists; the rest are counted.
 _SHOWN = 12
 #: The most cards and records the model reads for one gap, and the most column names.

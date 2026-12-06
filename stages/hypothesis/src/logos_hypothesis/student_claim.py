@@ -60,9 +60,15 @@ _OPTIONS = [
     AskOption(id=STATE, label="State a claim"),
     AskOption(id=SKIP, label="Skip: let the review propose the claims"),
 ]
+#: In light mode the run waits for this answer, so the words say what the answer fixes, not that
+#: nothing waits.
 _WHY = (
-    "A claim stated before the review is fixed in advance. You may skip it; the run never waits "
-    "for a claim."
+    "A claim stated before the review is fixed in advance and tested as stated. You may skip it "
+    "and let the review propose the claims."
+)
+#: The proposal offers no skip: approving, a direction or the researcher's own words.
+_PROPOSED_WHY = (
+    "A hypothesis you approve now is fixed in advance, before the review, and tested as stated."
 )
 #: The three parts of the question in the student's words: the topic, the question and why it
 #: matters. The answer is free text, so code checks only that each part is there.
@@ -380,11 +386,15 @@ def _other_directions(direction: str) -> list[str]:
 def proposal_ask(draft: ClaimDraft) -> tuple[str, list[AskOption]]:
     """The question that proposes the claim in the student's words, and its options: yes, then the
     other directions. A typed answer is another hypothesis of the student's own."""
+    flip = {"> 0": "< 0", "< 0": "> 0"}.get(draft.direction)
     others = [
         (
             d,
             _DIRECTION_LABELS[d],
+            # the opposite only of a proposal with a direction; beside "goes with", one direction
             f"Tests the opposite: {DIRECTION_WORDS[d]}."
+            if d == flip
+            else f"Tests one direction: {DIRECTION_WORDS[d]}."
             if d in ("> 0", "< 0")
             else f"Tests {DIRECTION_WORDS[d]}.",
         )
@@ -546,7 +556,7 @@ def ask_claim(ctx: RunContext, ws: Workspace) -> None:
                 asked,
                 options,
                 options[0].id,
-                _WHY,
+                _PROPOSED_WHY,
                 counted=False,
                 yours=True,
                 header=PROPOSED_HEADER,
@@ -589,7 +599,7 @@ async def ask_claim_again(ctx: RunContext, ws: Workspace, before: str) -> None:
                 f"{before}\n{asked}" if before else asked,
                 options,
                 options[0].id,
-                _WHY,
+                _PROPOSED_WHY,
                 counted=False,
                 yours=True,
                 header=PROPOSED_HEADER,

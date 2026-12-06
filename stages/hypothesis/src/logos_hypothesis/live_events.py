@@ -63,7 +63,15 @@ def _citation(record: Any) -> str:
     if title:
         short = str(title).strip()
         return short[:52] + ("…" if len(short) > 52 else "")
-    return str(getattr(record, "record_id", None) or (record.get("record_id") if isinstance(record, dict) else "Paper"))
+    return str(
+        getattr(record, "record_id", None)
+        or (record.get("record_id") if isinstance(record, dict) else "Paper")
+    )
+
+
+def citation(record: Any) -> str:
+    """The short citation of a record ("Smith et al., 2020"), else its clipped title."""
+    return _citation(record)
 
 
 def _clip(text: str, limit: int = 120) -> str:
@@ -72,6 +80,51 @@ def _clip(text: str, limit: int = 120) -> str:
 
 
 # -- Search (stages 03-04) -----------------------------------------------------------------------
+
+
+def emit_protocol(ctx: Any, protocol: dict[str, Any]) -> None:
+    """Emit the stored protocol version as written, so the studio shows the real plan (also while
+    the researcher is asked to lock it). Sent again with ``locked`` once it is locked."""
+    peco = protocol.get("peco") or {}
+
+    def concepts(side: str) -> list[dict[str, Any]]:
+        return [
+            {
+                "key": str(item.get("key") or ""),
+                "label": str(item.get("label") or ""),
+                "columns": [str(c) for c in item.get("columns") or []],
+                "terms": [str(t) for t in item.get("terms") or []],
+            }
+            for item in protocol.get(side) or []
+            if isinstance(item, dict)
+        ]
+
+    payload: dict[str, Any] = {
+        "key": "protocol",
+        "scope": "stage-03",
+        "version": int(protocol.get("version") or 1),
+        "locked": bool(protocol.get("locked")),
+        "question": str(protocol.get("question") or ""),
+        "kind_of_person": str(peco.get("kind_of_person") or peco.get("population") or ""),
+        "stratum": str(peco.get("stratum") or ""),
+        "comparator": str(peco.get("comparator") or ""),
+        "exposures": concepts("exposures"),
+        "outcomes": concepts("outcomes"),
+        "inclusion": [str(r) for r in protocol.get("inclusion") or []],
+        "exclusion": [str(r) for r in protocol.get("exclusion") or []],
+        "year_min": int(protocol.get("year_min") or 0),
+        "sources": [str(s) for s in protocol.get("sources") or []],
+        "search_strings": [str(s) for s in protocol.get("search_strings") or []],
+        "lenses": [
+            {key: str(x.get(key) or "") for key in ("string", "cell", "why")}
+            for x in protocol.get("lenses") or []
+            if isinstance(x, dict)
+        ],
+        "amendment_reason": str(protocol.get("amendment_reason") or ""),
+    }
+    if isinstance(rule := protocol.get("stop_rule"), dict):
+        payload["stop_rule"] = {k: int(v) for k, v in rule.items() if isinstance(v, int)}
+    _emit(ctx, "search.protocol", payload)
 
 
 def emit_search_plan(
@@ -109,7 +162,12 @@ def emit_search_plan(
         {
             "key": f"strategy:{strategy_id}",
             "scope": "stage-03",
-            "strategy": {"id": strategy_id, "title": angle_label, "why": why, "sub_question_ids": []},
+            "strategy": {
+                "id": strategy_id,
+                "title": angle_label,
+                "why": why,
+                "sub_question_ids": [],
+            },
         },
     )
     _emit(
@@ -200,7 +258,10 @@ def emit_search_results(
             "unique": unique,
             "duplicates": duplicates,
             "files": [
-                {"name": "records.json", "detail": f"{unique} unique papers (round {round_number})"},
+                {
+                    "name": "records.json",
+                    "detail": f"{unique} unique papers (round {round_number})",
+                },
             ],
             "collected_at": datetime.now(UTC).isoformat(),
             "per_source": per_source,
@@ -227,7 +288,53 @@ def emit_screen_criteria(ctx: Any, protocol: Any, total: int) -> None:
     )
 
 
-def emit_screen_batch(ctx: Any, batch: list[Any], decisions: dict[str, list[Any]], title_ids: set[str]) -> None:
+def emit_screen_flow(ctx: Any, ws: Any) -> None:
+    """The PRISMA counts and the agreement of the screeners, as stored in the workspace."""
+    if ws is None:
+        return
+    prisma = dict(ws.get("prisma") or {})
+    screening = list(ws.get("screening") or [])
+    whom = [{d.get("screener") for d in s.get("decisions") or []} for s in screening]
+    _emit(
+        ctx,
+        "screen.flow",
+        {
+            "key": "flow",
+            "scope": "stage-05",
+            **{
+                k: int(prisma.get(k) or 0)
+                for k in (
+                    "identified",
+                    "duplicates_removed",
+                    "screened",
+                    "not_screened",
+                    "included",
+                    "excluded",
+                    "title_only",
+                    "excluded_by_researcher",
+                    "included_by_researcher",
+                )
+            },
+            "excluded_by_reason": {
+                str(k): int(v) for k, v in (prisma.get("excluded_by_reason") or {}).items()
+            },
+            "kappa": ws.get("kappa"),
+            "kappa_target": ws.get("screening_kappa_target"),
+            "screeners": int(ws.get("screening_screeners") or 1),
+            "checked_by_researcher": sum(
+                len(c.get("shown") or [])
+                for c in (ws.get("researcher_checks") or {}).get("screening") or []
+                if c.get("by") == "researcher"
+            ),
+            "dual_screened": sum(1 for w in whom if {"first", "second"} <= w),
+            "disagreements": sum(1 for w in whom if "third" in w),
+        },
+    )
+
+
+def emit_screen_batch(
+    ctx: Any, batch: list[Any], decisions: dict[str, list[Any]], title_ids: set[str]
+) -> None:
     for record in batch:
         ds = decisions.get(record.record_id) or []
         if not ds:
@@ -243,7 +350,8 @@ def emit_screen_batch(ctx: Any, batch: list[Any], decisions: dict[str, list[Any]
         purpose = str(getattr(last, "purpose", "") or "")
         cells = list(getattr(last, "cells", None) or [])
         reason = (
-            purpose or (f"Matches {', '.join(cells[:2])}" if cells else "Meets protocol inclusion criteria")
+            purpose
+            or (f"Matches {', '.join(cells[:2])}" if cells else "Meets protocol inclusion criteria")
             if included
             else (raw_reason or "Excluded by protocol criteria")
         )
@@ -265,6 +373,8 @@ def emit_screen_batch(ctx: Any, batch: list[Any], decisions: dict[str, list[Any]
                 "score": score,
                 "included": included,
                 "reason": reason,
+                # the researcher's own decision at a screening check, else the screeners'
+                **({"by": "researcher"} if getattr(last, "screener", "") == "user" else {}),
             },
         )
         if included:
@@ -301,7 +411,9 @@ def emit_screen_batch(ctx: Any, batch: list[Any], decisions: dict[str, list[Any]
                         "title": record.title,
                         "venue": venue,
                         "false_friend": "",
-                        "reason": raw_reason.replace("_", " ") if raw_reason else "Excluded by screening protocol",
+                        "reason": raw_reason.replace("_", " ")
+                        if raw_reason
+                        else "Excluded by screening protocol",
                         "decision": "rejected",
                     },
                 },
@@ -311,22 +423,36 @@ def emit_screen_batch(ctx: Any, batch: list[Any], decisions: dict[str, list[Any]
 # -- Read / Extract (stage 06) -------------------------------------------------------------------
 
 
-def emit_card_extracted(ctx: Any, card: Any, record: Any) -> None:
+#: What a reading may be for (``DeepRead.kind``).
+_READ_FOR = ("cell", "mechanism", "rival", "method", "hypothesis")
+
+
+def emit_card_extracted(
+    ctx: Any, card: Any, record: Any, check: str = "", check_note: str = ""
+) -> None:
     def _val(field: Any) -> str:
         return str(getattr(field, "value", None) or "").strip()
 
     def _quote(field: Any) -> str:
         return str(getattr(field, "quote", None) or "").strip()
 
-    data_parts = [p for p in [_val(card.population), _val(card.setting), _val(card.sample_size)] if p]
+    data_parts = [
+        p for p in [_val(card.population), _val(card.setting), _val(card.sample_size)] if p
+    ]
     effects = list(getattr(card, "effects", None) or [])
-    metrics = list(dict.fromkeys(str(e.measure).strip() for e in effects if getattr(e, "measure", None)))
+    metrics = list(
+        dict.fromkeys(str(e.measure).strip() for e in effects if getattr(e, "measure", None))
+    )
     findings_parts: list[str] = []
     finding_quotes: list[str] = []
     for e in effects[:4]:
         exp_t = str(getattr(e, "exposure_text", "") or getattr(e, "exposure", "")).replace("_", " ")
         out_t = str(getattr(e, "outcome_text", "") or getattr(e, "outcome", "")).replace("_", " ")
-        val_t = f" ({e.measure}: {e.value}{f' {e.unit}' if e.unit else ''})" if e.value is not None else ""
+        val_t = (
+            f" ({e.measure}: {e.value}{f' {e.unit}' if e.unit else ''})"
+            if e.value is not None
+            else ""
+        )
         findings_parts.append(f"{exp_t} → {out_t}: {e.direction}{val_t}")
         if getattr(e, "quote", None):
             finding_quotes.append(str(e.quote).strip())
@@ -336,12 +462,20 @@ def emit_card_extracted(ctx: Any, card: Any, record: Any) -> None:
         quotes["problem"] = [q]
     if q := _quote(card.design):
         quotes["method"] = [q]
-    data_quotes = [q for q in [_quote(card.population), _quote(card.setting), _quote(card.sample_size)] if q]
+    data_quotes = [
+        q for q in [_quote(card.population), _quote(card.setting), _quote(card.sample_size)] if q
+    ]
     if data_quotes:
         quotes["data"] = data_quotes
     if finding_quotes:
         quotes["findings"] = finding_quotes[:3]
 
+    # The agent's purpose is stored as "<kind>: <reason>"; it says why the card was read, not what
+    # the paper studies, so it is sent apart from the paper's problem.
+    purpose = str(getattr(card, "extraction_reason", "") or "").strip()
+    kind, _, why = purpose.partition(": ")
+    if kind not in _READ_FOR:
+        kind, why = "", purpose
     limitations = (
         "Read from abstract only (full text not inspected)."
         if getattr(card, "scope", "abstract") == "abstract"
@@ -351,15 +485,20 @@ def emit_card_extracted(ctx: Any, card: Any, record: Any) -> None:
         "id": card.card_id,
         "paper_id": card.record_id,
         "citation": _citation(record),
-        "title": getattr(record, "title", None) or (record.get("title") if isinstance(record, dict) else ""),
+        "title": getattr(record, "title", None)
+        or (record.get("title") if isinstance(record, dict) else ""),
         "evidence_scope": card.scope,
-        "problem": _val(card.theory) or str(getattr(card, "extraction_reason", "") or ""),
+        "problem": _val(card.theory),
         "method": _val(card.design),
         "data": "; ".join(data_parts),
         "metrics": ", ".join(metrics),
         "findings": "; ".join(findings_parts),
         "limitations": limitations,
         "quotes": quotes,
+        "read_for_kind": kind,
+        "read_for": why.strip(),
+        "check": check,
+        "check_note": check_note,
     }
     _emit(
         ctx,
@@ -382,6 +521,11 @@ def _concept_label(protocol: dict[str, Any] | None, side: str, key: str) -> str:
     return key.replace("_", " ")
 
 
+def concept_label(protocol: dict[str, Any] | None, side: str, key: str) -> str:
+    """The label of a concept of the protocol (``side`` is exposures or outcomes), else its key."""
+    return _concept_label(protocol, side, key)
+
+
 def emit_evidence_map(ctx: Any, ws: Any, evidence_map: Any) -> None:
     protocol = ws.get("protocol") if ws is not None else None
     cells = list(getattr(evidence_map, "cells", None) or [])
@@ -397,12 +541,15 @@ def emit_evidence_map(ctx: Any, ws: Any, evidence_map: Any) -> None:
         if card_ids:
             cluster_idx += 1
             cid = f"C{cluster_idx}"
-            dir_summary = ", ".join(f"{count} {direction}" for direction, count in dirs.items() if count)
+            dir_summary = ", ".join(
+                f"{count} {direction}" for direction, count in dirs.items() if count
+            )
+            studies = "study" if len(card_ids) == 1 else "studies"
             claim = (
-                f"{dir_summary} across {len(card_ids)} {'study' if len(card_ids) == 1 else 'studies'}"
+                f"{dir_summary} across {len(card_ids)} {studies}"
                 f"{f' (certainty: {certainty})' if certainty else ''}."
                 if dir_summary
-                else f"{len(card_ids)} {'study' if len(card_ids) == 1 else 'studies'} mapped to this pair."
+                else f"{len(card_ids)} {studies} mapped to this pair."
             )
             summary_parts.append(f"{exp_label} → {out_label}: {claim}")
             _emit(
@@ -416,6 +563,10 @@ def emit_evidence_map(ctx: Any, ws: Any, evidence_map: Any) -> None:
                         "title": f"{exp_label} → {out_label}",
                         "claim": claim,
                         "card_ids": card_ids,
+                        "cell": f"{cell.exposure} x {cell.outcome}",
+                        "certainty": certainty,
+                        "certainty_reasons": list(getattr(cell, "certainty_reasons", None) or []),
+                        "lifted": list(getattr(cell, "certainty_lifted", None) or []),
                     },
                 },
             )
@@ -431,10 +582,18 @@ def emit_evidence_map(ctx: Any, ws: Any, evidence_map: Any) -> None:
                         "tension": {
                             "id": tid,
                             "between": [cid, cid],
-                            "text": f"Studies on {exp_label} → {out_label} report opposite directions.",
+                            "text": (
+                                f"Studies on {exp_label} → {out_label} report opposite directions."
+                            ),
                             "sides": [
-                                {"claim": f"Positive direction ({dirs['positive']} studies)", "card_ids": card_ids},
-                                {"claim": f"Negative direction ({dirs['negative']} studies)", "card_ids": card_ids},
+                                {
+                                    "claim": f"Positive direction ({dirs['positive']} studies)",
+                                    "card_ids": card_ids,
+                                },
+                                {
+                                    "claim": f"Negative direction ({dirs['negative']} studies)",
+                                    "card_ids": card_ids,
+                                },
                             ],
                         },
                     },
@@ -462,7 +621,11 @@ def emit_gaps(ctx: Any, ws: Any, found: dict[str, Any]) -> None:
         exp_label = _concept_label(protocol, "exposures", str(gap.get("exposure") or ""))
         out_label = _concept_label(protocol, "outcomes", str(gap.get("outcome") or ""))
         reasons = [str(r).replace("_", " ") for r in (gap.get("reasons") or [])]
-        text = f"{exp_label} → {out_label}: {', '.join(reasons)}" if reasons else f"{exp_label} → {out_label}"
+        text = (
+            f"{exp_label} → {out_label}: {', '.join(reasons)}"
+            if reasons
+            else f"{exp_label} → {out_label}"
+        )
         from_cards = list(gap.get("card_ids") or [])
         _emit(
             ctx,
@@ -475,6 +638,7 @@ def emit_gaps(ctx: Any, ws: Any, found: dict[str, Any]) -> None:
                     "text": text,
                     "from": from_cards,
                     "sub_question_ids": [],
+                    "cell": f"{gap.get('exposure') or ''} x {gap.get('outcome') or ''}",
                 },
             },
         )
@@ -512,16 +676,11 @@ def emit_hypothesis_drafted(ctx: Any, ws: Any, stored: dict[str, Any]) -> None:
     estimand_text = ""
     if isinstance(estimand, dict):
         estimand_text = " · ".join(
-            str(v)
-            for k in ("contrast", "measure", "population")
-            if (v := estimand.get(k))
+            str(v) for k in ("contrast", "measure", "population") if (v := estimand.get(k))
         )
     contribution = str(stored.get("contribution_type") or "").replace("_", " ")
     rationale = str(
-        stored.get("mechanism")
-        or stored.get("direction_reason")
-        or stored.get("kind_reason")
-        or ""
+        stored.get("mechanism") or stored.get("direction_reason") or stored.get("kind_reason") or ""
     ).strip()
     _emit(
         ctx,
@@ -539,11 +698,19 @@ def emit_hypothesis_drafted(ctx: Any, ws: Any, stored: dict[str, Any]) -> None:
                 "estimand": estimand_text,
                 "method": str(stored.get("claim_type") or ""),
                 "sub_question": "",
-                "gap": f"{exp_label} → {out_label}" + (f" ({contribution})" if contribution else ""),
-                "novelty": str(stored.get("kind_reason") or contribution or "Grounded in the evidence map"),
+                "gap": f"{exp_label} → {out_label}"
+                + (f" ({contribution})" if contribution else ""),
+                "novelty": str(
+                    stored.get("kind_reason") or contribution or "Grounded in the evidence map"
+                ),
                 "rationale": rationale,
                 "falsify": falsify,
                 "evidence_refs": list(stored.get("card_ids") or []),
+                "cell": (
+                    f"{stored['exposure']} x {stored['outcome']}"
+                    if stored.get("exposure") and stored.get("outcome")
+                    else ""
+                ),
             },
         },
     )

@@ -87,6 +87,13 @@ class HypothesisSettings(BaseModel):
     #: states the agreement and this target. The Cochrane rapid-review guidance gives 0.8 as the
     #: example of good agreement.
     screening_kappa_target: float = Field(0.8, ge=-1, le=1)
+    #: Put the researcher's checks inside each round (``evidence/researcher_checks.py``): the
+    #: screening decisions two screeners disagreed on and, on the first check, a pilot sample of
+    #: kept and left-out records; each new card's findings against its quote; each downgrade of a
+    #: cell's certainty. Off, the round runs as before and no check is asked.
+    researcher_checks: bool = True
+    #: Kept and left-out records of the pilot sample on the first screening check, each.
+    screening_pilot_each: int = Field(5, ge=0)
     #: Records per screening call.
     screening_batch: int = Field(10, ge=1)
     #: Most records one search round screens. Code picks them in turn from the queries of the

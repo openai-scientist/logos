@@ -29,6 +29,8 @@ class ExclusionReason(StrEnum):
     out_of_date_range = "out_of_date_range"
     language = "language"
     retracted = "retracted"
+    #: The researcher left the record out at a screening check; their note says why.
+    researcher = "researcher"
 
 
 class NotScreenedReason(StrEnum):
@@ -299,6 +301,11 @@ class Prisma(_Record):
     #: question (a mechanism, a rival explanation, a method, a new hypothesis), each with the
     #: reason it gave; left out when zero. They are included and counted, never dropped.
     included_without_cell: int = Field(0, ge=0, exclude_if=lambda count: not count)
+    #: Of the excluded and the included records, those whose final decision is the researcher's,
+    #: made at a screening check against the screeners' decision (PRISMA 2020 separates the
+    #: records a person excluded from those a tool excluded); left out when zero.
+    excluded_by_researcher: int = Field(0, ge=0, exclude_if=lambda count: not count)
+    included_by_researcher: int = Field(0, ge=0, exclude_if=lambda count: not count)
     #: How the review was run and what it did not do; set in the published base, left out in the
     #: workspace.
     method: ReviewMethod | None = Field(None, exclude_if=lambda method: method is None)
@@ -349,6 +356,38 @@ class Screening(_Record):
     title_only: bool = False
     include: bool
     reason: ExclusionReason | None = None
+
+
+def researcher_decision(screening: Screening) -> ScreeningDecision | None:
+    """The researcher's own decision on the record, made at a screening check; None when the
+    screeners' decision stands."""
+    last = screening.decisions[-1]
+    return last if last.screener == "user" else None
+
+
+def overruled(screening: Screening, decision: ScreeningDecision) -> Screening:
+    """``screening`` with the researcher's ``decision`` as the final one, stored last. When the
+    screeners already decided the same way, the screening is returned without it: the researcher's
+    decision is kept only where it changes the result."""
+    screeners = [d for d in screening.decisions if d.screener != "user"]
+    final = screeners[-1]
+    kept = final.include and not screening.title_only
+    if decision.include == kept:
+        unread = screening.title_only and final.include
+        return screening.model_copy(
+            update={
+                "decisions": screeners,
+                "include": kept,
+                "reason": ExclusionReason.no_abstract if unread else final.reason,
+            }
+        )
+    return screening.model_copy(
+        update={
+            "decisions": [*screeners, decision],
+            "include": decision.include,
+            "reason": None if decision.include else decision.reason,
+        }
+    )
 
 
 def kept_for(screening: dict[str, Any]) -> tuple[list[str], str]:
@@ -555,6 +594,12 @@ class MapCell(_Record):
     #: GRADE rating: nothing here is judged from a full text.
     certainty: Literal["high", "moderate", "low", "very_low"] | None = None
     certainty_reasons: list[str] = Field(default_factory=list)
+    #: The downgrades the researcher judged not serious at a certainty check, each
+    #: ``{"reason": ..., "note": ...}``: they no longer lower ``certainty`` and are no longer in
+    #: ``certainty_reasons``. Left out when none.
+    certainty_lifted: list[dict[str, str]] = Field(
+        default_factory=list, exclude_if=lambda lifted: not lifted
+    )
     #: The column pairs of the cell; left out when the concepts list no columns.
     pairs: list[ColumnPair] = Field(default_factory=list, exclude_if=lambda pairs: not pairs)
 

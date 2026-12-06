@@ -177,13 +177,17 @@ def certainty_ceiling(
     mismatch_share: float | None,
     abstracts_only: bool,
     indirect_share: float | None = None,
-) -> tuple[str | None, list[str]]:
-    """The certainty a cell's evidence cannot rise above, and the downgrades that set it. The
-    start is high for a randomized trial and low for every other design; each of risk of bias,
-    opposite directions, indirectness, imprecision and a reading of abstracts alone lowers it by
-    one, down to very low. A cell with no study has none."""
+    lifted: Mapping[str, str] | None = None,
+) -> tuple[str | None, list[str], list[dict[str, str]]]:
+    """The certainty a cell's evidence cannot rise above, the downgrades that set it and those the
+    researcher lifted. The start is high for a randomized trial and low for every other design;
+    each of risk of bias, opposite directions, indirectness, imprecision and a reading of
+    abstracts alone lowers it by one, down to very low. ``lifted`` holds, by the domain of a
+    downgrade (its words before the colon), the researcher's note on why it is not serious here:
+    such a downgrade lowers nothing and is returned apart with the note. A cell with no study has
+    none."""
     if strongest is None or study_count == 0:
-        return None, []
+        return None, [], []
     level = _LEVELS.index("high" if strongest is Design.rct else "low")
     reasons: list[str] = []
     high = sum(1 for a in appraisals if a.risk_of_bias == "high")
@@ -199,11 +203,20 @@ def certainty_ceiling(
         )
     if study_count < MIN_STUDIES_FOR_PRECISION:
         reasons.append(
-            f"imprecision: {study_count} studies, fewer than {MIN_STUDIES_FOR_PRECISION}"
+            f"imprecision: {study_count} {'study' if study_count == 1 else 'studies'}, "
+            f"fewer than {MIN_STUDIES_FOR_PRECISION}"
         )
     if abstracts_only:
         reasons.append("abstracts only: no card of the cell was read from a full text")
-    return _LEVELS[max(0, level - len(reasons))], reasons
+    notes = lifted or {}
+    kept = [r for r in reasons if downgrade_domain(r) not in notes]
+    gone = [{"reason": r, "note": notes[downgrade_domain(r)]} for r in reasons if r not in kept]
+    return _LEVELS[max(0, level - len(kept))], kept, gone
+
+
+def downgrade_domain(reason: str) -> str:
+    """The domain of a downgrade reason, such as ``risk of bias`` or ``imprecision``."""
+    return reason.partition(":")[0].strip()
 
 
 def _mismatch_share(appraisals: list[Appraisal]) -> float | None:
@@ -341,6 +354,7 @@ def build_map(
     related: Mapping[tuple[str, str], list[str]] | None = None,
     indirect: Mapping[tuple[str, str], list[str]] | None = None,
     unextracted: Mapping[str, list[str]] | None = None,
+    lifted: Mapping[tuple[str, str], Mapping[str, str]] | None = None,
 ) -> EvidenceMap:
     """``screened`` holds the ids of the records that have a screening; with a search log that
     records ids, each cell counts the records its search returned that were never screened.
@@ -348,7 +362,8 @@ def build_map(
     judged to be another construct (``related_cards``); a cell lists them apart from its own.
     ``indirect`` holds, for a pair, the cards with a result the concept check judged to measure the
     same construct another way (``indirect_cards``); they stay in the cell, labelled, and lower its
-    certainty when they are most of it."""
+    certainty when they are most of it. ``lifted`` holds, for a pair, the downgrades the researcher
+    judged not serious, by domain, with their note (``certainty_ceiling``)."""
     appraisal_of = {a.card_id: a for a in appraisals}
     no_effect = [c for c in cards if not c.effects]
     unplaced = sorted(c.card_id for c in no_effect)
@@ -399,7 +414,7 @@ def build_map(
             indirect_ids = sorted(
                 set((indirect or {}).get((exposure.key, outcome.key), [])) & member_ids
             )
-            certainty, reasons = certainty_ceiling(
+            certainty, reasons, gone = certainty_ceiling(
                 strongest,
                 cell_appraisals,
                 gaps,
@@ -407,6 +422,7 @@ def build_map(
                 mismatch,
                 all(c.scope == "abstract" for c in members),
                 len(indirect_ids) / len(members) if members else None,
+                (lifted or {}).get((exposure.key, outcome.key)),
             )
             cells.append(
                 MapCell(
@@ -442,6 +458,7 @@ def build_map(
                     gaps=gaps,
                     certainty=certainty,
                     certainty_reasons=reasons,
+                    certainty_lifted=gone,
                     pairs=_column_pairs(
                         exposure,
                         outcome,
@@ -859,7 +876,9 @@ def _from_workspace(ws: Workspace, *, partial: bool = False) -> EvidenceMap | st
     ]
     if missing:
         return "Cannot build the map: " + ", ".join(missing) + " not stored yet."
-    all_cards = [Card.model_validate(c) for c in cards or []]
+    # a card whose findings the researcher set aside at a check is read by no cell
+    aside = set_aside_cards(ws)
+    all_cards = [Card.model_validate(c) for c in cards or [] if c["card_id"] not in aside]
     card_models = placed_effects(all_cards, ws.get("quote_support"), ws.get(CONCEPT_MATCH))
     related = related_cards(all_cards, ws.get("quote_support"), ws.get(CONCEPT_MATCH))
     # A check sees no settings, so the build stores the share it used.
@@ -884,7 +903,29 @@ def _from_workspace(ws: Workspace, *, partial: bool = False) -> EvidenceMap | st
             for s in screening
             if s["include"] and s["record_id"] not in extracted
         },
+        lifted_downgrades(ws),
     )
+
+
+#: The workspace object of the researcher's checks: ``screening`` (one entry per check put),
+#: ``set_aside`` (card id -> the researcher's note), ``confirmed`` (card ids whose findings they
+#: confirmed), ``findings_asked`` (card ids shown), ``lifted`` (``"exposure x outcome"`` -> domain
+#: -> note) and ``certainty_asked`` (the downgrades shown, ``"exposure x outcome|domain"``).
+CHECKS = "researcher_checks"
+
+
+def set_aside_cards(ws: Workspace) -> dict[str, str]:
+    """The cards whose findings the researcher said do not match the paper, with their note."""
+    return dict((ws.get(CHECKS) or {}).get("set_aside") or {})
+
+
+def lifted_downgrades(ws: Workspace) -> dict[tuple[str, str], dict[str, str]]:
+    """The downgrades the researcher judged not serious, by (exposure, outcome) and domain."""
+    found: dict[tuple[str, str], dict[str, str]] = {}
+    for cell, domains in ((ws.get(CHECKS) or {}).get("lifted") or {}).items():
+        exposure, _, outcome = cell.partition(" x ")
+        found[(exposure, outcome)] = dict(domains)
+    return found
 
 
 def keep_partial_map(ws: Workspace) -> None:
@@ -962,6 +1003,22 @@ def _build_map_tool(ctx: Any, args: BuildMapArgs) -> dict[str, Any]:
     }
 
 
+async def _build_map_checked(ctx: Any, args: BuildMapArgs) -> dict[str, Any]:
+    """``build_map``, then the researcher's check of each new downgrade of a cell's certainty; the
+    map is built again when they lift one."""
+    from logos_hypothesis.evidence import researcher_checks
+
+    built = _build_map_tool(ctx, args)
+    if "error" in built:
+        return built
+    ws = current_workspace()
+    checked = await researcher_checks.certainty_check(ctx, ws)
+    if checked.get("lifted_by_researcher"):
+        built = _build_map_tool(ctx, BuildMapArgs())
+        checked.pop("next", None)
+    return {**built, **({"researcher_certainty_check": checked} if checked else {})}
+
+
 def map_tools() -> list[HarnessTool]:
     return [
         HarnessTool(
@@ -972,7 +1029,7 @@ def map_tools() -> list[HarnessTool]:
                 "the cards change. Give outcome_sides once: for each outcome concept, whether up, "
                 "down or neither is good for those studied; the sides stay proposals.",
                 BuildMapArgs,
-                _build_map_tool,
+                _build_map_checked,
             ),
             BUILD_MAP.name,
         )

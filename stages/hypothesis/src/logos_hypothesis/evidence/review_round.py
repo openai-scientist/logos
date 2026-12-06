@@ -14,7 +14,7 @@ from logos_engine.harness import Actor, CheckResult, HarnessTool, Workspace, cur
 from logos_engine.harness.clock import remaining_repair_reason
 from pydantic import BaseModel, Field
 
-from logos_hypothesis.evidence import brief, prescreen
+from logos_hypothesis.evidence import brief, prescreen, researcher_checks
 from logos_hypothesis.evidence.appraisal import (
     AppraiseArgs,
     _appraise,
@@ -367,6 +367,10 @@ def _review_round(
         screen_now = args.screen is not None or screening_pending(ws)
         if (screen_now or args.backlog) and (why := _room()):
             return _cut_short(ws, done, why, args, before, cards_before)
+        # a screening against a newer protocol version is a new decision on the record
+        screened_before = {
+            (s["record_id"], s["protocol_version"]) for s in ws.get("screening") or []
+        }
         if screen_now:
             found = await _screen(ctx, ScreenArgs(), literature, selected=args.screen)
             if stop := halted("screening", found):
@@ -377,6 +381,14 @@ def _review_round(
             if stop := halted("screening the backlog", found):
                 return stop
             done["backlog"] = {k: found[k] for k in _SCREENING_KEYS if k in found}
+        if screen_now or args.backlog:
+            new_ids = [
+                s["record_id"]
+                for s in ws.get("screening") or []
+                if (s["record_id"], s["protocol_version"]) not in screened_before
+            ]
+            if checked := await researcher_checks.screening_check(ctx, ws, new_ids):
+                done["researcher_screening_check"] = checked
 
         # The cards go in parts, and the cards of each part are appraised before the next part
         # starts, so a cut always leaves appraisals for the cards that were read and the map can
@@ -438,6 +450,9 @@ def _review_round(
             cut, stop = await appraise_waiting()
             if stop:
                 return stop
+        # the researcher checks the findings before the map is built from them
+        if checked := await researcher_checks.findings_check(ctx, ws, extracted):
+            done["researcher_findings_check"] = checked
         listed = [r for r in dict.fromkeys(args.priority) if r in included]
         if listed:
             made = {c.removeprefix("card-") for c in extracted}  # the cards of this call only
@@ -468,6 +483,12 @@ def _review_round(
         if check_cards(ws).ok and check_appraisal(ws).ok and not check_map(ws).ok:
             _build_map_tool(ctx, BuildMapArgs())
         current = check_map(ws).ok
+        if current and (checked := await researcher_checks.certainty_check(ctx, ws)):
+            done["researcher_certainty_check"] = checked
+            if checked.get("lifted_by_researcher"):
+                _build_map_tool(ctx, BuildMapArgs())
+                checked.pop("next", None)
+                current = check_map(ws).ok
         mismatch = _map_mismatch(ws) if current else None
         result: dict[str, Any] = {
             **({"map_mismatch": mismatch} if mismatch else {}),

@@ -22,6 +22,7 @@ from typing import Any
 from logos_contract.actions import ActionGroup, ActionType
 from logos_engine import Finish, RunInterrupted, Tool, run_call_blocking
 from logos_engine.agent import Trace
+from logos_engine.ask_text import AGENT_TEXT_ROOM, ASK_MAX_CHARS
 from logos_engine.context import RunContext
 from logos_engine.harness import (
     Actor,
@@ -32,7 +33,7 @@ from logos_engine.harness import (
 )
 from pydantic import BaseModel, Field
 
-from logos_hypothesis import snapshot_view
+from logos_hypothesis import live_events, snapshot_view
 from logos_hypothesis.evidence.models import Concept, Lens, Peco, Protocol, StopRule
 
 logger = logging.getLogger(__name__)
@@ -375,7 +376,9 @@ def _write_protocol(ctx: RunContext, args: WriteProtocolArgs) -> dict[str, Any]:
             else None
         ),
     )
-    ws.put("protocol", protocol.model_dump(mode="json"), Actor.agent)
+    stored = protocol.model_dump(mode="json")
+    ws.put("protocol", stored, Actor.agent)
+    live_events.emit_protocol(ctx, stored)
     result: dict[str, Any] = {
         "ok": True,
         "version": version,
@@ -401,8 +404,131 @@ def _lock_protocol(ctx: RunContext, args: NoArgs) -> dict[str, Any]:
     previous = ws.get("protocol")
     if previous is None:
         return {"error": "there is no protocol to lock; write it first"}
-    ws.put("protocol", {**previous, "locked": True}, Actor.agent)
+    locked = {**previous, "locked": True}
+    ws.put("protocol", locked, Actor.agent)
+    live_events.emit_protocol(ctx, locked)
     return {"ok": True, "version": previous["version"], "locked": True}
+
+
+def _clip(text: str, limit: int) -> str:
+    text = " ".join(text.split())
+    return text if len(text) <= limit else text[: limit - 1].rsplit(" ", 1)[0].rstrip(",;:") + "…"
+
+
+def _criteria(rules: list[str], limit: int) -> str:
+    return _clip(rules[0], limit) + (f" (and {len(rules) - 1} more)" if len(rules) > 1 else "")
+
+
+#: The room the plan takes in the lock question: what the question holds beside the decision line,
+#: so the plan shows whole and no line of it is cut to fit.
+_LOCK_ROOM = ASK_MAX_CHARS - AGENT_TEXT_ROOM
+#: How much of the plan the lock question names, from the fullest to the shortest: the search
+#: terms shown of each concept and the length of the first criterion of each kind.
+_LOCK_DETAIL = ((5, 140), (3, 140), (3, 100), (2, 100), (2, 80), (1, 80), (1, 60))
+
+
+def _term_list(terms: list[str], shown: int) -> str:
+    if not terms:
+        return "no search terms"
+    more = len(terms) - shown
+    return ", ".join(terms[:shown]) + (f" (and {more} more)" if more > 0 else "")
+
+
+def _concepts(protocol: dict[str, Any]) -> list[tuple[str, dict[str, Any]]]:
+    return [
+        (name, concept)
+        for key, name in (("exposures", "Exposure"), ("outcomes", "Outcome"))
+        for concept in protocol.get(key) or []
+    ]
+
+
+def _where(protocol: dict[str, Any]) -> str:
+    sources = protocol.get("sources") or []
+    return f" in {', '.join(sources)}" if sources else ""
+
+
+def _plan_lines(protocol: dict[str, Any], shown: int, criterion: int) -> list[str]:
+    """The first version: the question, the kind of person a paper must study, the search terms
+    of each concept, the first criteria and how many strings are searched where."""
+    peco = protocol.get("peco") or {}
+    lines = []
+    if question := protocol.get("question"):
+        lines.append(f"Question: {_clip(question, 160)}")
+    if who := peco.get("kind_of_person") or peco.get("population"):
+        lines.append(f"Papers must study: {who}")
+    for name, concept in _concepts(protocol):
+        terms = _term_list(concept.get("terms") or [], shown)
+        lines.append(f"{name} {concept.get('label', '')}, searched as: {terms}")
+    if inclusion := protocol.get("inclusion"):
+        lines.append(f"Kept when: {_criteria(inclusion, criterion)}")
+    if exclusion := protocol.get("exclusion"):
+        lines.append(f"Left out when: {_criteria(exclusion, criterion)}")
+    strings = protocol.get("search_strings") or []
+    noun = "string" if len(strings) == 1 else "strings"
+    lines.append(f"{len(strings)} search {noun}{_where(protocol)}.")
+    return lines
+
+
+def _amendment_lines(protocol: dict[str, Any], earlier: dict[str, Any]) -> list[str]:
+    """An amendment: why the plan changes, what changed against the version locked before it
+    (the terms each concept gains or loses, a new concept, new search strings and sources), and
+    whether the eligibility criteria and so the screening done so far stay."""
+    lines = []
+    reason = " ".join(str(protocol.get("amendment_reason") or "").split())
+    head = f"Amendment to version {earlier.get('version')}"
+    lines.append(f"{head}: {_clip(reason, 320)}" if reason else f"{head}.")
+    before = {c.get("key"): c for _, c in _concepts(earlier)}
+    for name, concept in _concepts(protocol):
+        label, terms = concept.get("label", ""), concept.get("terms") or []
+        old = before.get(concept.get("key"))
+        if old is None:
+            lines.append(f"New {name.lower()} {label}, searched as: {_term_list(terms, 5)}")
+            continue
+        added = [t for t in terms if t not in (old.get("terms") or [])]
+        dropped = [t for t in old.get("terms") or [] if t not in terms]
+        change = [
+            f"now also searched as {', '.join(added)}" if added else "",
+            f"no longer as {', '.join(dropped)}" if dropped else "",
+        ]
+        if added or dropped:
+            lines.append(f"{name} {label}: " + "; ".join(filter(None, change)))
+    strings = protocol.get("search_strings") or []
+    new = [s for s in strings if s not in set(earlier.get("search_strings") or [])]
+    noun = "string" if len(strings) == 1 else "strings"
+    lines.append(f"{len(strings)} search {noun} ({len(new)} new){_where(protocol)}.")
+    changed = [n for n in _KEPT_WHEN_LEFT_OUT if protocol.get(n) != earlier.get(n)]
+    lines.append(
+        "Changed: "
+        + ", ".join(n.replace("_", " ") for n in changed)
+        + ". Every record screened so far is screened again."
+        if changed
+        else "The question and the eligibility criteria stay; the records screened so far stay "
+        "screened."
+    )
+    return lines
+
+
+def describe_lock(_args: NoArgs) -> str:
+    """The version the researcher is asked to lock, in plain words from its stored fields. A first
+    version shows the plan; an amendment shows why and what changed against the version before it,
+    the rest of the plan having been locked already. Fit to the question, so no line is cut."""
+    ws = current_workspace()
+    protocol = ws.get("protocol")
+    if protocol is None:
+        return ""
+    # an amendment changes a plan locked before; a draft rewritten before any lock is still the
+    # first plan
+    version = protocol.get("version") or 1
+    earlier = [
+        p for p in ws.versions("protocol") if p.get("locked") and (p.get("version") or 0) < version
+    ]
+    if earlier:
+        return "\n".join(_amendment_lines(protocol, earlier[-1]))
+    for shown, criterion in _LOCK_DETAIL:
+        text = "\n".join(_plan_lines(protocol, shown, criterion))
+        if len(text) <= _LOCK_ROOM:
+            break
+    return text
 
 
 def check_protocol(ws: Workspace) -> CheckResult:
@@ -452,7 +578,11 @@ def protocol_tools() -> list[HarnessTool]:
         _lock_protocol,
         mutates=True,
     )
-    return [HarnessTool(write, DRAFT_PROTOCOL.name), HarnessTool(lock, ACCEPT_PROTOCOL)]
+    return [
+        HarnessTool(write, DRAFT_PROTOCOL.name),
+        # the researcher who locks the plan reads it in the question, not only its name
+        HarnessTool(lock, ACCEPT_PROTOCOL, describe=describe_lock),
+    ]
 
 
 #: The workspace object of the selection; it exists only once the select action ran, that is

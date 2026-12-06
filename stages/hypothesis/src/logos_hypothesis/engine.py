@@ -177,7 +177,7 @@ READABLE = (
     "study_intent", "decisions", "limits", "stated_limits", "role_readings", "exposure_listing",
     "outcome_refusals", "risks_sent_back", "research_ledger",
     "carried_answers", "covariate_roles_asked", "prior_support", "syntheses", "research_ideas",
-    "hypothesis_history",
+    "hypothesis_history", "researcher_checks",
     PINNED_QUESTION,
     candidates.DISPOSITIONS,
 )  # fmt: skip

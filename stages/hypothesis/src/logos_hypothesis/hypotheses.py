@@ -82,6 +82,7 @@ from logos_hypothesis.evidence.evidence_map import (
     not_read,
     prediction_is_shared,
     prior_effect_range,
+    set_aside_cards,
     size_exclusions,
 )
 from logos_hypothesis.evidence.models import GapType, MapCell, Protocol
@@ -896,6 +897,11 @@ def hypothesis_problems(h: dict[str, Any], ws: Workspace) -> list[str]:
     cards = {c["card_id"] for c in ws.get("cards") or []}
     if missing := [i for i in h["card_ids"] if i not in cards]:
         problems.append(f"these cards are not stored: {missing}")
+    if aside := [i for i in h["card_ids"] if i in set_aside_cards(ws)]:
+        problems.append(
+            f"the researcher set aside the findings of {aside} as not matching the paper; cite "
+            "other cards or none"
+        )
     snapshot = ws.get("snapshot")
     dictionary = snapshot_view.dictionary(snapshot) if snapshot is not None else {}
     if snapshot is not None:
@@ -1135,6 +1141,8 @@ def _draft(
             return {"error": found}
         trace = found
     basis = HypothesisBasis.data if trace is not None else args.basis
+    if aside := [c for c in args.card_ids if c in set_aside_cards(ws)]:
+        return {"error": f"the researcher set aside the findings of {aside}; cite other cards"}
     cell = _cell(ws, args.exposure, args.outcome)
     user = actor is Actor.user
     if (
@@ -1431,6 +1439,8 @@ def _judge_support(ctx: RunContext, args: SupportArgs) -> dict[str, Any]:
     known = {c["card_id"] for c in ws.get("cards") or []}
     if missing := [c for c in args.card_ids if c not in known]:
         return {"error": f"{missing} are no stored cards; cite cards of the review"}
+    if aside := [c for c in args.card_ids if c in set_aside_cards(ws)]:
+        return {"error": f"the researcher set aside the findings of {aside}; cite other cards"}
     cited = list(dict.fromkeys(args.card_ids))
     ws.update(
         PRIOR_SUPPORT,
@@ -1889,16 +1899,36 @@ def _with_not_proposed(
 SETS_ASKED = "sets_asked"
 
 
+def _answers(ws: Workspace) -> int:
+    """How many questions about the set were answered, as the decision log holds them."""
+    return sum(1 for e in ws.decision_entries() if e.action == SELECT_SET and e.chosen)
+
+
 def _was_asked(ws: Workspace, ids: Sequence[str], primary: str) -> bool:
-    """Whether this very set was already put to the researcher. A set that was not approved and
-    drew no words from them stays answered: code does not put it again."""
-    return {"ids": sorted(ids), "primary": primary} in (ws.get(SETS_ASKED) or [])
+    """Whether this very set was already put to the researcher and answered. A set that was not
+    approved and drew no words from them stays answered: code does not put it again. A question
+    the run stopped on before any answer was not answered, so the set is put again on resume."""
+    key = {"ids": sorted(ids), "primary": primary}
+    answered = _answers(ws)
+    return any(
+        {"ids": held.get("ids"), "primary": held.get("primary")} == key
+        and answered > held.get("answers_before", -1)
+        for held in ws.get(SETS_ASKED) or []
+    )
 
 
 def _note_asked(ws: Workspace, ids: Sequence[str], primary: str) -> None:
-    if not _was_asked(ws, ids, primary):
-        held = list(ws.get(SETS_ASKED) or [])
-        ws.put(SETS_ASKED, [*held, {"ids": sorted(ids), "primary": primary}], Actor.code)
+    key = {"ids": sorted(ids), "primary": primary}
+    held = [
+        entry
+        for entry in ws.get(SETS_ASKED) or []
+        if {"ids": entry.get("ids"), "primary": entry.get("primary")} != key
+        or "answers_before" not in entry
+        or _answers(ws) > entry["answers_before"]
+    ]
+    if any({"ids": e.get("ids"), "primary": e.get("primary")} == key for e in held):
+        return
+    ws.put(SETS_ASKED, [*held, {**key, "answers_before": _answers(ws)}], Actor.code)
 
 
 def selection_call(ws: Workspace) -> tuple[str, SelectArgs] | None:
@@ -2264,5 +2294,6 @@ def hypothesis_tools(literature: Callable[[RunContext], LiteraturePort]) -> list
         HarnessTool(propose, PROPOSE.name),
         HarnessTool(prior_art, CHECK_PRIOR_ART.name),
         HarnessTool(support, JUDGE_PRIOR_SUPPORT.name),
-        HarnessTool(select, SELECT_SET, describe=describe_selection),
+        # code writes the selection within its own length, so the question shows every line whole
+        HarnessTool(select, SELECT_SET, describe=describe_selection, preserve_prompt=True),
     ]

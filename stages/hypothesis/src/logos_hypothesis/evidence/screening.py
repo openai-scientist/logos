@@ -45,7 +45,6 @@ from logos_engine.narrate import narrate
 from pydantic import BaseModel, Field
 
 from logos_hypothesis import live_events
-
 from logos_hypothesis.evidence.reading import reading_options
 from logos_hypothesis.framing import RULE, frame, nonce_for
 from logos_hypothesis.literature.models import LiteraturePort
@@ -61,6 +60,8 @@ from .models import (
     Screener,
     Screening,
     ScreeningDecision,
+    overruled,
+    researcher_decision,
 )
 from .search import beating as _beating
 from .search import build_prisma
@@ -85,11 +86,13 @@ add_sentences(
 
 
 #: The reasons a screener may give. Code alone excludes a retracted record, and code alone gives
-#: ``no_abstract``: to a record read on its title alone whose title fits.
+#: ``no_abstract``: to a record read on its title alone whose title fits. ``researcher`` is the
+#: researcher's own decision at a screening check.
 REASONS = [
     reason.value
     for reason in ExclusionReason
-    if reason not in (ExclusionReason.retracted, ExclusionReason.no_abstract)
+    if reason
+    not in (ExclusionReason.retracted, ExclusionReason.no_abstract, ExclusionReason.researcher)
 ]
 
 #: The limit lines of the screening, each as ``(English source, Vietnamese)``. A slot is filled by
@@ -507,6 +510,7 @@ async def _screen(
         )
         if not todo:
             ws.put("prisma", _flow(ws), Actor.code)
+            live_events.emit_screen_flow(ctx, ws)
             return {"screened": 0, "included": 0}
     elif args.record_ids:
         unknown = [i for i in args.record_ids if i not in known]
@@ -556,6 +560,7 @@ async def _screen(
         if beyond and not todo:
             # Nothing is left to screen; the records beyond the cap still count in the flow.
             ws.put("prisma", _flow(ws), Actor.code)
+            live_events.emit_screen_flow(ctx, ws)
             return {
                 "screened": 0,
                 "not_screened_beyond_round_cap": len(beyond),
@@ -637,6 +642,13 @@ async def _screen(
     redone = {r.record_id for r in todo}
     position = {r.record_id: n for n, r in enumerate(todo)}
     kept = [s for s in screened if s.record_id not in redone]
+    # a record screened again against amended criteria keeps the researcher's own decision on it
+    # where the screeners now decide otherwise
+    theirs = {
+        s.record_id: d
+        for s in screened
+        if s.record_id in redone and (d := researcher_decision(s)) is not None
+    }
     added: list[Screening] = []
     kappa: float | None = None
     escalated = False
@@ -650,17 +662,18 @@ async def _screen(
             ds = decisions[record.record_id]
             last = ds[-1]
             unread = record.record_id in title_ids
-            added.append(
-                Screening(
-                    protocol_version=protocol.version,
-                    record_id=record.record_id,
-                    title=record.title,
-                    decisions=ds,
-                    title_only=unread,
-                    include=last.include and not unread,
-                    reason=ExclusionReason.no_abstract if unread and last.include else last.reason,
-                )
+            made = Screening(
+                protocol_version=protocol.version,
+                record_id=record.record_id,
+                title=record.title,
+                decisions=ds,
+                title_only=unread,
+                include=last.include and not unread,
+                reason=ExclusionReason.no_abstract if unread and last.include else last.reason,
             )
+            if record.record_id in theirs:
+                made = overruled(made, theirs[record.record_id])
+            added.append(made)
         # Batches finish in any order; the stored order is the order code picked them in.
         added.sort(key=lambda s: position[s.record_id])
         everything = [*kept, *added]
@@ -669,7 +682,10 @@ async def _screen(
         ws.put("screening", stored, Actor.agent)
         ws.put("kappa", kappa, Actor.agent)
         ws.put("prisma", _flow(ws), Actor.agent)
-        live_events.emit_screen_batch(ctx, batch, decisions, title_ids)
+        # the screen shows each record's final decision, the researcher's where it stands
+        final = {s.record_id: s.decisions for s in added if s.decisions[-1].screener == "user"}
+        live_events.emit_screen_batch(ctx, batch, {**decisions, **final}, title_ids)
+        live_events.emit_screen_flow(ctx, ws)
 
     def ended(reason: str) -> dict[str, Any]:
         return {
@@ -934,7 +950,8 @@ def check_screening(ws: Workspace) -> CheckResult:
     if unreasoned:
         return CheckResult(False, f"these excluded records have no reason: {', '.join(unreasoned)}")
     read = [s for s in screenings if not s.title_only and s.reason is not ExclusionReason.retracted]
-    single = [s.record_id for s in read if len(s.decisions) < 2]
+    # the researcher's own decision at a check is not a second screener
+    single = [s.record_id for s in read if sum(d.screener != "user" for d in s.decisions) < 2]
     limit = ws.get("screening_dual_limit") or 0
     if ws.get("screening_screeners") == 1:
         pass  # a brief: one screener decides each record, and the published method says so
