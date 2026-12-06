@@ -744,10 +744,15 @@ async def _publish_findings(
         error = "The independent review did not receive every answer."
     round_no = max(int(review.get("rounds") or 1), 1)
     # ``passed`` of the wire follows blocking findings only; a major finding nobody resolved is
-    # not a pass, so the event says so in its error field and names how many stay open
-    open_major = sum(1 for f in findings if f.severity is Severity.major and f.open)
-    if open_major and not error:
-        error = f"{open_major} major finding(s) of the review are still open at hand-off"
+    # not a pass, so the event says so in its error field and names how many stay open; a
+    # blocking finding fails the review first, so it is named first
+    still = [
+        f"{count} {severity.value}"
+        for severity in (Severity.blocking, Severity.major)
+        if (count := sum(1 for f in findings if f.severity is severity and f.open))
+    ]
+    if still and not error:
+        error = f"{' and '.join(still)} finding(s) of the review are still open at hand-off"
     # A review that did not run to its end is published too, with its reason: no artifact at all
     # reads as a stage nobody reviewed, and an empty one as a clean review.
     await ctx.publish_review(
