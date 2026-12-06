@@ -627,7 +627,7 @@ def _labelled(text: str, ws: Workspace) -> str:
     said = ""
     for heading, key in (("x_found", "reasons"), ("x_missing", "next_step")):
         if words := proposal.get(key):
-            said += f"\n{say(heading, lang)}\n\n{show_marks(words)}\n"
+            said += f"\n{say(heading, lang)}\n\n{show_marks(tree.fill_refs(ws, words))}\n"
     return f"{title}\n\n{say('f_exploratory', lang)}\n{said}{rest}"
 
 

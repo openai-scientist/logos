@@ -800,6 +800,14 @@ def test_the_finding_choice_opens_with_the_readers_risk_and_a_failed_reader_neve
             quantity.brief(n["quantity"]) in shown for n in offered_nodes
         )
         assert all(text in background for text in _LIVE_RISKS)
+        # a reference mark reaches the researcher as the value the tree computed (S1), and the
+        # risks the card names travel whole beside it
+        first = next(n for n in tree.resolved(ws) if n["node_id"] == "n01")
+        assert "{{ref:" not in question
+        assert f"{first['estimate']['value']:.3g}" in background
+        carried = ctx.asked[0]["data"]["finding_choice"]
+        assert [r["text"] for r in carried["risks"]] == list(_LIVE_RISKS)
+        assert "{{ref:" not in carried["reasons"]
     stored = ws.get("review")
     assert bool(stored.get("failed")) is (reader == "budget_spent")
     assert bool(stored["known_risks"]) is (reader != "budget_spent")

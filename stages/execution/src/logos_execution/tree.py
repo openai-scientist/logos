@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 from typing import Any
 
 from logos_analysis.verdict import direction_of, sign_fact
@@ -480,6 +481,50 @@ def resolved(ws: Workspace) -> list[dict[str, Any]]:
 
 def _number(value: Any) -> str:
     return f"{value:.3g}" if isinstance(value, float) else str(value)
+
+
+_REF_MARK = re.compile(r"\{\{ref:([^}]*)\}\}")
+
+
+def _ref_value(node: dict[str, Any], field: str) -> str | None:
+    """The computed value a reference names on one resolved node, as the researcher reads it."""
+    estimate = node.get("estimate") or {}
+    found = {
+        "estimate": estimate.get("value"),
+        "p_bh": node.get("p_bh"),
+        "p": node.get("p_bh"),
+        "p_raw": node.get("p_raw"),
+        "p_value": node.get("p_raw"),
+        "n": estimate.get("n_used"),
+        "n_used": estimate.get("n_used"),
+    }
+    if field in ("interval", "ci"):
+        low, high = estimate.get("ci_low"), estimate.get("ci_high")
+        return None if low is None or high is None else f"{_number(low)} to {_number(high)}"
+    value = found.get(field)
+    return None if value is None else _number(value)
+
+
+def fill_refs(ws: Workspace, text: str) -> str:
+    """``text`` with each ``{{ref:<id>.<field>}}`` replaced by the value the tree computed: the id
+    is a node, or a hypothesis read on its planned (baseline) node. A mark that names no computed
+    value keeps only what it names, so no brace reaches the researcher. S1: every number written
+    is one the tree holds."""
+    if "{{ref:" not in text:
+        return text
+    nodes = resolved(ws)
+    by_id = {n["node_id"]: n for n in nodes}
+    for n in nodes:
+        if n["reason_code"] == "baseline" and n.get("hypothesis_id"):
+            by_id.setdefault(n["hypothesis_id"], n)
+
+    def replace(match: re.Match[str]) -> str:
+        owner, _, field = match.group(1).strip().partition(".")
+        node = by_id.get(owner)
+        filled = _ref_value(node, field or "estimate") if node else None
+        return filled if filled is not None else match.group(1).strip()
+
+    return _REF_MARK.sub(replace, text)
 
 
 def _how(node: dict[str, Any], w: dict[str, Any]) -> str:

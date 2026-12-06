@@ -310,7 +310,8 @@ def _text(
         )
     )
     lines.append(say("choose_type_hint", lang))
-    return with_background("\n".join(lines), _background(ws, nodes, risks, proposed, reasons))
+    # a blank line between the parts, so each finding and the proposal read as their own line
+    return with_background("\n\n".join(lines), _background(ws, nodes, risks, proposed, reasons))
 
 
 def _ask(
@@ -355,6 +356,20 @@ def _ask(
         recommended=PROPOSAL if proposed else NONE,
         why=say("choose_why", lang),
     )
+
+
+def finding_choice_data(risks: list[dict[str, Any]], reasons: str) -> dict[str, Any]:
+    """What the question of the findings carries beside its words (``Gate.data``): the reader's
+    risks and the proposal's reasons in full, which the card names but cannot hold."""
+    return {
+        "finding_choice": {
+            "risks": [
+                {"category": r["category"], "text": _cut(r["failure_scenario"] or r["evidence"])}
+                for r in risks[:MAX_RISKS]
+            ],
+            "reasons": " ".join(reasons.split()),
+        }
+    }
 
 
 def parse_numbers(text: str, size: int) -> list[int] | None:
@@ -536,7 +551,8 @@ def _choose(
         return {"ok": True, "chosen": [], **_risks(risks)}
     ids = [n["node_id"] for n in nodes]
     proposed = [ids.index(i) + 1 for i in args.findings]
-    ask = _ask(ws, nodes, proposed, args.reasons, risks)
+    reasons = tree.fill_refs(ws, args.reasons)  # the researcher reads the values, not the marks
+    ask = _ask(ws, nodes, proposed, reasons, risks)
     assert ask is not None  # nodes is not empty
     answer = ctx.ask(
         ask.text,
@@ -544,6 +560,7 @@ def _choose(
         ask.recommended,
         ask.why,
         header=ask.header,
+        data=finding_choice_data(risks, reasons),
         action="execution.choose_findings",
         counted=False,  # code asks, not the agent: it spends none of the agent's questions
     )
