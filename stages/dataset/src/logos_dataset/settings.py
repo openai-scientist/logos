@@ -188,7 +188,9 @@ class DatasetSettings(BaseModel):
     # share of the rows a check reads that may fail before its rule needs correcting or confirming
     check_fail_share_max: float = Field(0.2, gt=0, le=1)
     retry_base_delay: float = Field(2.0, ge=0)  # model client backoff base, seconds
-    describe_batch: int = Field(30, ge=1)  # variables described per model call
+    # variables described per model call: the answer grows with the columns, and a call is cut at
+    # 80 seconds, so a batch of about 20 columns from a slower model is lost whole
+    describe_batch: int = Field(12, ge=1)
     describe_parallel: int = Field(6, ge=1)  # describe calls that wait for the model side by side
     # research questions proposed per call; the question gate holds 2–4 options (these + rewrite)
     max_questions: int = Field(3, ge=1, le=3)

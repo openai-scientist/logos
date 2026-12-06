@@ -1283,7 +1283,7 @@ def verdict(ws: Workspace) -> tuple[Fitness, list[str], list[str]] | None:
         attributes,
         ws.get("plan_requirements") or [],
         decision_of(split),
-        repeated_of(ws.get("repeated_units"), dictionary_of(ws)),
+        repeated_of(ws.get("repeated_units"), dictionary_of(ws), analysis_unit(ws)),
         anomalies_of(ws),
         wide_failures(ws),
         incomplete_reason(ws.get("pair_complete") or {}, limits_of(ws)),
@@ -1404,10 +1404,13 @@ def pair_facts(ws: Workspace) -> PairFacts:
 
 
 def repeated_of(
-    units: list[dict[str, Any]] | None, dictionary: list[dict[str, Any]]
+    units: list[dict[str, Any]] | None,
+    dictionary: list[dict[str, Any]],
+    cluster: str | None = None,
 ) -> dict[str, Any]:
-    """Which columns repeat a unit, and which columns carry time: column names and counts only.
-    A time axis says whether an exposure could have changed a column, not when it was measured,
-    so only a date column carries time."""
+    """Which columns repeat a unit, which columns carry time, and ``cluster``, the column the
+    analyses cluster by (``analysis_unit``; None when none has enough units): column names and
+    counts only. A time axis says whether an exposure could have changed a column, not when it was
+    measured, so only a date column carries time."""
     time_columns = [r["column"] for r in dictionary if r.get("type") == "date"]
-    return {"units": list(units or []), "time_columns": time_columns}
+    return {"units": list(units or []), "time_columns": time_columns, "cluster": cluster}

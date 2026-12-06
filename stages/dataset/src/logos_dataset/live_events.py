@@ -66,8 +66,14 @@ def _figures_of(story_doc: dict[str, Any], kinds: tuple[str, ...]) -> list[dict[
 
 
 def _build_patch(ws: Any, screen: str) -> dict[str, Any]:
-    from logos_dataset import handoff, story  # noqa: PLC0415 - avoid circular imports at module load
+    # imported here: these modules import this one at load
+    from logos_dataset import handoff, sensitive, story  # noqa: PLC0415
 
+    with sensitive.showing():
+        return _patch_of(ws, screen, handoff, story)
+
+
+def _patch_of(ws: Any, screen: str, handoff: Any, story: Any) -> dict[str, Any]:
     patch: dict[str, Any] = {}
     snapshot: dict[str, Any] = {}
     card: dict[str, Any] = {}
@@ -124,7 +130,14 @@ def _build_patch(ws: Any, screen: str) -> dict[str, Any]:
     elif screen in ("card", "labels"):
         if s := _pick(
             snapshot,
-            ("dictionary", "sources", "origin", "sensitive_columns", "sensitive_assumed", "confirmations"),
+            (
+                "dictionary",
+                "sources",
+                "origin",
+                "sensitive_columns",
+                "sensitive_assumed",
+                "confirmations",
+            ),
         ):
             patch["snapshot"] = s
         if c := _pick(
@@ -193,6 +206,12 @@ def after_put(ws: Any, name: str) -> None:
     screen = _SCREEN_BY_KEY.get(name)
     if screen is None:
         return
+    show(ws, screen, name)
+
+
+def show(ws: Any, screen: str, name: str) -> None:
+    """Emit the ``dataset.live.view`` of ``screen`` now, when it differs from the last one shown:
+    the stage review reads a verdict that no single write publishes, as it is computed."""
     ctx = getattr(ws, "ctx", None)
     if ctx is None or not hasattr(ctx, "emit"):
         return

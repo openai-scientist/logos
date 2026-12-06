@@ -175,8 +175,9 @@ _ATTRIBUTE_WORDS_VI = {
     "unknown": "chưa biết",
 }
 _CAVEATS_VI = {
-    SCALE_EXTREMES_CAVEAT: "giá trị nhỏ nhất và lớn nhất của các biến thang đo là giá trị đơn "
-    "lẻ của một dòng mỗi giá trị",
+    SCALE_EXTREMES_CAVEAT: "giá trị nhỏ nhất và lớn nhất hiển thị cho một cột thang đo mỗi giá "
+    "trị thuộc về một dòng: khác với các giá trị được liệt kê, chúng vẫn hiển thị dù ít dòng hơn "
+    "nhóm nhỏ nhất được báo cáo có chung giá trị đó",
     IMPORTED_AWAY_CAVEAT: "bộ dữ liệu công khai này được nhập khi người nghiên cứu vắng mặt: "
     "người nghiên cứu chưa xác nhận việc nhập",
     QUERY_SELECTION_CAVEAT: "các dòng là kết quả của một truy vấn do người nghiên cứu viết, truy "
@@ -276,9 +277,9 @@ def _structure() -> Templates:
         ("the column was changed", "cột đã bị thay đổi"),
         *[(record._STEP_WORDS[k], v) for k, v in _STEPS_VI.items()],
         (
-            "\n- {n_n} columns have no place on the timeline yet; the time order of a pair stays a "
-            "limit until you confirm it",
-            "\n- {n_n} cột chưa có chỗ trên dòng thời gian; thứ tự thời gian của một cặp vẫn là "
+            "\n- {n_n} columns have no known time of recording yet; which of two columns comes "
+            "first stays a limit until you confirm it",
+            "\n- {n_n} cột chưa biết được ghi nhận lúc nào; cột nào trong hai cột có trước vẫn là "
             "một giới hạn cho đến khi bạn xác nhận",
         ),
         ("\n- {n_n} more are in the data card file", "\n- còn {n_n} mục nữa trong tệp thẻ dữ liệu"),
@@ -287,8 +288,9 @@ def _structure() -> Templates:
             "xác định thời điểm: {c}: tài liệu có nêu cột này nhưng không nêu thời điểm của nó",
         ),
         (
-            "dictionary: {c}: no place on the timeline",
-            "từ điển dữ liệu: {c}: chưa có chỗ trên dòng thời gian",
+            "dictionary: {c}: " + record.UNPLACED,
+            "từ điển dữ liệu: {c}: chưa biết cột này được ghi nhận lúc nào, nên cũng chưa biết nó "
+            "có trước hay sau một cột khác",
         ),
         (
             "source attributes: measurement, design, sampling, the larger set and whether the "

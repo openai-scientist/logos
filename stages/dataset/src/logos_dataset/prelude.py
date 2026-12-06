@@ -41,8 +41,6 @@ from logos_dataset import (
     documents,
     ledger,
     local,
-    population,
-    population_ask,
     progress,
     screen,
     table_profile,
@@ -447,20 +445,6 @@ def _step_ask(ctx: RunContext, ws: Workspace, held: _Held) -> None:
         held.early = confirmations.ask_early(ctx, ws, items)
 
 
-def _step_population(ctx: RunContext, ws: Workspace, held: _Held) -> None:
-    """Ask who the question is about right after the card about the words, from the labels of the
-    columns and the researcher's own question: no map and no model are needed. The answer is
-    stored for the map to take. A run with no question, or that looks for its own, asks nothing;
-    an answer already stored for these offers is not asked for again."""
-    read = held.done.get(PRIMARY)
-    question = population.question_of(ws)
-    if read is None or question is None:
-        return
-    offered = population.offers_in([v.model_dump(mode="json") for v in read.variables], question)
-    if offered and not population.stands(ws.get(population.ANSWER), offered):
-        population_ask.ask_before_the_map(ctx, ws, offered)
-
-
 def _step_apply(ctx: RunContext, ws: Workspace, held: _Held) -> None:
     """Write the answers of the card asked beside the reading."""
     if held.early is not None:
@@ -487,7 +471,9 @@ def _step_screening(ctx: RunContext, ws: Workspace, held: _Held) -> None:
     if held.screening is not None:
         screening = held.screening
         # every job of the prelude is done: the screening runs beside what follows
-        screen.start_background(ws, lambda: _optional_answer(ctx, ws, PRIMARY, screening))
+        screen.start_background(
+            ws, lambda: _optional_answer(ctx, ws, PRIMARY, screening), screening.args["numeric"]
+        )
 
 
 def read_sources(
@@ -616,7 +602,7 @@ def _screening_call(
     codes = {v.name: v.missing_values for v in variables if v.missing_values}
     return screen.screening_call(
         ctx.settings,
-        [v.name for v in variables if v.type == "numeric"],
+        screen.read_as_numbers([v.model_dump() for v in variables]),
         [v.name for v in variables if v.type == "date"],
         identifiers,
         codes,
@@ -671,9 +657,11 @@ def _repeated(variables: list[Variable], quality: dict[str, Any]) -> list[dict[s
 
 def _found_unit_gaps(variables: list[Variable], quality: dict[str, Any]) -> list[str]:
     return [
-        f"{u['column']} repeats and other columns stay constant within its values, so it looks "
-        "like a unit of observation: the rows of one value stay in one part only when the split "
-        "is by this column, and the analyses that treat rows as independent do not account for it"
+        f"{u['column']} may mark groups of rows: the rows that share one of its values also share "
+        "the values of other columns, as the rows of one unit would. Rows of one group are not "
+        "independent cases, so an analysis that counts each row as its own case overstates its "
+        "evidence, and the split keeps a group's rows in one part only when it is drawn by this "
+        "column"
         for u in _found_units(variables, quality)
     ]
 
@@ -1049,17 +1037,9 @@ PRELUDE_UNITS = [
     ),
     _unit("ask", _job(_step_ask), after=("survey",), feeds_question=True, asks=True),
     _unit(
-        "population",
-        _job(_step_population),
-        after=("ask",),
-        writes=(population.ANSWER,),
-        feeds_question=True,
-        asks=True,
-    ),
-    _unit(
         "apply",
         _applied,
-        after=("ask", "population", "card", "screening"),
+        after=("ask", "card", "screening"),
         writes=("anomalies", "findings", "dictionary", confirmations.OBJECT),
     ),
 ]

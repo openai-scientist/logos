@@ -63,12 +63,14 @@ from logos_dataset import (
     items,
     label_groups,
     ledger,
+    live_events,
     mapping,
     method_notes,
     names,
     orders,
     progress,
     propose,
+    screen,
     story,
     time_reading,
     variants,
@@ -493,6 +495,8 @@ def _review_lines(ws: Workspace) -> list[str]:
     lines = end_of_stage_lines(ws)
     if not lines:
         return lines
+    # the verdict and the limits are computed, not written: the review scene gets them as asked
+    live_events.show(ws, "review", "fitness")
     return [
         *handoff.audit_gap_lines(ws),
         *lines,
@@ -541,7 +545,8 @@ BUDGETS = Budgets(call_s=90)
 
 
 def _build_profile_summary_ask(ws: Workspace) -> Ask | None:
-    """Milestone summary gate in ``light`` mode after profiling, split, dictionary, and initial screening."""
+    """Milestone summary gate in ``light`` mode after profiling, the dictionary and the initial
+    screening, before the question is mapped to columns."""
     ctx = getattr(ws, "ctx", None)
     request = getattr(ctx, "request", None) if ctx is not None else None
     if request is None or not owed_request(request):
@@ -552,13 +557,22 @@ def _build_profile_summary_ask(ws: Workspace) -> Ask | None:
     dictionary = ws.get("dictionary")
     if not isinstance(card, dict) or not isinstance(dictionary, list) or not dictionary:
         return None
-    if ws.get("profile") is None or ws.get("split") is None:
+    # the split waits for the question's columns, so it is not waited for: the summary is put
+    # before the question is mapped, and names the split only once code has drawn one
+    if ws.get("profile") is None:
         return None
     if ws.get("findings") is None and ws.get("anomalies") is None:
         return None
+    # the screening of the prelude starts once its other jobs are done and runs next to the
+    # description; until a screening is recorded (``screen.record`` writes what it read clear,
+    # even when it could not run) the summary would say that nothing was flagged
+    if ws.get(screen.BACKGROUND_PENDING) or ws.get(screen.READ_CLEAR) is None:
+        return None
 
     source = card.get("source") if isinstance(card.get("source"), dict) else {}
-    filename = source.get("filename") if isinstance(source.get("filename"), str) else "Dataset table"
+    filename = (
+        source.get("filename") if isinstance(source.get("filename"), str) else "Dataset table"
+    )
     n_rows = card.get("n_rows")
     n_cols = card.get("n_columns") or len(dictionary)
     split_obj = ws.get("split") if isinstance(ws.get("split"), dict) else {}
@@ -576,7 +590,8 @@ def _build_profile_summary_ask(ws: Workspace) -> Ask | None:
         and isinstance(v["summary"].get("n_missing"), (int, float))
         and v["summary"]["n_missing"] > 0
     )
-    n_alerts = len(anomalies_of(ws)) + len(ws.get("findings") or [])
+    n_values = len(anomalies_of(ws))
+    n_findings = len(ws.get("findings") or [])
 
     bullets: list[str] = []
     if isinstance(n_rows, int):
@@ -590,12 +605,13 @@ def _build_profile_summary_ask(ws: Workspace) -> Ask | None:
         f"{missing_cols} {'column has' if missing_cols == 1 else 'columns have'} missing values"
     )
     bullets.append(
-        f"- Initial screening: {n_alerts} early quality {'alert' if n_alerts == 1 else 'alerts'} flagged"
-        if n_alerts > 0
-        else "- Initial screening: no early quality alerts flagged"
+        f"- Initial screening: {n_values} {'value' if n_values == 1 else 'values'} to check, "
+        f"{n_findings} {'finding' if n_findings == 1 else 'findings'} on the columns"
+        if n_values or n_findings
+        else "- Initial screening: nothing flagged yet"
     )
     text = (
-        "Review the dataset profile, row split, and initial screening summary before resolving checks "
+        "Review the dataset profile and initial screening summary before resolving checks "
         "and mapping your research question to columns.\n\n" + "\n".join(bullets)
     )
     return Ask(
@@ -605,16 +621,24 @@ def _build_profile_summary_ask(ws: Workspace) -> Ask | None:
             AskOption(
                 id="continue",
                 label="Continue to repairs & roles",
-                description="Keep this dataset summary and continue resolving quality checks and column roles.",
+                description=(
+                    "Keep this dataset summary and continue resolving quality checks and column "
+                    "roles."
+                ),
             ),
             AskOption(
                 id="flag_note",
                 label="Add a data note first",
-                description="Record a caveat or instruction on the data card before the agent continues.",
+                description=(
+                    "Record a caveat or instruction on the data card before the agent continues."
+                ),
             ),
         ),
         recommended="continue",
-        why="Confirming the profiled rows, split, and early findings keeps later steps aligned with your data.",
+        why=(
+            "Confirming the profiled rows and the early findings keeps later steps aligned with "
+            "your data."
+        ),
         as_written=True,
         action="dataset.review_profile",
     )
@@ -626,6 +650,7 @@ def _record_profile_summary_answer(ws: Workspace, answer: Answer) -> None:
         "profile_summary_ack",
         {"option": answer.option_id, "by": answer.by},
         Actor.user,
+        answer=answer,
     )
     note = (answer.text or "").strip()
     if note:

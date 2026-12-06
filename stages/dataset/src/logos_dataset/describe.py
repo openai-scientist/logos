@@ -375,8 +375,9 @@ def check_dataset(item: dict[str, Any]) -> list[str]:
 #: The two calls that describe the card: a batch of variables, and the dataset as a whole. A call
 #: that gives no valid answer leaves the fields as code read them and records the gap.
 #: A batch of columns that takes longer than 80 seconds is a gateway that hangs (a batch of
-#: ``describe_batch`` columns answers in 40 to 70 seconds when six wait side by side; a gateway
-#: that hangs gives up only at 120): the call is cut, its columns get a gap, and the stage goes on.
+#: ``describe_batch`` columns answers well inside that when six wait side by side, while one of
+#: about 20 columns from a slower model can take up to 140; a gateway that hangs gives up only at
+#: 120): the call is cut, its columns get a gap, and the stage goes on.
 CALL = CallSpec(
     "describe",
     RULES,

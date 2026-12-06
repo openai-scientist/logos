@@ -186,8 +186,10 @@ class Requirement(BaseModel):
     coverage: Literal["exact", "proxy", "derived", "gap"]
     levels: list[str] = Field(
         default_factory=list,
-        description="For a population or an exposure with one column: the labels of that column "
-        "this requirement uses, spelled as the data card lists them. A population says who the "
+        description="For a population, an exposure or an outcome with one column: the labels of "
+        "that column this requirement uses, spelled as the data card lists them. An outcome names "
+        "the levels the question compares; a level it leaves out is recorded as a decision for "
+        "the plan, never dropped from the table here. A population says who the "
         "question is about with them. A population requirement is for a part of the rows: when "
         "every row of the table is one of the people the question names, write none, and never "
         "name an identifier as its column.",
@@ -210,15 +212,21 @@ def _unplaced(r: Requirement, real: list[str]) -> list[str]:
 
 
 def _store_unplaced(ws: Any, args: MapArgs, listed: dict[str, list[str]]) -> None:
-    """One plan requirement for each derived exposure whose column holds levels the question does
-    not name, replacing those of an earlier map: the recode is a decision nobody has made."""
+    """One plan requirement for each derived exposure or outcome whose column holds levels the
+    question does not name, replacing those of an earlier map: the recode, or which rows a
+    comparison of outcome levels keeps, is a decision nobody has made."""
     stored = [
         p
         for p in ws.get("plan_requirements") or []
         if not str(p.get("anomaly_id")).startswith(UNPLACED_PREFIX)
     ]
     for r in args.requirements:
-        if r.kind != "exposure" or r.coverage != "derived" or not r.levels or len(r.columns) != 1:
+        if (
+            r.kind not in ("exposure", "outcome")
+            or r.coverage != "derived"
+            or not r.levels
+            or len(r.columns) != 1
+        ):
             continue
         column = r.columns[0]
         if left := _unplaced(r, listed.get(column) or []):
@@ -251,6 +259,11 @@ _MAP_EXAMPLE = (
 )
 
 
+def _listed(ws: Any) -> dict[str, list[str]]:
+    """The levels the cleaned card lists, per column."""
+    return {v["name"]: listed_levels(v) for v in derived.cleaned_card(ws).get("variables", [])}
+
+
 @dataclass
 class _Map:
     ws: Workspace
@@ -258,8 +271,7 @@ class _Map:
 
     @property
     def listed(self) -> dict[str, list[str]]:
-        found = derived.cleaned_card(self.ws).get("variables", [])
-        return {v["name"]: listed_levels(v) for v in found}
+        return _listed(self.ws)
 
     @property
     def outcomes(self) -> set[str]:
@@ -345,8 +357,8 @@ def _question_columns_whole(call: _Map) -> str | None:
 def _levels_where_allowed(
     r: Requirement, listed: dict[str, list[str]], outcomes: set[str]
 ) -> str | None:
-    if r.levels and r.kind not in ("population", "exposure"):
-        return f"{r.label}: only a population or an exposure requirement names levels"
+    if r.levels and r.kind == "covariate":
+        return f"{r.label}: a covariate names no levels: it is adjusted for whole"
     return None
 
 
@@ -433,7 +445,11 @@ def _exact_exposure_places_all(
     real = (listed.get(r.columns[0]) or []) if len(r.columns) == 1 else []
     if not (r.levels and real) or [v for v in r.levels if v not in real]:
         return None
-    if r.kind == "exposure" and r.coverage == "exact" and (unplaced := _unplaced(r, real)):
+    if (
+        r.kind in ("exposure", "outcome")
+        and r.coverage == "exact"
+        and (unplaced := _unplaced(r, real))
+    ):
         return (
             f"{r.label}: {r.columns[0]} also holds {', '.join(unplaced)}, which the question does "
             "not name, so the column is not an exact cover: mark it derived, which records the "
@@ -481,7 +497,7 @@ MAP_RULES = (
         "take the cut back with write_recipe_step withdraw, or name another column",
     ),
     ToolRule(
-        "Only a population or an exposure requirement names levels.",
+        "A covariate names no levels.",
         _over_requirements(_levels_where_allowed),
         "leave the levels out of this requirement",
     ),
@@ -521,8 +537,8 @@ MAP_RULES = (
         "write no population requirement when every row of the table is one of them",
     ),
     ToolRule(
-        "An exposure that is an exact cover places every level of its column: a column that "
-        "also holds levels the question does not name is derived.",
+        "An exposure or an outcome that is an exact cover places every level of its column: a "
+        "column that also holds levels the question does not name is derived.",
         _over_requirements(_exact_exposure_places_all),
         "mark the coverage derived, which records the levels nobody has placed as a plan "
         "requirement",
@@ -534,6 +550,61 @@ def _map_refusal(ws: Any, args: MapArgs) -> str | None:
     """Why a map cannot be stored: the first rule it breaks."""
     found = violations(MAP_RULES, _Map(ws, args))
     return found[0][1] if found else None
+
+
+def _precheck_map(raw: Any) -> str | None:
+    """The rules of the map, asked before the researcher is: a map code would refuse once it is
+    approved is never put to them, so an approval is never thrown away."""
+    args = raw if isinstance(raw, MapArgs) else MapArgs.model_validate(raw)
+    return _map_refusal(current_workspace(), args)
+
+
+def _requirement_parts(ws: Any, r: Requirement) -> dict[str, Any]:
+    """One requirement of a proposed map as the researcher reviews it: the levels of its column
+    the requirement leaves out are listed by code, from the cleaned card."""
+    real = (_listed(ws).get(r.columns[0]) or []) if len(r.columns) == 1 else []
+    left = _unplaced(r, real) if r.levels and r.kind in ("exposure", "outcome") else []
+    return {
+        "label": r.label,
+        "kind": r.kind,
+        "columns": list(r.columns),
+        "coverage": r.coverage,
+        "levels": list(r.levels),
+        "left_out": left,
+        "note": r.note,
+    }
+
+
+def _map_data(raw: Any) -> dict[str, Any] | None:
+    """The proposed map as data beside the words of the question that approves it."""
+    args = raw if isinstance(raw, MapArgs) else MapArgs.model_validate(raw)
+    ws = current_workspace()
+    return {
+        "kind": "question_map",
+        "question": args.question,
+        "input_kind": args.input_kind,
+        "reason": args.reason,
+        "requirements": [_requirement_parts(ws, r) for r in args.requirements],
+    }
+
+
+def _describe_map(args: MapArgs) -> str:
+    """The proposed map in plain lines: the question, then one line per requirement with its
+    columns, coverage and levels, so the researcher approves what they can read."""
+    ws = current_workspace()
+    lines = [f"Question: {args.question}"]
+    for r in args.requirements:
+        parts = _requirement_parts(ws, r)
+        where = ", ".join(r.columns) if r.columns else "no column"
+        line = f"- {r.kind}: {r.label} = {where} ({r.coverage})"
+        if r.levels:
+            line += f"; levels {', '.join(r.levels)}"
+        if parts["left_out"]:
+            line += f"; left for the plan: {', '.join(parts['left_out'])}"
+        lines.append(line)
+    if args.reason.strip():
+        lines.append(f"Why this reading: {args.reason.strip()}")
+    return "\n".join(lines)
 
 
 def _map_schema(ws: Workspace) -> dict[str, Any]:
@@ -809,6 +880,7 @@ class _Outcome:
     column: Any
     question_id: Any
 
+
 def _outcome_known(call: _Outcome) -> str | None:
     if unknown_columns(call.ws, [call.column]):
         return f"{call.column} is not in the dictionary"
@@ -829,9 +901,11 @@ def _question_chosen(call: _Outcome) -> str | None:
 
 def _in_map(call: _Outcome) -> str | None:
     rows = question_rows(call.ws)
-    if not is_exploring(call.ws) and rows and call.column not in {
-        r["column"] for r in rows if r["kind"] == "outcome"
-    }:
+    if (
+        not is_exploring(call.ws)
+        and rows
+        and call.column not in {r["column"] for r in rows if r["kind"] == "outcome"}
+    ):
         return f"{call.column} is not an outcome column of the question map; map the question first"
     return None
 
@@ -1170,6 +1244,11 @@ def question_tools() -> list[HarnessTool]:
             MAP_QUESTION.name,
             defers=True,
             schema=_map_schema,
+            precheck=_precheck_map,
+            describe=on(MapArgs, _describe_map),
+            data=on(MapArgs, _map_data),
+            # the researcher approves the whole map: no requirement is cut from the question
+            preserve_prompt=True,
         ),
         HarnessTool(
             Tool(

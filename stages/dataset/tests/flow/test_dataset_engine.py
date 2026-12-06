@@ -107,11 +107,17 @@ SCRIPT: dict[str, list[list[list[tuple[str, dict[str, Any]]]]]] = {
                         "explanation": "RemoteWork is empty when Employment is Not employed, "
                         "probably because it asks only people with a job.",
                     },
-                )
+                ),
             ]
         ]
     ],
-    "question_map": [[[("map_question", MAP)], [("define_outcome", {"column": "JobSat"})]]],
+    "question_map": [
+        [
+            [("map_question", MAP)],
+            [("ask_population", {})],
+            [("define_outcome", {"column": "JobSat"})],
+        ]
+    ],
     "data_checks": [
         [
             [

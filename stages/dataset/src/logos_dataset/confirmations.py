@@ -824,7 +824,7 @@ def _put_floor(ctx: Any, question: str, options: list[AskOption], words: dict[st
 # -- the codes that may stand for a missing value -----------------------------------------------
 
 
-CODES_HEADER = "Codes"
+CODES_HEADER = "Missing code"
 #: The question of the codes when the agent did not write one: a fixed question, then the facts.
 _CODES_ASK = "Do these values stand for a missing answer, or are they real values?"
 _CODES_ASK_VI = "Các giá trị này là câu trả lời bị thiếu, hay là giá trị thật?"
@@ -871,7 +871,7 @@ add_words(
             "chúng và phân tích cũng được chạy thêm không có chúng"
         ),
     },
-    headers={CODES_HEADER: "Mã"},
+    headers={CODES_HEADER: "Mã thiếu"},
 )
 
 
@@ -1548,17 +1548,16 @@ def _decide_times(
     if rest:
         said = []
         proposed = [i for i in rest if i["tier"] != "unknown"]
-        cited = [f"{i['column']} {i['tier']}" for i in proposed if i["quote"]]
-        uncited = [f"{i['column']} {i['tier']}" for i in proposed if not i["quote"]]
+        cited = _placed([i for i in proposed if i["quote"]])
+        uncited = _placed([i for i in proposed if not i["quote"]])
         if cited:
             said.append(
-                f"the documents' own passages place {short_list(cited)} (a proposal, not "
-                "confirmed by you)"
+                f"the documents' own passages place {cited} (a proposal, not confirmed by you)"
             )
         if uncited:
             said.append(
-                f"no document passage dates {short_list(uncited)}; the stage's own reading "
-                "proposes it (not confirmed by you)"
+                f"the stage's own reading places {uncited}, with no document passage behind it "
+                "(a proposal, not confirmed by you)"
             )
         if open_:
             said.append(f"no document passage dates {short_list(open_)}, so the time stays a limit")
@@ -1567,6 +1566,24 @@ def _decide_times(
             "concurrent, after or unknown in your note."
         )
     return rest, owed_items
+
+
+_PLACED_AT = {
+    "before": "before the exposure",
+    "concurrent": "at the same time as the exposure",
+    "after": "after the exposure",
+}
+
+
+def _placed(items: list[dict[str, Any]]) -> str:
+    """The columns of each proposed time, one group per time: "A, B and 9 more before the
+    exposure, and C after the exposure"."""
+    groups = [
+        f"{short_list([i['column'] for i in members])} {words}"
+        for tier, words in _PLACED_AT.items()
+        if (members := [i for i in items if i["tier"] == tier])
+    ]
+    return ", and ".join(groups)
 
 
 def _time_key(item: dict[str, Any]) -> str:

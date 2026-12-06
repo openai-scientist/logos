@@ -31,7 +31,13 @@ PART_WORDS = {
 }
 #: How many open items the page lists before it says how many more the data card file holds.
 _OPEN_ITEMS_SHOWN = 8
-_UNPLACED = "no place on the timeline"
+#: The end of the card gap of a column whose time of recording is not known.
+UNPLACED = (
+    "when it was recorded is not known, so whether it comes before or after another column is not "
+    "known either"
+)
+#: The same gap as the cards of earlier runs word it.
+_UNPLACED_BEFORE = "no place on the timeline"
 _CODE_ATTRIBUTES = {
     "self_report": "self-reported answers",
     "instrument": "an instrument or test",
@@ -277,15 +283,16 @@ def recipe_lines(recipe: Mapping[str, Any]) -> list[str]:
 
 
 def open_items(card: DataCard) -> list[str]:
-    """What the run could not settle. The columns with no place on the timeline are one sentence:
-    the time order of a pair stays a limit until the researcher confirms it."""
-    unplaced = [g for g in card.gaps if g.endswith(_UNPLACED)]
-    others = [g for g in card.gaps if not g.endswith(_UNPLACED)]
+    """What the run could not settle. The columns whose time of recording is not known are one
+    sentence: which of two comes first stays a limit until the researcher confirms it."""
+    ends = (UNPLACED, _UNPLACED_BEFORE)
+    unplaced = [g for g in card.gaps if g.endswith(ends)]
+    others = [g for g in card.gaps if not g.endswith(ends)]
     lines = []
     if unplaced:
         lines.append(
-            f"- {len(unplaced)} columns have no place on the timeline yet; the time order of a "
-            "pair stays a limit until you confirm it"
+            f"- {len(unplaced)} columns have no known time of recording yet; which of two columns "
+            "comes first stays a limit until you confirm it"
         )
     lines += [f"- {plain(gap)}" for gap in others[:_OPEN_ITEMS_SHOWN]]
     if len(others) > _OPEN_ITEMS_SHOWN:

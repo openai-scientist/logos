@@ -671,29 +671,42 @@ def review_lines(ws: Workspace) -> list[str]:
     )
     if not found:
         return []
-    # fields only: the words are the agent's, in the run's language, and the rest is data
-    return [
-        f"- {lead['column']} ~ {lead['target']} | {lead['why']} | {lead['uncertainty']} | "
-        f"p={lead['p_value']:.3g} noise_bar={lead['noise_bar']:.3g} n={lead['n']}"
-        + (
-            f" | and ~ {lead['other_end']}: p={lead['other_p_value']:.3g} "
-            f"noise_bar={lead['other_noise_bar']:.3g} n={lead['other_n']}"
-            if lead.get("other_end")
-            else ""
-        )
-        + (
-            f" | smd across the exposure={lead['exposure_smd']:.3g}"
-            if "exposure_smd" in lead
-            else ""
-        )
-        + (
-            f" | given {', '.join(lead['given'])}: p={lead['given_p_value']:.3g} "
-            f"partial_r2={lead['given_partial_r2']:.3g} n={lead['given_n']}"
-            if lead.get("given_p_value") is not None
-            else ""
-        )
-        for lead in found[:_SHOWN_LEADS]
+    # the reasons are the agent's words, in the run's language; every number is the stored one
+    return [_review_line(lead) for lead in found[:_SHOWN_LEADS]]
+
+
+def _sentence(text: str) -> str:
+    text = text.strip()
+    return text if not text or text[-1] in ".!?" else f"{text}."
+
+
+def _against_noise(p: float, bar: float, n: int) -> str:
+    side = "beyond" if p < bar else "within"
+    return f"p = {p:.3g}, {side} the noise bar of {bar:.3g}, on {n:,} rows"
+
+
+def _review_line(lead: dict[str, Any]) -> str:
+    """One lead for the researcher: the relation, the agent's reason and doubt, then what code
+    computed, each number with what it is compared with."""
+    computed = [
+        f"with {lead['target']}: {_against_noise(lead['p_value'], lead['noise_bar'], lead['n'])}"
     ]
+    if lead.get("other_end"):
+        computed.append(
+            f"with {lead['other_end']}: "
+            + _against_noise(lead["other_p_value"], lead["other_noise_bar"], lead["other_n"])
+        )
+    if "exposure_smd" in lead:
+        computed.append(f"standardised difference across the exposure {lead['exposure_smd']:.3g}")
+    if lead.get("given_p_value") is not None:
+        computed.append(
+            f"given {', '.join(lead['given'])}: p = {lead['given_p_value']:.3g}, partial R² "
+            f"{lead['given_partial_r2']:.3g}, on {lead['given_n']:,} rows"
+        )
+    return (
+        f"- {lead['column']} and {lead['target']}: {_sentence(lead['why'])} "
+        f"Doubt: {_sentence(lead['uncertainty'])} Computed {'; '.join(computed)}."
+    )
 
 
 def lead_tools() -> list[HarnessTool]:

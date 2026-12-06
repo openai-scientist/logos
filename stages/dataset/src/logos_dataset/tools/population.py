@@ -1,7 +1,7 @@
-"""The question to the researcher about who the question is about. The prelude asks it as soon as
-a column lists a label that shares a word with the question, before any map exists; the agent
-calls the tool for an offer that only the map brings. The answer sets the population row of the
-map once there is one. The question never blocks: an away
+"""The question to the researcher about who the question is about. The agent calls the tool once
+the question is mapped, when a column that is not a question column lists a label that shares a
+word with the question. The answer sets the population row of the map. The question never
+blocks: an away
 researcher and an auto run take the first option and the map records that nobody confirmed it."""
 
 from __future__ import annotations

@@ -220,7 +220,10 @@ def _describe_columns(ctx: RunContext, raw: Any) -> dict[str, Any]:
     card = copy.deepcopy(ws.get("data_card"))
     log = describe.Log()
     client = ctx.llm("stage")
-    size = ctx.settings.describe_batch
+    # as few batches as ``describe_batch`` allows, of even size: the batches wait side by side, so
+    # the largest one sets the time, and 37 columns go as 19 and 18, not as 30 and 7
+    count = -(-len(names) // ctx.settings.describe_batch)
+    size = -(-len(names) // count)
     notes = with_lead_feedback("", ctx)
     batches = [names[start : start + size] for start in range(0, len(names), size)]
     logs = [describe.Log() for _ in batches]

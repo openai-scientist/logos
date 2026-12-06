@@ -219,7 +219,7 @@ def _card(ws: Workspace) -> DataCard:
                 )
     placed = snapshot.timeline.columns if snapshot.timeline else {}
     gaps = [
-        f"dictionary: {column}: no place on the timeline"
+        f"dictionary: {column}: {record.UNPLACED}"
         for column, claim in placed.items()
         if claim.status == "unknown"
         and rows[column].get("role") != "key"

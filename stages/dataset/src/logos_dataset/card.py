@@ -37,7 +37,10 @@ QUERY_SELECTION_CAVEAT = (
     "the rows are the result of a query the researcher wrote, which chose who is in the file: "
     "the researcher confirms that the query keeps the people the question is about"
 )
-SCALE_EXTREMES_CAVEAT = "min and max of scale variables are single values of one row each"
+SCALE_EXTREMES_CAVEAT = (
+    "the lowest and highest value shown for a scale column each belong to one row: unlike the "
+    "listed values, they are shown even when fewer than the smallest reported group share them"
+)
 _COLUMNS = "# | Name | Label | Type | Measure | Role | Values | Missing | Valid | Flags"
 
 
