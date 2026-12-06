@@ -514,10 +514,11 @@ def agent_fix(
             # with no request open keeps every tool
             tools=revision_tools() if waiting else current_tools(),
             finish=Finish(Revised, lambda *_: unanswered(ws) if close_requests else []),
-            # one turn more for each open request, as the token share grows: each needs the call
-            # that does it, and closing them must not be cut by the cap the repair alone needs
+            # two turns more for each open request, as the token share grows: each needs the
+            # call that does it and the answer_request that closes it, and closing them must not
+            # be cut by the cap the repair alone needs
             limits=AgentLimits(
-                max_turns=None if turns is None else turns + waiting, max_tokens=cap
+                max_turns=None if turns is None else turns + 2 * waiting, max_tokens=cap
             ),
         )
         after = flatten(render(ws))
