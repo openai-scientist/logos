@@ -964,6 +964,11 @@ class _Fold:
     def _tool_begin(self, record: dict[str, Any]) -> None:
         self.s.begun.add((record["turn"], record["index"]))
 
+    def _tool_unbegin(self, record: dict[str, Any]) -> None:
+        # the call stopped while it still waited for the researcher: it changed nothing, so a
+        # resume runs it again and asks once more
+        self.s.begun.discard((record["turn"], record["index"]))
+
     def _tool(self, record: dict[str, Any]) -> None:
         s = self.s
         turn = s.open
@@ -1482,6 +1487,12 @@ class _Agent[T: BaseModel]:
                                 result, observed.values = await started_read
                             else:
                                 result = await _run_tool(self.host, tool, args)
+                        except RunInterrupted as exc:
+                            if tool.mutates and getattr(exc, "before_effect", False):
+                                self._write(
+                                    {"op": "tool_unbegin", "turn": turn.number, "index": index}
+                                )
+                            raise
                         finally:
                             _current.reset(token)
                             if call.name == ASK_USER_TOOL:  # what a resume restores

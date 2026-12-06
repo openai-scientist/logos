@@ -14,7 +14,7 @@ from pydantic import BaseModel, Field
 
 from ..answering import current_answer_ref
 from ..ask_text import split_background
-from ..context import OTHER_OPTION, Answer, AnswerLog, AskOption
+from ..context import OTHER_OPTION, Answer, AnswerLog, AskOption, RunInterrupted
 from ..narrate import narrate
 from ..quotes import QUOTED_ABOVE, quoted_once
 from .checkpoint import (
@@ -437,6 +437,11 @@ class ActionPipeline:
                     **({"preserve_prompt": True} if preserve_prompt else {}),
                     action=action.name,
                 )
+            except RunInterrupted as exc:
+                # stopped while waiting for the answer: the action has not run (only an approval
+                # runs it), so the call that asked may run again on resume
+                exc.before_effect = True  # type: ignore[attr-defined]
+                raise
             finally:
                 _pipeline_asking.reset(asking)
             if answer.option_id != APPROVE or answer.by != "researcher":
