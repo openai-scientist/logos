@@ -69,6 +69,8 @@ x-platform-environment: &platform-environment
   # An empty value would read as "no bank", so the default repeats the Platform's own.
   WRITING_BANK_URL: ${WRITING_BANK_URL:-https://writingbank-worker.hyperdatalab.workers.dev}
   WRITING_BANK_KEY: ${WRITING_BANK_KEY:-}
+  # Every model a run leases thinks at this effort unless its profile sets its own.
+  MODEL_REASONING_EFFORT: ${MODEL_REASONING_EFFORT:-medium}
   PROJECT_INVITE_TTL_HOURS: ${PROJECT_INVITE_TTL_HOURS:-720}
   INVITE_RESEND_COOLDOWN_SECONDS: ${INVITE_RESEND_COOLDOWN_SECONDS:-60}
   # Engines and the AI PI, as JSON. Their addresses are the service names below; the service
