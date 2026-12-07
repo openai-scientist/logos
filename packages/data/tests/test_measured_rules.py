@@ -111,3 +111,16 @@ def test_a_break_off_is_a_shuffle_test_of_the_column_order_at_order_alpha():
 
     assert len(hits(_form(stopped_in_order=True))) == 1
     assert hits(_form(stopped_in_order=False)) == []
+
+
+def test_a_parameter_outside_the_steps_schema_that_names_the_outcome_reads_it():
+    import pytest
+
+    from logos_data.steps import OutcomeUsed, spec
+
+    columns = ["job", "y"]
+    with pytest.raises(OutcomeUsed) as raised:
+        spec("map_values", ["job"], {"mapping": {}, "against": "y"}, columns, "y")
+    assert raised.value.reason == "reads_outcome"
+    # a value of the step's own schema is a value, not a column: a flag may be called y_flag
+    assert spec("normalize_text", ["job"], {"case": "lower"}, columns, "y")[0] == "format"
