@@ -1,4 +1,5 @@
 import logging
+from typing import Literal
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, File, Form, Query, Request, Response, UploadFile
@@ -78,6 +79,7 @@ from management.projects.legal_holds import ensure_no_legal_hold
 from management.projects.project_status import refresh_project_status
 from management.projects.settings_service import effective_section
 from management.research.models import ResearchRun
+from management.workspace.models import StudyRecord
 
 router = APIRouter(prefix="/projects/{project_id}/datasets", tags=["datasets"])
 logger = logging.getLogger("management.datasets")
@@ -428,10 +430,29 @@ async def delete_dataset(
             f"{dataset.name} is used by {runs} research run{'s' if runs != 1 else ''} "
             "and can't be deleted",
         )
+    # A data Workspace's recipe (a Study Record object) names the version it was opened from.
+    opened = {str(version_id) for version_id in version_ids}
+    recipes = await db.scalars(
+        select(StudyRecord.payload).where(
+            StudyRecord.study_id == project_id,
+            StudyRecord.object_kind == "recipe",
+            StudyRecord.version == 1,
+        )
+    )
+    if any(payload["data"].get("opened_from_version_id") in opened for payload in recipes):
+        raise APIError(
+            409,
+            "DATASET_IN_USE",
+            f"A Workspace works on a version of {dataset.name}, so it can't be deleted",
+        )
     storage_keys = [version.storage_key for version in versions if version.storage_key]
-    for version in versions:
-        await db.delete(version)
-    await db.flush()
+    # Children before their parents: published, then intake, then raw files.
+    for kind in ("published", "intake", "raw"):
+        for version in sorted(
+            (v for v in versions if v.kind == kind), key=lambda v: v.created_at, reverse=True
+        ):
+            await db.delete(version)
+            await db.flush()
     await db.delete(dataset)
     record_audit(
         db,
@@ -463,6 +484,13 @@ async def delete_dataset(
 async def list_dataset_versions(
     project_id: UUID,
     dataset_id: UUID,
+    kind: Literal["raw", "intake", "published", "all"] = Query(
+        default="raw",
+        description=(
+            "Which kind of version to list: raw files (the default), their intakes, "
+            "published versions, or all of them. Each kind is numbered on its own."
+        ),
+    ),
     limit: int = Query(default=50, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
     principal: Principal = Depends(require_active_principal),
@@ -470,19 +498,17 @@ async def list_dataset_versions(
 ) -> ApiResponse[list[DatasetVersionItem]]:
     await require_dataset_reader(db, principal, project_id)
     dataset = await _get_dataset(db, project_id, dataset_id)
+    filters = [DatasetVersion.dataset_id == dataset.id]
+    if kind != "all":
+        filters.append(DatasetVersion.kind == kind)
     total = int(
-        await db.scalar(
-            select(func.count())
-            .select_from(DatasetVersion)
-            .where(DatasetVersion.dataset_id == dataset.id)
-        )
-        or 0
+        await db.scalar(select(func.count()).select_from(DatasetVersion).where(*filters)) or 0
     )
     versions = (
         await db.scalars(
             select(DatasetVersion)
-            .where(DatasetVersion.dataset_id == dataset.id)
-            .order_by(DatasetVersion.version_number.desc())
+            .where(*filters)
+            .order_by(DatasetVersion.version_number.desc(), DatasetVersion.created_at.desc())
             .limit(limit)
             .offset(offset)
         )
@@ -604,6 +630,7 @@ async def download_dataset_version(
 ) -> StreamingResponse:
     await require_dataset_reader(db, principal, project_id)
     version = await _get_version(db, project_id, dataset_id, version_id)
+    _require_raw(version)
     if version.storage == "local":
         raise dataset_is_local()
     if not await store.exists(version.storage_key):
@@ -629,6 +656,18 @@ async def download_dataset_version(
             "Content-Length": str(version.size_bytes),
         },
     )
+
+
+def _require_raw(version: DatasetVersion) -> None:
+    """Only a raw file is a file to download or preview: an intake or a published version is a
+    table the Platform builds, and its rows never leave through these routes."""
+    if version.kind != "raw":
+        raise APIError(
+            409,
+            "DATASET_VERSION_NOT_RAW",
+            "Only a raw file can be downloaded or previewed. Open this version in a data "
+            "Workspace instead.",
+        )
 
 
 async def _get_version(
@@ -673,6 +712,7 @@ async def preview_dataset_version(
 ) -> ApiResponse[DatasetPreview]:
     await require_dataset_reader(db, principal, project_id)
     version = await _get_version(db, project_id, dataset_id, version_id)
+    _require_raw(version)
     if version.storage == "local":
         raise dataset_is_local()
     data = await effective_section(db, project_id, "data")
