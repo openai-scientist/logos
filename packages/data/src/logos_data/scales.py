@@ -11,13 +11,15 @@ import re
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 
+from logos_data.params import Params
+
 #: Labels that answer the question without placing the answer on the scale.
 OUTSIDE = re.compile(
     r"prefer not|rather not|don.?t know|do not know|unsure|not sure|no opinion|not applicable|"
     r"^n/?a$|^other\b|refuse|none of the",
     re.IGNORECASE,
 )
-MIN_LEVELS = 3
+MIN_LEVELS = Params().scale_min_levels
 
 _NUMBER = r"(\d[\d,]*)"
 _LOW_OPEN = re.compile(rf"^(?:under|less than|fewer than|below)\s+{_NUMBER}(?P<rest>.*)$", re.I)

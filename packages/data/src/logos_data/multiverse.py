@@ -21,14 +21,17 @@ import pandas as pd
 
 from logos_data.cleaning import MAIN, Cleaning
 from logos_data.objects import Column, Multiverse
+from logos_data.params import Params
 from logos_data.rebuild import recipe_sha256
 from logos_data.steps import apply_recipe
 
-CAP = 32
+#: The cap and the shifts are fields of ``Params``; the names stay for their readers.
+_P = Params()
+CAP = _P.universe_cap
 #: How much a number may move between universes before it is a limitation.
-ROWS_SHIFT = 0.05  # relative
-MISSING_SHIFT = 0.05  # absolute, in share of cells
-MEDIAN_SHIFT = 0.10  # relative
+ROWS_SHIFT = _P.rows_shift
+MISSING_SHIFT = _P.missing_shift
+MEDIAN_SHIFT = _P.median_shift
 
 
 def _choices(cleaning: Cleaning) -> list[dict[str, Any]]:

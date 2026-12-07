@@ -33,6 +33,7 @@ from logos_data.layers import (
     _same,
     frame_sha256,
 )
+from logos_data.params import Params
 from logos_data.rebuild import readable_from_bytes
 
 CellState = Literal["value", "missing", "unreadable", "coded_missing"]
@@ -40,7 +41,8 @@ CellState = Literal["value", "missing", "unreadable", "coded_missing"]
 NOT_A_NUMBER = "not_a_number"
 ROUND_TRIP_DIFFERS = "round_trip_differs"
 _LOGICAL = frozenset({"true", "false", "yes", "no", "t", "f", "y", "n", "0", "1"})
-_CATEGORICAL_MAX_LEVELS = 20
+_CATEGORICAL_MAX_LEVELS = Params().intake_categorical_max_levels
+_CATEGORICAL_LEVEL_SHARE = Params().intake_categorical_level_share
 
 
 class IntakeError(ValueError):
@@ -199,7 +201,7 @@ def _text_type(present: list[str]) -> str:
     if pd.to_datetime(pd.Series(present), errors="coerce", format="ISO8601").notna().all():
         return "datetime"
     levels = len(set(present))
-    if levels <= _CATEGORICAL_MAX_LEVELS and levels * 2 <= len(present):
+    if levels <= _CATEGORICAL_MAX_LEVELS and levels <= _CATEGORICAL_LEVEL_SHARE * len(present):
         return "categorical"
     return "text"
 

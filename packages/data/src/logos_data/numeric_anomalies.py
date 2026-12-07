@@ -17,40 +17,42 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from logos_data.params import Params
 from logos_data.quality import suppress_counts
 
-MIN_CODE_ROWS = 5  # fewest rows that share a suspect code
-MIN_CODE_SHARE = 0.002  # least share of the non-missing rows that share a suspect code
-MAX_NEGATIVE_CODES = 3  # most different negative values that can all be codes
-MAX_NEGATIVE_SHARE = 0.25  # most of the non-missing rows that negative codes can hold
-CODE_DISTANCE = 10.0  # robust spreads between a suspect code and the rest of the column
-PATTERN_GAP_STEPS = 2.0  # steps of the column's own grid between a pattern code and the next value
-PATTERN_MAX_SHARE = 0.05  # most of the non-missing rows that a code of nines can hold
+#: The thresholds of these checks are fields of ``Params``; the names stay for their readers.
+_P = Params()
+MIN_CODE_ROWS = _P.min_code_rows
+MIN_CODE_SHARE = _P.min_code_share
+MAX_NEGATIVE_CODES = _P.max_negative_codes
+MAX_NEGATIVE_SHARE = _P.max_negative_share
+CODE_DISTANCE = _P.code_distance
+PATTERN_GAP_STEPS = _P.pattern_gap_steps
+PATTERN_MAX_SHARE = _P.pattern_max_share
 # nines and the 97/98 "refused" and "don't know" codes beside them: 9, 99, 98, 997, 999
 #: The digits of a code of nines (99, 999, 998, 997): the one pattern of such codes.
 NINES = re.compile(r"^9+[78]?$")
 MAD_SCALE = 1.4826  # makes the median absolute deviation a standard deviation for normal data
 IQR_SCALE = 0.7413  # makes the interquartile range a standard deviation for normal data
-NEAR_COPY_R = 0.98  # least absolute Pearson correlation of two columns that move together
-NEAR_COPY_ROWS = 30  # fewest rows that hold both columns
-SCALE_GROUP_ROWS = 30  # fewest rows of a group that is compared
-SCALE_MAX_LEVELS = 20  # most levels of a column that groups the rows
-SCALE_TOLERANCE = 0.25  # a ratio from a fifth less to a quarter more counts as that power
-SCALE_POWERS = (10, 100, 1000)
-BREAK_MIN_RATIO = 1.5  # least change of the median at the point where the unit changes
-BREAK_TOLERANCE = 0.25  # how far the whole sides and the spreads may stray from that change
-BREAK_WINDOW = 3  # levels of the ordered column on each side of the point
-BREAK_MIN_SHARE = 0.1  # least share of the filled rows on each side of the point
-BREAK_LEVEL_ROWS = 5  # fewest filled rows of a level of the ordered column
-BREAK_MIN_LEVELS = 8  # fewest values of a column that orders the rows
-BREAK_MAX_LEVELS = 120  # most values of a column that orders the rows
-BREAK_MAX_ORDERS = 20  # most columns tried as the one that orders the rows
-MONEY_POSITIVE_SHARE = 0.95  # least share of the filled rows of an amount that are above zero
-MONEY_SPREAD_MIN = 10.0  # least ratio of the 90th to the 10th percentile of an amount
-MONEY_MIN_GROUPS = 3  # fewest currencies compared
-MONEY_CODED_SHARE = 0.8  # share of the levels of a column that start with a code to be a currency
-RANK_MIN_ITEMS = 3  # fewest columns of one name stem that make a ranking question
-RANK_MAX = 20  # highest rank of an item of a ranking question
+NEAR_COPY_R = _P.near_copy_r
+NEAR_COPY_ROWS = _P.near_copy_rows
+SCALE_GROUP_ROWS = _P.scale_group_rows
+SCALE_MAX_LEVELS = _P.scale_max_levels
+SCALE_TOLERANCE = _P.scale_tolerance
+BREAK_MIN_RATIO = _P.break_min_ratio
+BREAK_TOLERANCE = _P.break_tolerance
+BREAK_WINDOW = _P.break_window
+BREAK_MIN_SHARE = _P.break_min_share
+BREAK_LEVEL_ROWS = _P.break_level_rows
+BREAK_MIN_LEVELS = _P.break_min_levels
+BREAK_MAX_LEVELS = _P.break_max_levels
+BREAK_MAX_ORDERS = _P.break_max_orders
+MONEY_POSITIVE_SHARE = _P.money_positive_share
+MONEY_SPREAD_MIN = _P.money_spread_min
+MONEY_MIN_GROUPS = _P.money_min_groups
+MONEY_CODED_SHARE = _P.money_coded_share
+RANK_MIN_ITEMS = _P.rank_min_items
+RANK_MAX = _P.rank_max
 
 
 def _numbers(series: pd.Series) -> pd.Series:
@@ -305,10 +307,14 @@ def near_copies(
 
 
 def _power(ratio: float) -> int | None:
-    for power in SCALE_POWERS:
-        if power / (1 + SCALE_TOLERANCE) <= ratio <= power * (1 + SCALE_TOLERANCE):
-            return power
-    return None
+    """The power of ten a ratio measures: ``log10`` of the ratio rounded to a whole number of at
+    least one, when the ratio lies within ``SCALE_TOLERANCE`` of that power."""
+    if not ratio > 0 or not math.isfinite(ratio):
+        return None
+    power = 10 ** round(math.log10(ratio))
+    if power < 10 or not power / (1 + SCALE_TOLERANCE) <= ratio <= power * (1 + SCALE_TOLERANCE):
+        return None
+    return power
 
 
 def scale_shifts(
@@ -377,27 +383,37 @@ def _deviation(numbers: pd.Series) -> float:
     return float((numbers - numbers.median()).abs().median())
 
 
+def _one_change(logs: np.ndarray) -> int:
+    """The place of the single change of mean in ``logs`` that leaves the least squared error on
+    each side (``ruptures``' exact search for one break), ``BREAK_WINDOW`` or more from each
+    end."""
+    import ruptures
+
+    found = ruptures.Dynp(model="l2", min_size=BREAK_WINDOW, jump=1).fit(logs)
+    return int(found.predict(n_bkps=1)[0])
+
+
 def _unit_break(numbers: pd.Series, order: pd.Series) -> tuple[float, float] | None:
-    """The ratio and the place of the one jump of ``numbers`` along ``order``: the point with the
-    largest change of the median between the levels just before and just after it. It counts when
-    that change is at least ``BREAK_MIN_RATIO``, the medians within each side stay closer together
-    than that change, and the whole sides and their spreads change by the same ratio."""
+    """The ratio and the place of the one jump of ``numbers`` along ``order``: the change point of
+    the logged medians of the levels that ``ruptures`` finds. It counts when the change of the
+    median between the ``BREAK_WINDOW`` levels just before and just after it is at least
+    ``BREAK_MIN_RATIO``, the medians within each side stay closer together than that change, and
+    the whole sides and their spreads change by the same ratio."""
     medians = _level_medians(numbers, order)
     if len(medians) < 2 * BREAK_WINDOW or (medians <= 0).any():
         return None
     logs = np.log(medians.to_numpy(dtype=float))
-    jumps = [
-        abs(logs[i : i + BREAK_WINDOW].mean() - logs[i - BREAK_WINDOW : i].mean())
-        for i in range(BREAK_WINDOW, len(logs) - BREAK_WINDOW + 1)
-    ]
-    cut = medians.index[BREAK_WINDOW + int(np.argmax(jumps))]
-    near = float(np.exp(max(jumps)))
+    place = _one_change(logs)
+    cut = medians.index[place]
+    window = BREAK_WINDOW
+    near = float(
+        np.exp(abs(logs[place : place + window].mean() - logs[place - window : place].mean()))
+    )
     held = order.loc[numbers.index]
     before, after = numbers[held < cut], numbers[held >= cut]
     least = max(SCALE_GROUP_ROWS, BREAK_MIN_SHARE * len(numbers))
     if near < BREAK_MIN_RATIO or min(len(before), len(after)) < least:
         return None
-    place = medians.index.get_loc(cut)
     wander = max(np.ptp(logs[:place]), np.ptp(logs[place:]))
     if wander >= float(np.log(near)):
         return None

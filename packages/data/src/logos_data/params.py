@@ -56,7 +56,8 @@ class Params(BaseModel):
     cross_violation_max: float = 0.15
     # new checks
     scale_ratio_min: float = 100.0  # largest over smallest range of the numeric features
-    sorted_by_outcome_min: float = 0.5  # association of the row order with the outcome
+    # p-value of a shuffle test of the row order below which the order follows the outcome
+    order_alpha: float = 0.01
     end_code_gap_steps: float = 2.0  # steps of a column's own grid between an end code and the rest
     # wrapped detectors (suite 1.1)
     outlier_alpha: float = 0.001  # chi-square tail of the robust distance (MCD)
@@ -93,6 +94,79 @@ class Params(BaseModel):
     positivity_bound: float = 0.05  # preference for a contrast that counts as extreme
     positivity_share_max: float = 0.05  # share of extreme rows that is reported
     positivity_min_rows_per_parameter: float = 10.0  # rows per fitted parameter a model needs
+    # numeric oddities (numeric_anomalies)
+    min_code_rows: int = 5  # fewest rows that share a suspect code
+    min_code_share: float = 0.002  # least share of the non-missing rows that share a suspect code
+    max_negative_codes: int = 3  # most different negative values that can all be codes
+    max_negative_share: float = 0.25  # most of the non-missing rows that negative codes can hold
+    code_distance: float = 10.0  # robust spreads between a suspect code and the rest of the column
+    # steps of the column's own grid between a pattern code and the next value
+    pattern_gap_steps: float = 2.0
+    pattern_max_share: float = 0.05  # most of the non-missing rows that a code of nines can hold
+    # least absolute Pearson correlation of two columns that move together
+    near_copy_r: float = 0.98
+    near_copy_rows: int = 30  # fewest rows that hold both columns
+    scale_group_rows: int = 30  # fewest rows of a group that is compared
+    scale_max_levels: int = 20  # most levels of a column that groups the rows
+    # a ratio from a fifth less to a quarter more counts as that power
+    scale_tolerance: float = 0.25
+    break_min_ratio: float = 1.5  # least change of the median at the point where the unit changes
+    # how far the whole sides and the spreads may stray from that change
+    break_tolerance: float = 0.25
+    break_window: int = 3  # fewest levels of the ordered column on each side of the point
+    break_min_share: float = 0.1  # least share of the filled rows on each side of the point
+    break_level_rows: int = 5  # fewest filled rows of a level of the ordered column
+    break_min_levels: int = 8  # fewest values of a column that orders the rows
+    break_max_levels: int = 120  # most values of a column that orders the rows
+    break_max_orders: int = 20  # most columns tried as the one that orders the rows
+    # least share of the filled rows of an amount that are above zero
+    money_positive_share: float = 0.95
+    money_spread_min: float = 10.0  # least ratio of the 90th to the 10th percentile of an amount
+    money_min_groups: int = 3  # fewest currencies compared
+    # share of the levels of a column that start with a code to be a currency
+    money_coded_share: float = 0.8
+    rank_min_items: int = 3  # fewest columns of one name stem that make a ranking question
+    rank_max: int = 20  # highest rank of an item of a ranking question
+    # wrapped detectors: what each reads (detectors)
+    item_block_min: int = 5  # fewest questions of one scale that make a block
+    item_min_levels: int = 3  # fewest levels of a question's scale
+    item_max_levels: int = 11  # most levels of a question's scale
+    # fewest distinct values of a column a multivariate detector reads
+    outlier_min_distinct: int = 20
+    covariance_rows_per_column: int = 5  # rows per column the robust covariance (MCD) needs
+    covariance_extra_rows: int = 10  # rows a covariance needs beyond those per column
+    isolation_min_rows: int = 50  # fewest complete rows the isolation forest reads
+    isolation_trees: int = 200  # trees of the isolation forest
+    change_min_rows: int = 100  # fewest filled rows a change point is looked for in
+    change_min_size: int = 20  # fewest rows between two change points
+    change_min_step: int = 5  # rows between candidate positions, at least
+    change_candidates: int = 100  # candidate positions of a change point, about
+    # cross rules (cross_rules)
+    cross_gate_violation_max: float = 0.02  # share of rows that may break a gate rule
+    cross_conditional_violation_max: float = 0.02  # share of rows that may break a conditional rule
+    cross_conditional_outside_max: float = 0.5  # most share filled outside a condition's levels
+    cross_sum_tolerance: float = 0.01  # relative gap a total may have from its parts
+    cross_start_age: int = 14  # youngest age at which a person can start a stage of life
+    cross_max_per_family: int = 10  # rules kept of each family
+    cross_order_min_rank_r: float = 0.3  # least rank correlation of two ordered columns that agree
+    max_sum_columns: int = 60  # numeric columns searched for a total and its parts
+    max_gate_levels: int = 30  # most levels of a column that gates or conditions another
+    gate_outside_filled_min: float = 0.25  # least share filled outside the gate levels
+    part_nonzero_min: float = 0.5  # least share of rows in which each part of a sum is not zero
+    # universes of the cleaning (multiverse)
+    universe_cap: int = 32  # universes computed; more is a limitation
+    # relative move of the row count between universes that is a limitation
+    rows_shift: float = 0.05
+    missing_shift: float = 0.05  # move of a missing share, in share of cells, that is a limitation
+    median_shift: float = 0.10  # relative move of a median between universes that is a limitation
+    # typing of an intake (intake)
+    intake_categorical_max_levels: int = 20  # most levels of a text column typed categorical
+    # most levels per filled cell of a categorical column
+    intake_categorical_level_share: float = 0.5
+    # scales of labels (scales)
+    scale_min_levels: int = 3  # fewest levels of an ordered scale
+    # label issues (mislabels)
+    mislabel_folds: int = 5  # folds of the out-of-fold predictions cleanlab reads
     # charts of the picture story (eda)
     chart_target: int = 10  # charts in the story
     min_column_charts: int = 2  # column charts in the story, at least
@@ -147,6 +221,7 @@ def screening_args(p: Params, numeric: list[str], dates: list[str], groupings: l
         break_off_tail_share=p.break_off_tail_share,
         break_off_min_columns=p.break_off_min_columns,
         break_off_share_min=p.break_off_share_min,
+        order_alpha=p.order_alpha,
         mcar_alpha=p.mcar_alpha,
         little_max_columns=p.little_max_columns,
         missing_model_alpha=p.missing_model_alpha,
