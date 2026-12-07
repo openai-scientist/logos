@@ -516,7 +516,8 @@ class CostEntry(Base):
     __tablename__ = "cost_entries"
     __table_args__ = (
         CheckConstraint(
-            "source IN ('stage','consultation','translation')", name="ck_cost_entries_source"
+            "source IN ('stage','consultation','translation','workspace')",
+            name="ck_cost_entries_source",
         ),
         UniqueConstraint("source_key", name="uq_cost_entries_source_key"),
         Index("ix_cost_entries_project_occurred", "project_id", "occurred_at"),
@@ -526,9 +527,10 @@ class CostEntry(Base):
     id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
     # No foreign keys: a financial record outlives its project and run (see ledger_retention).
     project_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
-    run_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
+    # Empty for a Workspace agent turn, which belongs to no research run.
+    run_id: Mapped[UUID | None] = mapped_column(Uuid(as_uuid=True))
     source: Mapped[str] = mapped_column(String(16), nullable=False)
-    # The stage run or consultation the totals belong to.
+    # The stage run, consultation, translation or Workspace turn the totals belong to.
     source_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
     source_key: Mapped[str] = mapped_column(String(200), nullable=False)
     role: Mapped[str | None] = mapped_column(String(20))
