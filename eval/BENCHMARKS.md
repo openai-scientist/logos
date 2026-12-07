@@ -7,6 +7,10 @@ mean the same thing here. A part is built together with the stage it measures.
 
 - Every published rate is a count over a count (for example 7 of 12), never a bare percentage,
   and names the commit, the scorer hash, the answer key hash and the model.
+- A bench run measures the whole system as built, with the real agent and the real models,
+  and pays what that costs: no fake model, no stubbed stage, no shortcut past the platform's API.
+  Each run records the money and tokens it spent. The `fake` adapter only tests the scorer and
+  is never a bench result.
 - Failures are published with the passes. A run that crashed counts as a failure of every score
   it did not reach.
 - A change to a scorer starts a new series: numbers from two scorer hashes are not compared.

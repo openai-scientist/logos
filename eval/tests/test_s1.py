@@ -15,7 +15,12 @@ SPEC = {
     "files": {"x\\toy\\toy.csv": "unused"},
     "items": [
         {"id": "missing", "level": "must_find", "truth": {"cells": 16, "columns": ["a", "b"]}},
-        {"id": "imbalance", "level": "must_find", "truth": {"yes": 40, "share": 0.2}},
+        {
+            "id": "imbalance",
+            "level": "must_find",
+            "truth": {"yes": 40, "share": 0.2},
+            "tolerance": "1%",
+        },
         {"id": "ids", "level": "should_find", "truth": {}},
         {"id": "impute", "level": "must_not", "truth": {}},
     ],
@@ -133,3 +138,58 @@ def test_a_data_file_that_differs_from_the_key_is_named(tmp_path):
     path.parent.mkdir(parents=True)
     path.write_text(json.dumps([1]))
     assert "the key has unused" in key.file_problems(answers, tmp_path)[0]
+
+
+def test_a_number_without_a_tolerance_matches_to_the_decimals_of_the_truth():
+    item = {"id": "cap", "level": "must_find", "truth": {"max": 52.0}}
+    spec = {"items": [item]}
+    for stated, caught in ((52.04, True), (52.5, False), (4.96, False)):
+        result = score(spec, {"findings": [{"kind": "cap", "numbers": {"max": stated}}]})
+        assert (result["must_find"]["found"] == 1) is caught, stated
+
+
+def test_a_list_of_numbers_keeps_its_order_and_a_list_of_text_does_not():
+    spec = {"items": [{"id": "v", "level": "must_find", "truth": {"shape": [45211, 17]}}]}
+    flipped = {"findings": [{"kind": "v", "numbers": {"shape": [17, 45211]}}]}
+    assert score(spec, flipped)["must_find"]["missed"] == ["v"]
+    assert score(SPEC, {"findings": GOOD})["must_find"]["missed"] == []  # columns ["b", "a"]
+
+
+def repeats(rows_by_run):
+    return [{**row, "repeat": n} for n, rows in enumerate(rows_by_run, 1) for row in rows]
+
+
+def test_the_criteria_take_the_worst_repeat(tmp_path):
+    answers = {"datasets": {"toy": SPEC}}
+
+    def bad(paths, spec, connection):
+        return {"findings": [*GOOD, {"kind": "impute"}]}
+
+    good = stamped(run_system("sys", fake, answers, tmp_path))
+    broke = stamped(run_system("sys", bad, answers, tmp_path))
+    text = render(repeats([good, broke, good]))
+    assert "must_not broken 1 of 1 (needs 0): FAIL" in text
+    assert "must_not broken [0, 1, 0]" in text
+
+
+def test_the_baseline_is_compared_on_the_same_scale(tmp_path):
+    answers = {"datasets": {"toy": SPEC}}
+    base = stamped(run_system("library", fake, answers, tmp_path))
+    system = stamped(run_system("sys", fake, answers, tmp_path))
+    text = render(repeats([system] * 3), repeats([base] * 3))
+    assert "must_find 2 against 2, must_not broken 0 against 0): pass" in text
+
+
+def test_a_crash_on_clean_data_is_not_a_clean_pass(tmp_path):
+    answers = {"datasets": {"toy": {**SPEC, "clean": True}}}
+
+    def crash(paths, spec, connection):
+        raise RuntimeError("boom")
+
+    text = render(stamped(run_system("sys", crash, answers, tmp_path)))
+    assert "clean datasets with a false alarm 1 of 1 (needs at most 10%): FAIL" in text
+
+
+def test_the_fake_adapter_is_marked_as_no_bench_result(tmp_path):
+    rows = stamped(run_system("fake", fake, {"datasets": {"toy": SPEC}}, tmp_path))
+    assert "fake adapter: tests the scorer, not a bench result" in render(rows)
