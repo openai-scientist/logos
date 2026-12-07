@@ -18,6 +18,7 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
+from logos_data.unit_icc import intraclass
 from pydantic import BaseModel, Field
 
 from logos_tables.relations import (
@@ -42,32 +43,6 @@ class UnitIccArgs(BaseModel):
     unit: str  # the column whose values name the units
     max_levels: int = Field(ge=2)  # most levels of a categorical column
     rows: Rows | None = None  # absent: every row of the table
-
-
-def _mean_squares(values: np.ndarray, codes: np.ndarray, units: int) -> tuple[float, float]:
-    """The between-unit and within-unit mean squares of ``values`` grouped by ``codes``."""
-    sizes = np.bincount(codes, minlength=units).astype(float)
-    means = np.bincount(codes, weights=values, minlength=units) / sizes
-    grand = float(values.mean())
-    between = float((sizes * (means - grand) ** 2).sum())
-    within = float(((values - means[codes]) ** 2).sum())
-    return between / (units - 1), within / (len(values) - units)
-
-
-def intraclass(columns: list[np.ndarray], codes: np.ndarray, units: int) -> float | None:
-    """The intraclass correlation of the columns taken together (one column: its own), or None
-    when none of them varies."""
-    total = len(codes)
-    sizes = np.bincount(codes, minlength=units).astype(float)
-    adjusted = (total - float((sizes**2).sum()) / total) / (units - 1)
-    between = within = 0.0
-    for values in columns:
-        b, w = _mean_squares(values, codes, units)
-        between, within = between + b, within + w
-    denominator = between + (adjusted - 1.0) * within
-    if between + within == 0.0 or denominator <= 0.0:
-        return None
-    return min(1.0, max(0.0, (between - within) / denominator))
 
 
 def unit_icc(frame: pd.DataFrame, args: dict[str, Any]) -> Answer:

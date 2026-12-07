@@ -12,6 +12,7 @@ dependencies = [
     "openpyxl>=3.1",
     "pydantic>=2.6",
     "logos-contract",
+    "logos-data",
 ]
 
 [build-system]
@@ -51,3 +52,4 @@ xfail_strict = true
 
 [tool.uv.sources]
 logos-contract = { workspace = true }
+logos-data = { workspace = true }

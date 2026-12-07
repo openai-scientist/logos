@@ -8,6 +8,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 from logos_contract.disclosure import is_count, is_small
+from logos_data.quality import suppress_counts
 
 from logos_tables.harmonise import normalise_text
 from logos_tables.units import unit_candidates
@@ -137,13 +138,6 @@ def profile_quality(
         "timeliness": timeliness,
         "columns": columns,
     }
-
-
-def suppress_counts(counts: Mapping[str, Any], min_cell: int) -> dict[str, Any]:
-    """Replace every count between 1 and ``min_cell - 1`` by None; zero, None and a value that is
-    no count (a flag, a text, a share) stay. Every small count a table answer, a finding or a
-    published artifact withholds is withheld by this rule."""
-    return {k: None if is_small(v, min_cell) else v for k, v in counts.items()}
 
 
 def names_small(part: int, whole: int, min_cell: int) -> bool:

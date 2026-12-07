@@ -1,0 +1,499 @@
+"""Check suite 1.0. Every check has an id and a version (``findings.CHECKS``), records its
+parameters and seed in each finding, and leaves each finding's status ``unknown``: whether it is an
+error or a signal is for someone to say.
+
+The checks moved from the tables package are run as they were, over the measured columns with no
+outcome among them; this module only turns what they return into findings. New checks: words that
+stand for a missing value, exact duplicate rows, ranges of very different size, and, through the
+seal's gate, whether the file is sorted by the outcome. After the seal, with an outcome: its
+profile (the share of each class) and its relation with each other column against a noise bar
+from shuffles. Every read of the outcome passes ``SealGate``, which refuses before a seal and
+otherwise gives the exploration rows only and records a ``Look``.
+
+A check that raises is recorded as skipped with the name of the error, never silently dropped."""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Callable
+from dataclasses import replace
+
+import numpy as np
+import pandas as pd
+from scipy import stats
+
+from logos_data import leads
+from logos_data.cross_rules import cross_rule_candidates
+from logos_data.findings import CLEAR, from_found, make, skipped
+from logos_data.numeric_anomalies import extreme_values, suspect_codes
+from logos_data.objects import DatasetVersion, Finding
+from logos_data.params import Params, screening_args, screening_table
+from logos_data.profile import Profile, View
+from logos_data.screening import cells, completeness, distribution, structure
+from logos_data.seal import NotSealed, SealGate
+
+#: Words a file writes for a missing value, compared without case and edge spaces.
+MISSING_WORDS = (
+    "unknown",
+    "?",
+    "n/a",
+    "na",
+    "none",
+    "missing",
+    "null",
+    "nan",
+    "-",
+    ".",
+    "not known",
+    "not available",
+    "#n/a",
+)
+_NINES = re.compile(r"^9+[78]?$")
+_NEGATIVE_CODE = re.compile(r"^(1|9+)$")
+ZERO_AT_END = "zero_at_end"
+LEVELS = "levels"  # under ``counts``: the rows of each level
+SHARES = "shares"  # under ``statistics``: the share of each level
+#: Passed as ``min_cell`` to the moved functions that withhold small counts: none is withheld
+NO_SUPPRESSION = 1
+NOT_SEALED = "not_sealed"
+NO_OUTCOME = "no_outcome"
+CHECK_FAILED = "check_failed"
+
+
+def _guarded(check: str, run: Callable[[], list[Finding]]) -> list[Finding]:
+    try:
+        return run()
+    except NotSealed:
+        return [skipped(check, [], NOT_SEALED)]
+    except Exception as error:  # the message may quote a cell: only the error's name is kept
+        return [skipped(check, [], f"{CHECK_FAILED}:{type(error).__name__}")]
+
+
+# ---- checks over the measured columns, no outcome ------------------------------------------------
+
+
+def _moved(view: View, groupings: list[str], p: Params, based_on: list[str]) -> list[Finding]:
+    args = screening_args(p, view.numeric, view.of("datetime"), groupings)
+    table = screening_table(view.typed, view.raw, view.numeric, view.categorical, args)
+    extra = [g for g in groupings if g not in table.frame.columns]
+    if extra:
+        table = replace(table, frame=pd.concat([table.frame, view.typed[extra]], axis=1))
+    found: list[Finding] = []
+    try:
+        single = replace(table, shapes=distribution.shapes(table))
+    except Exception as error:
+        single = table
+        found.append(skipped("zero_inflation", [], f"{CHECK_FAILED}:{type(error).__name__}"))
+    runs: list[tuple[str, Callable, object, tuple[str, ...]]] = [
+        ("co_missing", completeness.co_missing, table, ("co_missing_jaccard",)),
+        ("little_mcar", completeness.little_mcar, table, ("mcar_alpha", "little_max_columns")),
+        ("floor_ceiling", distribution.floor_ceiling, single, ("floor_ceiling_share",)),
+        ("zero_inflation", distribution.zero_inflation, single, ("zero_share_min",)),
+        ("rounding", distribution.rounding, single, ("rounding_whipple",)),
+        ("rare_event", distribution.rare_event, single, ("rare_event_share",)),
+        ("sparse_levels", distribution.sparse_levels, single, ("sparse_level_rows",)),
+        ("mixed_types", cells.mixed_types, single, ("mixed_type_min_share",)),
+        ("linear_combination", structure.linear_combination, table, ("linear_vif",)),
+        ("cluster_icc", structure.cluster_icc, table, ("cluster_icc_min", "cluster_min_units")),
+    ]
+    for check, run, view_table, names in runs:
+        params = {n: getattr(p, n) for n in ("min_cell", *names)}
+        found += _guarded(
+            check,
+            lambda r=run, t=view_table, c=check, q=params: from_found(
+                c, r(t), params=q, based_on=based_on
+            ),
+        )
+    return found
+
+
+def _zero_heavy(numbers: pd.Series, p: Params) -> bool:
+    filled = numbers.dropna()
+    return len(filled) > 0 and float((filled == 0).mean()) >= p.zero_share_min
+
+
+def _end_codes(view: View, p: Params, based_on: list[str]) -> list[Finding]:
+    """Codes at an end of a numeric column: the moved ``suspect_codes``, and a run of nines above
+    the rest (or a -1 or a negative run of nines below it) at any share of the rows, at least
+    ``end_code_gap_steps`` steps of the column's own grid from the next value. A zero is left to
+    the zero checks when zeros are common: zeros that mean "none" are values, not missing. A rare
+    zero below the rest is ``zero_at_end``: a real zero or a value not taken, for someone to say."""
+    numeric = view.numeric
+    params = {"min_cell": p.min_cell, "end_code_gap_steps": p.end_code_gap_steps}
+    seen: set[tuple[str, float]] = set()
+    found: list[Finding] = []
+    for item in suspect_codes(view.typed, numeric, view.declared, NO_SUPPRESSION):
+        value = -item["value"] if item["negative"] else item["value"]
+        if value == 0 and _zero_heavy(view.typed[item["column"]], p):
+            continue
+        seen.add((item["column"], float(value)))
+        rows = int((view.typed[item["column"]] == value).sum())
+        found.append(
+            make(
+                "end_codes",
+                ZERO_AT_END if value == 0 else "end_code",
+                [item["column"]],
+                counts={"n_rows": rows},
+                statistics={"value": value, "source": "suspect_codes"},
+                params=params,
+                based_on=based_on,
+            )
+        )
+    for column in numeric:
+        numbers = view.typed[column].dropna()
+        distinct = np.sort(numbers.unique())
+        if len(distinct) < 3:
+            continue
+        for value, rest in ((distinct[-1], distinct[:-1]), (distinct[0], distinct[1:])):
+            if (column, float(value)) in seen or not float(value).is_integer():
+                continue
+            text = str(int(abs(value)))
+            coded = _NINES.match(text) if value > 0 else value < 0 and _NEGATIVE_CODE.match(text)
+            if not coded or (value < 0 and (rest < 0).any()):
+                continue
+            step = float(np.median(np.diff(rest))) if len(rest) > 1 else 0.0
+            nearest = rest[-1] if value > 0 else rest[0]
+            rows = int((numbers == value).sum())
+            if step <= 0 or abs(value - nearest) < p.end_code_gap_steps * step or rows < p.min_cell:
+                continue
+            found.append(
+                make(
+                    "end_codes",
+                    "end_code",
+                    [column],
+                    counts={"n_rows": rows, "n_filled": len(numbers)},
+                    statistics={"value": float(value), "source": "end_sentinel"},
+                    params=params,
+                    based_on=based_on,
+                )
+            )
+    return found
+
+
+def _extremes(view: View, p: Params, based_on: list[str]) -> list[Finding]:
+    params = {"outlier_distance": p.outlier_distance, "skew_max": p.skew_max}
+    found = extreme_values(
+        view.typed,
+        view.numeric,
+        view.declared,
+        p.outlier_distance,
+        p.skew_max,
+        NO_SUPPRESSION,
+        p.max_columns,
+        p.ordinal_max_levels,
+    )
+    return [
+        make(
+            "extreme_values",
+            "extreme_values",
+            [item["column"]],
+            counts={"n_beyond": item["n_beyond"]},
+            statistics={k: item[k] for k in ("skew", "negative", "lopsided")},
+            params=params,
+            based_on=based_on,
+        )
+        for item in found
+    ]
+
+
+def _cross_rules(view: View, p: Params, based_on: list[str]) -> list[Finding]:
+    params = {"min_rows": p.cross_min_rows, "violation_max": p.cross_violation_max}
+    found = cross_rule_candidates(
+        view.typed,
+        anchors=view.features,
+        mask_only=[],
+        dates=view.of("datetime"),
+        numeric=view.numeric,
+        categorical=view.categorical,
+        years=[],
+        unit_groups={},
+        min_cell=p.min_cell,
+        min_rows=p.cross_min_rows,
+        violation_max=p.cross_violation_max,
+        gate_violation_max=0.02,
+        conditional_violation_max=0.02,
+        conditional_outside_max=0.5,
+        sum_tolerance=0.01,
+        start_age=14,
+        max_per_family=10,
+        ordinal_max_levels=p.ordinal_max_levels,
+    )
+    return [
+        make(
+            "cross_rules",
+            "cross_rule",
+            list(item["columns"]),
+            counts={"n_rows": item["rows"], "n_violations": item["violations"]},
+            statistics={"family": item["family"], "params": item.get("params", {})},
+            params=params,
+            based_on=based_on,
+        )
+        for item in found
+    ]
+
+
+def _missing_words(view: View, based_on: list[str]) -> list[Finding]:
+    """Each column holding cells that are words for a missing value, with the rows of each word."""
+    found: list[Finding] = []
+    for column in view.features:
+        cells = view.raw[column]
+        if not (pd.api.types.is_string_dtype(cells) or cells.dtype == object):
+            continue
+        text = cells.astype("string").str.strip()
+        lowered = text.str.lower()
+        hits = text[lowered.isin(MISSING_WORDS)].value_counts()
+        if hits.empty:
+            continue
+        levels = {str(word): int(n) for word, n in hits.items()}
+        found.append(
+            make(
+                "missing_words",
+                "missing_word",
+                [column],
+                counts={"n_rows": int(text.notna().sum()), LEVELS: levels},
+                statistics={"words": sorted(levels)},
+                params={"words": list(MISSING_WORDS)},
+                based_on=based_on,
+            )
+        )
+    return found
+
+
+def _exact_duplicates(view: View, based_on: list[str]) -> list[Finding]:
+    columns = view.features
+    copies = int(view.raw[columns].duplicated().sum())
+    kind = "exact_duplicates" if copies else CLEAR
+    return [
+        make(
+            "exact_duplicates",
+            kind,
+            columns,
+            counts={"n_rows": len(view.raw), "n_duplicates": copies},
+            based_on=based_on,
+        )
+    ]
+
+
+def _scale_spread(view: View, p: Params, based_on: list[str]) -> list[Finding]:
+    """The largest and the smallest range of the numeric measured columns; a finding when the
+    largest is at least ``scale_ratio_min`` times the smallest."""
+    ranges = {}
+    for column in view.numeric:
+        numbers = view.typed[column].dropna()
+        spread = float(numbers.max() - numbers.min()) if len(numbers) else 0.0
+        if spread > 0:
+            ranges[column] = spread
+    if len(ranges) < 2:
+        return []
+    widest = max(ranges, key=ranges.__getitem__)
+    narrowest = min(ranges, key=ranges.__getitem__)
+    ratio = ranges[widest] / ranges[narrowest]
+    kind = "scale_spread" if ratio >= p.scale_ratio_min else CLEAR
+    return [
+        make(
+            "scale_spread",
+            kind,
+            [widest, narrowest],
+            statistics={
+                "largest_range": round(ranges[widest], 6),
+                "smallest_range": round(ranges[narrowest], 6),
+                "ratio": round(ratio, 6),
+            },
+            params={"scale_ratio_min": p.scale_ratio_min},
+            based_on=based_on,
+        )
+    ]
+
+
+# ---- checks that read the outcome, through the gate ---------------------------------------------
+
+
+def _outcome_values(view: View, rows: pd.DataFrame, max_classes: int) -> tuple[pd.Series, bool]:
+    """The outcome's cells on ``rows`` and whether they are read as numbers: numbers with
+    decimals or with more than ``max_classes`` whole values. Fewer whole values are classes. The
+    cells are those of the typed view: a declared missing code is empty, never a class."""
+    cells = view.typed.loc[rows.index, view.outcome]
+    numbers = pd.to_numeric(cells, errors="coerce")
+    filled = numbers.dropna()
+    whole = bool((filled == np.round(filled)).all())
+    many = filled.nunique() > (max_classes if whole else 2)
+    if numbers.notna().sum() == cells.notna().sum() and many:
+        return numbers.astype(float), True
+    if cells.dtype == object or pd.api.types.is_string_dtype(cells):
+        text = cells.astype("string").str.strip()
+        return text.where(text != ""), False
+    return cells.map(lambda v: v if pd.isna(v) else _level(v)), False
+
+
+def _level(value: object) -> str:
+    if isinstance(value, float) and value.is_integer():
+        return str(int(value))
+    return str(value)
+
+
+def _part(gate: SealGate) -> str:
+    return "all" if gate.seal is not None and gate.seal.method == "none" else "exploration"
+
+
+def _sorted_by_outcome(view: View, gate: SealGate, p: Params, based_on: list[str]) -> list[Finding]:
+    """How strongly the row order follows the outcome on the exploration rows: the rank
+    correlation with a numeric outcome, or the correlation ratio of the row position across the
+    classes of a categorical one (which does not depend on how the classes are coded)."""
+    rows = gate.exploration("sorted_by_outcome", [view.outcome])
+    values, numeric = _outcome_values(view, rows, p.ordinal_max_levels)
+    position = pd.Series(np.arange(len(rows), dtype=float), index=rows.index)
+    held = values.notna()
+    if numeric:
+        strength = abs(float(stats.spearmanr(position[held], values[held])[0]))
+        name = "spearman_row_vs_outcome"
+    else:
+        groups = position[held].groupby(values[held].astype(str))
+        total = float(((position[held] - position[held].mean()) ** 2).sum())
+        between = float((groups.size() * (groups.mean() - position[held].mean()) ** 2).sum())
+        strength = float(np.sqrt(between / total)) if total > 0 else 0.0
+        name = "eta_row_vs_outcome"
+    kind = "sorted_by_outcome" if strength >= p.sorted_by_outcome_min else CLEAR
+    return [
+        make(
+            "sorted_by_outcome",
+            kind,
+            [view.outcome],
+            counts={"n_rows": int(held.sum())},
+            statistics={"name": name, "value": round(strength, 6)},
+            params={"sorted_by_outcome_min": p.sorted_by_outcome_min},
+            part=_part(gate),
+            reads_outcome=True,
+            based_on=based_on,
+        )
+    ]
+
+
+def _outcome_profile(
+    view: View, gate: SealGate, positive: str | None, p: Params, based_on: list[str]
+) -> list[Finding]:
+    rows = gate.exploration("outcome_profile", [view.outcome])
+    values, numeric = _outcome_values(view, rows, p.ordinal_max_levels)
+    filled = values.dropna()
+    if numeric:
+        q = filled.quantile([0.0, 0.25, 0.5, 0.75, 1.0]).round(6).tolist()
+        statistics = {"quantiles_0_25_50_75_100": q, "mean": round(float(filled.mean()), 6)}
+        counts = {"n_rows": len(rows), "n_filled": len(filled)}
+    else:
+        tally = filled.astype(str).value_counts()
+        levels = {str(k): int(v) for k, v in sorted(tally.items())}
+        shares = {k: round(v / len(filled), 6) for k, v in levels.items()}
+        counts = {"n_rows": len(rows), "n_filled": len(filled), LEVELS: levels}
+        statistics = {SHARES: shares, "classes": len(levels), "positive": positive}
+        if positive is not None:
+            statistics["positive_share"] = shares.get(positive)
+    return [
+        make(
+            "outcome_profile",
+            "outcome_profile",
+            [view.outcome],
+            counts=counts,
+            statistics=statistics,
+            part=_part(gate),
+            reads_outcome=True,
+            based_on=based_on,
+        )
+    ]
+
+
+def _outcome_relation(
+    view: View, gate: SealGate, p: Params, seed: int, based_on: list[str]
+) -> list[Finding]:
+    candidates = [c for c in [*view.numeric, *view.categorical]][: p.max_candidates]
+    rows = gate.exploration("outcome_relation", [view.outcome, *candidates], len(candidates))
+    target, numeric = _outcome_values(view, rows, p.ordinal_max_levels)
+    cells = [(c, view.typed.loc[rows.index, c], c in view.numeric) for c in candidates]
+    answer = leads.scan(
+        view.outcome,
+        target,
+        numeric,
+        cells,
+        min_cell=p.min_cell,
+        max_levels=p.max_levels,
+        filled_min=p.filled_min,
+        permutations=p.permutations,
+        seed=seed,
+        level=p.noise_level,
+    )
+    bar = answer["noise_bar"]["p_value"]
+    params = {"permutations": p.permutations, "level": p.noise_level, "candidates": len(cells)}
+    common = {"params": params, "seed": seed, "part": _part(gate), "reads_outcome": True}
+    found: list[Finding] = []
+    above = [t for t in answer["tests"] if bar is not None and t["p_value"] < bar]
+    for test in sorted(above, key=lambda t: (t["p_value"], t["column"])):
+        found.append(
+            make(
+                "outcome_relation",
+                "outcome_association",
+                [test["column"], view.outcome],
+                counts={"n_rows": test["n"]},
+                statistics={
+                    "p_value": test["p_value"],
+                    "noise_bar": bar,
+                    "label": "hypothesis, not tested",
+                },
+                based_on=based_on,
+                **common,
+            )
+        )
+    found.append(
+        make(
+            "outcome_relation",
+            "noise_reference",
+            [view.outcome],
+            counts={"n_tested": len(answer["tests"]), "n_above_noise": len(above)},
+            statistics={"noise_bar": bar, "skipped": answer["skipped"]},
+            based_on=based_on,
+            **common,
+        )
+    )
+    return found
+
+
+# ---- the suite ----------------------------------------------------------------------------------
+
+
+def run(
+    profile: Profile,
+    version: DatasetVersion,
+    gate: SealGate,
+    *,
+    positive: str | None = None,
+    p: Params | None = None,
+) -> list[Finding]:
+    """Every check of the suite over the table of ``version``, after its profile. The outcome
+    checks run only when the profile names an outcome; without a seal they are recorded as
+    skipped (``not_sealed``)."""
+    p = p or Params()
+    view = profile.view
+    based_on = [version.id]
+
+    groupings = list(profile.units)
+    found: list[Finding] = list(profile.findings)
+    found += _moved(view, groupings, p, based_on)
+    found += _guarded("end_codes", lambda: _end_codes(view, p, based_on))
+    found += _guarded("extreme_values", lambda: _extremes(view, p, based_on))
+    found += _guarded("cross_rules", lambda: _cross_rules(view, p, based_on))
+    found += _guarded("missing_words", lambda: _missing_words(view, based_on))
+    found += _guarded("exact_duplicates", lambda: _exact_duplicates(view, based_on))
+    found += _guarded("scale_spread", lambda: _scale_spread(view, p, based_on))
+    if view.outcome is None:
+        found += [skipped(c, [], NO_OUTCOME) for c in OUTCOME_CHECKS]
+    else:
+        sealed = based_on + ([gate.seal.id] if gate.seal is not None else [])
+        seed = gate.seal.seed if gate.seal is not None else 0
+        found += _guarded("sorted_by_outcome", lambda: _sorted_by_outcome(view, gate, p, sealed))
+        found += _guarded(
+            "outcome_profile", lambda: _outcome_profile(view, gate, positive, p, sealed)
+        )
+        found += _guarded(
+            "outcome_relation", lambda: _outcome_relation(view, gate, p, seed, sealed)
+        )
+    return found
+
+
+OUTCOME_CHECKS = ("sorted_by_outcome", "outcome_profile", "outcome_relation")

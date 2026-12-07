@@ -1,28 +1,5 @@
-"""Whether a column can identify rows."""
+"""Moved to ``logos_data.keys``; the names stay importable from here."""
 
-from __future__ import annotations
+from logos_data.keys import is_row_sequence, key_report
 
-from typing import Any
-
-import pandas as pd
-
-
-def is_row_sequence(series: pd.Series) -> bool:
-    if series.isna().any() or len(series) == 0:
-        return False
-    numbers = pd.to_numeric(series, errors="coerce")
-    if numbers.isna().any() or not (numbers % 1 == 0).all():
-        return False
-    values = set(numbers.astype("int64"))
-    n = len(series)
-    return values == set(range(1, n + 1)) or values == set(range(n))
-
-
-def key_report(frame: pd.DataFrame, column: str) -> dict[str, Any]:
-    """Whether a column can identify rows: unique values, missing cells, and row numbering."""
-    series = frame[column]
-    return {
-        "unique": bool(series.dropna().is_unique),
-        "missing": int(series.isna().sum()),
-        "row_sequence": is_row_sequence(series),
-    }
+__all__ = ["is_row_sequence", "key_report"]

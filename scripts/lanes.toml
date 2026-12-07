@@ -95,6 +95,9 @@ shards = 2
 [projects.logos-tables]
 dir = "packages/tables"
 
+[projects.logos-data]
+dir = "packages/data"
+
 [projects.logos-runner]
 dir = "services/runner"
 

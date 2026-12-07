@@ -1,0 +1,168 @@
+"""Check suite 1.0 on tables with planted truths: each planted problem gives its finding with its
+counts, the seal recommendation follows the table's structure and can be made, an outcome is read
+without its declared missing codes, and the same file gives the same findings."""
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from logos_data.layers import ingest
+from logos_data.record import MemoryRecord
+from logos_data.study import check
+
+MISSING_KINDS = {"missing_word", "co_missing", "little_mcar", "end_code"}
+
+
+def _planted(n=600, seed=3):
+    rng = np.random.default_rng(seed)
+    job = rng.choice(["admin", "services", "student"], n).astype(object)
+    job[:30] = "unknown"
+    pdays = rng.integers(0, 21, n).astype(object)
+    pdays[100:140] = 999
+    score = rng.normal(50, 10, n).round(1).astype(object)
+    score[200:212] = "?"
+    slag = np.where(rng.random(n) < 0.45, 0.0, rng.uniform(50, 300, n).round(1))
+    frame = pd.DataFrame(
+        {
+            "job": job,
+            "pdays": pdays,
+            "score": score,
+            "slag": slag,
+            "income": rng.uniform(10_000, 110_000, n).round(2),
+            "rate": rng.uniform(0.1, 0.6, n).round(3),
+            "macro": (np.linspace(90, 95, n) + rng.normal(0, 0.8, n)).round(3),
+            "index": (np.linspace(1, 5, n) + rng.normal(0, 0.6, n)).round(3),
+            "y": np.where(np.arange(n) < n * 0.7, "no", "yes"),
+        }
+    )
+    frame.iloc[-5:] = frame.iloc[:5].to_numpy()  # five rows copy earlier rows exactly
+    return frame
+
+
+def _run(tmp_path, frame, name="table.csv", **kw):
+    path = tmp_path / name
+    frame.to_csv(path, index=False)
+    return check(path, MemoryRecord(), **kw)
+
+
+def _of(checked, kind):
+    return [f for f in checked.findings if f.kind == kind]
+
+
+def test_each_planted_problem_gives_its_finding(tmp_path):
+    checked = _run(tmp_path, _planted(), outcome="y", positive="yes", seal_text="none")
+    words = {f.columns[0]: f.counts["levels"] for f in _of(checked, "missing_word")}
+    assert words == {"job": {"unknown": 35}, "score": {"?": 12}}  # 30 planted, 5 copied
+    codes = {
+        (f.columns[0], f.statistics["value"]): f.counts["n_rows"] for f in _of(checked, "end_code")
+    }
+    assert codes == {("pdays", 999.0): 40}
+    (mixed,) = _of(checked, "mixed_types")
+    assert (mixed.columns, mixed.counts["n_minority"]) == (["score"], 12)
+    (copies,) = _of(checked, "exact_duplicates")
+    assert copies.counts["n_duplicates"] == 5
+    assert {f.columns[0] for f in _of(checked, "drift")} >= {"macro", "index"}
+    (spread,) = _of(checked, "scale_spread")
+    assert spread.columns == ["income", "rate"] and spread.statistics["ratio"] > 1000
+    (zeros,) = _of(checked, "zero_inflation")
+    assert zeros.columns == ["slag"]
+    assert not [f for f in checked.findings if f.kind in MISSING_KINDS and "slag" in f.columns]
+    (order,) = _of(checked, "sorted_by_outcome")
+    assert order.reads_outcome and order.statistics["value"] > 0.5
+    (outcome,) = _of(checked, "outcome_profile")
+    assert outcome.counts["levels"] == {"no": 425, "yes": 175}
+    assert outcome.statistics["positive_share"] == pytest.approx(175 / 600, abs=1e-6)
+
+
+def test_a_mix_measured_at_several_ages_is_a_repeated_configuration(tmp_path):
+    rng = np.random.default_rng(5)
+    mixes = (
+        pd.DataFrame({f"c{i}": rng.uniform(100, 500, 150).round(1) for i in range(7)})
+        .loc[np.repeat(np.arange(150), 4)]
+        .reset_index(drop=True)
+    )
+    mixes["age"] = np.tile([3, 7, 28, 90], 150)
+    mixes["strength"] = rng.uniform(10, 80, len(mixes)).round(2)
+    shuffled = mixes.sample(frac=1, random_state=1).reset_index(drop=True)
+    checked = _run(tmp_path, shuffled, outcome="strength")
+    (repeated,) = _of(checked, "repeated_configuration")
+    assert repeated.statistics["varies"] == "age"
+    assert (repeated.counts["n_configurations"], repeated.counts["n_rows_in_repeated"]) == (
+        150,
+        600,
+    )
+    rec = checked.profile.recommendation
+    assert (rec.method, rec.columns) == ("by_group", [f"c{i}" for i in range(7)])
+
+
+def test_the_recommendation_follows_order_units_and_size(tmp_path):
+    rng = np.random.default_rng(9)
+    n = 800
+    ordered = pd.DataFrame(
+        {
+            "rate": (np.linspace(1, 5, n) + rng.normal(0, 0.6, n)).round(3),
+            "index": (np.linspace(90, 95, n) + rng.normal(0, 0.8, n)).round(3),
+            "x": rng.normal(size=n).round(3),
+        }
+    )
+    assert _run(tmp_path, ordered, "o.csv").profile.recommendation.method == "tail_by_order"
+
+    patients = np.repeat(np.arange(150), 4)
+    visits = pd.DataFrame(
+        {
+            "patient": patients,
+            "sex": rng.choice(["f", "m"], 150)[patients],
+            "birth": rng.integers(1940, 2000, 150)[patients],
+            "pressure": rng.normal(120, 15, len(patients)).round(1),
+        }
+    ).sample(frac=1, random_state=2)
+    rec = _run(tmp_path, visits, "v.csv").profile.recommendation
+    assert (rec.method, rec.columns) == ("by_group", ["patient"])
+
+    small = pd.DataFrame({"x": rng.normal(size=200).round(3), "z": rng.normal(size=200).round(3)})
+    assert _run(tmp_path, small, "s.csv").profile.recommendation.method == "none"
+
+
+def test_an_outcome_is_read_without_its_declared_missing_codes(tmp_path):
+    import pyreadstat
+
+    rng = np.random.default_rng(4)
+    n = 300
+    q = rng.choice([1.0, 2.0], n)
+    q[:20] = 9.0
+    age = rng.integers(18, 90, n).astype(float)
+    age[20:35] = rng.choice([97.0, 98.0, 99.0], 15)
+    frame = pd.DataFrame({"q": q, "age": age, "x": rng.normal(size=n).round(3)})
+    path = tmp_path / "s.sav"
+    pyreadstat.write_sav(
+        frame, str(path), missing_ranges={"q": [9.0], "age": [{"lo": 97.0, "hi": 99.0}]}
+    )
+    checked = check(path, MemoryRecord(), outcome="q", seal_text="none")
+    (outcome,) = _of(checked, "outcome_profile")
+    assert set(outcome.counts["levels"]) == {"1", "2"} and outcome.counts["n_filled"] == n - 20
+    columns = {c.name: c for c in checked.profile.columns}
+    assert columns["age"].missing == 15
+
+
+def test_the_recommended_seal_can_be_made(tmp_path):
+    from logos_data.seal import decide
+
+    rng = np.random.default_rng(6)
+    n = 600
+    days = pd.date_range("2020-01-01", periods=n, freq="D").strftime("%Y-%m-%d").to_series()
+    days.iloc[10] = ""
+    frame = pd.DataFrame({"day": days.to_numpy(), "x": rng.normal(size=n).round(3)})
+    path = tmp_path / "d.csv"
+    frame.to_csv(path, index=False)
+    rec = check(path, MemoryRecord()).profile.recommendation
+    ingested = ingest(path, MemoryRecord())
+    decide(ingested.frame, ingested.version, rec.method, rec.fraction, rec.columns)
+
+
+def test_the_same_file_and_settings_give_the_same_version_and_findings(tmp_path):
+    kw = {"outcome": "y", "seal_text": "random:0.2"}
+    first = _run(tmp_path, _planted(), **kw)
+    second = _run(tmp_path, _planted(), **kw)
+    assert first.profile.columns[0].based_on == second.profile.columns[0].based_on
+    assert first.seal.id == second.seal.id
+    assert [f.id for f in first.findings] == [f.id for f in second.findings]

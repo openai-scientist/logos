@@ -5,8 +5,8 @@ import pandas as pd
 import pytest
 from scipy.stats import chi2_contingency
 
-from logos_tables.harmonise import numbers_of
-from logos_tables.screening import completeness
+from logos_data.harmonise import numbers_of
+from logos_data.screening import completeness
 
 _EDGE = [
     "1", "1.0", " 5", "5 ", "1e3", "-0", "inf", "-inf", "nan", "", "1,000", "0x10", "1_000",

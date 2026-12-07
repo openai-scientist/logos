@@ -14,6 +14,7 @@ vars:
   DIR_logos-engine: packages/engine
   DIR_logos-eval: eval
   DIR_logos-tables: packages/tables
+  DIR_logos-data: packages/data
   DIR_logos-runner: services/runner
   DIR_logos-execution: stages/execution
   DIR_logos-discovery: packages/discovery
