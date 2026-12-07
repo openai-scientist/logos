@@ -13,6 +13,9 @@ dependencies = [
     "xlrd>=2.0.1",
     "charset-normalizer>=3",
     "pydantic>=2.6",
+    "scikit-learn>=1.5",
+    "ruptures>=1.1.9",
+    "cleanlab>=2.9,<2.10",
 ]
 
 [build-system]

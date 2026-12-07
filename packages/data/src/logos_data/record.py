@@ -29,6 +29,10 @@ class StudyRecord(Protocol):
     def keep_raw(self, sha256: str, path: Path) -> None:
         """Keep the file's bytes as layer 0, once; they are never changed."""
 
+    def raw(self, sha256: str) -> bytes:
+        """The bytes of layer 0 kept under ``sha256``."""
+        ...
+
     def keep_tier1(self, version_id: str, frame: pd.DataFrame) -> pd.DataFrame:
         """Store layer 1 as parquet and return it read back."""
         ...
@@ -74,6 +78,9 @@ class JsonlRecord:
             raw.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(path, raw)
 
+    def raw(self, sha256: str) -> bytes:
+        return (self.folder / "raw" / sha256).read_bytes()
+
     def keep_tier1(self, version_id: str, frame: pd.DataFrame) -> pd.DataFrame:
         tier1 = self.folder / "tier1" / f"{version_id}.parquet"
         tier1.parent.mkdir(parents=True, exist_ok=True)
@@ -84,7 +91,7 @@ class JsonlRecord:
 class MemoryRecord:
     def __init__(self) -> None:
         self.lines: list[str] = []
-        self.raw: dict[str, bytes] = {}
+        self.raws: dict[str, bytes] = {}
         self.tier1: dict[str, bytes] = {}
 
     def append(self, item: Stored) -> Stored:
@@ -101,7 +108,10 @@ class MemoryRecord:
         return sum(1 for _ in self.items(kind))
 
     def keep_raw(self, sha256: str, path: Path) -> None:
-        self.raw.setdefault(sha256, path.read_bytes())
+        self.raws.setdefault(sha256, path.read_bytes())
+
+    def raw(self, sha256: str) -> bytes:
+        return self.raws[sha256]
 
     def keep_tier1(self, version_id: str, frame: pd.DataFrame) -> pd.DataFrame:
         buffer = io.BytesIO()

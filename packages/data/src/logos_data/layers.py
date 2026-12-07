@@ -381,9 +381,30 @@ def mismatched_cells(readable: Readable, reread: pd.DataFrame) -> int:
     return bad
 
 
+#: The libraries whose version decides a cell or a number of the data core.
+LIBRARIES = (
+    "pandas",
+    "numpy",
+    "scipy",
+    "scikit-learn",
+    "ruptures",
+    "cleanlab",
+    "pyarrow",
+    "pyreadstat",
+    "openpyxl",
+    "xlrd",
+    "logos-data",
+)
+
+
 def environment() -> dict[str, str]:
-    names = ("pandas", "numpy", "pyarrow", "pyreadstat", "openpyxl", "xlrd", "logos-data")
-    found = {"python": platform.python_version()}
+    """The build (the data core's version), the Python version and each library's version."""
+    names = LIBRARIES
+    try:
+        build = metadata.version("logos-data")
+    except metadata.PackageNotFoundError:
+        build = "absent"
+    found = {"build": build, "python": platform.python_version()}
     for name in names:
         try:
             found[name] = metadata.version(name)

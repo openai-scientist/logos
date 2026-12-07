@@ -1,0 +1,324 @@
+"""Phases 5 and 7 on tables with known truths: the preview counts what a step changes on the
+exploration rows, two reasonable answers to one finding are two versions that compare in four
+answers, every act is in the study record based on what it came from, a clean version is rebuilt
+in a new process, and verify gives its label with the limitations counted."""
+
+import os
+import re
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from logos_data.cleaning import Cleaning, CleaningError
+from logos_data.coverage import unchecked
+from logos_data.layers import frame_sha256
+from logos_data.objects import (
+    Branch,
+    CleanVersion,
+    Constraint,
+    DatasetVersion,
+    Finding,
+    Step,
+    Verification,
+)
+from logos_data.record import MemoryRecord
+from logos_data.study import check
+from logos_data.verify import INFORMATIONAL, verify
+from tests.bank_like import bank_like, checked_bank
+
+LABEL = re.compile(r"^Sạch v(\d+) theo bộ kiểm tra (\S+), còn (\d+) giới hạn$")
+
+
+def _finding(cleaning, kind, column):
+    return next(f.id for f in cleaning.findings() if f.kind == kind and f.columns[0] == column)
+
+
+def _sample_steps(cleaning):
+    """The steps of the spike's journey on Bank: unknown and 999 to missing, copies dropped."""
+    for kind, columns, params, finding in (
+        ("to_missing", ["job", "education"], {"values": ["unknown"]}, ("missing_word", "job")),
+        ("to_missing", ["pdays"], {"values": [999]}, ("end_code", "pdays")),
+        ("drop_duplicates", None, None, ("exact_duplicates", "age")),
+    ):
+        step = cleaning.propose(
+            kind,
+            columns,
+            params,
+            reason=f"{kind} for {finding[0]}",
+            by="ana",
+            findings=[_finding(cleaning, *finding)],
+        )
+        assert cleaning.approve(step.id, "binh", "checked the codebook").step.state == "approved"
+
+
+def test_the_preview_counts_rows_cells_and_findings_on_the_exploration_rows(tmp_path):
+    n = 500
+    rng = np.random.default_rng(1)
+    city = rng.choice(["hanoi", "hue", "danang"], n).astype(object)
+    planted = np.arange(0, n, 25)  # 20 rows, the last of them in the sealed tail
+    city[planted] = "unknown"
+    frame = pd.DataFrame(
+        {
+            "city": city,
+            "a": rng.uniform(0, 10, n).round(3),
+            "b": rng.uniform(0, 5, n).round(3),
+            "y": rng.choice(["no", "yes"], n),
+        }
+    )
+    path = tmp_path / "t.csv"
+    frame.to_csv(path, index=False)
+    record = MemoryRecord()
+    check(path, record, outcome="y", seal_text="tail_by_order:0.2")
+    cleaning = Cleaning(record, next(iter(record.items(DatasetVersion))))
+    explored = n - int(round(n * 0.2))
+
+    step = cleaning.propose("to_missing", ["city"], {"values": ["unknown"]}, reason="r", by="ana")
+    seen = cleaning.preview(step.id)
+    in_part = int((planted < explored).sum())
+    assert seen["part"] == "exploration"
+    assert (seen["rows_before"], seen["rows_after"], seen["rows_dropped"]) == (
+        explored,
+        explored,
+        0,
+    )
+    assert (seen["rows_changed"], seen["cells_changed"], seen["cells_to_missing"]) == (
+        in_part,
+        in_part,
+        in_part,
+    )
+    assert seen["cells_by_column"] == {"city": in_part}
+    assert not seen["outcome_touched"]
+    gone = {(f["check"], f["kind"], tuple(f["columns"])) for f in seen["findings"]["gone"]}
+    assert gone == {("missing_words", "missing_word", ("city",))}
+    assert seen["findings"]["new"] == []
+    assert seen["distributions"]["city"]["before"]["missing"] == 0
+    assert seen["distributions"]["city"]["after"]["missing"] == in_part
+
+    units = cleaning.propose("convert_units", ["a"], {"factor": 1000}, reason="r", by="ana")
+    seen = cleaning.preview(units.id)
+    assert (seen["rows_changed"], seen["cells_changed"]) == (explored, explored)
+    new = {(f["check"], f["kind"], tuple(f["columns"])) for f in seen["findings"]["new"]}
+    assert new == {("scale_spread", "scale_spread", ("a", "b"))}
+    after = seen["distributions"]["a"]["after"]
+    before = seen["distributions"]["a"]["before"]
+    assert after["mean"] == pytest.approx(before["mean"] * 1000, rel=1e-6)
+    # no row leaves: only counts and summaries
+    assert "rows" not in seen and all(isinstance(v, int) for v in seen["cells_by_column"].values())
+
+
+def test_two_answers_to_999_are_two_versions_that_compare_in_four_answers(tmp_path):
+    record, version = checked_bank(tmp_path)
+    cleaning = Cleaning(record, version)
+    nines = _finding(cleaning, "end_code", "pdays")
+    unknown = cleaning.propose(
+        "to_missing", ["job"], {"values": ["unknown"]}, reason="unknown is missing", by="ana"
+    )
+    cleaning.approve(unknown.id, "binh")
+    branch = cleaning.branch(
+        "never_contacted", reason="999 may mean never contacted", by="ana", finding=nines
+    )
+    missing = cleaning.propose(
+        "to_missing",
+        ["pdays"],
+        {"values": [999]},
+        reason="999 is a missing number of days",
+        by="ana",
+        findings=[nines],
+    )
+    a = cleaning.approve(missing.id, "binh", "the codebook says unknown").version
+    flagged = cleaning.propose(
+        "flag_value",
+        ["pdays"],
+        {"value": 999, "flag": "never_contacted"},
+        reason="999 means the client was never contacted",
+        by="ana",
+        findings=[nines],
+        branch="never_contacted",
+    )
+    b = cleaning.approve(flagged.id, "chi", "the bank's note says never contacted").version
+    assert a.id != b.id and a.recipe_sha256 != b.recipe_sha256
+    assert (a.branch, b.branch) == ("main", "never_contacted")
+    assert [e["kind"] for e in b.recipe] == ["to_missing", "flag_value"]  # inherited first
+    assert branch in list(record.items(Branch))
+
+    answer = cleaning.compare(a.id, b.id)
+    assert answer["steps"] == {
+        "a": ['to_missing(pdays; {"values": [999]})'],
+        "b": ['flag_value(pdays; {"flag": "never_contacted", "value": 999})'],
+    }
+    assert answer["impact"]["columns_added"] == ["never_contacted"]
+    assert answer["impact"]["cells_changed"] == 0  # both make 999 missing in pdays
+    assert {w["reason"] for w in answer["why"]} == {
+        "999 is a missing number of days",
+        "999 means the client was never contacted",
+    }
+    assert all(w["findings"][0]["id"] == nines for w in answer["why"])
+    assert {(w["side"], w["reviewer"]) for w in answer["who"]} == {("a", "binh"), ("b", "chi")}
+    text = answer["text"]
+    assert len(text) == 4
+    assert [line.split(":")[0] for line in text] == [
+        "Khác bước nào",
+        "Tác động",
+        "Vì sao",
+        "Ai duyệt",
+    ]
+    assert "never_contacted" in text[1] and "chi duyệt" in text[3] and "binh duyệt" in text[3]
+
+
+def test_every_act_is_in_the_study_record_based_on_what_it_came_from(tmp_path):
+    record, version = checked_bank(tmp_path)
+    cleaning = Cleaning(record, version)
+    _sample_steps(cleaning)
+    fill = cleaning.propose("fill_mean", ["pdays"], reason="r", by="ana")  # gaps after 999
+    cleaning.approve(fill.id, "binh")
+    no = cleaning.propose("clip", ["duration"], {"upper": 3000}, reason="r", by="ana")
+    cleaning.reject(no.id, "binh", "no reason to cap")
+    cleaning.branch("other", reason="r", by="ana")
+
+    steps = list(record.items(Step))
+    by_id = {s.id: s for s in steps}
+    assert all(version.id in s.based_on for s in steps)
+    for s in steps:
+        if s.state != "proposed":
+            earlier = by_id[s.based_on[-1]]  # a review is based on the state before it
+            assert earlier.state == "proposed" and earlier.kind == s.kind
+            assert s.reviewer == "binh"
+    assert {s.state for s in steps} == {"proposed", "approved", "rejected"}
+    assert any(s.state == "rejected" and s.review_reason == "no reason to cap" for s in steps)
+    for s in steps:
+        assert set(s.findings) <= set(s.based_on)
+    (learn,) = [c for c in record.items(Constraint) if c.kind == "learn_in_fold"]
+    assert by_id[learn.based_on[0]].kind == "fill_mean"
+    versions = list(record.items(CleanVersion))
+    head = cleaning.head()
+    assert {e["step"] for e in head.recipe} <= set(head.based_on)
+    assert all(by_id[e["step"]].state == "approved" for e in head.recipe)
+    assert all(v.dataset_version == version.id for v in versions)
+    (branch,) = record.items(Branch)
+    assert branch.parent in {v.id for v in versions} and branch.parent in branch.based_on
+
+
+def test_a_replaced_step_is_superseded_not_rewritten(tmp_path):
+    record, version = checked_bank(tmp_path)
+    cleaning = Cleaning(record, version)
+    first = cleaning.propose("clip", ["duration"], {"upper": 3000}, reason="r", by="ana")
+    first_approved = cleaning.approve(first.id, "binh").step
+    second = cleaning.propose(
+        "clip", ["duration"], {"upper": 4000}, reason="r2", by="ana", replaces=first.id
+    )
+    cleaning.approve(second.id, "binh")
+    assert cleaning.step(first.id).state == "superseded"
+    assert first_approved in list(record.items(Step))  # the approved state is still there
+    assert [e["params"] for e in cleaning.head().recipe] == [{"upper": 4000}]
+
+
+def test_findings_are_classified_or_rejected_with_evidence_and_stay_readable(tmp_path):
+    record, version = checked_bank(tmp_path)
+    cleaning = Cleaning(record, version)
+    zeros = _finding(cleaning, "zero_inflation", "previous")
+    with pytest.raises(CleaningError, match="no evidence"):
+        cleaning.reject_finding(zeros, "evidence-missing", "zeros are real", "agent")
+    evidence = cleaning.add_evidence(
+        "(df.previous == 0).eq(df.pdays == 999).mean()", {"agreement": 1.0}, "agent"
+    )
+    rejected = cleaning.reject_finding(zeros, evidence.id, "0 means no earlier contact", "agent")
+    assert rejected.source == "rejected" and evidence.id in rejected.based_on
+    assert zeros in rejected.based_on
+    original = next(f for f in record.items(Finding) if f.id == zeros)
+    assert original.source == "library"  # still readable as it was
+    assert rejected in cleaning.findings()
+    signal = cleaning.classify(_finding(cleaning, "drift", "euribor3m"), "signal", "time", "ana")
+    assert signal.status == "signal" and signal.version == 2
+    added = cleaning.add_finding(
+        name="post_call", kind="post_event", columns=["duration"], evidence_id=evidence.id
+    )
+    assert added.source == "agent" and evidence.id in added.based_on
+
+
+def test_a_clean_version_is_rebuilt_in_a_new_process_and_a_changed_byte_is_reported(tmp_path):
+    record, version = checked_bank(tmp_path)
+    cleaning = Cleaning(record, version)
+    _sample_steps(cleaning)
+    head = cleaning.head()
+    assert frame_sha256(cleaning.tier2(head)) == head.tier2_sha256
+    result = verify(cleaning, head)
+    rebuild = next(c for c in result.conditions if c["name"] == "rebuild")
+    assert rebuild["holds"] and rebuild["rebuilt_sha256"] == head.tier2_sha256
+
+    recipe = [dict(e, params=dict(e["params"])) for e in head.recipe]
+    recipe[1]["params"] = {"values": [998]}  # one byte: 999 becomes 998
+    tampered = head.model_copy(update={"recipe": recipe})
+    result = verify(cleaning, tampered)
+    rebuild = next(c for c in result.conditions if c["name"] == "rebuild")
+    assert not rebuild["holds"] and not rebuild["recipe_matches"]
+    assert rebuild["rebuilt_sha256"] != head.tier2_sha256
+    assert not result.clean and "rebuild" in result.label and result.label.startswith("Chưa sạch")
+
+
+def _limits_and_label(cleaning, head):
+    result = verify(cleaning, head)
+    match = LABEL.match(result.label)
+    assert match, result.label
+    return result, match
+
+
+def test_verify_on_bank_gives_its_label_with_unknown_findings_and_unchecked_kinds(tmp_path):
+    record, version = checked_bank(tmp_path)
+    cleaning = Cleaning(record, version)
+    _sample_steps(cleaning)
+    head = cleaning.head()
+    fixed = {
+        f for e in head.recipe for s in record.items(Step) if s.id == e["step"] for f in s.findings
+    }
+    open_findings = [
+        f
+        for f in cleaning.findings()
+        if f.kind not in ("clear", "skipped", *INFORMATIONAL) and f.id not in fixed
+    ]
+    kept, left = open_findings[:-2], open_findings[-2:]
+    for f in kept:
+        cleaning.classify(f.id, "signal", "kept and flagged", "ana")
+    result, match = _limits_and_label(cleaning, head)
+    gaps = unchecked(cleaning.coverage())
+    assert result.clean
+    assert match.group(1) == str(head.number) and match.group(2) == "1.1"
+    assert int(match.group(3)) == len(left) + len(gaps)
+    assert {x["id"] for x in result.limitations if x["kind"] == "finding"} == {f.id for f in left}
+    assert result in list(record.items(Verification))
+    for name in ("findings", "steps", "rebuild", "rerun", "coverage"):
+        assert next(c for c in result.conditions if c["name"] == name)["holds"], name
+
+
+def test_an_error_no_step_fixes_keeps_the_version_unclean(tmp_path):
+    record, version = checked_bank(tmp_path)
+    cleaning = Cleaning(record, version)
+    cleaning.classify(_finding(cleaning, "missing_word", "job"), "error", "a code", "ana")
+    result = verify(cleaning, cleaning.head())
+    assert not result.clean and "findings" in result.label
+
+
+@pytest.mark.slow
+@pytest.mark.skipif(not os.environ.get("LOGOS_BANK_CSV"), reason="set LOGOS_BANK_CSV to bank.csv")
+def test_verify_on_the_real_bank_file(tmp_path):
+    source = Path(os.environ["LOGOS_BANK_CSV"])
+    record, version = checked_bank(tmp_path, pd.read_csv(source), name="bank-additional-full.csv")
+    cleaning = Cleaning(record, version)
+    for kind, columns, params in (
+        (
+            "to_missing",
+            ["job", "marital", "education", "default", "housing", "loan"],
+            {"values": ["unknown"]},
+        ),
+        ("to_missing", ["pdays"], {"values": [999]}),
+        ("drop_duplicates", None, None),
+    ):
+        step = cleaning.propose(kind, columns, params, reason="journey", by="ana")
+        cleaning.approve(step.id, "binh")
+    _limits_and_label(cleaning, cleaning.head())
+
+
+def test_the_bank_like_table_holds_its_truths():
+    frame = bank_like()
+    assert (frame["pdays"] == 999).mean() > 0.8 and (frame["job"] == "unknown").sum() >= 20
