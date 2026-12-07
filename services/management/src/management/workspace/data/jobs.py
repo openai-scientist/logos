@@ -2,7 +2,8 @@
 
 An operation reads the Workspace's core record from the Study Record, runs the core in a thread
 and writes what the core appended, holding the Workspace's lock so two operations never
-interleave. Light operations run while the request waits (``run``); heavy ones (the suite, a
+interleave; a step written as code runs in the sandbox (``code``). Light operations run while
+the request waits (``run``); heavy ones (the suite, a
 preview, a comparison, a verify) are jobs (``submit``): the route answers with the job's id, and
 the job writes ``job.queued`` then ``job.finished`` or ``job.failed`` (with its result) to the
 Study Record, which is where its state is read. A job still running when the process stops stays
@@ -23,11 +24,12 @@ from logos_data.eda import PredictionRequired
 from logos_data.layers import ReadError
 from logos_data.rebuild import RebuildError
 from logos_data.seal import NotSealed, SealBroken, SealError
-from logos_data.steps import StepRefused
+from logos_data.steps import StepRefused, code_runner
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.core.errors import APIError
+from management.workspace.data import code
 from management.workspace.data.store import Actor, WorkspaceRecord, flush, load
 from management.workspace.models import StudyRecord, Workspace
 from management.workspace.record import append_record, study_reads, study_writes
@@ -83,7 +85,8 @@ class DataJobs:
             async with study_reads(app_state) as db:
                 workspace = await db.get(Workspace, workspace_id)
                 record = await load(db, app_state.file_store, workspace)
-            result = await asyncio.to_thread(work, record)
+            run_code = code.runner(app_state, asyncio.get_running_loop())
+            result = await asyncio.to_thread(_within, run_code, work, record)
             async with study_writes(app_state) as db:
                 workspace = await db.get(Workspace, workspace_id)
                 await flush(db, workspace, record, actor)
@@ -116,6 +119,12 @@ class DataJobs:
         """Wait for every job running in this process (tests)."""
         while self.tasks:
             await asyncio.gather(*list(self.tasks.values()), return_exceptions=True)
+
+
+def _within(run_code, work: Work, record: WorkspaceRecord) -> Any:
+    """``work`` with the steps written as code run in the sandbox."""
+    with code_runner(run_code):
+        return work(record)
 
 
 SUMMARIES = {QUEUED: "đã xếp hàng", FINISHED: "đã xong", FAILED: "không thành"}

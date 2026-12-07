@@ -15,18 +15,32 @@ step that adds or drops rows is measured by its effect on the rows instead.
 The test is a probability: a step that learns but rarely changes a result can pass it (a mean fill
 of five gaps in 45 thousand rows, none of them in the sample). So a kind the catalogue knows learns
 from the data (``learns``) carries the label without the test; the test is the signal for the
-other kinds."""
+other kinds.
+
+A step the agent writes as code (kind ``code``) defines ``step(df) -> df`` and runs only in the
+sandbox, through the runner the caller sets (``code_runner``); with none it is refused. The table
+it gets has no outcome and its index is the row key (``ROW_KEY``, row positions): the rows it keeps
+must keep their key, so its cells follow their rows back. One run applies it to the table and to
+the halves of the row-locality test together. What a run returned is kept by the hash of the table
+and of the code; ``fresh`` runs it again in the sandbox instead (a rebuild)."""
 
 from __future__ import annotations
 
+import hashlib
+import json
+import threading
 import unicodedata
-from collections.abc import Callable, Mapping
+from collections import OrderedDict
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any
 
 import numpy as np
 import pandas as pd
 
+from logos_data.layers import frame_sha256
 from logos_data.objects import StepClass
 
 #: Parameter names that name a column the step reads besides its own.
@@ -324,17 +338,24 @@ def outcome_rule(
 def apply_step(frame: pd.DataFrame, step: Mapping[str, Any], outcome: str | None) -> pd.DataFrame:
     """``step`` (``kind``, ``columns``, ``params``) on ``frame``. A step that is not of class
     ``outcome`` never sees the outcome; its cells follow their rows back."""
-    entry = CATALOGUE[step["kind"]]
     columns, params = list(step["columns"]), step.get("params", {})
+    if step["kind"] == CODE:
+        apply: Callable[[pd.DataFrame, list[str], Mapping[str, Any]], pd.DataFrame] = _code
+    else:
+        apply = CATALOGUE[step["kind"]].apply
     if outcome is None or outcome not in frame.columns:
-        return entry.apply(frame, columns, params)
-    if step.get("step_class") == "outcome":
-        changed = entry.apply(frame[[outcome]], columns, params)
+        return apply(frame, columns, params)
+    if step.get("step_class") == "outcome" and step["kind"] != CODE:
+        changed = apply(frame[[outcome]], columns, params)
         out = frame.copy()
         out[outcome] = changed[outcome]
         return out
     hidden = frame.drop(columns=[outcome])
-    changed = entry.apply(hidden, columns, params)
+    changed = apply(hidden, columns, params)
+    if outcome in changed.columns:
+        raise OutcomeUsed(
+            "changes_outcome", f"this step writes a column named as the outcome {outcome}"
+        )
     out = changed.copy()
     position = list(frame.columns).index(outcome)
     out.insert(min(position, out.shape[1]), outcome, frame.loc[changed.index, outcome])
@@ -375,6 +396,49 @@ def same_cells(a: pd.Series, b: pd.Series) -> np.ndarray:
     return out
 
 
+def _sample(n: int, seed: int, sample: int) -> np.ndarray:
+    """The positions the locality test reads: all of them, or ``sample`` drawn by ``seed``."""
+    if n <= sample:
+        return np.arange(n)
+    return np.sort(np.random.default_rng(seed).choice(n, sample, replace=False))
+
+
+def _halves(n: int, seed: int, trials: int) -> list[np.ndarray]:
+    """For each trial, the positions (among ``n``) of a random half."""
+    return [
+        np.sort(np.random.default_rng(seed + trial + 1).choice(n, max(1, n // 2), replace=False))
+        for trial in range(trials)
+    ]
+
+
+def _compared(
+    full: pd.DataFrame, parts: Iterable[pd.DataFrame], trials: int, rows: int
+) -> dict[str, Any]:
+    """The locality signal: each part's rows against the same rows of ``full``; it stops at the
+    first part that differs."""
+    compared = 0
+    for trial, part in enumerate(parts):
+        common = part.index.intersection(full.index)
+        for name in part.columns:
+            if name not in full.columns:
+                return {"local": False, "reason": "learns_from_other_rows", "column": str(name),
+                        "rows_differing": len(common), "trial": trial, "trials": trials,
+                        "rows": rows}  # fmt: skip
+            same = same_cells(full.loc[common, name], part.loc[common, name])
+            compared += len(same)
+            if not same.all():
+                return {
+                    "local": False,
+                    "reason": "learns_from_other_rows",
+                    "column": str(name),
+                    "rows_differing": int((~same).sum()),
+                    "trial": trial,
+                    "trials": trials,
+                    "rows": rows,
+                }
+    return {"local": True, "trials": trials, "rows": rows, "cells_compared": compared}
+
+
 def locality(
     step: Mapping[str, Any],
     frame: pd.DataFrame,
@@ -391,33 +455,147 @@ def locality(
     apply = apply or apply_step
     if step.get("step_class") == "rows":
         return {"local": None, "reason": "rows_step_measured_by_impact"}
-    rng = np.random.default_rng(seed)
-    table = (
-        frame
-        if len(frame) <= sample
-        else frame.iloc[np.sort(rng.choice(len(frame), sample, replace=False))]
-    )
+    table = frame.iloc[_sample(len(frame), seed, sample)]
     full = apply(table, step, outcome)
-    compared = 0
-    for trial in range(trials):
-        positions = np.sort(
-            np.random.default_rng(seed + trial + 1).choice(
-                len(table), max(1, len(table) // 2), replace=False
-            )
+    parts = (
+        apply(table.iloc[positions], step, outcome)
+        for positions in _halves(len(table), seed, trials)
+    )
+    return _compared(full, parts, trials, len(table))
+
+
+# ---- a step written as code ---------------------------------------------------------------------
+
+CODE = "code"
+ROW_KEY = "__logos_row__"
+UNAVAILABLE = "sandbox_unavailable"
+CACHE_SIZE = 32
+
+#: ``runner(table, code, parts)``: ``step(df)`` of ``code`` applied in the sandbox to ``table``
+#: (its index the row key) and to the rows of each part (lists of keys), in one run; the results in
+#: that order, each indexed by the row key.
+CodeRunner = Callable[[pd.DataFrame, str, list[list[int]]], list[pd.DataFrame]]
+
+_runner: ContextVar[CodeRunner | None] = ContextVar("logos_code_runner", default=None)
+_fresh: ContextVar[bool] = ContextVar("logos_code_fresh", default=False)
+_cache: OrderedDict[str, list[pd.DataFrame]] = OrderedDict()
+_cache_lock = threading.Lock()
+
+
+@contextmanager
+def code_runner(runner: CodeRunner | None) -> Iterator[None]:
+    """Steps written as code run through ``runner`` inside the block."""
+    token = _runner.set(runner)
+    try:
+        yield
+    finally:
+        _runner.reset(token)
+
+
+@contextmanager
+def fresh() -> Iterator[None]:
+    """Inside the block a step written as code runs again in the sandbox, never from the cache."""
+    token = _fresh.set(True)
+    try:
+        yield
+    finally:
+        _fresh.reset(token)
+
+
+def code_sha256(code: str) -> str:
+    return hashlib.sha256(code.encode("utf-8")).hexdigest()
+
+
+def _cached(key: str) -> list[pd.DataFrame] | None:
+    if _fresh.get():
+        return None
+    with _cache_lock:
+        found = _cache.get(key)
+        if found is not None:
+            _cache.move_to_end(key)
+        return None if found is None else [f.copy() for f in found]
+
+
+def _keep(key: str, frames: list[pd.DataFrame]) -> None:
+    with _cache_lock:
+        _cache[key] = [f.copy() for f in frames]
+        _cache.move_to_end(key)
+        while len(_cache) > CACHE_SIZE:
+            _cache.popitem(last=False)
+
+
+def _key(table_sha: str, code: str, parts: list[list[int]]) -> str:
+    return hashlib.sha256(json.dumps([table_sha, code_sha256(code), parts]).encode()).hexdigest()
+
+
+def _rows_back(out: Any, allowed: set[int], index: pd.Index) -> pd.DataFrame:
+    """A result of the sandbox with the index of ``frame`` back; refused when it lost the key."""
+    if not isinstance(out, pd.DataFrame) or out.index.name != ROW_KEY:
+        raise StepRefused(
+            "code_row_key",
+            f"step(df) must return a DataFrame that keeps the index {ROW_KEY} (the row key) of "
+            "the rows it keeps",
         )
-        part = apply(table.iloc[positions], step, outcome)
-        common = part.index.intersection(full.index)
-        for name in part.columns:
-            same = same_cells(full.loc[common, name], part.loc[common, name])
-            compared += len(same)
-            if not same.all():
-                return {
-                    "local": False,
-                    "reason": "learns_from_other_rows",
-                    "column": str(name),
-                    "rows_differing": int((~same).sum()),
-                    "trial": trial,
-                    "trials": trials,
-                    "rows": len(table),
-                }
-    return {"local": True, "trials": trials, "rows": len(table), "cells_compared": compared}
+    keys = pd.to_numeric(pd.Series(out.index), errors="coerce")
+    if keys.isna().any() or not keys.is_unique or not set(keys.astype(int)) <= allowed:
+        raise StepRefused(
+            "code_row_key", "step(df) added rows or changed the row key: it may only drop rows"
+        )
+    back = out.copy()
+    back.index = index[keys.astype(int).to_numpy()]
+    return back
+
+
+def run_code(
+    frame: pd.DataFrame, code: str, parts: Sequence[Sequence[int]] = ()
+) -> list[pd.DataFrame]:
+    """``step(df)`` of ``code`` on ``frame`` (no outcome in it) and on the rows at each part's
+    positions, in one run of the sandbox; each result has ``frame``'s index."""
+    asked = [sorted(int(p) for p in part) for part in parts]
+    keyed = frame.copy()
+    keyed.index = pd.RangeIndex(len(frame), name=ROW_KEY)
+    table_sha = frame_sha256(keyed)
+    found = _cached(_key(table_sha, code, asked))
+    if found is not None:
+        return [_rows_back(f, set(range(len(frame))), frame.index) for f in found]
+    runner = _runner.get()
+    if runner is None:
+        raise StepRefused(
+            UNAVAILABLE, "no sandbox: a step written as code runs only in the sandbox"
+        )
+    outs = runner(keyed, code, asked)
+    if len(outs) != 1 + len(asked):
+        raise StepRefused("code_failed", "the sandbox did not return every result")
+    allowed = [set(range(len(frame))), *(set(part) for part in asked)]
+    for out, keys in zip(outs, allowed, strict=True):
+        _rows_back(out, keys, frame.index)
+    _keep(_key(table_sha, code, asked), outs)
+    _keep(_key(table_sha, code, []), outs[:1])
+    return [_rows_back(out, keys, frame.index) for out, keys in zip(outs, allowed, strict=True)]
+
+
+def _code(frame: pd.DataFrame, columns: list[str], params: Mapping[str, Any]) -> pd.DataFrame:
+    return run_code(frame, str(params["code"]))[0]
+
+
+def code_locality(
+    frame: pd.DataFrame,
+    code: str,
+    outcome: str | None,
+    *,
+    seed: int,
+    eligible: np.ndarray | None = None,
+    trials: int = LOCALITY_TRIALS,
+    sample: int = LOCALITY_SAMPLE,
+) -> tuple[pd.DataFrame, dict[str, Any]]:
+    """A step written as code on ``frame`` (the outcome taken out) and its locality signal, from
+    one run: the whole table and the random halves of a sample of the ``eligible`` positions (the
+    exploration rows). A step that drops rows is measured by its effect instead."""
+    hidden = frame.drop(columns=[outcome]) if outcome in frame.columns else frame
+    pool = np.arange(len(hidden)) if eligible is None else np.asarray(eligible)
+    table = pool[_sample(len(pool), seed, sample)]
+    parts = [table[positions] for positions in _halves(len(table), seed, trials)]
+    full, *outs = run_code(hidden, code, parts)
+    if len(full) != len(hidden):
+        return full, {"local": None, "reason": "rows_step_measured_by_impact"}
+    return full, _compared(full, outs, trials, len(table))

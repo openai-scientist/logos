@@ -8,12 +8,14 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
+from logos_data import charts
 from logos_data import eda as eda_core
 from logos_data import handoff as handoff_core
 from logos_data.cleaning import Cleaning, CleaningError
 from logos_data.dictionary import confirm_role, label, meanings
 from logos_data.explore import Exploration, shown
 from logos_data.multiverse import multiverse as run_multiverse
+from logos_data.numbers import unknown
 from logos_data.objects import CleanVersion, Constraint, DatasetVersion, Document, Run, Stored
 from logos_data.profile import Profile, profile
 from logos_data.seal import SealGate
@@ -209,6 +211,11 @@ def propose(record: WorkspaceRecord, by: str, **asked: Any) -> dict[str, Any]:
     return dump(cleaning(record).propose(by=by, **asked))  # type: ignore[return-value]
 
 
+def propose_code(record: WorkspaceRecord, by: str, **asked: Any) -> dict[str, Any]:
+    asked["findings"] = [core_id(f) for f in asked.get("findings") or []]
+    return dump(cleaning(record).propose_code(by=by, **asked))  # type: ignore[return-value]
+
+
 def preview(record: WorkspaceRecord, step_id: str) -> dict[str, Any]:
     return cleaning(record).preview(core_id(step_id))
 
@@ -307,6 +314,33 @@ def outcome(
         prof, gate, expected=expected, note=note, findings=work.findings(), p=work.p
     )
     return view.as_dict()
+
+
+def chart(record: WorkspaceRecord, run_id: str, spec: dict[str, Any]) -> dict[str, Any]:
+    """A Vega-Lite spec the agent wrote (with Altair, in the sandbox) from the numbers of one run:
+    refused when the run did not end ok, read the outcome (that chart goes through ``outcome``),
+    breaks an honesty rule or the pinned schema, or draws a number the run did not give."""
+    run = Exploration(cleaning(record)).run(core_id(run_id))
+    if run.reads_outcome or cleaning(record).reads_outcome(run.id):
+        raise CleaningError(
+            "this run read the outcome: a chart of the outcome goes through the prediction "
+            "and the gate (data_outcome_chart)"
+        )
+    broken = charts.honesty(spec) + charts.schema_errors(spec)
+    if broken:
+        raise CleaningError("the chart is refused: " + "; ".join(broken[:5]))
+    drawn = [
+        repr(v) if isinstance(v, float) else str(v)
+        for record_ in charts.data_values(spec)
+        for v in record_.values()
+        if isinstance(v, int | float) and not isinstance(v, bool)
+    ]
+    strange = [v for v in drawn if unknown(v, run.output or {})]
+    if strange:
+        raise CleaningError(
+            "the chart draws numbers the run did not give: " + ", ".join(strange[:5])
+        )
+    return {"run": run.id, "spec": spec, "values": len(charts.data_values(spec))}
 
 
 # ---- phase 8: the handoff --------------------------------------------------------------------

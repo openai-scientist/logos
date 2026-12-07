@@ -14,6 +14,9 @@ no "confirmed" label. Each carries how many runs and looks the study record held
 
 A run is a ``Run`` of the sandbox on this data version that ended ok: the code that ran and the
 numbers it returned after the disclosure check.
+
+Every number a pattern's description or question writes must be a number of its run; every number
+a feature's reason writes, one of its parameters or of its measured locality (``numbers``).
 """
 
 from __future__ import annotations
@@ -35,6 +38,7 @@ from logos_data.cleaning import (
     _next,
     current,
 )
+from logos_data.numbers import unknown
 from logos_data.objects import (
     Constraint,
     Feature,
@@ -145,6 +149,17 @@ def encode(frame: pd.DataFrame, column: str, encoder) -> pd.Series:
 
 
 # ---- counting the attempts ----------------------------------------------------------------------
+
+
+def _numbers_of(text: str | None, *sources: Any) -> None:
+    strange = unknown(text, *sources)
+    if strange:
+        raise ExploreRefused(
+            "unknown_numbers",
+            "numbers no evidence gives: "
+            + ", ".join(strange[:5])
+            + "; write only numbers the run or the measure gives",
+        )
 
 
 def attempts(record) -> dict[str, int]:
@@ -263,6 +278,7 @@ class Exploration:
             learning = "local" if local["local"] else "data"
             if learning == "data":
                 learned_from = "all"
+        _numbers_of(reason, params, local)
         feature = Feature(
             name=name,
             kind=kind,
@@ -404,6 +420,7 @@ class Exploration:
             raise ExploreRefused(
                 "not_a_question", "a candidate question is an open question, ending with '?'"
             )
+        _numbers_of(f"{description} {question or ''}", computed.output or {})
         looks = self.record.count(Look)
         pattern = Pattern(
             description=description,

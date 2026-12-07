@@ -9,6 +9,10 @@ public dataset.
 - ``ask_researcher`` waits like any approval; its answer comes with the decision. "Tôi không
   biết" is always offered; chosen, code writes the question's safe default, a lowered claim, a
   limitation and a question for the instructor.
+- A chart the agent writes (a Vega-Lite spec, made with Altair in the sandbox) rests on one run:
+  it must keep the honesty rules and the pinned schema, and draw only the run's numbers. A chart
+  of the outcome is the gate's own (``outcome_view``): it needs the researcher's prediction,
+  asked with ``ask_researcher`` first; without an answer no spec comes back.
 - The search and the metadata come from the catalogues' APIs; the choice is a decision (it always
   waits); the download runs in management through ``fetch`` and the Platform's intake of public
   datasets, refused while the search or the package leaves the version to pick unanswered.
@@ -36,9 +40,10 @@ from management.identity.models import User
 from management.workspace import objects
 from management.workspace.data import fetch, service
 from management.workspace.data.jobs import KNOWN, jobs_of
+from management.workspace.data.lifecycle import opening
 from management.workspace.data.store import Actor, core_id, object_id
 from management.workspace.data.tables import TABLE_NAME, parent_table
-from management.workspace.models import StudyRecord
+from management.workspace.models import StudyRecord, Workspace
 from management.workspace.record import append_record, study_reads, study_writes
 
 ASK = "ask_researcher"
@@ -300,6 +305,70 @@ def agent_toolkit(context) -> list[ToolSpec]:
         )
         return Result({"answer": DONT_KNOW, "dont_know": {"n": 1}}, words=[DONT_KNOW])
 
+    # ---- charts -----------------------------------------------------------------------------
+
+    @tool(
+        reads_outcome=False,
+        changes_data=False,
+        decision=False,
+        words=["recorded", "values"],
+        title="Ghi biểu đồ từ lần chạy {run_id}",
+    )
+    async def data_add_chart(run_id: str, spec_json: str) -> Result:
+        """Record a Vega-Lite 5 chart you built with Altair (``chart.to_dict()``) from the numbers
+        of one run of yours (not one that read the outcome). Data inline, fields named as
+        summaries (label, count, value...), bars from 0, the subtitle stating n and the rows read,
+        usermeta.logos with n and part; every number it draws must be one the run gave."""
+        try:
+            spec = json.loads(spec_json)
+        except ValueError as error:
+            raise Refused("spec_json is not JSON") from error
+        if not isinstance(spec, dict):
+            raise Refused("spec_json is no Vega-Lite object")
+        made = await run(lambda r: service.chart(r, core_id(run_id), spec))
+        chart = await context.create_object(
+            object_kind="data.chart",
+            data={"run": object_id(made["run"], context.workspace_id), "spec": made["spec"]},
+        )
+        return Result(
+            {"recorded": {"n": 1}, "values": {"n": made["values"]}},
+            refs=[chart, ref("run", made["run"])],
+        )
+
+    @tool(
+        reads_outcome=True,
+        changes_data=False,
+        decision=False,
+        words=["above_noise", "columns"],
+        title="Biểu đồ quan hệ với outcome (sau dự đoán)",
+    )
+    async def data_outcome_chart(prediction: str) -> Result:
+        """The chart of each column's relation with the outcome against the noise bar. First ask
+        the researcher what they expect (ask_researcher); ``prediction`` is their answer, word for
+        word. Without that answer it is refused and no chart is made."""
+        if (
+            not prediction.strip()
+            or prediction == DONT_KNOW
+            or not await answered(context.app_state, context.workspace_id, prediction)
+        ):
+            raise Refused(
+                "no prediction: ask the researcher what they expect of the outcome "
+                "(ask_researcher) and pass their answer"
+            )
+        async with study_reads(context.app_state) as db:
+            unsealed = await opening(db, await db.get(Workspace, context.workspace_id)) is not None
+        view = await run(lambda r: service.outcome(r, [], prediction, allow_unsealed=unsealed))
+        chart = await context.create_object(
+            object_kind="data.chart",
+            data={"spec": view["item"]["spec"], "look": view["look"],
+                  "prediction": view["prediction"]["id"]},
+        )  # fmt: skip
+        return Result(
+            {"above_noise": {"n": len(view["above_noise"])},
+             "columns": {"n": len(view["prediction"]["columns"])}},
+            refs=[chart, ref("look", view["look"])],
+        )  # fmt: skip
+
     # ---- choosing and taking in a dataset ---------------------------------------------------
 
     def fetcher() -> fetch.Fetcher:
@@ -477,6 +546,8 @@ def agent_toolkit(context) -> list[ToolSpec]:
         data_confirm_role,
         data_documents,
         ask_researcher,
+        data_add_chart,
+        data_outcome_chart,
         data_search,
         data_choose,
         data_intake,

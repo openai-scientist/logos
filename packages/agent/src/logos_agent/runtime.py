@@ -99,6 +99,15 @@ def answer_of() -> str | None:
     return _ANSWER.get()
 
 
+_CALLER: contextvars.ContextVar[str | None] = contextvars.ContextVar("caller", default=None)
+
+
+def caller_of() -> str | None:
+    """Inside a tool: the role that made this call (``critic`` for a call of the critic), None
+    outside a call."""
+    return _CALLER.get()
+
+
 def options_of(arguments: Any) -> list[str]:
     """The answers a question offers: its own options, then always ``DONT_KNOW``."""
     given = arguments.get("options") if isinstance(arguments, Mapping) else None
@@ -1147,6 +1156,7 @@ class Runtime:
         if labels.reads_outcome:
             await turn.channel.emit({**base(ev.LOOK_RECORDED), **call, "summary": ev.LOOK_TEXT})
         token = _ANSWER.set(turn.answers.get(call_id))
+        caller = _CALLER.set((who or (str(self.role), ""))[0])
         try:
             if inspect.iscoroutinefunction(spec.fn):
                 raw = await spec.fn(*args, **kwargs)
@@ -1158,6 +1168,7 @@ class Runtime:
             # the message of an exception may quote data: only its type reaches the model
             return await finish("failed", f"the tool failed ({type(exc).__name__})")
         finally:
+            _CALLER.reset(caller)
             _ANSWER.reset(token)
         refs: Sequence[Mapping[str, Any]] = ()
         extra: frozenset[str] = frozenset()

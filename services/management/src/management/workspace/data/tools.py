@@ -12,7 +12,7 @@ import json
 from collections import Counter
 from typing import Any
 
-from logos_agent import Refused, Result, ToolSpec, tool
+from logos_agent import Refused, Result, ToolSpec, caller_of, tool
 from logos_data.findings import CHECKS
 
 from management.workspace import objects
@@ -25,6 +25,11 @@ STATES = ("checked", "not_applicable", "unchecked")
 
 def data_toolkit(context) -> list[ToolSpec]:
     actor = Actor("agent", context.user_id, f"{context.role}:{context.model}")
+
+    def proposer() -> str:
+        """Who proposes: ``agent:critic`` for a call of the critic, else the session's role."""
+        return f"agent:{caller_of() or context.role}"
+
     by = f"agent:{context.role}"
     # a decision runs once a person said yes: that person reviewed it, not the agent
     reviewer = str(context.user_id)
@@ -101,13 +106,61 @@ def data_toolkit(context) -> list[ToolSpec]:
         if not alternative.strip() or not why_not.strip():
             raise Refused("a proposal names one other reasonable step and why not that one")
         why = f"{reason} Phương án khác: {alternative}. Không chọn vì: {why_not}."
+        who = proposer()
         made = await run(
             lambda r: service.propose(
-                r, by, kind=kind, columns=columns, params=params, reason=why,
+                r, who, kind=kind, columns=columns, params=params, reason=why,
                 findings=findings or [], outcome_free_evidence=True,
             )
         )  # fmt: skip
         return Result({"proposed": {"n": 1}}, refs=[ref("step", made["id"])])
+
+    @tool(
+        reads_outcome=False,
+        changes_data=False,
+        decision=False,
+        words=["proposed", "rows", "columns", "learns"],
+        title="Đề xuất bước viết bằng code",
+    )
+    async def data_propose_code_step(
+        code: str,
+        reason: str,
+        alternative: str,
+        why_not: str,
+        findings: list[str] | None = None,
+    ) -> Result:
+        """Propose a cleaning step you write as code: ``def step(df): ... return df``. It runs in
+        the sandbox on the clean table without the outcome; ``df``'s index is the row key, keep it
+        on the rows you keep. Its class comes from what it changes: ``rows`` when it drops rows,
+        else ``value``. Name one other reasonable step and why not that one."""
+        if not alternative.strip() or not why_not.strip():
+            raise Refused("a proposal names one other reasonable step and why not that one")
+        why = f"{reason} Phương án khác: {alternative}. Không chọn vì: {why_not}."
+        who = proposer()
+        made = await run(
+            lambda r: service.propose_code(
+                r, who, code=code, reason=why, findings=findings or [],
+                outcome_free_evidence=True,
+            )
+        )  # fmt: skip
+        learns = int(made["locality"].get("local") is False)
+        return Result(
+            {"proposed": {"n": 1}, "rows": {"n": int(made["step_class"] == "rows")},
+             "columns": {"n": len(made["columns"])}, "learns": {"n": learns}},
+            refs=[ref("step", made["id"])],
+        )  # fmt: skip
+
+    async def impact_of(step_id: str) -> dict[str, Any]:
+        """The measured effect of a step, as cells: shown with its approval."""
+        seen = await run(lambda r: service.preview(r, step_id))
+        return {
+            "rows_changed": {"n": seen["rows_changed"]},
+            "rows_dropped": {"n": seen["rows_dropped"]},
+            "cells_changed": {"n": seen["cells_changed"]},
+            "findings_gone": {"n": len(seen["findings"]["gone"])},
+            "findings_new": {"n": len(seen["findings"]["new"])},
+            "learns": {"n": int(seen["locality"].get("local") is False)},
+        }
 
     @tool(
         reads_outcome=False,
@@ -134,8 +187,17 @@ def data_toolkit(context) -> list[ToolSpec]:
         reads_outcome=False,
         changes_data="value",
         decision=True,
-        words=["approved", "learns"],
+        words=[
+            "approved",
+            "learns",
+            "rows_changed",
+            "rows_dropped",
+            "cells_changed",
+            "findings_gone",
+            "findings_new",
+        ],
         title="Duyệt bước {step_id}",
+        preview=impact_of,
     )
     async def data_approve_step(step_id: str) -> Result:
         """Approve a proposed step once the researcher agrees: a new clean version."""
@@ -260,9 +322,10 @@ def data_toolkit(context) -> list[ToolSpec]:
             raise Refused(
                 "a feature learnt from the outcome goes through data_propose_outcome_feature"
             )
+        who = proposer()
         made = await run(
             lambda r: service.propose_feature(
-                r, by, kind=kind, name=name, columns=columns, reason=reason
+                r, who, kind=kind, name=name, columns=columns, reason=reason
             )
         )
         learns = int(made["learning"] != "local")
@@ -336,9 +399,10 @@ def data_toolkit(context) -> list[ToolSpec]:
     ) -> Result:
         """Record a pattern with the run that computed it, and the open question it raises
         (ending with '?'). It is labelled "khám phá, chưa hiệu chỉnh"; write no hypothesis."""
+        who = proposer()
         made = await run(
             lambda r: service.add_pattern(
-                r, by, description=description, run=run_id, columns=columns, size=size,
+                r, who, description=description, run=run_id, columns=columns, size=size,
                 question=question or None,
             )
         )  # fmt: skip
@@ -385,6 +449,7 @@ def data_toolkit(context) -> list[ToolSpec]:
         data_findings,
         data_coverage,
         data_propose_step,
+        data_propose_code_step,
         data_preview_step,
         data_approve_step,
         data_reject_step,
