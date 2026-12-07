@@ -348,3 +348,60 @@ def test_verify_on_the_real_bank_file(tmp_path):
 def test_the_bank_like_table_holds_its_truths():
     frame = bank_like()
     assert (frame["pdays"] == 999).mean() > 0.8 and (frame["job"] == "unknown").sum() >= 20
+
+
+def test_a_step_that_claims_a_finding_it_leaves_in_place_does_not_fix_it(tmp_path):
+    record, version = checked_bank(tmp_path)
+    cleaning = Cleaning(record, version)
+    nines = _finding(cleaning, "end_code", "pdays")
+    step = cleaning.propose(
+        "normalize_text", ["pdays"], reason="claims the 999", by="ana", findings=[nines]
+    )
+    cleaning.approve(step.id, "binh")
+    result = verify(cleaning, cleaning.head())
+    # 999 is still in layer 2: the claim of the step fixes nothing, and the rerun sees it
+    assert not result.clean and not result.label.startswith("Sạch"), result.label
+    (treated,) = [c for c in result.conditions if c["name"] == "findings"]
+    assert treated["fixed"] == 0
+    (rerun,) = [c for c in result.conditions if c["name"] == "rerun"]
+    assert not rerun["holds"]
+    assert any(
+        x["kind"] == "end_code" and x["columns"] == ["pdays"] for x in rerun["new_unhandled"]
+    )
+
+
+def test_a_learning_step_an_agent_approved_has_no_person_as_its_reviewer(tmp_path):
+    record, version = checked_bank(tmp_path)
+    cleaning = Cleaning(record, version)
+    nines = cleaning.propose("to_missing", ["pdays"], {"values": [999]}, reason="r", by="ana")
+    cleaning.approve(nines.id, "binh")
+    fill = cleaning.propose("fill_mean", ["pdays"], reason="fill the gaps", by="agent:assistant")
+    learned = cleaning.approve(fill.id, "agent:assistant")
+    result = verify(cleaning, cleaning.head())
+    (steps,) = [c for c in result.conditions if c["name"] == "steps"]
+    assert not steps["holds"] and not result.clean
+    assert {"step": learned.step.id, "reason": "no_locality_pass_or_review"} in steps["failing"]
+
+
+@pytest.mark.parametrize("source", ["wrong_labels", "agent"])
+def test_a_finding_the_rerun_cannot_see_is_not_fixed_by_a_step_that_claims_it(tmp_path, source):
+    record, version = checked_bank(tmp_path)
+    cleaning = Cleaning(record, version)
+    if source == "wrong_labels":
+        claimed = cleaning.find_label_issues().finding
+    else:
+        evidence = cleaning.add_evidence("df.duration.max()", {"max": 1}, "agent")
+        claimed = cleaning.add_finding(
+            name="post_call", kind="post_event", columns=["duration"], evidence_id=evidence.id
+        )
+    step = cleaning.propose(
+        "normalize_text", ["job"], reason="claims it", by="ana", findings=[claimed.id]
+    )
+    cleaning.approve(step.id, "binh")
+    result = verify(cleaning, cleaning.head())
+    (treated,) = [c for c in result.conditions if c["name"] == "findings"]
+    assert treated["fixed"] == 0
+    assert treated["not_rechecked"] == [claimed.id] and not treated["holds"]
+    (limit,) = [x for x in result.limitations if x.get("id") == claimed.id]
+    assert limit["note"] == "chưa kiểm lại"
+    assert not result.clean and not result.label.startswith("Sạch"), result.label

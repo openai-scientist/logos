@@ -53,7 +53,7 @@ from logos_data.profile import view_of
 from logos_data.rebuild import recipe_sha256, tier1
 from logos_data.record import StudyRecord
 from logos_data.seal import SealGate, confirmation_mask
-from logos_data.steps import StepRefused, apply_recipe, locality, spec
+from logos_data.steps import CATALOGUE, StepRefused, apply_recipe, locality, spec
 
 MAIN = "main"
 LEARNS = "học từ dữ liệu"
@@ -392,7 +392,8 @@ class Cleaning:
         self._append(found.finding)
         return found
 
-    def coverage(self) -> Coverage:
+    def coverage(self, keep: bool = True) -> Coverage:
+        """The coverage card of this data version, recorded unless ``keep`` is false (a read)."""
         findings = self.findings()
         ran = suite_checks() if any(f.source == "library" for f in findings) else set()
         card = coverage(
@@ -402,7 +403,7 @@ class Cleaning:
             ran=ran,
             outcome=self.outcome,
         )
-        return self._append(card)  # type: ignore[return-value]
+        return self._append(card) if keep else card  # type: ignore[return-value]
 
     # ---- steps -----------------------------------------------------------------------------
 
@@ -569,14 +570,21 @@ class Cleaning:
         )
         return self.exploration(before), self.exploration(after)
 
+    def _signal(self, entry: dict[str, Any], before: pd.DataFrame) -> dict[str, Any]:
+        """Whether the step learns from other rows: a kind the catalogue knows learns does, with
+        no test; for the others, the row-locality test on ``before``."""
+        if CATALOGUE[entry["kind"]].learns:
+            return {"local": False, "reason": LEARNS_FROM_OTHER_ROWS, "known": "catalogue"}
+        seed = self.seal.seed if self.seal is not None else 0
+        return locality(entry, before, self.outcome, seed=seed)
+
     def preview(self, step_id: str) -> dict[str, Any]:
         """The measured effect of the step on the exploration rows (all rows with no seal)."""
         step = self.step(step_id)
         before, after = self._frames(step)
         entry = {"kind": step.kind, "step_class": step.step_class, "columns": step.columns}
         try:
-            seed = self.seal.seed if self.seal is not None else 0
-            signal = locality({**entry, "params": step.params}, before, self.outcome, seed=seed)
+            signal = self._signal({**entry, "params": step.params}, before)
         except StepRefused as refused:
             signal = {"local": False, "reason": refused.reason}
         return {
@@ -616,8 +624,7 @@ class Cleaning:
                 self.outcome,
                 step.derived_from,
             )
-            seed = self.seal.seed if self.seal is not None else 0
-            local = locality(entry, before, self.outcome, seed=seed)
+            local = self._signal(entry, before)
         except StepRefused as refused:
             local = {"local": False, "reason": refused.reason, "message": str(refused)}
         if local["local"] is False and local["reason"] != LEARNS_FROM_OTHER_ROWS:

@@ -83,9 +83,12 @@ def check(
     source: str | None = None,
     license: str | None = None,
     p: Params | None = None,
+    allow_unsealed: bool = False,
 ) -> Checked:
     """``seal_text`` is ``method[:fraction[:col,col]]``, e.g. ``tail_by_order:0.2``; for
-    ``by_group`` and ``by_time`` with no columns, those of the recommendation."""
+    ``by_group`` and ``by_time`` with no columns, those of the recommendation. With
+    ``allow_unsealed`` and no seal, the checks that read the outcome read every row, each read
+    recorded as a ``Look`` (the seal is optional, by the Workspace's purpose)."""
     p = p or Params()
     ingested = ingest(path, record, source=source, license=license)
     version = ingested.version
@@ -110,7 +113,7 @@ def check(
         elif not same_decision(seal, asked):
             raise SealError(f"this content is already sealed ({seal.method}, {seal.id})")
     looks_before = record.count(Look)
-    gate = SealGate(ingested.frame, seal, record)
+    gate = SealGate(ingested.frame, seal, record, allow_unsealed=allow_unsealed)
     findings = suite.run(prof, version, gate, positive=positive, p=p)
     _append_new(record, findings)
     constraints = _constraints(outcome, positive, seal, [version.id])

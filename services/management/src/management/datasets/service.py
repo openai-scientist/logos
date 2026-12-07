@@ -91,7 +91,20 @@ def _version_item(version: DatasetVersion) -> DatasetVersionItem:
         runner_id=str(version.runner_id) if version.runner_id else None,
         created_by_user_id=str(version.created_by_user_id),
         created_at=version.created_at,
+        kind=version.kind,
+        parent_version_id=str(version.parent_version_id) if version.parent_version_id else None,
+        status=version.status,
+        status_reason=version.status_reason,
+        recipe_sha256=version.recipe_sha256,
+        output_sha256=version.output_sha256,
+        checks_version=version.checks_version,
+        quality_label=version.quality_label,
     )
+
+
+def version_item(version: DatasetVersion) -> DatasetVersionItem:
+    """A version as the API returns it."""
+    return _version_item(version)
 
 
 def _dataset_item(dataset: Dataset, latest: DatasetVersion | None) -> DatasetItem:
@@ -121,7 +134,7 @@ async def _latest_versions(db: AsyncSession, dataset_ids: list[UUID]) -> dict[UU
         return {}
     newest = (
         select(DatasetVersion.dataset_id, func.max(DatasetVersion.version_number).label("number"))
-        .where(DatasetVersion.dataset_id.in_(dataset_ids))
+        .where(DatasetVersion.dataset_id.in_(dataset_ids), DatasetVersion.kind == "raw")
         .group_by(DatasetVersion.dataset_id)
         .subquery()
     )
@@ -129,7 +142,8 @@ async def _latest_versions(db: AsyncSession, dataset_ids: list[UUID]) -> dict[UU
         select(DatasetVersion).join(
             newest,
             (DatasetVersion.dataset_id == newest.c.dataset_id)
-            & (DatasetVersion.version_number == newest.c.number),
+            & (DatasetVersion.version_number == newest.c.number)
+            & (DatasetVersion.kind == "raw"),
         )
     )
     return {version.dataset_id: version for version in rows}

@@ -30,12 +30,14 @@ from sqlalchemy import select
 
 from management.core.sessions import Principal
 from management.datasets.dataset_ingest import create_dataset_with_version, upload_target
+from management.datasets.models import DatasetVersion as PlatformVersion
 from management.datasets.service import receive_csv
 from management.identity.models import User
 from management.workspace import objects
 from management.workspace.data import fetch, service
 from management.workspace.data.jobs import KNOWN, jobs_of
 from management.workspace.data.store import Actor, core_id, object_id
+from management.workspace.data.tables import TABLE_NAME, parent_table
 from management.workspace.models import StudyRecord
 from management.workspace.record import append_record, study_reads, study_writes
 
@@ -456,7 +458,9 @@ def agent_toolkit(context) -> list[ToolSpec]:
             except fetch.FetchRefused as error:
                 raise Refused(error.reason) from error
             filename = chosen.rsplit("/", 1)[-1]
-        version_id = await _take_in(context, found, got, data, filename, chosen_table=table)
+        version_id, data, filename = await _take_in(
+            context, found, got, data, filename, chosen_table=table
+        )
         checks = await run(
             lambda r: _checked(r, data, filename, str(version_id), found, description)
         )
@@ -489,9 +493,12 @@ def _checked(record, data, filename, version_id, found, description) -> dict[str
     return {"rows": latest.rows, "findings": checked["findings"]}
 
 
-async def _take_in(context, found, got, data: bytes, filename: str, *, chosen_table: str) -> UUID:
-    """The file as a version of a project dataset, by the Platform's intake of public datasets:
-    the URL, the date, the hash and the licence in its source."""
+async def _take_in(
+    context, found, got, data: bytes, filename: str, *, chosen_table: str
+) -> tuple[UUID, bytes, str]:
+    """The file as a version of a project dataset, by the Platform's intake (the raw file, then
+    its Intake): the URL, the date, the hash and the licence in its source. The version the
+    Workspace reads, with its table: the Intake when the core built one, else the raw file."""
     state = context.app_state
     store = state.file_store
     async with state.session_factory() as db:
@@ -536,4 +543,11 @@ async def _take_in(context, found, got, data: bytes, filename: str, *, chosen_ta
             csv=csv,
             request_id=None,
         )
-        return version.id
+        intake = await db.scalar(
+            select(PlatformVersion).where(
+                PlatformVersion.parent_version_id == version.id, PlatformVersion.kind == "intake"
+            )
+        )
+        if intake is None:
+            return version.id, data, filename
+        return intake.id, await parent_table(db, store, intake), TABLE_NAME

@@ -28,7 +28,34 @@ class DatasetVersionItem(BaseModel):
             "The `source` of a time series holds the whole form: the metric, the fields "
             "and tags, `start` and `end` in UTC, the bucket and the aggregate. "
             "For a public dataset: `source`, `record_id`, `doi`, `source_url`, `license`, "
-            "`citation`, `file_url` and `imported_at`. Null for an upload."
+            "`citation`, `file_url` and `imported_at`. Null for an upload. "
+            "For an intake: its `identity_sha256`, `environment`, the `types` inferred for "
+            "its columns, how many cells were kept as text (`unreadable_cells`, "
+            "`unreadable_by_column`), the declared missing codes (`coded_missing`), and "
+            "`reused_from` when another intake of the same bytes was reused. For a published "
+            "version: its `identity_sha256`, `environment`, `recipe`, `outcome`, `purpose`, "
+            "`workspace_id` and `revision`. Never a cell of data."
+        )
+    )
+    kind: Literal["raw", "intake", "published"] = Field(
+        description=(
+            "`raw`: a file as received. `intake`: the raw file as a typed table with nothing "
+            "lost (its parent is the raw file). `published`: a table the Platform "
+            "built from its parent and a recipe and froze."
+        )
+    )
+    parent_version_id: str | None = Field(description="The direct parent; null for `raw`.")
+    status: Literal["active", "superseded", "withdrawn"]
+    status_reason: str | None = Field(
+        description="Why it was withdrawn, or which version superseded it."
+    )
+    recipe_sha256: str | None
+    output_sha256: str | None = Field(description="Hash of the table; null for `raw`.")
+    checks_version: str | None
+    quality_label: dict[str, Any] | None = Field(
+        description=(
+            "A published version's label: `text`, `limitations` (each with `code` and "
+            "`text`) and `claim_level` (`exploratory` or `confirmatory`)."
         )
     )
     storage: Literal["platform", "local"] = Field(

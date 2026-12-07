@@ -290,3 +290,88 @@ async def test_the_agent_reads_the_findings_as_counts_through_its_tools(harness:
     assert any(ref["kind"] == "data.finding" for ref in finished["f1"]["refs"])
     assert all(RAW_VALUE not in str(r.payload) for r in rows)
     assert all(RAW_VALUE not in str(event) for event in s.tee.sent)
+
+
+async def _checked(harness, client, s) -> tuple[dict, str]:
+    """A data Workspace whose dataset version went through the checks: it and its data base."""
+    ws = await workspace(client, s)
+    base = f"{s.base}/{ws['id']}/data"
+    uploaded = await upload_dataset(
+        client, s.session, s.project["id"], content=table(), filename="bank.csv"
+    )
+    version_id = uploaded.json()["data"]["latest_version"]["id"]
+    await _job(
+        harness,
+        client,
+        base,
+        await client.post(
+            f"{base}/checks",
+            json={"dataset_version_id": version_id, "outcome": "y", "positive": "yes"},
+            headers=s.headers,
+        ),
+    )
+    return ws, base
+
+
+async def test_a_step_the_agent_approves_names_the_person_who_said_yes(harness: Harness):
+    from agents.testing import assistant_message, function_call
+
+    from tests.integration.workspace.helpers import agent_session, settle, turn
+
+    async with harness.client() as client:
+        s = await study(harness, client)
+        harness.app.state.workspace_toolkits = None  # the platform's own tools
+        ws, base = await _checked(harness, client, s)
+        proposed = await client.post(
+            f"{base}/steps",
+            json={
+                "kind": "to_missing",
+                "columns": ["pdays"],
+                "params": {"values": [999]},
+                "reason": "999 is no number of days",
+            },
+            headers=s.headers,
+        )
+        assert proposed.status_code == 201, proposed.text
+        step_id = proposed.json()["data"]["id"]
+        s.model.extend(
+            [
+                [function_call("data_approve_step", {"step_id": step_id}, call_id="a1")],
+                [assistant_message("đã duyệt")],
+            ]
+        )
+        sess = await agent_session(client, s, ws["id"])
+        await turn(harness, client, s, ws["id"], sess["id"])
+        decided = await client.post(
+            f"{s.base}/{ws['id']}/sessions/{sess['id']}/approvals",
+            json={"decisions": [{"call_id": "a1", "approve": True}]},
+            headers=s.headers,
+        )
+        assert decided.status_code == 202, decided.text
+        await settle(harness)
+        steps = (await client.get(f"{base}/steps")).json()["data"]
+    (approved,) = [x for x in steps if x["state"] == "approved"]
+    assert approved["reviewer"] == s.session["user"]["id"]
+
+
+async def test_reading_the_coverage_card_writes_nothing_to_the_record(harness: Harness):
+    async with harness.client() as client:
+        s = await study(harness, client)
+        ws, base = await _checked(harness, client, s)
+        before = await records(harness, ws["id"])
+        read = await client.get(f"{base}/coverage")
+        assert read.status_code == 200, read.text
+        after = await records(harness, ws["id"])
+    card = read.json()["data"]
+    assert {e["state"] for e in card["entries"]} <= {"checked", "not_applicable", "unchecked"}
+    assert [r.id for r in after] == [r.id for r in before]
+
+
+async def test_the_coverage_card_that_is_only_read_has_no_id(harness: Harness):
+    async with harness.client() as client:
+        s = await study(harness, client)
+        _, base = await _checked(harness, client, s)
+        read = await client.get(f"{base}/coverage")
+    assert read.status_code == 200, read.text
+    # the card is not in the record: an id would point at nothing
+    assert read.json()["data"].get("id") is None

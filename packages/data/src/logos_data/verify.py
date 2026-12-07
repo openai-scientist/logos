@@ -1,15 +1,20 @@
 """Phase 7: whether a clean version is clean, by the five conditions code can check.
 
 1. ``findings``: every finding of the data version has a treatment: fixed by a step of the
-   recipe, kept as a signal, rejected with evidence, or unknown and listed as a limitation. A
-   finding classified as an error that no step fixes fails the condition.
+   recipe (the step answers it and the suite run on layer 2 no longer finds it), kept as a
+   signal, rejected with evidence, or unknown and listed as a limitation. A finding classified
+   as an error that no step fixes fails the condition. So does a finding a step answers that the
+   suite run on layer 2 cannot see (it reads the outcome, or the agent added it): it is not
+   checked again, and listed as a limitation.
 2. ``steps``: every step of the recipe keeps the outcome rule, and passed the row-locality test,
    or (adding or dropping rows) was measured by its effect, or learns from the data and was
-   approved by a person; the label lists the steps that learn from the data.
+   approved by a person (an ``agent:`` reviewer is no person); the label lists the steps that
+   learn from the data.
 3. ``rebuild``: layer 2 built again in a new process from layer 0 and the recipe has the hash
    recorded, and the recipe has the hash recorded.
-4. ``rerun``: the suite run again on layer 2 finds nothing new that is not handled. A new finding
-   is recorded; once classified or rejected it is handled.
+4. ``rerun``: the suite run again on layer 2 finds nothing new that is not handled. A finding a
+   step answered and layer 2 still shows is new too. A new finding is recorded; once classified
+   or rejected it is handled.
 5. ``coverage``: the coverage card gives every kind of error of the catalogue a state.
 
 The label says "Sạch vN theo bộ kiểm tra X, còn K giới hạn", K being the unknown findings plus the
@@ -44,24 +49,42 @@ def _problems(findings: list[Finding]) -> list[Finding]:
     return [f for f in findings if f.kind not in (CLEAR, SKIPPED, *INFORMATIONAL)]
 
 
-def _treatments(cleaning: Cleaning, version: CleanVersion) -> tuple[dict, list[Finding]]:
-    fixed: set[str] = set()
+def _claimed(cleaning: Cleaning, version: CleanVersion) -> set[str]:
+    """The findings the steps of the recipe say they answer."""
+    claimed: set[str] = set()
     for entry in version.recipe:
         step = next(s for s in cleaning.record.items(Step) if s.id == entry["step"])
-        fixed.update(step.findings)  # type: ignore[attr-defined]
+        claimed.update(step.findings)  # type: ignore[attr-defined]
+    return claimed
+
+
+def _answered(f: Finding, claimed: set[str]) -> bool:
+    return bool({f.id, *f.based_on} & claimed)
+
+
+def _treatments(
+    cleaning: Cleaning, version: CleanVersion, found: list[Finding]
+) -> tuple[dict, list[Finding], list[Finding]]:
+    claimed = _claimed(cleaning, version)
+    still = {signature(f) for f in _problems(found)}
     detail: dict[str, Any] = {
         "fixed": 0,
         "signal": 0,
         "rejected": 0,
         "unknown": 0,
         "errors_unfixed": [],
+        "not_rechecked": [],
     }
     unknown: list[Finding] = []
+    unseen: list[Finding] = []
     for f in _problems(cleaning.findings()):
-        lineage = {f.id, *f.based_on}
         if f.source == "rejected":
             detail["rejected"] += 1
-        elif lineage & fixed:
+        elif _answered(f, claimed) and (f.source == "agent" or f.reads_outcome):
+            # the rerun reads no outcome and runs no check of the agent: its silence says nothing
+            detail["not_rechecked"].append(f.id)
+            unseen.append(f)
+        elif _answered(f, claimed) and signature(f) not in still:
             detail["fixed"] += 1
         elif f.status == "signal":
             detail["signal"] += 1
@@ -70,7 +93,7 @@ def _treatments(cleaning: Cleaning, version: CleanVersion) -> tuple[dict, list[F
         else:
             detail["unknown"] += 1
             unknown.append(f)
-    return detail, unknown
+    return detail, unknown, unseen
 
 
 def _steps(cleaning: Cleaning, version: CleanVersion) -> dict[str, Any]:
@@ -79,7 +102,8 @@ def _steps(cleaning: Cleaning, version: CleanVersion) -> dict[str, Any]:
         step = next(s for s in cleaning.record.items(Step) if s.id == entry["step"])
         local = step.locality.get("local")  # type: ignore[attr-defined]
         learns = local is False and step.locality.get("label") == LEARNS  # type: ignore[attr-defined]
-        reviewed = bool(step.reviewer)  # type: ignore[attr-defined]
+        reviewer = step.reviewer or ""  # type: ignore[attr-defined]
+        reviewed = bool(reviewer) and not reviewer.startswith("agent:")
         ok = local is True or (local is None and step.step_class == "rows") or (learns and reviewed)  # type: ignore[attr-defined]
         try:
             outcome_rule(step.kind, step.columns, step.params, version.outcome, step.derived_from)  # type: ignore[attr-defined]
@@ -105,12 +129,17 @@ def _steps(cleaning: Cleaning, version: CleanVersion) -> dict[str, Any]:
     }
 
 
-def _rerun(cleaning: Cleaning, version: CleanVersion) -> tuple[dict[str, Any], list[Finding]]:
-    clean = cleaning.tier2(version)
-    found = findings_of(
-        clean, cleaning.version, cleaning.ingested.readable, version.outcome, cleaning.p
-    )
-    known = {signature(f) for f in _problems(cleaning.findings())}
+def _rerun(
+    cleaning: Cleaning, version: CleanVersion, found: list[Finding]
+) -> tuple[dict[str, Any], list[Finding]]:
+    # a finding of layer 1 is known on layer 2 unless a step answered it: then layer 2 must not
+    # show it, and showing it is new
+    claimed = _claimed(cleaning, version)
+    known = {
+        signature(f)
+        for f in _problems(cleaning.findings())
+        if f.source == "rejected" or not _answered(f, claimed)
+    }
     recorded = [f for f in cleaning.record.items(Finding) if version.id in f.based_on]
     latest = current(recorded)  # type: ignore[arg-type]
     handled = {signature(f) for f in latest if f.status != "unknown" or f.source == "rejected"}
@@ -135,10 +164,16 @@ def _rerun(cleaning: Cleaning, version: CleanVersion) -> tuple[dict[str, Any], l
 
 def verify(cleaning: Cleaning, version: CleanVersion) -> Verification:
     """The five conditions on ``version``, recorded with its label."""
-    treated, unknown = _treatments(cleaning, version)
-    conditions: list[dict[str, Any]] = [
-        {"name": "findings", "holds": not treated["errors_unfixed"], **treated}
-    ]
+    found = findings_of(
+        cleaning.tier2(version),
+        cleaning.version,
+        cleaning.ingested.readable,
+        version.outcome,
+        cleaning.p,
+    )
+    treated, unknown, unseen = _treatments(cleaning, version, found)
+    holds = not treated["errors_unfixed"] and not treated["not_rechecked"]
+    conditions: list[dict[str, Any]] = [{"name": "findings", "holds": holds, **treated}]
     conditions.append({"name": "steps", **_steps(cleaning, version)})
     rebuilt: str | None = None
     try:
@@ -159,7 +194,7 @@ def verify(cleaning: Cleaning, version: CleanVersion) -> Verification:
         )
     except (RebuildError, KeyError) as error:
         conditions.append({"name": "rebuild", "holds": False, "error": str(error)})
-    rerun, _new = _rerun(cleaning, version)
+    rerun, _new = _rerun(cleaning, version, found)
     conditions.append({"name": "rerun", **rerun})
     card = cleaning.coverage()
     gaps = unchecked(card)
@@ -173,8 +208,15 @@ def verify(cleaning: Cleaning, version: CleanVersion) -> Verification:
         }
     )
     limitations = [
-        {"kind": "finding", "id": f.id, "check": f.check, "finding": f.kind, "columns": f.columns}
-        for f in unknown
+        {
+            "kind": "finding",
+            "id": f.id,
+            "check": f.check,
+            "finding": f.kind,
+            "columns": f.columns,
+            **({"note": "chưa kiểm lại"} if f.id in treated["not_rechecked"] else {}),
+        }
+        for f in [*unknown, *unseen]
     ] + [{"kind": "coverage", "error": e["kind"], "name": e["name"]} for e in gaps]
     limitations += [
         {"kind": "limitation", "id": x.id, "limitation": x.kind, "text": x.text}
