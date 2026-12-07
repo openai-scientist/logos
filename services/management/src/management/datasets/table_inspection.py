@@ -8,6 +8,7 @@ from typing import IO
 
 import pyreadstat
 from logos_contract.delimited import delimiter_of
+from logos_contract.jobs import MAX_UNPACKED_BYTES
 
 from management.datasets.csv_inspection import CsvSummary, InvalidCsv, check_header, inspect_csv
 
@@ -23,13 +24,13 @@ DATA_TYPES = {
     ".zsav": "SPSS",
     ".dta": "Stata",
 }
-ZIP_DATA_EXTENSIONS = (".csv", ".tsv", ".sav", ".zsav", ".dta")
+# The types this service reads itself, inside a zip and into an Intake: every type but Excel.
+ZIP_DATA_EXTENSIONS = tuple(e for e in DATA_TYPES if DATA_TYPES[e] != "Excel")
 MAX_ZIP_MEMBERS = 20
 ZIP_SIZE_FACTOR = 20
-# The largest data file the dataset engine reads from a zip: its `max_unpacked_bytes` default
-# (stages/dataset settings). Services and stages share no code, so the number is kept here;
-# an upload above it would pass here and fail every run.
-MAX_ZIP_MEMBER_BYTES = 1_500_000_000
+# The largest data file a run reads from a zip: an upload above it would pass here and fail
+# every run.
+MAX_ZIP_MEMBER_BYTES = MAX_UNPACKED_BYTES
 
 
 def extension_of(filename: str) -> str:

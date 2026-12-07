@@ -27,30 +27,14 @@ from scipy import stats
 from logos_data import detectors, leads
 from logos_data.cross_rules import cross_rule_candidates
 from logos_data.findings import CLEAR, from_found, make, skipped
-from logos_data.numeric_anomalies import extreme_values, suspect_codes
+from logos_data.masks import MISSING_WORDS
+from logos_data.numeric_anomalies import NINES, extreme_values, suspect_codes
 from logos_data.objects import DatasetVersion, Finding
 from logos_data.params import Params, screening_args, screening_table
-from logos_data.profile import Profile, View
+from logos_data.profile import Profile, View, declared_mask
 from logos_data.screening import cells, completeness, distribution, structure
 from logos_data.seal import NotSealed, SealGate, rows_digest, seed_of
 
-#: Words a file writes for a missing value, compared without case and edge spaces.
-MISSING_WORDS = (
-    "unknown",
-    "?",
-    "n/a",
-    "na",
-    "none",
-    "missing",
-    "null",
-    "nan",
-    "-",
-    ".",
-    "not known",
-    "not available",
-    "#n/a",
-)
-_NINES = re.compile(r"^9+[78]?$")
 _NEGATIVE_CODE = re.compile(r"^(1|9+)$")
 ZERO_AT_END = "zero_at_end"
 LEVELS = "levels"  # under ``counts``: the rows of each level
@@ -152,7 +136,7 @@ def _end_codes(view: View, p: Params, based_on: list[str]) -> list[Finding]:
             if (column, float(value)) in seen or not float(value).is_integer():
                 continue
             text = str(int(abs(value)))
-            coded = _NINES.match(text) if value > 0 else value < 0 and _NEGATIVE_CODE.match(text)
+            coded = NINES.match(text) if value > 0 else value < 0 and _NEGATIVE_CODE.match(text)
             if not coded or (value < 0 and (rest < 0).any()):
                 continue
             step = float(np.median(np.diff(rest))) if len(rest) > 1 else 0.0
@@ -214,13 +198,14 @@ def _cross_rules(view: View, p: Params, based_on: list[str]) -> list[Finding]:
         min_cell=p.min_cell,
         min_rows=p.cross_min_rows,
         violation_max=p.cross_violation_max,
-        gate_violation_max=0.02,
-        conditional_violation_max=0.02,
-        conditional_outside_max=0.5,
-        sum_tolerance=0.01,
-        start_age=14,
-        max_per_family=10,
+        gate_violation_max=p.cross_gate_violation_max,
+        conditional_violation_max=p.cross_conditional_violation_max,
+        conditional_outside_max=p.cross_conditional_outside_max,
+        sum_tolerance=p.cross_sum_tolerance,
+        start_age=p.cross_start_age,
+        max_per_family=p.cross_max_per_family,
         ordinal_max_levels=p.ordinal_max_levels,
+        order_min_rank_r=p.cross_order_min_rank_r,
     )
     return [
         make(
@@ -237,15 +222,24 @@ def _cross_rules(view: View, p: Params, based_on: list[str]) -> list[Finding]:
 
 
 def _missing_words(view: View, based_on: list[str]) -> list[Finding]:
-    """Each column holding cells that are words for a missing value, with the rows of each word."""
+    """Each column holding cells that stand for a missing value, with the rows of each. A column
+    whose source declares its missing codes is read for those codes (``basis`` ``declared``); any
+    other text column for the words of ``MISSING_WORDS`` (``basis`` ``fallback``)."""
     found: list[Finding] = []
     for column in view.features:
         cells = view.raw[column]
-        if not (pd.api.types.is_string_dtype(cells) or cells.dtype == object):
+        declared = view.declared.get(column, [])
+        if declared:
+            text = cells.astype("string").str.strip()
+            hits = pd.Series({c: int(declared_mask(cells, [c]).sum()) for c in declared})
+            hits = hits[hits > 0]
+            basis, words = "declared", list(declared)
+        elif pd.api.types.is_string_dtype(cells) or cells.dtype == object:
+            text = cells.astype("string").str.strip()
+            hits = text[text.str.lower().isin(MISSING_WORDS)].value_counts()
+            basis, words = "fallback", list(MISSING_WORDS)
+        else:
             continue
-        text = cells.astype("string").str.strip()
-        lowered = text.str.lower()
-        hits = text[lowered.isin(MISSING_WORDS)].value_counts()
         if hits.empty:
             continue
         levels = {str(word): int(n) for word, n in hits.items()}
@@ -255,8 +249,8 @@ def _missing_words(view: View, based_on: list[str]) -> list[Finding]:
                 "missing_word",
                 [column],
                 counts={"n_rows": int(text.notna().sum()), LEVELS: levels},
-                statistics={"words": sorted(levels)},
-                params={"words": list(MISSING_WORDS)},
+                statistics={"words": sorted(levels), "basis": basis},
+                params={"words": words, "basis": basis},
                 based_on=based_on,
             )
         )
@@ -425,32 +419,51 @@ def _part(gate: SealGate) -> str:
     return "all" if gate.seal is None or gate.seal.method == "none" else "exploration"
 
 
-def _sorted_by_outcome(view: View, gate: SealGate, p: Params, based_on: list[str]) -> list[Finding]:
-    """How strongly the row order follows the outcome on the exploration rows: the rank
-    correlation with a numeric outcome, or the correlation ratio of the row position across the
-    classes of a categorical one (which does not depend on how the classes are coded)."""
+def _order_strength(position: np.ndarray, values: np.ndarray, numeric: bool) -> float:
+    """The rank correlation of the row position with a numeric outcome, or the correlation ratio
+    of the row position across the classes of a categorical one (which does not depend on how
+    the classes are coded)."""
+    if numeric:
+        return abs(float(stats.spearmanr(position, values)[0]))
+    groups = pd.Series(position).groupby(values)
+    total = float(((position - position.mean()) ** 2).sum())
+    between = float((groups.size() * (groups.mean() - position.mean()) ** 2).sum())
+    return float(np.sqrt(between / total)) if total > 0 else 0.0
+
+
+def _sorted_by_outcome(
+    view: View, gate: SealGate, p: Params, seed: int, based_on: list[str]
+) -> list[Finding]:
+    """Whether the row order follows the outcome on the exploration rows: the strength of the
+    relation (``_order_strength``) against the same strength with the outcome shuffled over the
+    rows (``scipy.stats.permutation_test``, ``p.permutations`` shuffles, seeded); it is a finding
+    when the p-value is below ``p.order_alpha``."""
     rows = gate.exploration("sorted_by_outcome", [view.outcome])
     values, numeric = _outcome_values(view, rows, p.ordinal_max_levels)
-    position = pd.Series(np.arange(len(rows), dtype=float), index=rows.index)
-    held = values.notna()
-    if numeric:
-        strength = abs(float(stats.spearmanr(position[held], values[held])[0]))
-        name = "spearman_row_vs_outcome"
-    else:
-        groups = position[held].groupby(values[held].astype(str))
-        total = float(((position[held] - position[held].mean()) ** 2).sum())
-        between = float((groups.size() * (groups.mean() - position[held].mean()) ** 2).sum())
-        strength = float(np.sqrt(between / total)) if total > 0 else 0.0
-        name = "eta_row_vs_outcome"
-    kind = "sorted_by_outcome" if strength >= p.sorted_by_outcome_min else CLEAR
+    held = values.notna().to_numpy()
+    position = np.arange(len(rows), dtype=float)[held]
+    kept = values[held].to_numpy(dtype=float) if numeric else values[held].astype(str).to_numpy()
+    name = "spearman_row_vs_outcome" if numeric else "eta_row_vs_outcome"
+    strength = _order_strength(position, kept, numeric)
+    test = stats.permutation_test(
+        (kept,),
+        lambda shuffled: _order_strength(position, shuffled, numeric),
+        permutation_type="pairings",
+        n_resamples=p.permutations,
+        alternative="greater",
+        random_state=seed,
+    )
+    chance = float(test.pvalue)
+    kind = "sorted_by_outcome" if chance < p.order_alpha else CLEAR
     return [
         make(
             "sorted_by_outcome",
             kind,
             [view.outcome],
             counts={"n_rows": int(held.sum())},
-            statistics={"name": name, "value": round(strength, 6)},
-            params={"sorted_by_outcome_min": p.sorted_by_outcome_min},
+            statistics={"name": name, "value": round(strength, 6), "p_value": round(chance, 6)},
+            params={"order_alpha": p.order_alpha, "permutations": p.permutations},
+            seed=seed,
             part=_part(gate),
             reads_outcome=True,
             based_on=based_on,
@@ -581,7 +594,9 @@ def run(
     else:
         sealed = based_on + ([gate.seal.id] if gate.seal is not None else [])
         seed = gate.seal.seed if gate.seal is not None else 0
-        found += _guarded("sorted_by_outcome", lambda: _sorted_by_outcome(view, gate, p, sealed))
+        found += _guarded(
+            "sorted_by_outcome", lambda: _sorted_by_outcome(view, gate, p, seed, sealed)
+        )
         found += _guarded(
             "outcome_profile", lambda: _outcome_profile(view, gate, positive, p, sealed)
         )

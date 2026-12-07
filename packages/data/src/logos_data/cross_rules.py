@@ -35,12 +35,15 @@ import pandas as pd
 
 from logos_data.checks import level_text, order_candidates
 from logos_data.harmonise import numbers_of
+from logos_data.params import Params
 from logos_data.scales import read_scale
 
-MAX_SUM_COLUMNS = 60  # numeric columns searched for a total and its parts
-MAX_GATE_LEVELS = 30  # most levels of a column that gates or conditions another
-GATE_OUTSIDE_FILLED_MIN = 0.25  # least share filled outside the gate levels
-PART_NONZERO_MIN = 0.5  # least share of rows in which each part of a sum is not zero
+#: The thresholds of the rule search are fields of ``Params``; the names stay for their readers.
+_P = Params()
+MAX_SUM_COLUMNS = _P.max_sum_columns
+MAX_GATE_LEVELS = _P.max_gate_levels
+GATE_OUTSIDE_FILLED_MIN = _P.gate_outside_filled_min
+PART_NONZERO_MIN = _P.part_nonzero_min
 
 
 def _rule(
@@ -304,8 +307,8 @@ def cross_rule_candidates(
     sum_tolerance: float,
     start_age: int,
     max_per_family: int,
-    ordinal_max_levels: int = 11,
-    order_min_rank_r: float = 0.3,
+    ordinal_max_levels: int = _P.ordinal_max_levels,
+    order_min_rank_r: float = _P.cross_order_min_rank_r,
 ) -> list[dict[str, Any]]:
     """The candidate rules of the table, sorted by family and then by how rarely the rule breaks;
     at most ``max_per_family`` of each family."""

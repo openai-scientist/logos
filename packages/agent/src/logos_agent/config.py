@@ -61,7 +61,7 @@ def build_model(
 ) -> OpenAIChatCompletionsModel:
     """The chat-completions model behind 9Router (not the Responses API, which 9Router may not
     serve). ``http_client`` replaces the network, for a proxy or a recorded exchange."""
-    redact.register(config.api_key)
+    redact.register(config.api_key, API_KEY)
     redact.install_log_scrubbing()
     local_tracing()
     client = AsyncOpenAI(base_url=config.base_url, api_key=config.api_key, http_client=http_client)

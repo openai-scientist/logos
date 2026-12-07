@@ -79,6 +79,7 @@ class ScreeningArgs(BaseModel):
     break_off_tail_share: float = Field(gt=0, le=1)  # empty core columns at the end, for a stop
     break_off_min_columns: int = Field(ge=2)  # fewest core columns read for stopping
     break_off_share_min: float = Field(gt=0, le=1)  # share of the rows that stop to be reported
+    order_alpha: float = Field(0.01, gt=0, lt=1)  # level of the shuffle test of the column order
     mcar_alpha: float = Field(gt=0, lt=1)  # p-value of Little's test below which it is reported
     little_max_columns: int = Field(ge=2)  # most numeric columns of Little's test
     missing_model_alpha: float = Field(gt=0, lt=1)  # false discovery rate of the predictor screen

@@ -13,6 +13,7 @@ degrees of freedom. A row with no filled column takes no part."""
 
 from __future__ import annotations
 
+import math
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 
@@ -43,8 +44,6 @@ _EM_ITERATIONS = 1000
 _EM_TOLERANCE = 1e-8
 _MAX_CONDITION = 1e10  # a covariance matrix of standardised columns beyond this is singular
 _SAME_DISTANCE = 1e-12  # an overlap exactly at the limit stays linked after the subtraction
-_ORDER_SHUFFLES = 20  # column orders that give the count of stopped rows by chance
-_ORDER_SPREADS = 3.0  # standard deviations of that count that a real stop must pass
 _ORDER_SEED = 20261109  # fixed, so that a table gives the same answer wherever it is read
 _NOT_ESTIMABLE = "not_estimable"  # a covariance matrix is singular or the iterations ran out
 _NO_PATTERNS = "no_missing_pattern"
@@ -263,10 +262,10 @@ def break_off(table: Table) -> list[Found]:
     """Rows that stop before the end of the form, when the order of the file carries that signal.
 
     The order of the columns is only a guess at the order of the questions. Shuffling the columns
-    breaks a real stop, and leaves a pattern that the order does not explain: the count of stopped
-    rows must beat the mean of ``_ORDER_SHUFFLES`` shuffled orders by ``_ORDER_SPREADS`` standard
-    deviations, the baseline ``quality.repeated_rows_above_chance`` uses for repeats. The column
-    named is the one most of these rows stop before."""
+    breaks a real stop, and leaves a pattern that the order does not explain: a permutation test of
+    the column order at the level ``order_alpha``, with the fewest shuffles that can reach it
+    (``ceil(1 / order_alpha) - 1``): the count of stopped rows must pass the count of every shuffled
+    order. The column named is the one most of these rows stop before."""
     a = table.args
     stops = _stops(table)
     rows = len(table.frame)
@@ -278,11 +277,12 @@ def break_off(table: Table) -> list[Found]:
         return []
     rng = np.random.default_rng(_ORDER_SEED)
     width = stops.answered.shape[1]
+    shuffles = math.ceil(1 / a.order_alpha) - 1
     chance = [
         int((_tails(stops.answered[:, rng.permutation(width)])[0] >= stops.cut).sum())
-        for _ in range(_ORDER_SHUFFLES)
+        for _ in range(shuffles)
     ]
-    if stopped <= float(np.mean(chance)) + _ORDER_SPREADS * float(np.std(chance)):
+    if (1 + sum(c >= stopped for c in chance)) / (1 + shuffles) > a.order_alpha:
         return []
     next_answer = _tails(stops.answered[stops.stopped])[1] + 1
     column = str(table.frame.columns[stops.core[int(np.bincount(next_answer).argmax())]])

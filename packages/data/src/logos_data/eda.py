@@ -50,37 +50,15 @@ LAYERS = (
     "multivariate",
     "time_and_groups",
 )
-TARGET = 10  # charts in the story
-MIN_COLUMNS, MAX_COLUMNS = 2, 8  # column charts in the story
-MAX_BARS = 12  # bars of one categorical column; the rarer levels merge into "other"
-SMALL_CELL = 5  # a level seen in fewer rows would name those rows: it merges into "other"
-VALUE_BARS = 30  # a numeric column with at most this many values gets one bar per value
-MAX_PAIRS_COLUMNS = 15  # columns of each kind the relations read
-MAX_LEVELS = 30  # a categorical column of more levels is left out of the relations
-GRID = 20  # cells per side of a grid of counts
-BLOCKS = 20  # blocks of rows along the order
-DRAWN_SERIES = 4
-STRENGTH_CAP = 50.0  # -log10 p drawn at most this long
-LINEUP_PANELS = 20
+#: The defaults of ``Params``, named for readers of the story; the code reads ``p``.
+_DEFAULT = Params()
+SMALL_CELL = _DEFAULT.min_cell
+LINEUP_PANELS = _DEFAULT.lineup_panels
 EXPLORATORY = "exploratory, not tested"
 AFTER_LOOKING = "generated after looking"
 OUTCOME_LOOK = "eda_outcome_relation"  # the check of the look that opens the chart of the outcome
 OTHER = "other"
 EMPTY = "(empty)"
-
-#: How much a finding on a column makes its chart worth showing.
-WEIGHTS = {
-    "missing_word": 3,
-    "end_code": 3,
-    "mixed_types": 3,
-    "zero_at_end": 2,
-    "floor_ceiling": 2,
-    "zero_inflation": 2,
-    "extreme_values": 1,
-    "rounding": 1,
-    "rare_event": 1,
-    "sparse_levels": 1,
-}
 
 
 log = logging.getLogger(__name__)
@@ -160,26 +138,26 @@ def _labels(view: View, column: str) -> pd.Series:
     return text.astype(object).where(text.notna(), EMPTY)
 
 
-def _tally(labels: pd.Series) -> tuple[list[tuple[str, int]], int]:
-    """Levels by frequency, those of fewer than ``SMALL_CELL`` rows and the rarer ones beyond
-    ``MAX_BARS`` merged into ``other``; and how many levels were merged."""
+def _tally(labels: pd.Series, p: Params = _DEFAULT) -> tuple[list[tuple[str, int]], int]:
+    """Levels by frequency, those of fewer than ``p.min_cell`` rows and the rarer ones beyond
+    ``p.max_bars`` merged into ``other``; and how many levels were merged."""
     counts = labels.value_counts()
     levels = [(str(k), int(v)) for k, v in counts.items()]
-    common = [x for x in levels if x[1] >= SMALL_CELL]
-    if len(common) == len(levels) and len(levels) <= MAX_BARS:
+    common = [x for x in levels if x[1] >= p.min_cell]
+    if len(common) == len(levels) and len(levels) <= p.max_bars:
         return levels, 0
-    kept = common[: MAX_BARS - 1]
+    kept = common[: p.max_bars - 1]
     rest = len(levels) - len(kept)
     return [*kept, (OTHER, sum(v for _, v in levels) - sum(v for _, v in kept))], rest
 
 
-def _too_few(hidden: int, what: str) -> list[str]:
-    """The note on the groups or cells of fewer than ``SMALL_CELL`` rows left out of a chart:
+def _too_few(hidden: int, what: str, p: Params = _DEFAULT) -> list[str]:
+    """The note on the groups or cells of fewer than ``p.min_cell`` rows left out of a chart:
     their statistics would tell of those few rows."""
     if not hidden:
         return []
     plural = "" if hidden == 1 else "s"
-    return [f"{hidden} {what}{plural} with too few rows (under {SMALL_CELL}) not drawn"]
+    return [f"{hidden} {what}{plural} with too few rows (under {p.min_cell}) not drawn"]
 
 
 def _box(x: np.ndarray) -> tuple[dict[str, float], int]:
@@ -196,21 +174,21 @@ def _skew(x: np.ndarray) -> float:
     return float(((x - x.mean()) ** 3).mean() / sd**3) if sd > 0 else 0.0
 
 
-def _edges(x: np.ndarray, log: bool) -> np.ndarray:
-    """Bin edges of the Freedman-Diaconis width (twice the interquartile range over the cube root
-    of n), between 5 and 60 bins; Sturges' number of bins when the quartiles are equal."""
+def _edges(x: np.ndarray, log: bool, p: Params = _DEFAULT) -> np.ndarray:
+    """Bin edges of numpy's Freedman-Diaconis width (``histogram_bin_edges(bins="fd")``), Sturges'
+    when the quartiles are equal; between ``p.hist_min_bins`` and ``p.hist_max_bins`` bins, the
+    most a chart draws."""
     v = np.log10(x) if log else x
     lo, hi = float(v.min()), float(v.max())
     if hi == lo:
         return np.array([lo - 0.5, hi + 0.5]) if not log else 10 ** np.array([lo - 0.5, hi + 0.5])
     q1, q3 = np.quantile(v, [0.25, 0.75])
-    if q3 > q1 and (hi - lo) * len(v) ** (1 / 3) > 2 * (q3 - q1) * 60:
-        bins = 60  # more than 60 Freedman-Diaconis bins: numpy would lay them all out first
-    elif q3 > q1:
-        bins = len(np.histogram_bin_edges(v, bins="fd")) - 1
+    if q3 > q1 and (hi - lo) * len(v) ** (1 / 3) > 2 * (q3 - q1) * p.hist_max_bins:
+        # past the cap: numpy would lay every Freedman-Diaconis bin out first
+        bins = p.hist_max_bins
     else:
-        bins = math.ceil(math.log2(len(v))) + 1
-    edges = np.linspace(lo, hi, min(max(bins, 5), 60) + 1)
+        bins = len(np.histogram_bin_edges(v, bins="fd" if q3 > q1 else "sturges")) - 1
+    edges = np.linspace(lo, hi, min(max(bins, p.hist_min_bins), p.hist_max_bins) + 1)
     return 10**edges if log else edges
 
 
@@ -235,12 +213,12 @@ def _on(findings: list[Finding], column: str) -> list[Finding]:
     return [f for f in _hits(findings) if f.columns and f.columns[0] == column]
 
 
-def _score(findings: list[Finding], column: str) -> int:
+def _score(findings: list[Finding], column: str, p: Params = _DEFAULT) -> int:
     score = 0
     for f in _on(findings, column):
         if f.kind == "extreme_values" and not f.counts.get("n_beyond"):
             continue
-        score += WEIGHTS.get(f.kind, 0)
+        score += dict(p.chart_weights).get(f.kind, 0)
     return score
 
 
@@ -327,7 +305,9 @@ def _structure(profile: Profile, findings: list[Finding]) -> Item:
     )
 
 
-def _numeric_item(view: View, column: str, findings: list[Finding]) -> Item | None:
+def _numeric_item(
+    view: View, column: str, findings: list[Finding], p: Params = _DEFAULT
+) -> Item | None:
     x = _numbers(view, column)
     if len(x) == 0:
         return None
@@ -336,7 +316,7 @@ def _numeric_item(view: View, column: str, findings: list[Finding]) -> Item | No
     empty = n - len(x)
     notes = [f"{empty:,} empty cells left out"] if empty else []
     distinct = np.unique(x)
-    if len(distinct) <= VALUE_BARS:
+    if len(distinct) <= p.value_bars:
         values, counts = np.unique(x, return_counts=True)
         pairs = zip(values, counts, strict=True)
         records = [{"label": f"{v:g}", "count": int(c)} for v, c in pairs]
@@ -359,7 +339,7 @@ def _numeric_item(view: View, column: str, findings: list[Finding]) -> Item | No
         method = "One bar per distinct value, each as long as its rows."
         return _item("columns", "value_bars", title, [column], spec, n, see, why, method, found)
     log = _uses_log(x)
-    edges = _edges(x, log)
+    edges = _edges(x, log, p)
     hist = np.histogram(x, edges)[0]
     bins = [
         {"start": float(a), "end": float(b), "count": int(c)}
@@ -386,7 +366,8 @@ def _numeric_item(view: View, column: str, findings: list[Finding]) -> Item | No
         "which summary and which model describe it fairly.",
     )
     method = (
-        f"Histogram of {len(bins)} bins of the Freedman-Diaconis width (5 to 60 bins)"
+        f"Histogram of {len(bins)} bins of the Freedman-Diaconis width "
+        f"({p.hist_min_bins} to {p.hist_max_bins} bins)"
         + (", on a log scale since the values span more than two powers of ten" if log else "")
         + "; box from the quartiles, whiskers at the farthest values within 1.5 interquartile "
         "ranges."
@@ -394,9 +375,9 @@ def _numeric_item(view: View, column: str, findings: list[Finding]) -> Item | No
     return _item("columns", "histogram", title, [column], spec, n, see, why, method, found)
 
 
-def _level_item(view: View, column: str, findings: list[Finding]) -> Item:
+def _level_item(view: View, column: str, findings: list[Finding], p: Params = _DEFAULT) -> Item:
     labels = _labels(view, column)
-    levels, merged = _tally(labels)
+    levels, merged = _tally(labels, p)
     found = _on(findings, column)
     n = len(view.raw)
     binary = view.roles[column] == "binary"
@@ -437,7 +418,7 @@ def _level_item(view: View, column: str, findings: list[Finding]) -> Item:
     method = "Bars sorted by rows; " + (
         "shares of all rows."
         if binary
-        else f"at most {MAX_BARS} bars, the rarer levels merged into “{OTHER}”."
+        else f"at most {p.max_bars} bars, the rarer levels merged into “{OTHER}”."
     )
     return _item(
         "columns",
@@ -453,14 +434,17 @@ def _level_item(view: View, column: str, findings: list[Finding]) -> Item:
     )
 
 
-def column_item(view: View, column: str, findings: list[Finding]) -> Item | None:
+def column_item(
+    view: View, column: str, findings: list[Finding], p: Params | None = None
+) -> Item | None:
     """The chart of one column, by its kind; None for a kind that has no chart of its own (a key,
     free text, a constant, a time)."""
+    p = p or Params()
     role = view.roles[column]
     if role in ("continuous", "discrete"):
-        return _numeric_item(view, column, findings)
+        return _numeric_item(view, column, findings, p)
     if role in ("categorical", "binary"):
-        return _level_item(view, column, findings)
+        return _level_item(view, column, findings, p)
     return None
 
 
@@ -573,16 +557,18 @@ def _eta(codes: np.ndarray, k: int, x: np.ndarray) -> float:
     return float(np.sqrt(between / total)) if total > 0 else 0.0
 
 
-def _ranked(view: View, findings: list[Finding], columns: list[str]) -> list[str]:
-    return sorted(columns, key=lambda c: (-_score(findings, c), view.features.index(c)))
+def _ranked(
+    view: View, findings: list[Finding], columns: list[str], p: Params = _DEFAULT
+) -> list[str]:
+    return sorted(columns, key=lambda c: (-_score(findings, c, p), view.features.index(c)))
 
 
-def _relations(view: View, findings: list[Finding]) -> list[Item]:
+def _relations(view: View, findings: list[Finding], p: Params = _DEFAULT) -> list[Item]:
     n = len(view.raw)
     numeric = [c for c in view.numeric if np.nanstd(view.typed[c].to_numpy(float)) > 0]
-    numeric = _ranked(view, findings, numeric)[:MAX_PAIRS_COLUMNS]
-    categorical = [c for c in view.categorical if view.typed[c].nunique() <= MAX_LEVELS]
-    categorical = _ranked(view, findings, categorical)[:MAX_PAIRS_COLUMNS]
+    numeric = _ranked(view, findings, numeric, p)[: p.max_pairs_columns]
+    categorical = [c for c in view.categorical if view.typed[c].nunique() <= p.max_levels]
+    categorical = _ranked(view, findings, categorical, p)[: p.max_pairs_columns]
     items: list[Item] = []
     pairs: list[tuple[float, str, str, str]] = []
     if len(numeric) >= 2:
@@ -623,7 +609,7 @@ def _relations(view: View, findings: list[Finding]) -> list[Item]:
         )
         method = (
             "Spearman rank correlation of each pair of numeric columns, on the rows where both are "
-            f"filled; at most {MAX_PAIRS_COLUMNS} columns, those with findings first."
+            f"filled; at most {p.max_pairs_columns} columns, those with findings first."
         )
         items.append(_item("relations", "matrix", title, numeric, spec, n, see, why, method, found))
     coded = {c: _codes(_labels(view, c)) for c in categorical}
@@ -634,29 +620,31 @@ def _relations(view: View, findings: list[Finding]) -> list[Item]:
             pairs.append((_eta(*coded[a], view.typed[b].to_numpy(float)), a, b, "groups"))
     if pairs:
         strength, a, b, kind = max(pairs, key=lambda t: t[0])
-        items.append(_pair_item(view, a, b, kind, strength))
+        items.append(_pair_item(view, a, b, kind, strength, p))
     return items
 
 
-def _pair_item(view: View, a: str, b: str, kind: str, strength: float) -> Item:
+def _pair_item(
+    view: View, a: str, b: str, kind: str, strength: float, p: Params = _DEFAULT
+) -> Item:
     n = len(view.raw)
     if kind == "numbers":
         x, y = view.typed[a].to_numpy(float), view.typed[b].to_numpy(float)
         held = ~np.isnan(x) & ~np.isnan(y)
         x, y = x[held], y[held]
-        xe = np.linspace(x.min(), x.max(), GRID + 1)
-        ye = np.linspace(y.min(), y.max(), GRID + 1)
+        xe = np.linspace(x.min(), x.max(), p.chart_grid + 1)
+        ye = np.linspace(y.min(), y.max(), p.chart_grid + 1)
         grid = np.histogram2d(x, y, [xe, ye])[0]
         cells = [
             {"x0": xe[i], "x1": xe[i + 1], "y0": ye[j], "y1": ye[j + 1], "count": int(grid[i, j])}
-            for i in range(GRID)
-            for j in range(GRID)
-            if grid[i, j] >= SMALL_CELL
+            for i in range(p.chart_grid)
+            for j in range(p.chart_grid)
+            if grid[i, j] >= p.min_cell
         ]
         title = f"{a} against {b}"
         left_out = n - int(held.sum())
         notes = [f"{left_out:,} rows with an empty cell left out"] if left_out else []
-        notes += _too_few(int(((grid > 0) & (grid < SMALL_CELL)).sum()), "cell")
+        notes += _too_few(int(((grid > 0) & (grid < p.min_cell)).sum()), "cell", p)
         spec = charts.count_grid(
             title,
             cells,
@@ -669,9 +657,13 @@ def _pair_item(view: View, a: str, b: str, kind: str, strength: float) -> Item:
         )
         see = (
             f"{a} and {b} rise or fall together (Spearman correlation of magnitude "
-            f"{strength:.2f}), drawn as a grid of {GRID}×{GRID} cells shaded by their rows."
+            f"{strength:.2f}), drawn as a grid of {p.chart_grid}×{p.chart_grid} cells shaded by "
+            "their rows."
         )
-        method = f"A {GRID}×{GRID} grid over each column's range; no single point is drawn."
+        method = (
+            f"A {p.chart_grid}×{p.chart_grid} grid over each column's range; no single point is "
+            "drawn."
+        )
         why = (
             "Two columns this close tell nearly the same thing; before reading either as a cause, "
             "ask whether one is computed from the other or both from a third."
@@ -680,7 +672,7 @@ def _pair_item(view: View, a: str, b: str, kind: str, strength: float) -> Item:
             "relations", "count_grid", title, [a, b], spec, int(held.sum()), see, why, method
         )
     labels = _labels(view, a)
-    levels, merged = _tally(labels)
+    levels, merged = _tally(labels, p)
     kept = {k for k, _ in levels if k != OTHER}
     grouped = labels.where(labels.isin(kept), OTHER)
     order = [k for k, _ in levels]
@@ -690,7 +682,7 @@ def _pair_item(view: View, a: str, b: str, kind: str, strength: float) -> Item:
         hidden = 0
         for level in order:
             x = values[(grouped == level).to_numpy() & ~np.isnan(values)]
-            if len(x) >= SMALL_CELL:
+            if len(x) >= p.min_cell:
                 box, _ = _box(x)
                 records.append({"group": level, **box, "count": len(x)})
             elif len(x):
@@ -705,7 +697,7 @@ def _pair_item(view: View, a: str, b: str, kind: str, strength: float) -> Item:
             part="all",
             layer="relations",
             merged=merged,
-            notes=_too_few(hidden, "group"),
+            notes=_too_few(hidden, "group", p),
         )
         see = (
             f"The levels of {a} differ in {b} (correlation ratio {strength:.2f}): the medians run "
@@ -715,17 +707,17 @@ def _pair_item(view: View, a: str, b: str, kind: str, strength: float) -> Item:
         method = "One box per level: quartiles, whiskers at 1.5 interquartile ranges."
     else:
         other = _labels(view, b)
-        other_levels, other_merged = _tally(other)
+        other_levels, other_merged = _tally(other, p)
         other_kept = {k for k, _ in other_levels if k != OTHER}
         other = other.where(other.isin(other_kept), OTHER)
         table = pd.crosstab(grouped, other)
         records = []
-        hidden = int(((table > 0) & (table < SMALL_CELL)).to_numpy().sum())
+        hidden = int(((table > 0) & (table < p.min_cell)).to_numpy().sum())
         for level in order:
             if level not in table.index:
                 continue
             row = table.loc[level]
-            row = row[row >= SMALL_CELL]  # a cell of fewer rows would tell of those rows
+            row = row[row >= p.min_cell]  # a cell of fewer rows would tell of those rows
             total = int(row.sum())
             for value, c in row.items():
                 records.append(
@@ -742,7 +734,7 @@ def _pair_item(view: View, a: str, b: str, kind: str, strength: float) -> Item:
             part="all",
             layer="relations",
             merged=merged,
-            notes=_too_few(hidden, "cell"),
+            notes=_too_few(hidden, "cell", p),
         )
         see = (
             f"The mix of {b} changes across the levels of {a} (Cramér's V {strength:.2f}, "
@@ -767,11 +759,11 @@ def _pair_item(view: View, a: str, b: str, kind: str, strength: float) -> Item:
     )
 
 
-def _hopkins(z: np.ndarray, seed: int = 0) -> float:
+def _hopkins(z: np.ndarray, rows: int, seed: int = 0) -> float:
     """Hopkins' statistic (Hopkins and Skellam 1954): near 0.5 for points spread at random, near
-    1 for points in clusters. Read on at most 2,000 rows, with a fixed seed."""
+    1 for points in clusters. Read on at most ``rows`` rows, with a fixed seed."""
     rng = np.random.default_rng(seed)
-    sample = z[rng.permutation(len(z))[:2000]]
+    sample = z[rng.permutation(len(z))[:rows]]
     m = max(10, len(sample) // 10)
     uniform = rng.uniform(sample.min(axis=0), sample.max(axis=0), (m, sample.shape[1]))
     picked = sample[rng.choice(len(sample), m, replace=False)]
@@ -785,9 +777,9 @@ def _hopkins(z: np.ndarray, seed: int = 0) -> float:
     return float(u / (u + w)) if u + w > 0 else 0.5
 
 
-def _multivariate(view: View, findings: list[Finding]) -> list[Item]:
+def _multivariate(view: View, findings: list[Finding], p: Params = _DEFAULT) -> list[Item]:
     numeric = [c for c in view.numeric if np.nanstd(view.typed[c].to_numpy(float)) > 0]
-    numeric = _ranked(view, findings, numeric)[:MAX_PAIRS_COLUMNS]
+    numeric = _ranked(view, findings, numeric, p)[: p.max_pairs_columns]
     if len(numeric) < 3:
         return []
     frame = view.typed[numeric].dropna()
@@ -821,15 +813,15 @@ def _multivariate(view: View, findings: list[Finding]) -> list[Item]:
     )
     items = [_item("multivariate", "scree", title, numeric, spec, n, see, why, method)]
     scores = z @ vt[:2].T
-    hopkins = _hopkins(z)
+    hopkins = _hopkins(z, p.hopkins_rows)
     pc1, pc2 = scores[:, 0], scores[:, 1]
-    xe = np.linspace(pc1.min(), pc1.max(), GRID + 1)
-    ye = np.linspace(pc2.min(), pc2.max(), GRID + 1)
+    xe = np.linspace(pc1.min(), pc1.max(), p.chart_grid + 1)
+    ye = np.linspace(pc2.min(), pc2.max(), p.chart_grid + 1)
     grid = np.histogram2d(pc1, pc2, [xe, ye])[0]
     cells = [
         {"x0": xe[i], "x1": xe[i + 1], "y0": ye[j], "y1": ye[j + 1], "count": int(grid[i, j])}
-        for i in range(GRID)
-        for j in range(GRID)
+        for i in range(p.chart_grid)
+        for j in range(p.chart_grid)
         if grid[i, j] > 0
     ]
     title = "The rows on the first two directions"
@@ -855,8 +847,9 @@ def _multivariate(view: View, findings: list[Finding]) -> list[Item]:
         "rows unlike all others."
     )
     method = (
-        f"Scores on the first two components as a {GRID}×{GRID} grid of counts; Hopkins' statistic "
-        "(Hopkins and Skellam 1954) on at most 2,000 rows with seed 0."
+        f"Scores on the first two components as a {p.chart_grid}×{p.chart_grid} grid of counts; "
+        "Hopkins' statistic "
+        f"(Hopkins and Skellam 1954) on at most {p.hopkins_rows:,} rows with seed 0."
     )
     items.append(_item("multivariate", "count_grid", title, numeric, spec, n, see, why, method))
     return items
@@ -871,16 +864,18 @@ def _order(view: View) -> tuple[np.ndarray, str]:
     return np.arange(len(view.raw)), "in file order"
 
 
-def _time_and_groups(view: View, findings: list[Finding], profile: Profile) -> list[Item]:
+def _time_and_groups(
+    view: View, findings: list[Finding], profile: Profile, p: Params = _DEFAULT
+) -> list[Item]:
     n = len(view.raw)
     items: list[Item] = []
     drifting = sorted(
         (f for f in _hits(findings) if f.kind == "drift" and f.columns[0] in view.numeric),
         key=lambda f: -float(f.statistics.get("value") or 0),
-    )[:DRAWN_SERIES]
+    )[: p.drawn_series]
     if drifting:
         order, how = _order(view)
-        blocks = np.array_split(order, BLOCKS)
+        blocks = np.array_split(order, p.order_blocks)
         records = []
         for f in drifting:
             values = view.typed[f.columns[0]].to_numpy(float)
@@ -895,7 +890,7 @@ def _time_and_groups(view: View, findings: list[Finding], profile: Profile) -> l
         spec = charts.lines(
             title,
             records,
-            x_title=f"block of rows, {how} ({BLOCKS} blocks)",
+            x_title=f"block of rows, {how} ({p.order_blocks} blocks)",
             y_title="block mean, in standard deviations from the column mean",
             n=n,
             part="all",
@@ -1010,28 +1005,32 @@ def _held(item: Item) -> bool:
     return bool(broken)
 
 
-def story(profile: Profile, findings: list[Finding], target: int = TARGET) -> Story:
+def story(
+    profile: Profile, findings: list[Finding], target: int | None = None, p: Params | None = None
+) -> Story:
     """The charts of the table in layer order: ``target`` of them, the column charts chosen by
     the findings that name each column; the other column charts go to ``more``. A chart whose spec
     breaks an honesty rule is not drawn: it goes to ``more`` with no spec and the rules it broke."""
+    p = p or Params()
+    target = p.chart_target if target is None else target
     view = profile.view
     fixed: dict[str, list[Item]] = {
         "structure": [_structure(profile, findings)],
         "quality": [_quality(view, findings)],
-        "relations": _relations(view, findings),
-        "multivariate": _multivariate(view, findings),
-        "time_and_groups": _time_and_groups(view, findings, profile),
+        "relations": _relations(view, findings, p),
+        "multivariate": _multivariate(view, findings, p),
+        "time_and_groups": _time_and_groups(view, findings, profile, p),
     }
     held: dict[str, list[Item]] = {}
     for layer, got in fixed.items():
         held[layer] = [i for i in got if _held(i)]
         fixed[layer] = [i for i in got if not i.held_back]
-    candidates = [c for c in _ranked(view, findings, view.features)]
-    column_items = [i for c in candidates if (i := column_item(view, c, findings)) is not None]
+    candidates = [c for c in _ranked(view, findings, view.features, p)]
+    column_items = [i for c in candidates if (i := column_item(view, c, findings, p)) is not None]
     held["columns"] = [i for i in column_items if _held(i)]
     column_items = [i for i in column_items if not i.held_back]
     room = target - sum(len(v) for v in fixed.values())
-    shown = max(MIN_COLUMNS, min(MAX_COLUMNS, room))
+    shown = max(p.min_column_charts, min(p.max_column_charts, room))
     fixed["columns"] = column_items[:shown]
     more = [*column_items[shown:], *(i for got in held.values() for i in got)]
     if view.outcome is not None:
@@ -1163,7 +1162,7 @@ def outcome_view(
         level=p.noise_level,
     )
     bar = answer["noise_bar"]["p_value"]
-    bar_strength = None if bar is None else min(-math.log10(max(bar, 1e-300)), STRENGTH_CAP)
+    bar_strength = None if bar is None else min(-math.log10(max(bar, 1e-300)), p.strength_cap)
     tests = sorted(answer["tests"], key=lambda t: (t["p_value"], t["column"]))
     records = []
     above = []
@@ -1173,11 +1172,11 @@ def outcome_view(
         records.append(
             {
                 "column": t["column"],
-                "strength": min(raw, STRENGTH_CAP),
+                "strength": min(raw, p.strength_cap),
                 "p_value": t["p_value"],
                 "rows": t["n"],
                 "above_noise": "yes" if beats else "no",
-                "capped": "yes" if raw > STRENGTH_CAP else "no",
+                "capped": "yes" if raw > p.strength_cap else "no",
             }
         )
         if beats:
@@ -1186,7 +1185,7 @@ def outcome_view(
     n = len(rows)
     notes = [EXPLORATORY]
     if any(r["capped"] == "yes" for r in records):
-        notes.append(f"bars longer than {STRENGTH_CAP:g} are drawn at {STRENGTH_CAP:g}")
+        notes.append(f"bars longer than {p.strength_cap:g} are drawn at {p.strength_cap:g}")
     if answer["skipped"]:
         notes.append(f"{len(answer['skipped'])} columns not tested")
     title = f"How each column relates to {view.outcome}"
@@ -1197,7 +1196,7 @@ def outcome_view(
         n=n,
         part=part,
         layer="outcome",
-        cap=STRENGTH_CAP,
+        cap=p.strength_cap,
         notes=notes,
         label=EXPLORATORY,
         look=look.id,
@@ -1336,10 +1335,12 @@ def _seed_of(look: Look) -> int:
     return int(digest([look.id, "lineup"])[:8], 16)
 
 
-def _groups(view: View, rows: pd.DataFrame, column: str) -> tuple[pd.Series, list[str]]:
+def _groups(
+    view: View, rows: pd.DataFrame, column: str, p: Params = _DEFAULT
+) -> tuple[pd.Series, list[str]]:
     if column in view.numeric:
         x = view.typed.loc[rows.index, column]
-        edges = np.unique(np.nanquantile(x.to_numpy(float), np.linspace(0, 1, 6)))
+        edges = np.unique(np.nanquantile(x.to_numpy(float), np.linspace(0, 1, p.lineup_groups + 1)))
         if len(edges) < 2:
             edges = np.array([x.min(), x.max()])
         codes = np.clip(
@@ -1351,11 +1352,11 @@ def _groups(view: View, rows: pd.DataFrame, column: str) -> tuple[pd.Series, lis
     labels = _labels(view, column).loc[rows.index]
     counts = labels.value_counts()
     levels = counts.index.tolist()
-    kept = [k for k in levels[:5] if counts[k] >= SMALL_CELL]
+    kept = [k for k in levels[: p.lineup_groups] if counts[k] >= p.min_cell]
     labels = labels.where(labels.isin(kept), OTHER)
     rest = int((labels == OTHER).sum())
-    # "other" of fewer than ``SMALL_CELL`` rows would tell of those rows: it is not drawn
-    return labels, kept + ([OTHER] if rest >= SMALL_CELL else [])
+    # "other" of fewer than ``p.min_cell`` rows would tell of those rows: it is not drawn
+    return labels, kept + ([OTHER] if rest >= p.min_cell else [])
 
 
 def lineup(
@@ -1364,13 +1365,14 @@ def lineup(
     column: str,
     *,
     positive: str | None = None,
-    panels: int = LINEUP_PANELS,
+    panels: int | None = None,
     p: Params | None = None,
 ) -> tuple[Lineup, dict[str, Any]]:
     """The chart of the outcome against ``column`` among ``panels - 1`` copies drawn with the
     outcome shuffled over the same rows, numbered 1 to ``panels``. Which one is real is told only
     by ``choose``."""
     p = p or Params()
+    panels = p.lineup_panels if panels is None else panels
     view = profile.view
     if view.outcome is None:
         raise ValueError("no outcome is named")
@@ -1379,7 +1381,7 @@ def lineup(
     rows = gate.exploration("eda_lineup", [view.outcome, column])
     look = list(gate.record.items(Look))[-1]
     target, numeric = _target(view, rows, p)
-    groups, order = _groups(view, rows, column)
+    groups, order = _groups(view, rows, column, p)
     held = (target.notna() & groups.notna()).to_numpy()
     y, g = target[held], groups[held].to_numpy()
     if numeric:
@@ -1418,7 +1420,7 @@ def lineup(
         notes=[
             EXPLORATORY,
             f"one panel is real, {panels - 1} have {view.outcome} shuffled",
-            *_too_few(len(set(g) - set(order)), "group"),
+            *_too_few(len(set(g) - set(order)), "group", p),
         ],
         lineup=entry.id,
     )

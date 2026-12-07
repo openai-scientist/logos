@@ -31,6 +31,8 @@ from logos_data.record import StudyRecord
 TEXT_SUFFIXES = {".csv", ".tsv", ".txt", ".data", ".dat", ".tab"}
 EXCEL_SUFFIXES = {".xlsx", ".xlsm", ".xls"}
 STAT_SUFFIXES = {".sav", ".zsav", ".dta"}
+#: Every file ending ``read_file`` reads: the one list of the data files a package may hold.
+DATA_SUFFIXES = tuple(sorted(TEXT_SUFFIXES | EXCEL_SUFFIXES | STAT_SUFFIXES | {".parquet"}))
 _DELIMITERS = ",;\t|"
 _SAMPLE_BYTES = 64_000
 _INTEGER = re.compile(r"-?(0|[1-9]\d*)")

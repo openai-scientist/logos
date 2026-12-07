@@ -43,8 +43,6 @@ import pandas as pd
 from logos_data.layers import frame_sha256
 from logos_data.objects import StepClass
 
-#: Parameter names that name a column the step reads besides its own.
-REFERENCE_PARAMS = ("by", "using", "reference", "group", "target")
 LOCALITY_TRIALS = 5
 LOCALITY_SAMPLE = 4000
 RTOL = 1e-9
@@ -240,7 +238,8 @@ def _frequency_encode(
 class Kind:
     apply: Callable[[pd.DataFrame, list[str], Mapping[str, Any]], pd.DataFrame]
     step_class: StepClass
-    params: tuple[str, ...] = ()
+    params: tuple[str, ...] = ()  # the parameters the step needs
+    options: tuple[str, ...] = ()  # the parameters it may take besides
     on_outcome: bool = False  # may change the outcome's own type or codes
     learns: bool = False  # learns from the other rows, whatever the locality test says
 
@@ -250,9 +249,9 @@ CATALOGUE: dict[str, Kind] = {
     "flag_value": Kind(_flag_value, "value", ("value", "flag")),
     "map_values": Kind(_map_values, "value", ("mapping",), on_outcome=True),
     "cast": Kind(_cast, "format", ("to",), on_outcome=True),
-    "normalize_text": Kind(_normalize_text, "format", (), on_outcome=True),
+    "normalize_text": Kind(_normalize_text, "format", (), ("case",), on_outcome=True),
     "convert_units": Kind(_convert_units, "value", ("factor",)),
-    "clip": Kind(_clip, "value", ()),
+    "clip": Kind(_clip, "value", (), ("lower", "upper")),
     "drop_duplicates": Kind(_drop_duplicates, "rows", ()),
     "fill_mean": Kind(_fill_mean, "value", (), learns=True),
     "standardize": Kind(_standardize, "value", (), learns=True),
@@ -302,7 +301,9 @@ def outcome_rule(
     derived_from: list[str],
 ) -> None:
     """No step is chosen by the outcome: its parameters are not computed from it, it names it as
-    no column to read, and only a change of the outcome's own type or codes touches it."""
+    no column to read, and only a change of the outcome's own type or codes touches it. A
+    parameter outside the step's own (``Kind.params`` and ``Kind.options``) is no value the step
+    uses: when it names the outcome, the step reads the outcome through it."""
     if outcome is None:
         return
     if outcome in derived_from:
@@ -311,8 +312,10 @@ def outcome_rule(
             f"the parameters of this {kind} step were computed from the outcome {outcome}: "
             "cleaning is never chosen by its relation with the outcome",
         )
-    for name in REFERENCE_PARAMS:
-        if params.get(name) == outcome:
+    entry = CATALOGUE.get(kind)
+    own = {*entry.params, *entry.options} if entry else set()
+    for name, value in params.items():
+        if name not in own and value == outcome:
             raise OutcomeUsed(
                 "reads_outcome",
                 f"this {kind} step reads the outcome {outcome} through '{name}': cleaning is "

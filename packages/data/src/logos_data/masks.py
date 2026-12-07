@@ -3,17 +3,40 @@ decisions. Pure pandas over one column: no stage, no model."""
 
 from __future__ import annotations
 
+import warnings
+from collections import Counter
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
 import numpy as np
 import pandas as pd
+from pandas._libs.parsers import STR_NA_VALUES
+from pandas.tseries.api import guess_datetime_format
+from scipy.stats import binomtest
 
 from logos_data.harmonise import numbers_of
 
-#: Strings that mean "no answer" in a text table. Only those present in a column are listed.
-MISSING_TOKENS = ("NA", "N/A", "n/a", "NaN", "nan", "null", "NULL", "None", "#N/A")
+#: Words a file writes for a missing value, compared without case and edge spaces: the one
+#: fallback list, read only for a column whose source declares no missing codes of its own.
+MISSING_WORDS = (
+    "unknown",
+    "?",
+    "n/a",
+    "na",
+    "none",
+    "missing",
+    "null",
+    "nan",
+    "-",
+    ".",
+    "not known",
+    "not available",
+    "#n/a",
+)
+#: The spellings of those words that pandas itself reads as missing (``read_csv``'s default
+#: ``na_values``): only these are made missing without review; the others are reported.
+MISSING_TOKENS = tuple(sorted(t for t in STR_NA_VALUES if t.strip().lower() in MISSING_WORDS))
 #: ``DataFrame.attrs`` key of the tokens ``as_missing`` made missing, and the anomaly they raise.
 TOKEN_ATTR = "missing_tokens"
 TOKEN_ANOMALY = "token_as_missing"
@@ -21,12 +44,13 @@ TOKEN_ANOMALY = "token_as_missing"
 TOKEN_DOUBT_ATTR = "missing_token_doubts"
 #: A token that names an answer as easily as it names none: a sleep disorder called "None".
 _ANSWER_WORDS = frozenset({"None"})
-NUMERIC_COLUMN_SHARE = (
-    0.95  # share of a column's other cells that parse as numbers: a number column
-)
+#: Share of a column's filled cells that parse as numbers for a number column; the profile reads
+#: the same share.
+NUMERIC_SHARE = 0.95
 _TOKEN_FORMATS = frozenset({"csv", "tsv", "xlsx", "parquet"})
-_DATE_START = r"^\d{4}-\d{2}-\d{2}"
 _PARSE_SAMPLE = 1000
+#: Confidence of the bound on a sample's share of numbers that lets a column skip the full parse.
+_SAMPLE_CONFIDENCE = 0.999
 
 
 class _Source(Protocol):
@@ -71,7 +95,7 @@ def _may_be_answer(word: str, cells: pd.Series, rest: pd.Series) -> bool:
     if word in _ANSWER_WORDS or cells.isna().any() or cells.eq("").any():
         return True
     codes = rest.str.fullmatch("[A-Z]{2}").fillna(False).astype(bool)
-    return word == "NA" and bool(codes.mean() >= NUMERIC_COLUMN_SHARE)
+    return word == "NA" and bool(codes.mean() >= NUMERIC_SHARE)
 
 
 def _token_counts(
@@ -79,7 +103,7 @@ def _token_counts(
 ) -> tuple[dict[str, Any], dict[str, list[str]]]:
     """Per text column, the rows that hold each token of ``MISSING_TOKENS`` that is not kept, and
     the tokens that may be answers there. A column is numeric, and left out, when
-    ``NUMERIC_COLUMN_SHARE`` of its other cells parse."""
+    ``NUMERIC_SHARE`` of its other cells parse."""
     found: dict[str, Any] = {}
     doubts: dict[str, list[str]] = {}
     for column in frame.columns:
@@ -91,7 +115,7 @@ def _token_counts(
         if counts.empty:
             continue
         rest = cells[~cells.isin(["", *MISSING_TOKENS])].dropna()
-        if rest.empty or numbers_of(rest).notna().mean() >= NUMERIC_COLUMN_SHARE:
+        if rest.empty or numbers_of(rest).notna().mean() >= NUMERIC_SHARE:
             continue
         found[str(column)] = {str(w): int(n) for w, n in counts.items()}
         doubts[str(column)] = [str(w) for w in counts.index if _may_be_answer(str(w), cells, rest)]
@@ -224,18 +248,31 @@ def _text_cells(
 
 def _plainly_text(valid: pd.Series, numeric_share: float) -> bool:
     """True when an even sample of the cells is so far from numeric that the whole column cannot
-    reach ``numeric_share``; it saves parsing every cell of a free-text column."""
+    reach ``numeric_share``: the upper bound of the sample's share of numbers (Clopper-Pearson, at
+    ``_SAMPLE_CONFIDENCE``) is below it. It saves parsing every cell of a free-text column."""
     if len(valid) <= _PARSE_SAMPLE:
         return False
     sample = valid.iloc[:: len(valid) // _PARSE_SAMPLE]
-    share = float(pd.to_numeric(sample, errors="coerce").notna().mean())
-    return share < numeric_share - 0.08
+    parsed = int(pd.to_numeric(sample, errors="coerce").notna().sum())
+    bound = binomtest(parsed, len(sample)).proportion_ci(_SAMPLE_CONFIDENCE).high
+    return bool(bound < numeric_share)
+
+
+def date_format(cells: pd.Series, sample: int = 200) -> str | None:
+    """The date format pandas infers most often over the first ``sample`` filled cells, when it
+    names a day; None when no cell reads as a date. A year alone (``2020``) is no date."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", UserWarning)  # pandas warns of the day-first reading
+        guesses = Counter(guess_datetime_format(str(c)) for c in cells.dropna().head(sample))
+    formats = [(n, f) for f, n in guesses.items() if f is not None and "%d" in f]
+    return max(formats)[1] if formats else None
 
 
 def _is_date(valid: pd.Series, share: float) -> bool:
-    if not valid.head(50).str.match(_DATE_START).mean() >= 0.5:
+    found = date_format(valid)
+    if found is None:
         return False
-    parsed = pd.to_datetime(valid, format="ISO8601", errors="coerce")
+    parsed = pd.to_datetime(valid, format=found, errors="coerce")
     return bool(parsed.notna().mean() >= share)
 
 

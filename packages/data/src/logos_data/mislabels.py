@@ -23,7 +23,6 @@ from logos_data.seal import SealGate, rows_digest
 from logos_data.suite import _outcome_values, _part
 
 CHECK = "label_issues"
-FOLDS = 5
 
 
 @dataclass
@@ -76,7 +75,7 @@ def label_issues(
     held = labels.notna().to_numpy()
     codes, classes = pd.factorize(labels[held])
     sizes = np.bincount(codes)
-    if len(classes) < 2 or sizes.min() < FOLDS:
+    if len(classes) < 2 or sizes.min() < p.mislabel_folds:
         return LabelIssues(skipped(CHECK, [], "too_few_rows", based_on=based_on), np.array([], int))
     cells = view.typed.loc[rows.index[held]]
     numeric_cols = list(view.numeric)
@@ -85,7 +84,7 @@ def label_issues(
     for name in categorical:
         table[name] = table[name].astype(object).where(table[name].notna(), np.nan)
     seed = gate.seal.seed  # type: ignore[union-attr]
-    folds = StratifiedKFold(FOLDS, shuffle=True, random_state=seed % (2**32))
+    folds = StratifiedKFold(p.mislabel_folds, shuffle=True, random_state=seed % (2**32))
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         chances = cross_val_predict(
@@ -106,9 +105,9 @@ def label_issues(
         statistics={
             "rows_digest": rows_digest(tier1_positions),
             "model": "logistic_regression",
-            "folds": FOLDS,
+            "folds": p.mislabel_folds,
         },
-        params={"folds": FOLDS, "filter": "cleanlab.filter.find_label_issues"},
+        params={"folds": p.mislabel_folds, "filter": "cleanlab.filter.find_label_issues"},
         seed=seed,
         part=_part(gate),
         reads_outcome=True,

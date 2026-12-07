@@ -22,8 +22,12 @@ import numpy as np
 import pandas as pd
 from scipy import stats
 
-ITEM_BLOCK_MIN = 5
-ITEM_LEVELS = (3, 11)  # fewest and most levels of a question's scale
+from logos_data.params import Params
+
+#: The sizes these detectors read are fields of ``Params``; the names stay for their readers.
+_P = Params()
+ITEM_BLOCK_MIN = _P.item_block_min
+ITEM_LEVELS = (_P.item_min_levels, _P.item_max_levels)
 
 
 class NotApplicable(ValueError):
@@ -45,10 +49,11 @@ def _complete(frame: pd.DataFrame, columns: list[str]) -> tuple[np.ndarray, np.n
 
 
 def outlier_columns(frame: pd.DataFrame, numeric: list[str], max_columns: int = 20) -> list[str]:
-    """The numeric columns a multivariate detector reads: at least 20 distinct values and a
-    spread, the ones with the most distinct values first."""
+    """The numeric columns a multivariate detector reads: at least ``outlier_min_distinct``
+    distinct values and a spread, the ones with the most distinct values first."""
     distinct = {c: frame[c].nunique() for c in numeric}
-    kept = [c for c in numeric if distinct[c] >= 20 and frame[c].std(skipna=True) > 0]
+    least = _P.outlier_min_distinct
+    kept = [c for c in numeric if distinct[c] >= least and frame[c].std(skipna=True) > 0]
     return sorted(kept, key=lambda c: -distinct[c])[:max_columns]
 
 
@@ -61,7 +66,7 @@ def mcd_outliers(
     if len(columns) < 2:
         raise NotApplicable("too_few_columns")
     values, rows = _complete(frame, columns)
-    if len(values) < 5 * len(columns) + 10:
+    if len(values) < _P.covariance_rows_per_column * len(columns) + _P.covariance_extra_rows:
         raise NotApplicable("too_few_rows")
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
@@ -81,9 +86,9 @@ def isolation_outliers(
     if len(columns) < 2:
         raise NotApplicable("too_few_columns")
     values, rows = _complete(frame, columns)
-    if len(values) < 50:
+    if len(values) < _P.isolation_min_rows:
         raise NotApplicable("too_few_rows")
-    forest = IsolationForest(n_estimators=200, random_state=seed).fit(values)
+    forest = IsolationForest(n_estimators=_P.isolation_trees, random_state=seed).fit(values)
     score = forest.score_samples(values)
     return Flagged(rows[score < score_max], len(values), columns, {"score_max": score_max})
 
@@ -98,14 +103,15 @@ def change_points(series: pd.Series, *, penalty_per_log_n: float = 3.0) -> list[
     positions = np.flatnonzero(filled.notna().to_numpy())
     x = filled.to_numpy()[positions]
     n = len(x)
-    if n < 100:
+    if n < _P.change_min_rows:
         raise NotApplicable("too_few_rows")
     noise = float(np.std(np.diff(x))) / math.sqrt(2)
     if noise == 0:
         raise NotApplicable("no_noise")
     scaled = ((x - np.median(x)) / noise).reshape(-1, 1)
-    step = max(5, n // 100)  # candidate positions every step rows: at most about 100
-    algo = ruptures.Pelt(model="l2", min_size=max(20, step), jump=step)
+    # candidate positions every step rows: about ``change_candidates`` of them
+    step = max(_P.change_min_step, n // _P.change_candidates)
+    algo = ruptures.Pelt(model="l2", min_size=max(_P.change_min_size, step), jump=step)
     breaks = algo.fit(scaled).predict(pen=penalty_per_log_n * math.log(n))[:-1]
     return [int(positions[b]) for b in breaks]
 
@@ -175,7 +181,7 @@ def careless(
     complete, rows = _complete(frame, items)
     distance_rows = np.array([], dtype=int)
     cut = float(stats.chi2.ppf(1 - alpha, len(items)))
-    if len(complete) > len(items) + 10:
+    if len(complete) > len(items) + _P.covariance_extra_rows:
         centred = complete - complete.mean(axis=0)
         inverse = np.linalg.pinv(np.cov(complete, rowvar=False))
         distance = np.einsum("ij,jk,ik->i", centred, inverse, centred)

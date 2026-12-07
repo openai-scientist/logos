@@ -19,7 +19,6 @@ not a unit: it counts as order, not as a group."""
 
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -29,15 +28,13 @@ from logos_data import keys, units
 from logos_data.findings import from_found, make
 from logos_data.harmonise import numbers_of
 from logos_data.layers import Ingested
-from logos_data.masks import coded_cells
+from logos_data.masks import NUMERIC_SHARE, coded_cells, date_format
 from logos_data.objects import Column, Finding, Method
 from logos_data.params import Params, screening_args, screening_table
 from logos_data.screening import structure
 from logos_data.seal import orderable
 
-NUMERIC_SHARE = 0.95  # share of the filled cells that parse as numbers for a numeric column
-
-_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}|^\d{1,2}/\d{1,2}/\d{2,4}$")
+DATE_SHARE = 0.9  # share of a column's filled cells that read as dates in its format: a date column
 MEASURED = ("binary", "categorical", "discrete", "continuous")
 
 
@@ -114,10 +111,10 @@ def _is_date(series: pd.Series) -> bool:
     present = _text(series).dropna()
     if present.empty:
         return False
-    sample = present.head(200)
-    if sample.str.match(_DATE).mean() < 0.9:
+    found = date_format(present)
+    if found is None:
         return False
-    return bool(pd.to_datetime(present, errors="coerce", format="mixed").notna().mean() >= 0.9)
+    return bool(pd.to_datetime(present, errors="coerce", format=found).notna().mean() >= DATE_SHARE)
 
 
 def role_of(series: pd.Series, max_levels: int) -> str:
