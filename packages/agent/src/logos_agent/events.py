@@ -52,6 +52,8 @@ USAGE = "usage"
 CRITIC_ANSWERED = "critic.answered"
 CRITIC_UNAVAILABLE = "rule.critic_unavailable"
 REASONING = "agent.reasoning"
+PLAN_UPDATED = "plan.updated"
+USER_MESSAGE_DELIVERED = "user.message.delivered"
 
 #: the argument every tool takes besides its own: why the agent makes this call
 WHY = "why"
@@ -82,6 +84,23 @@ CRITIC_MISSING = {
     "same_model": "model phản biện trùng model trợ lý",
 }
 CRITIC_TEXT = "Agent phản biện (model khác) đã trả lời."
+DELIVERED_TEXT = "Agent đã nhận tin nhắn bạn gửi trong lúc chạy."
+RESPONSE_NAMES = {
+    "choose": "chọn",
+    "answer": "trả lời",
+    "clarify": "hỏi lại",
+    "delegate": "giao cho hệ thống",
+    "defer": "để sau",
+}
+
+
+def response_text(response: str, text: str | None) -> str:
+    name = RESPONSE_NAMES.get(response, response)
+    return f"Bạn đã {name}: {text}." if text else f"Bạn đã {name}."
+
+
+def plan_text(done: int, total: int) -> str:
+    return f"Kế hoạch: xong {done}/{total} bước."
 
 
 def critic_unavailable_text(reason: str) -> str:

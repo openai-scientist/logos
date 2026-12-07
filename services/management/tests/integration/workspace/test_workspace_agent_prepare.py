@@ -35,11 +35,17 @@ NINES = "def step(df):\n    df['pdays'] = df['pdays'].mask(df['pdays'] == 999)\n
 QUESTION = {
     "question": "Cột nào bạn nghĩ liên quan tới y?",
     "kind": "value",
-    "options": ["pdays", "không cột nào"],
+    "context": {"seen": "biểu đồ outcome cần dự đoán trước", "refs": []},
+    "options": [
+        {"label": "pdays", "consequence": "biểu đồ đọc outcome một lần", "recommended": True},
+        {"label": "không cột nào", "consequence": "biểu đồ đọc outcome một lần",
+         "recommended": False},
+    ],
+    "explanation": "dự đoán là của bạn",
     "safe_default": "không đoán trước",
-    "recommendation": "nói trước điều bạn chờ đợi",
-    "consequence": "biểu đồ đọc outcome một lần",
-}
+    "scope": [],
+    "blocks": [],
+}  # fmt: skip
 
 
 async def _run(harness, ws, output: dict, reads_outcome: bool = False) -> str:
@@ -221,9 +227,9 @@ async def test_the_nine_phases_reach_the_handoff_in_every_mode(harness: Harness,
             "data_propose_meaning", {"column": "y", "meaning": "khách đồng ý gửi tiền",
                                      "role": "outcome"}, call_id="mean"))  # fmt: skip
         await _say(harness, client, s, ws, sess,
-                   function_call("data_confirm_role", {"column": "y", "role": "outcome"},
-                                 call_id="role"))  # fmt: skip
-        await _approve(harness, client, s, ws, sess, "role", mode)
+                   function_call("data_confirm_role", {
+                       "column": "y", "role": "outcome", "reason": "tài liệu nói y là kết quả",
+                       "evidence_json": '[{"ref": "column:y"}]'}, call_id="role"))  # fmt: skip
         await _say(harness, client, s, ws, sess, function_call("data_findings", {}, call_id="f1"))
         found = (await client.get(f"{base}/findings")).json()["data"]
         for f in found:

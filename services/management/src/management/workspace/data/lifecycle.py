@@ -430,6 +430,24 @@ def step_removed(previous: Revision, step_id: str) -> list[dict[str, Any]]:
     return steps
 
 
+def step_undone(previous: Revision, step_id: str) -> tuple[list[dict[str, Any]], list[str]]:
+    """The steps of the next revision without ``step_id`` and the later steps that depend on it,
+    and the ids of the steps taken out (the undone one first). A later step depends on a step
+    taken out when it works on, or derives from, a column that step changed."""
+    steps = list(previous.steps)
+    i = _position(steps, step_id)
+    removed, touched = [steps[i]["id"]], set(steps[i].get("columns") or [])
+    for step in steps[i + 1 :]:
+        uses = set(step.get("columns") or []) | set(step.get("derived_from") or [])
+        if uses & touched:
+            removed.append(step["id"])
+            touched |= set(step.get("columns") or [])
+    return [s for s in steps if s["id"] not in removed], removed
+
+
+UNDONE = "step.undone"
+
+
 # ---- the assessment: integrity errors and quality limitations -------------------------------
 
 

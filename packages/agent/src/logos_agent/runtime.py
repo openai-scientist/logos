@@ -66,11 +66,13 @@ from agents import (
     ToolOutputGuardrailData,
 )
 from agents.function_schema import function_schema
+from agents.run_config import CallModelData, ModelInputData
 from agents.run_error_handlers import RunErrorHandlerInput, RunErrorHandlerResult
 from agents.sandbox import SandboxAgent
 from agents.tool_context import ToolContext
 from agents.tracing import gen_trace_id
 from agents.usage import Usage
+from pydantic import BaseModel
 
 from . import events as ev
 from .disclosure import is_cell
@@ -103,7 +105,19 @@ BLIND_REFUSED = (
     "refused: the blind analysis may not see the assistant's work (a result with source agent "
     "or role assistant); analyse the data yourself"
 )
-DONT_KNOW = "Tôi không biết"  # always among the answers of a question to the researcher
+#: The five kinds of response to a question: one of its options, free words, a question back
+#: (the agent answers it, then asks again), "the system decides" (the safe default applies), or
+#: "later" (the question stays open and the work that depends on it waits).
+RESPONSES = ("choose", "answer", "clarify", "delegate", "defer")
+PLAN = "set_plan"
+PLAN_DESCRIPTION = (
+    "Show the researcher your plan before you work: each step is the task, why, whether the "
+    "researcher must decide it, and the tool that does it. Call it again when the plan changes."
+)
+GUIDED_PLAN = (
+    "The researcher works in guided mode: call set_plan before any other tool, and keep the plan "
+    "current."
+)
 SHELL_TITLE = "Chạy code trong sandbox"
 #: The SDK's ``max_turns``, set in this one place. It is no limit of the product (how much a turn
 #: may spend is a measured budget, not a count of model calls): only a safety net against a loop
@@ -111,11 +125,14 @@ SHELL_TITLE = "Chạy code trong sandbox"
 #: ``incomplete`` with a summary; it does not raise.
 SAFETY_NET_TURNS = 1000
 
-_ANSWER: contextvars.ContextVar[str | None] = contextvars.ContextVar("answer", default=None)
+_ANSWER: contextvars.ContextVar[dict[str, Any] | None] = contextvars.ContextVar(
+    "answer", default=None
+)
 
 
-def answer_of() -> str | None:
-    """Inside a question tool: the researcher's answer to this call, None when there is none."""
+def answer_of() -> dict[str, Any] | None:
+    """Inside a question tool: the researcher's response to this call (``{"response": one of
+    RESPONSES, "text": str | None}``), None when there is none."""
     return _ANSWER.get()
 
 
@@ -128,11 +145,40 @@ def caller_of() -> str | None:
     return _CALLER.get()
 
 
-def options_of(arguments: Any) -> list[str]:
-    """The answers a question offers: its own options, then always ``DONT_KNOW``."""
+class Option(BaseModel):
+    """One option of a question: its label, what follows if it is taken, and whether the agent
+    recommends it."""
+
+    label: str
+    consequence: str
+    recommended: bool
+
+
+def option_labels(arguments: Any) -> list[str]:
+    """The labels of the options a question offers (each option is ``{label, consequence,
+    recommended}``)."""
     given = arguments.get("options") if isinstance(arguments, Mapping) else None
-    options = [str(o) for o in given or [] if str(o).strip() and str(o) != DONT_KNOW]
-    return [*dict.fromkeys(options), DONT_KNOW]
+    labels = [str(o.get("label") if isinstance(o, Mapping) else o).strip() for o in given or []]
+    return [*dict.fromkeys(label for label in labels if label)]
+
+
+def response_of(arguments: Any, given: Any) -> dict[str, Any] | None:
+    """The researcher's response to a question as ``{"response", "text"}``, or None when it is
+    not one the question takes: ``choose`` names one of its options, ``answer`` and ``clarify``
+    carry words, ``delegate`` and ``defer`` need none. A bare string is an option's label when it
+    is one, else free words."""
+    if isinstance(given, str):
+        kind = "choose" if given in option_labels(arguments) else "answer"
+        given = {"response": kind, "text": given}
+    if not isinstance(given, Mapping) or given.get("response") not in RESPONSES:
+        return None
+    kind = str(given["response"])
+    text = str(given.get("text") or "").strip() or None
+    if kind == "choose" and text not in option_labels(arguments):
+        return None
+    if kind in ("answer", "clarify") and text is None:
+        return None
+    return {"response": kind, "text": text if kind in ("choose", "answer", "clarify") else None}
 
 
 class Mode(StrEnum):
@@ -166,8 +212,9 @@ class ToolSpec:
     preview: Callable[..., Any] | None = None
     # a question to the researcher: checks the call's arguments (a reason when the question is
     # not fit to ask, so the call runs at once and the tool refuses it); a fit one waits for an
-    # answer
-    asks: Callable[[Mapping[str, Any]], str | None] | None = None
+    # answer, unless ``waits`` says this one does not (it runs at once and informs)
+    asks: Callable[[Mapping[str, Any]], Any] | None = None  # str | None, or awaitable of one
+    waits: Callable[[Mapping[str, Any]], bool] | None = None
 
 
 @dataclass(frozen=True)
@@ -199,7 +246,8 @@ def tool(
     title: str | None = None,
     target: str | None = None,
     preview: Callable[..., Any] | None = None,
-    asks: Callable[[Mapping[str, Any]], str | None] | None = None,
+    asks: Callable[[Mapping[str, Any]], Any] | None = None,
+    waits: Callable[[Mapping[str, Any]], bool] | None = None,
 ) -> Callable[[Callable[..., Any]], ToolSpec]:
     """Declare a function as an agent tool with its labels; every label must be stated.
 
@@ -223,6 +271,7 @@ def tool(
             target=target,
             preview=preview,
             asks=asks,
+            waits=waits,
         )
 
     return wrap
@@ -246,10 +295,10 @@ def needs_approval(labels: Labels, mode: Mode, *, evidenced: bool = False) -> bo
 
 
 class AnswerNotOffered(Exception):  # noqa: N818 - it names what is wrong
-    """An answer to a question that is not one of the answers it offers."""
+    """A response to a question that it does not take (see ``response_of``)."""
 
     def __init__(self, call_ids: Sequence[str]) -> None:
-        super().__init__(f"the answer is not one the question offers: {', '.join(call_ids)}")
+        super().__init__(f"the response is not one the question takes: {', '.join(call_ids)}")
         self.call_ids = list(call_ids)
 
 
@@ -397,7 +446,7 @@ class _Turn:
     id: str
     channel: _Channel
     asked: dict[str, float] = field(default_factory=dict)
-    answers: dict[str, str] = field(default_factory=dict)
+    answers: dict[str, dict[str, Any]] = field(default_factory=dict)
     evidence: dict[str, list[str]] = field(default_factory=dict)
     calls: list[dict[str, Any]] = field(default_factory=list)
     started_calls: int = 0
@@ -555,6 +604,8 @@ class _Ledger(RunHooks[Any]):
                 "refs": [],
             }
         )
+        if status == "ran":
+            await self.runtime._progress(turn, name)
 
     async def on_llm_start(self, context, agent, system_prompt, input_items) -> None:  # noqa: ANN001
         turn = self.runtime._turn
@@ -616,6 +667,9 @@ class Runtime:
         clock: Callable[[], float] = time.time,
         price: Callable[[int, int], float | None] | None = None,
         budget: Callable[[], Any] | None = None,
+        session: Any = None,
+        plan: Sequence[Mapping[str, Any]] | None = None,
+        blocked: Callable[[str], Any] | None = None,
     ) -> None:
         self.record = record
         self.seal = seal
@@ -632,6 +686,14 @@ class Runtime:
         # call of a tool, by the assistant, the critic and any agent under it alike
         self.budget = budget
         self._ran: dict[str, str] = {}  # a read-only call already made: its hash -> its result
+        # the SDK's Session of this conversation: the next turn gets what the model saw before
+        # (every tool result in it passed ``Disclosure``)
+        self.session = session
+        # the plan the agent showed (``set_plan``): each step with its state
+        self.plan: list[dict[str, Any]] = [dict(step) for step in plan or []]
+        self._inbox: list[str] = []  # the researcher's messages sent while the turn runs
+        # why a tool may not run now (a question it depends on was left for later), or None
+        self.blocked = blocked
         guidance = load_skills(skills) if skills is not None else ""
         self.instructions = "\n\n".join(p for p in (instructions, guidance) if p)
         if skills is not None:  # the index above, the whole text through this tool
@@ -649,17 +711,25 @@ class Runtime:
         else:
             self.critic_missing = None
         guarded = [self._guarded(spec) for spec in tools]
-        if self.role != Role.CRITIC:  # the critic does not call on a critic
+        if self.role != Role.CRITIC:  # the critic does not call on a critic, nor plans
             guarded.append(self._critique(critic, critic_instructions, tools))
+            guarded.append(self._plan_tool())
+
+        def instructions_now(_ctx: Any, _agent: Any) -> str:
+            # read at each model call: a mode changed during the turn shows at the next one
+            if self.mode == Mode.GUIDED and self.role != Role.CRITIC:
+                return f"{self.instructions}\n\n{GUIDED_PLAN}"
+            return self.instructions
+
         if sandbox is None:
             self.agent: Agent[Any] = Agent(
-                name=name, instructions=self.instructions, tools=guarded, model=model
+                name=name, instructions=instructions_now, tools=guarded, model=model
             )
             self._sandbox_config = None
         else:
             self.agent = SandboxAgent(
                 name=name,
-                instructions=self.instructions,
+                instructions=instructions_now,
                 tools=guarded,
                 model=model,
                 default_manifest=sandbox.manifest,
@@ -710,27 +780,33 @@ class Runtime:
         approve: Iterable[str] = (),
         reject: Iterable[str] = (),
         predictions: Mapping[str, str] | None = None,
-        answers: Mapping[str, str] | None = None,
+        answers: Mapping[str, Any] | None = None,
         max_turns: int | None = None,
     ) -> AsyncIterator[AgentEvent]:
         """Go on with a waiting turn from its saved ``state`` and the researcher's decisions, by
         call id. A call left undecided waits again. In guided mode an approval needs a
-        prediction (``predictions[call_id]``); without one nothing runs. An answer to a question
-        (``answers[call_id]``) approves it and needs no prediction; it must be one the question
-        offers, when it offers some."""
-        answers = {k: str(v) for k, v in (answers or {}).items()}
-        approve, reject = set(approve) | set(answers), set(reject) - set(answers)
+        prediction (``predictions[call_id]``); without one nothing runs. A response to a question
+        (``answers[call_id]``: ``{"response", "text"}``, see ``response_of``) approves it and
+        needs no prediction; it must be one the question takes."""
+        given = dict(answers or {})
+        approve, reject = set(approve) | set(given), set(reject) - set(given)
         predictions = dict(predictions or {})
         saved = json.loads(state)
         run_state = await RunState.from_string(self.agent, saved["sdk"])
         items = run_state.get_interruptions()
-        wrong = []
+        wrong, answers = [], {}
         for i in items:
+            if i.call_id not in given:
+                continue
             spec = self.specs.get(i.name or "")
-            if i.call_id in answers and spec is not None and spec.asks is not None:
-                arguments = _parsed(i.arguments) or {}
-                if arguments.get("options") and answers[i.call_id] not in options_of(arguments):
-                    wrong.append(i.call_id)
+            if spec is None or spec.asks is None:
+                wrong.append(i.call_id)
+                continue
+            made = response_of(_parsed(i.arguments) or {}, given[i.call_id])
+            if made is None:
+                wrong.append(i.call_id)
+            else:
+                answers[i.call_id] = made
         if wrong:
             raise AnswerNotOffered(wrong)
         if self.mode == Mode.GUIDED:
@@ -776,7 +852,7 @@ class Runtime:
         approve: Iterable[str] = (),
         reject: Iterable[str] = (),
         predictions: Mapping[str, str] | None = None,
-        answers: Mapping[str, str] | None = None,
+        answers: Mapping[str, Any] | None = None,
         max_turns: int | None = None,
     ) -> Outcome:
         async for _ in self.resume_stream(
@@ -790,6 +866,15 @@ class Runtime:
             pass
         assert self.outcome is not None
         return self.outcome
+
+    def set_mode(self, mode: Mode | str) -> None:
+        """Change the mode: the next call of a tool (and the next model call) follows it."""
+        self.mode = Mode(mode)
+
+    def send(self, text: str) -> None:
+        """A message of the researcher while the turn runs: it reaches the model right before its
+        next call (``call_model_input_filter``), with a ``user.message.delivered`` event."""
+        self._inbox.append(text)
 
     async def cancel(self) -> None:
         """Cancel the running turn: a tool already running finishes and its result is dropped,
@@ -882,6 +967,7 @@ class Runtime:
                     group_id=turn.id,
                     trace_include_sensitive_data=False,  # a span never holds a tool's data
                     sandbox=self._sandbox_config,
+                    call_model_input_filter=self._deliver,
                 )
                 turn.result = Runner.run_streamed(
                     self.agent,
@@ -890,6 +976,7 @@ class Runtime:
                     run_config=config,
                     max_turns=max_turns,
                     error_handlers={"max_turns": self._out_of_turns(turn, max_turns)},
+                    session=self.session,
                 )
                 try:
                     async for item in turn.result.stream_events():
@@ -907,6 +994,94 @@ class Runtime:
                 self._traces.take(turn.trace_id)
             turn.channel.flush()
             turn.channel.end()
+
+    async def _deliver(self, data: CallModelData[Any]) -> ModelInputData:
+        """Before each model call: the researcher's messages sent while the turn ran join the
+        input, each with its ``user.message.delivered`` event."""
+        turn, waiting = self._turn, list(self._inbox)
+        if not waiting or turn is None:
+            return data.model_data
+        self._inbox.clear()
+        added: list[Any] = []
+        for text in waiting:
+            turn.shown |= _numbers(text)
+            added.append({"role": "user", "content": text})
+            await turn.channel.emit(
+                {
+                    **self._base(turn, ev.USER_MESSAGE_DELIVERED),
+                    "summary": ev.DELIVERED_TEXT,
+                    "text": text,
+                }
+            )
+        model = data.model_data
+        return ModelInputData(input=[*model.input, *added], instructions=model.instructions)
+
+    async def _progress(self, turn: _Turn, name: str) -> None:
+        """A tool ran: the first step of the plan still to do that names it is done."""
+        for step in self.plan:
+            if step.get("state") != "done" and step.get("tool") == name:
+                step["state"] = "done"
+                await turn.channel.emit(self._plan_event(turn))
+                return
+
+    def _plan_event(self, turn: _Turn) -> AgentEvent:
+        done = sum(1 for s in self.plan if s.get("state") == "done")
+        return {
+            **self._base(turn, ev.PLAN_UPDATED),
+            "summary": ev.plan_text(done, len(self.plan)),
+            "steps": [dict(s) for s in self.plan],
+        }
+
+    def _plan_tool(self) -> FunctionTool:
+        step = {
+            "type": "object",
+            "properties": {
+                "task": {"type": "string", "description": "What this step does."},
+                "why": {"type": "string", "description": "Why it is needed."},
+                "needs_decision": {
+                    "type": "boolean",
+                    "description": "Whether the researcher must decide it.",
+                },
+                "tool": {"type": "string", "description": "The tool that does it."},
+            },
+            "required": ["task", "why", "needs_decision", "tool"],
+            "additionalProperties": False,
+        }
+        schema = {
+            "type": "object",
+            "properties": {"steps": {"type": "array", "items": step}},
+            "required": ["steps"],
+            "additionalProperties": False,
+        }
+
+        async def invoke(_ctx: ToolContext[Any], arguments: str) -> str:
+            turn = self._turn
+            if turn is None:
+                return CANCELLED
+            given = _parsed(arguments) or {}
+            steps = [s for s in given.get("steps") or [] if isinstance(s, Mapping)]
+            if not steps:
+                return "refused: a plan needs at least one step"
+            self.plan = [
+                {
+                    "task": str(s.get("task") or ""),
+                    "why": str(s.get("why") or ""),
+                    "needs_decision": bool(s.get("needs_decision")),
+                    "tool": str(s.get("tool") or ""),
+                    "state": "pending",
+                }
+                for s in steps
+            ]
+            await turn.channel.emit(self._plan_event(turn))
+            return json.dumps({"plan": {"n": len(self.plan)}})
+
+        return FunctionTool(
+            name=PLAN,
+            description=PLAN_DESCRIPTION,
+            params_json_schema=ev.with_why(schema),
+            on_invoke_tool=invoke,
+            strict_json_schema=True,
+        )
 
     async def _translate(self, turn: _Turn, item: Any) -> None:
         if item.type == "raw_response_event":
@@ -1078,7 +1253,11 @@ class Runtime:
             question = str(arguments.get("question") or "")
             event["summary"] = f"Agent hỏi bạn: {question}"
             event["question"] = question
-            event["options"] = options_of(arguments)
+            event["kind"] = arguments.get("kind")
+            event["context"] = arguments.get("context")
+            event["options"] = list(arguments.get("options") or [])
+            event["explanation"] = arguments.get("explanation")
+            event["responses"] = list(RESPONSES)
             return event
         if pending.reason == "budget":
             event["summary"] = f"Paused: the budget of this turn is spent; waiting to run {title}."
@@ -1113,7 +1292,7 @@ class Runtime:
         predictions: Mapping[str, str],
         now: float,
         asked: Mapping[str, float],
-        answers: Mapping[str, str] | None = None,
+        answers: Mapping[str, Mapping[str, Any]] | None = None,
     ) -> None:
         spec = self.specs.get(item.name or "")
         title = ev.title_of(spec.title if spec else None, item.name or "", _parsed(item.arguments))
@@ -1131,8 +1310,10 @@ class Runtime:
         if predictions.get(item.call_id):
             event["prediction"] = predictions[item.call_id]
         if answers and item.call_id in answers:
-            event["answer"] = answers[item.call_id]
-            event["summary"] = f"Bạn đã trả lời: {answers[item.call_id]}."
+            given = answers[item.call_id]
+            event["response"] = given["response"]
+            event["answer"] = given.get("text")
+            event["summary"] = ev.response_text(given["response"], given.get("text"))
         await turn.channel.emit(event)
         if decision == "approved" and elapsed is not None and elapsed < self.fast_approval_seconds:
             await turn.channel.emit(
@@ -1322,7 +1503,8 @@ class Runtime:
             _ctx: RunContextWrapper[Any], params: dict[str, Any], call_id: str
         ) -> bool:
             if spec.asks is not None:  # a question fit to ask waits; one that is not runs, refused
-                return spec.asks(params or {}) is None
+                fit = await _settled(spec.asks(params or {})) is None
+                return fit and (spec.waits is None or spec.waits(params or {}))
             if await self._spent(call_id):
                 return True
             evidence = None
@@ -1416,6 +1598,9 @@ class Runtime:
             return await finish("refused", CANCELLED)
         if who is not None and await self._over():  # the critic cannot wait on an approval
             return await finish("refused", BUDGET_SPENT)
+        waiting_on = None if self.blocked is None else await _settled(self.blocked(spec.name))
+        if waiting_on:
+            return await finish("refused", f"refused: {waiting_on}", extra={"reason": "deferred"})
         if labels.reads_outcome and not await _settled(self.seal.decided()):
             await turn.channel.emit(
                 {**base(ev.SEAL_BLOCKED), **call, "summary": ev.SEAL_BLOCKED_TEXT}
@@ -1487,6 +1672,7 @@ class Runtime:
         if again is not None and not labels.reads_outcome:
             self._ran[again] = text
         turn.titles.append(title)
+        await self._progress(turn, spec.name)
         return await finish(
             "ran",
             text,

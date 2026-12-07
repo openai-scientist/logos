@@ -79,7 +79,7 @@ from management.workspace.data.lifecycle import opening, recipe_id, seal_suggest
 from management.workspace.data.store import Actor, WorkspaceRecord, core_id, object_id
 from management.workspace.data.tools import data_toolkit
 from management.workspace.models import StudyRecord, Workspace
-from management.workspace.record import study_reads, study_writes
+from management.workspace.record import append_record, study_reads, study_writes
 from management.workspace.turns import (
     StudyRecordPort,
     StudySeal,
@@ -853,3 +853,124 @@ async def resolve(
             summary=f"Bạn đã quyết chỗ khác nhau {index + 1} của phản biện.",
         )
         return {**made.payload["data"], "version": made.version}
+
+
+# ---- the researcher's answer, checked -----------------------------------------------------------
+
+ANSWER_CONTRADICTION = "critic.answer_contradiction"
+ANSWER_UNCHECKED = "critic.answer_unchecked"
+ANSWER_INSTRUCTIONS = (
+    "You are the independent critic of a research dataset, on another model than the assistant. "
+    "The researcher answered a question of fact about the data. Check the answer against the "
+    "source documents (critic_documents, critic_read_document) and the library's findings and "
+    "columns. When they contradict it, report it once with critic_report_contradiction: what "
+    "contradicts the answer and the evidence (a library finding id, or a document's sha256 with a "
+    "word-for-word quote). When nothing contradicts it, say so in one sentence. You never change "
+    "the answer."
+)
+
+
+def _plain(text: str) -> str:
+    return " ".join(str(text).split()).casefold()
+
+
+async def check_answer(
+    context: WorkspaceContext, *, question: str, answer: str, seen: str
+) -> dict[str, Any] | None:
+    """The independent critic checks the researcher's answer of fact against the documents and
+    the data. A contradiction it reports with evidence that holds (a library finding of this
+    Workspace, a quote found word for word in a document) is recorded (``critic.answer_
+    contradiction``) and returned: ``text``, ``evidence`` and the ``words`` they hold. The answer
+    itself is never changed. With no critic model, or the assistant's own, nothing is checked
+    and the record says so."""
+    model = critic_for(context.app_state)
+    name = None if model is None else _name(model)
+    if model is None or name == context.model:
+        async with study_writes(context.app_state) as db:
+            await append_record(
+                db, context.workspace_id, kind=ANSWER_UNCHECKED,
+                payload={"summary": f"Câu trả lời chưa được kiểm: {NOT_INDEPENDENT}.",
+                         "question": question, "limitation": NOT_INDEPENDENT},
+                actor_kind="agent", actor_user_id=context.user_id,
+                actor_label=f"{context.role}:{context.model}",
+            )  # fmt: skip
+        return None
+    mine = WorkspaceContext(
+        app_state=context.app_state, workspace_id=context.workspace_id,
+        study_id=context.study_id, kind=context.kind, user_id=context.user_id,
+        role=str(Role.CRITIC), model=name,
+    )  # fmt: skip
+    actor = Actor("agent", context.user_id, f"critic:{name}")
+    found: dict[str, Any] = {}
+
+    @tool(reads_outcome=False, changes_data=False, decision=False, title="Đọc tài liệu {sha256}")
+    async def critic_read_document(sha256: str) -> Result:
+        """The whole text of one source document, by its sha256."""
+        docs = await _work_on(mine, actor, lambda r: list(r.items(Document)))
+        doc = next((d for d in docs if d.sha256 == sha256), None)
+        if doc is None:
+            raise Refused("no document has this sha256")
+        return Result({"text": doc.text}, words=["text", doc.text])
+
+    @tool(
+        reads_outcome=False, changes_data=False, decision=False, words=["recorded"],
+        title="Báo câu trả lời mâu thuẫn",
+    )  # fmt: skip
+    async def critic_report_contradiction(text: str, evidence_json: str) -> Result:
+        """Report what contradicts the researcher's answer, with evidence: a JSON list of
+        {"ref": <library finding id>} or {"ref": <document sha256>, "quote": <word for word>}."""
+        try:
+            items = json.loads(evidence_json or "[]")
+        except ValueError as error:
+            raise Refused("evidence_json is JSON") from error
+        if not isinstance(items, list) or not items:
+            raise Refused("a contradiction needs evidence")
+
+        def read(record: WorkspaceRecord) -> tuple[set[str], dict[str, str]]:
+            library = {object_id(f.id, context.workspace_id) for f in _library(record)}
+            return library, {d.sha256: d.text for d in record.items(Document)}
+
+        library, docs = await _work_on(mine, actor, read)
+        words: list[str] = []
+        for item in items:
+            target = str((item or {}).get("ref") or "") if isinstance(item, dict) else ""
+            if target in library:
+                words.append(target)
+            elif (
+                target in docs
+                and _plain(item.get("quote") or "")
+                and _plain(item["quote"]) in _plain(docs[target])
+            ):
+                words += [target, str(item["quote"])]
+            else:
+                raise Refused(f"evidence that does not hold: {target or item}")
+        found.update(text=text, evidence=items, words=[text, *words])
+        async with study_writes(context.app_state) as db:
+            await append_record(
+                db, context.workspace_id, kind=ANSWER_CONTRADICTION,
+                payload={"summary": f"Phản biện: câu trả lời của bạn mâu thuẫn với tài liệu hoặc "
+                                    f"dữ liệu: {text}",
+                         "question": question, "answer": answer, "text": text,
+                         "evidence": items},
+                actor_kind="agent", actor_user_id=context.user_id,
+                actor_label=f"critic:{name}",
+            )  # fmt: skip
+        return Result({"recorded": {"n": 1}})
+
+    runtime = Runtime(
+        model=model,
+        tools=[*_reading_tools(mine, actor), critic_read_document, critic_report_contradiction],
+        instructions=ANSWER_INSTRUCTIONS,
+        record=StudyRecordPort(mine),
+        seal=StudySeal(mine),
+        disclosure=CellDisclosure(),
+        mode=Mode.TOGETHER,
+        role=Role.CRITIC,
+        name="critic",
+    )
+    await runtime.run(
+        f"The question asked to the researcher: {question}\n"
+        f"What the assistant saw: {seen}\n"
+        f"The researcher's answer: {answer}"
+    )
+    return found or None
