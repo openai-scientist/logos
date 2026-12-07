@@ -387,5 +387,65 @@ def finding(f: Finding) -> Explanation:
     return Explanation(see, why, finding_detail(f))
 
 
+def levels(f: Finding, sources: Sequence[dict[str, Any]] = ()) -> dict[str, Any]:
+    """The three levels as the interface reads them: one sentence, one paragraph, and the
+    technical account with its sources (the check first, then the ``sources`` given: the quoted
+    documents of the columns)."""
+    told = finding(f)
+    check = {"check": f.check, "version": f.check_version, "finding": f.id}
+    return {
+        "short": told.see,
+        "paragraph": f"{told.see} {told.why}",
+        "technical": {"text": told.detail, "sources": [check, *sources]},
+    }
+
+
+#: The ways a finding of each kind can be read. None of them is chosen by code: the finding stays
+#: ``unknown`` until a document or a person says which holds. A kind that is a measure only, or a
+#: check that found nothing or did not run, has no reading to choose.
+READINGS: dict[str, tuple[str, ...]] = {
+    "missing_word": ("The word means the value is missing.", "The word is a real answer."),
+    "end_code": ("The value is a code (not asked, not known, never).", "It is a real measure."),
+    "zero_at_end": ("The 0 is a real zero.", "The 0 stands for a value not taken."),
+    "zero_inflation": ("The zeros are a real group of rows.", "The zeros stand for no value."),
+    "floor_ceiling": ("Many rows really sit at that end.", "The scale cuts off what lies beyond."),
+    "rounding": ("People rounded the value.", "The measure only comes in steps of five."),
+    "rare_event": ("The event is rare in the population.", "The rows were selected that way."),
+    "sparse_levels": ("The answers are rare but real.", "Some are other spellings of one answer."),
+    "mixed_types": ("The words are codes for a missing value.", "The column holds two measures."),
+    "drift": (
+        "What was measured or who answered changed over the collection.",
+        "The file is sorted by something.",
+    ),
+    "linear_combination": ("One column is computed from the others.", "They measure one thing."),
+    "cluster_icc": ("The rows of a group are not independent.", "The group stands for a measure."),
+    "co_missing": ("One block of the form was skipped.", "One source did not supply these rows."),
+    "little_mcar": (
+        "Which cells are empty depends on other columns.",
+        "It depends on the missing value itself or on something not in the file.",
+    ),
+    "extreme_values": ("The far values are errors of entry.", "They are real, rare cases."),
+    "cross_rule": ("The rows that break the rule are errors.", "They are rows of another kind."),
+    "key_candidate": ("The column identifies the row.", "It is a measure that never repeats."),
+    "unit_candidate": ("The column names a unit measured again.", "It is a category."),
+    "repeated_configuration": (
+        "One unit is measured several times.",
+        "Different units agree on every other column.",
+    ),
+    "exact_duplicates": ("The rows are copies of one case.", "They are two cases that agree."),
+    "sorted_by_outcome": ("The file was sorted by the outcome.", "The outcome changed over time."),
+    "outcome_association": (
+        "The column carries information known before the outcome.",
+        "It is recorded after, or because of, the outcome.",
+        "It is chance among many columns looked at.",
+    ),
+}
+
+
+def readings(f: Finding) -> list[str] | None:
+    found = READINGS.get(f.kind)
+    return None if found is None else list(found)
+
+
 def finding_line(f: Finding) -> str:
     return finding(f).see
