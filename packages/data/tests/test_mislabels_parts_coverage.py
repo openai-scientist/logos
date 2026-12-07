@@ -12,7 +12,7 @@ from logos_data.parts import MemoryPartLedger, open_part, part_views, seal_parts
 from logos_data.record import MemoryRecord
 from logos_data.seal import NotSealed
 from logos_data.study import check
-from tests.bank_like import checked_bank
+from tests.bank_like import bank_like, checked_bank
 
 N = 1500
 
@@ -95,3 +95,28 @@ def test_the_coverage_card_gives_every_kind_of_error_one_of_three_states(tmp_pat
     assert checked["checks"] == ["missing_words", "end_codes"]
     reasons = next(e for e in card.entries if e["kind"] == "careless_responding")["reasons"]
     assert reasons == ["no_item_block"]
+
+
+def test_opening_one_split_spends_the_rows_it_shares_with_another_split_of_the_file(tmp_path):
+    ledger = MemoryPartLedger()
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    record_a, _ = checked_bank(tmp_path / "a")  # the last 20% of the rows kept aside
+    path = tmp_path / "b" / "bank.csv"
+    bank_like().to_csv(path, index=False)
+    record_b = MemoryRecord()
+    check(path, record_b, outcome="y", positive="yes", seal_text="tail_by_order:0.3")
+    seal_a, seal_b = next(iter(record_a.items(Seal))), next(iter(record_b.items(Seal)))
+    assert seal_a.raw_sha256 == seal_b.raw_sha256
+    assert seal_a.confirmation_digest != seal_b.confirmation_digest
+    seal_parts(ledger, seal_a, "project-a")
+    seal_parts(ledger, seal_b, "project-b")
+    open_part(ledger, seal_a, "project-a", "confirmation")
+    # the last 20% are part of B's last 30%: those rows, and only those, are spent for B
+    seen_by_b = {v.part: v for v in part_views(ledger, seal_b, "project-b")}
+    assert seen_by_b["confirmation"].state == "opened"
+    assert not seen_by_b["confirmation"].opened_here
+    assert seen_by_b["confirmation"].rows_opened == seal_a.confirmation_rows
+    assert seal_a.confirmation_rows < seal_b.confirmation_rows
+    assert seen_by_b["exploration"].state == "sealed"
+    assert spent(ledger, seal_b)

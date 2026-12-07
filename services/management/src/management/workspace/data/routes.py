@@ -392,10 +392,17 @@ async def read_coverage(
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[dict[str, Any]]:
     """For each kind of error of the catalogue: checked (by which checks), not applicable (why)
-    or not checked."""
+    or not checked. A read: the card is computed, not written to the record."""
     workspace = await _data_workspace(db, principal, project_id, workspace_id, write=False)
     await db.commit()
-    return ok(await _run(request, workspace, principal, service.coverage))
+    return ok(
+        await _run(
+            request,
+            workspace,
+            principal,
+            lambda r: service.dump(service.cleaning(r).coverage(keep=False)),
+        )
+    )
 
 
 @router.get("/jobs/{job_id}", response_model=ApiResponse[JobItem])

@@ -6,8 +6,10 @@ import pandas as pd
 import pytest
 
 from logos_data.cleaning import Cleaning
-from logos_data.objects import Constraint
+from logos_data.objects import Constraint, DatasetVersion
+from logos_data.record import MemoryRecord
 from logos_data.steps import OutcomeUsed, apply_step, locality
+from logos_data.study import check
 from tests.bank_like import checked_bank
 
 
@@ -125,3 +127,21 @@ def test_recoding_the_outcome_itself_is_allowed_but_merging_its_classes_is_not(t
     assert cleaning.tier2(review.version)["y"].dropna().isin([0, 1]).all()
     with pytest.raises(OutcomeUsed, match="merges classes"):
         cleaning.propose("map_values", ["y"], {"mapping": {"1": 1, "0": 1}}, reason="r", by="a")
+
+
+def test_a_mean_fill_learns_from_the_data_even_when_the_test_sample_misses_its_gaps(tmp_path):
+    n = 45_000
+    rng = np.random.default_rng(2)  # the 4000 rows the test samples miss all five gaps
+    x = rng.normal(50, 10, n).round(2)
+    x[rng.choice(n, 5, replace=False)] = np.nan
+    path = tmp_path / "t.csv"
+    pd.DataFrame({"x": x, "y": rng.choice(["no", "yes"], n)}).to_csv(path, index=False)
+    record = MemoryRecord()
+    check(path, record, outcome="y")
+    cleaning = Cleaning(record, next(iter(record.items(DatasetVersion))))
+    fill = cleaning.propose("fill_mean", ["x"], reason="five gaps", by="ana")
+    assert cleaning.preview(fill.id)["locality"]["local"] is False
+    learned = cleaning.approve(fill.id, "binh", "the design stage refits it in each fold")
+    assert learned.step.locality["label"] == "học từ dữ liệu"
+    assert learned.constraint is not None and learned.constraint.kind == "learn_in_fold"
+    assert learned.constraint.columns == ["x"]
