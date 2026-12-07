@@ -53,7 +53,18 @@ from logos_data.profile import view_of
 from logos_data.rebuild import recipe_sha256, tier1
 from logos_data.record import StudyRecord
 from logos_data.seal import SealGate, confirmation_mask
-from logos_data.steps import CATALOGUE, OutcomeUsed, StepRefused, apply_recipe, locality, spec
+from logos_data.steps import (
+    CATALOGUE,
+    CODE,
+    UNAVAILABLE,
+    OutcomeUsed,
+    StepRefused,
+    apply_recipe,
+    code_locality,
+    code_sha256,
+    locality,
+    spec,
+)
 
 MAIN = "main"
 LEARNS = "học từ dữ liệu"
@@ -557,18 +568,7 @@ class Cleaning:
         if kind == "drop_duplicates" and not columns:
             columns = [c for c in names if c != self.outcome]
         step_class, params = spec(kind, columns, params, names, self.outcome, derived_from)
-        read = [f for f in (findings or []) if outcome_free_evidence and self.reads_outcome(f)]
-        if read:
-            raise OutcomeUsed(
-                "evidence_reads_outcome",
-                f"the evidence {read[0]} read the outcome: cleaning is never chosen by its "
-                "relation with the outcome, so its evidence is never an object that read it",
-            )
-        answered = [self.finding(f) for f in (findings or [])]
-        rejected = [f.id for f in answered if f.source == "rejected"]
-        if rejected:
-            raise CleaningError(f"finding {rejected[0]} was rejected: it backs no step")
-        answered = [f.id for f in answered]
+        answered = self._answered(findings or [], outcome_free_evidence)
         if replaces is not None:
             replaces = self.step(replaces).id
         step = Step(
@@ -585,6 +585,85 @@ class Cleaning:
             based_on=[self.version.id, head.id, *answered],
         )
         return self._append(step)  # type: ignore[return-value]
+
+    def _answered(self, findings: list[str], outcome_free_evidence: bool) -> list[str]:
+        """The findings a step answers, refused when one was rejected or (``outcome_free_evidence``)
+        read the outcome."""
+        read = [f for f in findings if outcome_free_evidence and self.reads_outcome(f)]
+        if read:
+            raise OutcomeUsed(
+                "evidence_reads_outcome",
+                f"the evidence {read[0]} read the outcome: cleaning is never chosen by its "
+                "relation with the outcome, so its evidence is never an object that read it",
+            )
+        answered = [self.finding(f) for f in findings]
+        rejected = [f.id for f in answered if f.source == "rejected"]
+        if rejected:
+            raise CleaningError(f"finding {rejected[0]} was rejected: it backs no step")
+        return [f.id for f in answered]
+
+    # ---- a step written as code ------------------------------------------------------------
+
+    def _code_run(self, code: str, recipe: list[dict[str, Any]]) -> tuple[pd.DataFrame, dict]:
+        """Layer 2 of ``recipe`` with ``code`` applied (the outcome taken out) and the locality
+        signal, from one run of the sandbox: the halves are drawn from the exploration rows."""
+        frame = apply_recipe(self.frame, recipe, self.outcome)
+        eligible = frame.index.get_indexer(self.exploration(frame).index)
+        seed = self.seal.seed if self.seal is not None else 0
+        return code_locality(frame, code, self.outcome, seed=seed, eligible=eligible)
+
+    def propose_code(
+        self,
+        code: str,
+        *,
+        reason: str,
+        by: str,
+        findings: list[str] | None = None,
+        branch: str = MAIN,
+        replaces: str | None = None,
+        outcome_free_evidence: bool = True,
+    ) -> Step:
+        """Record a step the agent wrote as code (``def step(df): ... return df``). It runs in the
+        sandbox on layer 2 of the branch without the outcome; its class and columns come from
+        what it measurably changed: ``rows`` when it drops rows, else at least ``value``."""
+        if "def step(" not in code:
+            raise StepRefused("no_step_function", "the code defines no step(df) -> df")
+        if branch != MAIN and self._branch(branch) is None:
+            raise CleaningError(f"no branch {branch}")
+        head = self.head(branch)
+        answered = self._answered(findings or [], outcome_free_evidence)
+        if replaces is not None:
+            replaces = self.step(replaces).id
+        recipe = [e for e in head.recipe if e["step"] != replaces]
+        before = apply_recipe(self.frame, recipe, self.outcome)
+        if self.outcome is not None:
+            before = before.drop(columns=[self.outcome])
+        after, signal = self._code_run(code, recipe)
+        change = frame_change(before, after, None)
+        columns = sorted(
+            {*change["cells_by_column"], *change["columns_added"], *change["columns_removed"]}
+        )
+        lost = change["rows_dropped"] > 0
+        if not columns and not lost:
+            raise StepRefused("code_changes_nothing", "the code changes no cell and drops no row")
+        step = Step(
+            kind=CODE,
+            step_class="rows" if lost else "value",
+            columns=columns,
+            params={"code": code, "code_sha256": code_sha256(code)},
+            findings=answered,
+            reason=reason,
+            proposed_by=by,
+            branch=branch,
+            replaces=replaces,
+            locality=signal,
+            based_on=[self.version.id, head.id, *answered],
+        )
+        return self._append(step)  # type: ignore[return-value]
+
+    def _code_signal(self, step: Step) -> dict[str, Any]:
+        recipe = [e for e in self.recipe(step.branch) if e["step"] != step.replaces]
+        return self._code_run(step.params["code"], recipe)[1]
 
     def _frames(self, step: Step) -> tuple[pd.DataFrame, pd.DataFrame]:
         """The exploration rows of the branch's layer 2 before and after ``step``."""
@@ -611,7 +690,10 @@ class Cleaning:
         before, after = self._frames(step)
         entry = {"kind": step.kind, "step_class": step.step_class, "columns": step.columns}
         try:
-            signal = self._signal({**entry, "params": step.params}, before)
+            if step.kind == CODE:
+                signal = self._code_signal(step)
+            else:
+                signal = self._signal({**entry, "params": step.params}, before)
         except StepRefused as refused:
             signal = {"local": False, "reason": refused.reason}
         return {
@@ -643,16 +725,21 @@ class Cleaning:
             "params": step.params,
         }
         try:
-            spec(
-                step.kind,
-                step.columns,
-                step.params,
-                list(before.columns),
-                self.outcome,
-                step.derived_from,
-            )
-            local = self._signal(entry, before)
+            if step.kind == CODE:
+                local = self._code_signal(step)
+            else:
+                spec(
+                    step.kind,
+                    step.columns,
+                    step.params,
+                    list(before.columns),
+                    self.outcome,
+                    step.derived_from,
+                )
+                local = self._signal(entry, before)
         except StepRefused as refused:
+            if refused.reason == UNAVAILABLE:  # no sandbox now: nothing was decided
+                raise
             local = {"local": False, "reason": refused.reason, "message": str(refused)}
         if local["local"] is False and local["reason"] != LEARNS_FROM_OTHER_ROWS:
             # the step cannot be applied as asked (a cast that loses cells): refused

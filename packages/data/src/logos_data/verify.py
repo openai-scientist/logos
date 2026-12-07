@@ -11,7 +11,9 @@
    approved by a person (an ``agent:`` reviewer is no person); the label lists the steps that
    learn from the data.
 3. ``rebuild``: layer 2 built again in a new process from layer 0 and the recipe has the hash
-   recorded, and the recipe has the hash recorded.
+   recorded, and the recipe has the hash recorded. A recipe with a step written as code is built
+   again by running that code again in the sandbox, never from what a run kept; such a step only
+   guarantees that it can be built again, and the label lists that as a limitation.
 4. ``rerun``: the suite run again on layer 2 finds nothing new that is not handled. A finding a
    step answered and layer 2 still shows is new too. A new finding is recorded; once classified
    or rejected it is handled.
@@ -29,9 +31,16 @@ from logos_data.cleaning import LEARNS, Cleaning, current, describe
 from logos_data.coverage import unchecked
 from logos_data.findings import CLEAR, SKIPPED
 from logos_data.impact import findings_of, signature
+from logos_data.layers import frame_sha256
 from logos_data.objects import CleanVersion, Finding, Step, Verification
-from logos_data.rebuild import RebuildError, rebuild_elsewhere, recipe_sha256
-from logos_data.steps import StepRefused, outcome_rule
+from logos_data.rebuild import RebuildError, readable_from_bytes, rebuild_elsewhere, recipe_sha256
+from logos_data.steps import CODE, StepRefused, apply_recipe, fresh, outcome_rule
+
+CODE_LIMITATION = "code_step_rebuild_only"
+CODE_LIMITATION_TEXT = (
+    "Bước do agent viết code chỉ dựng lại được: chạy lại trong sandbox ra cùng digest, "
+    "không có bảo đảm nào khác như bước trong danh mục"
+)
 
 #: Kinds that describe the outcome or a relation with it: read in phase 6, never a limitation.
 INFORMATIONAL = ("outcome_profile", "noise_reference", "outcome_association")
@@ -179,8 +188,21 @@ def verify(cleaning: Cleaning, version: CleanVersion) -> Verification:
     try:
         data = cleaning.record.raw(cleaning.version.raw_sha256)
         name = str(cleaning.version.reader_options["file_name"])
-        built = rebuild_elsewhere(data, name, version.recipe, version.outcome)
-        rebuilt = built["tier2_sha256"]
+        code = sum(1 for e in version.recipe if e["kind"] == CODE)
+        if code:
+            # the code runs only in the sandbox: layer 1 in a new process, then the recipe with
+            # every step written as code run again there
+            built = rebuild_elsewhere(data, name, [], version.outcome)
+            with fresh():
+                rebuilt = frame_sha256(
+                    apply_recipe(
+                        readable_from_bytes(data, name).frame, version.recipe, version.outcome
+                    )
+                )
+            cleaning.add_limitation(CODE_LIMITATION, CODE_LIMITATION_TEXT)
+        else:
+            built = rebuild_elsewhere(data, name, version.recipe, version.outcome)
+            rebuilt = built["tier2_sha256"]
         recipe_same = recipe_sha256(version.recipe) == version.recipe_sha256
         conditions.append(
             {
@@ -190,9 +212,10 @@ def verify(cleaning: Cleaning, version: CleanVersion) -> Verification:
                 "rebuilt_sha256": rebuilt,
                 "recipe_matches": recipe_same,
                 "tier1_matches": built["tier1_sha256"] == version.tier1_sha256,
+                **({"code_steps": code, "rebuilt_in": "sandbox"} if code else {}),
             }
         )
-    except (RebuildError, KeyError) as error:
+    except (RebuildError, StepRefused, KeyError) as error:
         conditions.append({"name": "rebuild", "holds": False, "error": str(error)})
     rerun, _new = _rerun(cleaning, version, found)
     conditions.append({"name": "rerun", **rerun})
