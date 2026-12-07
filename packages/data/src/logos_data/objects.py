@@ -249,12 +249,38 @@ class Limitation(Stored):
 
 class Document(Stored):
     """A source document of the column dictionary (a codebook, the official description, a file
-    the researcher gave), kept by the sha256 of its text."""
+    the researcher gave), kept by the sha256 of its text. ``file_sha256``: the hash of the file
+    the text was read from, when there was a file."""
 
     name: str
     source: str
     sha256: str
     text: str
+    file_sha256: str | None = None
+
+    def model_post_init(self, _context: Any) -> None:
+        if not self.id:
+            skip = {"id"} if self.file_sha256 else {"id", "file_sha256"}
+            content = self.model_dump(mode="json", exclude=skip)
+            object.__setattr__(self, "id", f"document-{digest(content)[:16]}")
+
+
+ExtractKind = Literal["column_meaning", "unit", "code", "timing", "sampling", "collection", "other"]
+
+
+class DocumentExtract(Stored):
+    """One thing a document says about the data, with the words that say it: ``quote`` is in the
+    document word for word (checked by code) and ``start`` is where. ``code``: the value of a
+    column a ``code`` entry explains."""
+
+    kind: ExtractKind
+    columns: list[str] = []
+    content: str
+    code: str | None = None
+    document: str  # the document's sha256
+    quote: str
+    start: int | None = None
+    by: str
 
 
 class ColumnMeaning(Stored):
@@ -504,6 +530,7 @@ KINDS: dict[str, type[Stored]] = {
         Run,
         Limitation,
         Document,
+        DocumentExtract,
         ColumnMeaning,
         Step,
         Branch,

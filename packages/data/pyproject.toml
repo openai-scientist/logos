@@ -17,6 +17,8 @@ dependencies = [
     "scikit-learn>=1.5",
     "ruptures>=1.1.9",
     "cleanlab>=2.9,<2.10",
+    # the text of a PDF the researcher uploads
+    "pypdf>=5",
 ]
 
 [build-system]

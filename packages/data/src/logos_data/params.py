@@ -205,6 +205,15 @@ class Params(BaseModel):
         ("rare_event", 1),
         ("sparse_levels", 1),
     )
+    # source documents (dictionary)
+    document_max_bytes: int = 10 * 1024 * 1024  # largest document file taken
+    document_read_chars: int = 4000  # most characters one read of a document gives
+    document_search_hits: int = 10  # most passages one search of a document gives
+    document_search_context: int = 200  # characters shown on each side of a found phrase
+    # a line of a document is a row of the data when it holds this many values of one row (all of
+    # them for a narrower table) and they are at least this share of its words
+    document_row_values: int = 5
+    document_row_share: float = 0.5
 
 
 #: The bounds of the integrity rules, by field: ``("min", v)`` no value below v, ``("max", v)`` no
@@ -212,6 +221,8 @@ class Params(BaseModel):
 INTEGRITY: dict[str, tuple[str, float]] = {
     "min_cell": ("min", 5),  # the small-cell rule
     "missing_model_alpha": ("max", 0.01),  # the false discovery rate of the predictor screen
+    "document_row_values": ("max", 5),  # no row of data out of a document
+    "document_row_share": ("max", 0.5),
 }
 
 
