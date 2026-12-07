@@ -540,17 +540,23 @@ class Runtime:
     ) -> None:
         try:
             await opening()
-            turn.result = Runner.run_streamed(
-                self.agent, start, hooks=self._hooks, run_config=self._config, max_turns=max_turns
-            )
-            try:
-                async for item in turn.result.stream_events():
-                    await self._translate(turn, item)
-            except Exception as exc:
-                if not turn.cancelled:
-                    turn.error = exc
-            if turn.result.run_loop_task is not None:
-                await asyncio.gather(turn.result.run_loop_task, return_exceptions=True)
+            # a turn cancelled before its run began never calls the model
+            if not turn.cancelled:
+                turn.result = Runner.run_streamed(
+                    self.agent,
+                    start,
+                    hooks=self._hooks,
+                    run_config=self._config,
+                    max_turns=max_turns,
+                )
+                try:
+                    async for item in turn.result.stream_events():
+                        await self._translate(turn, item)
+                except Exception as exc:
+                    if not turn.cancelled:
+                        turn.error = exc
+                if turn.result.run_loop_task is not None:
+                    await asyncio.gather(turn.result.run_loop_task, return_exceptions=True)
             await self._close(turn)
         except Exception as exc:  # the record itself failed: nothing more can be written
             turn.error = turn.error or exc
@@ -576,8 +582,10 @@ class Runtime:
 
     async def _close(self, turn: _Turn) -> None:
         result = turn.result
-        assert result is not None
-        interruptions = [] if turn.cancelled or turn.error else list(result.interruptions)
+        assert result is not None or turn.cancelled
+        interruptions = (
+            [] if result is None or turn.cancelled or turn.error else list(result.interruptions)
+        )
         pending = [
             Pending(item.call_id or "", item.name or "", _parsed(item.arguments))
             for item in interruptions
@@ -733,7 +741,7 @@ class Runtime:
 
         async def invoke(ctx: ToolContext[Any], arguments: str) -> str:
             turn = self._turn
-            if turn is None or turn.cancelled:
+            if turn is None:
                 return CANCELLED
             task = asyncio.ensure_future(
                 self._call(spec, schema, turn, ctx.tool_call_id, arguments)
@@ -795,6 +803,8 @@ class Runtime:
             await turn.channel.emit(event)
             return text
 
+        if turn.cancelled:  # called after the cancel: it never runs, and the record counts it
+            return await finish("refused", CANCELLED)
         if labels.reads_outcome and not await _settled(self.seal.decided()):
             await turn.channel.emit(
                 {**self._base(turn, ev.SEAL_BLOCKED), **call, "summary": ev.SEAL_BLOCKED_TEXT}

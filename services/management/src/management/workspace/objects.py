@@ -98,19 +98,22 @@ async def latest_version(db: AsyncSession, study_id: UUID, object_id: str) -> in
 
 
 async def lookup(db: AsyncSession, study_id: UUID, object_id: str) -> dict[str, Any] | None:
-    """The latest version of an object: its kind, version and ``based_on``."""
-    version = await latest_version(db, study_id, object_id)
-    if version is None:
-        return None
-    row = await creation(db, study_id, object_id, version)
-    return {
-        "id": object_id,
-        "kind": row.object_kind,
-        "version": version,
-        "based_on": row.based_on,
-        "workspace_id": str(row.workspace_id),
-        "labels": row.labels,
-    }
+    """The current version of an object, the latest approved or committed one: its kind,
+    version and ``based_on``. None when no version is official: a draft or a proposal is not
+    yet evidence of anything."""
+    latest = await latest_version(db, study_id, object_id) or 0
+    for version in range(latest, 0, -1):
+        if await status_of(db, study_id, object_id, version) in OFFICIAL:
+            row = await creation(db, study_id, object_id, version)
+            return {
+                "id": object_id,
+                "kind": row.object_kind,
+                "version": version,
+                "based_on": row.based_on,
+                "workspace_id": str(row.workspace_id),
+                "labels": row.labels,
+            }
+    return None
 
 
 async def _inherited_labels(
@@ -245,7 +248,10 @@ async def _became_official(
                 payload={"by": new_ref},
             )
     pinned = await db.scalars(
-        select(WorkspaceInput).where(
+        select(WorkspaceInput)
+        .join(Workspace, Workspace.id == WorkspaceInput.workspace_id)
+        .where(
+            Workspace.project_id == study_id,
             WorkspaceInput.object_id == object_id,
             WorkspaceInput.version < version,
             WorkspaceInput.unpinned_at.is_(None),
@@ -275,7 +281,8 @@ async def _became_official(
 async def _mark_stale(
     db: AsyncSession, study_id: UUID, upstream: list[tuple[str, int]], cause: dict[str, Any]
 ) -> None:
-    """Every object built on ``upstream``, and on those in turn, gets one stale record."""
+    """Every object built on ``upstream``, and on those in turn, gets one stale record for each
+    object whose newer version ``cause`` is: an input replaced again marks nothing twice."""
     built = list(
         await db.scalars(
             select(StudyRecord).where(
@@ -286,6 +293,11 @@ async def _mark_stale(
         )
     )
     creations = [r for r in built if r.based_on]
+    marked = {
+        (r.object_id, r.version, (r.payload.get("by") or {}).get("id"))
+        for r in built
+        if r.kind == "object.stale"
+    }
     seen: set[tuple[str, int]] = set()
     frontier = set(upstream)
     while frontier:
@@ -297,6 +309,8 @@ async def _mark_stale(
             if any((b.get("id"), b.get("version")) in frontier for b in row.based_on):
                 seen.add(key)
                 reached.add(key)
+                if (*key, cause.get("id")) in marked:
+                    continue  # already stale for this input; what is built on it is still read
                 await append_record(
                     db,
                     row.workspace_id,
@@ -393,6 +407,18 @@ async def unpin_input(
         actor_user_id=actor_user_id,
         refs=[ref(None, item.object_id, item.version)],
     )
+
+
+async def labelled(db: AsyncSession, workspace_id: UUID, label: str) -> bool:
+    """Whether an object of the Workspace, at any version, carries ``label``."""
+    rows = await db.scalars(
+        select(StudyRecord.labels).where(
+            StudyRecord.workspace_id == workspace_id,
+            StudyRecord.object_id.is_not(None),
+            StudyRecord.kind.like("object.%"),
+        )
+    )
+    return any(label in labels for labels in rows)
 
 
 async def active_inputs(db: AsyncSession, workspace_id: UUID) -> list[WorkspaceInput]:
