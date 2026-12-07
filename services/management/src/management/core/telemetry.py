@@ -70,6 +70,22 @@ CATALOGUE: dict[str, EventSpec] = {
     "research.run.completed": _spec("info", "research run completed", "api"),
     "research.run.failed": _spec("error", "research run failed", "api"),
     "provider.request.failed": _spec("warning", "provider request failed", "provider"),
+    "agent.turn.completed": _spec(
+        "info",
+        "agent turn completed",
+        "api",
+        "model",
+        "role",
+        "requests",
+        "input_tokens",
+        "output_tokens",
+        "cached_tokens",
+        "reasoning_tokens",
+        "model_ms",
+        "tool_ms",
+        "first_token_ms",
+        "tokens_per_s",
+    ),
 }
 # Periodic samples feed metrics, not the log feed.
 SAMPLE_EVENT_TYPES = frozenset({"resource.sampled"})
