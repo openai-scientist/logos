@@ -1,0 +1,161 @@
+"""Work of a data Workspace, in this process.
+
+An operation reads the Workspace's core record from the Study Record, runs the core in a thread
+and writes what the core appended, holding the Workspace's lock so two operations never
+interleave. Light operations run while the request waits (``run``); heavy ones (the suite, a
+preview, a comparison, a verify) are jobs (``submit``): the route answers with the job's id, and
+the job writes ``job.queued`` then ``job.finished`` or ``job.failed`` (with its result) to the
+Study Record, which is where its state is read. A job still running when the process stops stays
+queued: nothing runs it again by itself.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from typing import Any
+from uuid import UUID, uuid4
+
+from logos_data.cleaning import CleaningError
+from logos_data.layers import ReadError
+from logos_data.rebuild import RebuildError
+from logos_data.seal import NotSealed, SealBroken, SealError
+from logos_data.steps import StepRefused
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from management.core.errors import APIError
+from management.workspace.data.store import Actor, WorkspaceRecord, flush, load
+from management.workspace.models import StudyRecord, Workspace
+from management.workspace.record import append_record, study_reads, study_writes
+
+logger = logging.getLogger("management.workspace.data")
+
+QUEUED, FINISHED, FAILED = "job.queued", "job.finished", "job.failed"
+#: Errors whose message the core writes from its own words and counts, never from a cell.
+KNOWN = (
+    CleaningError,
+    StepRefused,
+    SealError,
+    NotSealed,
+    SealBroken,
+    ReadError,
+    RebuildError,
+    KeyError,
+)
+
+Work = Callable[[WorkspaceRecord], Any]
+
+
+def _message(error: BaseException) -> str:
+    if isinstance(error, KeyError):
+        return f"no column {error.args[0]}" if error.args else "no such column"
+    return str(error)
+
+
+def refusal(error: BaseException) -> APIError:
+    """The API's answer to a refusal of the core."""
+    if isinstance(error, NotSealed):
+        return APIError(409, "NOT_SEALED", _message(error))
+    if isinstance(error, StepRefused):
+        return APIError(422, "STEP_REFUSED", _message(error), reason=error.reason)
+    return APIError(409, "DATA_REFUSED", _message(error))
+
+
+@dataclass
+class DataJobs:
+    tasks: dict[str, asyncio.Task] = field(default_factory=dict)
+    locks: dict[UUID, asyncio.Lock] = field(default_factory=dict)
+
+    def _lock(self, workspace_id: UUID) -> asyncio.Lock:
+        return self.locks.setdefault(workspace_id, asyncio.Lock())
+
+    async def run(self, app_state, workspace_id: UUID, work: Work, actor: Actor) -> Any:
+        """``work`` on the Workspace's core record; what it appended is written before this
+        returns. A refusal of the core is raised as is."""
+        async with self._lock(workspace_id):
+            async with study_reads(app_state) as db:
+                workspace = await db.get(Workspace, workspace_id)
+                record = await load(db, app_state.file_store, workspace)
+            result = await asyncio.to_thread(work, record)
+            async with study_writes(app_state) as db:
+                workspace = await db.get(Workspace, workspace_id)
+                await flush(db, workspace, record, actor)
+            return result
+
+    async def submit(
+        self, app_state, workspace_id: UUID, kind: str, work: Work, actor: Actor
+    ) -> str:
+        job_id = str(uuid4())
+        async with study_writes(app_state) as db:
+            await _job_record(db, workspace_id, QUEUED, job_id, kind, actor, {})
+        task = asyncio.create_task(self._job(app_state, workspace_id, job_id, kind, work, actor))
+        self.tasks[job_id] = task
+        task.add_done_callback(lambda _: self.tasks.pop(job_id, None))
+        return job_id
+
+    async def _job(self, app_state, workspace_id, job_id, kind, work, actor) -> None:
+        try:
+            result = await self.run(app_state, workspace_id, work, actor)
+            state, extra = FINISHED, {"result": result}
+        except KNOWN as error:
+            state, extra = FAILED, {"error": _message(error)}
+        except Exception as error:  # the message may quote data: only its type is kept
+            logger.warning("data job failed: %s", type(error).__name__)
+            state, extra = FAILED, {"error": type(error).__name__}
+        async with study_writes(app_state) as db:
+            await _job_record(db, workspace_id, state, job_id, kind, actor, extra)
+
+    async def settle(self) -> None:
+        """Wait for every job running in this process (tests)."""
+        while self.tasks:
+            await asyncio.gather(*list(self.tasks.values()), return_exceptions=True)
+
+
+SUMMARIES = {QUEUED: "đã xếp hàng", FINISHED: "đã xong", FAILED: "không thành"}
+
+
+async def _job_record(db, workspace_id, state, job_id, kind, actor: Actor, extra) -> None:
+    await append_record(
+        db,
+        workspace_id,
+        kind=state,
+        payload={
+            "summary": f"Việc {kind}: {SUMMARIES[state]}.",
+            "job_id": job_id,
+            "job": kind,
+            **extra,
+        },
+        actor_kind=actor.kind,
+        actor_user_id=actor.user_id,
+        actor_label=actor.label,
+    )
+
+
+async def job_state(db: AsyncSession, workspace_id: UUID, job_id: str) -> dict[str, Any] | None:
+    rows = await db.scalars(
+        select(StudyRecord)
+        .where(StudyRecord.workspace_id == workspace_id, StudyRecord.kind.like("job.%"))
+        .order_by(StudyRecord.seq.asc())
+    )
+    mine = [r for r in rows if (r.payload or {}).get("job_id") == job_id]
+    if not mine:
+        return None
+    last = mine[-1].payload
+    status = {QUEUED: "queued", FINISHED: "finished", FAILED: "failed"}[mine[-1].kind]
+    return {
+        "id": job_id,
+        "kind": last.get("job"),
+        "status": status,
+        "result": last.get("result"),
+        "error": last.get("error"),
+    }
+
+
+def jobs_of(app_state) -> DataJobs:
+    jobs = getattr(app_state, "workspace_data_jobs", None)
+    if jobs is None:
+        jobs = app_state.workspace_data_jobs = DataJobs()
+    return jobs

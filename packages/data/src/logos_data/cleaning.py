@@ -1,0 +1,640 @@
+"""Phase 5 on one data version: from findings to a clean version that can be explained.
+
+``Cleaning`` holds the study record, the data version, its seal and its outcome. A step is
+proposed (with the findings it answers and why), previewed (its measured effect on the
+exploration rows when the content is sealed, and the row-locality signal), then approved or
+rejected by a person. The row-locality test is a signal, not a gate: a step that learns from
+other rows is approved like any other, labelled "học từ dữ liệu" with the part of the data it
+learnt from, and hands the design stage an informational constraint "learn inside the fold"; the
+clean label lists it. Every change of state is a new entry based on the
+one before; nothing is rewritten.
+
+Layer 2 of a branch is layer 1 plus the recipe of the branch: the approved steps in order. Each
+recipe is a ``CleanVersion`` whose identifier is the hash of layer 1's hash, the recipe and the
+suite version. A branch starts from a version when a finding has more than one reasonable answer
+(999 as missing, or as "never contacted"); both are valid versions. ``compare`` answers four
+questions about two versions: which steps differ, how much they change, why, and who approved.
+
+Findings are revised the same way: classified (error, signal) with a reason, or rejected with
+evidence computed by code in the record, after which the rejected finding stays readable. A
+finding the agent adds needs such evidence too."""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass
+from typing import Any
+
+import pandas as pd
+
+from logos_data.coverage import coverage, suite_checks
+from logos_data.impact import finding_change, findings_of, frame_change, impact
+from logos_data.layers import frame_sha256
+from logos_data.mislabels import LabelIssues, label_issues
+from logos_data.objects import (
+    Branch,
+    CleanVersion,
+    Constraint,
+    Coverage,
+    DatasetVersion,
+    Evidence,
+    Finding,
+    Seal,
+    Status,
+    Step,
+    Stored,
+)
+from logos_data.params import SUITE_VERSION, Params
+from logos_data.profile import view_of
+from logos_data.rebuild import recipe_sha256, tier1
+from logos_data.record import StudyRecord
+from logos_data.seal import SealGate, confirmation_mask
+from logos_data.steps import StepRefused, apply_recipe, locality, spec
+
+MAIN = "main"
+LEARNS = "học từ dữ liệu"
+LEARNS_FROM_OTHER_ROWS = "learns_from_other_rows"
+AGENT_CHECK_VERSION = "agent"
+
+
+class CleaningError(ValueError):
+    """The request does not fit the state of the record."""
+
+
+@dataclass
+class Review:
+    """What a review left: the step in its new state, the clean version it made (approved) and the
+    constraint it handed on (approved while learning from other rows)."""
+
+    step: Step
+    version: CleanVersion | None = None
+    constraint: Constraint | None = None
+
+
+def _next(item: Stored, **changes: Any) -> Any:
+    """A new version of ``item`` with ``changes``, based on it."""
+    content = item.model_dump(exclude={"id"})
+    content.update(changes)
+    content["version"] = item.version + 1
+    content["based_on"] = [*item.based_on, item.id, *changes.pop("_also", [])]
+    content.pop("_also", None)
+    return type(item)(**content)
+
+
+def current(items: list[Any]) -> list[Any]:
+    """The latest version of each lineage: the items no other item is based on."""
+    replaced = {i for item in items for i in item.based_on}
+    return [item for item in items if item.id not in replaced]
+
+
+def describe(entry: dict[str, Any]) -> str:
+    params = json.dumps(entry.get("params", {}), sort_keys=True, ensure_ascii=False)
+    return f"{entry['kind']}({', '.join(entry['columns'])}; {params})"
+
+
+class Cleaning:
+    def __init__(
+        self,
+        record: StudyRecord,
+        version: DatasetVersion | str,
+        *,
+        outcome: str | None = None,
+        p: Params | None = None,
+    ) -> None:
+        self.record = record
+        if isinstance(version, str):
+            found = [v for v in record.items(DatasetVersion) if v.id == version]
+            if not found:
+                raise CleaningError(f"no data version {version}")
+            version = found[0]  # type: ignore[assignment]
+        self.version: DatasetVersion = version  # type: ignore[assignment]
+        self.p = p or Params()
+        self.ingested = tier1(record, self.version)
+        self.outcome = outcome if outcome is not None else self._declared_outcome()
+        if self.outcome is not None and self.outcome not in self.frame.columns:
+            raise CleaningError(f"no column {self.outcome}")
+        sealed = [
+            s
+            for s in record.items(Seal)
+            if s.raw_sha256 == self.version.raw_sha256  # type: ignore[attr-defined]
+            or s.tier1_sha256 == self.version.tier1_sha256  # type: ignore[attr-defined]
+        ]
+        self.seal: Seal | None = sealed[0] if sealed else None  # type: ignore[assignment]
+
+    # ---- the tables ------------------------------------------------------------------------
+
+    @property
+    def frame(self) -> pd.DataFrame:
+        return self.ingested.frame
+
+    def _declared_outcome(self) -> str | None:
+        for c in self.record.items(Constraint):
+            if c.kind == "outcome" and self.version.id in c.based_on:  # type: ignore[attr-defined]
+                return c.columns[0]  # type: ignore[attr-defined]
+        return None
+
+    def exploration(self, frame: pd.DataFrame) -> pd.DataFrame:
+        """The rows of ``frame`` (a layer 2 of this version) in the exploration part, or all of
+        them with no seal. The part is found from row positions alone: no outcome is read."""
+        if self.seal is None:
+            return frame
+        s = self.seal
+        confirm = confirmation_mask(self.frame, s.method, s.fraction, s.seed, s.columns)
+        kept = self.frame.index[~confirm]
+        return frame.loc[frame.index.isin(kept)]
+
+    def tier2(self, version: CleanVersion) -> pd.DataFrame:
+        return apply_recipe(self.frame, version.recipe, version.outcome)
+
+    # ---- findings --------------------------------------------------------------------------
+
+    def _append(self, item: Stored) -> Stored:
+        if not any(i.id == item.id for i in self.record.items(type(item))):
+            self.record.append(item)
+        return item
+
+    def findings(self) -> list[Finding]:
+        """The latest version of every finding of this data version, rejected ones included."""
+        own = [f for f in self.record.items(Finding) if self.version.id in f.based_on]
+        return current(own)  # type: ignore[arg-type]
+
+    def finding(self, finding_id: str) -> Finding:
+        """The latest version of a finding of this data version or of one of its clean versions
+        (what verify found running the suite again on layer 2)."""
+        roots = {self.version.id, *(v.id for v in self.versions())}
+        own = [f for f in self.record.items(Finding) if roots & set(f.based_on)]
+        for f in current(own):  # type: ignore[arg-type]
+            if f.id == finding_id or finding_id in f.based_on:
+                return f
+        raise CleaningError(f"no finding {finding_id}")
+
+    def classify(self, finding_id: str, status: Status, reason: str, by: str) -> Finding:
+        """A new version of the finding with ``status`` (error, signal or unknown) and why."""
+        if not reason.strip():
+            raise CleaningError("a classification needs a reason")
+        old = self.finding(finding_id)
+        if old.source == "rejected":
+            raise CleaningError("this finding was rejected")
+        return self._append(_next(old, status=status, reason=f"{by}: {reason}"))  # type: ignore[return-value]
+
+    def _evidence(self, evidence_id: str) -> Evidence:
+        for e in self.record.items(Evidence):
+            if e.id == evidence_id:
+                return e  # type: ignore[return-value]
+        raise CleaningError(f"no evidence {evidence_id} in the study record")
+
+    def add_evidence(self, code: str, result: dict[str, Any], author: str) -> Evidence:
+        """Record what a computation returned (numbers, never rows)."""
+        if not code.strip():
+            raise CleaningError("evidence needs the code that computed it")
+        return self._append(  # type: ignore[return-value]
+            Evidence(code=code, result=result, author=author, based_on=[self.version.id])
+        )
+
+    def reject_finding(self, finding_id: str, evidence_id: str, reason: str, by: str) -> Finding:
+        """Reject a finding of the library, with evidence computed by code: a new version whose
+        source is ``rejected``. The finding before stays in the record and in ``findings``."""
+        evidence = self._evidence(evidence_id)
+        old = self.finding(finding_id)
+        if old.source == "rejected":
+            raise CleaningError("this finding is already rejected")
+        revised = _next(old, source="rejected", reason=f"{by}: {reason}", _also=[evidence.id])
+        return self._append(revised)  # type: ignore[return-value]
+
+    def add_finding(
+        self,
+        *,
+        name: str,
+        kind: str,
+        columns: list[str],
+        evidence_id: str,
+        counts: dict[str, Any] | None = None,
+        statistics: dict[str, Any] | None = None,
+        reads_outcome: bool = False,
+    ) -> Finding:
+        """A finding of the agent, backed by evidence in the record."""
+        evidence = self._evidence(evidence_id)
+        absent = [c for c in columns if c not in self.frame.columns]
+        if absent:
+            raise CleaningError(f"no column {absent[0]}")
+        finding = Finding(
+            check=f"agent:{name}",
+            check_version=AGENT_CHECK_VERSION,
+            kind=kind,
+            columns=columns,
+            counts=counts or {},
+            statistics=statistics or {},
+            source="agent",
+            reads_outcome=reads_outcome,
+            based_on=[self.version.id, evidence.id],
+        )
+        return self._append(finding)  # type: ignore[return-value]
+
+    def find_label_issues(self) -> LabelIssues:
+        """Confident learning on the exploration rows (raises ``NotSealed`` before a seal); the
+        finding, a signal, is recorded. No row is dropped."""
+        view = view_of(self.ingested, self.outcome, self.p.max_levels)
+        gate = SealGate(self.frame, self.seal, self.record)
+        found = label_issues(view, gate, self.version, self.p)
+        self._append(found.finding)
+        return found
+
+    def coverage(self) -> Coverage:
+        findings = self.findings()
+        ran = suite_checks() if any(f.source == "library" for f in findings) else set()
+        card = coverage(
+            findings,
+            target=self.version.id,
+            suite_version=SUITE_VERSION,
+            ran=ran,
+            outcome=self.outcome,
+        )
+        return self._append(card)  # type: ignore[return-value]
+
+    # ---- steps -----------------------------------------------------------------------------
+
+    def steps(self) -> list[Step]:
+        """The latest state of every step of this data version."""
+        own = [s for s in self.record.items(Step) if self.version.id in s.based_on]
+        return current(own)  # type: ignore[arg-type]
+
+    def step(self, step_id: str) -> Step:
+        for s in self.steps():
+            if s.id == step_id or step_id in s.based_on:
+                return s
+        raise CleaningError(f"no step {step_id}")
+
+    def _branch(self, name: str) -> Branch | None:
+        for b in self.record.items(Branch):
+            if b.name == name and self.version.id in b.based_on:  # type: ignore[attr-defined]
+                return b  # type: ignore[return-value]
+        return None
+
+    def branches(self) -> list[Branch]:
+        return [b for b in self.record.items(Branch) if self.version.id in b.based_on]  # type: ignore[misc]
+
+    def _parent(self, branch: str) -> CleanVersion | None:
+        if branch == MAIN:
+            return None
+        b = self._branch(branch)
+        if b is None:
+            raise CleaningError(f"no branch {branch}")
+        for v in self.record.items(CleanVersion):
+            if v.id == b.parent:
+                return v  # type: ignore[return-value]
+        return None
+
+    def _approved(self, branch: str) -> list[Step]:
+        """The approved steps of ``branch``, in the order they were approved."""
+        live = {s.id for s in self.steps() if s.state == "approved" and s.branch == branch}
+        return [s for s in self.record.items(Step) if s.id in live]  # type: ignore[misc]
+
+    def recipe(self, branch: str = MAIN) -> list[dict[str, Any]]:
+        parent = self._parent(branch)
+        own = self._approved(branch)
+        replaced = {s.replaces for s in own if s.replaces}
+        entries = [e for e in (parent.recipe if parent else []) if e["step"] not in replaced]
+        entries += [
+            {
+                "step": s.id,
+                "kind": s.kind,
+                "step_class": s.step_class,
+                "columns": list(s.columns),
+                "params": dict(s.params),
+            }
+            for s in own
+        ]
+        return entries
+
+    def rejected(self, branch: str = MAIN) -> list[dict[str, Any]]:
+        """The steps rejected on ``branch`` and on the branches it started from, with why."""
+        out: list[dict[str, Any]] = []
+        b = self._branch(branch) if branch != MAIN else None
+        if b is not None:
+            parent = self.clean_version(b.parent)
+            out += self.rejected(parent.branch)
+        return out + [
+            {"step": s.id, "kind": s.kind, "columns": list(s.columns), "reason": s.review_reason}
+            for s in self.steps()
+            if s.state == "rejected" and s.branch == branch
+        ]
+
+    def head(self, branch: str = MAIN) -> CleanVersion:
+        """The clean version of ``branch`` now, recorded when it is new."""
+        recipe = self.recipe(branch)
+        sha = recipe_sha256(recipe)
+        known = list(self.record.items(CleanVersion))
+        for v in known:
+            same = v.recipe_sha256 == sha and v.tier1_sha256 == self.version.tier1_sha256  # type: ignore[attr-defined]
+            if same and v.suite_version == SUITE_VERSION:  # type: ignore[attr-defined]
+                return v  # type: ignore[return-value]
+        clean = apply_recipe(self.frame, recipe, self.outcome)
+        b = self._branch(branch)
+        version = CleanVersion(
+            dataset_version=self.version.id,
+            tier1_sha256=self.version.tier1_sha256,
+            recipe=recipe,
+            recipe_sha256=sha,
+            suite_version=SUITE_VERSION,
+            tier2_sha256=frame_sha256(clean),
+            number=1 + sum(1 for v in known if v.dataset_version == self.version.id),  # type: ignore[attr-defined]
+            branch=branch,
+            outcome=self.outcome,
+            rows=len(clean),
+            columns=clean.shape[1],
+            based_on=[self.version.id, *([b.id] if b else []), *(e["step"] for e in recipe)],
+        )
+        return self._append(version)  # type: ignore[return-value]
+
+    def clean_version(self, version_id: str) -> CleanVersion:
+        for v in self.record.items(CleanVersion):
+            if v.id == version_id:
+                return v  # type: ignore[return-value]
+        raise CleaningError(f"no clean version {version_id}")
+
+    def versions(self) -> list[CleanVersion]:
+        return [
+            v  # type: ignore[misc]
+            for v in self.record.items(CleanVersion)
+            if v.dataset_version == self.version.id  # type: ignore[attr-defined]
+        ]
+
+    def propose(
+        self,
+        kind: str,
+        columns: list[str] | None = None,
+        params: dict[str, Any] | None = None,
+        *,
+        reason: str,
+        by: str,
+        findings: list[str] | None = None,
+        derived_from: list[str] | None = None,
+        branch: str = MAIN,
+        replaces: str | None = None,
+    ) -> Step:
+        """Record a proposed step. Refused at once (``StepRefused``, ``OutcomeUsed``) when it is
+        not in the catalogue, names no column of the table, or is chosen by the outcome."""
+        if branch != MAIN and self._branch(branch) is None:
+            raise CleaningError(f"no branch {branch}")
+        head = self.head(branch)
+        frame = apply_recipe(self.frame, head.recipe, self.outcome)
+        names = [str(c) for c in frame.columns]
+        columns = list(columns or [])
+        if kind == "drop_duplicates" and not columns:
+            columns = [c for c in names if c != self.outcome]
+        step_class, params = spec(kind, columns, params, names, self.outcome, derived_from)
+        answered = [self.finding(f).id for f in (findings or [])]
+        if replaces is not None:
+            replaces = self.step(replaces).id
+        step = Step(
+            kind=kind,
+            step_class=step_class,
+            columns=columns,
+            params=params,
+            derived_from=list(derived_from or []),
+            findings=answered,
+            reason=reason,
+            proposed_by=by,
+            branch=branch,
+            replaces=replaces,
+            based_on=[self.version.id, head.id, *answered],
+        )
+        return self._append(step)  # type: ignore[return-value]
+
+    def _frames(self, step: Step) -> tuple[pd.DataFrame, pd.DataFrame]:
+        """The exploration rows of the branch's layer 2 before and after ``step``."""
+        recipe = self.recipe(step.branch)
+        before = apply_recipe(self.frame, recipe, self.outcome)
+        entry = {"kind": step.kind, "step_class": step.step_class, "columns": step.columns}
+        after_recipe = [e for e in recipe if e["step"] != step.replaces]
+        after = apply_recipe(
+            self.frame, [*after_recipe, {**entry, "params": step.params}], self.outcome
+        )
+        return self.exploration(before), self.exploration(after)
+
+    def preview(self, step_id: str) -> dict[str, Any]:
+        """The measured effect of the step on the exploration rows (all rows with no seal)."""
+        step = self.step(step_id)
+        before, after = self._frames(step)
+        entry = {"kind": step.kind, "step_class": step.step_class, "columns": step.columns}
+        try:
+            seed = self.seal.seed if self.seal is not None else 0
+            signal = locality({**entry, "params": step.params}, before, self.outcome, seed=seed)
+        except StepRefused as refused:
+            signal = {"local": False, "reason": refused.reason}
+        return {
+            "step": step.id,
+            "locality": signal,
+            "part": "exploration"
+            if self.seal is not None and self.seal.method != "none"
+            else "all",
+            **impact(
+                before,
+                after,
+                version=self.version,
+                readable=self.ingested.readable,
+                outcome=self.outcome,
+                columns=step.columns,
+                p=self.p,
+            ),
+        }
+
+    def approve(self, step_id: str, reviewer: str, reason: str | None = None) -> Review:
+        step = self.step(step_id)
+        if step.state != "proposed":
+            raise CleaningError(f"this step is {step.state}, not proposed")
+        before = self.exploration(apply_recipe(self.frame, self.recipe(step.branch), self.outcome))
+        entry = {
+            "kind": step.kind,
+            "step_class": step.step_class,
+            "columns": step.columns,
+            "params": step.params,
+        }
+        try:
+            spec(
+                step.kind,
+                step.columns,
+                step.params,
+                list(before.columns),
+                self.outcome,
+                step.derived_from,
+            )
+            seed = self.seal.seed if self.seal is not None else 0
+            local = locality(entry, before, self.outcome, seed=seed)
+        except StepRefused as refused:
+            local = {"local": False, "reason": refused.reason, "message": str(refused)}
+        if local["local"] is False and local["reason"] != LEARNS_FROM_OTHER_ROWS:
+            # the step cannot be applied as asked (a cast that loses cells): refused
+            rejected = _next(
+                step,
+                state="rejected",
+                reviewer=reviewer,
+                review_reason=local["reason"],
+                locality=local,
+            )
+            self._append(rejected)
+            return Review(rejected, None, None)
+        if local["local"] is False:
+            # the test is a signal, not a gate: the step is approved by the person who reviews
+            # it, labelled as learning from the data with the part it learnt from, and the
+            # design stage is told it should learn inside the fold
+            local = {**local, "label": LEARNS, "learned_from": "all"}
+        approved = _next(
+            step, state="approved", reviewer=reviewer, review_reason=reason, locality=local
+        )
+        self._append(approved)
+        constraint = None
+        if local["local"] is False:
+            constraint = Constraint(
+                kind="learn_in_fold",
+                columns=list(step.columns),
+                value={
+                    "step": step.kind,
+                    "params": step.params,
+                    "learned_from": local["learned_from"],
+                    "binding": False,
+                },
+                based_on=[approved.id],
+            )
+            self._append(constraint)
+        if step.replaces is not None:
+            old = self.step(step.replaces)
+            if old.branch == step.branch and old.state == "approved":
+                # by the step that replaces it in its reason: a link in based_on would read the
+                # replacing step as an older state of this one
+                replaced = _next(
+                    old, state="superseded", review_reason=f"replaced by {approved.id}"
+                )
+                self._append(replaced)
+        return Review(approved, self.head(step.branch), constraint)
+
+    def reject(self, step_id: str, reviewer: str, reason: str) -> Step:
+        step = self.step(step_id)
+        if step.state != "proposed":
+            raise CleaningError(f"this step is {step.state}, not proposed")
+        if not reason.strip():
+            raise CleaningError("a rejection needs a reason")
+        return self._append(  # type: ignore[return-value]
+            _next(step, state="rejected", reviewer=reviewer, review_reason=reason)
+        )
+
+    def branch(
+        self,
+        name: str,
+        *,
+        reason: str,
+        by: str,
+        finding: str | None = None,
+        start: str = MAIN,
+    ) -> Branch:
+        """A new branch from the version of ``start`` now."""
+        if name == MAIN or self._branch(name) is not None:
+            raise CleaningError(f"a branch {name} exists")
+        parent = self.head(start)
+        answered = self.finding(finding).id if finding else None
+        b = Branch(
+            name=name,
+            parent=parent.id,
+            finding=answered,
+            reason=reason,
+            author=by,
+            based_on=[self.version.id, parent.id, *([answered] if answered else [])],
+        )
+        return self._append(b)  # type: ignore[return-value]
+
+    # ---- comparing two versions ------------------------------------------------------------
+
+    def _approved_step(self, step_id: str) -> Step:
+        for s in self.record.items(Step):
+            if s.id == step_id:
+                return s  # type: ignore[return-value]
+        raise CleaningError(f"no step {step_id}")
+
+    def compare(self, a_id: str, b_id: str) -> dict[str, Any]:
+        """Four answers about versions ``a`` and ``b``: which steps differ, their effect (rows,
+        cells, findings, on the exploration rows), why (the findings and reasons), who approved."""
+        a, b = self.clean_version(a_id), self.clean_version(b_id)
+        in_a = {e["step"]: e for e in a.recipe}
+        in_b = {e["step"]: e for e in b.recipe}
+        only = {
+            "a": [in_a[s] for s in in_a if s not in in_b],
+            "b": [in_b[s] for s in in_b if s not in in_a],
+        }
+        frame_a, frame_b = self.exploration(self.tier2(a)), self.exploration(self.tier2(b))
+        change = frame_change(frame_a, frame_b, self.outcome)
+        readable = self.ingested.readable
+        found = finding_change(
+            findings_of(frame_a, self.version, readable, self.outcome, self.p),
+            findings_of(frame_b, self.version, readable, self.outcome, self.p),
+        )
+        why, who = [], []
+        for side, entries in only.items():
+            for entry in entries:
+                step = self._approved_step(entry["step"])
+                answered = []
+                for fid in step.findings:
+                    f = next((x for x in self.record.items(Finding) if x.id == fid), None)
+                    if f is not None:
+                        answered.append(
+                            {"id": fid, "check": f.check, "kind": f.kind, "columns": f.columns}
+                        )  # type: ignore[attr-defined]
+                why.append(
+                    {"side": side, "step": step.id, "findings": answered, "reason": step.reason}
+                )
+                who.append(
+                    {
+                        "side": side,
+                        "step": step.id,
+                        "proposed_by": step.proposed_by,
+                        "reviewer": step.reviewer,
+                        "review_reason": step.review_reason,
+                    }
+                )
+        answers = {
+            "steps": {k: [describe(e) for e in v] for k, v in only.items()},
+            "impact": {**change, "findings": found},
+            "why": why,
+            "who": who,
+        }
+        return {"a": a.id, "b": b.id, **answers, "text": _text(a, b, answers)}
+
+
+def _sides(a: CleanVersion, b: CleanVersion) -> dict[str, str]:
+    return {"a": f"v{a.number} ({a.branch})", "b": f"v{b.number} ({b.branch})"}
+
+
+def _text(a: CleanVersion, b: CleanVersion, answers: dict[str, Any]) -> list[str]:
+    names = _sides(a, b)
+    steps = "; ".join(
+        f"chỉ ở {names[k]}: {', '.join(v) or 'không có'}" for k, v in answers["steps"].items()
+    )
+    impact = answers["impact"]
+    gone = ", ".join(f"{f['check']}/{f['kind']}" for f in impact["findings"]["gone"]) or "không"
+    new = ", ".join(f"{f['check']}/{f['kind']}" for f in impact["findings"]["new"]) or "không"
+    reasons = (
+        "; ".join(
+            f"{w['step']}: Finding "
+            + (", ".join(f"{x['check']}/{x['kind']}" for x in w["findings"]) or "không có")
+            + f", lý do: {w['reason']}"
+            for w in answers["why"]
+        )
+        or "không có bước khác nhau"
+    )
+    people = (
+        "; ".join(
+            f"{w['step']}: {w['reviewer']} duyệt"
+            + (f" ({w['review_reason']})" if w["review_reason"] else "")
+            for w in answers["who"]
+        )
+        or "không có bước khác nhau"
+    )
+    return [
+        f"Khác bước nào: {steps}.",
+        f"Tác động: {impact['rows_changed']} dòng, {impact['cells_changed']} ô khác; "
+        f"{impact['rows_dropped'] + impact['rows_added']} dòng chỉ có ở một bản; "
+        f"cột chỉ ở {names['a']}: {', '.join(impact['columns_removed']) or 'không'}, "
+        f"chỉ ở {names['b']}: {', '.join(impact['columns_added']) or 'không'}; "
+        f"Finding có ở {names['a']} mà không ở {names['b']}: {gone}; ngược lại: {new}.",
+        f"Vì sao: {reasons}.",
+        f"Ai duyệt: {people}.",
+    ]

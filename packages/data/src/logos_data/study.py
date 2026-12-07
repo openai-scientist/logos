@@ -1,7 +1,7 @@
 """``check``: one file through the data core, as a library call.
 
 It reads the file into layers 0 and 1, profiles it without its outcome, applies the seal the
-researcher states (one per data version: a different one is refused), runs check suite 1.0 and
+researcher states (one per data version: a different one is refused), runs check suite 1.1 and
 appends the data version, the columns, the seal, every look, the findings and the constraints to
 the study record. Without a seal the checks that read the outcome are recorded as skipped;
 ``summary`` gives the recommended seal and what was found as text."""

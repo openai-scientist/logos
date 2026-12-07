@@ -34,6 +34,7 @@ from sqlalchemy import select
 
 from management.core.errors import APIError
 from management.workspace import objects
+from management.workspace.data.tools import data_toolkit
 from management.workspace.models import AgentSession, StudyRecord, Workspace
 from management.workspace.record import append_record, hub_of, study_reads, study_writes
 
@@ -45,6 +46,8 @@ INSTRUCTIONS = (
     "the researcher's language."
 )
 SEAL = "seal.decided"
+#: The tools of each Workspace kind, unless app.state sets its own.
+DEFAULT_TOOLKITS = {"data": data_toolkit}
 
 
 @dataclass
@@ -200,7 +203,7 @@ def build_runtime(app_state, workspace: Workspace, session: AgentSession, user_i
         role=str(role),
         model=getattr(model, "model", None) or type(model).__name__,
     )
-    toolkits = getattr(app_state, "workspace_toolkits", None) or {}
+    toolkits = getattr(app_state, "workspace_toolkits", None) or DEFAULT_TOOLKITS
     kit = toolkits.get(workspace.kind)
     tools = [read_input_tool(context), *(kit(context) if kit else [])]
     return Runtime(

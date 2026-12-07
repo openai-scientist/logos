@@ -26,6 +26,7 @@ from management.core.sessions import (
 )
 from management.db.session import get_db
 from management.workspace import objects
+from management.workspace.data.routes import router as data_router
 from management.workspace.models import (
     AgentSession,
     StudyRecord,
@@ -45,6 +46,7 @@ from management.workspace.turns import build_runtime, turns_of
 logger = logging.getLogger("management.workspace")
 
 router = APIRouter(prefix="/projects", tags=["workspaces"])
+router.include_router(data_router)
 
 KEEP_ALIVE_SECONDS = 15
 STREAM_PAGE = 500

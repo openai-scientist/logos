@@ -12,7 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from logos_data.screening.model import ScreeningArgs, Table
 
-SUITE_VERSION = "1.0"
+SUITE_VERSION = "1.1"
 
 
 class Params(BaseModel):
@@ -58,6 +58,14 @@ class Params(BaseModel):
     scale_ratio_min: float = 100.0  # largest over smallest range of the numeric features
     sorted_by_outcome_min: float = 0.5  # association of the row order with the outcome
     end_code_gap_steps: float = 2.0  # steps of a column's own grid between an end code and the rest
+    # wrapped detectors (suite 1.1)
+    outlier_alpha: float = 0.001  # chi-square tail of the robust distance (MCD)
+    isolation_score_max: float = -0.65  # isolation forest score below which a row is flagged
+    change_penalty: float = 3.0  # PELT penalty, times log n
+    longstring_share: float = 0.8  # share of a block's items in one run of one answer
+    irv_max: float = 0.35  # standard deviation of one person's answers at or below which
+    careless_alpha: float = 0.001  # chi-square tail of a response pattern's distance
+    max_change_breaks: int = 10  # change points listed in a finding
     # outcome relation
     permutations: int = 200
     noise_level: float = 0.05
