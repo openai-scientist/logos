@@ -23,6 +23,7 @@ from jsonschema import Draft202012Validator
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 from logos_data.cleaning import MAIN, Cleaning, CleaningError
+from logos_data.eda import OUTCOME_LOOK
 from logos_data.layers import frame_sha256
 from logos_data.objects import (
     CleanVersion,
@@ -37,11 +38,13 @@ from logos_data.objects import (
     TimingAnswer,
     Verification,
 )
+from logos_data.seal import UNSEALED
 from logos_data.steps import apply_recipe
 
 HANDOFF_VERSION = "1.0"
 SCHEMA_ID = f"https://logos.local/schemas/data-handoff/{HANDOFF_VERSION}.json"
 AFTER_OUTCOME = "known only after the outcome"
+WITHHELD = "withheld until a prediction opens the chart of the outcome (eda/outcome)"
 
 #: What each kind of constraint asks of the stages after this one.
 RULES: dict[str, str] = {
@@ -243,6 +246,18 @@ def forbidden(cleaning: Cleaning) -> list[str]:
     return [c for c, a in answers(cleaning).items() if not a.known_before]
 
 
+def outcome_open(cleaning: Cleaning) -> bool:
+    """Whether the chart of the outcome was opened on the seal now (or with no seal, in a
+    Workspace that goes without one): a ``Look`` of its gate based on a ``Prediction`` stated
+    under that seal. Until then no column's relation to the outcome is named outside that chart."""
+    key = UNSEALED if cleaning.seal is None else cleaning.seal.id
+    stated = {x.id for x in cleaning.record.items(Prediction) if x.seal == key}  # type: ignore[attr-defined]
+    return any(
+        k.check == OUTCOME_LOOK and k.seal == key and stated & set(k.based_on)  # type: ignore[attr-defined]
+        for k in cleaning.record.items(Look)
+    )
+
+
 # ---- timing questions ---------------------------------------------------------------------------
 
 
@@ -254,9 +269,10 @@ def _answered(answer: TimingAnswer) -> dict[str, Any]:
     return {"id": answer.id, "known_before": answer.known_before, "reason": answer.reason}
 
 
-def timing_questions(cleaning: Cleaning) -> list[dict[str, Any]]:
+def timing_questions(cleaning: Cleaning, *, gated: bool = False) -> list[dict[str, Any]]:
     """For each column related to the outcome above the noise bar (strongest first): is it known
-    before the outcome? Each with its answer once given."""
+    before the outcome? Each with its answer once given. ``gated``: until ``outcome_open``, only
+    how many questions wait, one entry each with no column, no p value and no finding."""
     related = [
         f
         for f in cleaning.findings()
@@ -264,6 +280,20 @@ def timing_questions(cleaning: Cleaning) -> list[dict[str, Any]]:
     ]
     related.sort(key=lambda f: (f.statistics.get("p_value", 1.0), f.columns[0]))
     given = answers(cleaning)
+    if gated and not outcome_open(cleaning):
+        waiting = [f for f in related if f.columns[0] not in given]
+        return [
+            {
+                "id": f"timing:withheld:{i}",
+                "column": None,
+                "question": None,
+                "why": WITHHELD,
+                "based_on": [],
+                "answer": None,
+                "withheld": True,
+            }
+            for i in range(1, len(waiting) + 1)
+        ]
     out: list[dict[str, Any]] = []
     for f in related:
         column = f.columns[0]
@@ -280,6 +310,7 @@ def timing_questions(cleaning: Cleaning) -> list[dict[str, Any]]:
                 ),
                 "based_on": [f.id],
                 "answer": None if answer is None else _answered(answer),
+                "withheld": False,
             }
         )
     return out
@@ -429,6 +460,24 @@ def readiness(cleaning: Cleaning, version: CleanVersion) -> dict[str, Any]:
     checked = _verification(cleaning, version)
     open_questions = [q for q in timing_questions(cleaning) if q["answer"] is None]
     seal = cleaning.seal
+    # the check of the relation to the outcome, run after the seal (or with no seal, in a
+    # Workspace that goes without one: on every row, so exploration only)
+    relation = [
+        f
+        for f in cleaning.findings()
+        if f.check == "outcome_relation" and (seal is None or seal.id in f.based_on)
+    ]
+    checked_outcome = any(f.kind != "skipped" for f in relation)
+    if checked_outcome:
+        outcome_why = (
+            "the relation to the outcome was checked after the seal"
+            if seal is not None
+            else "the relation to the outcome was checked on every row, with no seal"
+        )
+    elif seal is not None and not relation:
+        outcome_why = "the relation to the outcome was not checked again since the seal"
+    else:
+        outcome_why = "the check of the relation to the outcome was skipped"
     levels = [
         {
             "level": "exploration",
@@ -456,11 +505,17 @@ def readiness(cleaning: Cleaning, version: CleanVersion) -> dict[str, Any]:
                     "why": checked.label if checked else "this clean version is not verified",
                 },
                 {
+                    "name": "outcome_checked",
+                    "holds": checked_outcome,
+                    "why": outcome_why,
+                },
+                {
                     "name": "timing_answered",
                     "holds": not open_questions,
                     "why": "every timing question is answered"
                     if not open_questions
-                    else f"{len(open_questions)} timing questions open",
+                    else f"{len(open_questions)} timing questions open"
+                    + ("" if outcome_open(cleaning) else f", {WITHHELD}"),
                 },
             ],
         },
@@ -490,12 +545,13 @@ def readiness(cleaning: Cleaning, version: CleanVersion) -> dict[str, Any]:
 # ---- the document -------------------------------------------------------------------------------
 
 
-def constraints(cleaning: Cleaning) -> list[dict[str, Any]]:
-    """Every constraint on the data version, as the stages after this one read them. A forbidden
-    column whose latest answer changed, or a step since replaced, is no longer handed on."""
+def constraints(cleaning: Cleaning, version: CleanVersion | None = None) -> list[dict[str, Any]]:
+    """Every constraint on the data version and on the steps of ``version``'s recipe (the head of
+    main by default), as the stages after this one read them. A forbidden column whose latest
+    answer changed, a step since replaced or a step of another branch is not handed on."""
     given = answers(cleaning)
-    live = {s.id for s in cleaning.steps() if s.state == "approved"}
-    own = {cleaning.version.id, *live}
+    version = version or cleaning.head()
+    own = {cleaning.version.id, *(e["step"] for e in version.recipe)}
     out: list[dict[str, Any]] = []
     seen: set[str] = set()
     for c in cleaning.record.items(Constraint):
@@ -525,8 +581,10 @@ def constraints(cleaning: Cleaning) -> list[dict[str, Any]]:
     return out
 
 
-def handoff(cleaning: Cleaning, branch: str = MAIN) -> dict[str, Any]:
-    """The handoff document of ``branch``'s clean version now, valid against ``SCHEMA``."""
+def handoff(cleaning: Cleaning, branch: str = MAIN, *, gated: bool = False) -> dict[str, Any]:
+    """The handoff document of ``branch``'s clean version now, valid against ``SCHEMA``.
+    ``gated``: until ``outcome_open``, the open questions are left out (their number is in the
+    readiness)."""
     version = cleaning.head(branch)
     dv = cleaning.version
     checked = _verification(cleaning, version)
@@ -554,7 +612,7 @@ def handoff(cleaning: Cleaning, branch: str = MAIN) -> dict[str, Any]:
         },
         "outcome": cleaning.outcome,
         "positive_class": _positive(cleaning),
-        "constraints": constraints(cleaning),
+        "constraints": constraints(cleaning, version),
         "views": [
             {
                 "id": v.id,
@@ -579,8 +637,8 @@ def handoff(cleaning: Cleaning, branch: str = MAIN) -> dict[str, Any]:
         },
         "open_questions": [
             {"id": q["id"], "column": q["column"], "question": q["question"]}
-            for q in timing_questions(cleaning)
-            if q["answer"] is None
+            for q in timing_questions(cleaning, gated=gated)
+            if q["answer"] is None and not q["withheld"]
         ],
     }
     errors = schema_errors(document)
@@ -596,8 +654,10 @@ def _state(done: bool, started: bool) -> str:
     return "done" if done else ("in_progress" if started else "not_started")
 
 
-def progress(cleaning: Cleaning) -> list[dict[str, Any]]:
-    """The nine phases, each with its state and the counts it rests on."""
+def progress(cleaning: Cleaning, published: bool = False) -> list[dict[str, Any]]:
+    """The nine phases, each with its state and the counts it rests on. ``published``: a version
+    published from the Workspace's recipe is active (the platform knows, not the core record); the
+    handoff is done while it is."""
     record = cleaning.record
     findings: list[Finding] = cleaning.findings()
     problems = [f for f in findings if f.kind not in ("clear", "skipped") and not f.reads_outcome]
@@ -648,9 +708,14 @@ def progress(cleaning: Cleaning) -> list[dict[str, Any]]:
             {"verifications": len(verifications)},
         ),
         "handoff": (
-            False,  # done when the version is published
-            bool(views_made or given),
-            {"views": len(views_made), "answers": len(given), "open": len(open_questions)},
+            published,
+            published or bool(views_made or given),
+            {
+                "views": len(views_made),
+                "answers": len(given),
+                "open": len(open_questions),
+                "published": published,
+            },
         ),
     }
     out = []

@@ -191,3 +191,67 @@ def test_a_level_of_fewer_rows_than_a_small_cell_is_merged_not_named(tmp_path):
     assert "Nguyen Van A" not in json.dumps(spec)
     job = next(i for i in [*story.items, *story.more] if i.columns == ["job"] and i.spec)
     assert charts.honesty(job.spec) == []
+
+
+def test_no_relation_chart_tells_of_a_group_or_a_cell_of_too_few_rows(tmp_path):
+    import json
+
+    frame = _table()
+    for row, own in [(3, "astronaut"), (4, "diver"), (5, "pilot")]:
+        frame.loc[row, "job"] = own  # three levels of one row each: "other" holds three rows
+    checked, _, gate = _checked(tmp_path, "none", frame=frame)
+    view = checked.profile.view
+    made = [
+        eda._pair_item(view, "job", "age", "groups", 0.5),
+        eda._pair_item(view, "job", "flag", "levels", 0.5),
+        eda._pair_item(view, "job", "town", "levels", 0.5),
+        eda._pair_item(view, "income", "visits", "numbers", 0.5),
+    ]
+    story = eda.story(checked.profile, checked.findings)
+    specs = [i.spec for i in made]
+    specs += [i.spec for i in [*story.items, *story.more] if i.layer == "relations" and i.spec]
+    _, lineup = eda.lineup(checked.profile, gate, "job", positive="yes", p=FAST)
+    for spec in [*specs, lineup]:
+        assert charts.honesty(spec) == [], spec["title"]
+        for value in charts.data_values(spec):
+            assert value.get("count", eda.SMALL_CELL) >= eda.SMALL_CELL, (spec["title"], value)
+    assert eda.OTHER not in {v["group"] for v in charts.data_values(made[0].spec)}
+    assert eda.OTHER not in {v["group"] for v in charts.data_values(lineup)}
+    for spec in [*(i.spec for i in made), lineup]:  # what was left out is counted, not named
+        assert "too few rows" in json.dumps(spec["title"]), spec["title"]
+
+
+def test_a_chart_that_breaks_the_honesty_rules_is_held_back_with_its_reason(
+    tmp_path, monkeypatch, caplog
+):
+    import logging
+
+    checked, _, _ = _checked(tmp_path)
+    honest = eda._structure
+
+    def without_n(profile, findings):  # the subtitle that states n and the rows read is lost
+        item = honest(profile, findings)
+        item.spec = {**item.spec, "title": {"text": item.spec["title"]["text"]}}
+        return item
+
+    monkeypatch.setattr(eda, "_structure", without_n)
+    with caplog.at_level(logging.WARNING, logger="logos_data.eda"):
+        story = eda.story(checked.profile, checked.findings)
+    shown = [i for i in story.items if i.layer == "structure"]
+    assert shown == []
+    (held,) = [i for i in story.more if i.layer == "structure"]
+    assert held.spec is None and any("no_n_or_part" in r for r in held.held_back)
+    assert held.as_dict()["held_back"] == held.held_back
+    assert all(charts.honesty(i.spec) == [] for i in [*story.items, *story.more] if i.spec)
+    layer = next(x for x in story.as_dict()["layers"] if x["layer"] == "structure")
+    assert layer["state"] == "held_back"
+    assert any("no_n_or_part" in r.getMessage() for r in caplog.records)
+
+
+def test_histogram_bins_follow_numpy_freedman_diaconis_between_5_and_60():
+    rng = np.random.default_rng(0)
+    x = rng.normal(0, 1, 2000)
+    assert np.allclose(eda._edges(x, False), np.histogram_bin_edges(x, bins="fd"))
+    wide = np.concatenate([x, [1e9]])  # numpy alone would lay out billions of bins
+    assert len(eda._edges(wide, False)) == 61
+    assert len(eda._edges(np.array([1.0, 1.0, 1.0, 2.0]), False)) == 6
