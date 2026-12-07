@@ -1,0 +1,53 @@
+"""Phase 7 is done only with a clean verification and the independent critique of this data
+version: run, or not run for want of an independent model (a limitation). Without one, or with
+one gone stale, it is not done."""
+
+import pytest
+
+from logos_data import handoff
+from logos_data.cleaning import Cleaning
+from logos_data.objects import Verification
+from tests.bank_like import checked_bank
+
+
+def _verified(tmp_path) -> Cleaning:
+    record, version = checked_bank(tmp_path)
+    cleaning = Cleaning(record, version)
+    head = cleaning.head()
+    record.append(
+        Verification(
+            clean_version=head.id,
+            conditions=[],
+            rebuilt_sha256=None,
+            limitations=[],
+            clean=True,
+            label="Sạch",
+            based_on=[head.id],
+        )
+    )
+    return cleaning
+
+
+def _verify(phases) -> dict:
+    return next(p for p in phases if p["key"] == "verify")
+
+
+@pytest.mark.parametrize(
+    ("critique", "state"),
+    [
+        (None, "in_progress"),
+        ("running", "in_progress"),
+        ("stale", "in_progress"),
+        ("done", "done"),
+        ("not_independent", "done"),
+    ],
+)
+def test_the_verification_waits_for_the_critique(tmp_path, critique, state):
+    phase = _verify(handoff.progress(_verified(tmp_path), critique=critique))
+    assert phase["state"] == state and phase["critique"] == critique
+
+
+def test_a_critique_without_a_clean_verification_is_not_done(tmp_path):
+    record, version = checked_bank(tmp_path)
+    phase = _verify(handoff.progress(Cleaning(record, version), critique="done"))
+    assert phase["state"] == "in_progress"

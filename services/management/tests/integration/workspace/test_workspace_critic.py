@@ -1,0 +1,473 @@
+"""The independent critic of a data Workspace, run by code: a blind analysis on its own model that
+sees nothing of the assistant's work, locked before the comparison; each difference judged by the
+evidence of both sides, replayed; nobody right by default; the verification done only once the
+critique ran (or could not, for want of an independent model), and again not once a new revision
+makes it stale. The models are scripted; the replay is too, except where Docker runs it."""
+
+import json
+from uuid import UUID
+
+import pytest
+from agents.testing import ScriptedModel, assistant_message, function_call
+from logos_agent import Role
+from logos_agent.events import NOT_INDEPENDENT
+from logos_data.objects import digest
+from logos_data.runs import add_run
+from sqlalchemy import select
+
+from management.core.errors import APIError
+from management.research.models import CostEntry
+from management.workspace import objects
+from management.workspace.data import critic as critic_module
+from management.workspace.data import service
+from management.workspace.data.jobs import jobs_of
+from management.workspace.data.sandbox import image
+from management.workspace.data.store import Actor, object_id
+from management.workspace.models import Workspace
+from management.workspace.record import append_record, study_writes
+from tests.helpers.datasets import upload_dataset
+from tests.helpers.harness import Harness
+from tests.integration.workspace.helpers import records, study, workspace
+from tests.integration.workspace.test_workspace_data import _job, table
+from tests.integration.workspace.test_workspace_data_agent import needs_docker
+from tests.integration.workspace.test_workspace_spending import usage
+
+SECRET_FINDING = "ghi-chu-rieng-cua-tro-ly-ve-thu-nhap"
+SECRET_STEP = "ghi-chu-rieng-cua-tro-ly-ve-tuoi"
+SECRET_TEXT = "loi-ket-luan-rieng-cua-tro-ly"
+ASSISTANT = "assistant:ScriptedModel"
+CRITIC = "critic:critic-model"
+
+
+async def _ready(harness, client, *, sealed=True):
+    s = await study(harness, client)
+    harness.app.state.workspace_toolkits = None
+    harness.app.state.workspace_sandbox = lambda: None
+    ws = await workspace(client, s)
+    base = f"{s.base}/{ws['id']}/data"
+    uploaded = await upload_dataset(
+        client, s.session, s.project["id"], content=table(), filename="bank.csv"
+    )
+    version = uploaded.json()["data"]["latest_version"]["id"]
+    body = {"dataset_version_id": version, "outcome": "y", "positive": "yes"}
+    await _job(harness, client, base, await client.post(f"{base}/checks", json=body,
+                                                        headers=s.headers))  # fmt: skip
+    if sealed:
+        body = {"method": "tail_by_order", "fraction": 0.2}
+        await _job(harness, client, base, await client.post(f"{base}/seal", json=body,
+                                                            headers=s.headers))  # fmt: skip
+    return s, ws, base
+
+
+def _critic(harness, s, steps) -> ScriptedModel:
+    critic = ScriptedModel(steps)
+    critic.model = "critic-model"
+    harness.app.state.workspace_models = lambda role: critic if role == Role.CRITIC else s.model
+    return critic
+
+
+async def _work(harness, ws, label: str, work):
+    return await jobs_of(harness.app.state).run(
+        harness.app.state, UUID(ws["id"]), work, Actor("agent", None, label)
+    )
+
+
+async def _run(harness, ws, label: str, output: dict, command="python3 x.py") -> str:
+    """A run of the sandbox recorded as ``on_run`` records one, by ``label``'s agent."""
+    made = await _work(
+        harness,
+        ws,
+        label,
+        lambda r: add_run(r, command=command, image=image(), status="ok",
+                          version_id=service.latest(r).id, output=output),
+    )  # fmt: skip
+    return object_id(made.id, UUID(ws["id"]))
+
+
+async def _assistant_work(harness, ws) -> dict:
+    """The assistant's own work: a run, a finding, a step and a message."""
+    run = await _run(harness, ws, ASSISTANT, {"pdays": {"n": 400, "max": 999}})
+
+    def work(r):
+        cleaning = service.cleaning(r)
+        finding = cleaning.add_finding(
+            name="lech", kind="post_event", columns=["income"],
+            evidence_id=[run.split("~")[0]], reason=SECRET_FINDING,
+        )  # fmt: skip
+        step = cleaning.propose(
+            "clip", ["age"], {"upper": 70}, reason=SECRET_STEP, by="agent:assistant"
+        )
+        return finding.id, step.id
+
+    finding, step = await _work(harness, ws, ASSISTANT, work)
+    async with study_writes(harness.app.state) as db:
+        await append_record(
+            db, UUID(ws["id"]), kind="message.done",
+            payload={"summary": "Agent đã trả lời.", "text": SECRET_TEXT, "role": "assistant"},
+            actor_kind="agent", actor_user_id=None, actor_label=ASSISTANT,
+        )  # fmt: skip
+    return {"run": run, "finding": finding, "step": step}
+
+
+async def _critique(harness, client, s, base) -> dict:
+    started = await client.post(f"{base}/critique", headers=s.headers)
+    assert started.status_code == 202, started.text
+    await critic_module.critics_of(harness.app.state).settle()
+    found = (await client.get(f"{base}/critique")).json()["data"]
+    assert found is not None
+    return found
+
+
+async def _progress(client, base) -> dict:
+    answer = await client.get(f"{base}/progress")
+    assert answer.status_code == 200, answer.text
+    return answer.json()["data"]
+
+
+def _phase(progress: dict, key: str = "verify") -> dict:
+    return next(p for p in progress["phases"] if p["key"] == key)
+
+
+def _end_code(found: list[dict]) -> str:
+    return next(f["id"] for f in found if f["kind"] == "end_code" and f["columns"] == ["pdays"])
+
+
+async def test_the_blind_analysis_sees_nothing_of_the_assistant_and_is_locked_first(
+    harness: Harness,
+):
+    async with harness.client() as client:
+        s, ws, base = await _ready(harness, client)
+        mine = await _assistant_work(harness, ws)
+        library = (await client.get(f"{base}/findings")).json()["data"]
+        end_code = _end_code([f for f in library if f["source"] == "library"])
+        own = await _run(harness, ws, CRITIC, {"pdays": {"n": 400, "max": 999}}, "python3 y.py")
+        await _work(harness, ws, "user", lambda r: service.verify(r, None))
+        harness.app.state.workspace_replay = lambda run: run["output"]
+        before = len(await _entries(harness, s.project["id"]))
+        blind = [
+            [function_call("critic_columns", {}, call_id="b1")],
+            [function_call("critic_library_findings", {}, call_id="b2")],
+            [function_call("critic_documents", {}, call_id="b3")],
+            [function_call("critic_note", {
+                "name": "ma-dac-biet", "columns": ["pdays"], "evidence": [end_code],
+                "reason": "pdays dùng một mã đặc biệt", "treatment": "đổi mã thành thiếu"},
+                call_id="b4")],
+            {"output": [assistant_message("Phân tích độc lập xong.")], "usage": usage(20, 5)},
+        ]  # fmt: skip
+        compare = [
+            [function_call("critic_assistant_work", {}, call_id="c1")],
+            [function_call("critic_disagree", {
+                "kind": "missed", "text": "Trợ lý bỏ sót mã 999 của pdays.",
+                "critic_evidence": [own], "assistant_evidence": [mine["run"]]},
+                call_id="c2")],
+            [function_call("data_propose_step", {
+                "kind": "to_missing", "columns": ["pdays"], "params_json": '{"values": [999]}',
+                "reason": "999 là mã, không phải số ngày", "alternative": "giữ nguyên",
+                "why_not": "trung vị sẽ lệch", "findings": [end_code]}, call_id="c3")],
+            {"output": [assistant_message("So sánh xong.")], "usage": usage(30, 4)},
+        ]  # fmt: skip
+        critic = _critic(harness, s, blind + compare)
+
+        found = await _critique(harness, client, s, base)
+        progress = await _progress(client, base)
+
+    # the blind run saw nothing of the assistant's work
+    seen = json.dumps([c.input for c in critic.calls[: len(blind)]], ensure_ascii=False,
+                      default=str)  # fmt: skip
+    for secret in (SECRET_FINDING, SECRET_STEP, SECRET_TEXT, mine["finding"], mine["step"],
+                   mine["run"].split("~")[0]):  # fmt: skip
+        assert secret not in seen, secret
+    assert end_code in seen  # the library's findings it may read
+    later = json.dumps([c.input for c in critic.calls[len(blind) :]], ensure_ascii=False,
+                       default=str)  # fmt: skip
+    assert mine["finding"] in later  # the comparison reads the assistant's work
+
+    rows = await records(harness, ws["id"])
+    (locked,) = [r for r in rows if r.object_kind == critic_module.BLIND]
+    content = {k: v for k, v in locked.payload["data"].items() if k != "sha256"}
+    assert locked.status == "committed" and locked.payload["data"]["sha256"] == digest(content)
+    assert locked.payload["data"]["findings"][0]["name"] == "ma-dac-biet"
+    first_read = next(
+        r for r in rows
+        if r.kind == "tool.started" and r.payload.get("tool") == "critic_assistant_work"
+    )  # fmt: skip
+    assert locked.seq < first_read.seq
+    assert {b["kind"] for b in locked.based_on} == {"data.datasetversion"}
+
+    # the critique: its own model, the difference both sides reproduced, its proposal waiting
+    data = found["critique"]
+    assert found["state"] == "done" and data["model"] == "critic-model"
+    assert data["blind_analysis"]["id"] == locked.object_id
+    (difference,) = data["disagreements"]
+    assert difference["status"] == "open" and set(difference["replays"].values()) == {"reproduced"}
+    steps = [r for r in rows if r.object_kind == "data.step" and r.kind == "object.proposed"]
+    proposed = [
+        r.payload["data"] for r in steps if r.payload["data"]["proposed_by"] == "agent:critic"
+    ]
+    assert len(proposed) == 1 and proposed[0]["state"] == "proposed"
+    assert data["steps"] == [r.object_id for r in steps if r.actor_label == CRITIC]
+    # the label carries the difference until the researcher decides
+    assert any("Trợ lý bỏ sót mã 999" in x for x in progress["critique_limitations"])
+    assert "Trợ lý bỏ sót mã 999" in progress["label"]
+
+    # its turns are traced and booked like any turn
+    reports = [r.payload for r in rows if r.kind == "usage" and r.payload["role"] == "critic"]
+    assert len(reports) == 2 and all(u["spans"] for u in reports)
+    assert all(u["model"] == "critic-model" for u in reports)
+    booked = (await _entries(harness, s.project["id"]))[before:]
+    assert {(e.role, e.model) for e in booked} == {("critic", "critic-model")}
+    assert sum(e.input_tokens for e in booked) == 50
+
+    # the blind analysis is never changed
+    async with study_writes(harness.app.state) as db:
+        row_ws = await db.get(Workspace, UUID(ws["id"]))
+        with pytest.raises(APIError) as changed:
+            await objects.create_object(
+                db, row_ws, object_kind=critic_module.BLIND, data={"findings": []},
+                status="committed", actor_kind="user", actor_user_id=None,
+                object_id=locked.object_id,
+            )  # fmt: skip
+        assert changed.value.status_code == 409
+        with pytest.raises(APIError):
+            await objects.transition(
+                db, row_ws.project_id, locked.object_id, 1, "superseded",
+                actor_kind="user", actor_user_id=None,
+            )  # fmt: skip
+
+
+async def _entries(harness, project_id) -> list:
+    async with harness.factory() as db:
+        return list(
+            await db.scalars(select(CostEntry).where(CostEntry.project_id == UUID(project_id)))
+        )
+
+
+async def test_each_difference_is_judged_by_the_replayed_evidence_of_both_sides(
+    harness: Harness,
+):
+    async with harness.client() as client:
+        s, ws, base = await _ready(harness, client)
+        await _work(harness, ws, "user", lambda r: service.verify(r, None))
+        good = await _run(harness, ws, CRITIC, {"pdays": {"n": 400, "max": 999}}, "python3 a.py")
+        bad = await _run(harness, ws, CRITIC, {"income": {"n": 400, "mean": 1.5}}, "python3 b.py")
+        theirs = await _run(harness, ws, ASSISTANT, {"pdays": {"n": 400, "max": 999}})
+        # the replay gives every run its output again, but b.py another one
+        harness.app.state.workspace_replay = lambda run: (
+            {"income": {"n": 400, "mean": 2.5}} if run["command"] == "python3 b.py"
+            else run["output"]
+        )  # fmt: skip
+
+        def disagree(call_id, text, critic, assistant):
+            return [function_call("critic_disagree", {
+                "kind": "step", "text": text, "critic_evidence": critic,
+                "assistant_evidence": assistant}, call_id=call_id)]  # fmt: skip
+
+        _critic(
+            harness,
+            s,
+            [
+                [assistant_message("Phân tích độc lập xong.")],
+                disagree("open", "Mã 999 của pdays cần xử lý khác.", [good], [theirs]),
+                disagree("unrep", "Thu nhập trung bình là 1.5.", [bad], [theirs]),
+                disagree("bare", "Trợ lý sai ở pdays.", [good], []),
+                disagree("number", "Có 12345 dòng lệch ở pdays.", [good], [theirs]),
+                disagree("wrong_side", "Mã 999 của pdays.", [theirs], [good]),
+                [assistant_message("So sánh xong.")],
+            ],
+        )
+        found = await _critique(harness, client, s, base)
+        progress = await _progress(client, base)
+
+        judged = {d["text"]: d for d in found["critique"]["disagreements"]}
+        opened = judged["Mã 999 của pdays cần xử lý khác."]
+        assert opened["status"] == "open"
+        unrep = judged["Thu nhập trung bình là 1.5."]
+        assert unrep["status"] == "unreproduced" and unrep["unreproduced"] == ["critic"]
+        assert unrep["reason"] == "bằng chứng của bên phản biện không tái lập được"
+        bare = judged["Trợ lý sai ở pdays."]
+        assert bare["status"] == "rejected" and "thiếu bằng chứng của trợ lý" in bare["reason"]
+        assert judged["Có 12345 dòng lệch ở pdays."]["status"] == "rejected"
+        assert "12345" in judged["Có 12345 dòng lệch ở pdays."]["reason"]
+        assert judged["Mã 999 của pdays."]["status"] == "rejected"  # each side cites its own
+        # only the difference both sides reproduced is a limitation; the critic is not right by
+        # default and nothing it said was applied
+        assert len(progress["critique_limitations"]) == 1
+        assert "Mã 999 của pdays cần xử lý khác." in progress["critique_limitations"][0]
+
+        index = found["critique"]["disagreements"].index(opened)
+        decided = await client.post(
+            f"{base}/critique/disagreements/{index}/decision",
+            json={"choice": "assistant", "reason": "giữ cách của trợ lý"},
+            headers=s.headers,
+        )
+        assert decided.status_code == 200, decided.text
+        again = await client.post(
+            f"{base}/critique/disagreements/{index}/decision",
+            json={"choice": "critic", "reason": "đổi ý"},
+            headers=s.headers,
+        )
+        assert again.status_code == 409
+        assert (await _progress(client, base))["critique_limitations"] == []
+
+
+async def _open_lifecycle(harness, client):
+    """A Workspace opened from an intake, with a purpose: its recipe has revisions."""
+    s = await study(harness, client)
+    harness.app.state.workspace_toolkits = None
+    harness.app.state.workspace_sandbox = lambda: None
+    harness.app.state.workspace_models = lambda role: None if role == Role.CRITIC else s.model
+    ws = await workspace(client, s)
+    base = f"{s.base}/{ws['id']}/data"
+    made = await upload_dataset(
+        client, s.session, s.project["id"], content=table(), filename="bank.csv"
+    )
+    dataset = made.json()["data"]
+    versions = await client.get(
+        f"{s.base.rsplit('/workspaces', 1)[0]}/datasets/{dataset['id']}/versions",
+        params={"kind": "intake"},
+    )
+    (intake,) = versions.json()["data"]
+    opened = await client.post(
+        f"{base}/open",
+        json={"version_id": intake["id"], "purpose": "predict_or_test", "outcome": "y"},
+        headers=s.headers,
+    )
+    assert opened.status_code == 201, opened.text
+    body = {"dataset_version_id": intake["id"], "outcome": "y", "positive": "yes"}
+    await _job(harness, client, base, await client.post(f"{base}/checks", json=body,
+                                                        headers=s.headers))  # fmt: skip
+    body = {"method": "tail_by_order", "fraction": 0.2}
+    await _job(harness, client, base, await client.post(f"{base}/seal", json=body,
+                                                        headers=s.headers))  # fmt: skip
+    return s, ws, base
+
+
+async def test_the_verification_waits_for_the_critique_and_a_new_revision_makes_it_stale(
+    harness: Harness,
+):
+    async with harness.client() as client:
+        s, ws, base = await _open_lifecycle(harness, client)
+        # verified clean, but the critique never ran: the assistant cannot end phase 7 alone
+        verified = await _work(harness, ws, "user", lambda r: service.verify(r, None))
+        assert verified["clean"], verified["label"]
+        progress = await _progress(client, base)
+        assert progress["critique"] is None and _phase(progress)["state"] == "in_progress"
+
+        # the verification starts the critique by code; with no critic model it is recorded as
+        # not independent, a limitation, and phase 7 may end
+        await _job(harness, client, base, await client.post(f"{base}/verify", json={},
+                                                            headers=s.headers))  # fmt: skip
+        await critic_module.critics_of(harness.app.state).settle()
+        progress = await _progress(client, base)
+        assert progress["critique"] == "not_independent"
+        assert _phase(progress)["state"] == "done"
+        assert NOT_INDEPENDENT in progress["critique_limitations"]
+        assert NOT_INDEPENDENT in progress["label"]
+        found = (await client.get(f"{base}/critique")).json()["data"]
+        assert found["critique"]["reason"] == "missing"
+        assert {b["kind"] for b in (await _critique_row(harness, ws)).based_on} == {
+            "data.datasetversion",
+            "recipe",
+        }
+
+        # a new revision of the recipe: the critique is stale, phase 7 is not done again
+        added = await client.post(
+            f"{base}/revisions/1/steps",
+            json={"kind": "clip", "columns": ["age"], "params": {"upper": 70},
+                  "reason": "the codebook says so"},
+            headers=s.headers,
+        )  # fmt: skip
+        assert added.status_code == 201, added.text
+        progress = await _progress(client, base)
+        assert progress["critique"] == "stale" and _phase(progress)["state"] == "in_progress"
+        assert (await client.get(f"{base}/critique")).json()["data"]["state"] == "stale"
+
+
+async def _critique_row(harness, ws):
+    rows = await records(harness, ws["id"])
+    return next(r for r in rows if r.object_kind == critic_module.CRITIQUE)
+
+
+async def test_a_critic_on_the_assistants_own_model_is_not_independent(harness: Harness):
+    async with harness.client() as client:
+        s, ws, base = await _ready(harness, client)
+        harness.app.state.workspace_models = lambda role: s.model
+        found = await _critique(harness, client, s, base)
+    assert found["state"] == "not_independent"
+    assert found["critique"]["reason"] == "same_model"
+    assert found["limitations"] == [NOT_INDEPENDENT]
+    rows = await records(harness, ws["id"])
+    assert not any((r.payload or {}).get("role") == "critic" for r in rows if r.kind == "usage")
+
+
+def _docker():
+    import docker
+    from agents.sandbox.sandboxes.docker import DockerSandboxClient, DockerSandboxClientOptions
+
+    return DockerSandboxClient(docker.from_env()), DockerSandboxClientOptions(
+        image=image(), network_mode="none"
+    )
+
+
+MEAN = (
+    "python3 -c \"import pandas as pd, json; d = pd.read_csv('features.csv'); "
+    "print(json.dumps({'age': {'n': len(d), 'mean': float(d.age.mean())}}))\""
+)
+SHARE = (
+    "python3 -c \"import pandas as pd, json; e = pd.read_csv('exploration.csv'); "
+    "print(json.dumps({'y': {'n': len(e), 'positive_share': float((e.y == 'yes').mean())}}))\""
+)
+
+
+@needs_docker
+async def test_the_critic_runs_code_in_its_sandbox_under_the_seal_and_its_runs_replay(
+    harness: Harness,
+):
+    async with harness.client() as client:
+        s, ws, base = await _ready(harness, client, sealed=False)
+        harness.app.state.workspace_sandbox = _docker
+        _critic(
+            harness,
+            s,
+            [
+                [function_call("exec_command", {"cmd": MEAN}, call_id="m1")],
+                [function_call("data_load_outcome", {}, call_id="early")],
+                [assistant_message("Chưa niêm phong.")],
+                [assistant_message("So sánh xong.")],
+            ],
+        )
+        await _critique(harness, client, s, base)
+        body = {"method": "tail_by_order", "fraction": 0.2}
+        await _job(harness, client, base, await client.post(f"{base}/seal", json=body,
+                                                            headers=s.headers))  # fmt: skip
+        _critic(
+            harness,
+            s,
+            [
+                [function_call("data_load_outcome", {}, call_id="load")],
+                [function_call("exec_command", {"cmd": SHARE}, call_id="share")],
+                [assistant_message("Đã xem phần khám phá.")],
+                [assistant_message("So sánh xong.")],
+            ],
+        )
+        found = await _critique(harness, client, s, base)
+
+    rows = await records(harness, ws["id"])
+    runs = [r for r in rows if r.object_kind == "data.run" and r.kind == "object.committed"]
+    assert [r.payload["data"]["status"] for r in runs] == ["ok", "ok"]
+    assert all(r.actor_label == CRITIC for r in runs)
+    early = next(r for r in rows if r.kind == "rule.seal_blocked")
+    assert early.payload["role"] == "critic"
+    looks = [r for r in rows if r.object_kind == "data.look" and r.actor_label == CRITIC]
+    assert len(looks) == 1 and looks[0].payload["data"]["rows_read"] == 320
+    assert found["critique"]["runs"] == [runs[1].object_id]
+    assert found["critique"]["looks"] == 1
+
+    # the critic's first run gives the same output again in a new sandbox
+    context = critic_module.WorkspaceContext(
+        app_state=harness.app.state, workspace_id=UUID(ws["id"]), study_id=UUID(s.project["id"]),
+        kind="data", user_id=None, role="critic", model="critic-model",
+    )  # fmt: skip
+    actor = Actor("agent", None, CRITIC)
+    again = await critic_module.replay(harness.app.state, context, actor, runs[0].payload["data"])
+    assert again == "reproduced"

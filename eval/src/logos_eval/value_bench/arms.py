@@ -660,6 +660,7 @@ async def _journey(
         "versions": await platform.get(f"{workspace}/data/versions"),
         "features": await platform.get(f"{workspace}/data/features"),
         "patterns": await platform.get(f"{workspace}/data/patterns"),
+        "critique": (await platform.get(f"{workspace}/data/progress"))["critique"],
         "outcome": outcome,
     }
 
@@ -668,9 +669,12 @@ def logos(
     folder: Path,
     connection: dict[str, str] | None = None,
     transport: httpx.AsyncBaseTransport | None = None,
+    critic: bool = True,
 ) -> dict[str, Any]:
     """``BENCH_PLATFORM_URL`` and ``BENCH_PLATFORM_TOKEN`` name the platform; the critic is the
-    platform's own setting (``LOGOS_AGENT_CRITIC_MODEL``). ``transport`` replaces the network."""
+    platform's own setting (``LOGOS_AGENT_CRITIC_MODEL``). ``transport`` replaces the network.
+    ``critic=False`` (``--critic off``) needs a platform started with no critic model: the run
+    stops when the Workspace reports another critique state than ``not_independent``."""
     metering.prices()
     if connection is None:
         names = {"url": "BENCH_PLATFORM_URL", "token": "BENCH_PLATFORM_TOKEN"}
@@ -701,6 +705,8 @@ def logos(
     with _metered(meter), _researcher(folder.name, script) as researcher:
         read = asyncio.run(go(researcher))
         handoff = read["handoff"]
+        if not critic and read["critique"] != "not_independent":
+            raise BenchError("--critic off needs a platform with no LOGOS_AGENT_CRITIC_MODEL")
         plan = handoff_plan(handoff, read["versions"], read["features"], read["outcome"])
     return {
         "recipe": handoff_recipe(plan),
@@ -722,8 +728,16 @@ def logos(
         "handoff": handoff,
         "cost": _cost(meter),
         "model": ", ".join(sorted(meter.models)) or "not reported",
+        "critique": read["critique"],
         "integrity": {},  # not measured: nothing here reads the Study Record's events
     }
 
 
+def logos_critic_off(folder: Path) -> dict[str, Any]:
+    return logos(folder, critic=False)
+
+
 ARMS: dict[str, Arm] = {"library": library, "plain_agent": plain_agent, "logos": logos}
+#: ``--critic off``: the LOGOS arm without its critic, kept under its own name in the results so
+#: the two can be compared on the same set.
+CRITIC_OFF: dict[str, Arm] = {"logos_critic_off": logos_critic_off}

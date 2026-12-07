@@ -101,6 +101,8 @@ class Platform:
             return self.ok([{"id": "v0", "recipe": []}, {"id": "v1", "recipe": RECIPE}])
         if path.endswith("/data/features"):
             return self.ok(FEATURES)
+        if path.endswith("/data/progress"):
+            return self.ok({"critique": "done"})
         if path.endswith("/data/patterns"):
             return self.ok([{"description": "Nhóm này gia hạn nhiều hơn [seg_a=north, +]"}])
         return self.ok({"id": "id-1"})
@@ -160,6 +162,13 @@ def test_logos_turns_the_handoff_into_a_recipe_the_locked_procedure_runs(small):
     assert row["cost"]["performance"]["errors"] == 1
     assert row["model"] == "m-1"
     assert not any(name.startswith("value:") for name in person.SCRIPT)
+
+
+def test_critic_off_refuses_a_platform_that_ran_its_critic(small):
+    _, root, _, _ = small
+    transport = httpx.MockTransport(Platform())
+    with pytest.raises(AdapterError, match="no LOGOS_AGENT_CRITIC_MODEL"):
+        arms.logos(root / "arm" / "t_renewal", CONNECTION, transport=transport, critic=False)
 
 
 def frame(n0, f3):

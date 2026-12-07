@@ -25,6 +25,7 @@ def main(argv: list[str] | None = None) -> int:
             command.add_argument("--set", default="dev", choices=["dev", "official"])
             command.add_argument("--repeats", type=int, default=run.REPEATS_OFFICIAL)
             command.add_argument("--approval", type=Path, default=run.APPROVAL)
+            command.add_argument("--critic", default="on", choices=["on", "off"])
         if name in ("report", "stages"):
             command.add_argument("--set", default="dev", choices=["dev", "official"])
     args = parser.parse_args(argv)
@@ -36,7 +37,12 @@ def main(argv: list[str] | None = None) -> int:
             chosen = {n: arms.ARMS[n] for n in args.arms.split(",")}
             print(json.dumps(run.estimate(chosen, args.out), indent=2))
         elif args.command == "run":
-            text, complete = run.run(args.set, args.arm, args.repeats, args.out, args.approval)
+            arm, chosen = args.arm, None
+            if args.critic == "off":
+                if arm != "logos":
+                    raise BenchError("--critic off is an option of the logos arm")
+                arm, chosen = "logos_critic_off", arms.CRITIC_OFF
+            text, complete = run.run(args.set, arm, args.repeats, args.out, args.approval, chosen)
             print(text)
             return 0 if complete else 1
         elif args.command == "report":
