@@ -99,6 +99,8 @@ name = "Feature layering"
 type = "layers"
 layers = [
     "management.research | management.monitoring | management.workspace",
+    # The Skill Registry: the Workspaces' agents read it.
+    "management.skills",
     "management.datasets | management.runners",
     "management.connections",
     "management.projects",
@@ -136,6 +138,7 @@ source_modules = [
     "management.projects",
     "management.research",
     "management.runners",
+    "management.skills",
     "management.workspace",
 ]
 forbidden_modules = [

@@ -72,7 +72,7 @@ from management.core.errors import APIError
 from management.workspace import objects
 from management.workspace.data import sandbox as data_sandbox_module
 from management.workspace.data import service
-from management.workspace.data.agent import skills_for
+from management.workspace.data.agent import skill_source
 from management.workspace.data.brief import brief, brief_text
 from management.workspace.data.jobs import KNOWN, jobs_of
 from management.workspace.data.lifecycle import opening, recipe_id, seal_suggestion
@@ -327,6 +327,7 @@ async def critique(app_state, workspace_id: UUID, user_id: UUID) -> dict[str, An
         return data
 
     since = await _last_seq(app_state, workspace_id)
+    skills = await _platform_skills(app_state, workspace_id, actor)
     given = await brief(app_state, workspace_id, actor)
     work = _Work()
 
@@ -341,6 +342,7 @@ async def critique(app_state, workspace_id: UUID, user_id: UUID) -> dict[str, An
         BLIND_INSTRUCTIONS,
         blind_box,
         blind=True,
+        skills=skills,
     )
     blind_out = await runtime.run(brief_text(given))
     content = {
@@ -368,6 +370,7 @@ async def critique(app_state, workspace_id: UUID, user_id: UUID) -> dict[str, An
         COMPARE_INSTRUCTIONS,
         box,
         blind=False,
+        skills=skills,
     )
     locked = json.dumps(
         {"blind_analysis": blind_ref["id"], "sha256": digest(content), "findings": work.notes},
@@ -391,7 +394,8 @@ async def critique(app_state, workspace_id: UUID, user_id: UUID) -> dict[str, An
     return data
 
 
-def _runtime(model, context, tools, instructions, box, *, blind: bool) -> Runtime:
+def _runtime(model, context, tools, instructions, box, *, blind: bool, skills=None) -> Runtime:
+    """The critic's run. ``skills``: the platform's Skills only (``_platform_skills``)."""
     if box.available:
         instructions = f"{instructions}\n\n{data_sandbox_module.INSTRUCTIONS}"
     return Runtime(
@@ -405,9 +409,19 @@ def _runtime(model, context, tools, instructions, box, *, blind: bool) -> Runtim
         mode=Mode.TOGETHER,
         role=Role.CRITIC,
         blind=blind,
-        skills=skills_for(context.app_state),
+        skills=skills,
         name="critic",
     )
+
+
+async def _platform_skills(app_state, workspace_id: UUID, actor: Actor):
+    """The critic reads only the platform's Skills, independent of what the project's users
+    wrote."""
+    async with study_reads(app_state) as db:
+        workspace = await db.get(Workspace, workspace_id)
+    if workspace is None:
+        return None
+    return await skill_source(app_state, workspace, actor, platform_only=True)
 
 
 def _box_tools(box, context) -> list[ToolSpec]:

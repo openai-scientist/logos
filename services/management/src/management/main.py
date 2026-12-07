@@ -117,6 +117,8 @@ from management.research.run_event_stream import RunEventHub
 from management.research.withdrawals import withdrawals_forever
 from management.research.writing_bank.client import build_writing_bank_client
 from management.runners.router import router as runners_router
+from management.skills.router import router as skills_router
+from management.skills.service import seed_on_start
 from management.workspace.router import router as workspaces_router
 from management.workspace.turns import Spending
 
@@ -186,6 +188,7 @@ v1_router.include_router(run_ledger_router)
 v1_router.include_router(system_router)
 v1_router.include_router(model_gateway_router)
 v1_router.include_router(workspaces_router)
+v1_router.include_router(skills_router)
 
 
 AUTH_EVENT_BY_CODE = {
@@ -271,6 +274,7 @@ def create_app(
                     feature.fix,
                 )
         await ensure_default_admin(app_session_factory, settings)
+        await seed_on_start(app_session_factory, app.state)
         await monitoring_telemetry.start()
         set_sink(monitoring_telemetry.submit_event)
         sweeper = asyncio.create_task(sweep_forever(app.state))

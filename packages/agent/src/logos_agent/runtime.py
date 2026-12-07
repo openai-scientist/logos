@@ -46,7 +46,6 @@ import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
-from pathlib import Path
 from typing import Any
 
 from agents import (
@@ -77,7 +76,7 @@ from .disclosure import is_cell
 from .events import AgentEvent, Change, Role
 from .ports import Disclosure, Record, Refused, SealState, Withheld
 from .sandbox import SUCCEEDED, Sandbox
-from .skills import load_skills, read_skill_tool
+from .skills import SkillSource, index_text, skill_tools
 from .tracing import local_tracing
 
 REFUSED_UNSEALED = (
@@ -607,7 +606,7 @@ class Runtime:
         critic_instructions: str = CRITIC_INSTRUCTIONS,
         critic_brief: Callable[[], Any] | None = None,
         blind: bool = False,
-        skills: Path | None = None,
+        skills: SkillSource | None = None,
         sandbox: Sandbox | None = None,
         name: str = "logos",
         claim: Callable[[], Any] | None = None,
@@ -632,11 +631,18 @@ class Runtime:
         # call of a tool, by the assistant, the critic and any agent under it alike
         self.budget = budget
         self._ran: dict[str, str] = {}  # a read-only call already made: its hash -> its result
-        guidance = load_skills(skills) if skills is not None else ""
+        if skills is not None and self.role == Role.CRITIC:  # independent of what users wrote
+            skills = skills.platform_only()
+        guidance = index_text(skills.index()) if skills is not None else ""
         self.instructions = "\n\n".join(p for p in (instructions, guidance) if p)
-        if skills is not None:  # the index above, the whole text through this tool
-            tools = [*tools, read_skill_tool(skills)]
-            critic_instructions = "\n\n".join(p for p in (critic_instructions, guidance) if p)
+        critic_tools = list(tools)
+        if skills is not None:  # the index above, the whole text through these tools
+            tools = [*tools, *skill_tools(skills, self._turn_id)]
+            platform = skills.platform_only()
+            critic_tools += skill_tools(platform, self._turn_id)
+            critic_instructions = "\n\n".join(
+                p for p in (critic_instructions, index_text(platform.index())) if p
+            )
         self.specs = {spec.name: spec for spec in tools}
         self._hooks = _Ledger(self)
         self.blind = blind
@@ -650,7 +656,7 @@ class Runtime:
             self.critic_missing = None
         guarded = [self._guarded(spec) for spec in tools]
         if self.role != Role.CRITIC:  # the critic does not call on a critic
-            guarded.append(self._critique(critic, critic_instructions, tools))
+            guarded.append(self._critique(critic, critic_instructions, critic_tools))
         if sandbox is None:
             self.agent: Agent[Any] = Agent(
                 name=name, instructions=self.instructions, tools=guarded, model=model
@@ -804,6 +810,9 @@ class Runtime:
             turn.result.cancel(mode="immediate")
 
     # --- the turn ----------------------------------------------------------------------
+
+    def _turn_id(self) -> str | None:
+        return None if self._turn is None else self._turn.id
 
     def _begin(self, turn_id: str) -> _Turn:
         if self._turn is not None:
