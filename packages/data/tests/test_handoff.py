@@ -285,3 +285,43 @@ def test_analysis_needs_the_relation_to_the_outcome_checked_after_the_seal(tmp_p
     head = _clean_verdict(sealed)
     reached = {x["level"]: x["reached"] for x in handoff.readiness(sealed, head)["levels"]}
     assert reached["analysis"] is True
+
+
+def test_a_workspace_without_a_seal_opens_the_chart_with_a_prediction_too(tmp_path):
+    from logos_data import eda
+    from logos_data.objects import DatasetVersion
+    from logos_data.params import Params
+    from logos_data.profile import profile
+    from logos_data.record import MemoryRecord
+    from logos_data.seal import SealGate
+    from logos_data.study import check
+    from tests.bank_like import bank_like
+
+    path = tmp_path / "bank.csv"
+    bank_like().to_csv(path, index=False)
+    record = MemoryRecord()
+    check(path, record, outcome="y", positive="yes", allow_unsealed=True)
+    cleaning = Cleaning(record, next(iter(record.items(DatasetVersion))))
+    assert cleaning.seal is None
+    _related_finding(cleaning, "duration")
+    assert handoff.outcome_open(cleaning) is False
+    assert all(q["withheld"] for q in handoff.timing_questions(cleaning, gated=True))
+
+    fast = Params(permutations=40)
+    prof = profile(cleaning.ingested, cleaning.outcome, fast)
+    with pytest.raises(eda.NotSealed):  # a Workspace not opened to go without a seal
+        eda.outcome_view(prof, SealGate(cleaning.frame, None, record), expected=["age"], p=fast)
+    gate = SealGate(cleaning.frame, None, record, allow_unsealed=True)
+    with pytest.raises(eda.PredictionRequired):
+        eda.outcome_view(prof, gate, p=fast)
+    view = eda.outcome_view(prof, gate, expected=["duration"], p=fast)
+    assert view.item.part == "all" and view.item.spec is not None
+    assert handoff.outcome_open(cleaning) is True
+    assert "duration" in [q["column"] for q in handoff.timing_questions(cleaning, gated=True)]
+
+    head = _clean_verdict(cleaning)
+    analysis = next(
+        x for x in handoff.readiness(cleaning, head)["levels"] if x["level"] == "analysis"
+    )
+    ran = next(c for c in analysis["conditions"] if c["name"] == "outcome_checked")
+    assert ran["holds"] is True and "no seal" in ran["why"]

@@ -38,6 +38,7 @@ from logos_data.objects import (
     TimingAnswer,
     Verification,
 )
+from logos_data.seal import UNSEALED
 from logos_data.steps import apply_recipe
 
 HANDOFF_VERSION = "1.0"
@@ -246,15 +247,13 @@ def forbidden(cleaning: Cleaning) -> list[str]:
 
 
 def outcome_open(cleaning: Cleaning) -> bool:
-    """Whether the chart of the outcome was opened on the seal now: a ``Look`` of its gate based
-    on a ``Prediction`` stated under that seal. Until then no column's relation to the outcome is
-    named outside that chart."""
-    seal = cleaning.seal
-    if seal is None:
-        return False
-    stated = {x.id for x in cleaning.record.items(Prediction) if x.seal == seal.id}  # type: ignore[attr-defined]
+    """Whether the chart of the outcome was opened on the seal now (or with no seal, in a
+    Workspace that goes without one): a ``Look`` of its gate based on a ``Prediction`` stated
+    under that seal. Until then no column's relation to the outcome is named outside that chart."""
+    key = UNSEALED if cleaning.seal is None else cleaning.seal.id
+    stated = {x.id for x in cleaning.record.items(Prediction) if x.seal == key}  # type: ignore[attr-defined]
     return any(
-        k.check == OUTCOME_LOOK and k.seal == seal.id and stated & set(k.based_on)  # type: ignore[attr-defined]
+        k.check == OUTCOME_LOOK and k.seal == key and stated & set(k.based_on)  # type: ignore[attr-defined]
         for k in cleaning.record.items(Look)
     )
 
@@ -461,20 +460,24 @@ def readiness(cleaning: Cleaning, version: CleanVersion) -> dict[str, Any]:
     checked = _verification(cleaning, version)
     open_questions = [q for q in timing_questions(cleaning) if q["answer"] is None]
     seal = cleaning.seal
+    # the check of the relation to the outcome, run after the seal (or with no seal, in a
+    # Workspace that goes without one: on every row, so exploration only)
     relation = [
         f
         for f in cleaning.findings()
-        if f.check == "outcome_relation" and seal is not None and seal.id in f.based_on
+        if f.check == "outcome_relation" and (seal is None or seal.id in f.based_on)
     ]
-    checked_outcome = bool(relation) and all(f.kind != "skipped" for f in relation)
-    if seal is None:
-        outcome_why = "no seal decision: the relation to the outcome is not checked"
-    elif not relation:
+    checked_outcome = any(f.kind != "skipped" for f in relation)
+    if checked_outcome:
+        outcome_why = (
+            "the relation to the outcome was checked after the seal"
+            if seal is not None
+            else "the relation to the outcome was checked on every row, with no seal"
+        )
+    elif seal is not None and not relation:
         outcome_why = "the relation to the outcome was not checked again since the seal"
-    elif not checked_outcome:
-        outcome_why = "the check of the relation to the outcome was skipped"
     else:
-        outcome_why = "the relation to the outcome was checked after the seal"
+        outcome_why = "the check of the relation to the outcome was skipped"
     levels = [
         {
             "level": "exploration",

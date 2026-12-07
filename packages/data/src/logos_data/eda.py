@@ -23,6 +23,7 @@ copies drawn with the outcome shuffled; the researcher's pick is recorded."""
 
 from __future__ import annotations
 
+import logging
 import math
 from collections import Counter
 from dataclasses import dataclass, field
@@ -37,7 +38,7 @@ from logos_data.objects import Finding, Lineup, LineupChoice, Look, Prediction, 
 from logos_data.params import Params
 from logos_data.profile import Profile, View
 from logos_data.record import StudyRecord
-from logos_data.seal import NotSealed, SealGate, group_codes
+from logos_data.seal import UNSEALED, NotSealed, SealGate, group_codes
 from logos_data.suite import _outcome_values
 
 LAYERS = (
@@ -82,6 +83,9 @@ WEIGHTS = {
 }
 
 
+log = logging.getLogger(__name__)
+
+
 class PredictionRequired(PermissionError):
     """A chart of the outcome was asked for with no prediction stated first."""
 
@@ -102,6 +106,7 @@ class Item:
     part: str
     based_on: list[str] = field(default_factory=list)
     gated: bool = False
+    held_back: list[str] = field(default_factory=list)  # the honesty rules its spec broke
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -115,6 +120,7 @@ class Item:
             "part": self.part,
             "based_on": self.based_on,
             "gated": self.gated,
+            "held_back": self.held_back,
         }
 
 
@@ -167,6 +173,15 @@ def _tally(labels: pd.Series) -> tuple[list[tuple[str, int]], int]:
     return [*kept, (OTHER, sum(v for _, v in levels) - sum(v for _, v in kept))], rest
 
 
+def _too_few(hidden: int, what: str) -> list[str]:
+    """The note on the groups or cells of fewer than ``SMALL_CELL`` rows left out of a chart:
+    their statistics would tell of those few rows."""
+    if not hidden:
+        return []
+    plural = "" if hidden == 1 else "s"
+    return [f"{hidden} {what}{plural} with too few rows (under {SMALL_CELL}) not drawn"]
+
+
 def _box(x: np.ndarray) -> tuple[dict[str, float], int]:
     q1, median, q3 = np.quantile(x, [0.25, 0.5, 0.75])
     iqr = q3 - q1
@@ -189,8 +204,10 @@ def _edges(x: np.ndarray, log: bool) -> np.ndarray:
     if hi == lo:
         return np.array([lo - 0.5, hi + 0.5]) if not log else 10 ** np.array([lo - 0.5, hi + 0.5])
     q1, q3 = np.quantile(v, [0.25, 0.75])
-    if q3 > q1:
-        bins = math.ceil((hi - lo) / (2 * (q3 - q1) / len(v) ** (1 / 3)))
+    if q3 > q1 and (hi - lo) * len(v) ** (1 / 3) > 2 * (q3 - q1) * 60:
+        bins = 60  # more than 60 Freedman-Diaconis bins: numpy would lay them all out first
+    elif q3 > q1:
+        bins = len(np.histogram_bin_edges(v, bins="fd")) - 1
     else:
         bins = math.ceil(math.log2(len(v))) + 1
     edges = np.linspace(lo, hi, min(max(bins, 5), 60) + 1)
@@ -634,11 +651,12 @@ def _pair_item(view: View, a: str, b: str, kind: str, strength: float) -> Item:
             {"x0": xe[i], "x1": xe[i + 1], "y0": ye[j], "y1": ye[j + 1], "count": int(grid[i, j])}
             for i in range(GRID)
             for j in range(GRID)
-            if grid[i, j] > 0
+            if grid[i, j] >= SMALL_CELL
         ]
         title = f"{a} against {b}"
         left_out = n - int(held.sum())
         notes = [f"{left_out:,} rows with an empty cell left out"] if left_out else []
+        notes += _too_few(int(((grid > 0) & (grid < SMALL_CELL)).sum()), "cell")
         spec = charts.count_grid(
             title,
             cells,
@@ -669,11 +687,14 @@ def _pair_item(view: View, a: str, b: str, kind: str, strength: float) -> Item:
     if kind == "groups":
         values = view.typed[b].to_numpy(float)
         records = []
+        hidden = 0
         for level in order:
             x = values[(grouped == level).to_numpy() & ~np.isnan(values)]
-            if len(x):
+            if len(x) >= SMALL_CELL:
                 box, _ = _box(x)
                 records.append({"group": level, **box, "count": len(x)})
+            elif len(x):
+                hidden += 1
         title = f"{b} across the levels of {a}"
         spec = charts.group_boxes(
             title,
@@ -684,6 +705,7 @@ def _pair_item(view: View, a: str, b: str, kind: str, strength: float) -> Item:
             part="all",
             layer="relations",
             merged=merged,
+            notes=_too_few(hidden, "group"),
         )
         see = (
             f"The levels of {a} differ in {b} (correlation ratio {strength:.2f}): the medians run "
@@ -698,16 +720,17 @@ def _pair_item(view: View, a: str, b: str, kind: str, strength: float) -> Item:
         other = other.where(other.isin(other_kept), OTHER)
         table = pd.crosstab(grouped, other)
         records = []
+        hidden = int(((table > 0) & (table < SMALL_CELL)).to_numpy().sum())
         for level in order:
             if level not in table.index:
                 continue
             row = table.loc[level]
+            row = row[row >= SMALL_CELL]  # a cell of fewer rows would tell of those rows
             total = int(row.sum())
             for value, c in row.items():
-                if c:
-                    records.append(
-                        {"group": level, "level": str(value), "share": c / total, "count": int(c)}
-                    )
+                records.append(
+                    {"group": level, "level": str(value), "share": c / total, "count": int(c)}
+                )
         merged = max(merged, other_merged)
         title = f"{b} within each level of {a}"
         spec = charts.stacked_shares(
@@ -719,6 +742,7 @@ def _pair_item(view: View, a: str, b: str, kind: str, strength: float) -> Item:
             part="all",
             layer="relations",
             merged=merged,
+            notes=_too_few(hidden, "cell"),
         )
         see = (
             f"The mix of {b} changes across the levels of {a} (Cramér's V {strength:.2f}, "
@@ -976,9 +1000,20 @@ def _gated(view: View) -> Item:
     )
 
 
+def _held(item: Item) -> bool:
+    """Whether ``item``'s spec breaks an honesty rule; if so its spec is dropped, the rules kept
+    in ``held_back`` and the hold logged."""
+    broken = charts.honesty(item.spec) if item.spec is not None else []
+    if broken:
+        log.warning("chart %r held back: %s", item.title, "; ".join(broken))
+        item.spec, item.held_back = None, broken
+    return bool(broken)
+
+
 def story(profile: Profile, findings: list[Finding], target: int = TARGET) -> Story:
     """The charts of the table in layer order: ``target`` of them, the column charts chosen by
-    the findings that name each column; the other column charts go to ``more``."""
+    the findings that name each column; the other column charts go to ``more``. A chart whose spec
+    breaks an honesty rule is not drawn: it goes to ``more`` with no spec and the rules it broke."""
     view = profile.view
     fixed: dict[str, list[Item]] = {
         "structure": [_structure(profile, findings)],
@@ -987,12 +1022,18 @@ def story(profile: Profile, findings: list[Finding], target: int = TARGET) -> St
         "multivariate": _multivariate(view, findings),
         "time_and_groups": _time_and_groups(view, findings, profile),
     }
+    held: dict[str, list[Item]] = {}
+    for layer, got in fixed.items():
+        held[layer] = [i for i in got if _held(i)]
+        fixed[layer] = [i for i in got if not i.held_back]
     candidates = [c for c in _ranked(view, findings, view.features)]
     column_items = [i for c in candidates if (i := column_item(view, c, findings)) is not None]
+    held["columns"] = [i for i in column_items if _held(i)]
+    column_items = [i for i in column_items if not i.held_back]
     room = target - sum(len(v) for v in fixed.values())
     shown = max(MIN_COLUMNS, min(MAX_COLUMNS, room))
     fixed["columns"] = column_items[:shown]
-    more = column_items[shown:]
+    more = [*column_items[shown:], *(i for got in held.values() for i in got)]
     if view.outcome is not None:
         fixed["outcome"] = [_gated(view)]
     items: list[Item] = []
@@ -1005,6 +1046,9 @@ def story(profile: Profile, findings: list[Finding], target: int = TARGET) -> St
             reason = "a prediction is asked before the chart" if got else "no outcome is named"
         elif got:
             state, reason = "shown", f"{len(got)} chart{'' if len(got) == 1 else 's'}"
+        elif held.get(layer):
+            state = "held_back"
+            reason = f"{len(held[layer])} broke the honesty rules: in more, with the rules"
         else:
             state, reason = "not_applicable", _not_applicable(layer)
         layers.append({"layer": layer, "state": state, "reason": reason})
@@ -1024,7 +1068,8 @@ def _not_applicable(layer: str) -> str:
 
 
 def _part(gate: SealGate) -> str:
-    return "all" if gate.seal is not None and gate.seal.method == "none" else "exploration"
+    # no seal (the Workspace went without one) or the seal ``none``: every row was read
+    return "all" if gate.seal is None or gate.seal.method == "none" else "exploration"
 
 
 def outcome_columns(view: View, p: Params) -> list[str]:
@@ -1066,14 +1111,17 @@ def outcome_view(
     p: Params | None = None,
 ) -> OutcomeView:
     """The chart of each column's relation with the outcome, against the noise bar. Refused before
-    the seal decision (``NotSealed``) and when no prediction is given (``PredictionRequired``);
-    otherwise the prediction is recorded, then the look, based on it, then the chart is built."""
+    the seal decision (``NotSealed``), unless the gate may go without one (``allow_unsealed``: it
+    then reads every row), and when no prediction is given (``PredictionRequired``); otherwise the
+    prediction is recorded, then the look, based on it, then the chart is built."""
     p = p or Params()
     view = profile.view
     if view.outcome is None:
         raise ValueError("no outcome is named")
-    if gate.seal is None:
+    if gate.seal is None and not gate.allow_unsealed:
         raise NotSealed("no seal decision yet: the outcome cannot be read")
+    seal_id = UNSEALED if gate.seal is None else gate.seal.id
+    seed = 0 if gate.seal is None else gate.seal.seed  # the suite's seed when there is no seal
     expected = list(expected or [])
     note = (note or "").strip()
     if not expected and not note:
@@ -1085,12 +1133,12 @@ def outcome_view(
     record = gate.record
     prediction = record.append(
         Prediction(
-            seal=gate.seal.id,
+            seal=seal_id,
             columns=candidates,
             expected=expected,
             note=note,
             sequence=record.count(Prediction),
-            based_on=[gate.seal.id],
+            based_on=[] if gate.seal is None else [gate.seal.id],
         )
     )
     rows = gate.exploration(
@@ -1111,7 +1159,7 @@ def outcome_view(
         max_levels=p.max_levels,
         filled_min=p.filled_min,
         permutations=p.permutations,
-        seed=gate.seal.seed,
+        seed=seed,
         level=p.noise_level,
     )
     bar = answer["noise_bar"]["p_value"]
@@ -1178,7 +1226,7 @@ def outcome_view(
         f"Each column's test with {view.outcome} (Pearson, Welch or one-way F, chi-square, by "
         f"kind) on {rows_word(part)}; noise bar: the {p.noise_level:g} quantile of the smallest p "
         f"value of all columns over {p.permutations} seeded shuffles (single-step minP, Westfall "
-        f"and Young 1993), seed {gate.seal.seed}. Look {look.id}, based on prediction "
+        f"and Young 1993), seed {seed}. Look {look.id}, based on prediction "
         f"{prediction.id}."
     )
     item = Item(
@@ -1192,6 +1240,7 @@ def outcome_view(
         part,
         [look.id, prediction.id],
     )
+    _held(item)
     return OutcomeView(
         item,
         prediction,
@@ -1304,7 +1353,9 @@ def _groups(view: View, rows: pd.DataFrame, column: str) -> tuple[pd.Series, lis
     levels = counts.index.tolist()
     kept = [k for k in levels[:5] if counts[k] >= SMALL_CELL]
     labels = labels.where(labels.isin(kept), OTHER)
-    return labels, kept + ([OTHER] if len(levels) > len(kept) else [])
+    rest = int((labels == OTHER).sum())
+    # "other" of fewer than ``SMALL_CELL`` rows would tell of those rows: it is not drawn
+    return labels, kept + ([OTHER] if rest >= SMALL_CELL else [])
 
 
 def lineup(
@@ -1364,7 +1415,11 @@ def lineup(
         part=_part(gate),
         layer="outcome",
         fmt=fmt,
-        notes=[EXPLORATORY, f"one panel is real, {panels - 1} have {view.outcome} shuffled"],
+        notes=[
+            EXPLORATORY,
+            f"one panel is real, {panels - 1} have {view.outcome} shuffled",
+            *_too_few(len(set(g) - set(order)), "group"),
+        ],
         lineup=entry.id,
     )
     return entry, spec

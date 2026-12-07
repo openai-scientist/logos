@@ -505,14 +505,21 @@ async def show_outcome(
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[dict[str, Any]]:
     """Each column's relation with the outcome against the noise bar of shuffles, labelled
-    exploratory. Refused before the seal (409 NOT_SEALED) and without a prediction (422
+    exploratory. Refused before the seal (409 NOT_SEALED), unless the Workspace was opened with a
+    purpose (``data/open``) and may go without one, and without a prediction (422
     PREDICTION_REQUIRED); otherwise the prediction and the look based on it are recorded
     first."""
     workspace = await _data_workspace(db, principal, project_id, workspace_id, write=True)
+    unsealed = await opening(db, workspace) is not None
     await db.commit()
     expected, note = list(body.expected), body.note
     return ok(
-        await _run(request, workspace, principal, lambda r: service.outcome(r, expected, note))
+        await _run(
+            request,
+            workspace,
+            principal,
+            lambda r: service.outcome(r, expected, note, allow_unsealed=unsealed),
+        )
     )
 
 
