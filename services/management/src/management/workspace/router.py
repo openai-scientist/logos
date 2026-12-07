@@ -204,6 +204,28 @@ async def _session(db: AsyncSession, workspace: Workspace, session_id: UUID) -> 
     return row
 
 
+async def _set_running(app_state, session_id: UUID, *, waiting: bool) -> AgentSession:
+    """Check the session's status and set it ``running`` in one transaction, its row locked (and
+    the Study Record's lock held in this process): of two requests at once, one goes on and the
+    other is refused. ``waiting``: the session must wait for a decision, else be idle."""
+    async with study_writes(app_state) as writes:
+        row = await writes.scalar(
+            select(AgentSession).where(AgentSession.id == session_id).with_for_update()
+        )
+        busy = turns_of(app_state).busy(session_id)
+        if waiting:
+            if row.status != "waiting_approval" or row.run_state is None or busy:
+                raise APIError(
+                    409, "NOTHING_WAITING", "No call of this session waits for a decision"
+                )
+        elif row.status != "idle" or busy:
+            raise APIError(409, "SESSION_BUSY", f"The session is {row.status}")
+        else:
+            row.turn_id = str(uuid4())
+        row.status = "running"
+    return row
+
+
 async def _input_item(db: AsyncSession, study_id: UUID, item: WorkspaceInput) -> InputItem:
     latest = await objects.latest_version(db, study_id, item.object_id) or item.version
     return InputItem(
@@ -391,13 +413,9 @@ async def send_turn(
     await _writable(db, principal, project_id)
     workspace = await _workspace(db, project_id, workspace_id)
     session = await _session(db, workspace, session_id)
-    turns = turns_of(request.app.state)
-    if session.status != "idle" or turns.busy(session.id):
-        raise APIError(409, "SESSION_BUSY", f"The session is {session.status}")
     runtime = build_runtime(request.app.state, workspace, session, principal.user.id)
-    session.status, session.turn_id = "running", str(uuid4())
-    await db.commit()
-    turns.start(
+    session = await _set_running(request.app.state, session.id, waiting=False)
+    turns_of(request.app.state).start(
         request.app.state,
         session.id,
         runtime,
@@ -426,8 +444,7 @@ async def decide_approvals(
     await _writable(db, principal, project_id)
     workspace = await _workspace(db, project_id, workspace_id)
     session = await _session(db, workspace, session_id)
-    turns = turns_of(request.app.state)
-    if session.status != "waiting_approval" or session.run_state is None or turns.busy(session.id):
+    if session.status != "waiting_approval" or session.run_state is None:
         raise APIError(409, "NOTHING_WAITING", "No call of this session waits for a decision")
     if session.mode == Mode.GUIDED:
         missing = [
@@ -446,9 +463,8 @@ async def decide_approvals(
         "predictions": {d.call_id: d.prediction for d in body.decisions if d.prediction},
     }
     runtime = build_runtime(request.app.state, workspace, session, principal.user.id)
-    session.status = "running"
-    await db.commit()
-    turns.start(
+    session = await _set_running(request.app.state, session.id, waiting=True)
+    turns_of(request.app.state).start(
         request.app.state,
         session.id,
         runtime,

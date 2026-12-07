@@ -22,6 +22,7 @@ vars:
   DIR_logos-connectors: packages/connectors
   DIR_logos-recompute: packages/recompute
   DIR_logos-agent: packages/agent
+  DIR_logos-exec: packages/exec
 
 includes:
   platform:
@@ -126,3 +127,17 @@ tasks:
     desc: "Build the sandbox image that runs own-code analyses (the stack's up --build skips it): task sandbox:image"
     cmds:
       - docker build -f services/runner/sandbox/Dockerfile -t logos-sandbox:dev -t logos-sandbox:latest .
+
+  exec:image:
+    desc: "Build the kernel image that runs the agent's own code, one container per study: task exec:image"
+    cmds:
+      - docker build -f packages/exec/image/Dockerfile -t logos-kernel:latest .
+
+  exec:host:
+    desc: "Run the kernel host on this machine (needs docker and task exec:image): task exec:host"
+    env:
+      KERNEL_HOST_KEY: '{{.KERNEL_HOST_KEY | default "local-only-kernel-host-key-0123456789012345"}}'
+      KERNEL_HOST_HOST: 127.0.0.1
+      KERNEL_HOST_PORT: '{{.KERNEL_HOST_PORT | default "8090"}}'
+    cmds:
+      - uv run --package logos-exec kernel-host
