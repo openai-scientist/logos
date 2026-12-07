@@ -21,6 +21,7 @@ from management.workspace import objects
 from management.workspace.data import critic as critic_module
 from management.workspace.data import service
 from management.workspace.data.jobs import jobs_of
+from management.workspace.data.lifecycle import recipe_id
 from management.workspace.data.sandbox import image
 from management.workspace.data.store import Actor, object_id
 from management.workspace.models import Workspace
@@ -310,7 +311,7 @@ async def test_each_difference_is_judged_by_the_replayed_evidence_of_both_sides(
         assert (await _progress(client, base))["critique_limitations"] == []
 
 
-async def _open_lifecycle(harness, client):
+async def _open_lifecycle(harness, client, *, sealed=True):
     """A Workspace opened from an intake, with a purpose: its recipe has revisions."""
     s = await study(harness, client)
     harness.app.state.workspace_toolkits = None
@@ -336,9 +337,10 @@ async def _open_lifecycle(harness, client):
     body = {"dataset_version_id": intake["id"], "outcome": "y", "positive": "yes"}
     await _job(harness, client, base, await client.post(f"{base}/checks", json=body,
                                                         headers=s.headers))  # fmt: skip
-    body = {"method": "tail_by_order", "fraction": 0.2}
-    await _job(harness, client, base, await client.post(f"{base}/seal", json=body,
-                                                        headers=s.headers))  # fmt: skip
+    if sealed:
+        body = {"method": "tail_by_order", "fraction": 0.2}
+        await _job(harness, client, base, await client.post(f"{base}/seal", json=body,
+                                                            headers=s.headers))  # fmt: skip
     return s, ws, base
 
 
@@ -471,3 +473,114 @@ async def test_the_critic_runs_code_in_its_sandbox_under_the_seal_and_its_runs_r
     actor = Actor("agent", None, CRITIC)
     again = await critic_module.replay(harness.app.state, context, actor, runs[0].payload["data"])
     assert again == "reproduced"
+
+
+def _output(critic: ScriptedModel, call_id: str) -> str:
+    """What a tool gave the critic: the output the model read back for ``call_id``."""
+    for call in critic.calls:
+        for item in call.input if isinstance(call.input, list) else []:
+            if isinstance(item, dict) and item.get("call_id") == call_id and "output" in item:
+                return str(item["output"])
+    raise AssertionError(f"no output for {call_id}")
+
+
+def _columns_only(s, harness) -> ScriptedModel:
+    return _critic(
+        harness,
+        s,
+        [
+            [function_call("critic_columns", {}, call_id="cols")],
+            [assistant_message("Phân tích độc lập xong.")],
+            [assistant_message("So sánh xong.")],
+        ],
+    )
+
+
+async def test_before_the_seal_a_prediction_critic_sees_no_count_of_the_outcome(
+    harness: Harness,
+):
+    async with harness.client() as client:
+        s, ws, base = await _open_lifecycle(harness, client, sealed=False)
+        critic = _columns_only(s, harness)
+        await _critique(harness, client, s, base)
+
+    shown = _output(critic, "cols")
+    assert '"age"' in shown and '"pdays"' in shown
+    assert '"y"' not in shown  # no count of the outcome before the seal
+    rows = await records(harness, ws["id"])
+    assert not [r for r in rows if r.object_kind == "data.look" and r.actor_label == CRITIC]
+
+
+async def test_after_the_seal_the_critic_counts_the_outcome_on_the_exploration_rows_only(
+    harness: Harness,
+):
+    async with harness.client() as client:
+        s, ws, base = await _open_lifecycle(harness, client)
+        critic = _columns_only(s, harness)
+        await _critique(harness, client, s, base)
+
+    shown = json.loads(_output(critic, "cols"))
+    columns = shown.get("columns", shown)
+    assert columns["age"]["n"] == 400
+    assert columns["y"]["n"] == 320 and columns["y"]["distinct"] == 2
+    rows = await records(harness, ws["id"])
+    (look,) = [r for r in rows if r.object_kind == "data.look" and r.actor_label == CRITIC]
+    assert look.payload["data"]["check"] == "critic_columns"
+    assert look.payload["data"]["rows_read"] == 320
+
+
+async def test_a_critique_on_an_older_working_revision_is_stale(harness: Harness):
+    async with harness.client() as client:
+        s, ws, base = await _open_lifecycle(harness, client)
+        await _work(harness, ws, "user", lambda r: service.verify(r, None))
+        await _job(harness, client, base, await client.post(f"{base}/verify", json={},
+                                                            headers=s.headers))  # fmt: skip
+        await critic_module.critics_of(harness.app.state).settle()
+        assert _phase(await _progress(client, base))["state"] == "done"
+        version = await _work(harness, ws, "user", critic_module._version_id)
+        # a critique that started on revision 1, recorded after revision 2 was committed: no
+        # stale record reaches it, the comparison of the revisions does
+        async with study_writes(harness.app.state) as db:
+            row_ws = await db.get(Workspace, UUID(ws["id"]))
+            recipe = await recipe_id(db, row_ws.id)
+        added = await client.post(
+            f"{base}/revisions/1/steps",
+            json={"kind": "clip", "columns": ["age"], "params": {"upper": 70},
+                  "reason": "the codebook says so"},
+            headers=s.headers,
+        )  # fmt: skip
+        assert added.status_code == 201, added.text
+        async with study_writes(harness.app.state) as db:
+            row_ws = await db.get(Workspace, UUID(ws["id"]))
+            await objects.create_object(
+                db, row_ws, object_kind=critic_module.CRITIQUE,
+                data={"state": "not_independent", "reason": "missing",
+                      "limitation": NOT_INDEPENDENT, "model": None, "dataset_version": version},
+                status="committed", actor_kind="user", actor_user_id=None,
+                based_on=[objects.ref("data.datasetversion", object_id(version, row_ws.id), 1),
+                          objects.ref("recipe", recipe, 1)],
+            )  # fmt: skip
+        progress = await _progress(client, base)
+
+    assert progress["critique"] == "stale"
+    assert _phase(progress)["state"] == "in_progress"
+
+
+async def test_each_turn_of_the_critic_books_one_cost_entry_with_its_tokens(harness: Harness):
+    async with harness.client() as client:
+        s, ws, base = await _ready(harness, client)
+        before = len(await _entries(harness, s.project["id"]))
+        _critic(
+            harness,
+            s,
+            [
+                {"output": [assistant_message("Phân tích độc lập xong.")], "usage": usage(20, 5)},
+                {"output": [assistant_message("So sánh xong.")], "usage": usage(30, 4)},
+            ],
+        )
+        await _critique(harness, client, s, base)
+        booked = (await _entries(harness, s.project["id"]))[before:]
+
+    assert len(booked) == 2  # one per turn: the blind analysis and the comparison
+    assert all(e.source == "workspace" and e.role == "critic" for e in booked)
+    assert sorted((e.input_tokens, e.output_tokens) for e in booked) == [(20, 5), (30, 4)]

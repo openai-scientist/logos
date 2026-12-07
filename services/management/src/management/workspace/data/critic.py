@@ -74,7 +74,7 @@ from management.workspace.data import sandbox as data_sandbox_module
 from management.workspace.data import service
 from management.workspace.data.brief import brief, brief_text
 from management.workspace.data.jobs import KNOWN, jobs_of
-from management.workspace.data.lifecycle import recipe_id
+from management.workspace.data.lifecycle import opening, recipe_id, seal_suggestion
 from management.workspace.data.store import Actor, WorkspaceRecord, core_id, object_id
 from management.workspace.data.tools import data_toolkit
 from management.workspace.models import StudyRecord, Workspace
@@ -154,7 +154,10 @@ class Critics:
                     version = await jobs_of(app_state).run(
                         app_state, workspace_id, _version_id, Actor("agent", user_id, BY)
                     )
-                    if found["dataset_version"] == version:
+                    if (
+                        found["dataset_version"] == version
+                        and found["revision"] == found["current_revision"]
+                    ):
                         return
             await critique(app_state, workspace_id, user_id)
 
@@ -213,11 +216,20 @@ async def latest(db, workspace: Workspace) -> dict[str, Any] | None:
     data = row.payload["data"]
     stale = any(r.kind == "object.stale" and r.object_id == row.object_id for r in rows)
     state = "stale" if stale else data["state"]
+    # the Working Revision it rests on, and the current one: a revision committed while the
+    # critique ran marks nothing stale, so ``progress`` compares the two
+    based = next((b.get("version") for b in row.based_on or [] if b.get("kind") == "recipe"), None)
+    recipe = await recipe_id(db, workspace.id)
+    current = (
+        None if recipe is None else await objects.latest_version(db, workspace.project_id, recipe)
+    )
     return {
         "object_id": row.object_id,
         "version": row.version,
         "state": state,
         "dataset_version": data.get("dataset_version"),
+        "revision": based,
+        "current_revision": current,
         "limitations": limitations(data),
         "critique": data,
     }
@@ -474,16 +486,30 @@ def _reading_tools(context, actor) -> list[ToolSpec]:
 
     @tool(reads_outcome=False, changes_data=False, decision=False, title="Đọc hồ sơ cột")
     async def critic_columns() -> Result:
-        """Each column of the data version: its storage type, missing and distinct counts (the
-        outcome's distinct count only after the seal)."""
+        """Each column of the data version: its storage type, missing and distinct counts. The
+        outcome's counts are a look at it: only on the exploration rows after the seal (or on
+        every row when the purpose needs no seal), each read a recorded ``Look``."""
+        async with study_reads(context.app_state) as db:
+            opened = await opening(db, await db.get(Workspace, context.workspace_id))
+        unsealed = opened is not None and seal_suggestion(opened.purpose) is None
 
         def read(record: WorkspaceRecord) -> dict[str, Any]:
             version = service.latest(record)
-            return {
+            work = service.cleaning(record)
+            group = {
                 c.name: {"n": version.rows, "missing": c.missing, "distinct": c.distinct,
                          "label": c.storage_type}
-                for c in record.items(Column) if version.id in c.based_on
+                for c in record.items(Column)
+                if version.id in c.based_on and c.name != work.outcome
             }  # fmt: skip
+            if work.outcome is not None and (work.seal is not None or unsealed):
+                gate = SealGate(work.frame, work.seal, record, allow_unsealed=unsealed)
+                rows = gate.exploration("critic_columns", [work.outcome])[work.outcome]
+                kind = next(c.storage_type for c in record.items(Column)
+                            if version.id in c.based_on and c.name == work.outcome)  # fmt: skip
+                group[work.outcome] = {"n": len(rows), "missing": int(rows.isna().sum()),
+                                       "distinct": int(rows.nunique()), "label": kind}  # fmt: skip
+            return group
 
         group = await _work_on(context, actor, read)
         words = [*group, *(cell["label"] for cell in group.values())]
