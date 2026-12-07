@@ -1,0 +1,434 @@
+"""The live run of the data Workspace against a platform in memory and a scripted turn: the flow,
+the lines it prints and what they may hold. No network, no model, no Docker."""
+
+import asyncio
+import hashlib
+import io
+import json
+import re
+from email.parser import BytesParser
+
+import httpx
+import pandas as pd
+import pytest
+
+from logos_eval.live import __main__ as cli
+from logos_eval.live import replay, tables
+from logos_eval.live.monitor import Monitor
+from logos_eval.live.platform import Live
+from logos_eval.s1.key import BenchError
+from logos_eval.s1.meter import Meter
+
+SECRET = "zqx-secret-cell-value"
+
+
+@pytest.fixture(autouse=True)
+def prices(monkeypatch):
+    monkeypatch.setenv("BENCH_USD_PER_MTOK_INPUT", "1")
+    monkeypatch.setenv("BENCH_USD_PER_MTOK_OUTPUT", "10")
+
+
+def _upload(request):
+    """The file of a multipart request: (name, bytes)."""
+    head = b"content-type: " + request.headers["content-type"].encode() + b"\r\n\r\n"
+    message = BytesParser().parsebytes(head + request.read())
+    part = next(p for p in message.get_payload() if p.get_filename())
+    return part.get_filename(), part.get_payload(decode=True)
+
+
+class FakePlatform:
+    """The routes the live run uses, kept in memory. ``events``: the records of the one scripted
+    turn; ``recipe``: the clean recipe that turn leaves behind."""
+
+    def __init__(self, events=(), recipe=()):
+        self.events, self.recipe = list(events), list(recipe)
+        self.versions, self.records, self.revisions = {}, {}, {}
+        self.broken, self.decisions, self.turns, self.number = set(), [], 0, 0
+
+    def new(self, kind):
+        self.number += 1
+        return f"{kind}-{self.number}"
+
+    def write(self, workspace, kind, payload=None, **more):
+        rows = self.records[workspace]
+        rows.append(
+            {
+                "seq": len(rows) + 1,
+                "workspace_id": workspace,
+                "kind": kind,
+                "payload": payload or {},
+                **more,
+            }
+        )
+
+    def version(self, dataset, kind, parent, output, **more):
+        made = {
+            "id": self.new(kind),
+            "dataset_id": dataset,
+            "kind": kind,
+            "parent_version_id": parent,
+            "output_sha256": output,
+            "status": "active",
+            "sha256": output,
+            "source": None,
+            **more,
+        }
+        self.versions[made["id"]] = made
+        return made
+
+    def take(self, dataset, request):
+        name, data = _upload(request)
+        raw = self.version(dataset, "raw", None, None, content=data)
+        raw["sha256"] = hashlib.sha256(data).hexdigest()
+        # what the platform states about its Intake, as the replay finds it for a CSV
+        if name.endswith(".sav"):
+            types = {c: "integer" for c in ("bp", "days_gap", "children", "price")}
+            source = {"types": types, "coded_missing": {"bp": ["0"], "days_gap": ["999"]}}
+        else:
+            text = pd.read_csv(io.BytesIO(data), dtype=str, keep_default_na=False)
+
+            def typed(column):
+                """The first type most filled cells write back as themselves."""
+                cells = [t for t in text[column] if t != ""]
+                for kind in replay.NUMBER_TYPES:
+                    read = [t for t in cells if replay.intake_cell(t, kind) is not None]
+                    if len(read) > 0.9 * len(cells):
+                        return kind
+                return "text"
+
+            types = {c: typed(c) for c in text.columns}
+            _, unreadable = replay.intake(data, types)
+            source = {"types": types, "unreadable_by_column": unreadable, "coded_missing": {}}
+        self.version(dataset, "intake", raw["id"], hashlib.sha256(data).hexdigest(), source=source)
+        return raw
+
+    def public(self, version):
+        return {k: v for k, v in version.items() if k != "content"}
+
+    def revise(self, workspace, change):
+        latest = self.revisions[workspace][-1]
+        made = {**latest, "number": latest["number"] + 1, "steps": change(latest["steps"])}
+        self.revisions[workspace].append(made)
+        self.write(
+            workspace,
+            "object.committed",
+            {"data": made},
+            object_kind="data.recipe",
+            version=made["number"],
+        )
+        return made
+
+    def publish(self, workspace):
+        revision = self.revisions[workspace][-1]
+        parent = self.versions[revision["parent"]]
+        codes = [s["kind"] for s in revision["steps"] if s["state"] != "approved"]
+        errors = ["unapproved_steps"] if codes else []
+        if parent["id"] in self.broken:
+            errors.append("parent_unreadable")
+        if errors:
+            return httpx.Response(409, json={"code": "PUBLISH_BLOCKED", "details": errors})
+        dataset = parent["dataset_id"]
+        made = self.version(dataset, "published", parent["id"], self.new("sha"))
+        for old in self.versions.values():
+            if old["kind"] == "published" and old["id"] == parent["id"]:
+                old["status"] = "superseded"
+                for other, revisions in self.revisions.items():
+                    if revisions[0]["parent"] == old["id"] and other != workspace:
+                        self.write(other, "input.stale")
+        return self.ok(self.public(made))
+
+    def __call__(self, request):
+        path, method = request.url.path.removeprefix("/api/v1"), request.method
+        parts = path.strip("/").split("/")
+        body = {}
+        if request.headers.get("content-type", "").startswith("application/json"):
+            body = json.loads(request.content)
+        if path == "/auth/csrf-token":
+            return self.ok({"csrf_token": "csrf"})
+        if path == "/projects":
+            return self.ok({"id": "p"})
+        if path == "/projects/p/settings" or path.startswith("/projects/p/settings/"):
+            return self.ok({"version": 0})
+        if path == "/projects/p/spending/usage":
+            used = self.turns
+            return self.ok({"totals": {"input_tokens": 1000 * used, "output_tokens": 100 * used}})
+        if path == "/projects/p/datasets":
+            dataset = self.new("dataset")
+            self.take(dataset, request)
+            return self.ok({"id": dataset})
+        if parts[2] == "datasets":
+            return self.dataset(request, method, parts[3], parts[5:])
+        if path == "/projects/p/workspaces":
+            if method == "GET":
+                return self.ok([{"id": w, "last_seq": len(r)} for w, r in self.records.items()])
+            made = self.new("workspace")
+            self.records[made] = []
+            return self.ok({"id": made})
+        return self.workspace(request, method, parts[3], parts[4:], body)
+
+    def dataset(self, request, method, dataset, rest):
+        if not rest and method == "POST":
+            return self.ok(self.public(self.take(dataset, request)))
+        if not rest:
+            kind = request.url.params["kind"]
+            return self.ok(
+                [
+                    self.public(v)
+                    for v in self.versions.values()
+                    if v["dataset_id"] == dataset and v["kind"] == kind
+                ]
+            )
+        version = self.versions[rest[0]]
+        if rest[1] == "download":
+            return httpx.Response(200, content=version["content"])
+        parent = self.versions.get(version["parent_version_id"])
+        return self.ok(
+            {
+                "parent": parent and self.public(parent),
+                "workspaces": [
+                    {"workspace_id": w}
+                    for w, r in self.revisions.items()
+                    if r[0]["parent"] == version["id"]
+                ],
+            }
+        )
+
+    def workspace(self, request, method, workspace, rest, body):
+        if rest == ["events"]:
+            return httpx.Response(
+                200, headers={"content-type": "text/event-stream"}, content=self.sse(workspace)
+            )
+        if rest == ["sessions"]:
+            return self.ok({"id": "s"})
+        if rest[-1] == "turns":
+            self.turns += 1
+            for event in self.events:
+                self.write(
+                    workspace,
+                    event.get("type", "object.committed"),
+                    event,
+                    **{k: event[k] for k in ("object_kind", "object_id") if k in event},
+                )
+            return self.ok({"turn_id": "t1"})
+        if rest[-1] == "approvals":
+            self.decisions += body["decisions"]
+            return self.ok({"turn_id": "t1"})
+        what = rest[1:]
+        if what == ["open"]:
+            parent = self.versions[body["version_id"]]
+            first = {
+                "number": 1,
+                "parent": parent["id"],
+                "steps": [],
+                "output_sha256": parent["output_sha256"],
+            }
+            self.revisions[workspace] = [first]
+            self.write(
+                workspace,
+                "object.committed",
+                {"data": first},
+                object_kind="data.recipe",
+                version=1,
+            )
+            return self.ok({"revision": first})
+        if what == ["progress"]:
+            phases = [{"phase": 0, "key": "choose", "name": "Chọn dữ liệu", "state": "done"}]
+            return self.ok({"phases": phases, "clean_version": "clean-1"})
+        if what[0] == "revisions" and what[-1] == "publish":
+            return self.publish(workspace)
+        if what[0] == "revisions" and what[-1] == "approve":
+            made = self.revise(workspace, lambda steps: [{**s, "state": "approved"} for s in steps])
+            return self.ok(made)
+        if what[0] == "revisions":
+            step = {**body, "id": self.new("step"), "state": "proposed"}
+            return self.ok(self.revise(workspace, lambda steps: [*steps, step]))
+        if what == ["versions"]:
+            return self.ok([{"id": "clean-1", "recipe": self.recipe}])
+        return self.ok({"id": "job", "status": "finished"})
+
+    async def sse(self, workspace):
+        """Read when the client reads: a turn's stream opens before the turn is sent."""
+        frames = [f"event: record\ndata: {json.dumps(r)}\n\n" for r in self.records[workspace]]
+        if self.turns and self.events:
+            end = {"type": "turn.finished", "turn_id": "t1", "status": "done"}
+            usage = {
+                "type": "usage",
+                "turn_id": "t1",
+                "requests": 1,
+                "input_tokens": 1000,
+                "output_tokens": 100,
+            }
+            frames += [
+                f"event: record\ndata: {json.dumps({'kind': e['type'], 'payload': e})}\n\n"
+                for e in (usage, end)
+            ]
+        yield "".join(frames).encode()
+
+    @staticmethod
+    def ok(data):
+        return httpx.Response(200, json={"success": True, "data": data})
+
+
+def run(number, tmp_path, server, logs="management: started"):
+    lines = []
+    passed = asyncio.run(
+        cli.run(
+            number,
+            tmp_path,
+            "http://platform.test",
+            "secret",
+            transport=httpx.MockTransport(server),
+            out=lines.append,
+            logs=lambda: logs,
+            tamper=lambda key, mode: (
+                server.broken.add(key.split("/")[-2]) if mode == "break" else server.broken.clear()
+            ),
+        )
+    )
+    return passed, "\n".join(lines)
+
+
+def test_the_lifecycle_scenario_runs_from_the_raw_file_to_the_blocked_publications(tmp_path):
+    passed, text = run(6, tmp_path, FakePlatform())
+    assert passed, text
+    for name in (
+        "lineage từ V2 về V1, Intake, R1",
+        "V1 chuyển superseded khi có V2",
+        "công bố bị chặn: bước chưa duyệt",
+        "công bố bị chặn: hash lệch",
+        "sổ chi phí khớp sự kiện usage",
+    ):
+        assert f"ĐẠT: {name}" in text
+    assert "| phải thấy | thấy | đạt |" in text
+    assert (tmp_path / "summary.log").read_text(encoding="utf-8") == text + "\n"
+
+
+def test_a_row_in_the_log_of_the_platform_fails_the_scenario(tmp_path):
+    passed, text = run(6, tmp_path, FakePlatform(), logs="leak zqx-6-00000-ref")
+    assert not passed
+    assert "TRƯỢT: không giá trị dòng thô trong log của management" in text
+
+
+def _step(kind, column, **params):
+    return {"kind": kind, "columns": [column], "params": params, "step_class": "value"}
+
+
+TURN = [
+    {"type": "tool.started", "turn_id": "t1", "tool": "data_propose_step", "call_id": "c1"},
+    {
+        "type": "tool.finished",
+        "turn_id": "t1",
+        "tool": "data_propose_step",
+        "call_id": "c1",
+        "status": "ran",
+        "duration_ms": 1500,
+    },
+]
+
+
+def test_the_dirty_data_scenario_scores_the_recipe_on_the_ground_truth(tmp_path):
+    recipe = [
+        _step("to_missing", "bp", values=[0]),
+        _step("to_missing", "days_gap", values=[999]),
+    ]
+    passed, text = run(5, tmp_path, FakePlatform(TURN, recipe))
+    assert passed, text
+    assert "ĐẠT: bp: 0 là mã thiếu (thấy: 20/20)" in text
+    assert "điểm sửa đúng:" in text and "pandas.read_csv" in text
+    assert "zqx-" not in text
+
+
+def test_a_recipe_that_takes_a_true_zero_for_missing_fails(tmp_path):
+    recipe = [
+        _step("to_missing", "bp", values=[0]),
+        _step("to_missing", "days_gap", values=[999]),
+        _step("to_missing", "children", values=[0]),
+    ]
+    passed, text = run(5, tmp_path, FakePlatform(TURN, recipe))
+    assert not passed
+    assert "TRƯỢT: children: 0 là giá trị thật, giữ nguyên" in text
+
+
+def _event(kind, **more):
+    return {"type": kind, "turn_id": "t1", "model": "model-a", **more}
+
+
+def _object(what, ident, **data):
+    return {"object_kind": what, "object_id": ident, "data": data}
+
+
+def test_each_milestone_is_one_line_as_it_arrives_and_holds_no_value(tmp_path):
+    events = [
+        _event("tool.started", tool="exec_command", call_id="c0", arguments={"cmd": SECRET}),
+        _object("data.run", "r1", status="ok", output=SECRET),
+        _event("tool.finished", tool="exec_command", call_id="c0", status="ran", duration_ms=2500),
+        _object("data.look", "l1", check="eda_outcome"),
+        _object("data.finding", "f1", kind="end_code", columns=["pdays"], counts={"x": SECRET}),
+        _event("tool.started", tool="critique", call_id="c1", model="model-b"),
+        _event("tool.finished", tool="critique", call_id="c1", model="model-b", status="ran"),
+        _event(
+            "approval.requested",
+            tool="ask_researcher",
+            call_id="c2",
+            arguments={"kind": "fact", "question": SECRET, "options": [SECRET, "khác"]},
+        ),
+        _event("turn.finished", status="waiting_approval"),
+    ]
+    server = FakePlatform(events)
+    lines = []
+
+    async def go():
+        async with httpx.AsyncClient(
+            base_url="http://platform.test", transport=httpx.MockTransport(server)
+        ) as client:
+            meter = Meter()
+            monitor = Monitor(tmp_path, 1, meter, out=lambda text: lines.append(text))
+            live = Live(client, meter, monitor, logs=str, tamper=print)
+            await live.new_project()
+            workspace = await live.workspace("w")
+            session = await live.session(workspace)
+            await live.say(workspace, session, "none", "hãy làm")
+
+    asyncio.run(go())
+    said = [line.split(" | ")[3] for line in lines]
+    assert said == [
+        "lượt 1 bắt đầu",
+        "tool exec_command bắt đầu",
+        "Run: ok",
+        "tool exec_command kết thúc: ran",
+        "Chọn dữ liệu: xong",
+        "Look",
+        "Finding mới: end_code [pdays]",
+        "phản biện (model model-b) bắt đầu",
+        "phản biện (model model-b) kết thúc: ran",
+        "câu hỏi cho người dùng (loại fact, 2 phương án)",
+        "người giả lập trả lời: Tôi không biết",
+        "lượt 1 kết thúc",
+        "ĐẠT: lượt 1 có token, tiền và độ trễ (thấy: 1100 token, 0.002 USD, "
+        + said[-1].split("USD, ")[1],
+    ]
+    assert server.decisions[0]["answer"] == "Tôi không biết"
+    assert lines[3].endswith("| 2.5s")
+    assert all(re.match(r"\d\d:\d\d:\d\d \| kb1 \| ", line) for line in lines)
+    assert "1100 token, 0.0020 USD" in lines[-1]
+    written = (tmp_path / "summary.log").read_text(encoding="utf-8")
+    assert written.splitlines() == lines
+    assert SECRET not in written
+
+
+def test_scenarios_are_named_by_number_or_range():
+    assert cli.wanted(["1..3", "6"]) == [1, 2, 3, 6]
+    for words in ([], ["7"], ["a"], ["1..x"]):
+        with pytest.raises(BenchError):
+            cli.wanted(words)
+
+
+def test_the_dirty_table_holds_every_planted_error_and_its_truth():
+    made = tables.dirty()
+    text = pd.read_csv(io.BytesIO(made.csv), dtype=str, keep_default_na=False)["qty"]
+    assert {"NULL", "NONE", "N/A", "", "007", "1,5", "12kg"} <= set(text)
+    _, unreadable = replay.intake(made.csv, {"qty": "integer", "f4": "float"})
+    assert unreadable["qty"] == 3 * 3 + 3 * 4  # three missing words and three planted texts
+    assert len(made.cells("bp", 0)) == 20 and len(made.cells("days_gap", 999)) == 20
+    assert made.cells("children", 0) and made.cells("price", 999)
+    assert "_row" not in made.csv.decode().splitlines()[0]

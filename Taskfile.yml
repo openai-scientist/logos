@@ -123,6 +123,11 @@ tasks:
     cmds:
       - uv run --package logos-eval python -m logos_eval.value_bench {{.CLI_ARGS}}
 
+  live:data:
+    desc: "Data Workspace on a running stack with the real agent and model, run by hand (costs money), in no test tier: task live:data -- 1..6; log in .cache/live/<run>/summary.log"
+    cmds:
+      - uv run --package logos-eval python -m logos_eval.live {{.CLI_ARGS}}
+
   restore:drill:
     desc: "Backup and restore drill in a scratch Compose project (logos-drill): migrate, seed, back up, drop, restore, verify, and prove that a changed object and a deleted row fail verification"
     cmds:
@@ -132,6 +137,11 @@ tasks:
     desc: "Build the sandbox image that runs own-code analyses (the stack's up --build skips it): task sandbox:image"
     cmds:
       - docker build -f services/runner/sandbox/Dockerfile -t logos-sandbox:dev -t logos-sandbox:latest .
+
+  sandbox:data-image:
+    desc: "Build the image of the data agent's sandbox (the stack's up --build skips it): task sandbox:data-image"
+    cmds:
+      - docker compose -f deploy/docker-compose.dev.yml --profile images build data-sandbox-image
 
   exec:image:
     desc: "Build the kernel image that runs the agent's own code, one container per study: task exec:image"

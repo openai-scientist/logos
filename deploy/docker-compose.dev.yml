@@ -3,6 +3,9 @@
 # Start: docker compose --env-file .env.local -f deploy/docker-compose.dev.yml up -d --build
 # Own-code nodes of the experiment tree need the runner and sandboxd below, and the sandbox image
 # they start, which only a docker build makes (docker compose ... --profile images build sandbox-image).
+# The data agent runs its code in containers of logos-data-sandbox (task sandbox:data-image), which
+# management starts through docker-proxy. Its model is LOGOS_AGENT_BASE_URL, _API_KEY, _MODEL and
+# _CRITIC_MODEL of .env.local; a 9Router on this machine is http://host.docker.internal:<port>/v1.
 # The --env-file is what fills the ${VAR} settings below (CONNECTION_SECRET_KEY, DEFAULT_ADMIN_EMAIL,
 # STORAGE_BACKEND). Without it they fall back to their defaults and the connection routes answer 503.
 name: logos-dev
@@ -52,6 +55,7 @@ services:
       # store them in a bucket instead; pass --env-file .env.local so the value is read.
       STORAGE_BACKEND: ${STORAGE_BACKEND:-local}
       STORAGE_LOCAL_ROOT: /app/var/storage
+      DOCKER_HOST: tcp://docker-proxy:2375
       PUBLIC_BASE_URL: http://management:8080
       APP_URL: http://localhost:3000
       DEFAULT_ADMIN_EMAIL: ${DEFAULT_ADMIN_EMAIL:-admin@example.com}
@@ -83,6 +87,11 @@ services:
     depends_on:
       db:
         condition: service_healthy
+      docker-proxy:
+        condition: service_started
+    networks:
+      - default
+      - docker
     ports:
       - "127.0.0.1:${API_PORT:-8080}:8080"
     volumes:
@@ -96,6 +105,18 @@ services:
       interval: 10s
       timeout: 3s
       retries: 20
+
+  # The Docker API management may use, and no more: the container calls of the data agent's
+  # sandbox (deploy/docker-proxy/haproxy.cfg.template). It filters paths, not bodies, so management
+  # is still trusted with what it asks a new container to be. Dev only.
+  docker-proxy:
+    restart: unless-stopped
+    image: tecnativa/docker-socket-proxy:0.3.0@sha256:9e4b9e7517a6b660f2cc903a19b257b1852d5b3344794e3ea334ff00ae677ac2
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - ./docker-proxy/haproxy.cfg.template:/usr/local/etc/haproxy/haproxy.cfg.template:ro
+    networks:
+      - docker
 
   hypothesis:
     restart: unless-stopped
@@ -304,7 +325,18 @@ services:
       context: ..
       dockerfile: services/runner/sandbox/Dockerfile
 
+  # The image of the data agent's sandbox containers; never started.
+  data-sandbox-image:
+    profiles: ["images"]
+    image: logos-data-sandbox:latest
+    build:
+      context: ..
+      dockerfile: services/management/src/management/workspace/data/sandbox_image/Dockerfile
+
 networks:
+  # No route out: management and the Docker API proxy.
+  docker:
+    internal: true
   # No route out: sandboxd and the runner reach each other, nothing else.
   sandbox:
     internal: true

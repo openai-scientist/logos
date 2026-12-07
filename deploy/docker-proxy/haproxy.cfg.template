@@ -1,0 +1,42 @@
+# Replaces the template of tecnativa/docker-socket-proxy: an allow-list of single calls instead of
+# whole API sections. These are what the SDK's Docker sandbox sends; anything else answers 403,
+# among them pulling, building and deleting images, listing containers, volumes and networks. A
+# container is named only by the 64-character id its creation returned, never by name: the proxy
+# offers no list, so another container (the database) cannot be reached.
+global
+    log stdout format raw daemon "${LOG_LEVEL}"
+    pidfile /run/haproxy.pid
+    maxconn 400
+
+defaults
+    mode http
+    log global
+    option httplog
+    option http-server-close
+    timeout connect 10s
+    timeout client 30m
+    timeout server 30m
+    timeout tunnel 30m
+
+backend dockerbackend
+    server dockersocket $SOCKET_PATH
+
+frontend dockerfrontend
+    bind ${BIND_CONFIG}
+    acl ping path -m reg ^(/v[0-9.]+)?/(_ping|version)$
+    acl image_read path,url_dec -m reg ^(/v[0-9.]+)?/images/[a-zA-Z0-9_./:@-]+/json$
+    acl container_read path -m reg ^(/v[0-9.]+)?/containers/[0-9a-f]{64}/(json|archive|logs)$
+    acl exec_read path -m reg ^(/v[0-9.]+)?/exec/[0-9a-f]{64}/json$
+    acl create path -m reg ^(/v[0-9.]+)?/containers/create$
+    acl container_act path -m reg ^(/v[0-9.]+)?/containers/[0-9a-f]{64}/(start|stop|kill|wait|exec|resize)$
+    acl exec_act path -m reg ^(/v[0-9.]+)?/exec/[0-9a-f]{64}/(start|resize)$
+    acl archive path -m reg ^(/v[0-9.]+)?/containers/[0-9a-f]{64}/archive$
+    acl container path -m reg ^(/v[0-9.]+)?/containers/[0-9a-f]{64}$
+
+    http-request allow if METH_GET ping or METH_GET image_read or METH_GET container_read or METH_GET exec_read
+    http-request allow if { method HEAD } ping or { method HEAD } archive
+    http-request allow if METH_POST create or METH_POST container_act or METH_POST exec_act
+    http-request allow if { method PUT } archive
+    http-request allow if { method DELETE } container
+    http-request deny
+    default_backend dockerbackend
