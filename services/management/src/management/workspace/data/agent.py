@@ -1,0 +1,539 @@
+"""The data agent's own tools, beside the cleaning tools of ``tools``: findings with evidence,
+rejections, the column dictionary, questions to the researcher, and choosing and taking in a
+public dataset.
+
+- A finding of the agent and a rejection need evidence on the same data version (a run of the
+  sandbox that ended ok, or a finding of the library); every number of their text must be one of
+  that evidence. The core refuses otherwise and the model gets why.
+- A rejection is written at once (no approval); the researcher takes it back by a route.
+- ``ask_researcher`` waits like any approval; its answer comes with the decision. "Tôi không
+  biết" is always offered; chosen, code writes the question's safe default, a lowered claim, a
+  limitation and a question for the instructor.
+- The search and the metadata come from the catalogues' APIs; the choice is a decision (it always
+  waits); the download runs in management through ``fetch`` and the Platform's intake of public
+  datasets, refused while the search or the package leaves the version to pick unanswered.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import dataclasses
+import io
+import json
+from typing import Any, Literal
+from uuid import UUID, uuid4
+
+from logos_agent import DONT_KNOW, Refused, Result, ToolSpec, answer_of, tool
+from logos_data.dictionary import add_document, confirm_role, propose_meaning
+from logos_data.objects import DatasetVersion, Document
+from sqlalchemy import select
+
+from management.core.sessions import Principal
+from management.datasets.dataset_ingest import create_dataset_with_version, upload_target
+from management.datasets.service import receive_csv
+from management.identity.models import User
+from management.workspace import objects
+from management.workspace.data import fetch, service
+from management.workspace.data.jobs import KNOWN, jobs_of
+from management.workspace.data.store import Actor, core_id, object_id
+from management.workspace.models import StudyRecord
+from management.workspace.record import append_record, study_reads, study_writes
+
+ASK = "ask_researcher"
+KINDS = ("fact", "value")
+CLAIM_LOWERED = "claim.lowered"
+#: What "Tôi không biết" writes: the safe default, the lowered claim, the limitation, the question
+#: for the instructor.
+DONT_KNOW_RECORDS = ("ask.safe_default", CLAIM_LOWERED, "ask.limitation", "ask.instructor")
+DOCUMENT_SOURCE = "catalogue"
+
+
+def question_problem(arguments: dict[str, Any]) -> str | None:
+    """Why a question is not fit to ask, or None. A question on a value or a goal needs a
+    recommendation and its consequence; every question declares its safe default."""
+    if not str(arguments.get("question") or "").strip():
+        return "a question needs its text"
+    if arguments.get("kind") not in KINDS:
+        return "kind is fact (only the data's source knows) or value (a value or a goal)"
+    if arguments.get("kind") == "value" and not (
+        str(arguments.get("recommendation") or "").strip()
+        and str(arguments.get("consequence") or "").strip()
+    ):
+        return "a question about a value needs a recommendation and its consequence"
+    if not str(arguments.get("safe_default") or "").strip():
+        return "a question needs the safe default that applies when the researcher does not know"
+    return None
+
+
+async def answered(app_state, workspace_id: UUID, answer: str) -> bool:
+    """Whether the researcher answered a question of this Workspace with ``answer``."""
+    async with study_reads(app_state) as db:
+        rows = await db.scalars(
+            select(StudyRecord).where(
+                StudyRecord.workspace_id == workspace_id,
+                StudyRecord.kind == "approval.decided",
+            )
+        )
+        return any(
+            (r.payload or {}).get("tool") == ASK and (r.payload or {}).get("answer") == answer
+            for r in rows
+        )
+
+
+def agent_toolkit(context) -> list[ToolSpec]:
+    actor = Actor("agent", context.user_id, f"{context.role}:{context.model}")
+    by = f"agent:{context.role}"
+
+    async def run(work) -> Any:
+        try:
+            return await jobs_of(context.app_state).run(
+                context.app_state, context.workspace_id, work, actor
+            )
+        except KNOWN as error:
+            raise Refused(str(error)) from error
+
+    def ref(kind: str, core: str) -> dict[str, Any]:
+        return objects.ref(f"data.{kind}", object_id(core, context.workspace_id), 1)
+
+    async def note(kind: str, summary: str, **payload: Any) -> None:
+        async with study_writes(context.app_state) as db:
+            await append_record(
+                db,
+                context.workspace_id,
+                kind=kind,
+                payload={"summary": summary, **payload},
+                actor_kind="agent",
+                actor_user_id=context.user_id,
+                actor_label=f"{context.role}:{context.model}",
+            )
+
+    # ---- findings ---------------------------------------------------------------------------
+
+    @tool(
+        reads_outcome=False,
+        changes_data=False,
+        decision=False,
+        words=["added", "runs", "looks"],
+        title="Thêm phát hiện {name}",
+    )
+    async def data_add_finding(
+        name: str,
+        kind: str,
+        columns: list[str],
+        evidence: list[str],
+        reason: str,
+        statistics_json: str = "{}",
+    ) -> Result:
+        """Add a finding of yours, backed by evidence on this data version: run ids of your code
+        (that ended ok) or ids of findings of the library. Write only numbers they give."""
+        try:
+            statistics = json.loads(statistics_json or "{}")
+        except ValueError as error:
+            raise Refused("statistics_json is not JSON") from error
+        made = await run(
+            lambda r: service.cleaning(r).add_finding(
+                name=name,
+                kind=kind,
+                columns=columns,
+                evidence_id=[core_id(e) for e in evidence],
+                statistics=statistics if isinstance(statistics, dict) else {},
+                reason=reason,
+            )
+        )
+        return Result(
+            {"added": {"n": 1}, "runs": {"n": made.attempts["runs"]},
+             "looks": {"n": made.attempts["looks"]}},
+            refs=[ref("finding", made.id)],
+        )  # fmt: skip
+
+    @tool(
+        reads_outcome=False,
+        changes_data=False,
+        decision=False,
+        words=["rejected", "runs", "looks"],
+        title="Bác bỏ phát hiện {finding_id}",
+    )
+    async def data_reject_finding(finding_id: str, evidence: list[str], reason: str) -> Result:
+        """Reject a finding of the library with evidence on this data version (run ids, or ids
+        of findings of the library); written at once, the researcher can restore it."""
+        made = await run(
+            lambda r: service.cleaning(r).reject_finding(
+                core_id(finding_id),
+                [core_id(e) for e in evidence],
+                reason,
+                by,
+                check_numbers=True,
+            )
+        )
+        return Result(
+            {"rejected": {"n": 1}, "runs": {"n": made.attempts["runs"]},
+             "looks": {"n": made.attempts["looks"]}},
+            refs=[ref("finding", made.id)],
+        )  # fmt: skip
+
+    # ---- the dictionary ---------------------------------------------------------------------
+
+    @tool(
+        reads_outcome=False,
+        changes_data=False,
+        decision=False,
+        words=["sourced", "unsourced"],
+        title="Đề xuất nghĩa của cột {column}",
+    )
+    async def data_propose_meaning(
+        column: str,
+        meaning: str,
+        role: str,
+        unit: str = "",
+        document: str = "",
+        quote: str = "",
+    ) -> Result:
+        """Propose what a column means, its unit and role, quoting a source document word for
+        word (``document`` is its sha256). A quote not found leaves the column unsourced."""
+        made = await run(
+            lambda r: propose_meaning(
+                service.cleaning(r),
+                column=column,
+                meaning=meaning,
+                role=role,
+                by=by,
+                unit=unit or None,
+                document_sha256=document or None,
+                quote=quote or None,
+            )
+        )
+        state = "sourced" if made.sourced else "unsourced"
+        return Result({state: {"n": 1}}, refs=[ref("columnmeaning", made.id)])
+
+    @tool(
+        reads_outcome=False,
+        changes_data=False,
+        decision=True,
+        words=["confirmed"],
+        title="Xác nhận vai trò {role} của cột {column}",
+    )
+    async def data_confirm_role(column: str, role: str) -> Result:
+        """The role of an important column (the outcome above all), once the researcher agrees."""
+        made = await run(lambda r: confirm_role(service.cleaning(r), column, role, by))
+        return Result({"confirmed": {"n": 1}}, refs=[ref("columnmeaning", made.id)])
+
+    @tool(
+        reads_outcome=False,
+        changes_data=False,
+        decision=False,
+        words=["documents"],
+        title="Đọc danh sách tài liệu nguồn",
+    )
+    async def data_documents() -> Result:
+        """The source documents of the dictionary: name and sha256 (quote them by sha256)."""
+        docs = await run(lambda r: [d for d in r.items(Document)])
+        group = {d.sha256: {"n": len(d.text), "label": d.name} for d in docs}
+        return Result(
+            {"documents": group},
+            words=[*group, *(d.name for d in docs)],
+        )
+
+    # ---- the question -----------------------------------------------------------------------
+
+    @tool(
+        reads_outcome=False,
+        changes_data=False,
+        decision=False,
+        asks=question_problem,
+        words=["answer", "dont_know"],
+        title="Hỏi bạn",
+    )
+    async def ask_researcher(
+        question: str,
+        kind: Literal["fact", "value"],
+        options: list[str],
+        safe_default: str,
+        recommendation: str = "",
+        consequence: str = "",
+    ) -> Result:
+        """Ask the researcher what only they know: a fact only the data's source knows (kind
+        fact) or a value or a goal (kind value, with your recommendation and its consequence).
+        Answer what you can find yourself; choose methods yourself and explain. "Tôi không biết"
+        is always offered; ``safe_default`` is what applies then."""
+        problem = question_problem(
+            {"question": question, "kind": kind, "recommendation": recommendation,
+             "consequence": consequence, "safe_default": safe_default}
+        )  # fmt: skip
+        if problem:
+            raise Refused(problem)
+        answer = answer_of()
+        if answer is None:
+            raise Refused("the researcher gave no answer")
+        if answer != DONT_KNOW:
+            return Result({"answer": answer}, words=[answer])
+        await note(
+            "ask.safe_default",
+            f"Bạn không biết; áp dụng mặc định an toàn: {safe_default}.",
+            question=question,
+            safe_default=safe_default,
+        )
+        await note(
+            CLAIM_LOWERED,
+            "Hạ mức khẳng định của Workspace xuống khám phá.",
+            question=question,
+            claim="exploratory",
+        )
+
+        def limit(record) -> Any:
+            if list(record.items(DatasetVersion)):
+                service.cleaning(record).add_limitation(
+                    "unanswered_question", f"Chưa biết: {question}"
+                )
+
+        await run(limit)
+        await note(
+            "ask.limitation",
+            f"Giới hạn: chưa biết {question}",
+            question=question,
+        )
+        await note(
+            "ask.instructor",
+            f"Câu hỏi cho giảng viên: {question}",
+            question=question,
+        )
+        return Result({"answer": DONT_KNOW, "dont_know": {"n": 1}}, words=[DONT_KNOW])
+
+    # ---- choosing and taking in a dataset ---------------------------------------------------
+
+    def fetcher() -> fetch.Fetcher:
+        state = context.app_state
+        settings = getattr(state, "settings", None)
+        return fetch.Fetcher(
+            hosts=tuple(getattr(state, "workspace_data_hosts", None) or fetch.DEFAULT_HOSTS),
+            max_bytes=getattr(settings, "dataset_max_upload_bytes", 200 * 1024 * 1024),
+            transport=getattr(state, "workspace_data_transport", None),
+            resolver=getattr(state, "workspace_data_resolver", None),
+        )
+
+    async def search(name: str) -> list[fetch.Candidate]:
+        found: list[fetch.Candidate] = []
+        try:
+            found += await asyncio.to_thread(fetch.openml_search, name)
+        except Exception:  # noqa: BLE001 - a catalogue that does not answer leaves the other
+            pass
+        try:
+            found += await fetch.uci_search(fetcher(), name)
+        except fetch.FetchRefused:
+            pass
+        return found
+
+    async def candidate(key: str) -> tuple[fetch.Candidate, str]:
+        source, _, dataset_id = key.partition(":")
+        try:
+            if source == "openml":
+                found = await asyncio.to_thread(fetch.openml_candidate, dataset_id)
+                return found, ""
+            if source == "uci":
+                return await fetch.uci_candidate(fetcher(), dataset_id)
+        except fetch.FetchRefused as error:
+            raise Refused(error.reason) from error
+        raise Refused("a dataset is named openml:<id> or uci:<id>")
+
+    @tool(
+        reads_outcome=False,
+        changes_data=False,
+        decision=False,
+        words=["candidates"],
+        title="Tìm dữ liệu {name} trên OpenML và UCI",
+    )
+    async def data_search(name: str) -> Result:
+        """Search OpenML and UCI by name: each candidate's key, rows, columns and licence from the
+        catalogues' metadata (key: openml:<id> or uci:<id>)."""
+        found = await search(name)
+        made = await context.create_object(
+            object_kind="data.candidates",
+            data={"name": name, "candidates": [c.as_dict() for c in found]},
+        )
+        group = {
+            c.key: {
+                "n": c.rows or 0,
+                "count": c.columns or 0,
+                "label": f"{c.name} v{c.version}" if c.version else c.name,
+            }
+            for c in found
+        }
+        words = [*group, *(cell["label"] for cell in group.values())]
+        return Result({"candidates": group}, refs=[made], words=words)
+
+    @tool(
+        reads_outcome=False,
+        changes_data=False,
+        decision=True,
+        words=["chosen"],
+        title="Chọn dữ liệu {chosen}",
+    )
+    async def data_choose(
+        chosen: str, criteria: list[str], scores_json: str, reason: str
+    ) -> Result:
+        """Record the choice of a dataset: the criteria (variables, sample size, properties,
+        licence) and, for every candidate key, a score per criterion (scores_json:
+        {"openml:1": {"rows": 1, ...}}). It waits for the researcher."""
+        try:
+            scores = json.loads(scores_json or "{}")
+        except ValueError as error:
+            raise Refused("scores_json is not JSON") from error
+        if chosen not in scores:
+            raise Refused("the chosen dataset needs its scores")
+        missing = [k for k, s in scores.items() if set(criteria) - set(s)]
+        if missing:
+            raise Refused(f"every criterion needs a score, for {missing[0]}")
+        async with study_reads(context.app_state) as db:
+            rows = await db.scalars(
+                select(StudyRecord)
+                .where(
+                    StudyRecord.workspace_id == context.workspace_id,
+                    StudyRecord.object_kind == "data.candidates",
+                )
+                .order_by(StudyRecord.seq.asc())
+            )
+            known = {
+                c["key"]: c
+                for row in rows
+                for c in ((row.payload or {}).get("data") or {}).get("candidates", [])
+            }
+        absent = [k for k in scores if k not in known]
+        if absent:
+            raise Refused(f"{absent[0]} is no candidate of a search of this Workspace")
+        made = await context.create_object(
+            object_kind="data.choice",
+            data={
+                "chosen": chosen,
+                "criteria": criteria,
+                "scores": scores,
+                "candidates": [known[k] for k in scores],
+                "reason": reason,
+            },
+        )
+        return Result({"chosen": {"n": 1}}, refs=[made])
+
+    @tool(
+        reads_outcome=False,
+        changes_data=False,
+        decision=False,
+        words=["taken_in", "rows", "findings"],
+        title="Tải dữ liệu {key}",
+    )
+    async def data_intake(key: str, table: str = "") -> Result:
+        """Download a dataset (key openml:<id> or uci:<id>) through the Platform's intake, then
+        run the checks. When the search found several datasets of that name, or the package holds
+        several tables, ask the researcher first with ask_researcher (options: the keys, or the
+        table names); it is refused until they answered."""
+        found, description = await candidate(key)
+        others = await search(found.name)
+        if fetch.ambiguous(others, found) and not await answered(
+            context.app_state, context.workspace_id, key
+        ):
+            raise Refused(
+                "several datasets have this name: ask the researcher which one "
+                "(ask_researcher, options: their keys) before taking one in"
+            )
+        if not found.url:
+            raise Refused("the catalogue gives no file for this dataset")
+        getter = fetcher()
+        try:
+            got = await getter.get(found.url)
+        except fetch.FetchRefused as error:
+            raise Refused(error.reason) from error
+        data, filename = got.data, f"{found.name}.csv"
+        tables = fetch.tables_in(data)
+        if len(tables) > 1:
+            if not table or not await answered(context.app_state, context.workspace_id, table):
+                raise Refused(
+                    "the package holds several tables: ask the researcher which one "
+                    "(ask_researcher, options: the table names) before taking one in"
+                )
+            if table not in tables:
+                raise Refused("no such table in the package")
+        if tables:
+            chosen = table or tables[0]
+            try:
+                data = fetch.member(got.data, chosen, getter.max_bytes)
+            except fetch.FetchRefused as error:
+                raise Refused(error.reason) from error
+            filename = chosen.rsplit("/", 1)[-1]
+        version_id = await _take_in(context, found, got, data, filename, chosen_table=table)
+        checks = await run(
+            lambda r: _checked(r, data, filename, str(version_id), found, description)
+        )
+        return Result(
+            {"taken_in": {"n": 1}, "rows": {"n": checks["rows"]},
+             "findings": {"n": checks["findings"]}},
+            refs=[objects.ref("dataset_version", str(version_id), 1)],
+        )  # fmt: skip
+
+    return [
+        data_add_finding,
+        data_reject_finding,
+        data_propose_meaning,
+        data_confirm_role,
+        data_documents,
+        ask_researcher,
+        data_search,
+        data_choose,
+        data_intake,
+    ]
+
+
+def _checked(record, data, filename, version_id, found, description) -> dict[str, Any]:
+    checked = service.run_checks(
+        record, data, filename, version_id, outcome=found.target, positive=None
+    )
+    if description:
+        add_document(record, f"{found.key} description", description, DOCUMENT_SOURCE)
+    latest = service.latest(record)
+    return {"rows": latest.rows, "findings": checked["findings"]}
+
+
+async def _take_in(context, found, got, data: bytes, filename: str, *, chosen_table: str) -> UUID:
+    """The file as a version of a project dataset, by the Platform's intake of public datasets:
+    the URL, the date, the hash and the licence in its source."""
+    state = context.app_state
+    store = state.file_store
+    async with state.session_factory() as db:
+        creator = await db.get(User, context.user_id)
+        principal = Principal(user=creator, session=None, raw_secret="")
+        name = f"{found.name} ({found.key})"[:200]
+        settings, dataset_id = await upload_target(db, context.study_id, name)
+        await db.rollback()
+        csv = await receive_csv(
+            filename,
+            io.BytesIO(data),
+            store,
+            uuid4(),
+            context.study_id,
+            dataset_id,
+            state.settings.dataset_max_upload_bytes,
+            settings,
+        )
+        csv = dataclasses.replace(
+            csv,
+            source_type="public",
+            source_details={
+                "source": found.source,
+                "record_id": found.id,
+                "version": found.version,
+                "file_url": got.url,
+                "fetched_at": got.fetched_at,
+                "sha256": got.sha256,
+                "license": found.license,
+                "table": chosen_table or None,
+            },
+            audit_details={"source": found.source, "record_id": found.id, "file_url": got.url},
+        )
+        _, version, _ = await create_dataset_with_version(
+            db,
+            store,
+            project_id=context.study_id,
+            principal=principal,
+            dataset_id=dataset_id,
+            name=name,
+            description=None,
+            csv=csv,
+            request_id=None,
+        )
+        return version.id

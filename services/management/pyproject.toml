@@ -21,6 +21,11 @@ dependencies = [
     "logos-data",
     # The same split and table reading as the pipeline, so an exploration reads only its rows.
     "logos-tables",
+    # The data agent's sandbox: SandboxAgent on Docker (the SDK's docker extra).
+    "openai-agents[docker]==0.26.2",
+    # Search and metadata of public datasets for the data agent (OpenML, UCI).
+    "openml==0.15.1",
+    "ucimlrepo==0.0.7",
     # The client only: the lab-notebook mirror of a run (the server runs in its own image).
     "openpyxl>=3.1,<4",
     "pydantic>=2.6,<3",
