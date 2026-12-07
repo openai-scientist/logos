@@ -15,6 +15,7 @@ root_packages =
     logos_discovery
     logos_connectors
     logos_recompute
+    logos_agent
 
 [importlinter:contract:projects-independent]
 name = Services and stages never import each other (they talk over HTTP)
@@ -124,3 +125,21 @@ forbidden_modules =
     logos_engine
     logos_tables
     logos_analysis
+
+; The new agent core depends on no old package (old -> new only): the engine may import it
+; (logos_engine.redact re-exports it), never the other way.
+[importlinter:contract:agent-is-new-core]
+name = The agent core imports no service, stage or old package
+type = forbidden
+source_modules =
+    logos_agent
+forbidden_modules =
+    management
+    logos_hypothesis
+    logos_experiment_design
+    logos_dataset
+    logos_writing
+    logos_oversight
+    logos_engine
+    logos_contract
+    logos_tables
