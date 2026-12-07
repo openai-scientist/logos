@@ -1,5 +1,5 @@
-"""The decision rule of section 7, in its order. Hashed apart from the scorer; frozen before the
-first official run.
+"""The decision rule of section 7, in its order. Hashed with the scorer (``run.SCORER``) and on its
+own; frozen before the first official run.
 
 Input: one row per dataset with the mean over repeats of each arm, keys ``logos``,
 ``plain_agent``, ``library``, each ``{"gap": ..., "holdout": ...}``, and ``metric`` ("auc" or
@@ -23,11 +23,13 @@ from typing import Any
 import numpy as np
 from scipy.stats import bootstrap, wilcoxon
 
+from logos_eval.value_bench.locked import SEED
+
 ALPHA = 0.05
 DELTA = {"auc": 0.01, "rmse": 0.02}
 SHARE_BELOW = 0.75
 RESAMPLES = 10_000
-SEED = 20261208
+CONFIDENCE = 0.95
 
 VALUABLE = "agent có giá trị"
 PARTLY = "có giá trị một phần"
@@ -49,7 +51,7 @@ def lower_bound(differences: np.ndarray) -> float:
         (differences,),
         np.mean,
         n_resamples=RESAMPLES,
-        confidence_level=0.95,
+        confidence_level=CONFIDENCE,
         method="percentile",
         random_state=SEED,
     )

@@ -27,6 +27,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
 from management.datasets.models import Dataset, DatasetVersion
+from management.datasets.table_inspection import ZIP_DATA_EXTENSIONS
 from management.infra.file_store import FileStore
 
 logger = logging.getLogger("management.datasets")
@@ -34,7 +35,7 @@ logger = logging.getLogger("management.datasets")
 #: The recipe of every Intake: the data core's typing of the raw file.
 INTAKE_RECIPE = [{"kind": "intake", "by": "logos_data.intake.build_intake"}]
 #: File types whose data the Platform reads into an Intake.
-INTAKE_EXTENSIONS = (".csv", ".tsv", ".sav", ".zsav", ".dta")
+INTAKE_EXTENSIONS = ZIP_DATA_EXTENSIONS
 
 
 class IntakeBroken(RuntimeError):

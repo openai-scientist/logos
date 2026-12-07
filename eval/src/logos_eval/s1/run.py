@@ -202,12 +202,13 @@ def criteria(rows: list[dict[str, Any]], baseline: list[dict[str, Any]]) -> list
         f"Each score is the worst of {runs} run(s).",
         "",
         line(
-            f"must_find {found} of {total} (needs at least 80%)",
+            f"must_find {found} of {total} (needs at least {MUST_FIND_BAR:.0%})",
             found >= MUST_FIND_BAR * total,
         ),
         line(f"must_not broken {broken} of {forbidden} (needs 0)", broken == 0),
         line(
-            f"clean datasets with a false alarm {alarms} of {clean} (needs at most 10%)",
+            f"clean datasets with a false alarm {alarms} of {clean} "
+            f"(needs at most {FALSE_ALARM_BAR:.0%})",
             alarms <= FALSE_ALARM_BAR * clean if clean else None,
         ),
     ]

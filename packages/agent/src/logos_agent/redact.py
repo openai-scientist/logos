@@ -10,16 +10,22 @@ _lock = threading.Lock()
 _secrets: set[str] = set()
 _longest_first: tuple[str, ...] = ()  # _secrets, longest first, so a key inside a key goes too
 _installed = False
-MIN_LENGTH = 6  # shorter values would blank ordinary words
 
 
-def register(value: str) -> None:
+class UnsafeSecret(ValueError):
+    """A secret that cannot be masked: blank, it would match between every two characters."""
+
+
+def register(value: str, name: str = "secret") -> None:
+    """Mask ``value`` in every log from now on, whatever its length. A blank value cannot be
+    masked, so it is refused by ``name`` (the setting that holds it); the value is never shown."""
     global _longest_first
-    if len(value) >= MIN_LENGTH:
-        with _lock:
-            if value not in _secrets:
-                _secrets.add(value)
-                _longest_first = tuple(sorted(_secrets, key=len, reverse=True))
+    if not value.strip():
+        raise UnsafeSecret(f"{name} is blank: it cannot be masked; set a real value")
+    with _lock:
+        if value not in _secrets:
+            _secrets.add(value)
+            _longest_first = tuple(sorted(_secrets, key=len, reverse=True))
 
 
 def scrub(text: str) -> str:

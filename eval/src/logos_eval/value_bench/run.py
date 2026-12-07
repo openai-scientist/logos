@@ -21,7 +21,7 @@ from logos_eval.value_bench import arms, decide, score, sets, stage_scores
 from logos_eval.value_bench.arms import Arm
 
 HERE = Path(__file__).parent
-SCORER = ("locked.py", "score.py", "stage_scores.py")
+SCORER = ("decide.py", "locked.py", "score.py", "stage_scores.py")
 APPROVAL = sets.CACHE / "cost-approval.json"
 APPROVAL_FIELDS = ("name", "date", "approved_usd", "estimate_sha256")
 REPEATS_OFFICIAL = 3

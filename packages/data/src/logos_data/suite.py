@@ -27,30 +27,14 @@ from scipy import stats
 from logos_data import detectors, leads
 from logos_data.cross_rules import cross_rule_candidates
 from logos_data.findings import CLEAR, from_found, make, skipped
-from logos_data.numeric_anomalies import extreme_values, suspect_codes
+from logos_data.masks import MISSING_WORDS
+from logos_data.numeric_anomalies import NINES, extreme_values, suspect_codes
 from logos_data.objects import DatasetVersion, Finding
 from logos_data.params import Params, screening_args, screening_table
-from logos_data.profile import Profile, View
+from logos_data.profile import Profile, View, declared_mask
 from logos_data.screening import cells, completeness, distribution, structure
 from logos_data.seal import NotSealed, SealGate, rows_digest, seed_of
 
-#: Words a file writes for a missing value, compared without case and edge spaces.
-MISSING_WORDS = (
-    "unknown",
-    "?",
-    "n/a",
-    "na",
-    "none",
-    "missing",
-    "null",
-    "nan",
-    "-",
-    ".",
-    "not known",
-    "not available",
-    "#n/a",
-)
-_NINES = re.compile(r"^9+[78]?$")
 _NEGATIVE_CODE = re.compile(r"^(1|9+)$")
 ZERO_AT_END = "zero_at_end"
 LEVELS = "levels"  # under ``counts``: the rows of each level
@@ -152,7 +136,7 @@ def _end_codes(view: View, p: Params, based_on: list[str]) -> list[Finding]:
             if (column, float(value)) in seen or not float(value).is_integer():
                 continue
             text = str(int(abs(value)))
-            coded = _NINES.match(text) if value > 0 else value < 0 and _NEGATIVE_CODE.match(text)
+            coded = NINES.match(text) if value > 0 else value < 0 and _NEGATIVE_CODE.match(text)
             if not coded or (value < 0 and (rest < 0).any()):
                 continue
             step = float(np.median(np.diff(rest))) if len(rest) > 1 else 0.0
@@ -237,15 +221,24 @@ def _cross_rules(view: View, p: Params, based_on: list[str]) -> list[Finding]:
 
 
 def _missing_words(view: View, based_on: list[str]) -> list[Finding]:
-    """Each column holding cells that are words for a missing value, with the rows of each word."""
+    """Each column holding cells that stand for a missing value, with the rows of each. A column
+    whose source declares its missing codes is read for those codes (``basis`` ``declared``); any
+    other text column for the words of ``MISSING_WORDS`` (``basis`` ``fallback``)."""
     found: list[Finding] = []
     for column in view.features:
         cells = view.raw[column]
-        if not (pd.api.types.is_string_dtype(cells) or cells.dtype == object):
+        declared = view.declared.get(column, [])
+        if declared:
+            text = cells.astype("string").str.strip()
+            hits = pd.Series({c: int(declared_mask(cells, [c]).sum()) for c in declared})
+            hits = hits[hits > 0]
+            basis, words = "declared", list(declared)
+        elif pd.api.types.is_string_dtype(cells) or cells.dtype == object:
+            text = cells.astype("string").str.strip()
+            hits = text[text.str.lower().isin(MISSING_WORDS)].value_counts()
+            basis, words = "fallback", list(MISSING_WORDS)
+        else:
             continue
-        text = cells.astype("string").str.strip()
-        lowered = text.str.lower()
-        hits = text[lowered.isin(MISSING_WORDS)].value_counts()
         if hits.empty:
             continue
         levels = {str(word): int(n) for word, n in hits.items()}
@@ -255,8 +248,8 @@ def _missing_words(view: View, based_on: list[str]) -> list[Finding]:
                 "missing_word",
                 [column],
                 counts={"n_rows": int(text.notna().sum()), LEVELS: levels},
-                statistics={"words": sorted(levels)},
-                params={"words": list(MISSING_WORDS)},
+                statistics={"words": sorted(levels), "basis": basis},
+                params={"words": words, "basis": basis},
                 based_on=based_on,
             )
         )

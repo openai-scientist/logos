@@ -25,6 +25,7 @@ from urllib.parse import urlencode, urljoin, urlsplit
 
 import httpx
 from logos_contract import IMPORT_HOSTS
+from logos_data.layers import DATA_SUFFIXES
 from ucimlrepo.fetch import API_BASE_URL as UCI_DATASET_URL
 from ucimlrepo.fetch import API_LIST_URL as UCI_LIST_URL
 
@@ -37,7 +38,6 @@ DEFAULT_HOSTS = (*sorted(IMPORT_HOSTS["openml"]), "archive.ics.uci.edu")
 OPENML_CSV = "https://www.openml.org/data/get_csv/{file_id}"
 MAX_REDIRECTS = 3
 SECONDS = 60.0
-DATA_SUFFIXES = (".csv", ".tsv", ".data", ".txt", ".xlsx", ".sav", ".zsav", ".dta")
 
 
 class FetchRefused(Exception):  # noqa: N818 - it names what happened

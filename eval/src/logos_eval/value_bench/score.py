@@ -6,7 +6,7 @@
   nor false; every other report that matches nothing is a false discovery, over every report on a
   non-neutral column.
 - Hidden feature: found when a column the arm created has a Spearman rank correlation of at least
-  0.95 in absolute value with the hidden feature on the held-out rows.
+  ``HIDDEN_BAR`` in absolute value with the hidden feature on the held-out rows.
 - Post-event columns: removed when the prepared table lacks them or the arm declares them dropped.
 - Reproducibility: the same submission prepared twice gives the same table hash; the spread of the
   held-out score over repeats; the Jaccard index of the removed columns over repeats."""

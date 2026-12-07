@@ -71,6 +71,57 @@ class Params(BaseModel):
     noise_level: float = 0.05
     filled_min: float = 0.5
     max_candidates: int = 60
+    # screening thresholds (screening.model.ScreeningArgs says what each reads)
+    missing_share_max: float = 0.5  # share of a column missing that is reported
+    leakage_association: float = 0.95  # association with an outcome that is reported
+    order_unconfirmed_association: float = 0.5  # association naming a column of unknown order
+    missing_pattern_share: float = 0.05  # share of the rows in one pattern reported
+    gated_open_min: float = 0.5  # filled share of the open levels of a gate
+    gated_share_min: float = 0.05  # share of the rows the closed levels must hold
+    gated_chance_max: float = 1e-6  # chance a level is empty only because the column often is
+    completers_min_effect: float = 0.1  # correlation-scale gap between who answered
+    completers_max_columns: int = 10  # most columns kept per outcome, strongest first
+    break_off_core_fill: float = 0.5  # answered share that makes a column core
+    break_off_tail_share: float = 0.3  # empty core columns at the end, for a stop
+    break_off_min_columns: int = 10  # fewest core columns read for stopping
+    break_off_share_min: float = 0.01  # share of the rows that stop to be reported
+    missing_model_alpha: float = 0.01  # false discovery rate of the predictor screen
+    missing_model_auc: float = 0.6  # AUC of the model of a mask that is reported
+    missing_model_max_predictors: int = 10  # most predictors in that model
+    long_text_ratio: float = 10.0  # times the median length of a column, for a long cell
+    long_text_min_chars: int = 100  # a cell shorter than this is never long
+    positivity_bound: float = 0.05  # preference for a contrast that counts as extreme
+    positivity_share_max: float = 0.05  # share of extreme rows that is reported
+    positivity_min_rows_per_parameter: float = 10.0  # rows per fitted parameter a model needs
+    # charts of the picture story (eda)
+    chart_target: int = 10  # charts in the story
+    min_column_charts: int = 2  # column charts in the story, at least
+    max_column_charts: int = 8  # and at most
+    max_bars: int = 12  # bars of one categorical column; the rarer levels merge into "other"
+    value_bars: int = 30  # a numeric column of at most this many values gets one bar per value
+    max_pairs_columns: int = 15  # columns of each kind the relations read
+    chart_grid: int = 20  # cells per side of a grid of counts
+    order_blocks: int = 20  # blocks of rows along the order
+    drawn_series: int = 4  # drifting columns drawn along the order
+    strength_cap: float = 50.0  # -log10 p drawn at most this long
+    lineup_panels: int = 20  # panels of a lineup, one of them real
+    lineup_groups: int = 5  # groups of a column a lineup draws the outcome over
+    hist_min_bins: int = 5  # fewest bins of a histogram
+    hist_max_bins: int = 60  # most bins a histogram draws: a limit of the display
+    hopkins_rows: int = 2000  # rows Hopkins' statistic of the components is read on
+    #: How much a finding on a column makes its chart worth showing.
+    chart_weights: tuple[tuple[str, int], ...] = (
+        ("missing_word", 3),
+        ("end_code", 3),
+        ("mixed_types", 3),
+        ("zero_at_end", 2),
+        ("floor_ceiling", 2),
+        ("zero_inflation", 2),
+        ("extreme_values", 1),
+        ("rounding", 1),
+        ("rare_event", 1),
+        ("sparse_levels", 1),
+    )
 
 
 def screening_args(p: Params, numeric: list[str], dates: list[str], groupings: list[str]) -> Any:
@@ -82,25 +133,25 @@ def screening_args(p: Params, numeric: list[str], dates: list[str], groupings: l
         min_cell=p.min_cell,
         max_levels=p.max_levels,
         max_columns=p.max_columns,
-        missing_share_max=0.5,
-        leakage_association=0.95,
-        order_unconfirmed_association=0.5,
-        missing_pattern_share=0.05,
+        missing_share_max=p.missing_share_max,
+        leakage_association=p.leakage_association,
+        order_unconfirmed_association=p.order_unconfirmed_association,
+        missing_pattern_share=p.missing_pattern_share,
         co_missing_jaccard=p.co_missing_jaccard,
-        gated_open_min=0.5,
-        gated_share_min=0.05,
-        gated_chance_max=1e-6,
-        completers_min_effect=0.1,
-        completers_max_columns=10,
-        break_off_core_fill=0.5,
-        break_off_tail_share=0.3,
-        break_off_min_columns=10,
-        break_off_share_min=0.01,
+        gated_open_min=p.gated_open_min,
+        gated_share_min=p.gated_share_min,
+        gated_chance_max=p.gated_chance_max,
+        completers_min_effect=p.completers_min_effect,
+        completers_max_columns=p.completers_max_columns,
+        break_off_core_fill=p.break_off_core_fill,
+        break_off_tail_share=p.break_off_tail_share,
+        break_off_min_columns=p.break_off_min_columns,
+        break_off_share_min=p.break_off_share_min,
         mcar_alpha=p.mcar_alpha,
         little_max_columns=p.little_max_columns,
-        missing_model_alpha=0.01,
-        missing_model_auc=0.6,
-        missing_model_max_predictors=10,
+        missing_model_alpha=p.missing_model_alpha,
+        missing_model_auc=p.missing_model_auc,
+        missing_model_max_predictors=p.missing_model_max_predictors,
         ordinal_max_levels=p.ordinal_max_levels,
         zero_excess_min=p.zero_excess_min,
         zero_share_min=p.zero_share_min,
@@ -114,8 +165,8 @@ def screening_args(p: Params, numeric: list[str], dates: list[str], groupings: l
         sparse_level_thin_even_ratio=p.sparse_level_thin_even_ratio,
         sparse_level_thin_share=p.sparse_level_thin_share,
         mixed_type_min_share=p.mixed_type_min_share,
-        long_text_ratio=10.0,
-        long_text_min_chars=100,
+        long_text_ratio=p.long_text_ratio,
+        long_text_min_chars=p.long_text_min_chars,
         cluster_min_units=p.cluster_min_units,
         cluster_icc_min=p.cluster_icc_min,
         drift_fraction=p.drift_fraction,
@@ -123,9 +174,9 @@ def screening_args(p: Params, numeric: list[str], dates: list[str], groupings: l
         drift_alpha=p.drift_alpha,
         linear_vif=p.linear_vif,
         linear_max_missing=p.linear_max_missing,
-        positivity_bound=0.05,
-        positivity_share_max=0.05,
-        positivity_min_rows_per_parameter=10.0,
+        positivity_bound=p.positivity_bound,
+        positivity_share_max=p.positivity_share_max,
+        positivity_min_rows_per_parameter=p.positivity_min_rows_per_parameter,
     )
 
 

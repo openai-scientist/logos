@@ -27,7 +27,8 @@ CODE_DISTANCE = 10.0  # robust spreads between a suspect code and the rest of th
 PATTERN_GAP_STEPS = 2.0  # steps of the column's own grid between a pattern code and the next value
 PATTERN_MAX_SHARE = 0.05  # most of the non-missing rows that a code of nines can hold
 # nines and the 97/98 "refused" and "don't know" codes beside them: 9, 99, 98, 997, 999
-_CODE_DIGITS = re.compile(r"^9+[78]?$")
+#: The digits of a code of nines (99, 999, 998, 997): the one pattern of such codes.
+NINES = re.compile(r"^9+[78]?$")
 MAD_SCALE = 1.4826  # makes the median absolute deviation a standard deviation for normal data
 IQR_SCALE = 0.7413  # makes the interquartile range a standard deviation for normal data
 NEAR_COPY_R = 0.98  # least absolute Pearson correlation of two columns that move together
@@ -112,7 +113,7 @@ def _is_pattern_code(value: float, side: int, rest: pd.Series, total: int, rows:
             rows <= PATTERN_MAX_SHARE * total
             and value > 0
             and value.is_integer()
-            and bool(_CODE_DIGITS.match(str(int(value))))
+            and bool(NINES.match(str(int(value))))
         )
     return value == 0
 

@@ -112,6 +112,9 @@ __all__ = [
     "TableRecipe",
 ]
 
+#: The largest data file a run unpacks from a zip; the upload refuses one above it.
+MAX_UNPACKED_BYTES = 1_500_000_000
+
 
 class JobLimits(ContractModel):
     max_seconds: int = Field(1800, gt=0)
@@ -125,7 +128,7 @@ class ProfileOptions(ContractModel):
     numeric_share: float = Field(0.98, gt=0, le=1)
     ordinal_max_levels: int = Field(11, ge=2)
     exploration_fraction: float = Field(0.3, gt=0, lt=1)
-    max_unpacked_bytes: int = Field(1_500_000_000, ge=1)
+    max_unpacked_bytes: int = Field(MAX_UNPACKED_BYTES, ge=1)
 
 
 class ProfileAsk(ContractModel):
@@ -191,7 +194,7 @@ class TableAsk(ContractModel):
     """Calls over one table, computed where the table is; one answer per call, in order."""
 
     filename: str  # the original file name; the format is detected from it
-    max_unpacked_bytes: int = Field(1_500_000_000, ge=1)
+    max_unpacked_bytes: int = Field(MAX_UNPACKED_BYTES, ge=1)
     recipe: TableRecipe | None = None
     calls: list[TableCall] = Field(min_length=1)
     # The run's state and column roles, from which the runner refuses a call that reads the
@@ -270,7 +273,7 @@ class BundleAsk(ContractModel):
     exploration rows only."""
 
     filename: str  # the original file name; the format is detected from it
-    max_unpacked_bytes: int = Field(1_500_000_000, ge=1)
+    max_unpacked_bytes: int = Field(MAX_UNPACKED_BYTES, ge=1)
     code: str = Field(min_length=1, max_length=200_000)
     columns: list[str] = Field(min_length=1)
     # Columns the plan derives from columns of the file (a ratio, difference, product, log, z-score,
