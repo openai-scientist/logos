@@ -502,8 +502,6 @@ async def _take_in(
     state = context.app_state
     store = state.file_store
     async with state.session_factory() as db:
-        creator = await db.get(User, context.user_id)
-        principal = Principal(user=creator, session=None, raw_secret="")
         name = f"{found.name} ({found.key})"[:200]
         settings, dataset_id = await upload_target(db, context.study_id, name)
         await db.rollback()
@@ -532,6 +530,9 @@ async def _take_in(
             },
             audit_details={"source": found.source, "record_id": found.id, "file_url": got.url},
         )
+        # After the rollback, which expires what the session held, as the public import does.
+        creator = await db.get(User, context.user_id)
+        principal = Principal(user=creator, session=None, raw_secret="")
         _, version, _ = await create_dataset_with_version(
             db,
             store,

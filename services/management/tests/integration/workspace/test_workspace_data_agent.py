@@ -18,7 +18,7 @@ import httpx
 import numpy as np
 import pandas as pd
 import pytest
-from agents.testing import assistant_message, function_call
+from agents.testing import ScriptedModel, assistant_message, function_call
 from sqlalchemy import select
 
 from management.datasets.models import Dataset
@@ -124,6 +124,12 @@ async def ready(harness, client, steps, *, sandbox=None, seal=False, data=True, 
     return SimpleNamespace(s=s, ws=ws, base=base, session=session, frame=frame)
 
 
+def script(harness, w, steps) -> None:
+    """The model answers with ``steps`` from now on (once the ids they name are known)."""
+    w.s.model = ScriptedModel(steps)
+    harness.app.state.workspace_models = lambda role: w.s.model
+
+
 def kinds(rows) -> list[str]:
     return [r.kind for r in rows]
 
@@ -147,9 +153,8 @@ def _py(code: str) -> dict:
 async def test_code_runs_in_docker_without_network_or_outcome_and_no_row_leaves(
     harness: Harness, caplog
 ):
-    from agents.sandbox.sandboxes.docker import DockerSandboxClient, DockerSandboxClientOptions
-
     import docker
+    from agents.sandbox.sandboxes.docker import DockerSandboxClient, DockerSandboxClientOptions
 
     def sandbox():
         return DockerSandboxClient(docker.from_env()), DockerSandboxClientOptions(
@@ -173,7 +178,8 @@ async def test_code_runs_in_docker_without_network_or_outcome_and_no_row_leaves(
         [function_call("data_load_outcome", {}, call_id="load")],
         [function_call("exec_command", _py(
             "import pandas as pd, json; e = pd.read_csv('exploration.csv'); "
-            "print(json.dumps({'y': {'n': len(e), 'positive_share': float((e.y == 'yes').mean())}}))"),
+            "s = float((e.y == 'yes').mean()); "
+            "print(json.dumps({'y': {'n': len(e), 'positive_share': s}}))"),
             call_id="share")],
         [assistant_message("done")],
     ]  # fmt: skip
@@ -270,7 +276,9 @@ async def test_findings_need_evidence_a_rejection_is_kept_at_once_and_restored(
         target = next(f for f in found if f["kind"] not in ("clear", "skipped"))
         good = await _record_run(harness, w, {"share": 0.4137, "n": 300})
         other = await _record_run(harness, w, {"share": 0.5, "n": 3}, version="datasetversion-x")
-        w.s.model._steps.extend(  # the script, now that the ids are known
+        script(
+            harness,
+            w,
             [
                 [function_call("data_add_finding", {
                     "name": "a", "kind": "post_event", "columns": ["age"], "evidence": [],
@@ -437,8 +445,19 @@ async def _datasets(harness, project_id: str) -> list[PlatformVersion]:
         )
 
 
+async def _raw_with_intake(harness, project_id: str) -> PlatformVersion:
+    """The one raw file taken in, and its Intake made by the Platform after it."""
+    found = await _datasets(harness, project_id)
+    (raw,) = [v for v in found if v.kind == "raw"]
+    (intake,) = [v for v in found if v.kind == "intake"]
+    assert intake.parent_version_id == raw.id
+    return raw
+
+
 @pytest.mark.parametrize("mode", ["guided", "together", "auto"])
-async def test_the_choice_of_a_dataset_scores_each_criterion_and_waits(harness: Harness, monkeypatch, mode):
+async def test_the_choice_of_a_dataset_scores_each_criterion_and_waits(
+    harness: Harness, monkeypatch, mode
+):
     _openml(monkeypatch, [(61, 1), (62, 2)])
     scores = {"openml:61": {"rows": 1, "licence": 1}, "openml:62": {"rows": 1, "licence": 0}}
     steps = [
@@ -484,7 +503,8 @@ async def test_two_versions_of_a_name_are_asked_before_one_is_taken_in(
     ]
     async with harness.client() as client:
         w = await ready(harness, client, steps, data=False)
-        _network(harness, {"https://www.openml.org/data/get_csv/1061": httpx.Response(200, content=data)})
+        csv_url = "https://www.openml.org/data/get_csv/1061"
+        _network(harness, {csv_url: httpx.Response(200, content=data)})
         await turn(harness, client, w.s, w.ws["id"], w.session["id"])
         assert "ask the researcher which one" in sent(w.s.model, "early")
         assert await _datasets(harness, w.s.project["id"]) == []
@@ -496,7 +516,7 @@ async def test_two_versions_of_a_name_are_asked_before_one_is_taken_in(
         await jobs_of(harness.app.state).settle()
         taken = json.loads(sent(w.s.model, "taken"))
         assert taken["taken_in"] == {"n": 1} and taken["rows"] == {"n": 300}
-        (version,) = await _datasets(harness, w.s.project["id"])
+        version = await _raw_with_intake(harness, w.s.project["id"])
         details = version.source_details
         assert version.source_type == "public"
         assert details["file_url"] == "https://www.openml.org/data/get_csv/1061"
@@ -532,7 +552,9 @@ async def test_a_package_of_two_tables_is_asked_before_one_is_taken_in(harness: 
             harness,
             {
                 "https://archive.ics.uci.edu/api/dataset?": httpx.Response(200, json=meta),
-                "https://archive.ics.uci.edu/static/": httpx.Response(200, content=archive.getvalue()),
+                "https://archive.ics.uci.edu/static/": httpx.Response(
+                    200, content=archive.getvalue()
+                ),
             },
         )  # fmt: skip
         await turn(harness, client, w.s, w.ws["id"], w.session["id"])
@@ -542,7 +564,7 @@ async def test_a_package_of_two_tables_is_asked_before_one_is_taken_in(harness: 
         await client.post(url, json={"decisions": [decision]}, headers=w.s.headers)
         await settle(harness)
         assert json.loads(sent(w.s.model, "t"))["rows"] == {"n": 300}
-        (version,) = await _datasets(harness, w.s.project["id"])
+        version = await _raw_with_intake(harness, w.s.project["id"])
         assert version.source_details["table"] == "bank/bank.csv"
         assert version.source_details["license"] == "CC BY 4.0"
 
@@ -583,9 +605,7 @@ async def test_a_download_outside_the_rules_is_refused_and_nothing_is_kept(
     async def resolve(host: str, port: int) -> list[str]:
         return [address]
 
-    getter = fetch.Fetcher(
-        max_bytes=1024, transport=httpx.MockTransport(handle), resolver=resolve
-    )
+    getter = fetch.Fetcher(max_bytes=1024, transport=httpx.MockTransport(handle), resolver=resolve)
     with pytest.raises(fetch.FetchRefused, match=reason):
         await getter.get(url)
     # refused before a request, or after one whose bytes were dropped
@@ -634,7 +654,9 @@ async def test_the_dictionary_shows_unsourced_columns_and_an_outsider_is_refused
             lambda r: add_document(r, "names.txt", text, "upload"),
             Actor("user", None, None),
         )
-        w.s.model._steps.extend(
+        script(
+            harness,
+            w,
             [
                 [function_call("data_propose_meaning", {
                     "column": "age", "meaning": "Age of the client", "role": "feature",
