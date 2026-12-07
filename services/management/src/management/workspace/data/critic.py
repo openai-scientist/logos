@@ -72,6 +72,7 @@ from management.core.errors import APIError
 from management.workspace import objects
 from management.workspace.data import sandbox as data_sandbox_module
 from management.workspace.data import service
+from management.workspace.data.agent import skills_for
 from management.workspace.data.brief import brief, brief_text
 from management.workspace.data.jobs import KNOWN, jobs_of
 from management.workspace.data.lifecycle import opening, recipe_id, seal_suggestion
@@ -404,6 +405,7 @@ def _runtime(model, context, tools, instructions, box, *, blind: bool) -> Runtim
         mode=Mode.TOGETHER,
         role=Role.CRITIC,
         blind=blind,
+        skills=skills_for(context.app_state),
         name="critic",
     )
 

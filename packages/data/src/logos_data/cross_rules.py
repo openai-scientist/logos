@@ -38,12 +38,7 @@ from logos_data.harmonise import numbers_of
 from logos_data.params import Params
 from logos_data.scales import read_scale
 
-#: The thresholds of the rule search are fields of ``Params``; the names stay for their readers.
-_P = Params()
-MAX_SUM_COLUMNS = _P.max_sum_columns
-MAX_GATE_LEVELS = _P.max_gate_levels
-GATE_OUTSIDE_FILLED_MIN = _P.gate_outside_filled_min
-PART_NONZERO_MIN = _P.part_nonzero_min
+#: The thresholds of the rule search are fields of ``Params``, carried in each request (``_Ask``).
 
 
 def _rule(
@@ -123,7 +118,7 @@ def _date_orders(
 def _sums(
     frame: pd.DataFrame, columns: Sequence[str], anchors: Collection[str], a: _Ask
 ) -> list[dict[str, Any]]:
-    names = sorted(columns)[:MAX_SUM_COLUMNS]
+    names = sorted(columns)[: a.p.max_sum_columns]
     values = {c: numbers_of(frame[c]).to_numpy(dtype=float) for c in names}
     filled = {c: ~np.isnan(v) for c, v in values.items()}
     filled_rows = {c: int(f.sum()) for c, f in filled.items()}
@@ -143,8 +138,8 @@ def _sums(
                 continue
             # the share of the rows filled in all three where a part is not zero
             if (
-                np.count_nonzero(both & nonzero[first]) / rows < PART_NONZERO_MIN
-                or np.count_nonzero(both & nonzero[second]) / rows < PART_NONZERO_MIN
+                np.count_nonzero(both & nonzero[first]) / rows < a.p.part_nonzero_min
+                or np.count_nonzero(both & nonzero[second]) / rows < a.p.part_nonzero_min
             ):
                 continue
             # over every row, then the rows filled in all three: a row missing in one column has a
@@ -165,10 +160,10 @@ def _band_limits(cols: _Cols, band: str, a: _Ask) -> list[list[Any]]:
     """``[level, highest value]`` for each band of an ordered column of number bands that has an
     upper end, and at least ``min_cell`` rows, as the years it allows once its holders started at
     ``start_age``."""
-    if not 3 <= len(cols.levels(band)) <= MAX_GATE_LEVELS:
+    if not 3 <= len(cols.levels(band)) <= a.p.max_gate_levels:
         return []
     labels = cols.text(band).dropna().astype(str)
-    scale = read_scale(sorted(set(labels.unique())))
+    scale = read_scale(sorted(set(labels.unique())), p=a.p)
     if scale is None or scale.family != "interval":
         return []
     counts = labels.value_counts()
@@ -216,7 +211,7 @@ def _not_asked(
     for target in sorted(targets):
         filled = cols.frame[target].notna()
         for gate in sorted(gates):
-            if gate == target or not 2 <= len(cols.levels(gate)) <= MAX_GATE_LEVELS:
+            if gate == target or not 2 <= len(cols.levels(gate)) <= a.p.max_gate_levels:
                 continue
             cells = cols.text(gate)
             per_level = filled.groupby(cells).agg(["sum", "size"])
@@ -233,7 +228,7 @@ def _not_asked(
             if (
                 broken == 0
                 or int(outside.sum()) < a.min_rows
-                or filled[outside].mean() < GATE_OUTSIDE_FILLED_MIN
+                or filled[outside].mean() < a.p.gate_outside_filled_min
             ):
                 continue
             found.append(_rule("not_asked", [gate, target], {"levels": asked_not}, rows, broken))
@@ -245,11 +240,11 @@ def _conditional_levels(
 ) -> list[dict[str, Any]]:
     found = []
     for target in sorted(targets):
-        if not 2 <= len(cols.levels(target)) <= MAX_GATE_LEVELS:
+        if not 2 <= len(cols.levels(target)) <= a.p.max_gate_levels:
             continue
         cells = cols.text(target)
         for gate in sorted(gates):
-            if gate == target or not 2 <= len(cols.levels(gate)) <= MAX_GATE_LEVELS:
+            if gate == target or not 2 <= len(cols.levels(gate)) <= a.p.max_gate_levels:
                 continue
             table = pd.crosstab(cols.text(gate), cells)
             rows_of, top = table.sum(axis=1), table.max(axis=1)
@@ -286,6 +281,7 @@ class _Ask:
     conditional_outside_max: float
     sum_tolerance: float
     start_age: int
+    p: Params
 
 
 def cross_rule_candidates(
@@ -307,11 +303,17 @@ def cross_rule_candidates(
     sum_tolerance: float,
     start_age: int,
     max_per_family: int,
-    ordinal_max_levels: int = _P.ordinal_max_levels,
-    order_min_rank_r: float = _P.cross_order_min_rank_r,
+    ordinal_max_levels: int | None = None,
+    order_min_rank_r: float | None = None,
+    p: Params | None = None,
 ) -> list[dict[str, Any]]:
     """The candidate rules of the table, sorted by family and then by how rarely the rule breaks;
-    at most ``max_per_family`` of each family."""
+    at most ``max_per_family`` of each family. The sizes of the search are those of ``p``."""
+    p = p or Params()
+    if ordinal_max_levels is None:
+        ordinal_max_levels = p.ordinal_max_levels
+    if order_min_rank_r is None:
+        order_min_rank_r = p.cross_order_min_rank_r
     present = set(frame.columns)
     blind = set(mask_only)
 
@@ -327,6 +329,7 @@ def cross_rule_candidates(
         conditional_outside_max=conditional_outside_max,
         sum_tolerance=sum_tolerance,
         start_age=start_age,
+        p=p,
     )
     cols = _Cols(frame)
     anchored = set(anchors) & present

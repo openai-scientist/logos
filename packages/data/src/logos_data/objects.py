@@ -334,6 +334,41 @@ class Coverage(Stored):
     entries: list[dict[str, Any]]
 
 
+Certainty = Literal["settled", "uncertain"]
+
+
+class DataContext(Stored):
+    """Where the data come from, settled by the agent with its evidence (Datasheets for Datasets,
+    Gebru et al. 2021): the ``domain``, the ``evidence`` (each item points to an object of the
+    record: a column, a finding, a document and a quote of it, the researcher's own words), the
+    ``alternatives`` weighed and why each was set aside, the ``certainty`` (``settled`` or
+    ``uncertain``) and the ``datasheet`` (who made the data, why, how the rows were sampled, the
+    unit of observation; ``unknown`` where nobody knows). No person has to confirm it; a person
+    corrects it at any time. A new version is based on the one before; ``reason`` says why it
+    changed."""
+
+    domain: str
+    evidence: list[dict[str, Any]]
+    alternatives: list[dict[str, str]] = []
+    certainty: Certainty
+    datasheet: dict[str, str] = {}
+    by: str
+    reason: str | None = None
+
+
+class ParamsChange(Stored):
+    """A change of one threshold of this Workspace's ``Params``: the ``field``, its ``old`` and
+    ``new`` values, why (``reason``), who (``by``) and the ``number`` of the change in the record.
+    The Study Record row that holds it says when."""
+
+    field: str
+    old: Any
+    new: Any
+    reason: str
+    by: str
+    number: int
+
+
 class Verification(Stored):
     """Phase 7 on a clean version: the five conditions, each with whether it holds and why, the
     rebuilt hash, the limitations and the label."""
@@ -468,5 +503,7 @@ KINDS: dict[str, type[Stored]] = {
         Multiverse,
         TimingAnswer,
         PurposeView,
+        ParamsChange,
+        DataContext,
     )
 }

@@ -33,6 +33,7 @@ from logos_data.objects import Column, Finding, Method
 from logos_data.params import Params, screening_args, screening_table
 from logos_data.screening import structure
 from logos_data.seal import orderable
+from logos_data.unit_icc import intraclass
 
 DATE_SHARE = 0.9  # share of a column's filled cells that read as dates in its format: a date column
 MEASURED = ("binary", "categorical", "discrete", "continuous")
@@ -302,10 +303,35 @@ def _keys_and_units(view: View, based_on: list[str]) -> list[Finding]:
                 "unit_candidate",
                 [unit["column"]],
                 counts={"n_units": unit["n_units"], "n_rows": unit["n_rows"]},
+                statistics=_within_units(view, unit["column"]),
                 based_on=based_on,
             )
         )
     return found
+
+
+def _within_units(view: View, unit: str) -> dict[str, float | int]:
+    """How alike the rows of one unit are: the median, over the numeric measured columns, of each
+    column's intraclass correlation by unit (``unit_icc``), on the rows that hold both. Near 0 the
+    rows of a unit are as different as any two rows; near 1 a unit repeats one answer. Empty when
+    no column can be read."""
+    codes, _ = pd.factorize(view.typed[unit])
+    held: list[float] = []
+    for column in view.numeric:
+        if column == unit:
+            continue
+        values = pd.to_numeric(view.typed[column], errors="coerce").to_numpy(dtype=float)
+        keep = (codes >= 0) & np.isfinite(values)
+        kept_codes = np.unique(codes[keep], return_inverse=True)[1]  # units with a value, 0..k-1
+        n_units = int(kept_codes.max()) + 1 if kept_codes.size else 0
+        if n_units < 2 or keep.sum() <= n_units:
+            continue
+        icc = intraclass([values[keep]], kept_codes, n_units)
+        if icc is not None:
+            held.append(icc)
+    if not held:
+        return {}
+    return {"icc_median": round(float(np.median(held)), 3), "icc_columns": len(held)}
 
 
 def real_units(findings: list[Finding]) -> list[Finding]:

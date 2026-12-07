@@ -51,9 +51,8 @@ LAYERS = (
     "time_and_groups",
 )
 #: The defaults of ``Params``, named for readers of the story; the code reads ``p``.
-_DEFAULT = Params()
-SMALL_CELL = _DEFAULT.min_cell
-LINEUP_PANELS = _DEFAULT.lineup_panels
+SMALL_CELL: int = Params.model_fields["min_cell"].default
+LINEUP_PANELS: int = Params.model_fields["lineup_panels"].default
 EXPLORATORY = "exploratory, not tested"
 AFTER_LOOKING = "generated after looking"
 OUTCOME_LOOK = "eda_outcome_relation"  # the check of the look that opens the chart of the outcome
@@ -138,9 +137,10 @@ def _labels(view: View, column: str) -> pd.Series:
     return text.astype(object).where(text.notna(), EMPTY)
 
 
-def _tally(labels: pd.Series, p: Params = _DEFAULT) -> tuple[list[tuple[str, int]], int]:
+def _tally(labels: pd.Series, p: Params | None = None) -> tuple[list[tuple[str, int]], int]:
     """Levels by frequency, those of fewer than ``p.min_cell`` rows and the rarer ones beyond
     ``p.max_bars`` merged into ``other``; and how many levels were merged."""
+    p = p or Params()
     counts = labels.value_counts()
     levels = [(str(k), int(v)) for k, v in counts.items()]
     common = [x for x in levels if x[1] >= p.min_cell]
@@ -151,9 +151,10 @@ def _tally(labels: pd.Series, p: Params = _DEFAULT) -> tuple[list[tuple[str, int
     return [*kept, (OTHER, sum(v for _, v in levels) - sum(v for _, v in kept))], rest
 
 
-def _too_few(hidden: int, what: str, p: Params = _DEFAULT) -> list[str]:
+def _too_few(hidden: int, what: str, p: Params | None = None) -> list[str]:
     """The note on the groups or cells of fewer than ``p.min_cell`` rows left out of a chart:
     their statistics would tell of those few rows."""
+    p = p or Params()
     if not hidden:
         return []
     plural = "" if hidden == 1 else "s"
@@ -174,10 +175,11 @@ def _skew(x: np.ndarray) -> float:
     return float(((x - x.mean()) ** 3).mean() / sd**3) if sd > 0 else 0.0
 
 
-def _edges(x: np.ndarray, log: bool, p: Params = _DEFAULT) -> np.ndarray:
+def _edges(x: np.ndarray, log: bool, p: Params | None = None) -> np.ndarray:
     """Bin edges of numpy's Freedman-Diaconis width (``histogram_bin_edges(bins="fd")``), Sturges'
     when the quartiles are equal; between ``p.hist_min_bins`` and ``p.hist_max_bins`` bins, the
     most a chart draws."""
+    p = p or Params()
     v = np.log10(x) if log else x
     lo, hi = float(v.min()), float(v.max())
     if hi == lo:
@@ -213,7 +215,8 @@ def _on(findings: list[Finding], column: str) -> list[Finding]:
     return [f for f in _hits(findings) if f.columns and f.columns[0] == column]
 
 
-def _score(findings: list[Finding], column: str, p: Params = _DEFAULT) -> int:
+def _score(findings: list[Finding], column: str, p: Params | None = None) -> int:
+    p = p or Params()
     score = 0
     for f in _on(findings, column):
         if f.kind == "extreme_values" and not f.counts.get("n_beyond"):
@@ -306,8 +309,9 @@ def _structure(profile: Profile, findings: list[Finding]) -> Item:
 
 
 def _numeric_item(
-    view: View, column: str, findings: list[Finding], p: Params = _DEFAULT
+    view: View, column: str, findings: list[Finding], p: Params | None = None
 ) -> Item | None:
+    p = p or Params()
     x = _numbers(view, column)
     if len(x) == 0:
         return None
@@ -375,7 +379,8 @@ def _numeric_item(
     return _item("columns", "histogram", title, [column], spec, n, see, why, method, found)
 
 
-def _level_item(view: View, column: str, findings: list[Finding], p: Params = _DEFAULT) -> Item:
+def _level_item(view: View, column: str, findings: list[Finding], p: Params | None = None) -> Item:
+    p = p or Params()
     labels = _labels(view, column)
     levels, merged = _tally(labels, p)
     found = _on(findings, column)
@@ -512,8 +517,9 @@ def _quality(view: View, findings: list[Finding]) -> Item:
     if duplicates:
         see += " " + explain.finding(duplicates).see
     why = (
-        "An empty cell, a word such as “unknown” or a code such as 999 is a value that was not "
-        "measured; read as a measure it biases every summary, so each needs a decision first."
+        "An empty cell was not measured. A word such as “unknown” or a code such as 999 may be "
+        "a value not measured or a real answer: read the wrong way it biases every summary, so "
+        "each needs a decision from a document or a person first."
     )
     method = (
         "Per column: empty cells (declared missing codes included), words for a missing value, "
@@ -558,12 +564,14 @@ def _eta(codes: np.ndarray, k: int, x: np.ndarray) -> float:
 
 
 def _ranked(
-    view: View, findings: list[Finding], columns: list[str], p: Params = _DEFAULT
+    view: View, findings: list[Finding], columns: list[str], p: Params | None = None
 ) -> list[str]:
+    p = p or Params()
     return sorted(columns, key=lambda c: (-_score(findings, c, p), view.features.index(c)))
 
 
-def _relations(view: View, findings: list[Finding], p: Params = _DEFAULT) -> list[Item]:
+def _relations(view: View, findings: list[Finding], p: Params | None = None) -> list[Item]:
+    p = p or Params()
     n = len(view.raw)
     numeric = [c for c in view.numeric if np.nanstd(view.typed[c].to_numpy(float)) > 0]
     numeric = _ranked(view, findings, numeric, p)[: p.max_pairs_columns]
@@ -625,8 +633,9 @@ def _relations(view: View, findings: list[Finding], p: Params = _DEFAULT) -> lis
 
 
 def _pair_item(
-    view: View, a: str, b: str, kind: str, strength: float, p: Params = _DEFAULT
+    view: View, a: str, b: str, kind: str, strength: float, p: Params | None = None
 ) -> Item:
+    p = p or Params()
     n = len(view.raw)
     if kind == "numbers":
         x, y = view.typed[a].to_numpy(float), view.typed[b].to_numpy(float)
@@ -777,7 +786,8 @@ def _hopkins(z: np.ndarray, rows: int, seed: int = 0) -> float:
     return float(u / (u + w)) if u + w > 0 else 0.5
 
 
-def _multivariate(view: View, findings: list[Finding], p: Params = _DEFAULT) -> list[Item]:
+def _multivariate(view: View, findings: list[Finding], p: Params | None = None) -> list[Item]:
+    p = p or Params()
     numeric = [c for c in view.numeric if np.nanstd(view.typed[c].to_numpy(float)) > 0]
     numeric = _ranked(view, findings, numeric, p)[: p.max_pairs_columns]
     if len(numeric) < 3:
@@ -865,8 +875,9 @@ def _order(view: View) -> tuple[np.ndarray, str]:
 
 
 def _time_and_groups(
-    view: View, findings: list[Finding], profile: Profile, p: Params = _DEFAULT
+    view: View, findings: list[Finding], profile: Profile, p: Params | None = None
 ) -> list[Item]:
+    p = p or Params()
     n = len(view.raw)
     items: list[Item] = []
     drifting = sorted(
@@ -1336,8 +1347,9 @@ def _seed_of(look: Look) -> int:
 
 
 def _groups(
-    view: View, rows: pd.DataFrame, column: str, p: Params = _DEFAULT
+    view: View, rows: pd.DataFrame, column: str, p: Params | None = None
 ) -> tuple[pd.Series, list[str]]:
+    p = p or Params()
     if column in view.numeric:
         x = view.typed.loc[rows.index, column]
         edges = np.unique(np.nanquantile(x.to_numpy(float), np.linspace(0, 1, p.lineup_groups + 1)))

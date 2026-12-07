@@ -661,6 +661,7 @@ async def _journey(
         "features": await platform.get(f"{workspace}/data/features"),
         "patterns": await platform.get(f"{workspace}/data/patterns"),
         "critique": (await platform.get(f"{workspace}/data/progress"))["critique"],
+        "skills": await platform.get(f"{workspace}/data/skills"),
         "outcome": outcome,
     }
 
@@ -670,11 +671,14 @@ def logos(
     connection: dict[str, str] | None = None,
     transport: httpx.AsyncBaseTransport | None = None,
     critic: bool = True,
+    skills: bool = True,
 ) -> dict[str, Any]:
     """``BENCH_PLATFORM_URL`` and ``BENCH_PLATFORM_TOKEN`` name the platform; the critic is the
     platform's own setting (``LOGOS_AGENT_CRITIC_MODEL``). ``transport`` replaces the network.
     ``critic=False`` (``--critic off``) needs a platform started with no critic model: the run
-    stops when the Workspace reports another critique state than ``not_independent``."""
+    stops when the Workspace reports another critique state than ``not_independent``.
+    ``skills=False`` (``--skills off``, the ablation of the Skills) needs a platform started with
+    ``LOGOS_AGENT_SKILLS=off``: the run stops when the Workspace lists a Skill its agents read."""
     metering.prices()
     if connection is None:
         names = {"url": "BENCH_PLATFORM_URL", "token": "BENCH_PLATFORM_TOKEN"}
@@ -707,6 +711,8 @@ def logos(
         handoff = read["handoff"]
         if not critic and read["critique"] != "not_independent":
             raise BenchError("--critic off needs a platform with no LOGOS_AGENT_CRITIC_MODEL")
+        if not skills and read["skills"] != []:
+            raise BenchError("--skills off needs a platform started with LOGOS_AGENT_SKILLS=off")
         plan = handoff_plan(handoff, read["versions"], read["features"], read["outcome"])
     return {
         "recipe": handoff_recipe(plan),
@@ -741,3 +747,12 @@ ARMS: dict[str, Arm] = {"library": library, "plain_agent": plain_agent, "logos":
 #: ``--critic off``: the LOGOS arm without its critic, kept under its own name in the results so
 #: the two can be compared on the same set.
 CRITIC_OFF: dict[str, Arm] = {"logos_critic_off": logos_critic_off}
+
+
+def logos_skills_off(folder: Path) -> dict[str, Any]:
+    return logos(folder, skills=False)
+
+
+#: ``--skills off``: the LOGOS arm whose agents read no Skill, under its own name, to measure
+#: whether the Skills help.
+SKILLS_OFF: dict[str, Arm] = {"logos_skills_off": logos_skills_off}

@@ -26,6 +26,7 @@ def main(argv: list[str] | None = None) -> int:
             command.add_argument("--repeats", type=int, default=run.REPEATS_OFFICIAL)
             command.add_argument("--approval", type=Path, default=run.APPROVAL)
             command.add_argument("--critic", default="on", choices=["on", "off"])
+            command.add_argument("--skills", default="on", choices=["on", "off"])
         if name in ("report", "stages"):
             command.add_argument("--set", default="dev", choices=["dev", "official"])
     args = parser.parse_args(argv)
@@ -42,6 +43,10 @@ def main(argv: list[str] | None = None) -> int:
                 if arm != "logos":
                     raise BenchError("--critic off is an option of the logos arm")
                 arm, chosen = "logos_critic_off", arms.CRITIC_OFF
+            if args.skills == "off":
+                if arm != "logos":
+                    raise BenchError("--skills off is an option of the logos arm alone")
+                arm, chosen = "logos_skills_off", arms.SKILLS_OFF
             text, complete = run.run(args.set, arm, args.repeats, args.out, args.approval, chosen)
             print(text)
             return 0 if complete else 1

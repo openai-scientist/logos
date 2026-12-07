@@ -7,22 +7,41 @@ from __future__ import annotations
 import tempfile
 from pathlib import Path
 from typing import Any
+from uuid import UUID
 
 from logos_data import charts
 from logos_data import eda as eda_core
 from logos_data import handoff as handoff_core
 from logos_data.cleaning import Cleaning, CleaningError
+from logos_data.context import context_of, correct_context, settle_context
+from logos_data.coverage import CATALOGUE
 from logos_data.dictionary import confirm_role, label, meanings
 from logos_data.explore import Exploration, shown
 from logos_data.multiverse import multiverse as run_multiverse
 from logos_data.numbers import unknown
-from logos_data.objects import CleanVersion, Constraint, DatasetVersion, Document, Run, Stored
+from logos_data.objects import (
+    CleanVersion,
+    Constraint,
+    Coverage,
+    DatasetVersion,
+    Document,
+    Finding,
+    Multiverse,
+    ParamsChange,
+    Run,
+    Stored,
+)
+from logos_data.params import INTEGRITY, ParamsRefused, change_params, params_of
 from logos_data.profile import Profile, profile
 from logos_data.seal import SealGate
 from logos_data.study import check
 from logos_data.verify import verify as verify_version
+from sqlalchemy import select
 
-from management.workspace.data.store import SOURCE_PREFIX, WorkspaceRecord, core_id
+from management.workspace import objects
+from management.workspace.data.store import SOURCE_PREFIX, WorkspaceRecord, core_id, object_id
+from management.workspace.models import StudyRecord, Workspace
+from management.workspace.record import append_record, study_writes
 
 
 def dump(item: Stored | None) -> dict[str, Any] | None:
@@ -39,7 +58,8 @@ def latest(record: WorkspaceRecord) -> DatasetVersion:
 
 
 def cleaning(record: WorkspaceRecord) -> Cleaning:
-    return Cleaning(record, latest(record))
+    """The cleaning of the latest data version, with this Workspace's own ``Params``."""
+    return Cleaning(record, latest(record), p=params_of(record))
 
 
 def _check(
@@ -64,6 +84,7 @@ def _check(
             seal_text=seal_text,
             source=source,
             allow_unsealed=allow_unsealed,
+            p=params_of(record),
         )
     rec = checked.profile.recommendation
     found = [f for f in checked.findings if f.kind not in ("clear", "skipped")]
@@ -268,8 +289,171 @@ def verify(record: WorkspaceRecord, version_id: str | None) -> dict[str, Any]:
     return {**dump(result), "clean_version": version.id}  # type: ignore[dict-item]
 
 
+#: The Skill that says how to read the findings of each kind of error of the coverage card.
+COVERAGE_SKILLS = {
+    "missing": "missing-mechanisms",
+    "disguised_missing": "codes-and-zeros",
+    "zero_inflation": "codes-and-zeros",
+    "sparse_levels": "codes-and-zeros",
+    "repeated_units": "unit-of-observation",
+    "clustering": "unit-of-observation",
+    "leakage": "leakage-and-timing",
+    "sorted_by_outcome": "leakage-and-timing",
+}
+
+
+def coverage_card(work: Cleaning, keep: bool = True) -> dict[str, Any]:
+    """The coverage card with, for each kind of error, the findings its checks gave (each with
+    its readings, its status and the Skill that says how to decide) and that kind's Skill: what a
+    check found sits on the card beside the fact that it ran."""
+    card = dump(work.coverage(keep=keep)) or {}
+    hits = [f for f in work.findings() if f.kind not in ("clear", "skipped")]
+    for entry in card.get("entries", []):
+        checks = set(CATALOGUE.get(entry["kind"], ("", ()))[1])
+        entry["findings"] = [
+            {
+                "id": f.id,
+                "check": f.check,
+                "kind": f.kind,
+                "columns": list(f.columns),
+                "status": f.status,
+                "readings": list(f.statistics.get("readings") or []),
+                "skill": f.statistics.get("skill"),
+            }
+            for f in hits
+            if f.check in checks
+        ]
+        entry["skill"] = COVERAGE_SKILLS.get(entry["kind"])
+    return card
+
+
 def coverage(record: WorkspaceRecord) -> dict[str, Any]:
-    return dump(cleaning(record).coverage())  # type: ignore[return-value]
+    return coverage_card(cleaning(record))
+
+
+# ---- the Workspace's own thresholds ---------------------------------------------------
+
+
+def params(record: WorkspaceRecord) -> dict[str, Any]:
+    """The Workspace's ``Params``, the changes made to them and the bounds no change crosses."""
+    return {
+        "params": params_of(record).model_dump(mode="json"),
+        "changes": [dump(c) for c in record.items(ParamsChange)],
+        "integrity": {k: {"side": side, "limit": v} for k, (side, v) in INTEGRITY.items()},
+    }
+
+
+def change_param(
+    record: WorkspaceRecord, field: str, value: Any, reason: str, by: str
+) -> dict[str, Any]:
+    """Change one threshold. ``computed``: the core ids of what the old thresholds made, which
+    ``mark_stale_after_params`` marks stale once the change is written."""
+    computed = computed_under_params(record)
+    try:
+        made = change_params(record, field, value, reason, by)
+    except ParamsRefused as error:
+        raise CleaningError(str(error)) from error
+    return {"change": dump(made), "computed": computed}
+
+
+def computed_under_params(record: WorkspaceRecord) -> list[str]:
+    """The core ids of the objects the thresholds made: the findings of the library, the
+    coverage cards and the multiverses. What is built on them follows by ``based_on``."""
+    return [
+        item.id
+        for item in record.items()
+        if (isinstance(item, Finding) and item.source == "library")
+        or isinstance(item, Coverage | Multiverse)
+    ]
+
+
+async def mark_stale_after_params(
+    app_state, workspace_id: UUID, change: dict[str, Any], computed: list[str]
+) -> int:
+    """Mark stale, through the Study Record's own stale mechanism, every object the old thresholds
+    made and what was built on them; nothing runs again by itself. Returns how many objects of
+    this Workspace were marked."""
+    cause = objects.ref(
+        "data.paramschange", object_id(change["id"], workspace_id), change.get("version", 1)
+    )
+    marks = {object_id(c, workspace_id) for c in computed}
+    async with study_writes(app_state) as db:
+        workspace = await db.get(Workspace, workspace_id)
+        rows = await db.scalars(
+            select(StudyRecord)
+            .where(
+                StudyRecord.workspace_id == workspace_id,
+                StudyRecord.object_id.in_(marks),
+                StudyRecord.kind.like("object.%"),
+            )
+            .order_by(StudyRecord.seq.asc())
+        )
+        upstream: list[tuple[str, int]] = []
+        for row in rows:
+            key = (row.object_id, row.version)
+            if row.kind == "object.stale" or key in upstream:
+                continue
+            upstream.append(key)
+            await append_record(
+                db,
+                workspace_id,
+                kind="object.stale",
+                payload={
+                    "summary": (
+                        f"{row.object_kind} phiên bản {row.version} đã cũ: ngưỡng "
+                        f"{change.get('field')} đã đổi. Không có gì tự chạy lại."
+                    ),
+                    "by": cause,
+                },
+                actor_kind="user",
+                actor_user_id=None,
+                refs=[objects.ref(row.object_kind, row.object_id, row.version), cause],
+                object_id=row.object_id,
+                object_kind=row.object_kind,
+                version=row.version,
+            )
+        await objects._mark_stale(db, workspace.project_id, upstream, cause)
+    return len(upstream)
+
+
+# ---- the context of the data -------------------------------------------------------------
+
+
+def data_context(record: WorkspaceRecord) -> dict[str, Any] | None:
+    """The latest version of the context of the data, or None."""
+    return dump(context_of(record))
+
+
+def settle_data_context(record: WorkspaceRecord, by: str, **asked: Any) -> dict[str, Any]:
+    """The agent settles the context. ``replaced``: the core id of the version before, whose
+    dependents ``mark_stale_after_context`` marks stale."""
+    before = context_of(record)
+    evidence = [
+        {**e, "ref": core_id(str(e.get("ref") or ""))} for e in asked.pop("evidence", []) or []
+    ]
+    made = settle_context(record, evidence=evidence, by=by, **asked)
+    return {"context": dump(made), "replaced": None if before is None else before.id}
+
+
+def correct_data_context(record: WorkspaceRecord, by: str, **asked: Any) -> dict[str, Any]:
+    """A person corrects the context; ``replaced`` as for ``settle_data_context``."""
+    before = context_of(record)
+    made = correct_context(record, by=by, **asked)
+    return {"context": dump(made), "replaced": None if before is None else before.id}
+
+
+async def mark_stale_after_context(
+    app_state, workspace_id: UUID, context: dict[str, Any], replaced: str | None
+) -> None:
+    """What was built on the old version of the context goes stale (the Study Record's own stale
+    mechanism); nothing runs again by itself."""
+    if replaced is None:
+        return
+    cause = objects.ref("data.datacontext", object_id(context["id"], workspace_id), 1)
+    async with study_writes(app_state) as db:
+        workspace = await db.get(Workspace, workspace_id)
+        old = object_id(replaced, workspace_id)
+        await objects._mark_stale(db, workspace.project_id, [(old, 1)], cause)
 
 
 def label_issues(record: WorkspaceRecord) -> dict[str, Any]:

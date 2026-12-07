@@ -14,6 +14,7 @@ from typing import Any, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Request
+from logos_agent import read_skills
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -26,6 +27,7 @@ from management.datasets.models import Dataset
 from management.datasets.models import DatasetVersion as PlatformVersion
 from management.db.session import get_db
 from management.workspace.data import critic, service
+from management.workspace.data.agent import skills_for
 from management.workspace.data.jobs import KNOWN, job_state, jobs_of, refusal
 from management.workspace.data.lifecycle import opening, recipe_id
 from management.workspace.data.store import Actor
@@ -99,6 +101,18 @@ class Restoration(BaseModel):
 
 class RoleConfirmation(BaseModel):
     role: str = Field(min_length=1, max_length=60)
+
+
+class ParamsChangeAsk(BaseModel):
+    field: str = Field(min_length=1, max_length=100)
+    value: Any
+    reason: str = Field(min_length=1, max_length=4000)
+
+
+class ContextCorrection(BaseModel):
+    reason: str = Field(min_length=1, max_length=4000)
+    domain: str | None = Field(default=None, max_length=1000)
+    datasheet: dict[str, str] = Field(default_factory=dict)
 
 
 class VerifyRun(BaseModel):
@@ -620,7 +634,7 @@ async def read_coverage(
             request,
             workspace,
             principal,
-            lambda r: {**service.dump(service.cleaning(r).coverage(keep=False)), "id": None},
+            lambda r: {**service.coverage_card(service.cleaning(r), keep=False), "id": None},
         )
     )
 
@@ -852,3 +866,105 @@ async def _published_from_recipe(db: AsyncSession, workspace: Workspace) -> bool
         )
     )
     return any((v.source_details or {}).get("recipe_object_id") == recipe for v in versions)
+
+
+@router.get("/params", response_model=ApiResponse[dict[str, Any]])
+async def read_params(
+    project_id: UUID,
+    workspace_id: UUID,
+    request: Request,
+    principal: Principal = Depends(require_active_principal),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[dict[str, Any]]:
+    """The Workspace's thresholds, every change made to them (who, old, new, why) and the bounds
+    of the integrity rules no change crosses."""
+    workspace = await _data_workspace(db, principal, project_id, workspace_id, write=False)
+    await db.commit()
+    return ok(await _run(request, workspace, principal, service.params))
+
+
+@router.post("/params", response_model=ApiResponse[dict[str, Any]])
+async def change_params(
+    project_id: UUID,
+    workspace_id: UUID,
+    body: ParamsChangeAsk,
+    request: Request,
+    principal: Principal = Depends(require_active_csrf),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[dict[str, Any]]:
+    """Change one threshold of this Workspace, with why. The change goes into the Study Record;
+    what the old thresholds made is marked stale and nothing runs again by itself. A value past
+    the bound of an integrity rule is refused."""
+    workspace = await _data_workspace(db, principal, project_id, workspace_id, write=True)
+    await db.commit()
+    by = _by(principal)
+    made = await _run(
+        request,
+        workspace,
+        principal,
+        lambda r: service.change_param(r, body.field, body.value, body.reason, by),
+    )
+    stale = await service.mark_stale_after_params(
+        request.app.state, workspace.id, made["change"], made["computed"]
+    )
+    return ok({"change": made["change"], "stale": stale})
+
+
+@router.get("/context", response_model=ApiResponse[dict[str, Any] | None])
+async def read_context(
+    project_id: UUID,
+    workspace_id: UUID,
+    request: Request,
+    principal: Principal = Depends(require_active_principal),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[dict[str, Any] | None]:
+    """The context of the data the agent settled (or the researcher corrected): domain, evidence,
+    the readings set aside, certainty and datasheet."""
+    workspace = await _data_workspace(db, principal, project_id, workspace_id, write=False)
+    await db.commit()
+    return ok(await _run(request, workspace, principal, service.data_context))
+
+
+@router.post("/context", response_model=ApiResponse[dict[str, Any]])
+async def correct_context(
+    project_id: UUID,
+    workspace_id: UUID,
+    body: ContextCorrection,
+    request: Request,
+    principal: Principal = Depends(require_active_csrf),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[dict[str, Any]]:
+    """The researcher corrects the context, with why: a new version; what rested on the old one
+    goes stale."""
+    workspace = await _data_workspace(db, principal, project_id, workspace_id, write=True)
+    await db.commit()
+    by = _by(principal)
+    made = await _run(
+        request,
+        workspace,
+        principal,
+        lambda r: service.correct_data_context(
+            r, by, reason=body.reason, domain=body.domain, datasheet=body.datasheet
+        ),
+    )
+    await service.mark_stale_after_context(
+        request.app.state, workspace.id, made["context"], made["replaced"]
+    )
+    return ok(made["context"])
+
+
+@router.get("/skills", response_model=ApiResponse[list[dict[str, str]]])
+async def list_skills(
+    project_id: UUID,
+    workspace_id: UUID,
+    request: Request,
+    principal: Principal = Depends(require_active_principal),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[list[dict[str, str]]]:
+    """The Skills the agents of this Workspace read (name, when to read it); empty when they read
+    none (the ablation ``LOGOS_AGENT_SKILLS=off``)."""
+    await _data_workspace(db, principal, project_id, workspace_id, write=False)
+    await db.commit()
+    directory = skills_for(request.app.state)
+    found = [] if directory is None else read_skills(directory)
+    return ok([{"name": s.name, "when": s.when} for s in found])

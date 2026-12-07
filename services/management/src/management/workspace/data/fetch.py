@@ -207,8 +207,9 @@ def openml_search(name: str, limit: int = 10) -> list[Candidate]:
     return out
 
 
-def openml_candidate(dataset_id: str) -> Candidate:
-    """The metadata of one OpenML dataset (its licence, version, target, file), no data."""
+def openml_described(dataset_id: str) -> tuple[Candidate, str]:
+    """The metadata of one OpenML dataset and its description page as text (the catalogue's own
+    words: name, version, licence, citation, description), no data. Empty when it has none."""
     import openml
 
     d = openml.datasets.get_dataset(
@@ -217,7 +218,7 @@ def openml_candidate(dataset_id: str) -> Candidate:
         download_qualities=False,
         download_features_meta_data=False,
     )
-    return Candidate(
+    candidate = Candidate(
         source="openml",
         id=str(d.dataset_id),
         name=str(d.name),
@@ -229,6 +230,20 @@ def openml_candidate(dataset_id: str) -> Candidate:
         url=OPENML_CSV.format(file_id=d.file_id),
         description_url=f"https://www.openml.org/api/v1/json/data/{d.dataset_id}",
     )
+    parts = [
+        f"{label}: {text}"
+        for label, text in (
+            ("Name", getattr(d, "name", None)),
+            ("Creator", getattr(d, "creator", None)),
+            ("Collection date", getattr(d, "collection_date", None)),
+            ("Citation", getattr(d, "citation", None)),
+            ("Original data", getattr(d, "original_data_url", None)),
+            ("Description", getattr(d, "description", None)),
+        )
+        if isinstance(text, str) and text.strip()
+    ]
+    has_text = any(p.startswith(("Description", "Creator", "Citation")) for p in parts)
+    return candidate, "\n\n".join(parts) if has_text else ""
 
 
 async def uci_search(fetcher: Fetcher, name: str) -> list[Candidate]:

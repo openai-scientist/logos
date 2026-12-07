@@ -1,7 +1,9 @@
 """The critic's brief: what the assistant started from, written by code from the Study Record, never
 from the assistant's words. The data version, the purpose and the outcome, the seal, the source
-documents (by name) and the researcher's own answers; no finding of the agent, no step, no recipe,
-no run and no text of the assistant."""
+documents (by name), the researcher's own answers and the context of the data (the domain the
+agent settled with its evidence, its certainty and datasheet, or the researcher's correction): a
+record of evidence the critic can check, not the assistant's prose. No finding of the agent, no
+step, no recipe, no run."""
 
 from __future__ import annotations
 
@@ -9,6 +11,7 @@ import json
 from typing import Any
 from uuid import UUID
 
+from logos_data.context import context_of
 from logos_data.objects import DatasetVersion, Document, TimingAnswer
 from sqlalchemy import select
 
@@ -19,6 +22,20 @@ from management.workspace.data.lifecycle import opening
 from management.workspace.data.store import Actor, WorkspaceRecord
 from management.workspace.models import StudyRecord, Workspace
 from management.workspace.record import study_reads
+
+
+def _context(record: WorkspaceRecord) -> dict[str, Any] | None:
+    found = context_of(record)
+    if found is None:
+        return None
+    return {
+        "domain": found.domain,
+        "certainty": found.certainty,
+        "datasheet": dict(found.datasheet),
+        "evidence": list(found.evidence),
+        "alternatives": list(found.alternatives),
+        "by": found.by,
+    }
 
 
 def _core(record: WorkspaceRecord) -> dict[str, Any]:
@@ -34,6 +51,7 @@ def _core(record: WorkspaceRecord) -> dict[str, Any]:
         if seal is None
         else {"method": seal.method, "fraction": seal.fraction, "label": seal.label},  # type: ignore[attr-defined]
         "documents": [d.name for d in record.items(Document)],  # type: ignore[attr-defined]
+        "context": _context(record),
         "timing_answers": [
             {"column": a.column, "known_before": a.known_before, "reason": a.reason}  # type: ignore[attr-defined]
             for a in record.items(TimingAnswer)

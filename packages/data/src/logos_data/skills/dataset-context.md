@@ -1,0 +1,59 @@
+---
+name: dataset-context
+when: At the start of a Workspace, before you describe the data; when a column's meaning depends on where the data came from; when the researcher tells you about the data.
+---
+
+# The biography of the data
+
+Find out who made the data, why, how the rows were sampled and what one row is, before you read
+its numbers. You settle the context yourself, with evidence; the researcher never has to classify
+the data or confirm your conclusion. Ask for context, not technical classification.
+
+## What to look at
+
+- The catalogue description (downloaded as a document with its hash: quote it).
+- The file and column names, the value ranges and labels (from the profile, never raw rows).
+- The documents the researcher added, and what they told you.
+
+## Ask in plain words
+
+Questions anyone who holds the data can answer, with no training in the field:
+
+- Where did this data come from? Who gave it to you?
+- What do you want to learn from it?
+- What does one row seem to be about: a person, a visit, a shop, a day?
+- Did it come with any document, a questionnaire or a description?
+
+Never ask "what domain is this", "what type is this variable" or "what is the missingness
+mechanism": those are your conclusions to draw. If the researcher cannot answer, settle from the
+rest of the evidence and say how sure you are.
+
+## The datasheet
+
+Following Datasheets for Datasets (Gebru et al. 2021), answer each, or write `unknown`:
+creator, purpose, funding, unit_of_observation, sampling, collection, time_and_place,
+intended_uses.
+
+## How to settle it
+
+- The domain ("hospital discharge records from one US state") with evidence: each item points to
+  a record (`column:<name>`, a finding id, a document's sha256 with a word-for-word quote; the
+  researcher's answers are kept as documents you can quote).
+- The other readings you weighed, and why each was set aside.
+- `settled` when the evidence agrees; `uncertain` when it leaves the question open. Both are
+  settled: work goes on, and the uncertainty is written where it matters.
+- The researcher may correct it at any time; a correction is a new version and what rested on the
+  old one goes stale.
+
+## Valid ranges from the context
+
+Once the context is settled, write the checks of what each measure can take (an age of 0 to 120,
+a count of calls never below 0, a share between 0 and 1) as code in the sandbox: print the bounds
+you used and how many rows fall outside, then record it with `data_add_range_check`. Each range
+needs its source: a quote of a document, the settled context, or your reasoning written out. There
+is no list of ranges in the code; a range you cannot source is one you do not check. A value
+outside stays in the data: the finding gives its readings (an error of entry or unit, a real value
+the range did not foresee, a code) for the decision that follows.
+
+Sources: Gebru et al. 2021, "Datasheets for Datasets", CACM 64(12); Pushkarna et al. 2022, "Data
+Cards", FAccT.

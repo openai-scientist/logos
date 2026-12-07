@@ -44,7 +44,7 @@ from sqlalchemy import select
 from management.core.errors import APIError
 from management.core.telemetry import emit
 from management.workspace import objects
-from management.workspace.data.agent import CLAIM_LOWERED, agent_toolkit
+from management.workspace.data.agent import CLAIM_LOWERED, agent_toolkit, skills_for
 from management.workspace.data.brief import brief, brief_text
 from management.workspace.data.sandbox import INSTRUCTIONS as SANDBOX_INSTRUCTIONS
 from management.workspace.data.sandbox import DataSandbox, data_sandbox
@@ -460,6 +460,7 @@ def build_runtime(
         role=role,
         critic=critic_for(app_state),
         critic_brief=critic_brief,
+        skills=skills_for(app_state) if workspace.kind == "data" else None,
         claim=claim_of(context),
         budget=budget_of(context),
         # under this many seconds an approval gets a nudge; app.state may set it

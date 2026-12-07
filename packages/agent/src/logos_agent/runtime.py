@@ -77,7 +77,7 @@ from .disclosure import is_cell
 from .events import AgentEvent, Change, Role
 from .ports import Disclosure, Record, Refused, SealState, Withheld
 from .sandbox import SUCCEEDED, Sandbox
-from .skills import load_skills
+from .skills import load_skills, read_skill_tool
 from .tracing import local_tracing
 
 REFUSED_UNSEALED = (
@@ -634,6 +634,9 @@ class Runtime:
         self._ran: dict[str, str] = {}  # a read-only call already made: its hash -> its result
         guidance = load_skills(skills) if skills is not None else ""
         self.instructions = "\n\n".join(p for p in (instructions, guidance) if p)
+        if skills is not None:  # the index above, the whole text through this tool
+            tools = [*tools, read_skill_tool(skills)]
+            critic_instructions = "\n\n".join(p for p in (critic_instructions, guidance) if p)
         self.specs = {spec.name: spec for spec in tools}
         self._hooks = _Ledger(self)
         self.blind = blind
