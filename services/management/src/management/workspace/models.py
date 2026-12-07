@@ -1,0 +1,136 @@
+"""Workspaces, their pinned inputs, agent sessions, and the Study Record.
+
+A Study is a project. A Workspace is one stage of it (``kind``), usable on its own. The Study
+Record is one append-only table for the whole Study: the agent's events and the objects of every
+stage, each record numbered by ``seq`` within its Workspace and chained into the audit log. The
+other three tables are indexes the routes keep beside it.
+"""
+
+from datetime import UTC, datetime
+from typing import Any
+from uuid import UUID, uuid4
+
+from sqlalchemy import (
+    JSON,
+    BigInteger,
+    Boolean,
+    DateTime,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    Text,
+    Uuid,
+)
+from sqlalchemy.orm import Mapped, mapped_column
+
+from management.db.base import Base
+
+WORKSPACE_KINDS = ("data", "question", "design", "execution")
+
+
+def _now() -> datetime:
+    return datetime.now(UTC)
+
+
+class Workspace(Base):
+    __tablename__ = "workspaces"
+    __table_args__ = (Index("ix_workspaces_project", "project_id", "created_at"),)
+
+    id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
+    project_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("projects.id", ondelete="CASCADE"), nullable=False
+    )
+    kind: Mapped[str] = mapped_column(String(20), nullable=False)
+    name: Mapped[str] = mapped_column(String(200), nullable=False)
+    # The seq of the Workspace's last Study Record; locked while a record is appended.
+    last_seq: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
+    created_by: Mapped[UUID | None] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL")
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+
+class WorkspaceInput(Base):
+    """An input a Workspace pinned: one version of an object of another Workspace, or an
+    external source (an object of its own, labelled unverified)."""
+
+    __tablename__ = "workspace_inputs"
+    __table_args__ = (Index("ix_workspace_inputs_object", "object_id"),)
+
+    id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
+    workspace_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("workspaces.id", ondelete="CASCADE"), nullable=False
+    )
+    object_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    version: Mapped[int] = mapped_column(Integer, nullable=False)
+    source_workspace_id: Mapped[UUID | None] = mapped_column(Uuid(as_uuid=True))
+    external: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    pinned_by: Mapped[UUID | None] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL")
+    )
+    pinned_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    unpinned_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class AgentSession(Base):
+    """One conversation in a Workspace. ``run_state`` holds the waiting turn, kept here and
+    never sent to a client."""
+
+    __tablename__ = "agent_sessions"
+
+    id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
+    workspace_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("workspaces.id", ondelete="CASCADE"), nullable=False
+    )
+    mode: Mapped[str] = mapped_column(String(20), nullable=False)
+    role: Mapped[str] = mapped_column(String(20), nullable=False)
+    # idle, running or waiting_approval
+    status: Mapped[str] = mapped_column(String(30), nullable=False, default="idle")
+    turn_id: Mapped[str | None] = mapped_column(String(64))
+    run_state: Mapped[str | None] = mapped_column(Text)
+    created_by: Mapped[UUID | None] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL")
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+
+class StudyRecord(Base):
+    """One record of the Study Record, written once.
+
+    ``kind`` is an agent event type (``tool.started``), a step of an object's life
+    (``object.proposed``, ``object.superseded``, ``object.stale``) or a Workspace event
+    (``input.pinned``). An object is ``object_id`` at ``version``; the record that creates it
+    holds its ``object_kind``, ``based_on``, ``labels`` and data, later records only its new
+    ``status``. ``record_sha256`` covers the record and goes into the audit chain.
+    """
+
+    __tablename__ = "study_records"
+    __table_args__ = (
+        Index("uq_study_records_workspace_seq", "workspace_id", "seq", unique=True),
+        Index("ix_study_records_object", "study_id", "object_id", "version"),
+    )
+
+    id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
+    study_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("projects.id", ondelete="CASCADE"), nullable=False
+    )
+    workspace_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("workspaces.id", ondelete="CASCADE"), nullable=False
+    )
+    seq: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    kind: Mapped[str] = mapped_column(String(60), nullable=False)
+    object_id: Mapped[str | None] = mapped_column(String(64))
+    object_kind: Mapped[str | None] = mapped_column(String(60))
+    version: Mapped[int | None] = mapped_column(Integer)
+    status: Mapped[str | None] = mapped_column(String(20))
+    refs: Mapped[list[dict[str, Any]]] = mapped_column(JSON, nullable=False, default=list)
+    based_on: Mapped[list[dict[str, Any]]] = mapped_column(JSON, nullable=False, default=list)
+    labels: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
+    payload: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
+    # user or agent; the agent's record names the user it acts for and its role and model
+    actor_kind: Mapped[str] = mapped_column(String(10), nullable=False)
+    actor_user_id: Mapped[UUID | None] = mapped_column(Uuid(as_uuid=True))
+    actor_label: Mapped[str | None] = mapped_column(String(120))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    record_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
