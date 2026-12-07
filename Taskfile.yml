@@ -114,7 +114,7 @@ tasks:
       - uv run --package logos-execution pytest stages/execution/tests/bench -m bench -q -s
 
   bench:s1:
-    desc: "S1 bench (data understanding) on the frozen answer key, no model, in no test tier: task bench:s1 -- fetch | run --system NAME | report; see eval/BENCHMARKS.md"
+    desc: "S1 bench (data understanding) on the frozen answer key, run by hand, in no test tier (logos and plain_agent call real models and cost money): task bench:s1 -- fetch | run --system fake|library|logos|plain_agent | report; see eval/BENCHMARKS.md"
     cmds:
       - uv run --package logos-eval python -m logos_eval.s1 {{.CLI_ARGS}}
 

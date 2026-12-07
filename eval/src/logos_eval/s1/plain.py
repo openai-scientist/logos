@@ -22,6 +22,7 @@ from logos_eval.s1.key import BenchError
 from logos_eval.s1.meter import AdapterError, Meter
 
 IMAGE = "logos-data-sandbox:latest"
+IMAGE_ENV = "LOGOS_DATA_SANDBOX_IMAGE"  # the setting the platform reads
 SETTINGS = ("LOGOS_AGENT_BASE_URL", "LOGOS_AGENT_API_KEY", "LOGOS_AGENT_MODEL")
 TURNS_PER_FILE = 10  # model calls: what one turn of the platform's agent gets, for each file
 
@@ -148,7 +149,7 @@ def docker_sandbox() -> SandboxRunConfig:
     import docker
     from agents.sandbox.sandboxes.docker import DockerSandboxClient, DockerSandboxClientOptions
 
-    image = os.environ.get("BENCH_SANDBOX_IMAGE", IMAGE)
+    image = os.environ.get(IMAGE_ENV, IMAGE)
     try:
         engine = docker.from_env()
         engine.images.get(image)

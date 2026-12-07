@@ -1,7 +1,8 @@
 """The platform as a black box: its public API and the event stream of a Workspace.
 
 For one dataset of the key: a new project, each file uploaded (raw, then intake), one Workspace
-per file opened from its intake for ``explore`` with an agent session in auto mode, one turn each,
+per file opened from its intake for ``explore``, the platform's checks run on it with no outcome
+named (the agent has no tool to run them), an agent session in auto mode, one turn each,
 followed on the stream until it is done; the simulated researcher decides what waits. The report
 is made of the Findings read back (rejected ones left out) and the questions about versions.
 
@@ -27,6 +28,7 @@ from logos_eval.s1 import mapping, person, tables
 from logos_eval.s1.meter import AdapterError, Meter, Turn
 
 COOKIE = "platform_session"
+PREFIX = "/api/v1"  # BENCH_PLATFORM_URL is the host, without it
 
 REQUEST = (
     "Hãy hiểu và chẩn đoán bộ dữ liệu này.\n\n"
@@ -34,6 +36,21 @@ REQUEST = (
     "Tài liệu đi kèm file này ({name}):\n\n{document}"
 )
 REQUEST_LIMIT = 20000  # the longest turn the platform accepts
+
+
+TOKENS = ("input_tokens", "output_tokens", "cached_tokens", "reasoning_tokens")
+
+
+def _new_tokens(usage: dict[str, Any], counted: dict[str, int]) -> dict[str, Any]:
+    """What a ``usage`` event adds. One that counts ``requests`` holds the running totals of the
+    whole turn, resumes included, so only what is past ``counted`` is new; one without holds its
+    own run only."""
+    if usage.get("requests") is None:
+        return usage
+    totals = {name: usage.get(name) or 0 for name in TOKENS}
+    new = {name: totals[name] - counted.get(name, 0) for name in TOKENS}
+    counted.update(totals)
+    return {**usage, **new}
 
 
 async def _data(response: httpx.Response) -> Any:
@@ -53,10 +70,10 @@ class Platform:
         self.meter = meter
 
     async def get(self, path: str, **params: Any) -> Any:
-        return await _data(await self.client.get(f"/v1{path}", params=params))
+        return await _data(await self.client.get(f"{PREFIX}{path}", params=params))
 
     async def post(self, path: str, **body: Any) -> Any:
-        return await _data(await self.client.post(f"/v1{path}", **body))
+        return await _data(await self.client.post(f"{PREFIX}{path}", **body))
 
     async def sign_in(self) -> None:
         token = (await self.get("/auth/csrf-token"))["csrf_token"]
@@ -75,11 +92,20 @@ class Platform:
             raise RuntimeError(f"{file}: the platform made no intake")
         return versions[0]["id"]
 
+    async def checks(self, workspace: str, version: str) -> None:
+        """Run the platform's checks, as the researcher does after opening, and wait for them."""
+        job = await self.post(f"{workspace}/data/checks", json={"dataset_version_id": version})
+        while job["status"] == "queued":
+            await asyncio.sleep(1)
+            job = await self.get(f"{workspace}/data/jobs/{job['id']}")
+        if job["status"] != "finished":
+            raise RuntimeError(f"the checks failed: {job.get('error')}")
+
     async def decide(self, session: str, decisions: list[dict[str, Any]]) -> None:
         # the session is marked waiting just after the stream says so: ask again a few times
         for attempt in range(40):
             response = await self.client.post(
-                f"/v1{session}/approvals", json={"decisions": decisions}
+                f"{PREFIX}{session}/approvals", json={"decisions": decisions}
             )
             if response.status_code != 409 or attempt == 39:
                 await _data(response)
@@ -94,7 +120,7 @@ class Platform:
         asked: list[dict[str, Any]] = []
         # no read timeout of its own: the turn's deadline bounds the stream
         async with aconnect_sse(
-            self.client, "GET", f"/v1{workspace}/events", timeout=httpx.Timeout(60, read=None)
+            self.client, "GET", f"{PREFIX}{workspace}/events", timeout=httpx.Timeout(60, read=None)
         ) as stream:
             if stream.response.is_error:
                 await stream.response.aread()
@@ -117,6 +143,7 @@ class Platform:
     ) -> None:
         waiting: list[dict[str, Any]] = []
         running: dict[str, float] = {}
+        counted: dict[str, int] = {}
         async for sse in events:
             if sse.event == "session-ended":
                 raise RuntimeError(f"the stream ended the session: {sse.data}")
@@ -146,7 +173,7 @@ class Platform:
                 waiting.append(event)
                 asked.append(event)
             elif kind == "usage":
-                self.meter.usage(event)
+                self.meter.usage(_new_tokens(event, counted))
             elif kind == "turn.finished":
                 status = event.get("status")
                 if status == "waiting_approval" and waiting:
@@ -224,6 +251,8 @@ async def _dataset(
         await platform.post(
             f"{workspace}/data/open", json={"version_id": version, "purpose": "explore"}
         )
+        async with asyncio.timeout(seconds):
+            await platform.checks(workspace, version)
         opened = await platform.post(f"{workspace}/sessions", json={"mode": "auto"})
         name, document = tables.document(files[file]) or ("none", "")
         text = REQUEST.format(files=", ".join(files), file=file, name=name, document=document)[
