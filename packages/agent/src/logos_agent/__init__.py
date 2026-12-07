@@ -5,6 +5,7 @@ from .disclosure import CellDisclosure
 from .events import AgentEvent, Change, Role
 from .ports import Disclosure, MemoryRecord, MemorySeal, Record, Refused, SealState, Withheld
 from .runtime import (
+    BLIND_REFUSED,
     DONT_KNOW,
     AnswerNotOffered,
     Labels,
@@ -24,6 +25,7 @@ from .sandbox import Sandbox, ShellRun, shell, shell_guardrail
 from .skills import load_skills
 
 __all__ = [
+    "BLIND_REFUSED",
     "DONT_KNOW",
     "AgentConfig",
     "AnswerNotOffered",

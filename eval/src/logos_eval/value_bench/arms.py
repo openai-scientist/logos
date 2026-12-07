@@ -151,11 +151,21 @@ def plain_agent(folder: Path) -> dict[str, Any]:
     )
 
 
-def logos(folder: Path) -> dict[str, Any]:
+def logos(folder: Path, critic: bool = True) -> dict[str, Any]:
+    """LOGOS through its API; ``critic=False`` runs it with no independent critic (no critic
+    model is set), the same development set, to measure what the critic adds and costs."""
     raise BenchError(
         "the LOGOS arm needs the API client and simulated researcher of bench-s1-adapters and the "
         "handoff of data-agent-prepare; merge them first"
+        + ("" if critic else " (asked: --critic off)")
     )
 
 
+def logos_critic_off(folder: Path) -> dict[str, Any]:
+    return logos(folder, critic=False)
+
+
 ARMS: dict[str, Arm] = {"library": library, "plain_agent": plain_agent, "logos": logos}
+#: ``--critic off``: the LOGOS arm without its critic, kept under its own name in the results so
+#: the two can be compared on the same set.
+CRITIC_OFF: dict[str, Arm] = {"logos_critic_off": logos_critic_off}

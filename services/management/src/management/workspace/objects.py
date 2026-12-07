@@ -39,6 +39,11 @@ STATUS_TEXT = {
     "rejected": "bị từ chối",
     "superseded": "bị thay thế",
 }
+#: Kinds whose committed version is final: no new version, no change of life. The blind
+#: analysis of the critic is locked before it reads the assistant's work; to run it again is
+#: to make a new one.
+FROZEN = ("critic.blind_analysis",)
+FROZEN_TEXT = "A committed blind analysis is never changed; run the critique again for a new one"
 REQUEST_KINDS = ("xin_du_lieu", "doi_pham_vi", "sai_lech_thiet_ke")
 REQUEST_NAMES = {
     "xin_du_lieu": "xin dữ liệu",
@@ -155,6 +160,8 @@ async def create_object(
         first = await creation(db, workspace.project_id, object_id, 1)
         if first is None or first.workspace_id != workspace.id:
             raise APIError(409, "LIFECYCLE_REFUSED", "Only its own Workspace versions an object")
+        if first.object_kind in FROZEN:
+            raise APIError(409, "LIFECYCLE_REFUSED", FROZEN_TEXT)
         version = (await latest_version(db, workspace.project_id, object_id) or 0) + 1
     all_labels = sorted(
         set(labels) | set(await _inherited_labels(db, workspace.project_id, based_on))
@@ -200,6 +207,8 @@ async def transition(
     row = await creation(db, study_id, object_id, version)
     if row is None:
         raise APIError(404, "NOT_FOUND", "Object was not found")
+    if row.object_kind in FROZEN:
+        raise APIError(409, "LIFECYCLE_REFUSED", FROZEN_TEXT)
     current = await status_of(db, study_id, object_id, version)
     if to not in ALLOWED.get(current, set()):
         raise APIError(

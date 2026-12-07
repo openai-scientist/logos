@@ -25,7 +25,7 @@ from management.core.sessions import Principal, require_active_csrf, require_act
 from management.datasets.models import Dataset
 from management.datasets.models import DatasetVersion as PlatformVersion
 from management.db.session import get_db
-from management.workspace.data import service
+from management.workspace.data import critic, service
 from management.workspace.data.jobs import KNOWN, job_state, jobs_of, refusal
 from management.workspace.data.lifecycle import opening, recipe_id
 from management.workspace.data.store import Actor
@@ -526,8 +526,80 @@ async def verify_version(
     rebuild in a new process, and its label."""
     workspace = await _data_workspace(db, principal, project_id, workspace_id, write=True)
     await db.commit()
-    return await _job(
+    answer = await _job(
         request, workspace, principal, "verify", lambda r: service.verify(r, body.version)
+    )
+    # the verification starts the independent critique, by code: the assistant cannot skip it
+    verifying = jobs_of(request.app.state).tasks.get(answer.data.id)
+    critic.critics_of(request.app.state).start(
+        request.app.state, workspace.id, principal.user.id, after=verifying, only_if_needed=True
+    )
+    return answer
+
+
+class Decision(BaseModel):
+    choice: Literal["assistant", "critic", "neither"]
+    reason: str = Field(min_length=1, max_length=4000)
+
+
+@router.post("/critique", status_code=202, response_model=ApiResponse[dict[str, Any]])
+async def run_critique(
+    project_id: UUID,
+    workspace_id: UUID,
+    request: Request,
+    principal: Principal = Depends(require_active_csrf),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[dict[str, Any]]:
+    """Run the independent critique again now: a blind analysis on the critic's own model,
+    locked, then the comparison with the assistant's work. Its state is read from
+    ``critique``."""
+    workspace = await _data_workspace(db, principal, project_id, workspace_id, write=True)
+    await db.commit()
+    started = critic.critics_of(request.app.state).start(
+        request.app.state, workspace.id, principal.user.id
+    )
+    if not started:
+        raise APIError(409, "CRITIQUE_RUNNING", "A critique of this Workspace is running")
+    return ok({"state": "running"})
+
+
+@router.get("/critique", response_model=ApiResponse[dict[str, Any] | None])
+async def read_critique(
+    project_id: UUID,
+    workspace_id: UUID,
+    request: Request,
+    principal: Principal = Depends(require_active_principal),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[dict[str, Any] | None]:
+    """The latest critique: its state (running, done, not_independent, stale), the critic's
+    own findings, each difference with how code judged it, and the limitations it puts on the
+    label."""
+    workspace = await _data_workspace(db, principal, project_id, workspace_id, write=False)
+    await db.commit()
+    if critic.critics_of(request.app.state).running(workspace.id):
+        return ok({"state": "running"})
+    async with study_reads(request.app.state) as reads:
+        return ok(await critic.latest(reads, workspace))
+
+
+@router.post("/critique/disagreements/{index}/decision", response_model=ApiResponse[dict[str, Any]])
+async def decide_disagreement(
+    project_id: UUID,
+    workspace_id: UUID,
+    index: int,
+    body: Decision,
+    request: Request,
+    principal: Principal = Depends(require_active_csrf),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[dict[str, Any]]:
+    """The researcher decides an open difference (whose treatment to keep, and why); it leaves
+    the label. Nothing is applied by itself: a step goes through its own review."""
+    workspace = await _data_workspace(db, principal, project_id, workspace_id, write=True)
+    await db.commit()
+    return ok(
+        await critic.resolve(
+            request.app.state, workspace, principal.user.id, index, body.choice, body.reason
+        )
     )
 
 
@@ -756,7 +828,12 @@ async def read_progress(
     workspace = await _data_workspace(db, principal, project_id, workspace_id, write=False)
     published = await _published_from_recipe(db, workspace)
     await db.commit()
-    return ok(await _run(request, workspace, principal, lambda r: service.progress(r, published)))
+    critique = await critic.state_of(request.app.state, workspace)
+    return ok(
+        await _run(
+            request, workspace, principal, lambda r: service.progress(r, published, critique)
+        )
+    )
 
 
 async def _published_from_recipe(db: AsyncSession, workspace: Workspace) -> bool:

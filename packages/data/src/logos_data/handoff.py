@@ -671,10 +671,21 @@ def _state(done: bool, started: bool) -> str:
     return "done" if done else ("in_progress" if started else "not_started")
 
 
-def progress(cleaning: Cleaning, published: bool = False) -> list[dict[str, Any]]:
+#: The states of the independent critique a verification needs (the platform keeps it): run on
+#: this data version and revision, or not run because no independent model is set
+#: ("chưa phản biện độc lập", a limitation). Missing or stale, the verification is not done.
+CRITIQUE_DONE = ("done", "not_independent")
+
+
+def progress(
+    cleaning: Cleaning, published: bool = False, critique: str | None = None
+) -> list[dict[str, Any]]:
     """The nine phases, each with its state and the counts it rests on. ``published``: a version
     published from the Workspace's recipe is active (the platform knows, not the core record); the
-    handoff is done while it is."""
+    handoff is done while it is. ``critique``: the state of the independent critique of the
+    current data version and revision (``done``, ``not_independent``, ``running``, ``stale``,
+    None when there is none); the verification is done only with a clean verification and a
+    critique in ``CRITIQUE_DONE``."""
     record = cleaning.record
     findings: list[Finding] = cleaning.findings()
     problems = [f for f in findings if f.kind not in ("clear", "skipped") and not f.reads_outcome]
@@ -720,9 +731,9 @@ def progress(cleaning: Cleaning, published: bool = False) -> list[dict[str, Any]
             {"predictions": predictions, "outcome_looks": len(outcome_looks)},
         ),
         "verify": (
-            any(v.clean for v in verifications),
-            bool(verifications),
-            {"verifications": len(verifications)},
+            any(v.clean for v in verifications) and critique in CRITIQUE_DONE,
+            bool(verifications) or critique is not None,
+            {"verifications": len(verifications), "critique": critique},
         ),
         "handoff": (
             published,

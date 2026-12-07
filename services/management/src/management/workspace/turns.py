@@ -45,8 +45,10 @@ from management.core.errors import APIError
 from management.core.telemetry import emit
 from management.workspace import objects
 from management.workspace.data.agent import CLAIM_LOWERED, agent_toolkit
+from management.workspace.data.brief import brief, brief_text
 from management.workspace.data.sandbox import INSTRUCTIONS as SANDBOX_INSTRUCTIONS
 from management.workspace.data.sandbox import DataSandbox, data_sandbox
+from management.workspace.data.store import Actor
 from management.workspace.data.tools import data_toolkit
 from management.workspace.models import AgentSession, StudyRecord, Workspace
 from management.workspace.record import append_record, hub_of, study_reads, study_writes
@@ -352,8 +354,15 @@ def build_runtime(
     kit = _kit(app_state, workspace)
     tools = [read_input_tool(context), *(kit(context) if kit else [])]
     instructions = INSTRUCTIONS
+    critic_brief = None
     if workspace.kind == "data" and kit is DEFAULT_TOOLKITS["data"]:
         tools += agent_toolkit(context)
+
+        async def critic_brief() -> str:
+            """The critic's input comes from the Study Record, not from the assistant."""
+            actor = Actor("agent", user_id, f"{context.role}:{context.model}")
+            return brief_text(await brief(app_state, workspace.id, actor))
+
     if sandbox is not None:
         sandbox.context = context
         tools += sandbox.tools()
@@ -369,6 +378,7 @@ def build_runtime(
         mode=Mode(session.mode),
         role=role,
         critic=critic_for(app_state),
+        critic_brief=critic_brief,
         claim=claim_of(context),
         # under this many seconds an approval gets a nudge; app.state may set it
         fast_approval_seconds=getattr(app_state, "workspace_fast_approval_seconds", 3.0),

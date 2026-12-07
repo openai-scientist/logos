@@ -1,0 +1,824 @@
+"""The independent critic of a data Workspace, run by code at the verification: two runs of the
+SDK on the critic's own model, each a fresh ``Runner`` run with its own input and its own sandbox.
+
+1. **Blind analysis.** The critic gets the brief (``brief``: what the assistant started from) and
+   tools that read only what the library and the researcher made: the columns, the library's
+   findings, the documents; and its own sandbox, with the seal's rule on the outcome. No finding
+   of the agent, no step, no recipe, no run and no text of the assistant: the tools are chosen
+   so, and the runtime's blind guardrail refuses any result that holds them anyway. Each finding
+   it notes cites its own runs or the library's findings, and every number of its text must be one
+   of them. The analysis is committed as a ``critic.blind_analysis`` object (with its sha256)
+   before anything of the assistant is read; it is never changed afterwards.
+2. **Comparison.** A second run reads the assistant's work too and records each difference with the
+   evidence of both sides. Code then judges each one: a side with no evidence, or a number its
+   evidence does not give, refuses it; each run it cites is replayed and must give the same
+   output again. Both sides reproduced: a real difference of treatment, a limitation of the label
+   until the researcher decides. One side not reproduced: kept, saying whose evidence did not
+   hold. Nobody is right by default: nothing the critic proposes is applied (its steps wait for the
+   researcher, ``proposed_by = agent:critic``) and only a reproduced difference lowers the label.
+
+Both objects are based on the data version and the recipe's revision, so a new revision marks them
+stale (``objects``) and the verification is not done again until the critique runs again. With no
+critic model, or the assistant's own, the critique is recorded as "chưa phản biện độc lập" (a
+limitation) and the verification may be done without it. Every run of the critic is a ``Run`` and
+every read of the outcome a ``Look`` of the Workspace, labelled ``critic:<model>``; its turns are
+traced and booked in the cost ledger like any turn.
+
+``app.state.workspace_replay`` (tests) replaces the replay: a callable taking the run (its
+command, tables, status and output) and returning the output the replay disclosed, or None."""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import inspect
+import io
+import json
+import logging
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field
+from typing import Any, Literal
+from uuid import UUID
+
+from agents.sandbox import Manifest
+from agents.sandbox.entries import File
+from logos_agent import (
+    CellDisclosure,
+    Mode,
+    Refused,
+    Result,
+    Role,
+    Runtime,
+    ToolSpec,
+    tool,
+)
+from logos_agent.events import NOT_INDEPENDENT
+from logos_agent.sandbox import judge
+from logos_data.numbers import unknown
+from logos_data.objects import (
+    Column,
+    DatasetVersion,
+    Document,
+    Finding,
+    Look,
+    Step,
+    Verification,
+    digest,
+)
+from logos_data.seal import SealGate
+from sqlalchemy import func, select
+
+from management.core.errors import APIError
+from management.workspace import objects
+from management.workspace.data import sandbox as data_sandbox_module
+from management.workspace.data import service
+from management.workspace.data.brief import brief, brief_text
+from management.workspace.data.jobs import KNOWN, jobs_of
+from management.workspace.data.lifecycle import recipe_id
+from management.workspace.data.store import Actor, WorkspaceRecord, core_id, object_id
+from management.workspace.data.tools import data_toolkit
+from management.workspace.models import StudyRecord, Workspace
+from management.workspace.record import study_reads, study_writes
+from management.workspace.turns import (
+    StudyRecordPort,
+    StudySeal,
+    WorkspaceContext,
+    critic_for,
+    model_for,
+)
+
+logger = logging.getLogger("management.workspace.data")
+
+BLIND = "critic.blind_analysis"
+CRITIQUE = "critic.critique"
+BY = "agent:critic"
+MAX_TURNS = 30
+KINDS = ("missed", "step", "conclusion")
+OPEN, UNREPRODUCED, REJECTED = "open", "unreproduced", "rejected"
+SIDES = {"critic": "phản biện", "assistant": "trợ lý"}
+
+BLIND_INSTRUCTIONS = (
+    "You are an independent analyst of a research dataset, on another model than the assistant "
+    "who prepared it; you have not seen its work and you will not until your analysis is locked. "
+    "From the brief and your tools only, find the problems of this data and the treatment you "
+    "think reasonable. Investigate with code in your sandbox. Note each problem with "
+    "critic_note, citing your run ids or the library's finding ids as evidence; write only "
+    "numbers they give. You change no data and decide nothing. Answer in the researcher's "
+    "language."
+)
+COMPARE_INSTRUCTIONS = (
+    "You are the independent critic of a research dataset. Your blind analysis is locked; now "
+    "read the assistant's work (critic_assistant_work) and compare. Record each difference with "
+    "critic_disagree: a problem the assistant missed, a step you disagree with, or a conclusion "
+    "that changes with the treatment, citing run or finding ids of both sides (yours and the "
+    "assistant's). A difference without evidence of both sides is rejected; every cited run is "
+    "replayed. You may propose a step (data_propose_step); the researcher reviews it. Do not "
+    "assume you are right. Answer in the researcher's language."
+)
+
+
+# ---- the state of the critique ------------------------------------------------------------------
+
+
+@dataclass
+class Critics:
+    """The critiques running in this process, by Workspace."""
+
+    tasks: dict[UUID, asyncio.Task] = field(default_factory=dict)
+
+    def running(self, workspace_id: UUID) -> bool:
+        return workspace_id in self.tasks
+
+    def start(
+        self,
+        app_state,
+        workspace_id: UUID,
+        user_id: UUID,
+        *,
+        after: Awaitable[Any] | None = None,
+        only_if_needed: bool = False,
+    ) -> bool:
+        """Start the critique in the background (after ``after``, a job it must follow); False
+        when one is already running. ``only_if_needed``: skip it when a current one exists."""
+        if self.running(workspace_id):
+            return False
+
+        async def go() -> None:
+            if after is not None:
+                await asyncio.gather(after, return_exceptions=True)
+            if only_if_needed:
+                async with study_reads(app_state) as db:
+                    workspace = await db.get(Workspace, workspace_id)
+                    found = await latest(db, workspace)
+                if found is not None and found["state"] in ("done", "not_independent"):
+                    version = await jobs_of(app_state).run(
+                        app_state, workspace_id, _version_id, Actor("agent", user_id, BY)
+                    )
+                    if found["dataset_version"] == version:
+                        return
+            await critique(app_state, workspace_id, user_id)
+
+        task = asyncio.create_task(go())
+        self.tasks[workspace_id] = task
+        # the data jobs' settle waits for it too, so a test or a shutdown sees it end
+        jobs = jobs_of(app_state)
+        key = f"critique:{workspace_id}"
+        jobs.tasks[key] = task
+
+        def done(t: asyncio.Task) -> None:
+            self.tasks.pop(workspace_id, None)
+            jobs.tasks.pop(key, None)
+            if not t.cancelled() and t.exception() is not None:
+                logger.warning("critique failed: %s", type(t.exception()).__name__)
+
+        task.add_done_callback(done)
+        return True
+
+    async def settle(self) -> None:
+        while self.tasks:
+            await asyncio.gather(*list(self.tasks.values()), return_exceptions=True)
+
+
+def critics_of(app_state) -> Critics:
+    critics = getattr(app_state, "workspace_critics", None)
+    if critics is None:
+        critics = app_state.workspace_critics = Critics()
+    return critics
+
+
+def _version_id(record: WorkspaceRecord) -> str | None:
+    versions = list(record.items(DatasetVersion))
+    return versions[-1].id if versions else None
+
+
+async def _rows(db, workspace_id: UUID, kind: str) -> list[StudyRecord]:
+    return list(
+        await db.scalars(
+            select(StudyRecord)
+            .where(StudyRecord.workspace_id == workspace_id, StudyRecord.object_kind == kind)
+            .order_by(StudyRecord.seq.asc())
+        )
+    )
+
+
+async def latest(db, workspace: Workspace) -> dict[str, Any] | None:
+    """The latest critique of the Workspace: its object, version, data, and its state ("done",
+    "not_independent", "stale" once a newer revision marked it so), with the limitations it puts
+    on the label (each reproduced difference not yet decided; "chưa phản biện độc lập")."""
+    rows = [r for r in await _rows(db, workspace.id, CRITIQUE) if r.kind.startswith("object.")]
+    created = [r for r in rows if r.kind != "object.stale" and r.status in objects.OFFICIAL]
+    if not created:
+        return None
+    row = created[-1]  # the newest critique, at its newest version
+    data = row.payload["data"]
+    stale = any(r.kind == "object.stale" and r.object_id == row.object_id for r in rows)
+    state = "stale" if stale else data["state"]
+    return {
+        "object_id": row.object_id,
+        "version": row.version,
+        "state": state,
+        "dataset_version": data.get("dataset_version"),
+        "limitations": limitations(data),
+        "critique": data,
+    }
+
+
+def limitations(data: dict[str, Any]) -> list[str]:
+    if data["state"] == "not_independent":
+        return [NOT_INDEPENDENT]
+    return [
+        f"phản biện: {d['text']} (cả hai bên tái lập được; chờ bạn quyết)"
+        for d in data.get("disagreements", [])
+        if d["status"] == OPEN and not d.get("resolved")
+    ]
+
+
+async def state_of(app_state, workspace: Workspace) -> dict[str, Any] | None:
+    """What ``progress`` needs: the state (``running`` while one runs) and the limitations."""
+    async with study_reads(app_state) as db:
+        found = await latest(db, workspace)
+    if critics_of(app_state).running(workspace.id):
+        return {"state": "running", "dataset_version": None, "limitations": []}
+    return found
+
+
+# ---- the critique -------------------------------------------------------------------------------
+
+
+@dataclass
+class _Work:
+    """What the critic wrote in one critique, kept until code checks and records it."""
+
+    notes: list[dict[str, Any]] = field(default_factory=list)
+    differences: list[dict[str, Any]] = field(default_factory=list)
+
+
+def _name(model: Any) -> str:
+    name = getattr(model, "model", None)
+    return name if isinstance(name, str) else type(model).__name__
+
+
+async def _refs(app_state, workspace_id: UUID, version: str | None) -> list[dict[str, Any]]:
+    """The data version and the recipe's revision the critique rests on."""
+    refs = []
+    if version is not None:
+        refs.append(objects.ref("data.datasetversion", object_id(version, workspace_id), 1))
+    async with study_reads(app_state) as db:
+        workspace = await db.get(Workspace, workspace_id)
+        recipe = await recipe_id(db, workspace.id)
+        if recipe is not None:
+            number = await objects.latest_version(db, workspace.project_id, recipe)
+            refs.append(objects.ref("recipe", recipe, number))
+    return refs
+
+
+async def _create(context: WorkspaceContext, kind: str, data, based_on) -> dict:
+    return await context.create_object(object_kind=kind, data=data, based_on=based_on)
+
+
+async def critique(app_state, workspace_id: UUID, user_id: UUID) -> dict[str, Any]:
+    """Run the critique of the Workspace now and record it; returns the critique's data."""
+    async with study_reads(app_state) as db:
+        workspace = await db.get(Workspace, workspace_id)
+        study_id = workspace.project_id
+    critic = critic_for(app_state)
+    reason = "missing" if critic is None else None
+    if critic is not None:
+        try:
+            assistant = model_for(app_state, Role.ASSISTANT)
+        except APIError:
+            assistant = None
+        if assistant is not None and _name(assistant) == _name(critic):
+            reason = "same_model"
+    name = None if critic is None else _name(critic)
+    context = WorkspaceContext(
+        app_state=app_state,
+        workspace_id=workspace_id,
+        study_id=study_id,
+        kind="data",
+        user_id=user_id,
+        role=str(Role.CRITIC),
+        model=name or "none",
+    )
+    actor = Actor("agent", user_id, f"{context.role}:{context.model}")
+    version = await jobs_of(app_state).run(app_state, workspace_id, _version_id, actor)
+    based_on = await _refs(app_state, workspace_id, version)
+    if reason is not None:
+        data = {
+            "state": "not_independent",
+            "reason": reason,
+            "limitation": NOT_INDEPENDENT,
+            "model": name,
+            "dataset_version": version,
+        }
+        await _create(context, CRITIQUE, data, based_on)
+        return data
+
+    since = await _last_seq(app_state, workspace_id)
+    given = await brief(app_state, workspace_id, actor)
+    work = _Work()
+
+    # 1. the blind analysis: its own run, its own sandbox, only what the library and the
+    #    researcher made, and the blind guardrail on every result
+    blind_box = await data_sandbox_module.data_sandbox(context)
+    reading = _reading_tools(context, actor)
+    runtime = _runtime(
+        critic,
+        context,
+        [*reading, _note_tool(context, actor, work, since), *_box_tools(blind_box, context)],
+        BLIND_INSTRUCTIONS,
+        blind_box,
+        blind=True,
+    )
+    blind_out = await runtime.run(brief_text(given), max_turns=MAX_TURNS)
+    content = {
+        "model": name,
+        "dataset_version": version,
+        "brief": given,
+        "findings": work.notes,
+        "text": blind_out.output,
+    }
+    blind_ref = await _create(context, BLIND, {**content, "sha256": digest(content)}, based_on)
+
+    # 2. the comparison: a new run, which may now read the assistant's work
+    box = await data_sandbox_module.data_sandbox(context)
+    propose = next(t for t in data_toolkit(context) if t.name == "data_propose_step")
+    runtime = _runtime(
+        critic,
+        context,
+        [
+            *reading,
+            _assistant_tool(context, actor),
+            _disagree_tool(work),
+            propose,
+            *_box_tools(box, context),
+        ],
+        COMPARE_INSTRUCTIONS,
+        box,
+        blind=False,
+    )
+    locked = json.dumps(
+        {"blind_analysis": blind_ref["id"], "sha256": digest(content), "findings": work.notes},
+        ensure_ascii=False,
+    )
+    compared = await runtime.run(
+        f"Phân tích độc lập của bạn đã khóa:\n{locked}", max_turns=MAX_TURNS
+    )
+
+    judged = await _judge(app_state, context, actor, work.differences)
+    counts = await _counts(app_state, workspace_id, since)
+    data = {
+        "state": "done",
+        "model": name,
+        "dataset_version": version,
+        "blind_analysis": blind_ref,
+        "findings": work.notes,
+        "disagreements": judged,
+        "text": compared.output,
+        **counts,
+    }
+    await _create(context, CRITIQUE, data, [blind_ref, *based_on])
+    return data
+
+
+def _runtime(model, context, tools, instructions, box, *, blind: bool) -> Runtime:
+    if box.available:
+        instructions = f"{instructions}\n\n{data_sandbox_module.INSTRUCTIONS}"
+    return Runtime(
+        model=model,
+        tools=tools,
+        instructions=instructions,
+        sandbox=box.sandbox() if box.available else None,
+        record=StudyRecordPort(context),
+        seal=StudySeal(context),
+        disclosure=CellDisclosure(),
+        mode=Mode.TOGETHER,
+        role=Role.CRITIC,
+        blind=blind,
+        name="critic",
+    )
+
+
+def _box_tools(box, context) -> list[ToolSpec]:
+    box.context = context
+    return box.tools()
+
+
+async def _last_seq(app_state, workspace_id: UUID) -> int:
+    async with study_reads(app_state) as db:
+        found = await db.scalar(
+            select(func.max(StudyRecord.seq)).where(StudyRecord.workspace_id == workspace_id)
+        )
+    return int(found or 0)
+
+
+def _critic_row(row: StudyRecord) -> bool:
+    return (row.actor_label or "").startswith(f"{Role.CRITIC}:")
+
+
+async def _runs(app_state, workspace_id: UUID) -> dict[str, tuple[StudyRecord, dict[str, Any]]]:
+    """Every run of the Workspace by its object id, with its record (who ran it)."""
+    async with study_reads(app_state) as db:
+        rows = await _rows(db, workspace_id, "data.run")
+    return {r.object_id: (r, r.payload["data"]) for r in rows if r.kind.startswith("object.")}
+
+
+async def _counts(app_state, workspace_id: UUID, since: int) -> dict[str, Any]:
+    """The critic's runs and looks, and the steps it proposed, in this critique."""
+    async with study_reads(app_state) as db:
+        rows = list(
+            await db.scalars(
+                select(StudyRecord)
+                .where(StudyRecord.workspace_id == workspace_id, StudyRecord.seq > since)
+                .order_by(StudyRecord.seq.asc())
+            )
+        )
+    mine = [r for r in rows if _critic_row(r) and r.kind == "object.committed"]
+    steps = [
+        r.object_id
+        for r in rows
+        if r.object_kind == "data.step" and r.kind == "object.proposed" and _critic_row(r)
+    ]
+    return {
+        "runs": [r.object_id for r in mine if r.object_kind == "data.run"],
+        "looks": sum(1 for r in mine if r.object_kind == "data.look"),
+        "steps": steps,
+    }
+
+
+async def _work_on(context, actor, work: Callable[[WorkspaceRecord], Any]) -> Any:
+    try:
+        return await jobs_of(context.app_state).run(
+            context.app_state, context.workspace_id, work, actor
+        )
+    except KNOWN as error:
+        raise Refused(str(error)) from error
+
+
+# ---- the tools ----------------------------------------------------------------------------------
+
+
+def _library(record: WorkspaceRecord) -> list[Finding]:
+    return [
+        f
+        for f in service.cleaning(record).findings()
+        if f.source == "library" and f.kind not in ("clear", "skipped") and not f.reads_outcome
+    ]
+
+
+def _reading_tools(context, actor) -> list[ToolSpec]:
+    """What the library and the researcher made: the same in both runs."""
+
+    def oid(core: str) -> str:
+        return object_id(core, context.workspace_id)
+
+    @tool(reads_outcome=False, changes_data=False, decision=False, title="Đọc hồ sơ cột")
+    async def critic_columns() -> Result:
+        """Each column of the data version: its storage type, missing and distinct counts (the
+        outcome's distinct count only after the seal)."""
+
+        def read(record: WorkspaceRecord) -> dict[str, Any]:
+            version = service.latest(record)
+            return {
+                c.name: {"n": version.rows, "missing": c.missing, "distinct": c.distinct,
+                         "label": c.storage_type}
+                for c in record.items(Column) if version.id in c.based_on
+            }  # fmt: skip
+
+        group = await _work_on(context, actor, read)
+        words = [*group, *(cell["label"] for cell in group.values())]
+        return Result({"columns": group}, words=["columns", *words])
+
+    @tool(reads_outcome=False, changes_data=False, decision=False, title="Đọc phát hiện thư viện")
+    async def critic_library_findings() -> Result:
+        """The findings of the library's checks (not of any agent): id, check, kind, first
+        column; cite the id as evidence."""
+
+        def read(record: WorkspaceRecord) -> dict[str, Any]:
+            return {
+                oid(f.id): {"n": int(f.counts.get("n", 0) or 0), "label": f.check,
+                            "group": f.kind, "column": (f.columns or [""])[0]}
+                for f in _library(record)
+            }  # fmt: skip
+
+        group = await _work_on(context, actor, read)
+        words = {w for k, cell in group.items() for w in (k, cell["label"], cell["group"],
+                                                            cell["column"])}  # fmt: skip
+        return Result({"source": "library", "findings": group},
+                      words=["source", "library", "findings", *words])  # fmt: skip
+
+    @tool(reads_outcome=False, changes_data=False, decision=False, title="Đọc tài liệu nguồn")
+    async def critic_documents() -> Result:
+        """The source documents: name and sha256."""
+        docs = await _work_on(context, actor, lambda r: list(r.items(Document)))
+        group = {d.sha256: {"n": len(d.text), "label": d.name} for d in docs}
+        return Result({"documents": group}, words=["documents", *group, *(d.name for d in docs)])
+
+    return [critic_columns, critic_library_findings, critic_documents]
+
+
+def _evidence(record: WorkspaceRecord, runs, ids: list[str], sides: tuple[str, ...]):
+    """The cited objects of ``sides`` (critic, assistant, library) with their numbers; None
+    when one is no such object."""
+    work = service.cleaning(record)
+    findings = {f.id: f for f in work.findings()}
+    found = []
+    for given in ids:
+        run = runs.get(given) or next(
+            (v for k, v in runs.items() if core_id(k) == core_id(given)), None
+        )
+        if run is not None:
+            row, data = run
+            side = "critic" if _critic_row(row) else "assistant"
+            if side not in sides:
+                return None
+            found.append({"id": row.object_id, "kind": "run", "side": side, "data": data})
+            continue
+        finding = findings.get(core_id(given))
+        if finding is None:
+            return None
+        side = "library" if finding.source == "library" else "assistant"
+        if side not in sides:
+            return None
+        found.append(
+            {"id": given, "kind": "finding", "side": side,
+             "data": {"counts": finding.counts, "statistics": finding.statistics}}
+        )  # fmt: skip
+    return found
+
+
+def _numbers(found: list[dict[str, Any]]) -> list[Any]:
+    return [x["data"].get("output") if x["kind"] == "run" else x["data"] for x in found]
+
+
+def _note_tool(context, actor, work: _Work, since: int) -> ToolSpec:
+    @tool(
+        reads_outcome=False,
+        changes_data=False,
+        decision=False,
+        words=["noted"],
+        title="Ghi phát hiện độc lập {name}",
+    )
+    async def critic_note(
+        name: str, columns: list[str], evidence: list[str], reason: str, treatment: str
+    ) -> Result:
+        """Note a problem you found and the treatment you think reasonable, citing your run ids
+        or the library's finding ids; write only numbers they give."""
+        runs = {
+            k: v for k, v in (await _runs(context.app_state, context.workspace_id)).items()
+            if v[0].seq > since
+        }  # fmt: skip
+        found = await _work_on(
+            context, actor, lambda r: _evidence(r, runs, evidence, ("critic", "library"))
+        )
+        if not found:
+            raise Refused("cite your own run ids or the library's finding ids as evidence")
+        wrong = unknown(f"{reason} {treatment}", _numbers(found))
+        if wrong:
+            raise Refused(f"numbers that no evidence gives: {', '.join(wrong)}")
+        work.notes.append(
+            {"name": name, "columns": columns, "evidence": [x["id"] for x in found],
+             "reason": reason, "treatment": treatment}
+        )  # fmt: skip
+        return Result({"noted": {"n": len(work.notes)}})
+
+    return critic_note
+
+
+def _assistant_tool(context, actor) -> ToolSpec:
+    @tool(reads_outcome=False, changes_data=False, decision=False, title="Đọc công việc của trợ lý")
+    async def critic_assistant_work() -> Result:
+        """The assistant's work, after your analysis is locked: its findings (added or
+        rejected), its steps (with their state), its runs, the looks at the outcome and the
+        latest verification label."""
+        runs = await _runs(context.app_state, context.workspace_id)
+
+        def read(record: WorkspaceRecord) -> dict[str, Any]:
+            work = service.cleaning(record)
+            findings = {
+                object_id(f.id, context.workspace_id): {"n": 1, "label": f.check, "group": f.kind,
+                                                        "column": (f.columns or [""])[0]}
+                for f in work.findings() if f.source != "library"
+            }  # fmt: skip
+            steps = {
+                object_id(s.id, context.workspace_id): {"n": 1, "label": s.kind, "group": s.state,
+                                                        "column": (s.columns or [""])[0]}
+                for s in record.items(Step)
+            }  # fmt: skip
+            labels = [v.label for v in record.items(Verification)]
+            return {
+                "findings": findings,
+                "steps": steps,
+                "label": labels[-1] if labels else "",
+                "looks": record.count(Look),
+            }
+
+        seen = await _work_on(context, actor, read)
+        mine = {
+            k: {"n": 1, "label": data["status"]}
+            for k, (row, data) in runs.items()
+            if not _critic_row(row)
+        }
+        words = {
+            w
+            for group in (seen["findings"], seen["steps"], mine)
+            for k, cell in group.items()
+            for w in (k, *(v for v in cell.values() if isinstance(v, str)))
+        }
+        payload = {
+            "findings": seen["findings"],
+            "steps": seen["steps"],
+            "runs": mine,
+            "looks": {"n": seen["looks"]},
+            "verification": seen["label"],
+        }
+        return Result(
+            payload,
+            words=["findings", "steps", "runs", "looks", "verification", seen["label"], *words],
+        )
+
+    return critic_assistant_work
+
+
+def _disagree_tool(work: _Work) -> ToolSpec:
+    @tool(
+        reads_outcome=False,
+        changes_data=False,
+        decision=False,
+        words=["recorded"],
+        title="Ghi chỗ khác nhau ({kind})",
+    )
+    async def critic_disagree(
+        kind: Literal["missed", "step", "conclusion"],
+        text: str,
+        critic_evidence: list[str],
+        assistant_evidence: list[str],
+    ) -> Result:
+        """Record a difference: a problem the assistant missed, a step you disagree with, or a
+        conclusion that changes with the treatment; cite run or finding ids of both sides."""
+        work.differences.append(
+            {"kind": kind, "text": text, "critic_evidence": list(critic_evidence),
+             "assistant_evidence": list(assistant_evidence)}
+        )  # fmt: skip
+        return Result({"recorded": {"n": len(work.differences)}})
+
+    return critic_disagree
+
+
+# ---- judging the differences --------------------------------------------------------------------
+
+
+async def _judge(app_state, context, actor, differences) -> list[dict[str, Any]]:
+    """Each difference with its status: ``rejected`` (no evidence of a side, or a number the
+    evidence does not give), ``unreproduced`` (a side's runs did not give their output again) or
+    ``open`` (both sides reproduced: the researcher decides)."""
+    runs = await _runs(app_state, context.workspace_id)
+    out = []
+    for given in differences:
+        critic = await _work_on(
+            context, actor,
+            lambda r, g=given: _evidence(r, runs, g["critic_evidence"], ("critic", "library")),
+        )  # fmt: skip
+        assistant = await _work_on(
+            context, actor,
+            lambda r, g=given: _evidence(r, runs, g["assistant_evidence"],
+                                         ("assistant", "library")),
+        )  # fmt: skip
+        judged = {**given}
+        missing = [s for s, found in (("critic", critic), ("assistant", assistant)) if not found]
+        if missing:
+            judged.update(
+                status=REJECTED,
+                reason="thiếu bằng chứng của " + ", ".join(SIDES[s] for s in missing),
+            )
+            out.append(judged)
+            continue
+        wrong = unknown(given["text"], _numbers(critic) + _numbers(assistant))
+        if wrong:
+            judged.update(
+                status=REJECTED, reason=f"số không có trong bằng chứng: {', '.join(wrong)}"
+            )
+            out.append(judged)
+            continue
+        replays = {}
+        for x in [*critic, *assistant]:
+            if x["kind"] == "run":
+                replays[x["id"]] = await replay(app_state, context, actor, x["data"])
+        unreproduced = [
+            side
+            for side, found in (("critic", critic), ("assistant", assistant))
+            if any(replays.get(x["id"]) != "reproduced" for x in found if x["kind"] == "run")
+        ]
+        judged["replays"] = replays
+        if unreproduced:
+            judged.update(
+                status=UNREPRODUCED,
+                unreproduced=unreproduced,
+                reason="; ".join(
+                    f"bằng chứng của bên {SIDES[s]} không tái lập được" for s in unreproduced
+                ),
+            )
+        else:
+            judged.update(status=OPEN, reason="cả hai bên tái lập được: bạn quyết")
+        out.append(judged)
+    return out
+
+
+async def _settled(value: Any) -> Any:
+    return await value if inspect.isawaitable(value) else value
+
+
+async def replay(app_state, context, actor, run: dict[str, Any]) -> str:
+    """Run a recorded run again on the same tables: ``reproduced`` when it ends ok with the same
+    disclosed output, ``differs`` when not, ``unavailable`` with no sandbox."""
+    if run.get("status") != "ok":
+        return "differs"
+    hook = getattr(app_state, "workspace_replay", None)
+    if hook is not None:
+        output = await _settled(hook(run))
+    else:
+        output = await _replay_in_sandbox(app_state, context, actor, run)
+        if output == "unavailable":
+            return "unavailable"
+    if output is None:
+        return "differs"
+    return "reproduced" if digest(output) == run.get("output_sha256") else "differs"
+
+
+async def _replay_in_sandbox(app_state, context, actor, run: dict[str, Any]) -> Any:
+    """The SDK's sandbox, started with the tables the run held (by their sha256): the outcome's
+    rows are read through the seal's gate again, a new ``Look``."""
+    found = data_sandbox_module.client_and_options(app_state)
+    if found is None:
+        return "unavailable"
+    tables = run.get("tables") or {}
+
+    def read(record: WorkspaceRecord) -> dict[str, bytes]:
+        loaded = data_sandbox_module.features(record)
+        files = dict(loaded["files"])
+        if data_sandbox_module.EXPLORATION in tables:
+            work = service.cleaning(record)
+            gate = SealGate(work.frame, work.seal, record)
+            buffer = io.BytesIO()
+            gate.exploration("critic_replay", [work.outcome]).to_csv(buffer, index=False)
+            files[data_sandbox_module.EXPLORATION] = buffer.getvalue()
+        return files
+
+    files = await _work_on(context, actor, read)
+    if any(digest_bytes(files.get(n, b"")) != sha for n, sha in tables.items()):
+        return None  # the tables are not the ones it ran on
+    client, options = found
+    session = await client.create(
+        manifest=Manifest(entries={n: File(content=d) for n, d in files.items()}), options=options
+    )
+    try:
+        async with session:
+            done = await session.exec(run["command"], timeout=300)
+    finally:
+        await client.delete(session)
+    text = f"Process exited with code {done.exit_code}\nOutput:\n" + done.stdout.decode(
+        "utf-8", "replace"
+    )
+    columns = await _work_on(context, actor, lambda r: data_sandbox_module.features(r)["columns"])
+    shown = judge(text, run["command"], CellDisclosure(), frozenset(columns))
+    return shown.output if shown.status == "ok" else None
+
+
+def digest_bytes(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+# ---- the researcher's decision ------------------------------------------------------------------
+
+
+async def resolve(
+    app_state, workspace: Workspace, user_id: UUID, index: int, choice: str, reason: str
+) -> dict[str, Any]:
+    """The researcher decides an open difference: a new version of the critique says so, and the
+    difference leaves the label."""
+    async with study_writes(app_state) as db:
+        found = await latest(db, workspace)
+        if found is None or found["state"] != "done":
+            raise APIError(409, "NO_CRITIQUE", "There is no current critique to decide on")
+        data = found["critique"]
+        items = data.get("disagreements", [])
+        if not 0 <= index < len(items) or items[index]["status"] != OPEN:
+            raise APIError(404, "NOT_FOUND", "No open difference has this number")
+        if items[index].get("resolved"):
+            raise APIError(409, "ALREADY_DECIDED", "This difference is already decided")
+        row = await objects.creation(db, workspace.project_id, found["object_id"], found["version"])
+        items = [dict(d) for d in items]
+        items[index]["resolved"] = {"choice": choice, "reason": reason, "by": str(user_id)}
+        made = await objects.create_object(
+            db,
+            workspace,
+            object_kind=CRITIQUE,
+            data={**data, "disagreements": items},
+            status="committed",
+            actor_kind="user",
+            actor_user_id=user_id,
+            based_on=row.based_on,
+            object_id=found["object_id"],
+            summary=f"Bạn đã quyết chỗ khác nhau {index + 1} của phản biện.",
+        )
+        return {**made.payload["data"], "version": made.version}

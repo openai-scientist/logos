@@ -333,18 +333,31 @@ def handoff(record: WorkspaceRecord, branch: str) -> dict[str, Any]:
     return handoff_core.handoff(cleaning(record), branch, gated=True)
 
 
-def progress(record: WorkspaceRecord, published: bool = False) -> dict[str, Any]:
+def progress(
+    record: WorkspaceRecord, published: bool = False, critique: dict[str, Any] | None = None
+) -> dict[str, Any]:
     """The nine phases, the constraints, the limitations, the coverage card and the label;
-    ``published``: a version published from the Workspace's recipe is active."""
+    ``published``: a version published from the Workspace's recipe is active. ``critique``: the
+    state of the independent critique (``critic.state_of``); one of another data version is
+    stale, and its limitations join the label."""
     work = cleaning(record)
     head_version = work.head()
     document = handoff_core.handoff(work, gated=True)
+    state = None if critique is None else critique["state"]
+    if state in handoff_core.CRITIQUE_DONE and critique["dataset_version"] != work.version.id:
+        state = "stale"
+    limits = list(critique["limitations"]) if critique and state != "stale" else []
+    label = document["verification"]["label"] if document["verification"] else None
+    if label is not None and limits:
+        label += "; " + "; ".join(limits)
     return {
-        "phases": handoff_core.progress(work, published),
+        "phases": handoff_core.progress(work, published, state),
+        "critique": state,
+        "critique_limitations": limits,
         "constraints": document["constraints"],
         "readiness": document["readiness"],
         "verification": document["verification"],
-        "label": document["verification"]["label"] if document["verification"] else None,
+        "label": label,
         "coverage": dump(work.coverage()),
         "clean_version": head_version.id,
     }

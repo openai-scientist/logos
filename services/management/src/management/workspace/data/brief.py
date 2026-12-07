@@ -1,0 +1,71 @@
+"""The critic's brief: what the assistant started from, written by code from the Study Record, never
+from the assistant's words. The data version, the purpose and the outcome, the seal, the source
+documents (by name) and the researcher's own answers; no finding of the agent, no step, no recipe,
+no run and no text of the assistant."""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+from uuid import UUID
+
+from logos_data.objects import DatasetVersion, Document, TimingAnswer
+from sqlalchemy import select
+
+from management.workspace.data import service
+from management.workspace.data.agent import ASK
+from management.workspace.data.jobs import jobs_of
+from management.workspace.data.lifecycle import opening
+from management.workspace.data.store import Actor, WorkspaceRecord
+from management.workspace.models import StudyRecord, Workspace
+from management.workspace.record import study_reads
+
+
+def _core(record: WorkspaceRecord) -> dict[str, Any]:
+    if not list(record.items(DatasetVersion)):
+        return {"data_version": None}
+    work = service.cleaning(record)
+    version = work.version
+    seal = work.seal
+    return {
+        "data_version": {"id": version.id, "rows": version.rows, "columns": version.columns},
+        "outcome": work.outcome,
+        "seal": None
+        if seal is None
+        else {"method": seal.method, "fraction": seal.fraction, "label": seal.label},  # type: ignore[attr-defined]
+        "documents": [d.name for d in record.items(Document)],  # type: ignore[attr-defined]
+        "timing_answers": [
+            {"column": a.column, "known_before": a.known_before, "reason": a.reason}  # type: ignore[attr-defined]
+            for a in record.items(TimingAnswer)
+        ],
+    }
+
+
+async def brief(app_state, workspace_id: UUID, actor: Actor) -> dict[str, Any]:
+    """The brief as data: the same for the blind analysis and for the assistant's ``critique``."""
+    core = await jobs_of(app_state).run(app_state, workspace_id, _core, actor)
+    async with study_reads(app_state) as db:
+        workspace = await db.get(Workspace, workspace_id)
+        opened = await opening(db, workspace)
+        rows = await db.scalars(
+            select(StudyRecord).where(
+                StudyRecord.workspace_id == workspace_id,
+                StudyRecord.kind == "approval.decided",
+            )
+        )
+        answers = [
+            r.payload["answer"]
+            for r in rows
+            if (r.payload or {}).get("tool") == ASK and (r.payload or {}).get("answer")
+        ]
+    return {
+        **core,
+        "purpose": None if opened is None else opened.purpose,
+        "researcher_answers": answers,
+    }
+
+
+def brief_text(given: dict[str, Any]) -> str:
+    return "Đầu vào gốc của Workspace (từ Study Record):\n" + json.dumps(
+        given, ensure_ascii=False, sort_keys=True
+    )

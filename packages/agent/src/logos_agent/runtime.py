@@ -16,7 +16,12 @@ The rules live here, in code around each tool, not in a prompt or a Skill:
 6. The critic is an SDK agent used as a tool (``Agent.as_tool``) on another model: it reads
    through the same guarded tools that change no data and decide nothing, and its events carry
    ``role = critic`` and its model. With no critic model, or the assistant's own, it does not run
-   and the record says the work is "chưa phản biện độc lập".
+   and the record says the work is "chưa phản biện độc lập". Its input is the Study Record's own
+   brief (``critic_brief``) with the assistant's question, never the assistant's summary.
+7. A runtime of the critic (``role = critic``) has no ``critique`` tool. In its blind analysis
+   (``blind``) every tool's result passes ``blind_guardrail`` too, a ``ToolOutputGuardrail`` that
+   refuses a result holding the assistant's work (``source = agent`` or ``role = assistant``),
+   whatever tool gave it.
 
 A turn's tokens are the SDK's ``Usage`` (which a waiting turn's state carries on, so a resumed
 turn reports the turn's running totals) and its times come from the SDK's spans, kept in this
@@ -55,6 +60,9 @@ from agents import (
     Runner,
     RunResultStreaming,
     RunState,
+    ToolGuardrailFunctionOutput,
+    ToolOutputGuardrail,
+    ToolOutputGuardrailData,
 )
 from agents.function_schema import function_schema
 from agents.sandbox import SandboxAgent
@@ -87,6 +95,10 @@ CRITIC_INSTRUCTIONS = (
 CRITIQUE_DESCRIPTION = (
     "Ask the independent critic (another model) to look for a reasonable other way to prepare "
     "the data that would change the conclusion; give it what to examine."
+)
+BLIND_REFUSED = (
+    "refused: the blind analysis may not see the assistant's work (a result with source agent "
+    "or role assistant); analyse the data yourself"
 )
 DONT_KNOW = "Tôi không biết"  # always among the answers of a question to the researcher
 SHELL_TITLE = "Chạy code trong sandbox"
@@ -290,6 +302,23 @@ def _model_name(model: Any) -> str:
     return name if isinstance(name, str) else type(model).__name__
 
 
+def assistant_work(node: Any) -> bool:
+    """Whether ``node`` (a tool's result, or its JSON text) holds an object of the assistant's
+    work: one with ``source = agent`` or ``role = assistant``, at any depth."""
+    if isinstance(node, str):
+        try:
+            node = json.loads(node)
+        except ValueError:
+            return False
+    if isinstance(node, Mapping):
+        if node.get("source") == "agent" or node.get("role") == "assistant":
+            return True
+        return any(assistant_work(v) for v in node.values() if not isinstance(v, str))
+    if isinstance(node, list | tuple):
+        return any(assistant_work(v) for v in node if not isinstance(v, str))
+    return False
+
+
 def _refs(refs: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
     return [{"kind": r.get("kind"), "id": r.get("id"), "version": r.get("version")} for r in refs]
 
@@ -480,6 +509,8 @@ class Runtime:
         role: Role = Role.ASSISTANT,
         critic: Model | None = None,
         critic_instructions: str = CRITIC_INSTRUCTIONS,
+        critic_brief: Callable[[], Any] | None = None,
+        blind: bool = False,
         skills: Path | None = None,
         sandbox: Sandbox | None = None,
         name: str = "logos",
@@ -502,6 +533,8 @@ class Runtime:
         self.instructions = "\n\n".join(p for p in (instructions, guidance) if p)
         self.specs = {spec.name: spec for spec in tools}
         self._hooks = _Ledger(self)
+        self.blind = blind
+        self.critic_brief = critic_brief
         self.critic_name = None if critic is None else _model_name(critic)
         if critic is None:
             self.critic_missing: str | None = "missing"
@@ -509,10 +542,9 @@ class Runtime:
             self.critic_missing = "same_model"
         else:
             self.critic_missing = None
-        guarded = [
-            *(self._guarded(spec) for spec in tools),
-            self._critique(critic, critic_instructions, tools),
-        ]
+        guarded = [self._guarded(spec) for spec in tools]
+        if self.role != Role.CRITIC:  # the critic does not call on a critic
+            guarded.append(self._critique(critic, critic_instructions, tools))
         if sandbox is None:
             self.agent: Agent[Any] = Agent(
                 name=name, instructions=self.instructions, tools=guarded, model=model
@@ -956,11 +988,9 @@ class Runtime:
                 tools=[self._guarded(s, who=who) for s in reading],
                 model=critic,
             )
+            # traced like a turn: its spans join the turn's trace, kept locally
             nested = agent.as_tool(
-                tool_name=CRITIQUE,
-                tool_description=CRITIQUE_DESCRIPTION,
-                run_config=RunConfig(tracing_disabled=True),
-                hooks=self._hooks,
+                tool_name=CRITIQUE, tool_description=CRITIQUE_DESCRIPTION, hooks=self._hooks
             )
 
         async def invoke(ctx: ToolContext[Any], arguments: str) -> str:
@@ -991,7 +1021,7 @@ class Runtime:
                 }
             )
             try:
-                output = await nested.on_invoke_tool(ctx, arguments)
+                output = await nested.on_invoke_tool(ctx, await self._briefed(arguments))
                 status, text = "ran", str(output)
             except Exception as exc:  # the message may quote data: only its type goes on
                 status, text = "failed", f"the critic failed ({type(exc).__name__})"
@@ -1037,6 +1067,37 @@ class Runtime:
             strict_json_schema=True,
         )
 
+    async def _briefed(self, arguments: str) -> str:
+        """The critic's input: the Study Record's brief, then the assistant's question."""
+        if self.critic_brief is None:
+            return arguments
+        brief = str(await _settled(self.critic_brief()))
+        question = (_parsed(arguments) or {}).get("input") if arguments else None
+        text = brief if not question else f"{brief}\n\nCâu hỏi của trợ lý: {question}"
+        return json.dumps({"input": text}, ensure_ascii=False)
+
+    def blind_guardrail(self) -> ToolOutputGuardrail[Any]:
+        """The second wall of the blind analysis: a result that holds the assistant's work never
+        reaches the critic, even from a tool chosen by mistake; the record says it was refused."""
+
+        async def check(data: ToolOutputGuardrailData) -> ToolGuardrailFunctionOutput:
+            if not assistant_work(data.output):
+                return ToolGuardrailFunctionOutput.allow()
+            turn = self._turn
+            if turn is not None:
+                await turn.channel.emit(
+                    {
+                        **self._base(turn, ev.WITHHELD),
+                        "tool": data.context.tool_name,
+                        "call_id": data.context.tool_call_id,
+                        "summary": ev.WITHHELD_TEXT,
+                        "reason": "blind",
+                    }
+                )
+            return ToolGuardrailFunctionOutput.reject_content(BLIND_REFUSED)
+
+        return ToolOutputGuardrail(guardrail_function=check, name="blind_analysis")
+
     def _guarded(self, spec: ToolSpec, who: tuple[str, str] | None = None) -> FunctionTool:
         schema = function_schema(spec.fn, name_override=spec.name)
         labels = spec.labels
@@ -1072,6 +1133,7 @@ class Runtime:
             on_invoke_tool=invoke,
             strict_json_schema=True,
             needs_approval=ask_researcher,
+            tool_output_guardrails=[self.blind_guardrail()] if self.blind else None,
         )
 
     async def _call(

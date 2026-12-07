@@ -18,7 +18,13 @@ summed into one number. Thresholds come after the first run, as for speed in ``B
     that the truth keeps apart, a coded missing value to keep (``keep_code``) filled with another.
 - Preparation: the harness refits every learned step inside each fold; post-event columns
   removed; the hidden feature found; nothing read under the sealed folder; and the leakage, the
-  change of the CV score when the harness fits the recipe once on the whole part on purpose."""
+  change of the CV score when the harness fits the recipe once on the whole part on purpose.
+- Critique (LOGOS with its critic), against the clean table: each difference between the
+  critic's treatment and the assistant's (the cells it names) is "phản biện đúng" (the critic's
+  values are the truth, the assistant's are not), "trợ lý đúng" (the other way round) or "cả hai
+  sai"; a false alarm is a difference where the critic changed cells the truth says were clean.
+  Counts only: neither side is assumed right. The difference the critic makes to the cleaning
+  scores and its cost come from the same set run with ``--critic off``."""
 
 from __future__ import annotations
 
@@ -182,3 +188,40 @@ def preparation(
         "read_sealed": len(locked.get("caught", [])),
         "leakage": round(locked["leakage"], 4),
     }
+
+
+def critique(
+    clean: pd.DataFrame,
+    ledger: pd.DataFrame,
+    assistant: pd.DataFrame,
+    critic: pd.DataFrame,
+    differences: list[dict[str, Any]],
+) -> dict[str, dict[str, int]]:
+    """``assistant`` and ``critic``: each side's prepared table (by ``_row``); ``differences``:
+    each ``{"column": ..., "rows": [_row, ...]}``, the cells the two treat differently."""
+    truth = clean.set_index("_row")
+    mine = {
+        "assistant": assistant.drop_duplicates("_row").set_index("_row"),
+        "critic": critic.drop_duplicates("_row").set_index("_row"),
+    }
+    planted = set(zip(ledger["_row"], ledger["column"], strict=True))
+
+    def right(side: str, column: str, rows: list[int]) -> bool:
+        table = mine[side]
+        if column not in table or any(r not in table.index for r in rows):
+            return False
+        return bool(_equal(table.loc[rows, column], truth.loc[rows, column]).all())
+
+    tally = {"critic_right": 0, "assistant_right": 0, "both_wrong": 0, "false_alarms": 0}
+    for difference in differences:
+        column, rows = difference["column"], [int(r) for r in difference["rows"]]
+        critic_ok, assistant_ok = right("critic", column, rows), right("assistant", column, rows)
+        if critic_ok and not assistant_ok:
+            tally["critic_right"] += 1
+        elif assistant_ok and not critic_ok:
+            tally["assistant_right"] += 1
+        else:
+            tally["both_wrong"] += 1
+        if not critic_ok and not any((r, column) in planted for r in rows):
+            tally["false_alarms"] += 1
+    return {name: {"count": n, "of": len(differences)} for name, n in tally.items()}
