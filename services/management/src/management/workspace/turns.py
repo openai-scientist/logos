@@ -33,6 +33,7 @@ from logos_agent import (
     Result,
     Role,
     Runtime,
+    SkillSource,
     ToolSpec,
     build_model,
     tool,
@@ -44,7 +45,7 @@ from sqlalchemy import select
 from management.core.errors import APIError
 from management.core.telemetry import emit
 from management.workspace import objects
-from management.workspace.data.agent import CLAIM_LOWERED, agent_toolkit, skills_for
+from management.workspace.data.agent import CLAIM_LOWERED, agent_toolkit, skill_source
 from management.workspace.data.brief import brief, brief_text
 from management.workspace.data.sandbox import INSTRUCTIONS as SANDBOX_INSTRUCTIONS
 from management.workspace.data.sandbox import DataSandbox, data_sandbox
@@ -370,12 +371,18 @@ def read_input_tool(context: WorkspaceContext) -> ToolSpec:
 async def make_runtime(app_state, workspace: Workspace, session: AgentSession, user_id: UUID):
     """``build_runtime``, with the data sandbox when the data Workspace runs its default
     toolkit: the sandbox's tables are read from the Study Record first."""
-    if workspace.kind != "data" or _kit(app_state, workspace) is not DEFAULT_TOOLKITS["data"]:
-        return build_runtime(app_state, workspace, session, user_id)
     model = model_for(app_state, Role(session.role))
     context = _context(app_state, workspace, session, user_id, model)
+    skills = None
+    if workspace.kind == "data":
+        actor = Actor("agent", user_id, f"{context.role}:{context.model}")
+        skills = await skill_source(app_state, workspace, actor)
+    if workspace.kind != "data" or _kit(app_state, workspace) is not DEFAULT_TOOLKITS["data"]:
+        return build_runtime(app_state, workspace, session, user_id, model=model, skills=skills)
     sandbox = await data_sandbox(context)
-    return build_runtime(app_state, workspace, session, user_id, model=model, sandbox=sandbox)
+    return build_runtime(
+        app_state, workspace, session, user_id, model=model, sandbox=sandbox, skills=skills
+    )
 
 
 def model_for(app_state, role: Role):
@@ -425,7 +432,10 @@ def build_runtime(
     *,
     model=None,
     sandbox: DataSandbox | None = None,
+    skills: SkillSource | None = None,
 ):
+    """The agent of a session. ``skills``: the Workspace's Skills from the Registry
+    (``make_runtime`` reads them; none when not given)."""
     role = Role(session.role)
     model = model if model is not None else model_for(app_state, role)
     context = _context(app_state, workspace, session, user_id, model)
@@ -460,7 +470,7 @@ def build_runtime(
         role=role,
         critic=critic_for(app_state),
         critic_brief=critic_brief,
-        skills=skills_for(app_state) if workspace.kind == "data" else None,
+        skills=skills,
         claim=claim_of(context),
         budget=budget_of(context),
         # under this many seconds an approval gets a nudge; app.state may set it

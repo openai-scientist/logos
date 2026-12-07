@@ -23,7 +23,7 @@ from management.workspace.data.jobs import KNOWN, jobs_of
 from management.workspace.data.store import Actor, object_id
 from management.workspace.models import AgentSession, Workspace
 from management.workspace.record import study_reads
-from management.workspace.turns import build_runtime
+from management.workspace.turns import make_runtime
 from tests.helpers.datasets import upload_dataset
 from tests.helpers.harness import Harness
 from tests.integration.workspace.helpers import (
@@ -81,14 +81,17 @@ async def test_the_assistant_and_the_critic_read_the_index_of_the_skills(harness
         async with study_reads(harness.app.state) as db:
             ws_row = await db.get(Workspace, UUID(ws["id"]))
             row = await db.get(AgentSession, UUID(sess["id"]))
-        runtime = build_runtime(harness.app.state, ws_row, row, row.created_by)
+        runtime = await make_runtime(harness.app.state, ws_row, row, row.created_by)
         assert "## Skills" in runtime.instructions
         assert "- codes-and-zeros:" in runtime.instructions
         assert READ_SKILL in runtime.specs
 
         context = SimpleNamespace(app_state=harness.app.state, workspace_id=ws_row.id)
         box = SimpleNamespace(available=False)
-        judge = critic._runtime(s.model, context, [], "Review.", box, blind=True)
+        platform = await critic._platform_skills(
+            harness.app.state, ws_row.id, Actor("agent", None, "critic:test")
+        )
+        judge = critic._runtime(s.model, context, [], "Review.", box, blind=True, skills=platform)
         assert judge.role == Role.CRITIC
         assert "- missing-mechanisms:" in judge.instructions and READ_SKILL in judge.specs
 
@@ -97,7 +100,7 @@ async def test_the_assistant_and_the_critic_read_the_index_of_the_skills(harness
         assert len(listed) == 6 and all(x["when"] for x in listed)
 
         harness.app.state.workspace_skills = False  # the ablation of the value bench
-        bare = build_runtime(harness.app.state, ws_row, row, row.created_by)
+        bare = await make_runtime(harness.app.state, ws_row, row, row.created_by)
         assert "## Skills" not in bare.instructions and READ_SKILL not in bare.specs
         assert (await client.get(f"{s.base}/{ws['id']}/data/skills")).json()["data"] == []
 

@@ -24,7 +24,18 @@ from .runtime import (
     tool,
 )
 from .sandbox import Sandbox, ShellRun, call_key, shell, shell_guardrail
-from .skills import READ_SKILL, Skill, SkillError, load_skills, read_skill_tool, read_skills
+from .skills import (
+    LIST_SKILLS,
+    PROJECT_LABEL,
+    READ_SKILL,
+    Skill,
+    SkillError,
+    SkillSource,
+    StaticSkills,
+    index_text,
+    parse_skill,
+    skill_sha256,
+)
 
 __all__ = [
     "BLIND_REFUSED",
@@ -59,12 +70,16 @@ __all__ = [
     "build_model",
     "call_key",
     "caller_of",
-    "load_skills",
-    "read_skill_tool",
-    "read_skills",
+    "index_text",
+    "parse_skill",
+    "skill_sha256",
+    "LIST_SKILLS",
+    "PROJECT_LABEL",
     "READ_SKILL",
     "Skill",
     "SkillError",
+    "SkillSource",
+    "StaticSkills",
     "needs_approval",
     "options_of",
     "shell",

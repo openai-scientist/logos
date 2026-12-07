@@ -49,6 +49,8 @@ class Settings(BaseSettings):
     otp_lock_after_failures: int = Field(default=10, ge=5, le=50)
     otp_lock_minutes: int = Field(default=60, ge=5, le=1440)
     request_max_body_bytes: int = Field(default=1_048_576, ge=1024, le=10_485_760)
+    # The longest body of a Skill in the Skill Registry, in characters.
+    skill_body_max_chars: int = Field(default=20_000, ge=1000, le=200_000)
     # Uploaded and produced files live in a file store: a local directory or a Cloudflare R2 bucket.
     storage_backend: Literal["local", "r2"] = "local"
     storage_local_root: str = "var/storage"
