@@ -113,7 +113,7 @@ class FakePlatform:
             workspace,
             "object.committed",
             {"data": made},
-            object_kind="data.recipe",
+            object_kind="recipe",
             version=made["number"],
         )
         return made
@@ -227,7 +227,7 @@ class FakePlatform:
                 workspace,
                 "object.committed",
                 {"data": first},
-                object_kind="data.recipe",
+                object_kind="recipe",
                 version=1,
             )
             return self.ok({"revision": first})

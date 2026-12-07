@@ -52,9 +52,14 @@ async def _findings(live: Live, workspace: str) -> list[dict[str, Any]]:
     ]
 
 
-async def _latest_revision(live: Live, workspace: str) -> int:
+#: the Study Record's kind of the Working Revision (``lifecycle.RECIPE`` on the platform)
+RECIPE = "recipe"
+
+
+async def _latest_revision(live: Live, workspace: str) -> int | None:
     records = await live.records(workspace)
-    return max(r["version"] for r in records if r.get("object_kind") == "data.recipe")
+    versions = [r["version"] for r in records if r.get("object_kind") == RECIPE]
+    return max(versions) if versions else None
 
 
 # ---- 1: the nine steps on Bank Marketing --------------------------------------------------------
@@ -152,6 +157,9 @@ async def main_path(live: Live) -> list[str]:
 
     await live.job(workspace, "verify")
     number = await _latest_revision(live, workspace)
+    check("có Working Revision để công bố", number is not None, number)
+    if number is None:
+        return []
     await live.call("POST", f"{workspace}/data/revisions/{number}/publish")
     phases = await live.progress()
     handed = next((p["state"] for p in phases if p["phase"] == 8), None)
@@ -484,7 +492,7 @@ async def lifecycle(live: Live) -> list[str]:
     told = [r for r in await live.records(study_b) if r["kind"] == "input.stale"]
     check("Study B nhận thông báo đã cũ", bool(told), f"{len(told)} thông báo")
     uses = [w["workspace_id"] for w in (await lineage(v1))["workspaces"]]
-    on_b = [r for r in await live.records(study_b) if r.get("object_kind") == "data.recipe"]
+    on_b = [r for r in await live.records(study_b) if r.get("object_kind") == RECIPE]
     unchanged = (
         live.workspaces[study_b] in uses
         and len(on_b) == 1
