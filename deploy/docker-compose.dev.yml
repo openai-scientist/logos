@@ -273,6 +273,28 @@ services:
     networks:
       - sandbox
 
+  # kernel-host holds the docker socket and runs one persistent kernel container per study for the
+  # agent's own code (KERNEL_HOST_MAX_KERNELS at a time, each holds KERNEL_HOST_MEMORY), from the
+  # logos-kernel image that `task exec:image` builds. Dev only: it runs as root so that it can use
+  # the socket of Docker Desktop, and it sits on its own internal network; management joins it
+  # when its tool is wired.
+  kernel-host:
+    restart: unless-stopped
+    build:
+      context: ..
+      dockerfile: packages/exec/host/Dockerfile
+    user: "0:0"
+    environment:
+      KERNEL_HOST_KEY: ${KERNEL_HOST_KEY:-local-only-kernel-host-key-0123456789012345}
+      KERNEL_HOST_IMAGE: logos-kernel:latest
+      KERNEL_HOST_MEMORY: ${KERNEL_HOST_MEMORY:-1g}
+      KERNEL_HOST_MAX_KERNELS: ${KERNEL_HOST_MAX_KERNELS:-2}
+      KERNEL_HOST_IDLE_SECONDS: ${KERNEL_HOST_IDLE_SECONDS:-1800}
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    networks:
+      - kernel
+
   # Builds the image of a sandbox container (docker compose ... --profile images build sandbox-image);
   # it is never started.
   sandbox-image:
@@ -285,6 +307,9 @@ services:
 networks:
   # No route out: sandboxd and the runner reach each other, nothing else.
   sandbox:
+    internal: true
+  # No route out: the kernel host and the services that call it.
+  kernel:
     internal: true
 
 volumes:
