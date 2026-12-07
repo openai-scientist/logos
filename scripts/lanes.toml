@@ -1,5 +1,5 @@
 # Test lanes of the workspace: read by scripts/lanes.py, `task test:*` and CI (.github/workflows/ci.yml).
-# How selection works: the docstring of scripts/lanes.py. Which tier to run when: CLAUDE.md.
+# How selection works: the docstring of scripts/lanes.py. Which tier to run when: the desc of each `task test:*`.
 #
 # A lane is one directory of test files (files directly in it, not its subfolders). Tests are picked
 # from the import graph of every project; this file only states what the graph cannot see.

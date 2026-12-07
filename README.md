@@ -5,7 +5,7 @@ evidence-linked hypotheses, an independently reviewed experiment plan, the resul
 and a paper, with an AI Principal Investigator making the pipeline decisions the researcher hands
 over.
 
-- `CLAUDE.md`: the rules for changing the code, the commands and the architecture.
+- `task --list`: the commands; each `task test:*` says when to run it.
 - The code is the reference for how things work; start from a stage's `engine.py`.
 
 ```bash

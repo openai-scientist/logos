@@ -1,1 +1,1 @@
-The rules for working in this repository are in `CLAUDE.md`.
+Start from `README.md`. Commands: `task --list`; each `task test:*` says when to run it.
