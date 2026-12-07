@@ -128,6 +128,47 @@ class Look(Stored):
     sequence: int = Field(ge=0)
 
 
+class Prediction(Stored):
+    """What the researcher expects of the outcome before a chart of it is shown: the columns
+    expected to beat the noise bar, and a note in their words. ``sequence`` numbers the
+    predictions of a record, so two equal predictions are two."""
+
+    seal: str
+    columns: list[str]  # the columns the chart will show against the outcome
+    expected: list[str] = []
+    note: str = ""
+    sequence: int = Field(ge=0)
+
+
+class Lineup(Stored):
+    """A chart of the outcome against one column shown among copies drawn with the outcome
+    shuffled. Which panel is the real one is not stored: it follows from the look."""
+
+    look: str
+    column: str
+    panels: int = Field(ge=2)
+
+
+class LineupChoice(Stored):
+    """The panel the researcher picked as the real one, and whether it was."""
+
+    lineup: str
+    chosen: int = Field(ge=0)
+    real: int = Field(ge=0)
+    found: bool
+
+
 KINDS: dict[str, type[Stored]] = {
-    cls.__name__: cls for cls in (DatasetVersion, Column, Finding, Constraint, Seal, Look)
+    cls.__name__: cls
+    for cls in (
+        DatasetVersion,
+        Column,
+        Finding,
+        Constraint,
+        Seal,
+        Look,
+        Prediction,
+        Lineup,
+        LineupChoice,
+    )
 }

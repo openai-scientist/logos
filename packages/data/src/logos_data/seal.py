@@ -182,7 +182,15 @@ class SealGate:
         self.seal = seal
         self.record = record
 
-    def exploration(self, check: str, columns: list[str], comparisons: int = 1) -> pd.DataFrame:
+    def exploration(
+        self,
+        check: str,
+        columns: list[str],
+        comparisons: int = 1,
+        based_on: list[str] | None = None,
+    ) -> pd.DataFrame:
+        """The exploration rows, after a ``Look`` based on the seal and on ``based_on`` (such as
+        the prediction the researcher made before the look) is recorded."""
         if self.seal is None:
             raise NotSealed("no seal decision yet: the outcome cannot be read")
         s = self.seal
@@ -211,7 +219,7 @@ class SealGate:
                 rows_digest=digest,
                 comparisons=max(1, comparisons),
                 sequence=self.record.count(Look),
-                based_on=[s.id],
+                based_on=[s.id, *(based_on or [])],
             )
         )
         return self.frame.iloc[positions]

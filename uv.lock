@@ -1607,6 +1607,7 @@ version = "0.1.0"
 source = { editable = "packages/data" }
 dependencies = [
     { name = "charset-normalizer" },
+    { name = "jsonschema" },
     { name = "numpy" },
     { name = "openpyxl" },
     { name = "pandas" },
@@ -1626,6 +1627,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "charset-normalizer", specifier = ">=3" },
+    { name = "jsonschema", specifier = ">=4.20" },
     { name = "numpy", specifier = ">=2" },
     { name = "openpyxl", specifier = ">=3.1" },
     { name = "pandas", specifier = ">=2.2" },
