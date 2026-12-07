@@ -1,1 +1,4 @@
 * text=auto eol=lf
+
+# The frozen answer key of the S1 bench: its sha256 is checked, so its bytes are kept as written.
+eval/s1/answers.mvp.json -text
