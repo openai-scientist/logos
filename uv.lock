@@ -1627,6 +1627,7 @@ source = { editable = "packages/data" }
 dependencies = [
     { name = "charset-normalizer" },
     { name = "cleanlab" },
+    { name = "jsonschema" },
     { name = "numpy" },
     { name = "openpyxl" },
     { name = "pandas" },
@@ -1649,6 +1650,7 @@ dev = [
 requires-dist = [
     { name = "charset-normalizer", specifier = ">=3" },
     { name = "cleanlab", specifier = ">=2.9,<2.10" },
+    { name = "jsonschema", specifier = ">=4.20" },
     { name = "numpy", specifier = ">=2" },
     { name = "openpyxl", specifier = ">=3.1" },
     { name = "pandas", specifier = ">=2.2" },

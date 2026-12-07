@@ -135,6 +135,36 @@ class Look(Stored):
     sequence: int = Field(ge=0)
 
 
+class Prediction(Stored):
+    """What the researcher expects of the outcome before a chart of it is shown: the columns
+    expected to beat the noise bar, and a note in their words. ``sequence`` numbers the
+    predictions of a record, so two equal predictions are two."""
+
+    seal: str
+    columns: list[str]  # the columns the chart will show against the outcome
+    expected: list[str] = []
+    note: str = ""
+    sequence: int = Field(ge=0)
+
+
+class Lineup(Stored):
+    """A chart of the outcome against one column shown among copies drawn with the outcome
+    shuffled. Which panel is the real one is not stored: it follows from the look."""
+
+    look: str
+    column: str
+    panels: int = Field(ge=2)
+
+
+class LineupChoice(Stored):
+    """The panel the researcher picked as the real one, and whether it was."""
+
+    lineup: str
+    chosen: int = Field(ge=0)
+    real: int = Field(ge=0)
+    found: bool
+
+
 class Evidence(Stored):
     """A computation that backs a decision on a finding: the code that ran and what it returned
     (numbers, never rows)."""
@@ -225,6 +255,31 @@ class Verification(Stored):
     label: str
 
 
+class TimingAnswer(Stored):
+    """The researcher's answer to "is this column known before the outcome?". A column known only
+    after the outcome is a forbidden predictor; the latest answer on a column is the one kept."""
+
+    column: str
+    known_before: bool
+    reason: str
+    by: str
+
+
+class PurposeView(Stored):
+    """Layer 3: the columns and rows of a clean version chosen for one purpose, each row filter
+    with why. ``tier3_sha256`` is the hash of the table the view gives."""
+
+    clean_version: str
+    name: str
+    purpose: str
+    columns: list[str]
+    filters: list[dict[str, Any]] = []
+    reason: str
+    by: str
+    rows: int
+    tier3_sha256: str
+
+
 KINDS: dict[str, type[Stored]] = {
     cls.__name__: cls
     for cls in (
@@ -234,11 +289,16 @@ KINDS: dict[str, type[Stored]] = {
         Constraint,
         Seal,
         Look,
+        Prediction,
+        Lineup,
+        LineupChoice,
         Evidence,
         Step,
         Branch,
         CleanVersion,
         Coverage,
         Verification,
+        TimingAnswer,
+        PurposeView,
     )
 }
