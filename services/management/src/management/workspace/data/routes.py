@@ -15,6 +15,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel, Field
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.access.service import ensure_writable_project, require_project_access
@@ -26,7 +27,7 @@ from management.datasets.models import DatasetVersion as PlatformVersion
 from management.db.session import get_db
 from management.workspace.data import service
 from management.workspace.data.jobs import KNOWN, job_state, jobs_of, refusal
-from management.workspace.data.lifecycle import opening
+from management.workspace.data.lifecycle import opening, recipe_id
 from management.workspace.data.store import Actor
 from management.workspace.data.tables import TABLE_NAME, ParentUnreadable, parent_table
 from management.workspace.models import Workspace
@@ -629,14 +630,21 @@ async def show_outcome(
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[dict[str, Any]]:
     """Each column's relation with the outcome against the noise bar of shuffles, labelled
-    exploratory. Refused before the seal (409 NOT_SEALED) and without a prediction (422
+    exploratory. Refused before the seal (409 NOT_SEALED), unless the Workspace was opened with a
+    purpose (``data/open``) and may go without one, and without a prediction (422
     PREDICTION_REQUIRED); otherwise the prediction and the look based on it are recorded
     first."""
     workspace = await _data_workspace(db, principal, project_id, workspace_id, write=True)
+    unsealed = await opening(db, workspace) is not None
     await db.commit()
     expected, note = list(body.expected), body.note
     return ok(
-        await _run(request, workspace, principal, lambda r: service.outcome(r, expected, note))
+        await _run(
+            request,
+            workspace,
+            principal,
+            lambda r: service.outcome(r, expected, note, allow_unsealed=unsealed),
+        )
     )
 
 
@@ -743,7 +751,27 @@ async def read_progress(
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[dict[str, Any]]:
     """The nine phases with their state, the constraints, the limitations, the coverage card and
-    the clean label."""
+    the clean label. The handoff is done while a version published from the Workspace's recipe
+    is active."""
     workspace = await _data_workspace(db, principal, project_id, workspace_id, write=False)
+    published = await _published_from_recipe(db, workspace)
     await db.commit()
-    return ok(await _run(request, workspace, principal, service.progress))
+    return ok(await _run(request, workspace, principal, lambda r: service.progress(r, published)))
+
+
+async def _published_from_recipe(db: AsyncSession, workspace: Workspace) -> bool:
+    """Whether an active published version of the project was made from this Workspace's recipe
+    (``data/revisions/{n}/publish`` keeps the recipe in its source details)."""
+    recipe = await recipe_id(db, workspace.id)
+    if recipe is None:
+        return False
+    versions = await db.scalars(
+        select(PlatformVersion)
+        .join(Dataset, Dataset.id == PlatformVersion.dataset_id)
+        .where(
+            Dataset.project_id == workspace.project_id,
+            PlatformVersion.kind == "published",
+            PlatformVersion.status == "active",
+        )
+    )
+    return any((v.source_details or {}).get("recipe_object_id") == recipe for v in versions)

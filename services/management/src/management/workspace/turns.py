@@ -9,12 +9,17 @@ The model comes from ``app.state.workspace_models`` (role → model) when set, e
 LOGOS_AGENT_* settings through 9Router. The critic's model is the same function's for the critic
 role, else LOGOS_AGENT_CRITIC_MODEL; with none (or the assistant's own) the critic does not run and
 the record says so.
+
+A turn spends the project's model budget through ``app.state.workspace_spending`` (``Spending``,
+wired by the app: this layer may not import research, which keeps the budget). Before a turn,
+``ensure_turn_allowed`` refuses it with the budget's own errors; its ``usage`` event is booked
+in the cost ledger, in the transaction that writes the event, and sent to monitoring.
 """
 
 import asyncio
 import logging
 import uuid
-from collections.abc import Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 from uuid import UUID
@@ -32,11 +37,12 @@ from logos_agent import (
     build_model,
     tool,
 )
-from logos_agent.events import FINISHED, TURN_FINISHED
+from logos_agent.events import FINISHED, TURN_FINISHED, USAGE
 from logos_agent.events import VERSION as EVENTS_VERSION
 from sqlalchemy import select
 
 from management.core.errors import APIError
+from management.core.telemetry import emit
 from management.workspace import objects
 from management.workspace.data.agent import CLAIM_LOWERED, agent_toolkit
 from management.workspace.data.sandbox import INSTRUCTIONS as SANDBOX_INSTRUCTIONS
@@ -58,6 +64,81 @@ SEAL = "seal.decided"
 #: The tools of each Workspace kind, unless app.state sets its own. With the data kind's default
 #: toolkit come the agent's own tools (``data.agent``) and the sandbox.
 DEFAULT_TOOLKITS = {"data": data_toolkit}
+
+
+@dataclass(frozen=True)
+class Spending:
+    """The project's budget, as the research layer keeps it: ``ensure_within_budget(db,
+    project_id)`` raises once the month's enforced limit is spent, ``frozen(db, project_id)`` and
+    ``frozen_error()`` refuse work while the budget account is frozen, and ``record_usage``
+    books a turn's running totals (``cost_ledger.record_workspace_usage``), sending the budget
+    alerts and freezing the account past its cap."""
+
+    ensure_within_budget: Callable[..., Awaitable[None]]
+    frozen: Callable[..., Awaitable[bool]]
+    frozen_error: Callable[[], Exception]
+    record_usage: Callable[..., Awaitable[None]]
+
+
+def spending_of(app_state) -> Spending:
+    return app_state.workspace_spending
+
+
+async def ensure_turn_allowed(app_state, db, project_id: UUID) -> None:
+    """Refuse a turn, as a stage run is refused, once the project spent its enforced monthly
+    limit or its budget account is frozen. A turn holds no tokens beforehand (a hold belongs to
+    a stage run), so the turn that crosses the limit is booked in full when it ends."""
+    spending = spending_of(app_state)
+    await spending.ensure_within_budget(db, project_id)
+    if await spending.frozen(db, project_id):
+        raise spending.frozen_error()
+
+
+def _turn_key(turn_id: str) -> UUID:
+    try:
+        return UUID(str(turn_id))
+    except ValueError:
+        return uuid.uuid5(uuid.NAMESPACE_URL, f"logos-turn:{turn_id}")
+
+
+async def book_usage(db, context: "WorkspaceContext", event: Mapping[str, Any]) -> None:
+    """A ``usage`` event into the project's cost ledger and into monitoring. Its tokens are the
+    SDK's running totals of the turn; only what is past the booked totals is charged."""
+    await spending_of(context.app_state).record_usage(
+        db,
+        context.study_id,
+        _turn_key(event["turn_id"]),
+        report=int(event.get("requests") or 0),
+        role=str(event.get("role")),
+        model=event.get("model"),
+        input_tokens=int(event.get("input_tokens") or 0),
+        output_tokens=int(event.get("output_tokens") or 0),
+    )
+    timing = event.get("timing") or {}
+    emit(
+        "agent.turn.completed",
+        project_id=str(context.study_id),
+        actor_id=str(context.user_id),
+        duration_ms=timing.get("total_ms"),
+        attributes={
+            "model": event.get("model"),
+            "role": event.get("role"),
+            **{
+                key: event.get(key)
+                for key in (
+                    "requests",
+                    "input_tokens",
+                    "output_tokens",
+                    "cached_tokens",
+                    "reasoning_tokens",
+                )
+            },
+            **{
+                key: timing.get(key)
+                for key in ("model_ms", "tool_ms", "first_token_ms", "tokens_per_s")
+            },
+        },
+    )
 
 
 @dataclass
@@ -117,6 +198,8 @@ class StudyRecordPort:
                 actor_label=f"{event.get('role')}:{event.get('model')}",
                 refs=event.get("refs") or [],
             )
+            if event["type"] == USAGE:
+                await book_usage(db, self.context, event)
 
     async def lookup(self, object_id: str) -> dict[str, Any] | None:
         async with study_reads(self.context.app_state) as db:

@@ -43,7 +43,7 @@ from management.workspace.record import (
     study_reads,
     study_writes,
 )
-from management.workspace.turns import make_runtime, turns_of
+from management.workspace.turns import ensure_turn_allowed, make_runtime, turns_of
 
 logger = logging.getLogger("management.workspace")
 
@@ -418,6 +418,7 @@ async def send_turn(
     await _writable(db, principal, project_id)
     workspace = await _workspace(db, project_id, workspace_id)
     session = await _session(db, workspace, session_id)
+    await ensure_turn_allowed(request.app.state, db, project_id)
     runtime = await make_runtime(request.app.state, workspace, session, principal.user.id)
     session = await _set_running(request.app.state, session.id, waiting=False)
     turns_of(request.app.state).start(
@@ -491,6 +492,7 @@ async def decide_approvals(
         "predictions": {d.call_id: d.prediction for d in body.decisions if d.prediction},
         "answers": {d.call_id: d.answer for d in body.decisions if d.answer is not None},
     }
+    await ensure_turn_allowed(request.app.state, db, project_id)
     runtime = await make_runtime(request.app.state, workspace, session, principal.user.id)
     await _check_answers(runtime, session.run_state, decisions["answers"])
     session = await _set_running(request.app.state, session.id, waiting=True)

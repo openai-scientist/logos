@@ -135,7 +135,15 @@ def seal(
 
 
 def findings(record: WorkspaceRecord) -> list[dict[str, Any]]:
-    return [dump(f) for f in cleaning(record).findings()]  # type: ignore[misc]
+    """The findings; a column's relation to the outcome only once a prediction opened the chart
+    of the outcome (``eda/outcome``): before, the timing questions say how many wait."""
+    work = cleaning(record)
+    shown = handoff_core.outcome_open(work)
+    return [
+        dump(f)  # type: ignore[misc]
+        for f in work.findings()
+        if shown or f.kind != "outcome_association"
+    ]
 
 
 def findings_of(record: WorkspaceRecord, source: str) -> list[dict[str, Any]]:
@@ -276,14 +284,21 @@ def eda(record: WorkspaceRecord) -> dict[str, Any]:
     return eda_core.story(prof, work.findings()).as_dict()
 
 
-def outcome(record: WorkspaceRecord, expected: list[str], note: str | None) -> dict[str, Any]:
-    """The chart of the outcome: refused before the seal and without a prediction; the
-    prediction, then the look based on it, are recorded before the chart is built."""
+def outcome(
+    record: WorkspaceRecord,
+    expected: list[str],
+    note: str | None,
+    *,
+    allow_unsealed: bool = False,
+) -> dict[str, Any]:
+    """The chart of the outcome: refused before the seal (unless the Workspace goes without one,
+    ``allow_unsealed``) and without a prediction; the prediction, then the look based on it, are
+    recorded before the chart is built."""
     work, prof = _profiled(record)
     if work.outcome is None:
         raise CleaningError("no outcome is declared: run the checks with an outcome")
-    gate = SealGate(work.frame, work.seal, record)
-    if gate.seal is not None and expected:
+    gate = SealGate(work.frame, work.seal, record, allow_unsealed=allow_unsealed)
+    if (gate.seal is not None or allow_unsealed) and expected:
         shown = eda_core.outcome_columns(prof.view, work.p)
         unknown = [c for c in expected if c not in shown]
         if unknown:
@@ -298,7 +313,7 @@ def outcome(record: WorkspaceRecord, expected: list[str], note: str | None) -> d
 
 
 def timing_questions(record: WorkspaceRecord) -> list[dict[str, Any]]:
-    return handoff_core.timing_questions(cleaning(record))
+    return handoff_core.timing_questions(cleaning(record), gated=True)
 
 
 def answer_timing(
@@ -315,16 +330,17 @@ def purpose_view(record: WorkspaceRecord, by: str, **asked: Any) -> dict[str, An
 
 
 def handoff(record: WorkspaceRecord, branch: str) -> dict[str, Any]:
-    return handoff_core.handoff(cleaning(record), branch)
+    return handoff_core.handoff(cleaning(record), branch, gated=True)
 
 
-def progress(record: WorkspaceRecord) -> dict[str, Any]:
-    """The nine phases, the constraints, the limitations, the coverage card and the label."""
+def progress(record: WorkspaceRecord, published: bool = False) -> dict[str, Any]:
+    """The nine phases, the constraints, the limitations, the coverage card and the label;
+    ``published``: a version published from the Workspace's recipe is active."""
     work = cleaning(record)
     head_version = work.head()
-    document = handoff_core.handoff(work)
+    document = handoff_core.handoff(work, gated=True)
     return {
-        "phases": handoff_core.progress(work),
+        "phases": handoff_core.progress(work, published),
         "constraints": document["constraints"],
         "readiness": document["readiness"],
         "verification": document["verification"],
