@@ -2,13 +2,27 @@
 
 from .config import AgentConfig, ConfigError, build_model
 from .disclosure import CellDisclosure
-from .ports import Disclosure, MemoryRecord, MemorySeal, Record, SealState, Withheld
-from .runtime import Labels, Mode, Outcome, Pending, Runtime, ToolSpec, needs_approval, tool
+from .events import AgentEvent, Change, Role
+from .ports import Disclosure, MemoryRecord, MemorySeal, Record, Refused, SealState, Withheld
+from .runtime import (
+    Labels,
+    Mode,
+    Outcome,
+    Pending,
+    PredictionRequired,
+    Result,
+    Runtime,
+    ToolSpec,
+    needs_approval,
+    tool,
+)
 from .skills import load_skills
 
 __all__ = [
     "AgentConfig",
+    "AgentEvent",
     "CellDisclosure",
+    "Change",
     "ConfigError",
     "Disclosure",
     "Labels",
@@ -17,7 +31,11 @@ __all__ = [
     "Mode",
     "Outcome",
     "Pending",
+    "PredictionRequired",
     "Record",
+    "Refused",
+    "Result",
+    "Role",
     "Runtime",
     "SealState",
     "ToolSpec",

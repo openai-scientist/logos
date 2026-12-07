@@ -1,0 +1,257 @@
+"""A Study with Workspaces, a scripted model, a fake ``data`` toolkit with all three labels, and a
+reader of a Workspace's event stream."""
+
+import asyncio
+import json
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from types import SimpleNamespace
+from uuid import UUID
+
+from agents.testing import ScriptedModel
+from httpx import AsyncClient
+from logos_agent import Result, tool
+from sqlalchemy import select
+
+from management.workspace import objects
+from management.workspace.models import StudyRecord, Workspace
+from management.workspace.record import study_writes
+from management.workspace.turns import Turns, turns_of
+from tests.helpers.harness import ORIGIN, Harness
+from tests.helpers.identity import login, mutation_headers
+from tests.helpers.projects import PROJECTS, create_project
+
+RAW_VALUE = "Pham Van Raw 1979-11-02"  # a raw value of a row: never in a record, audit or log
+
+
+class Tee(Turns):
+    """The turns of the app, keeping every event the runtime sent, deltas too."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.sent: list[dict] = []
+
+    async def _run(self, app_state, session_id, runtime, workspace_id, events):
+        async def tee():
+            async for event in events:
+                self.sent.append(event)
+                yield event
+
+        await super()._run(app_state, session_id, runtime, workspace_id, tee())
+
+
+def data_toolkit(ran: list[str], gate: dict | None = None):
+    """The tools of a fake ``data`` Workspace."""
+
+    def kit(ctx):
+        @tool(reads_outcome=False, changes_data=False, decision=False, title="Tóm tắt {column}")
+        def summarize(column: str) -> dict:
+            """Summarize a column."""
+            return {"count": {"n": 120}}
+
+        @tool(reads_outcome=True, changes_data=False, decision=False, title="Tỉ lệ outcome {group}")
+        def outcome_rate(group: str) -> dict:
+            """Share of positive outcomes in a group."""
+            return {"n": 40, "positive": 12}
+
+        @tool(
+            reads_outcome=False,
+            changes_data="rows",
+            decision=False,
+            words={"dropped"},
+            title="Bỏ dòng của {dataset}",
+        )
+        def drop_rows(dataset: str, rule: str) -> dict:
+            """Drop the rows that match a rule."""
+            ran.append(f"drop:{rule}")
+            return {"dropped": {"n": 3}}
+
+        @tool(reads_outcome=False, changes_data=False, decision=False, words={"rows", "name"})
+        def peek(column: str) -> dict:
+            """Peek at raw rows."""
+            return {"rows": [{"name": RAW_VALUE}]}
+
+        @tool(reads_outcome=False, changes_data=False, decision=False, words={"saved"})
+        async def save_object(kind: str, object_id: str, based_on_id: str, based_on_version: int):
+            """Save an object of this Workspace built on another object (empty id: a new one)."""
+            made = await ctx.create_object(
+                object_kind=kind,
+                data={"n": 1},
+                object_id=object_id or None,
+                based_on=[{"kind": None, "id": based_on_id, "version": based_on_version}],
+            )
+            return Result({"saved": {"n": 1}}, refs=[made])
+
+        @tool(reads_outcome=False, changes_data=False, decision=False)
+        async def slow(group: str) -> dict:
+            """A slow count."""
+            gate["started"].set()
+            await gate["release"].wait()
+            ran.append("slow")
+            return {"n": 5}
+
+        return [summarize, outcome_rate, drop_rows, peek, save_object, slow]
+
+    return kit
+
+
+async def study(harness: Harness, client: AsyncClient, *, steps=(), email="lead@example.com"):
+    """A signed-in researcher with a project; the model answers with ``steps``."""
+    session = await login(harness, client, uid=email.split("@")[0], email=email)
+    project = await create_project(client, session)
+    ran: list[str] = []
+    gate = {"started": asyncio.Event(), "release": asyncio.Event()}
+    model = ScriptedModel(list(steps))
+    harness.app.state.workspace_models = lambda role: model
+    harness.app.state.workspace_toolkits = {"data": data_toolkit(ran, gate)}
+    tee = harness.app.state.workspace_turns = Tee()
+    return SimpleNamespace(
+        session=session,
+        project=project,
+        base=f"{PROJECTS}/{project['id']}/workspaces",
+        headers=mutation_headers(session["csrf_token"]),
+        ran=ran,
+        gate=gate,
+        model=model,
+        tee=tee,
+    )
+
+
+async def workspace(client: AsyncClient, s, kind="data", name="Dữ liệu A") -> dict:
+    response = await client.post(s.base, json={"kind": kind, "name": name}, headers=s.headers)
+    assert response.status_code == 201, response.text
+    return response.json()["data"]
+
+
+async def agent_session(client, s, workspace_id: str, mode="together", role="assistant") -> dict:
+    response = await client.post(
+        f"{s.base}/{workspace_id}/sessions", json={"mode": mode, "role": role}, headers=s.headers
+    )
+    assert response.status_code == 201, response.text
+    return response.json()["data"]
+
+
+async def settle(harness: Harness) -> None:
+    """Wait for every turn running in the app to end."""
+    turns = turns_of(harness.app.state)
+    for _ in range(200):
+        tasks = [r.task for r in turns.running.values()]
+        if not tasks:
+            return
+        await asyncio.gather(*tasks, return_exceptions=True)
+    raise AssertionError("turns kept running")
+
+
+async def turn(harness, client, s, workspace_id: str, session_id: str, text="go") -> str:
+    response = await client.post(
+        f"{s.base}/{workspace_id}/sessions/{session_id}/turns",
+        json={"text": text},
+        headers=s.headers,
+    )
+    assert response.status_code == 202, response.text
+    await settle(harness)
+    return response.json()["data"]["turn_id"]
+
+
+async def records(harness: Harness, workspace_id: str) -> list[StudyRecord]:
+    async with harness.factory() as db:
+        return list(
+            await db.scalars(
+                select(StudyRecord)
+                .where(StudyRecord.workspace_id == UUID(str(workspace_id)))
+                .order_by(StudyRecord.seq)
+            )
+        )
+
+
+async def make_object(harness, workspace_id: str, kind: str, *, object_id=None, based_on=()):
+    """An object (or a new version) committed in a Workspace, as its stage would write it."""
+    async with study_writes(harness.app.state) as db:
+        ws = await db.get(Workspace, UUID(str(workspace_id)))
+        row = await objects.create_object(
+            db,
+            ws,
+            object_kind=kind,
+            data={"n": 120, "mean": 3.5},
+            status="committed",
+            actor_kind="user",
+            actor_user_id=None,
+            object_id=object_id,
+            based_on=based_on,
+        )
+        return objects.ref(kind, row.object_id, row.version)
+
+
+class EventStream:
+    def __init__(self, messages: asyncio.Queue) -> None:
+        self.messages = messages
+        self.buffer = b""
+
+    async def frame(self, timeout: float = 10) -> str:
+        while b"\n\n" not in self.buffer:
+            message = await asyncio.wait_for(self.messages.get(), timeout=timeout)
+            assert message["type"] == "http.response.body"
+            self.buffer += message.get("body", b"")
+            if not message.get("more_body", False) and b"\n\n" not in self.buffer:
+                raise AssertionError("Stream ended before another event")
+        frame, self.buffer = self.buffer.split(b"\n\n", 1)
+        return frame.decode()
+
+    async def record(self) -> tuple[int, dict]:
+        """The next record frame, skipping keep-alives and deltas."""
+        while True:
+            frame = await self.frame()
+            if frame.startswith("event: record\n"):
+                lines = dict(line.split(": ", 1) for line in frame.split("\n"))
+                return int(lines["id"]), json.loads(lines["data"])
+
+
+@asynccontextmanager
+async def open_stream(
+    harness: Harness, client: AsyncClient, path: str, headers: dict | None = None
+) -> AsyncIterator[tuple[dict, EventStream]]:
+    """The real ASGI stream (HTTPX's in-process transport buffers forever)."""
+    request = client.build_request("GET", path, headers={"Origin": ORIGIN, **(headers or {})})
+    messages: asyncio.Queue = asyncio.Queue()
+    disconnected = asyncio.Event()
+    sent = False
+
+    async def receive() -> dict:
+        nonlocal sent
+        if not sent:
+            sent = True
+            return {"type": "http.request", "body": b"", "more_body": False}
+        await disconnected.wait()
+        return {"type": "http.disconnect"}
+
+    async def send(message: dict) -> None:
+        await messages.put(message)
+
+    task = asyncio.create_task(
+        harness.app(
+            {
+                "type": "http",
+                "asgi": {"version": "3.0", "spec_version": "2.3"},
+                "http_version": "1.1",
+                "method": "GET",
+                "scheme": "http",
+                "path": request.url.path,
+                "raw_path": request.url.path.encode(),
+                "root_path": "",
+                "query_string": request.url.query,
+                "headers": [(name.lower(), value) for name, value in request.headers.raw],
+                "client": ("127.0.0.1", 12345),
+                "server": ("test", 80),
+            },
+            receive,
+            send,
+        )
+    )
+    try:
+        started = await asyncio.wait_for(messages.get(), timeout=5)
+        assert started["type"] == "http.response.start"
+        yield started, EventStream(messages)
+    finally:
+        disconnected.set()
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)

@@ -1,0 +1,290 @@
+"""Agent turns in a Workspace, run in the background.
+
+A turn uses only the tools of its Workspace's kind (``app.state.workspace_toolkits``, kind →
+factory of tools) and ``read_input``, which reads the Workspace's own objects and the pinned
+versions of its inputs, and nothing else of the Study. Each event of the turn goes into the Study
+Record before it is sent (``StudyRecordPort``); the live text goes to the open streams only.
+
+The model comes from ``app.state.workspace_models`` (role → model) when set, else from the
+LOGOS_AGENT_* settings through 9Router.
+"""
+
+import asyncio
+import logging
+import uuid
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
+from typing import Any
+from uuid import UUID
+
+from logos_agent import (
+    AgentConfig,
+    CellDisclosure,
+    ConfigError,
+    Mode,
+    Refused,
+    Result,
+    Role,
+    Runtime,
+    ToolSpec,
+    build_model,
+    tool,
+)
+from sqlalchemy import select
+
+from management.core.errors import APIError
+from management.workspace import objects
+from management.workspace.models import AgentSession, StudyRecord, Workspace
+from management.workspace.record import append_record, hub_of, study_reads, study_writes
+
+logger = logging.getLogger("management.workspace.turns")
+
+INSTRUCTIONS = (
+    "You are the agent of one Workspace of a research Study. Use only your tools. You may read "
+    "this Workspace's objects and the pinned versions of its inputs, nothing else. Answer in "
+    "the researcher's language."
+)
+SEAL = "seal.decided"
+
+
+@dataclass
+class WorkspaceContext:
+    """What a toolkit gets: the Workspace and a way to write its objects."""
+
+    app_state: Any
+    workspace_id: UUID
+    study_id: UUID
+    kind: str
+    user_id: UUID
+    role: str
+    model: str
+
+    async def create_object(
+        self,
+        *,
+        object_kind: str,
+        data: Mapping[str, Any],
+        status: str = "committed",
+        based_on=(),
+        object_id: str | None = None,
+    ) -> dict[str, Any]:
+        """A new object, or a new version, of this Workspace; returns its ref."""
+        async with study_writes(self.app_state) as db:
+            workspace = await db.get(Workspace, self.workspace_id)
+            row = await objects.create_object(
+                db,
+                workspace,
+                object_kind=object_kind,
+                data=data,
+                status=status,
+                actor_kind="agent",
+                actor_user_id=self.user_id,
+                actor_label=f"{self.role}:{self.model}",
+                based_on=based_on,
+                object_id=object_id,
+            )
+            return objects.ref(object_kind, row.object_id, row.version)
+
+
+class StudyRecordPort:
+    """The runtime's ``Record``: each event becomes one record of the Workspace."""
+
+    def __init__(self, context: WorkspaceContext) -> None:
+        self.context = context
+
+    async def append(self, event: Mapping[str, Any]) -> None:
+        async with study_writes(self.context.app_state) as db:
+            await append_record(
+                db,
+                self.context.workspace_id,
+                kind=str(event["type"]),
+                payload=event,
+                actor_kind="agent",
+                actor_user_id=self.context.user_id,
+                actor_label=f"{event.get('role')}:{event.get('model')}",
+                refs=event.get("refs") or [],
+            )
+
+    async def lookup(self, object_id: str) -> dict[str, Any] | None:
+        async with study_reads(self.context.app_state) as db:
+            return await objects.lookup(db, self.context.study_id, object_id)
+
+
+class StudySeal:
+    def __init__(self, context: WorkspaceContext) -> None:
+        self.context = context
+
+    async def decided(self) -> bool:
+        async with study_reads(self.context.app_state) as db:
+            return await study_sealed(db, self.context.study_id)
+
+
+async def study_sealed(db, study_id: UUID) -> bool:
+    found = await db.scalar(
+        select(StudyRecord.id)
+        .where(StudyRecord.study_id == study_id, StudyRecord.kind == SEAL)
+        .limit(1)
+    )
+    return found is not None
+
+
+def claim_of(context: WorkspaceContext) -> Callable[[], Any]:
+    """The most a message may claim, read from the graph: confirmatory only after the seal and
+    when no input of the Workspace carries the external label; the agent never sets it."""
+
+    async def claim() -> str:
+        async with study_reads(context.app_state) as db:
+            if not await study_sealed(db, context.study_id):
+                return "exploratory"
+            for item in await objects.active_inputs(db, context.workspace_id):
+                row = await objects.creation(db, context.study_id, item.object_id, item.version)
+                if row is not None and objects.EXTERNAL in row.labels:
+                    return "exploratory"
+        return "confirmatory"
+
+    return claim
+
+
+def read_input_tool(context: WorkspaceContext) -> ToolSpec:
+    @tool(
+        reads_outcome=False,
+        changes_data=False,
+        decision=False,
+        title="Đọc đối tượng {object_id}",
+    )
+    async def read_input(object_id: str) -> Result:
+        """Read an object of this Workspace, or the pinned version of one of its inputs."""
+        async with study_reads(context.app_state) as db:
+            found = await objects.lookup(db, context.study_id, object_id)
+            if found is None:
+                raise Refused("no such object in this Study")
+            version = found["version"]
+            if found["workspace_id"] != str(context.workspace_id):
+                pinned = [
+                    item
+                    for item in await objects.active_inputs(db, context.workspace_id)
+                    if item.object_id == object_id
+                ]
+                if not pinned:
+                    raise Refused(
+                        "this object belongs to another Workspace and is not a pinned input; "
+                        "only pinned inputs may be read"
+                    )
+                version = pinned[-1].version
+            row = await objects.creation(db, context.study_id, object_id, version)
+        data = row.payload.get("data", {})
+        return Result(data, refs=[objects.ref(row.object_kind, object_id, version)])
+
+    return read_input
+
+
+def model_for(app_state, role: Role):
+    factory = getattr(app_state, "workspace_models", None)
+    if factory is not None:
+        return factory(role)
+    try:
+        return build_model(AgentConfig.from_env())
+    except ConfigError as exc:
+        raise APIError(503, "AGENT_UNAVAILABLE", "The agent model is not configured") from exc
+
+
+def build_runtime(app_state, workspace: Workspace, session: AgentSession, user_id: UUID):
+    role = Role(session.role)
+    model = model_for(app_state, role)
+    context = WorkspaceContext(
+        app_state=app_state,
+        workspace_id=workspace.id,
+        study_id=workspace.project_id,
+        kind=workspace.kind,
+        user_id=user_id,
+        role=str(role),
+        model=getattr(model, "model", None) or type(model).__name__,
+    )
+    toolkits = getattr(app_state, "workspace_toolkits", None) or {}
+    kit = toolkits.get(workspace.kind)
+    tools = [read_input_tool(context), *(kit(context) if kit else [])]
+    return Runtime(
+        model=model,
+        tools=tools,
+        instructions=INSTRUCTIONS,
+        record=StudyRecordPort(context),
+        seal=StudySeal(context),
+        disclosure=CellDisclosure(),
+        mode=Mode(session.mode),
+        role=role,
+        claim=claim_of(context),
+        # under this many seconds an approval gets a nudge; app.state may set it
+        fast_approval_seconds=getattr(app_state, "workspace_fast_approval_seconds", 3.0),
+    )
+
+
+@dataclass
+class _Running:
+    task: asyncio.Task
+    runtime: Runtime
+    turn_id: str
+
+
+@dataclass
+class Turns:
+    """The turns running in this process, by session."""
+
+    running: dict[UUID, _Running] = field(default_factory=dict)
+
+    def busy(self, session_id: UUID) -> bool:
+        return session_id in self.running
+
+    def start(
+        self,
+        app_state,
+        session_id: UUID,
+        runtime: Runtime,
+        workspace_id: UUID,
+        *,
+        text: str | None = None,
+        state: str | None = None,
+        decisions: Mapping[str, Any] | None = None,
+        turn_id: str | None = None,
+    ) -> str:
+        turn_id = turn_id or str(uuid.uuid4())
+        if text is not None:
+            events = runtime.stream(text, turn_id=turn_id)
+        else:
+            events = runtime.resume_stream(state, **(decisions or {}))
+        task = asyncio.create_task(self._run(app_state, session_id, runtime, workspace_id, events))
+        self.running[session_id] = _Running(task, runtime, turn_id)
+        return turn_id
+
+    async def _run(self, app_state, session_id, runtime: Runtime, workspace_id, events) -> None:
+        hub = hub_of(app_state)
+        try:
+            async for event in events:
+                if event["type"] == "message.delta":
+                    hub.publish(workspace_id, ("delta", event))
+        except Exception as exc:
+            # the message of an exception may quote data: only its type is logged
+            logger.warning("workspace turn failed: %s", type(exc).__name__)
+        finally:
+            outcome = runtime.outcome
+            async with study_writes(app_state) as db:
+                session = await db.get(AgentSession, session_id)
+                if session is not None:
+                    waiting = outcome is not None and outcome.state is not None
+                    session.status = "waiting_approval" if waiting else "idle"
+                    session.run_state = outcome.state if waiting else None
+            self.running.pop(session_id, None)
+
+    async def cancel(self, session_id: UUID) -> bool:
+        running = self.running.get(session_id)
+        if running is None:
+            return False
+        await running.runtime.cancel()
+        await asyncio.gather(running.task, return_exceptions=True)
+        return True
+
+
+def turns_of(app_state) -> Turns:
+    turns = getattr(app_state, "workspace_turns", None)
+    if turns is None:
+        turns = app_state.workspace_turns = Turns()
+    return turns

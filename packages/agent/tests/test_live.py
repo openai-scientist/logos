@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import os
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -78,5 +79,40 @@ async def test_one_tool_round_trip_through_9router():
     out = await rt.run("What is 17 + 25?")
 
     print(f"model: {config.model}")
-    assert [e["status"] for e in record.of_kind("tool")] == ["ran"]
+    assert [e["status"] for e in record.of_type("tool.finished")] == ["ran"]
     assert out.output is not None and "42" in out.output
+
+
+async def test_the_answer_streams_through_9router():
+    _load_env()
+    try:
+        config = AgentConfig.from_env()
+    except ConfigError as exc:
+        pytest.skip(str(exc))
+
+    record = MemoryRecord()
+    rt = Runtime(
+        model=build_model(config),
+        tools=[],
+        instructions="Answer in two short sentences.",
+        record=record,
+        seal=MemorySeal(),
+        disclosure=CellDisclosure(),
+        mode=Mode.TOGETHER,
+    )
+    began = time.monotonic()
+    first_delta = finished = None
+    deltas = 0
+    async for event in rt.stream("Why do researchers pre-register an analysis plan?"):
+        if event["type"] == "message.delta":
+            deltas += 1
+            first_delta = first_delta or time.monotonic() - began
+        if event["type"] == "turn.finished":
+            finished = time.monotonic() - began
+
+    print(
+        f"model: {config.model}; first delta after {first_delta:.2f}s; "
+        f"turn.finished after {finished:.2f}s; {deltas} delta events"
+    )
+    assert deltas >= 1
+    assert record.entries[-1]["status"] == "done"
