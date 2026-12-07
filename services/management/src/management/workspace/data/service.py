@@ -8,10 +8,14 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
+from logos_data import eda as eda_core
+from logos_data import handoff as handoff_core
 from logos_data.cleaning import Cleaning, CleaningError
 from logos_data.explore import Exploration, shown
 from logos_data.multiverse import multiverse as run_multiverse
 from logos_data.objects import CleanVersion, Constraint, DatasetVersion, Stored
+from logos_data.profile import Profile, profile
+from logos_data.seal import SealGate
 from logos_data.study import check
 from logos_data.verify import verify as verify_version
 
@@ -44,6 +48,7 @@ def _check(
     outcome: str | None,
     positive: str | None,
     seal_text: str | None,
+    allow_unsealed: bool = False,
 ) -> dict[str, Any]:
     with tempfile.TemporaryDirectory() as folder:
         path = Path(folder) / Path(file_name).name
@@ -55,6 +60,7 @@ def _check(
             positive=positive,
             seal_text=seal_text,
             source=source,
+            allow_unsealed=allow_unsealed,
         )
     rec = checked.profile.recommendation
     found = [f for f in checked.findings if f.kind not in ("clear", "skipped")]
@@ -81,11 +87,21 @@ def run_checks(
     *,
     outcome: str | None,
     positive: str | None,
+    allow_unsealed: bool = False,
 ) -> dict[str, Any]:
-    """Layers 0 and 1, the profile and the suite of a platform dataset version."""
+    """Layers 0 and 1, the profile and the suite of a platform dataset version. With
+    ``allow_unsealed`` (a Workspace opened with a purpose) and no seal, the checks that read the
+    outcome read every row, each read recorded as a Look."""
     source = f"{SOURCE_PREFIX}{platform_version_id}"
     return _check(
-        record, data, file_name, source, outcome=outcome, positive=positive, seal_text=None
+        record,
+        data,
+        file_name,
+        source,
+        outcome=outcome,
+        positive=positive,
+        seal_text=None,
+        allow_unsealed=allow_unsealed,
     )
 
 
@@ -197,6 +213,78 @@ def coverage(record: WorkspaceRecord) -> dict[str, Any]:
 def label_issues(record: WorkspaceRecord) -> dict[str, Any]:
     found = cleaning(record).find_label_issues()
     return dump(found.finding)  # type: ignore[return-value]
+
+
+# ---- phase 6: the picture story and the gate of the outcome --------------------------------------
+
+
+def _profiled(record: WorkspaceRecord) -> tuple[Cleaning, Profile]:
+    work = cleaning(record)
+    return work, profile(work.ingested, work.outcome, work.p)
+
+
+def eda(record: WorkspaceRecord) -> dict[str, Any]:
+    """The charts in layer order, each a Vega-Lite spec of summaries with its explanation."""
+    work, prof = _profiled(record)
+    return eda_core.story(prof, work.findings()).as_dict()
+
+
+def outcome(record: WorkspaceRecord, expected: list[str], note: str | None) -> dict[str, Any]:
+    """The chart of the outcome: refused before the seal and without a prediction; the
+    prediction, then the look based on it, are recorded before the chart is built."""
+    work, prof = _profiled(record)
+    if work.outcome is None:
+        raise CleaningError("no outcome is declared: run the checks with an outcome")
+    gate = SealGate(work.frame, work.seal, record)
+    if gate.seal is not None and expected:
+        shown = eda_core.outcome_columns(prof.view, work.p)
+        unknown = [c for c in expected if c not in shown]
+        if unknown:
+            raise CleaningError(f"not a column the chart shows: {', '.join(unknown)}")
+    view = eda_core.outcome_view(
+        prof, gate, expected=expected, note=note, findings=work.findings(), p=work.p
+    )
+    return view.as_dict()
+
+
+# ---- phase 8: the handoff --------------------------------------------------------------------
+
+
+def timing_questions(record: WorkspaceRecord) -> list[dict[str, Any]]:
+    return handoff_core.timing_questions(cleaning(record))
+
+
+def answer_timing(
+    record: WorkspaceRecord, column: str, known_before: bool, reason: str, by: str
+) -> dict[str, Any]:
+    answer, constraint = handoff_core.answer_timing(
+        cleaning(record), column, known_before, reason, by
+    )
+    return {"answer": dump(answer), "constraint": dump(constraint)}
+
+
+def purpose_view(record: WorkspaceRecord, by: str, **asked: Any) -> dict[str, Any]:
+    return dump(handoff_core.purpose_view(cleaning(record), by=by, **asked))  # type: ignore[return-value]
+
+
+def handoff(record: WorkspaceRecord, branch: str) -> dict[str, Any]:
+    return handoff_core.handoff(cleaning(record), branch)
+
+
+def progress(record: WorkspaceRecord) -> dict[str, Any]:
+    """The nine phases, the constraints, the limitations, the coverage card and the label."""
+    work = cleaning(record)
+    head_version = work.head()
+    document = handoff_core.handoff(work)
+    return {
+        "phases": handoff_core.progress(work),
+        "constraints": document["constraints"],
+        "readiness": document["readiness"],
+        "verification": document["verification"],
+        "label": document["verification"]["label"] if document["verification"] else None,
+        "coverage": dump(work.coverage()),
+        "clean_version": head_version.id,
+    }
 
 
 # ---- features, patterns and the multiverse ------------------------------------------------------

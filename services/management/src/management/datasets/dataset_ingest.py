@@ -3,7 +3,7 @@
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import PurePosixPath
 from typing import IO, Any, Literal
 from uuid import UUID, uuid4
@@ -24,6 +24,7 @@ from management.audit.service import record_audit
 from management.core.errors import APIError
 from management.core.sessions import Principal
 from management.datasets.csv_inspection import CsvSummary, InvalidCsv
+from management.datasets.intake import IntakeResult, intake_version, prepare_intake
 from management.datasets.models import Dataset, DatasetVersion
 from management.datasets.table_inspection import inspect_by_extension
 from management.infra.file_store import FileStore, StoredFile, iter_file, safe_filename
@@ -56,6 +57,17 @@ class StoredCsv:
     # The normalised content hash of a delimited text file (`logos_contract.data_content`); None
     # for any other format and for a local file, whose bytes the Platform does not read.
     content_sha256: str | None = None
+    # The Intake built from the stored file before the version is recorded; None when there is
+    # none (a local or zip file, or one the data core cannot give back cell by cell).
+    intake: IntakeResult | None = None
+
+
+async def with_intake(
+    db: AsyncSession, store: FileStore, project_id: UUID, csv: StoredCsv
+) -> StoredCsv:
+    """The stored file with its Intake, built before any lock is taken."""
+    found = await prepare_intake(db, store, project_id, csv.storage_key, csv.stored.sha256)
+    return replace(csv, intake=found)
 
 
 def storage_key(
@@ -297,6 +309,7 @@ async def create_dataset_with_version(
     When this raises, for any reason, the file is removed unless its record was committed.
     """
     try:
+        csv = await with_intake(db, store, project_id, csv)
         project, data = await _locked_writable_project(db, principal, project_id, csv)
         existing = await dataset_by_name(db, project_id, name)
         outcome: UploadOutcome = "created_dataset"
@@ -359,6 +372,7 @@ async def _add_dataset(
     await db.flush()
     version = _version(dataset_id, 1, csv, user_id)
     db.add(version)
+    await _add_intake(db, version, csv, user_id)
     record_audit(
         db,
         actor_user_id=user_id,
@@ -388,6 +402,7 @@ async def append_version(
     When this raises, for any reason, the file is removed unless its record was committed.
     """
     try:
+        csv = await with_intake(db, store, project_id, csv)
         project, _ = await _locked_writable_project(db, principal, project_id, csv)
         version = await _add_version(
             db,
@@ -406,6 +421,14 @@ async def append_version(
     return version
 
 
+async def _add_intake(db: AsyncSession, raw: DatasetVersion, csv: StoredCsv, user_id: UUID) -> None:
+    """The raw file's Intake, recorded after it (its parent) when the core built one."""
+    if csv.intake is None:
+        return
+    await db.flush()
+    db.add(intake_version(raw, csv.intake, user_id))
+
+
 async def _add_version(
     db: AsyncSession,
     *,
@@ -418,11 +441,12 @@ async def _add_version(
     """The next version number is given out under the project lock the caller holds."""
     newest = await db.scalar(
         select(func.max(DatasetVersion.version_number)).where(
-            DatasetVersion.dataset_id == dataset_id
+            DatasetVersion.dataset_id == dataset_id, DatasetVersion.kind == "raw"
         )
     )
     version = _version(dataset_id, int(newest or 0) + 1, csv, user_id)
     db.add(version)
+    await _add_intake(db, version, csv, user_id)
     record_audit(
         db,
         actor_user_id=user_id,

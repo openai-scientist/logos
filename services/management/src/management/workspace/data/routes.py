@@ -1,7 +1,9 @@
 """The routes of a data Workspace: the checks and their findings, the seal, cleaning steps
-(propose, preview, approve, reject), branches, clean versions, comparison, verify, the coverage
-card, and the features and patterns (read). Heavy work answers with a job (202); its state and
-result are read from ``jobs/{id}``.
+(propose, preview, approve, reject), branches, clean versions, comparison, verify and the coverage
+card; the picture story (Vega-Lite specs), the chart of the outcome behind its gate, the handoff
+(timing questions, purpose views, constraints, readiness), the progress of the nine phases, and
+the features and patterns (read). Heavy work answers with a job (202); its state and result are
+read from ``jobs/{id}``.
 
 Only counts, summaries, findings and specs leave: never a row of data. A person outside the
 project gets the same refusal as on the other routes of the project."""
@@ -24,7 +26,9 @@ from management.datasets.models import DatasetVersion as PlatformVersion
 from management.db.session import get_db
 from management.workspace.data import service
 from management.workspace.data.jobs import KNOWN, job_state, jobs_of, refusal
+from management.workspace.data.lifecycle import opening
 from management.workspace.data.store import Actor
+from management.workspace.data.tables import TABLE_NAME, ParentUnreadable, parent_table
 from management.workspace.models import Workspace
 from management.workspace.record import study_reads
 
@@ -92,6 +96,36 @@ class VerifyRun(BaseModel):
     version: str | None = Field(default=None, max_length=100)
 
 
+class OutcomeAsk(BaseModel):
+    """The prediction stated before the chart of the outcome: the columns expected to beat the
+    noise bar and a note. One of them is required."""
+
+    expected: list[str] = Field(default_factory=list, max_length=200)
+    note: str | None = Field(default=None, max_length=4000)
+
+
+class TimingAnswer(BaseModel):
+    column: str = Field(min_length=1, max_length=200)
+    known_before: bool
+    reason: str = Field(min_length=1, max_length=4000)
+
+
+class RowFilter(BaseModel):
+    column: str = Field(min_length=1, max_length=200)
+    op: Literal["==", "!=", "<", "<=", ">", ">=", "in", "not_in", "not_missing"]
+    value: Any = None
+    reason: str = Field(min_length=1, max_length=4000)
+
+
+class PurposeViewCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=100)
+    purpose: str = Field(min_length=1, max_length=4000)
+    columns: list[str] = Field(min_length=1, max_length=2000)
+    filters: list[RowFilter] = Field(default_factory=list, max_length=50)
+    reason: str = Field(min_length=1, max_length=4000)
+    branch: str = Field(default="main", max_length=100)
+
+
 async def _data_workspace(
     db: AsyncSession, principal: Principal, project_id: UUID, workspace_id: UUID, *, write: bool
 ) -> Workspace:
@@ -139,17 +173,30 @@ async def run_checks(
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[JobItem]:
     """Read a dataset version of the project into layers 0 and 1 and run the check suite; the
-    checks that read the outcome wait for the seal."""
+    checks that read the outcome wait for the seal, unless the Workspace was opened with a
+    purpose (``data/open``): it may go without a seal, and every read of the outcome is then
+    recorded as a Look on all rows. An intake or a published version is read as its table."""
     workspace = await _data_workspace(db, principal, project_id, workspace_id, write=True)
     version = await db.get(PlatformVersion, body.dataset_version_id)
     dataset = None if version is None else await db.get(Dataset, version.dataset_id)
     if version is None or dataset is None or dataset.project_id != project_id:
         raise APIError(404, "NOT_FOUND", "Dataset version was not found")
-    if version.storage != "platform" or not version.storage_key:
-        raise APIError(422, "PLATFORM_STORAGE_REQUIRED", "Only a version stored on the platform")
     store = request.app.state.file_store
-    data = b"".join([chunk async for chunk in store.open(version.storage_key)])
-    name, version_id = version.original_filename, str(version.id)
+    if version.kind != "raw":
+        try:
+            data = await parent_table(db, store, version)
+        except ParentUnreadable as error:
+            raise APIError(409, "PARENT_UNREADABLE", str(error), reason=error.code) from error
+        name = TABLE_NAME
+    else:
+        if version.storage != "platform" or not version.storage_key:
+            raise APIError(
+                422, "PLATFORM_STORAGE_REQUIRED", "Only a version stored on the platform"
+            )
+        data = b"".join([chunk async for chunk in store.open(version.storage_key)])
+        name = version.original_filename
+    version_id = str(version.id)
+    unsealed = await opening(db, workspace) is not None
     await db.commit()
     return await _job(
         request,
@@ -157,7 +204,13 @@ async def run_checks(
         principal,
         "checks",
         lambda r: service.run_checks(
-            r, data, name, version_id, outcome=body.outcome, positive=body.positive
+            r,
+            data,
+            name,
+            version_id,
+            outcome=body.outcome,
+            positive=body.positive,
+            allow_unsealed=unsealed,
         ),
     )
 
@@ -393,10 +446,17 @@ async def read_coverage(
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[dict[str, Any]]:
     """For each kind of error of the catalogue: checked (by which checks), not applicable (why)
-    or not checked."""
+    or not checked. A read: the card is computed, not written to the record, so it has no id."""
     workspace = await _data_workspace(db, principal, project_id, workspace_id, write=False)
     await db.commit()
-    return ok(await _run(request, workspace, principal, service.coverage))
+    return ok(
+        await _run(
+            request,
+            workspace,
+            principal,
+            lambda r: {**service.dump(service.cleaning(r).coverage(keep=False)), "id": None},
+        )
+    )
 
 
 @router.get("/features", response_model=ApiResponse[list[dict[str, Any]]])
@@ -445,3 +505,152 @@ async def read_job(
     if state is None:
         raise APIError(404, "NOT_FOUND", "Job was not found")
     return ok(JobItem(**state))
+
+
+# ---- phase 6: the picture story and the gate of the outcome --------------------------------------
+
+
+@router.post("/eda", status_code=202, response_model=ApiResponse[JobItem])
+async def tell_story(
+    project_id: UUID,
+    workspace_id: UUID,
+    request: Request,
+    principal: Principal = Depends(require_active_csrf),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[JobItem]:
+    """The charts of the latest data version in seven layers, each a Vega-Lite 5 spec of
+    summaries with its explanation in three levels, n and the part of the rows it read. The chart
+    of the outcome is not among them: it opens through ``eda/outcome``."""
+    workspace = await _data_workspace(db, principal, project_id, workspace_id, write=True)
+    await db.commit()
+    return await _job(request, workspace, principal, "eda", service.eda)
+
+
+@router.post("/eda/outcome", response_model=ApiResponse[dict[str, Any]])
+async def show_outcome(
+    project_id: UUID,
+    workspace_id: UUID,
+    body: OutcomeAsk,
+    request: Request,
+    principal: Principal = Depends(require_active_csrf),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[dict[str, Any]]:
+    """Each column's relation with the outcome against the noise bar of shuffles, labelled
+    exploratory. Refused before the seal (409 NOT_SEALED) and without a prediction (422
+    PREDICTION_REQUIRED); otherwise the prediction and the look based on it are recorded
+    first."""
+    workspace = await _data_workspace(db, principal, project_id, workspace_id, write=True)
+    await db.commit()
+    expected, note = list(body.expected), body.note
+    return ok(
+        await _run(request, workspace, principal, lambda r: service.outcome(r, expected, note))
+    )
+
+
+# ---- phase 8: the handoff --------------------------------------------------------------------
+
+
+@router.get("/handoff/questions", response_model=ApiResponse[list[dict[str, Any]]])
+async def list_timing_questions(
+    project_id: UUID,
+    workspace_id: UUID,
+    request: Request,
+    principal: Principal = Depends(require_active_principal),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[list[dict[str, Any]]]:
+    """For each column related to the outcome above the noise bar: is it known before the
+    outcome? With the answer once given."""
+    workspace = await _data_workspace(db, principal, project_id, workspace_id, write=False)
+    await db.commit()
+    return ok(await _run(request, workspace, principal, service.timing_questions))
+
+
+@router.post("/handoff/answers", status_code=201, response_model=ApiResponse[dict[str, Any]])
+async def answer_timing(
+    project_id: UUID,
+    workspace_id: UUID,
+    body: TimingAnswer,
+    request: Request,
+    principal: Principal = Depends(require_active_csrf),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[dict[str, Any]]:
+    """Whether a column is known before the outcome; one known only after it is handed on as a
+    forbidden predictor. A later answer on the same column replaces this one."""
+    workspace = await _data_workspace(db, principal, project_id, workspace_id, write=True)
+    await db.commit()
+    by = _by(principal)
+    asked = body.model_dump()
+    return ok(
+        await _run(
+            request,
+            workspace,
+            principal,
+            lambda r: service.answer_timing(
+                r, asked["column"], asked["known_before"], asked["reason"], by
+            ),
+        )
+    )
+
+
+@router.post("/handoff/views", status_code=201, response_model=ApiResponse[dict[str, Any]])
+async def create_purpose_view(
+    project_id: UUID,
+    workspace_id: UUID,
+    body: PurposeViewCreate,
+    request: Request,
+    principal: Principal = Depends(require_active_csrf),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[dict[str, Any]]:
+    """Layer 3: the columns and rows of the branch's clean version for one purpose, every row
+    filter with why. Rows are never chosen by the outcome, and a view that holds the outcome may
+    not hold a forbidden column."""
+    workspace = await _data_workspace(db, principal, project_id, workspace_id, write=True)
+    await db.commit()
+    by = _by(principal)
+    asked = body.model_dump()
+    return ok(
+        await _run(request, workspace, principal, lambda r: service.purpose_view(r, by, **asked))
+    )
+
+
+@router.get("/handoff", response_model=ApiResponse[dict[str, Any]])
+async def read_handoff(
+    project_id: UUID,
+    workspace_id: UUID,
+    request: Request,
+    branch: str = "main",
+    principal: Principal = Depends(require_active_principal),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[dict[str, Any]]:
+    """The handoff document of the branch's clean version, valid against the versioned schema
+    ``handoff/schema``: constraints, purpose views, readiness, verification, open questions."""
+    workspace = await _data_workspace(db, principal, project_id, workspace_id, write=False)
+    await db.commit()
+    return ok(await _run(request, workspace, principal, lambda r: service.handoff(r, branch)))
+
+
+@router.get("/handoff/schema", response_model=ApiResponse[dict[str, Any]])
+async def read_handoff_schema(
+    project_id: UUID,
+    workspace_id: UUID,
+    principal: Principal = Depends(require_active_principal),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[dict[str, Any]]:
+    await _data_workspace(db, principal, project_id, workspace_id, write=False)
+    await db.commit()
+    return ok(service.handoff_core.SCHEMA)
+
+
+@router.get("/progress", response_model=ApiResponse[dict[str, Any]])
+async def read_progress(
+    project_id: UUID,
+    workspace_id: UUID,
+    request: Request,
+    principal: Principal = Depends(require_active_principal),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[dict[str, Any]]:
+    """The nine phases with their state, the constraints, the limitations, the coverage card and
+    the clean label."""
+    workspace = await _data_workspace(db, principal, project_id, workspace_id, write=False)
+    await db.commit()
+    return ok(await _run(request, workspace, principal, service.progress))

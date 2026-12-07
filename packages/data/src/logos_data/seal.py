@@ -7,8 +7,10 @@ Five methods. ``none`` keeps every row for exploration and labels the study expl
 ``by_time`` keeps the latest times aside, never splitting one time between the parts.
 ``by_group`` keeps whole groups aside, so no group has rows on both sides.
 
-A check that reads the outcome's values asks the gate for rows. With no seal the gate refuses;
-with one it gives the exploration rows only, after checking their digest against the seal, and
+A check that reads the outcome's values asks the gate for rows. With no seal the gate refuses,
+unless the Workspace chose to go without one (``allow_unsealed``): it then gives every row and still
+writes a ``Look``, whose ``seal`` is ``UNSEALED``, so the study can claim no more than exploration.
+With a seal it gives the exploration rows only, after checking their digest against the seal, and
 writes a ``Look`` to the study record."""
 
 from __future__ import annotations
@@ -23,6 +25,8 @@ from logos_data.objects import DatasetVersion, Look, Method, Seal
 from logos_data.record import StudyRecord
 
 METHODS: tuple[Method, ...] = ("none", "random", "tail_by_order", "by_time", "by_group")
+#: The ``seal`` of a ``Look`` taken with no seal decided (the seal was skipped, not yet made).
+UNSEALED = "unsealed"
 
 
 class SealError(ValueError):
@@ -177,12 +181,44 @@ def decide(
 class SealGate:
     """The only way a check reads the outcome's values."""
 
-    def __init__(self, frame: pd.DataFrame, seal: Seal | None, record: StudyRecord) -> None:
+    def __init__(
+        self,
+        frame: pd.DataFrame,
+        seal: Seal | None,
+        record: StudyRecord,
+        *,
+        allow_unsealed: bool = False,
+    ) -> None:
         self.frame = frame
         self.seal = seal
         self.record = record
+        self.allow_unsealed = allow_unsealed
 
-    def exploration(self, check: str, columns: list[str], comparisons: int = 1) -> pd.DataFrame:
+    def exploration(
+        self,
+        check: str,
+        columns: list[str],
+        comparisons: int = 1,
+        based_on: list[str] | None = None,
+    ) -> pd.DataFrame:
+        """The exploration rows, after a ``Look`` based on the seal and on ``based_on`` (such as
+        the prediction the researcher made before the look) is recorded. A Workspace that goes
+        without a seal (``allow_unsealed``) reads every row, and the Look says so."""
+        if self.seal is None and self.allow_unsealed:
+            positions = np.arange(len(self.frame))
+            self.record.append(
+                Look(
+                    check=check,
+                    columns=list(columns),
+                    seal=UNSEALED,
+                    rows_read=len(positions),
+                    rows_digest=rows_digest(positions),
+                    comparisons=max(1, comparisons),
+                    sequence=self.record.count(Look),
+                    based_on=list(based_on or []),
+                )
+            )
+            return self.frame
         if self.seal is None:
             raise NotSealed("no seal decision yet: the outcome cannot be read")
         s = self.seal
@@ -211,7 +247,7 @@ class SealGate:
                 rows_digest=digest,
                 comparisons=max(1, comparisons),
                 sequence=self.record.count(Look),
-                based_on=[s.id],
+                based_on=[s.id, *(based_on or [])],
             )
         )
         return self.frame.iloc[positions]

@@ -26,6 +26,8 @@ STATES = ("checked", "not_applicable", "unchecked")
 def data_toolkit(context) -> list[ToolSpec]:
     actor = Actor("agent", context.user_id, f"{context.role}:{context.model}")
     by = f"agent:{context.role}"
+    # a decision runs once a person said yes: that person reviewed it, not the agent
+    reviewer = str(context.user_id)
 
     async def run(work) -> Any:
         try:
@@ -137,7 +139,7 @@ def data_toolkit(context) -> list[ToolSpec]:
     )
     async def data_approve_step(step_id: str) -> Result:
         """Approve a proposed step once the researcher agrees: a new clean version."""
-        done = await run(lambda r: service.approve(r, step_id, by, None))
+        done = await run(lambda r: service.approve(r, step_id, reviewer, None))
         learns = int(done["step"]["locality"].get("local") is False)
         refs = [ref("step", step_id)]
         if done["version"]:
@@ -153,7 +155,7 @@ def data_toolkit(context) -> list[ToolSpec]:
     )
     async def data_reject_step(step_id: str, reason: str) -> Result:
         """Reject a proposed step, with why."""
-        await run(lambda r: service.reject(r, step_id, by, reason))
+        await run(lambda r: service.reject(r, step_id, reviewer, reason))
         return Result({"rejected": {"n": 1}}, refs=[ref("step", step_id)])
 
     @tool(

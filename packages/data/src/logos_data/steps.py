@@ -12,7 +12,10 @@ missing cell equal to a missing cell. The result is a signal, not a gate: a step
 other rows (a mean fill, a standardisation, a frequency code) is labelled as learning from the
 data, always waits for a person, and tells the design stage it should learn inside the fold. A
 step that adds or drops rows is measured by its effect on the rows instead.
-The test is a probability: a step that learns but rarely changes a result can pass it."""
+The test is a probability: a step that learns but rarely changes a result can pass it (a mean fill
+of five gaps in 45 thousand rows, none of them in the sample). So a kind the catalogue knows learns
+from the data (``learns``) carries the label without the test; the test is the signal for the
+other kinds."""
 
 from __future__ import annotations
 
@@ -225,6 +228,7 @@ class Kind:
     step_class: StepClass
     params: tuple[str, ...] = ()
     on_outcome: bool = False  # may change the outcome's own type or codes
+    learns: bool = False  # learns from the other rows, whatever the locality test says
 
 
 CATALOGUE: dict[str, Kind] = {
@@ -236,9 +240,9 @@ CATALOGUE: dict[str, Kind] = {
     "convert_units": Kind(_convert_units, "value", ("factor",)),
     "clip": Kind(_clip, "value", ()),
     "drop_duplicates": Kind(_drop_duplicates, "rows", ()),
-    "fill_mean": Kind(_fill_mean, "value", ()),
-    "standardize": Kind(_standardize, "value", ()),
-    "frequency_encode": Kind(_frequency_encode, "value", ()),
+    "fill_mean": Kind(_fill_mean, "value", (), learns=True),
+    "standardize": Kind(_standardize, "value", (), learns=True),
+    "frequency_encode": Kind(_frequency_encode, "value", (), learns=True),
 }
 
 
