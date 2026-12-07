@@ -5,7 +5,8 @@
 # they start, which only a docker build makes (docker compose ... --profile images build sandbox-image).
 # The data agent runs its code in containers of logos-data-sandbox (task sandbox:data-image), which
 # management starts through docker-proxy. Its model is LOGOS_AGENT_BASE_URL, _API_KEY, _MODEL and
-# _CRITIC_MODEL of .env.local; a 9Router on this machine is http://host.docker.internal:<port>/v1.
+# _CRITIC_MODEL of the --env-file (or .env.local); a 9Router on this machine is
+# http://host.docker.internal:<port>/v1 from inside the container.
 # The --env-file is what fills the ${VAR} settings below (CONNECTION_SECRET_KEY, DEFAULT_ADMIN_EMAIL,
 # STORAGE_BACKEND). Without it they fall back to their defaults and the connection routes answer 503.
 name: logos-dev
@@ -56,6 +57,11 @@ services:
       STORAGE_BACKEND: ${STORAGE_BACKEND:-local}
       STORAGE_LOCAL_ROOT: /app/var/storage
       DOCKER_HOST: tcp://docker-proxy:2375
+      # The data agent's model, from the --env-file; unset leaves the agent unavailable.
+      LOGOS_AGENT_BASE_URL: ${LOGOS_AGENT_BASE_URL:-}
+      LOGOS_AGENT_API_KEY: ${LOGOS_AGENT_API_KEY:-}
+      LOGOS_AGENT_MODEL: ${LOGOS_AGENT_MODEL:-}
+      LOGOS_AGENT_CRITIC_MODEL: ${LOGOS_AGENT_CRITIC_MODEL:-}
       PUBLIC_BASE_URL: http://management:8080
       APP_URL: http://localhost:3000
       DEFAULT_ADMIN_EMAIL: ${DEFAULT_ADMIN_EMAIL:-admin@example.com}
