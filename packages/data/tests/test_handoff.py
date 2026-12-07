@@ -180,3 +180,108 @@ def test_the_schema_is_generated_from_the_model_and_versioned(tmp_path):
     assert handoff.Handoff.model_validate(document).schema_version == handoff.HANDOFF_VERSION
     broken = {**document, "constraints": [{**document["constraints"][0], "kind": "anything"}]}
     assert handoff.schema_errors(broken)
+
+
+# ---- the fixes after review: the gate, branches, readiness --------------------------------------
+
+
+def _open_the_chart(cleaning, expected):
+    """State a prediction and open the chart of the outcome, as ``eda/outcome`` does."""
+    from logos_data import eda
+    from logos_data.params import Params
+    from logos_data.profile import profile
+    from logos_data.seal import SealGate
+
+    fast = Params(permutations=40)
+    prof = profile(cleaning.ingested, cleaning.outcome, fast)
+    gate = SealGate(cleaning.frame, cleaning.seal, cleaning.record)
+    return eda.outcome_view(prof, gate, expected=expected, p=fast)
+
+
+def test_relations_to_the_outcome_are_withheld_until_a_prediction_opens_the_chart(tmp_path):
+    record, version = checked_bank(tmp_path)
+    cleaning = Cleaning(record, version)
+    finding = _related_finding(cleaning, "duration")
+    assert handoff.outcome_open(cleaning) is False
+
+    asked = handoff.timing_questions(cleaning, gated=True)
+    hidden = [q for q in asked if q.get("withheld")]
+    assert len(hidden) == len(handoff.timing_questions(cleaning)) >= 1
+    text = json.dumps(asked)
+    assert "duration" not in text and finding.id not in text and "p = " not in text
+    document = handoff.handoff(cleaning, gated=True)
+    assert document["open_questions"] == []
+    timing = next(
+        c
+        for x in document["readiness"]["levels"]
+        for c in x["conditions"]
+        if c["name"] == "timing_answered"
+    )
+    assert timing["holds"] is False and str(len(hidden)) in timing["why"]
+    assert finding.id not in json.dumps(document)
+
+    _open_the_chart(cleaning, ["duration"])
+    assert handoff.outcome_open(cleaning) is True
+    shown = handoff.timing_questions(cleaning, gated=True)
+    assert "duration" in [q["column"] for q in shown]
+    opened = handoff.handoff(cleaning, gated=True)
+    assert "duration" in [q["column"] for q in opened["open_questions"]]
+
+
+def test_the_constraints_of_a_branch_come_from_its_own_recipe(tmp_path):
+    record, version = checked_bank(tmp_path)
+    cleaning = Cleaning(record, version)
+    cleaning.branch("exp", reason="try scaling", by="ana")
+    step = cleaning.propose("standardize", ["age"], reason="scale", by="ana", branch="exp")
+    cleaning.approve(step.id, "binh")
+    assert "learn_in_fold" in _kinds(handoff.handoff(cleaning, "exp"))
+    main = handoff.handoff(cleaning, "main")
+    assert "learn_in_fold" not in _kinds(main)
+    assert step.id not in json.dumps(main["constraints"])
+
+
+def _clean_verdict(cleaning):
+    """A verification that found the head clean (the synthetic table is not, by design)."""
+    from logos_data.objects import Verification
+
+    head = cleaning.head()
+    cleaning.record.append(
+        Verification(
+            clean_version=head.id,
+            conditions=[],
+            rebuilt_sha256=head.tier2_sha256,
+            limitations=[],
+            clean=True,
+            label="clean",
+            based_on=[head.id],
+        )
+    )
+    return head
+
+
+def test_analysis_needs_the_relation_to_the_outcome_checked_after_the_seal(tmp_path):
+    from logos_data.objects import DatasetVersion
+    from logos_data.record import MemoryRecord
+    from logos_data.study import check
+    from tests.bank_like import bank_like
+
+    path = tmp_path / "bank.csv"
+    bank_like().to_csv(path, index=False)
+    record = MemoryRecord()
+    check(path, record, outcome="y", positive="yes")  # no seal: the outcome checks are skipped
+    cleaning = Cleaning(record, next(iter(record.items(DatasetVersion))))
+    head = _clean_verdict(cleaning)
+    state = handoff.readiness(cleaning, head)
+    assert state["level"] == "exploration"
+    analysis = next(x for x in state["levels"] if x["level"] == "analysis")
+    ran = next(c for c in analysis["conditions"] if c["name"] == "outcome_checked")
+    assert ran["holds"] is False and ran["why"]
+
+    (tmp_path / "sealed").mkdir()
+    sealed_record, sealed_version = checked_bank(tmp_path / "sealed")
+    sealed = Cleaning(sealed_record, sealed_version)
+    for q in handoff.timing_questions(sealed):
+        handoff.answer_timing(sealed, q["column"], True, "known before", "ana")
+    head = _clean_verdict(sealed)
+    reached = {x["level"]: x["reached"] for x in handoff.readiness(sealed, head)["levels"]}
+    assert reached["analysis"] is True

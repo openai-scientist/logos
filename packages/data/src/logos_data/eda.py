@@ -63,6 +63,7 @@ STRENGTH_CAP = 50.0  # -log10 p drawn at most this long
 LINEUP_PANELS = 20
 EXPLORATORY = "exploratory, not tested"
 AFTER_LOOKING = "generated after looking"
+OUTCOME_LOOK = "eda_outcome_relation"  # the check of the look that opens the chart of the outcome
 OTHER = "other"
 EMPTY = "(empty)"
 
@@ -1093,7 +1094,7 @@ def outcome_view(
         )
     )
     rows = gate.exploration(
-        "eda_outcome_relation",
+        OUTCOME_LOOK,
         [view.outcome, *candidates],
         comparisons=max(1, len(candidates)),
         based_on=[prediction.id],
