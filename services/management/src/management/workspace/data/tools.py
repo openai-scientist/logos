@@ -104,7 +104,7 @@ def data_toolkit(context) -> list[ToolSpec]:
         made = await run(
             lambda r: service.propose(
                 r, by, kind=kind, columns=columns, params=params, reason=why,
-                findings=findings or [],
+                findings=findings or [], outcome_free_evidence=True,
             )
         )  # fmt: skip
         return Result({"proposed": {"n": 1}}, refs=[ref("step", made["id"])])

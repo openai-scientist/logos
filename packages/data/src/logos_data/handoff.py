@@ -9,7 +9,9 @@
   filter reads the outcome.
 - **Readiness**: exploration, analysis or confirmation, each level by conditions code checks.
 - **The handoff document**: the data version, the clean version, the constraints, the views, the
-  readiness and the verification, valid against ``SCHEMA`` (versioned).
+  readiness, the verification, the open timing questions and the candidate questions the
+  patterns raised (each with its source, generated after looking), valid against ``SCHEMA``
+  (versioned).
 - **Progress**: the nine phases, each with its state and what it rests on.
 
 Publishing a version (frozen) comes with the version lifecycle, not here."""
@@ -23,6 +25,7 @@ from jsonschema import Draft202012Validator
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 from logos_data.cleaning import MAIN, Cleaning, CleaningError
+from logos_data.explore import Exploration
 from logos_data.layers import frame_sha256
 from logos_data.objects import (
     CleanVersion,
@@ -39,7 +42,7 @@ from logos_data.objects import (
 )
 from logos_data.steps import apply_recipe
 
-HANDOFF_VERSION = "1.0"
+HANDOFF_VERSION = "1.1"  # 1.1: candidate_questions
 SCHEMA_ID = f"https://logos.local/schemas/data-handoff/{HANDOFF_VERSION}.json"
 AFTER_OUTCOME = "known only after the outcome"
 
@@ -176,6 +179,18 @@ class OpenQuestion(_Strict):
     question: str
 
 
+class CandidateQuestion(_Strict):
+    """An open question a pattern raised, generated after looking, with its source."""
+
+    text: str
+    source: str
+    run: str
+    label: str
+    claim: str
+    runs: int = Field(ge=0)
+    looks: int = Field(ge=0)
+
+
 class Handoff(_Strict):
     """The handoff document, version ``HANDOFF_VERSION``."""
 
@@ -195,6 +210,7 @@ class Handoff(_Strict):
     readiness: Readiness
     verification: HandedVerification | None
     open_questions: list[OpenQuestion]
+    candidate_questions: list[CandidateQuestion]
 
 
 #: The JSON Schema of the handoff document, generated from ``Handoff``.
@@ -582,6 +598,7 @@ def handoff(cleaning: Cleaning, branch: str = MAIN) -> dict[str, Any]:
             for q in timing_questions(cleaning)
             if q["answer"] is None
         ],
+        "candidate_questions": Exploration(cleaning).questions(),
     }
     errors = schema_errors(document)
     if errors:  # a document of the core that breaks its own schema is a bug, not a refusal

@@ -158,7 +158,7 @@ def test_a_pattern_needs_its_run_and_correction_needs_a_run_that_reports_it(tmp_
         )
 
 
-def test_a_cleaning_step_whose_evidence_read_the_outcome_is_refused(tmp_path):
+def test_an_agent_cleaning_step_whose_evidence_read_the_outcome_is_refused(tmp_path):
     record, version = checked_bank(tmp_path)
     cleaning = Cleaning(record, version)
     look = next(iter(record.items(Look)))
@@ -169,7 +169,13 @@ def test_a_cleaning_step_whose_evidence_read_the_outcome_is_refused(tmp_path):
     for evidence in (look.id, on_look.id, read.id):
         with pytest.raises(OutcomeUsed) as refused:
             cleaning.propose(
-                "to_missing", ["pdays"], {"values": [999]}, reason="r", by="a", findings=[evidence]
+                "to_missing",
+                ["pdays"],
+                {"values": [999]},
+                reason="r",
+                by="agent",
+                findings=[evidence],
+                outcome_free_evidence=True,
             )
         assert refused.value.reason == "evidence_reads_outcome"
     clean = cleaning.propose(
@@ -177,8 +183,9 @@ def test_a_cleaning_step_whose_evidence_read_the_outcome_is_refused(tmp_path):
         ["pdays"],
         {"values": [999]},
         reason="r",
-        by="a",
+        by="agent",
         findings=[_finding(cleaning, "end_code", "pdays")],
+        outcome_free_evidence=True,
     )
     assert clean.state == "proposed"
 
@@ -233,3 +240,25 @@ def test_constraints_of_features_name_the_feature(tmp_path):
     explore.approve_feature(feature.id, "binh")
     folds = [c for c in record.items(Constraint) if c.kind == "learn_in_fold"]
     assert folds[-1].value["feature"] == "edu_share"
+
+
+def test_a_candidate_question_from_a_pattern_is_in_the_handoff_with_its_source(tmp_path):
+    from logos_data.handoff import handoff, schema_errors
+
+    record, version = checked_bank(tmp_path)
+    cleaning = Cleaning(record, version)
+    run = cleaning.add_evidence("groupby job", {"n": 4}, "agent")
+    pattern = Exploration(cleaning).add_pattern(
+        description="blue-collar clients answer less",
+        run=run.id,
+        columns=["job"],
+        size=300,
+        by="agent",
+        question="Why would the job relate to the answer?",
+    )
+    document = handoff(cleaning)
+    assert schema_errors(document) == []
+    (question,) = document["candidate_questions"]
+    assert question["source"] == pattern.id and question["run"] == run.id
+    assert question["label"] == AFTER_LOOKING and question["claim"] == "khám phá, chưa hiệu chỉnh"
+    assert (question["runs"], question["looks"]) == (pattern.runs, pattern.looks)
