@@ -1,0 +1,360 @@
+"""The profile before the seal. It never reads the outcome's values: the outcome column is set
+aside before anything is computed, and only how many of its cells are empty is counted.
+
+It gives each column's storage type, distinct values, missing share and suggested role; the
+candidates for a key and for the unit of observation; the drift of the measured columns along the
+row order; the repeated configurations (the same unit measured several times); and from these a
+recommendation of how to keep a confirmation part aside:
+
+- a column of times: ``by_time`` on it;
+- a repeated unit or configuration: ``by_group`` on it;
+- fewer than ``small_n`` rows: ``none`` (the study stays exploratory);
+- measured columns that drift along the row order: ``tail_by_order``;
+- otherwise ``random``.
+
+A drift along the row order alone comes after the small-table rule, since a file sorted by its
+outcome drifts the same way as a file ordered in time, and the outcome cannot be read here. A
+unit candidate whose own values drift along the row order is a period of time (a monthly index),
+not a unit: it counts as order, not as a group."""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+
+import numpy as np
+import pandas as pd
+
+from logos_data import keys, units
+from logos_data.findings import from_found, make
+from logos_data.harmonise import numbers_of
+from logos_data.layers import Ingested
+from logos_data.masks import coded_cells
+from logos_data.objects import Column, Finding, Method
+from logos_data.params import Params, screening_args, screening_table
+from logos_data.screening import structure
+from logos_data.seal import orderable
+
+NUMERIC_SHARE = 0.95  # share of the filled cells that parse as numbers for a numeric column
+
+_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}|^\d{1,2}/\d{1,2}/\d{2,4}$")
+MEASURED = ("binary", "categorical", "discrete", "continuous")
+
+
+@dataclass
+class View:
+    """The table as the checks read it. ``raw`` holds the cells of layer 1; ``typed`` the same
+    cells with the declared missing codes empty, numeric columns as numbers and text stripped
+    (an empty text is empty). The outcome is in neither frame's measured columns."""
+
+    raw: pd.DataFrame
+    typed: pd.DataFrame
+    roles: dict[str, str]
+    outcome: str | None
+    declared: dict[str, list[str]]
+    value_labels: dict[str, dict[str, str]]
+
+    def of(self, *roles: str) -> list[str]:
+        return [c for c, r in self.roles.items() if r in roles and c != self.outcome]
+
+    @property
+    def features(self) -> list[str]:
+        return [c for c in self.raw.columns if c != self.outcome]
+
+    @property
+    def numeric(self) -> list[str]:
+        return self.of("discrete", "continuous")
+
+    @property
+    def categorical(self) -> list[str]:
+        return self.of("binary", "categorical")
+
+
+@dataclass
+class Recommendation:
+    method: Method
+    fraction: float
+    columns: list[str]
+    reason: str
+    based_on: list[str] = field(default_factory=list)
+
+
+@dataclass
+class Profile:
+    view: View
+    columns: list[Column]
+    findings: list[Finding]
+    recommendation: Recommendation
+    units: list[str] = field(default_factory=list)  # unit candidates that are no period of time
+
+
+def _text(series: pd.Series) -> pd.Series:
+    text = series.astype("string").str.strip()
+    return text.where(text != "")
+
+
+def _is_number_column(series: pd.Series) -> tuple[bool, pd.Series]:
+    if pd.api.types.is_bool_dtype(series):
+        return False, series
+    if pd.api.types.is_numeric_dtype(series):
+        return True, series.astype(float)
+    text = _text(series)
+    present = text.dropna()
+    if present.empty:
+        return False, text
+    numbers = numbers_of(text)
+    return bool(numbers[present.index].notna().mean() >= NUMERIC_SHARE), numbers
+
+
+def _is_date(series: pd.Series) -> bool:
+    if pd.api.types.is_datetime64_any_dtype(series):
+        return True
+    if pd.api.types.is_numeric_dtype(series):
+        return False
+    present = _text(series).dropna()
+    if present.empty:
+        return False
+    sample = present.head(200)
+    if sample.str.match(_DATE).mean() < 0.9:
+        return False
+    return bool(pd.to_datetime(present, errors="coerce", format="mixed").notna().mean() >= 0.9)
+
+
+def role_of(series: pd.Series, max_levels: int) -> str:
+    """The suggested role of a column, from its values alone."""
+    present = series.dropna()
+    if pd.api.types.is_string_dtype(series) or series.dtype == object:
+        present = _text(series).dropna()
+    n, distinct = len(present), present.nunique()
+    if distinct <= 1:
+        return "constant"
+    if _is_date(series):
+        return "datetime"
+    numeric, numbers = _is_number_column(series)
+    if numeric:
+        values = numbers.dropna()
+        whole = bool((values == np.round(values)).all())
+        if values.nunique() == 2:
+            return "binary"
+        if whole and len(values) >= 20 and values.nunique() == len(values):
+            return "identifier"
+        if whole and values.nunique() <= 25:
+            return "discrete"
+        return "continuous"
+    if distinct == 2:
+        return "binary"
+    if n >= 20 and distinct > 0.5 * n:
+        return "identifier" if float(present.str.len().mean()) < 20 else "text"
+    return "categorical" if distinct <= max_levels else "text"
+
+
+SCALES = {
+    "binary": "nominal",
+    "categorical": "nominal",
+    "discrete": "ordinal_or_count",
+    "continuous": "interval_or_ratio",
+    "datetime": "time",
+}
+
+
+def declared_mask(series: pd.Series, codes: list[str]) -> pd.Series:
+    """True for each cell holding a declared missing code: a single code (``9``) or a range
+    (``97..99``, both ends included)."""
+    single = [c for c in codes if ".." not in c]
+    mask = coded_cells(series, single) if single else pd.Series(False, index=series.index)
+    numbers = pd.to_numeric(series, errors="coerce")
+    for code in codes:
+        if ".." in code:
+            low, high = (float(x) for x in code.split(".."))
+            mask = mask | numbers.between(low, high).fillna(False).astype(bool)
+    return mask.astype(bool)
+
+
+def view_of(ingested: Ingested, outcome: str | None, max_levels: int) -> View:
+    readable = ingested.readable
+    raw = readable.frame
+    declared = readable.declared_missing
+    typed: dict[str, pd.Series] = {}
+    roles: dict[str, str] = {}
+    for name in raw.columns:
+        series = raw[name]
+        if declared.get(name):
+            series = series.mask(declared_mask(series, declared[name]))
+        if name == outcome:
+            roles[name] = "outcome"
+            typed[name] = series
+            continue
+        roles[name] = role_of(series, max_levels)
+        numeric, numbers = _is_number_column(series)
+        if roles[name] in ("discrete", "continuous") or (roles[name] == "binary" and numeric):
+            typed[name] = numbers.astype(float)
+        elif pd.api.types.is_string_dtype(series) or series.dtype == object:
+            typed[name] = _text(series)
+        else:
+            typed[name] = series
+    return View(
+        raw=raw,
+        typed=pd.DataFrame(typed, index=raw.index),
+        roles=roles,
+        outcome=outcome,
+        declared=declared,
+        value_labels=readable.value_labels,
+    )
+
+
+def columns_of(view: View, version_id: str) -> list[Column]:
+    out: list[Column] = []
+    rows = len(view.raw)
+    for name in view.raw.columns:
+        cells = view.typed[name]
+        missing = int(cells.isna().sum())
+        is_outcome = name == view.outcome
+        out.append(
+            Column(
+                name=str(name),
+                storage_type=str(view.raw[name].dtype),
+                role_suggested=view.roles[name],
+                role_confirmed="outcome" if is_outcome else None,
+                scale=SCALES.get(view.roles[name]),
+                distinct=None if is_outcome else int(cells.nunique()),
+                missing=missing,
+                missing_share=round(missing / rows, 6) if rows else 0.0,
+                value_labels=view.value_labels.get(name, {}),
+                declared_missing=view.declared.get(name, []),
+                based_on=[version_id],
+            )
+        )
+    return out
+
+
+def _codes(frame: pd.DataFrame) -> np.ndarray:
+    """Each column as integer codes, an empty cell as its own code."""
+    return np.column_stack(
+        [pd.factorize(frame[c], use_na_sentinel=False)[0] for c in frame.columns]
+    ).astype(np.int64)
+
+
+def repeated_configuration(view: View, p: Params, based_on: list[str]) -> list[Finding]:
+    """For each discrete or categorical measured column, the configurations of every other measured
+    column: when there are fewer than ``repeated_share`` as many as distinct rows, the same unit
+    (a mix, a patient) holds several rows that differ in that column (an age, a visit)."""
+    measured = view.of(*MEASURED)
+    if len(measured) < 2 or view.raw.empty:
+        return []
+    codes = _codes(view.typed[measured])
+    distinct_rows = len(np.unique(codes, axis=0))
+    params = {"repeated_share": p.repeated_share}
+    found: list[Finding] = []
+    for j, column in enumerate(measured):
+        if view.roles[column] not in ("discrete", "categorical", "binary"):
+            continue
+        rest = np.delete(codes, j, axis=1)
+        _, inverse, sizes = np.unique(rest, axis=0, return_inverse=True, return_counts=True)
+        configurations = len(sizes)
+        if configurations >= p.repeated_share * distinct_rows:
+            continue
+        repeated = sizes > 1
+        others = [c for c in measured if c != column]
+        found.append(
+            make(
+                "repeated_configuration",
+                "repeated_configuration",
+                [column, *others],
+                counts={
+                    "n_rows": len(view.raw),
+                    "n_configurations": configurations,
+                    "n_repeated_configurations": int(repeated.sum()),
+                    "n_rows_in_repeated": int(sizes[repeated].sum()),
+                },
+                statistics={"varies": column, "configuration_columns": others},
+                params=params,
+                based_on=based_on,
+            )
+        )
+    return sorted(found, key=lambda f: f.counts["n_configurations"])
+
+
+def _drift(view: View, p: Params, based_on: list[str]) -> list[Finding]:
+    args = screening_args(p, view.numeric, view.of("datetime"), [])
+    table = screening_table(view.typed, view.raw, view.numeric, view.categorical, args)
+    params = {k: getattr(p, k) for k in ("drift_fraction", "drift_min_d", "drift_alpha")}
+    return from_found("drift", structure.drift(table), params=params, based_on=based_on)
+
+
+def _keys_and_units(view: View, based_on: list[str]) -> list[Finding]:
+    found: list[Finding] = []
+    for name in view.features:
+        report = keys.key_report(view.typed, name)
+        if report["unique"] and report["missing"] == 0 and len(view.raw) > 1:
+            found.append(
+                make(
+                    "key_candidates",
+                    "key_candidate",
+                    [name],
+                    counts={"n_rows": len(view.raw)},
+                    statistics={"row_sequence": report["row_sequence"]},
+                    based_on=based_on,
+                )
+            )
+    identifiers = view.of("identifier")
+    measured = [*identifiers, *view.of(*MEASURED)]
+    for unit in units.unit_candidates(view.typed[measured], identifiers):
+        found.append(
+            make(
+                "unit_candidates",
+                "unit_candidate",
+                [unit["column"]],
+                counts={"n_units": unit["n_units"], "n_rows": unit["n_rows"]},
+                based_on=based_on,
+            )
+        )
+    return found
+
+
+def real_units(findings: list[Finding]) -> list[Finding]:
+    """The unit candidates whose values do not drift along the row order."""
+    periods = {f.columns[0] for f in findings if f.kind == "drift" and len(f.columns) == 1}
+    return [f for f in findings if f.kind == "unit_candidate" and f.columns[0] not in periods]
+
+
+def recommend(view: View, findings: list[Finding], p: Params) -> Recommendation:
+    n = len(view.raw)
+    dates = [d for d in view.of("datetime") if orderable(view.raw[d])]
+    drifting = [f for f in findings if f.kind == "drift" and len(f.columns) == 1]
+    unit_hits = real_units(findings)
+    repeated = [f for f in findings if f.kind == "repeated_configuration"]
+    if dates:
+        why = f"rows carry times in {dates[0]}: the latest times stay aside"
+        return Recommendation("by_time", p.seal_fraction, [dates[0]], why)
+    if unit_hits:
+        unit = unit_hits[0]
+        why = f"rows repeat units of {unit.columns[0]}: whole units stay on one side"
+        return Recommendation("by_group", p.seal_fraction, list(unit.columns), why, [unit.id])
+    if repeated:
+        best = repeated[0]
+        group = list(best.statistics["configuration_columns"])
+        why = f"the same configuration is measured at several {best.statistics['varies']}"
+        return Recommendation("by_group", p.seal_fraction, group, why, [best.id])
+    if n < p.small_n:
+        why = f"{n} rows are too few to keep a confirmation part: the study stays exploratory"
+        return Recommendation("none", 0.0, [], why)
+    if len(drifting) >= p.drift_min_columns:
+        why = f"{len(drifting)} measured columns drift along the row order: the last rows go aside"
+        return Recommendation("tail_by_order", p.seal_fraction, [], why, [f.id for f in drifting])
+    return Recommendation("random", p.seal_fraction, [], "no order and no repeated unit found")
+
+
+def profile(ingested: Ingested, outcome: str | None = None, p: Params | None = None) -> Profile:
+    p = p or Params()
+    if outcome is not None and outcome not in ingested.frame.columns:
+        raise KeyError(f"no column {outcome}")
+    view = view_of(ingested, outcome, p.max_levels)
+    based_on = [ingested.version.id]
+    columns = columns_of(view, ingested.version.id)
+    findings = [
+        *_keys_and_units(view, based_on),
+        *_drift(view, p, based_on),
+        *repeated_configuration(view, p, based_on),
+    ]
+    units_found = [f.columns[0] for f in real_units(findings)]
+    return Profile(view, columns, findings, recommend(view, findings, p), units_found)

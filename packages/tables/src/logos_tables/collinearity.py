@@ -15,8 +15,9 @@ from __future__ import annotations
 
 from typing import Any
 
-import numpy as np
 import pandas as pd
+from logos_data.collinearity import VIF_CAP as VIF_CAP
+from logos_data.collinearity import factors
 from pydantic import BaseModel, Field
 
 from logos_tables.blind_review import OUTCOME_JOINT
@@ -35,8 +36,6 @@ Answer = dict[str, Any]
 CONSTANT = "constant"
 MANY_LEVELS = "many_levels"
 TOO_FEW_ROWS = "too_few_rows"
-#: The factor of a column that the others reproduce exactly.
-VIF_CAP = 1_000_000.0
 
 
 class CollinearityArgs(BaseModel):
@@ -55,27 +54,6 @@ def _cells(frame: pd.DataFrame, column: Column) -> pd.Series:
         if column.kind == "numeric"
         else _texts(frame[column.name], column.missing)
     )
-
-
-def factors(design: np.ndarray) -> list[float]:
-    """The factor of each column of ``design`` (rows by columns, no intercept column): from the
-    R squared of that column on the others and an intercept, capped at ``VIF_CAP``. One column has
-    nothing to be explained by and gets 1."""
-    n, p = design.shape
-    spread = design.std(axis=0)
-    z = (design - design.mean(axis=0)) / np.where(spread > 0, spread, 1.0)
-    out: list[float] = []
-    for j in range(p):
-        if p == 1:
-            out.append(1.0)
-            continue
-        others = np.delete(z, j, axis=1)
-        beta, *_ = np.linalg.lstsq(others, z[:, j], rcond=None)
-        residual = float(((z[:, j] - others @ beta) ** 2).sum())
-        total = float((z[:, j] ** 2).sum())
-        unexplained = residual / total if total > 0 else 1.0
-        out.append(VIF_CAP if unexplained <= 1.0 / VIF_CAP else min(1.0 / unexplained, VIF_CAP))
-    return out
 
 
 def collinearity(frame: pd.DataFrame, args: dict[str, Any]) -> Answer:

@@ -3,7 +3,7 @@
 import numpy as np
 import pytest
 
-from logos_tables.screening import logit
+from logos_data.screening import logit
 
 
 def _design(rows: int = 4000, seed: int = 8) -> tuple[np.ndarray, np.ndarray]:

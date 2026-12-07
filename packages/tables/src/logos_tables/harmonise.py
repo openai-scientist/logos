@@ -6,6 +6,7 @@ import re
 from collections.abc import Mapping
 
 import pandas as pd
+from logos_data.harmonise import numbers_of
 
 _QUOTES = str.maketrans({"’": "'", "‘": "'", "“": '"', "”": '"', " ": " "})
 
@@ -26,21 +27,6 @@ def level_set(series: pd.Series, value_map: Mapping[str, str] | None = None) -> 
             if text:
                 levels.add(mapping.get(text, text))
     return levels
-
-
-def numbers_of(series: pd.Series) -> pd.Series:
-    """``pd.to_numeric(series, errors="coerce")`` with each distinct text read once: a survey
-    column holds a few hundred distinct texts over tens of thousands of rows, and a text reads the
-    same whatever the cells around it are."""
-    if not pd.api.types.is_string_dtype(series):
-        return pd.to_numeric(series, errors="coerce")
-    codes, texts = pd.factorize(series)
-    if len(texts) == 0:
-        return pd.to_numeric(series, errors="coerce")
-    parsed = pd.to_numeric(pd.Series(texts), errors="coerce")
-    return pd.Series(
-        parsed.array.take(codes, allow_fill=True), index=series.index, name=series.name
-    )
 
 
 def is_numeric(series: pd.Series) -> bool:

@@ -4,7 +4,7 @@ table, and blind to the values of an outcome."""
 import numpy as np
 import pandas as pd
 
-from logos_tables.cross_rules import cross_rule_candidates
+from logos_data.cross_rules import cross_rule_candidates
 
 
 def _ask(frame: pd.DataFrame, **overrides):

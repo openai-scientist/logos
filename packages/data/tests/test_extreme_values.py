@@ -1,7 +1,7 @@
 import numpy as np
 import pandas as pd
 
-from logos_tables.numeric_anomalies import extreme_values
+from logos_data.numeric_anomalies import extreme_values
 
 N = 400
 
