@@ -356,6 +356,16 @@ def frame_sha256(frame: pd.DataFrame) -> str:
     return hashlib.sha256(head + cells).hexdigest()
 
 
+def rows_sha256(frame: pd.DataFrame) -> str:
+    """A sha256 of the table's rows whatever their order and the order of its columns: the
+    column names and storage types, and the sorted hash of every row. A table read again with its
+    rows shuffled has the same one."""
+    names = sorted(frame.columns, key=str)
+    head = json.dumps([[str(c), str(frame[c].dtype)] for c in names]).encode()
+    rows = np.sort(pd.util.hash_pandas_object(frame[names], index=False).to_numpy())
+    return hashlib.sha256(head + rows.tobytes()).hexdigest()
+
+
 def _same(a: pd.Series, b: pd.Series) -> np.ndarray:
     both_missing = a.isna().to_numpy() & b.isna().to_numpy()
     left = a.astype(object).where(a.notna(), None).to_numpy()

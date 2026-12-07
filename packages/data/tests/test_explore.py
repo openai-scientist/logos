@@ -168,9 +168,15 @@ def test_a_pattern_needs_its_run_and_correction_needs_a_run_that_reports_it(tmp_
     with pytest.raises(ExploreRefused) as uncorrected:
         explore.correct(pattern.id, plain.id)
     assert uncorrected.value.reason == "no_correction"
-    reported = _run(record, version.id, {"correction": {"method": "fdr_bh", "m": 12}})
+    reported = _run(
+        record, version.id, {"correction": {"method": "fdr_bh", "m": 12}, "p_value": 0.001}
+    )
     corrected = explore.correct(pattern.id, reported.id)
-    assert corrected.claim == "corrected" and corrected.correction["m"] == 12
+    # the correction is computed here over every test counted since the seal; what the run
+    # prints is information only
+    counted = sum(k.comparisons for k in record.items(Look) if k.seal == cleaning.seal.id)
+    assert corrected.claim == "corrected" and corrected.correction["m"] == counted
+    assert corrected.correction["reported"] == {"method": "fdr_bh", "m": 12}
     assert pattern.id in corrected.based_on and reported.id in corrected.based_on
     assert [p.claim for p in explore.patterns()] == ["corrected"]
 
@@ -197,7 +203,7 @@ def test_an_agent_cleaning_step_whose_evidence_read_the_outcome_is_refused(tmp_p
             cleaning.propose(
                 "to_missing",
                 ["pdays"],
-                {"values": [999]},
+                {"values": [999], "reason": "not_applicable"},
                 reason="r",
                 by="agent",
                 findings=[evidence],
@@ -207,7 +213,7 @@ def test_an_agent_cleaning_step_whose_evidence_read_the_outcome_is_refused(tmp_p
     clean = cleaning.propose(
         "to_missing",
         ["pdays"],
-        {"values": [999]},
+        {"values": [999], "reason": "not_applicable"},
         reason="r",
         by="agent",
         findings=[_finding(cleaning, "end_code", "pdays")],
@@ -221,7 +227,7 @@ def test_the_multiverse_of_two_branches_for_999_reports_every_combination(tmp_pa
     cleaning = Cleaning(record, version)
     nines = _finding(cleaning, "end_code", "pdays")
     for name, kind, params in (
-        ("missing", "to_missing", {"values": [999]}),
+        ("missing", "to_missing", {"values": [999], "reason": "not_applicable"}),
         ("never", "flag_value", {"value": 999, "flag": "never_contacted"}),
     ):
         cleaning.branch(name, reason="999 has two readings", by="ana", finding=nines)

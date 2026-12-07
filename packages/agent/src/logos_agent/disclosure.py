@@ -13,6 +13,11 @@ these parts, and anything else withholds the whole result:
 
 So a number lives only in a cell or under a statistic's name, and free text (a CSV dump, a raw
 value of a row) never passes.
+
+A cell of fewer than ``min_cell`` rows (but at least one) keeps its ``n`` and its labels only: its
+statistics are withheld, since the maximum of one row is that row's value. ``min_cell`` is the
+data core's ``Params.min_cell`` (its ``small.is_small`` rule); this package does not import the
+data core, so the caller passes it.
 """
 
 from __future__ import annotations
@@ -50,6 +55,8 @@ def is_cell(node: Any) -> bool:
 
 @dataclass(frozen=True)
 class CellDisclosure:
+    min_cell: int = 5
+
     def check(self, payload: Any, *, allowed: frozenset[str] = frozenset()) -> Any:
         words = allowed | STATISTICS | LABELS
         if is_cell(payload):
@@ -96,6 +103,8 @@ class CellDisclosure:
                 self._word(value, words)
                 continue
             raise Withheld(ROWS)
+        if 0 < cell["n"] < self.min_cell:
+            return {k: v for k, v in cell.items() if k == "n" or k in LABELS}
         return dict(cell)
 
     def _word(self, text: Any, words: frozenset[str]) -> str:

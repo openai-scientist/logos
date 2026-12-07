@@ -72,6 +72,7 @@ class Params(BaseModel):
     noise_level: float = 0.05
     filled_min: float = 0.5
     max_candidates: int = 60
+    leakage_q: float = Field(0.05, gt=0, lt=1)  # false discovery rate of the leakage tests
     # screening thresholds (screening.model.ScreeningArgs says what each reads)
     missing_share_max: float = 0.5  # share of a column missing that is reported
     leakage_association: float = 0.95  # association with an outcome that is reported

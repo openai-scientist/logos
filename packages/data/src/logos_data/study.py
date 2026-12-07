@@ -20,7 +20,15 @@ from logos_data.objects import Constraint, Finding, Look, Seal, Stored
 from logos_data.params import SUITE_VERSION, Params
 from logos_data.profile import Profile, profile
 from logos_data.record import StudyRecord
-from logos_data.seal import METHODS, SealError, SealGate, decide, same_decision
+from logos_data.seal import (
+    METHODS,
+    SealError,
+    SealGate,
+    decide,
+    same_decision,
+    seal_of,
+    unit_limitation,
+)
 
 
 @dataclass
@@ -94,14 +102,9 @@ def check(
     version = ingested.version
     prof = profile(ingested, outcome, p)
     _append_new(record, prof.columns)
-    # one seal per content: the same bytes, or the same readable table, under any name, source or
-    # environment keep the seal first decided for them
-    earlier = [
-        s
-        for s in record.items(Seal)
-        if s.raw_sha256 == version.raw_sha256 or s.tier1_sha256 == version.tier1_sha256  # type: ignore[attr-defined]
-    ]
-    seal: Seal | None = earlier[0] if earlier else None  # type: ignore[assignment]
+    # one seal per content: the same bytes, the same readable table or the same rows in another
+    # order, under any name, source or environment keep the seal first decided for them
+    seal = seal_of(record, version, ingested.frame)
     if seal_text is not None:
         method, fraction, columns = parse_seal(seal_text)
         if not columns and method in ("by_group", "by_time"):
@@ -112,6 +115,10 @@ def check(
             _append_new(record, [seal])
         elif not same_decision(seal, asked):
             raise SealError(f"this content is already sealed ({seal.method}, {seal.id})")
+    if seal is not None:
+        limited = unit_limitation(seal, prof.findings, version)
+        if limited is not None:
+            _append_new(record, [limited])
     looks_before = record.count(Look)
     gate = SealGate(ingested.frame, seal, record, allow_unsealed=allow_unsealed)
     findings = suite.run(prof, version, gate, positive=positive, p=p)

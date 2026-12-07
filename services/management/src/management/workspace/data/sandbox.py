@@ -6,10 +6,13 @@ the runtime refuses it before the seal) adds ``exploration.csv``, the exploratio
 outcome, read through the core's ``SealGate``, which records one ``Look``.
 
 Every shell call is a ``Run`` of the Study Record (``on_run``): its command, the tables the sandbox
-held, the image, how it ended and its output after ``CellDisclosure``; the model gets the run's id
-to cite as evidence. Without Docker or the image, the shell is a tool that answers
-``sandbox_unavailable``, records the run so, and puts "không điều tra được bằng code" on the
-quality card; code never runs outside the sandbox.
+held, the image, how it ended and its output after ``CellDisclosure`` (a cell of fewer than
+``Params.min_cell`` rows keeps only its count); the model gets the run's id to cite as evidence. A
+run while ``exploration.csv`` is in the sandbox reads the outcome: it is one more ``Look``, through
+the same gate, based on the run, so the record counts every read, not only the load. Without
+Docker or the image, the shell is a tool that answers ``sandbox_unavailable``, records the run so,
+and puts "không điều tra được bằng code" on the quality card; code never runs outside the
+sandbox.
 
 ``app.state.workspace_sandbox`` (tests) replaces how the client is made: a callable returning
 ``(client, options)``, or None for no sandbox.
@@ -39,6 +42,7 @@ from logos_agent import (
 from logos_agent import shell as shell_capability
 from logos_data.cleaning import CleaningError
 from logos_data.objects import DatasetVersion
+from logos_data.params import Params
 from logos_data.runs import add_run
 from logos_data.seal import SealGate
 
@@ -54,6 +58,8 @@ EXPLORATION = "exploration.csv"
 UNAVAILABLE = "sandbox_unavailable"
 NO_CODE = "no_code_investigation"
 NO_CODE_TEXT = "không điều tra được bằng code"
+#: The check of the look a run that read the outcome is.
+RUN_LOOK = "agent_run"
 INSTRUCTIONS = (
     "Your evidence is code you write. Run python3 with pandas, scikit-learn, scipy, statsmodels, "
     "ruptures or cleanlab through exec_command, in /workspace. features.csv holds the table "
@@ -150,9 +156,12 @@ class DataSandbox:
         return object_id(core, self.context.workspace_id)
 
     async def on_run(self, run: ShellRun) -> str:
-        """Record a run of the shell; its id, as the Workspace knows it."""
-        made = await self._work(
-            lambda r: add_run(
+        """Record a run of the shell, and the look at the outcome it is when it read one; its id,
+        as the Workspace knows it."""
+        reads = EXPLORATION in self.tables
+
+        def record(r: WorkspaceRecord) -> Any:
+            made = add_run(
                 r,
                 command=run.command,
                 image=image(),
@@ -161,9 +170,15 @@ class DataSandbox:
                 tables=dict(self.tables),
                 exit_code=run.exit_code,
                 output=run.output,
-                reads_outcome=EXPLORATION in self.tables,
+                reads_outcome=reads,
             )
-        )
+            if reads:
+                cleaning = service.cleaning(r)
+                gate = SealGate(cleaning.frame, cleaning.seal, r)
+                gate.exploration(RUN_LOOK, [cleaning.outcome], based_on=[made.id])
+            return made
+
+        made = await self._work(record)
         return self._id(made.id)
 
     def bind(self, session: Any) -> None:
@@ -172,7 +187,8 @@ class DataSandbox:
     def sandbox(self) -> Sandbox:
         assert self.found is not None
         client, options = self.found
-        guard = shell_guardrail(CellDisclosure(), self.on_run, lambda: self.columns)
+        disclosure = CellDisclosure(min_cell=Params().min_cell)
+        guard = shell_guardrail(disclosure, self.on_run, lambda: self.columns)
         return Sandbox(
             run_config=SandboxRunConfig(client=client, options=options),
             capabilities=[shell_capability(guard, self.bind)],

@@ -199,9 +199,11 @@ def data_toolkit(context) -> list[ToolSpec]:
         title="Duyệt bước {step_id}",
         preview=impact_of,
     )
-    async def data_approve_step(step_id: str) -> Result:
-        """Approve a proposed step once the researcher agrees: a new clean version."""
-        done = await run(lambda r: service.approve(r, step_id, reviewer, None))
+    async def data_approve_step(step_id: str, reason: str = "") -> Result:
+        """Approve a proposed step once the researcher agrees: a new clean version. A step
+        proposed after seeing the outcome needs the researcher's reason. A step that learns from
+        the data never enters the clean version: it is handed on to be fitted in each fold."""
+        done = await run(lambda r: service.approve(r, step_id, reviewer, reason or None))
         learns = int(done["step"]["locality"].get("local") is False)
         refs = [ref("step", step_id)]
         if done["version"]:
@@ -239,9 +241,13 @@ def data_toolkit(context) -> list[ToolSpec]:
         words=["sealed", "exploration_rows", "confirmation_rows"],
         title="Niêm phong theo {method}",
     )
-    async def data_seal(method: str, fraction: float = 0.2) -> Result:
-        """Decide which rows stay aside for confirmation, before any look at the outcome."""
-        done = await run(lambda r: service.seal(r, method, fraction, []))
+    async def data_seal(
+        method: str, fraction: float = 0.2, columns: list[str] | None = None
+    ) -> Result:
+        """Decide which rows stay aside for confirmation, before any look at the outcome.
+        ``columns``: the group column(s) for by_group (rows of one unit stay together), the time
+        column for by_time, the order column for tail_by_order."""
+        done = await run(lambda r: service.seal(r, method, fraction, list(columns or [])))
         sealed = done["seal"]
         return Result(
             {
@@ -368,7 +374,7 @@ def data_toolkit(context) -> list[ToolSpec]:
     )
     async def data_approve_feature(feature_id: str) -> Result:
         """Approve a proposed feature once the researcher agrees."""
-        done = await run(lambda r: service.approve_feature(r, feature_id, by, None))
+        done = await run(lambda r: service.approve_feature(r, feature_id, reviewer, None))
         fold = int(done["constraint"] is not None)
         return Result(
             {"approved": {"n": 1}, "learn_in_fold": {"n": fold}},
@@ -384,7 +390,7 @@ def data_toolkit(context) -> list[ToolSpec]:
     )
     async def data_reject_feature(feature_id: str, reason: str) -> Result:
         """Reject a proposed feature, with why."""
-        await run(lambda r: service.reject_feature(r, feature_id, by, reason))
+        await run(lambda r: service.reject_feature(r, feature_id, reviewer, reason))
         return Result({"rejected": {"n": 1}}, refs=[ref("feature", feature_id)])
 
     @tool(
@@ -417,7 +423,8 @@ def data_toolkit(context) -> list[ToolSpec]:
     )
     async def data_correct(object_id: str, run_id: str) -> Result:
         """Label a pattern or an approved feature "đã hiệu chỉnh" with the run that reports its
-        correction method and its number of tests m."""
+        p values (under p_value): the correction is computed here, over at least every test the
+        record counts since the seal; a method or m the run prints is information only."""
         made = await run(lambda r: service.correct(r, object_id, run_id))
         kind = "feature" if made["type"] == "Feature" else "pattern"
         return Result(

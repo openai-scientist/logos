@@ -7,6 +7,11 @@ Five methods. ``none`` keeps every row for exploration and labels the study expl
 ``by_time`` keeps the latest times aside, never splitting one time between the parts.
 ``by_group`` keeps whole groups aside, so no group has rows on both sides.
 
+One seal per content: the same raw file, the same readable table, or the same rows in another
+order (``rows_sha256``) keep the seal first decided for them (``seal_of``), so reading the file
+again with its rows shuffled draws no new seal. A random seal over a table whose rows repeat a
+unit (``unit_candidates``) leaves rows of one unit on both sides: ``unit_limitation`` says so.
+
 A check that reads the outcome's values asks the gate for rows. With no seal the gate refuses,
 unless the Workspace chose to go without one (``allow_unsealed``): it then gives every row and still
 writes a ``Look``, whose ``seal`` is ``UNSEALED``, so the study can claim no more than exploration.
@@ -20,13 +25,15 @@ import hashlib
 import numpy as np
 import pandas as pd
 
-from logos_data.layers import frame_sha256
-from logos_data.objects import DatasetVersion, Look, Method, Seal
+from logos_data.layers import frame_sha256, rows_sha256
+from logos_data.objects import DatasetVersion, Finding, Limitation, Look, Method, Seal
 from logos_data.record import StudyRecord
 
 METHODS: tuple[Method, ...] = ("none", "random", "tail_by_order", "by_time", "by_group")
 #: The ``seal`` of a ``Look`` taken with no seal decided (the seal was skipped, not yet made).
 UNSEALED = "unsealed"
+#: The limitation of a random seal over rows that repeat a unit.
+UNITS_SPLIT = "random_seal_splits_units"
 
 
 class SealError(ValueError):
@@ -73,6 +80,42 @@ def orderable(values: pd.Series) -> bool:
     except SealError:
         return False
     return True
+
+
+def _seals_content(seal: Seal, raw: str, tier1: str, rows: str) -> bool:
+    return (
+        seal.raw_sha256 == raw
+        or seal.tier1_sha256 == tier1
+        or (bool(seal.rows_sha256) and seal.rows_sha256 == rows)
+    )
+
+
+def seal_of(record: StudyRecord, version: DatasetVersion, frame: pd.DataFrame) -> Seal | None:
+    """The seal first decided for this content: the same raw file, readable table or rows."""
+    rows = rows_sha256(frame)
+    for s in record.items(Seal):
+        if _seals_content(s, version.raw_sha256, version.tier1_sha256, rows):  # type: ignore[arg-type]
+            return s  # type: ignore[return-value]
+    return None
+
+
+def unit_limitation(
+    seal: Seal, findings: list[Finding], version: DatasetVersion
+) -> Limitation | None:
+    """The limitation of a random seal over rows that repeat a unit: rows of one unit end on both
+    sides, so the confirmation part is not independent of the exploration part."""
+    units = sorted({f.columns[0] for f in findings if f.kind == "unit_candidate" and f.columns})
+    if seal.method != "random" or not units:
+        return None
+    return Limitation(
+        kind=UNITS_SPLIT,
+        text=(
+            f"a random seal over rows that repeat a unit ({', '.join(units)}): rows of one unit "
+            "are on both sides; seal by_group on the unit to confirm"
+        ),
+        columns=units,
+        based_on=[version.id, seal.id],
+    )
 
 
 def same_decision(a: Seal, b: Seal) -> bool:
@@ -167,6 +210,7 @@ def decide(
         columns=columns,
         raw_sha256=version.raw_sha256,
         tier1_sha256=version.tier1_sha256,
+        rows_sha256=rows_sha256(frame),
         seed=seed,
         rows=len(frame),
         exploration_rows=int((~confirm).sum()),
@@ -227,7 +271,7 @@ class SealGate:
         recorded = [
             r
             for r in self.record.items(Seal)
-            if r.raw_sha256 == s.raw_sha256 or r.tier1_sha256 == s.tier1_sha256  # type: ignore[attr-defined]
+            if _seals_content(r, s.raw_sha256, s.tier1_sha256, s.rows_sha256)  # type: ignore[arg-type]
         ]
         if not recorded or recorded[0].id != s.id:
             raise SealError("this seal is not the one the study record holds for this content")

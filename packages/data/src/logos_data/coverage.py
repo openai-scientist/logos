@@ -29,7 +29,7 @@ CATALOGUE: dict[str, tuple[str, tuple[str, ...]]] = {
     "unit_errors": ("Sai đơn vị", ()),
     "label_errors": ("Nhãn sai", ("label_issues",)),
     "careless_responding": ("Cẩu thả trong khảo sát", ("careless",)),
-    "leakage": ("Rò rỉ", ()),
+    "leakage": ("Rò rỉ", ("leakage",)),
     "temporal_drift": ("Trôi theo thời gian", ("drift", "change_points")),
     "sorted_by_outcome": ("File sắp theo outcome", ("sorted_by_outcome",)),
     "inconsistency": ("Mâu thuẫn giữa các cột", ("cross_rules",)),
@@ -92,7 +92,12 @@ def coverage(
             entry.update(state="unchecked", reasons=["no_check_in_suite"])
             entries.append(entry)
             continue
-        if outcome is None and kind in ("label_errors", "class_imbalance", "sorted_by_outcome"):
+        if outcome is None and kind in (
+            "label_errors",
+            "class_imbalance",
+            "sorted_by_outcome",
+            "leakage",
+        ):
             entry.update(state="not_applicable", reasons=["no_outcome"])
             entries.append(entry)
             continue

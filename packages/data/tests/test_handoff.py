@@ -133,9 +133,8 @@ def test_a_step_that_learns_from_the_data_asks_to_be_fitted_in_the_fold(tmp_path
     record, version = checked_bank(tmp_path)
     cleaning = Cleaning(record, version)
     step = cleaning.propose("standardize", ["age"], reason="scale", by="ana")
-    cleaning.approve(step.id, "binh")
     learn = _kinds(handoff.handoff(cleaning))["learn_in_fold"]
-    assert learn["columns"] == ["age"] and learn["binding"] is False
+    assert learn["columns"] == ["age"] and learn["binding"] is True
     replacing = cleaning.propose(
         "clip", ["age"], {"upper": 85}, reason="r", by="ana", replaces=step.id
     )
@@ -233,7 +232,6 @@ def test_the_constraints_of_a_branch_come_from_its_own_recipe(tmp_path):
     cleaning = Cleaning(record, version)
     cleaning.branch("exp", reason="try scaling", by="ana")
     step = cleaning.propose("standardize", ["age"], reason="scale", by="ana", branch="exp")
-    cleaning.approve(step.id, "binh")
     assert "learn_in_fold" in _kinds(handoff.handoff(cleaning, "exp"))
     main = handoff.handoff(cleaning, "main")
     assert "learn_in_fold" not in _kinds(main)

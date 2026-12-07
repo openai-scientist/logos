@@ -7,9 +7,11 @@ outcome among them; this module only turns what they return into findings. New c
 stand for a missing value, exact duplicate rows, ranges of very different size, and, through the
 seal's gate, whether the file is sorted by the outcome. After the seal, with an outcome: its
 profile (the share of each class) and its relation with each other column against a noise bar
-from shuffles. Suite 1.1 adds detectors wrapped from libraries (``detectors``): rows far from the
-rest (MCD, isolation forest), change points along the row order (PELT) and careless answers to a
-block of questions (longstring, IRV, Mahalanobis). Every read of the outcome passes ``SealGate``,
+from shuffles; and the leakage check (``_leakage``): for every other column, mostly missing ones
+too, whether holding a value at all goes with the outcome, and how well its values separate the
+outcome, each with an effect size beside its p value. Suite 1.1 adds detectors wrapped from
+libraries (``detectors``): rows far from the rest (MCD, isolation forest), change points along
+the row order (PELT) and careless answers to a block of questions (longstring, IRV, Mahalanobis). Every read of the outcome passes ``SealGate``,
 which refuses before a seal and otherwise gives the exploration rows only and records a ``Look``.
 
 A check that raises is recorded as skipped with the name of the error, never silently dropped."""
@@ -26,6 +28,7 @@ from scipy import stats
 
 from logos_data import detectors, leads
 from logos_data.cross_rules import cross_rule_candidates
+from logos_data.fdr import benjamini_hochberg
 from logos_data.findings import CLEAR, from_found, make, skipped
 from logos_data.masks import MISSING_WORDS
 from logos_data.numeric_anomalies import NINES, extreme_values, suspect_codes
@@ -557,6 +560,155 @@ def _outcome_relation(
     return found
 
 
+# ---- leakage ------------------------------------------------------------------------------------
+
+
+def _effect(name: str, value: float, p_value: float, n: int) -> dict:
+    return {"effect": name, "value": round(float(value), 6), "p_value": float(p_value), "n": n}
+
+
+def _auc(score: np.ndarray, groups: np.ndarray) -> dict | None:
+    """The area under the ROC curve of ``score`` for the ``True`` group (Mann-Whitney U over the
+    product of the group sizes), with the test's two-sided p value."""
+    high, low = score[groups], score[~groups]
+    if len(high) == 0 or len(low) == 0 or np.unique(score).size < 2:
+        return None
+    u, p_value = stats.mannwhitneyu(high, low, alternative="two-sided")
+    return _effect("auc", u / (len(high) * len(low)), p_value, len(score))
+
+
+def _cramers_v(a: pd.Series, b: pd.Series) -> dict | None:
+    """Cramér's V of two sets of classes, with the chi-square test's p value."""
+    table = pd.crosstab(a, b)
+    if min(table.shape) < 2:
+        return None
+    chi2, p_value, _, _ = stats.chi2_contingency(table, correction=False)
+    n = int(table.to_numpy().sum())
+    return _effect("cramers_v", np.sqrt(chi2 / (n * (min(table.shape) - 1))), p_value, n)
+
+
+def _epsilon_squared(values: pd.Series, groups: pd.Series) -> dict | None:
+    """Epsilon squared of numbers across groups, with the Kruskal-Wallis test's p value."""
+    parts = [v.to_numpy(dtype=float) for _, v in values.groupby(groups.to_numpy()) if len(v)]
+    if len(parts) < 2 or values.nunique() < 2:
+        return None
+    h, p_value = stats.kruskal(*parts)
+    n = len(values)
+    return _effect("epsilon_squared", (h - len(parts) + 1) / (n - len(parts)), p_value, n)
+
+
+def _spearman(x: pd.Series, y: pd.Series) -> dict | None:
+    if x.nunique() < 2 or y.nunique() < 2:
+        return None
+    rho, p_value = stats.spearmanr(x, y)
+    return _effect("spearman_rho", rho, p_value, len(x))
+
+
+def _separation(x: pd.Series, is_number: bool, y: pd.Series, kind: str, positive: str | None):
+    """How well ``x`` separates the outcome ``y`` (both on the same rows, filled)."""
+    if kind == "binary":
+        if is_number:
+            return _auc(x.to_numpy(dtype=float), (y == positive).to_numpy())
+        return _cramers_v(x.astype(str), y)
+    if kind == "classes":
+        if is_number:
+            return _epsilon_squared(x.astype(float), y)
+        return _cramers_v(x.astype(str), y)
+    if is_number:
+        return _spearman(x.astype(float), y)
+    return _epsilon_squared(y, x.astype(str))
+
+
+def _leakage(
+    view: View, gate: SealGate, positive: str | None, p: Params, based_on: list[str]
+) -> list[Finding]:
+    """Leakage, on the exploration rows: for every column but the outcome, mostly missing ones
+    too, two tests. ``missing``: whether the column holds a value at all goes with the outcome (a
+    column filled only after the event is missing on the other rows). ``values``: how well its
+    values separate the outcome where it holds one. Each test gives an effect size (the AUC for a
+    two-class outcome, else Cramér's V, epsilon squared or Spearman's rho) and its p value; the
+    Benjamini-Hochberg procedure over every test at ``p.leakage_q`` names the columns found,
+    each a ``leakage_signal``. ``leakage_reference`` holds every column's tests."""
+    candidates = [str(c) for c in view.typed.columns if c != view.outcome]
+    rows = gate.exploration("leakage", [view.outcome, *candidates], 2 * max(1, len(candidates)))
+    target, numeric = _outcome_values(view, rows, p.ordinal_max_levels)
+    held = target.notna()
+    y = target[held]
+    classes = sorted(y.astype(str).unique())
+    if numeric:
+        kind, pos = "numeric", None
+    elif len(classes) == 2:
+        kind = "binary"
+        pos = str(positive) if positive is not None and str(positive) in classes else classes[-1]
+        y = y.astype(str)
+    else:
+        kind, pos = "classes", None
+        y = y.astype(str)
+    tests: dict[str, dict] = {}
+    skipped_: list[dict] = []
+    for name in candidates:
+        cells = view.typed.loc[rows.index, name][held]
+        missing = cells.isna()
+        entry: dict = {"n_missing": int(missing.sum())}
+        if 0 < missing.sum() < len(cells):
+            if kind == "binary":
+                entry["missing"] = _auc(missing.to_numpy(dtype=float), (y == pos).to_numpy())
+            elif kind == "numeric":
+                entry["missing"] = _auc(y.to_numpy(dtype=float), missing.to_numpy())
+            else:
+                entry["missing"] = _cramers_v(missing, y)
+        filled = ~missing
+        is_number = name in view.numeric
+        if name not in view.numeric and name not in view.categorical:
+            entry["values_skipped"] = view.roles.get(name, "unknown")
+        elif filled.sum() < p.min_cell:
+            entry["values_skipped"] = "too_few_rows"
+        else:
+            entry["values"] = _separation(cells[filled], is_number, y[filled], kind, pos)
+            if entry["values"] is None:
+                entry["values_skipped"] = "no_variation"
+        entry = {k: v for k, v in entry.items() if v is not None}
+        if "missing" in entry or "values" in entry:
+            tests[name] = entry
+        else:
+            skipped_.append({"column": name, "reason": entry.get("values_skipped", "constant")})
+    family = [(c, t) for c in tests for t in ("missing", "values") if t in tests[c]]
+    adjusted = benjamini_hochberg([tests[c][t]["p_value"] for c, t in family])
+    for (c, t), a in zip(family, adjusted, strict=True):
+        tests[c][t]["p_adjusted"] = a
+    common = {
+        "params": {"q": p.leakage_q, "outcome_kind": kind, "tests": len(family)},
+        "part": _part(gate),
+        "reads_outcome": True,
+        "based_on": based_on,
+    }
+    found = [
+        make(
+            "leakage",
+            "leakage_signal",
+            [c, view.outcome],
+            counts={"n_rows": int(len(y)), "n_missing": tests[c]["n_missing"]},
+            statistics={t: tests[c][t] for t in ("missing", "values") if t in tests[c]},
+            **common,
+        )
+        for c in sorted(tests)
+        if any(
+            tests[c].get(t, {}).get("p_adjusted", 1.0) <= p.leakage_q for t in ("missing", "values")
+        )
+    ]
+    found.append(
+        make(
+            "leakage",
+            "leakage_reference",
+            [view.outcome],
+            counts={"n_tested": len(tests), "n_found": len(found)},
+            statistics={"columns": tests, "skipped": skipped_},
+            **common,
+        )
+    )
+    return found
+
+
 # ---- the suite ----------------------------------------------------------------------------------
 
 
@@ -603,6 +755,7 @@ def run(
         found += _guarded(
             "outcome_relation", lambda: _outcome_relation(view, gate, p, seed, sealed)
         )
+        found += _guarded("leakage", lambda: _leakage(view, gate, positive, p, sealed))
     # a skip written by the guard carries no data version yet: it is one of this table's
     return [
         f if f.based_on else Finding(**{**f.model_dump(exclude={"id"}), "based_on": based_on})
@@ -610,4 +763,4 @@ def run(
     ]
 
 
-OUTCOME_CHECKS = ("sorted_by_outcome", "outcome_profile", "outcome_relation")
+OUTCOME_CHECKS = ("sorted_by_outcome", "outcome_profile", "outcome_relation", "leakage")

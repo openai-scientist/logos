@@ -50,8 +50,9 @@ ASK = "ask_researcher"
 KINDS = ("fact", "value")
 CLAIM_LOWERED = "claim.lowered"
 #: What "Tôi không biết" writes: the safe default, the lowered claim, the limitation, the question
-#: for the instructor.
+#: for the instructor. A question about some columns lowers only them (``CLAIM_SCOPED``).
 DONT_KNOW_RECORDS = ("ask.safe_default", CLAIM_LOWERED, "ask.limitation", "ask.instructor")
+CLAIM_SCOPED = "claim.scoped"
 DOCUMENT_SOURCE = "catalogue"
 
 
@@ -221,7 +222,9 @@ def agent_toolkit(context) -> list[ToolSpec]:
     )
     async def data_confirm_role(column: str, role: str) -> Result:
         """The role of an important column (the outcome above all), once the researcher agrees."""
-        made = await run(lambda r: confirm_role(service.cleaning(r), column, role, by))
+        made = await run(
+            lambda r: confirm_role(service.cleaning(r), column, role, str(context.user_id))
+        )
         return Result({"confirmed": {"n": 1}}, refs=[ref("columnmeaning", made.id)])
 
     @tool(
@@ -257,11 +260,13 @@ def agent_toolkit(context) -> list[ToolSpec]:
         safe_default: str,
         recommendation: str = "",
         consequence: str = "",
+        columns: list[str] | None = None,
     ) -> Result:
         """Ask the researcher what only they know: a fact only the data's source knows (kind
         fact) or a value or a goal (kind value, with your recommendation and its consequence).
         Answer what you can find yourself; choose methods yourself and explain. "Tôi không biết"
-        is always offered; ``safe_default`` is what applies then."""
+        is always offered; ``safe_default`` is what applies then. ``columns``: the columns the
+        question is about; then not knowing lowers only those columns, not the Workspace."""
         problem = question_problem(
             {"question": question, "kind": kind, "recommendation": recommendation,
              "consequence": consequence, "safe_default": safe_default}
@@ -279,17 +284,27 @@ def agent_toolkit(context) -> list[ToolSpec]:
             question=question,
             safe_default=safe_default,
         )
-        await note(
-            CLAIM_LOWERED,
-            "Hạ mức khẳng định của Workspace xuống khám phá.",
-            question=question,
-            claim="exploratory",
-        )
+        scope = list(columns or [])
+        if scope:
+            await note(
+                CLAIM_SCOPED,
+                f"Unknown: {question}; only {', '.join(scope)} is lowered to exploration.",
+                question=question,
+                claim="exploratory",
+                columns=scope,
+            )
+        else:
+            await note(
+                CLAIM_LOWERED,
+                "Hạ mức khẳng định của Workspace xuống khám phá.",
+                question=question,
+                claim="exploratory",
+            )
 
         def limit(record) -> Any:
             if list(record.items(DatasetVersion)):
                 service.cleaning(record).add_limitation(
-                    "unanswered_question", f"Chưa biết: {question}"
+                    "unanswered_question", f"Chưa biết: {question}", scope
                 )
 
         await run(limit)

@@ -3,11 +3,14 @@
 ``Cleaning`` holds the study record, the data version, its seal and its outcome. A step is
 proposed (with the findings it answers and why), previewed (its measured effect on the
 exploration rows when the content is sealed, and the row-locality signal), then approved or
-rejected by a person. The row-locality test is a signal, not a gate: a step that learns from
-other rows is approved like any other, labelled "học từ dữ liệu" with the part of the data it
-learnt from, and hands the design stage an informational constraint "learn inside the fold"; the
-clean label lists it. Every change of state is a new entry based on the
-one before; nothing is rewritten.
+rejected by a person. Layer 2 learns no parameter from the data: a step that learns from other
+rows (a kind the catalogue knows learns, or one the row-locality test catches) never enters a
+recipe. It is recorded ``in_fold`` and hands the design stage a binding constraint "learn inside
+the fold". Every change of state is a new entry based on the one before; nothing is rewritten.
+
+Cleaning is blind: a step records how many looks at the outcome a person or the agent saw when it
+was proposed (``seen_looks``); one proposed after a look is labelled so, and its review needs a
+reason.
 
 Layer 2 of a branch is layer 1 plus the recipe of the branch: the approved steps in order. Each
 recipe is a ``CleanVersion`` whose identifier is the hash of layer 1's hash, the recipe and the
@@ -52,7 +55,7 @@ from logos_data.params import SUITE_VERSION, Params
 from logos_data.profile import view_of
 from logos_data.rebuild import recipe_sha256, tier1
 from logos_data.record import StudyRecord
-from logos_data.seal import SealGate, confirmation_mask
+from logos_data.seal import SealGate, confirmation_mask, seal_of
 from logos_data.steps import (
     CATALOGUE,
     CODE,
@@ -65,10 +68,12 @@ from logos_data.steps import (
     locality,
     spec,
 )
+from logos_data.suite import OUTCOME_CHECKS
 
 MAIN = "main"
 LEARNS = "học từ dữ liệu"
 LEARNS_FROM_OTHER_ROWS = "learns_from_other_rows"
+AFTER_SEEING = "proposed after seeing the outcome"
 AGENT_CHECK_VERSION = "agent"
 
 
@@ -139,6 +144,12 @@ def _written(value: float) -> str:
     return repr(value) if isinstance(value, float) else str(value)
 
 
+def seen_looks(record: StudyRecord) -> int:
+    """The looks at the outcome a person or the agent chose and saw: every look but the suite's
+    own outcome checks, which code runs at every check whatever anyone wants to see."""
+    return sum(1 for k in record.items(Look) if k.check not in OUTCOME_CHECKS)  # type: ignore[attr-defined]
+
+
 def describe(entry: dict[str, Any]) -> str:
     params = json.dumps(entry.get("params", {}), sort_keys=True, ensure_ascii=False)
     return f"{entry['kind']}({', '.join(entry['columns'])}; {params})"
@@ -165,13 +176,7 @@ class Cleaning:
         self.outcome = outcome if outcome is not None else self._declared_outcome()
         if self.outcome is not None and self.outcome not in self.frame.columns:
             raise CleaningError(f"no column {self.outcome}")
-        sealed = [
-            s
-            for s in record.items(Seal)
-            if s.raw_sha256 == self.version.raw_sha256  # type: ignore[attr-defined]
-            or s.tier1_sha256 == self.version.tier1_sha256  # type: ignore[attr-defined]
-        ]
-        self.seal: Seal | None = sealed[0] if sealed else None  # type: ignore[assignment]
+        self.seal: Seal | None = seal_of(record, self.version, self.frame)
 
     # ---- the tables ------------------------------------------------------------------------
 
@@ -398,10 +403,16 @@ class Cleaning:
         )
         return self._append(finding)  # type: ignore[return-value]
 
-    def add_limitation(self, kind: str, text: str) -> Limitation:
-        """A limit of what was checked on this data version, for the quality card."""
+    def add_limitation(self, kind: str, text: str, columns: list[str] | None = None) -> Limitation:
+        """A limit of what was checked on this data version, for the quality card; ``columns``:
+        the columns it limits, the whole data version when empty."""
+        absent = [c for c in columns or [] if c not in self.frame.columns]
+        if absent:
+            raise CleaningError(f"no column {absent[0]}")
         return self._append(  # type: ignore[return-value]
-            Limitation(kind=kind, text=text, based_on=[self.version.id])
+            Limitation(
+                kind=kind, text=text, columns=list(columns or []), based_on=[self.version.id]
+            )
         )
 
     def limitations(self) -> list[Limitation]:
@@ -571,6 +582,7 @@ class Cleaning:
         answered = self._answered(findings or [], outcome_free_evidence)
         if replaces is not None:
             replaces = self.step(replaces).id
+        learns = CATALOGUE[kind].learns
         step = Step(
             kind=kind,
             step_class=step_class,
@@ -582,9 +594,35 @@ class Cleaning:
             proposed_by=by,
             branch=branch,
             replaces=replaces,
+            state="in_fold" if learns else "proposed",
+            locality=_LEARNS if learns else {},
+            **self._blind(),
             based_on=[self.version.id, head.id, *answered],
         )
-        return self._append(step)  # type: ignore[return-value]
+        self._append(step)
+        if learns:
+            self._fold(step)
+        return step
+
+    def _blind(self) -> dict[str, Any]:
+        looks = seen_looks(self.record)
+        return {"looks": looks, "label": AFTER_SEEING if looks else None}
+
+    def _fold(self, step: Step) -> Constraint:
+        """The binding constraint a step that learns from the data hands on instead of entering
+        layer 2: fit it inside each fold of the design stage."""
+        constraint = Constraint(
+            kind="learn_in_fold",
+            columns=list(step.columns),
+            value={
+                "step": step.kind,
+                "params": step.params,
+                "branch": step.branch,
+                "binding": True,
+            },
+            based_on=[step.id],
+        )
+        return self._append(constraint)  # type: ignore[return-value]
 
     def _answered(self, findings: list[str], outcome_free_evidence: bool) -> list[str]:
         """The findings a step answers, refused when one was rejected or (``outcome_free_evidence``)
@@ -646,6 +684,7 @@ class Cleaning:
         lost = change["rows_dropped"] > 0
         if not columns and not lost:
             raise StepRefused("code_changes_nothing", "the code changes no cell and drops no row")
+        learns = _learns(signal)
         step = Step(
             kind=CODE,
             step_class="rows" if lost else "value",
@@ -656,10 +695,15 @@ class Cleaning:
             proposed_by=by,
             branch=branch,
             replaces=replaces,
-            locality=signal,
+            state="in_fold" if learns else "proposed",
+            locality={**signal, "label": LEARNS} if learns else signal,
+            **self._blind(),
             based_on=[self.version.id, head.id, *answered],
         )
-        return self._append(step)  # type: ignore[return-value]
+        self._append(step)
+        if learns:
+            self._fold(step)
+        return step
 
     def _code_signal(self, step: Step) -> dict[str, Any]:
         recipe = [e for e in self.recipe(step.branch) if e["step"] != step.replaces]
@@ -717,6 +761,10 @@ class Cleaning:
         step = self.step(step_id)
         if step.state != "proposed":
             raise CleaningError(f"this step is {step.state}, not proposed")
+        if step.label == AFTER_SEEING and not (reason or "").strip():
+            raise CleaningError(
+                f"this step was {AFTER_SEEING}: its review needs the reviewer's reason"
+            )
         before = self.exploration(apply_recipe(self.frame, self.recipe(step.branch), self.outcome))
         entry = {
             "kind": step.kind,
@@ -741,7 +789,16 @@ class Cleaning:
             if refused.reason == UNAVAILABLE:  # no sandbox now: nothing was decided
                 raise
             local = {"local": False, "reason": refused.reason, "message": str(refused)}
-        if local["local"] is False and local["reason"] != LEARNS_FROM_OTHER_ROWS:
+        if _learns(local):
+            # layer 2 learns nothing from the data: the step stays out of the recipe and the
+            # design stage must fit it inside each fold
+            folded = _next(
+                step, state="in_fold", reviewer=reviewer, review_reason=reason,
+                locality={**local, "label": LEARNS},
+            )  # fmt: skip
+            self._append(folded)
+            return Review(folded, None, self._fold(folded))
+        if local["local"] is False:
             # the step cannot be applied as asked (a cast that loses cells): refused
             rejected = _next(
                 step,
@@ -752,32 +809,14 @@ class Cleaning:
             )
             self._append(rejected)
             return Review(rejected, None, None)
-        if local["local"] is False:
-            # the test is a signal, not a gate: the step is approved by the person who reviews
-            # it, labelled as learning from the data with the part it learnt from, and the
-            # design stage is told it should learn inside the fold
-            local = {**local, "label": LEARNS, "learned_from": "all"}
         approved = _next(
             step, state="approved", reviewer=reviewer, review_reason=reason, locality=local
         )
         self._append(approved)
         constraint = None
-        if local["local"] is False:
-            constraint = Constraint(
-                kind="learn_in_fold",
-                columns=list(step.columns),
-                value={
-                    "step": step.kind,
-                    "params": step.params,
-                    "learned_from": local["learned_from"],
-                    "binding": False,
-                },
-                based_on=[approved.id],
-            )
-            self._append(constraint)
         if step.replaces is not None:
             old = self.step(step.replaces)
-            if old.branch == step.branch and old.state == "approved":
+            if old.branch == step.branch and old.state in ("approved", "in_fold"):
                 # by the step that replaces it in its reason: a link in based_on would read the
                 # replacing step as an older state of this one
                 replaced = _next(
@@ -875,6 +914,14 @@ class Cleaning:
             "who": who,
         }
         return {"a": a.id, "b": b.id, **answers, "text": _text(a, b, answers)}
+
+
+#: The signal of a kind the catalogue knows learns from the other rows.
+_LEARNS = {"local": False, "reason": LEARNS_FROM_OTHER_ROWS, "known": "catalogue", "label": LEARNS}
+
+
+def _learns(signal: dict[str, Any]) -> bool:
+    return signal.get("local") is False and signal.get("reason") == LEARNS_FROM_OTHER_ROWS
 
 
 def _sides(a: CleanVersion, b: CleanVersion) -> dict[str, str]:

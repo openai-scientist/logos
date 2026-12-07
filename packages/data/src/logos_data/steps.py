@@ -106,13 +106,33 @@ def _numbers(series: pd.Series) -> pd.Series:
 # ---- the catalogue ------------------------------------------------------------------------------
 
 
+#: Why a cell is missing: the kinds of missing value of the design (survey practice).
+MISSING_REASONS = ("not_applicable", "no_answer", "not_measured", "invalid", "unknown")
+
+
+def missing_flag(column: str, reason: str) -> str:
+    """The column ``to_missing`` adds beside ``column``: true where a cell held the code."""
+    return f"{column}__{reason}"
+
+
+def flag_columns(columns: Iterable[Any]) -> set[str]:
+    """The columns of a table that are flags ``to_missing`` wrote beside another of its columns."""
+    names = {str(c) for c in columns}
+    return {f"{c}__{r}" for c in names for r in MISSING_REASONS if f"{c}__{r}" in names}
+
+
 def _to_missing(frame: pd.DataFrame, columns: list[str], params: Mapping[str, Any]) -> pd.DataFrame:
-    """Cells equal to one of ``values`` become missing."""
+    """Cells equal to the code in ``values`` (one per step) become missing, for ``reason`` (one of
+    ``MISSING_REASONS``). A flag beside each column (``missing_flag``) is true where the cell held
+    the code, so no information is lost: the cell, its flag and the code give back layer 1."""
     codes = {cell_key(v) for v in params["values"]}
     out = frame.copy()
     for name in columns:
         hit = frame[name].map(cell_key).isin(codes).to_numpy()
         out[name] = frame[name].mask(hit)
+        out[missing_flag(name, params["reason"])] = pd.Series(
+            hit, index=frame.index, dtype="boolean"
+        )
     return out
 
 
@@ -245,7 +265,7 @@ class Kind:
 
 
 CATALOGUE: dict[str, Kind] = {
-    "to_missing": Kind(_to_missing, "value", ("values",)),
+    "to_missing": Kind(_to_missing, "value", ("values", "reason")),
     "flag_value": Kind(_flag_value, "value", ("value", "flag")),
     "map_values": Kind(_map_values, "value", ("mapping",), on_outcome=True),
     "cast": Kind(_cast, "format", ("to",), on_outcome=True),
@@ -286,6 +306,22 @@ def spec(
         raise StepRefused("no_column", f"no column {absent[0]}")
     if kind == "flag_value" and (len(columns) != 1 or params["flag"] in frame_columns):
         raise StepRefused("bad_flag", "flag_value takes one column and a new column name")
+    if kind == "to_missing":
+        if not isinstance(params["values"], list) or len(params["values"]) != 1:
+            raise StepRefused(
+                "one_code_per_step",
+                "to_missing takes one code per step, so its flag says which code a cell held",
+            )
+        if params["reason"] not in MISSING_REASONS:
+            raise StepRefused(
+                "bad_missing_reason",
+                f"to_missing needs a reason, one of {', '.join(MISSING_REASONS)}",
+            )
+        taken = [c for c in columns if missing_flag(c, params["reason"]) in frame_columns]
+        if taken:
+            raise StepRefused(
+                "bad_flag", f"{missing_flag(taken[0], params['reason'])} is a column already"
+            )
     outcome_rule(kind, columns, params, outcome, derived_from or [])
     step_class: StepClass = (
         "outcome" if outcome is not None and outcome in columns else (entry.step_class)
