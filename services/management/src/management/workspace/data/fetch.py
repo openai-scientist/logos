@@ -36,6 +36,9 @@ from management.connections.connectors.network_guard import Resolver, resolve_pu
 #: Platform's OpenML import hosts and UCI's.
 DEFAULT_HOSTS = (*sorted(IMPORT_HOSTS["openml"]), "archive.ics.uci.edu")
 OPENML_CSV = "https://www.openml.org/data/get_csv/{file_id}"
+#: The page of a UCI dataset (it redirects to its name). OpenML's page is drawn by a script and
+#: holds no text; its whole description comes with the metadata (``openml_described``).
+UCI_PAGE = "https://archive.ics.uci.edu/dataset/{id}"
 MAX_REDIRECTS = 3
 SECONDS = 60.0
 
@@ -293,6 +296,16 @@ async def uci_candidate(fetcher: Fetcher, dataset_id: str) -> tuple[Candidate, s
         column_types=types,
     )
     return candidate, description
+
+
+async def description_page(fetcher: Fetcher, candidate: Candidate) -> Fetched | None:
+    """The HTML page that describes the dataset, or None when the catalogue has none to give."""
+    if candidate.source != "uci":
+        return None
+    try:
+        return await fetcher.get(UCI_PAGE.format(id=candidate.id))
+    except (FetchRefused, httpx.HTTPError):
+        return None
 
 
 def ambiguous(candidates: Iterable[Candidate], chosen: Candidate) -> bool:

@@ -4,6 +4,7 @@ never a row of data."""
 
 from __future__ import annotations
 
+import hashlib
 import tempfile
 from pathlib import Path
 from typing import Any
@@ -13,9 +14,21 @@ from logos_data import charts
 from logos_data import eda as eda_core
 from logos_data import handoff as handoff_core
 from logos_data.cleaning import Cleaning, CleaningError
-from logos_data.context import context_of, correct_context, settle_context
+from logos_data.context import UNKNOWN, context_of, correct_context, settle_context
 from logos_data.coverage import CATALOGUE
-from logos_data.dictionary import confirm_role, label, meanings
+from logos_data.dictionary import (
+    add_document,
+    add_extract,
+    confirm_role,
+    document,
+    explains,
+    extract_text,
+    extracts,
+    label,
+    meanings,
+    read_passage,
+    search_document,
+)
 from logos_data.explore import Exploration, shown
 from logos_data.multiverse import multiverse as run_multiverse
 from logos_data.numbers import unknown
@@ -42,6 +55,9 @@ from management.workspace import objects
 from management.workspace.data.store import SOURCE_PREFIX, WorkspaceRecord, core_id, object_id
 from management.workspace.models import StudyRecord, Workspace
 from management.workspace.record import append_record, study_writes
+
+#: The source of a document the researcher uploaded.
+UPLOAD_SOURCE = "upload"
 
 
 def dump(item: Stored | None) -> dict[str, Any] | None:
@@ -163,10 +179,15 @@ def findings(record: WorkspaceRecord) -> list[dict[str, Any]]:
     work = cleaning(record)
     shown = handoff_core.outcome_open(work)
     return [
-        dump(f)  # type: ignore[misc]
-        for f in work.findings()
-        if shown or f.kind != "outcome_association"
+        _documented(record, f) for f in work.findings() if shown or f.kind != "outcome_association"
     ]
+
+
+def _documented(record: WorkspaceRecord, finding: Finding) -> dict[str, Any]:
+    """The finding, with what the documents say its code stands for, if they do."""
+    item = dump(finding)
+    said = [dump(e) for e in extracts(record) if explains(e, finding)]
+    return {**item, "documented": said} if said else item  # type: ignore[dict-item,return-value]
 
 
 def findings_of(record: WorkspaceRecord, source: str) -> list[dict[str, Any]]:
@@ -177,7 +198,7 @@ def findings_of(record: WorkspaceRecord, source: str) -> list[dict[str, Any]]:
     for f in work.findings():
         if f.source != source:
             continue
-        item = dump(f)
+        item = _documented(record, f)
         if source != "library" or f.version > 1:
             item["history"] = [dump(v) for v in work.history(f.id)]  # type: ignore[index]
         out.append(item)  # type: ignore[arg-type]
@@ -195,11 +216,99 @@ def dictionary(record: WorkspaceRecord) -> dict[str, Any]:
     work = cleaning(record)
     return {
         "columns": [{**dump(m), "label": label(m)} for m in meanings(work)],  # type: ignore[dict-item]
-        "documents": [
-            {"name": d.name, "sha256": d.sha256, "source": d.source, "characters": len(d.text)}
-            for d in record.items(Document)  # type: ignore[attr-defined]
-        ],
+        "documents": [_document(d) for d in record.items(Document)],  # type: ignore[arg-type]
+        "extracts": [dump(e) for e in extracts(record)],
     }
+
+
+def _document(d: Document) -> dict[str, Any]:
+    return {
+        "name": d.name,
+        "sha256": d.sha256,
+        "source": d.source,
+        "characters": len(d.text),
+        "file_sha256": d.file_sha256,
+    }
+
+
+# ---- source documents ------------------------------------------------------------------------
+
+
+def upload_document(record: WorkspaceRecord, filename: str, data: bytes) -> dict[str, Any]:
+    """Keep the text of a file the researcher gave, with the hash of the file."""
+    text = extract_text(filename, data)
+    file_sha256 = hashlib.sha256(data).hexdigest()
+    return _document(add_document(record, filename, text, UPLOAD_SOURCE, file_sha256))
+
+
+def _held(record: WorkspaceRecord, sha256: str) -> tuple[Document, Any]:
+    """The document, and the table its lines are checked against (None before any data)."""
+    doc = document(record, sha256)
+    if doc is None:
+        raise CleaningError(f"no document {sha256} in the study record")
+    has_data = any(record.items(DatasetVersion))
+    return doc, cleaning(record).frame if has_data else None
+
+
+def read_document(record: WorkspaceRecord, sha256: str, start: int, length: int) -> dict[str, Any]:
+    doc, frame = _held(record, sha256)
+    text, start, end, withheld = read_passage(doc, start, length, frame, params_of(record))
+    return {"text": text, "start": start, "end": end, "total": len(doc.text), "withheld": withheld}
+
+
+def find_in_document(record: WorkspaceRecord, sha256: str, query: str) -> dict[str, Any]:
+    doc, frame = _held(record, sha256)
+    passages, matches, withheld = search_document(doc, query, frame, params_of(record))
+    return {"passages": passages, "matches": matches, "withheld": withheld}
+
+
+def extract_from_document(record: WorkspaceRecord, by: str, **asked: Any) -> dict[str, Any]:
+    """Keep one thing a document says. ``findings``: the code findings it explains.
+    ``context``: a new version of the data context when a sampling or collection entry filled a
+    question the agent had left unknown (``mark_stale_after_context`` follows), else None."""
+    work = cleaning(record) if any(record.items(DatasetVersion)) else None
+    made, meant = add_extract(record, work, by=by, **asked)
+    explained = [] if work is None else [f.id for f in work.findings() if explains(made, f)]
+    return {
+        "extract": dump(made),
+        "meanings": [m.id for m in meant],
+        "sourced": sum(m.sourced for m in meant),
+        "findings": explained,
+        "context": _fill_context(record, by),
+    }
+
+
+def _from_documents(
+    record: WorkspaceRecord, datasheet: dict[str, Any], evidence: list[dict[str, Any]]
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """The datasheet with the documents' words on sampling and collection where nothing else is
+    said, and the quotes added to the evidence."""
+    sheet, held = dict(datasheet), list(evidence)
+    for item in extracts(record):
+        if item.kind in ("sampling", "collection") and sheet.get(item.kind) in (None, "", UNKNOWN):
+            sheet[item.kind] = item.content
+            held.append({"ref": item.document, "quote": item.quote})
+    return sheet, held
+
+
+def _fill_context(record: WorkspaceRecord, by: str) -> dict[str, Any] | None:
+    before = context_of(record)
+    # a context a person corrected is theirs
+    if before is None or not before.by.startswith("agent:"):
+        return None
+    sheet, _ = _from_documents(record, before.datasheet, [])
+    if sheet == before.datasheet:
+        return None
+    return settle_data_context(
+        record,
+        by,
+        domain=before.domain,
+        certainty=before.certainty,
+        evidence=list(before.evidence),
+        alternatives=list(before.alternatives),
+        datasheet=dict(before.datasheet),
+        reason="a source document says how the rows were sampled or collected",
+    )
 
 
 def confirm(record: WorkspaceRecord, column: str, role: str, by: str) -> dict[str, Any]:
@@ -431,7 +540,10 @@ def settle_data_context(record: WorkspaceRecord, by: str, **asked: Any) -> dict[
     evidence = [
         {**e, "ref": core_id(str(e.get("ref") or ""))} for e in asked.pop("evidence", []) or []
     ]
-    made = settle_context(record, evidence=evidence, by=by, **asked)
+    sheet = asked.pop("datasheet", None) or {}
+    if evidence:  # a context without evidence of its own is still refused
+        sheet, evidence = _from_documents(record, sheet, evidence)
+    made = settle_context(record, evidence=evidence, datasheet=sheet, by=by, **asked)
     return {"context": dump(made), "replaced": None if before is None else before.id}
 
 
@@ -531,7 +643,12 @@ def chart(record: WorkspaceRecord, run_id: str, spec: dict[str, Any]) -> dict[st
 
 
 def timing_questions(record: WorkspaceRecord) -> list[dict[str, Any]]:
-    return handoff_core.timing_questions(cleaning(record), gated=True)
+    """The questions, each with what the documents say about when its column is known."""
+    said = [e for e in extracts(record) if e.kind == "timing"]
+    return [
+        {**q, "hints": [dump(e) for e in said if q["column"] in e.columns]}
+        for q in handoff_core.timing_questions(cleaning(record), gated=True)
+    ]
 
 
 def answer_timing(

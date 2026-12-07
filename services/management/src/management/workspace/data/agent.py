@@ -30,8 +30,9 @@ from typing import Any, Literal
 from uuid import UUID, uuid4
 
 from logos_agent import DONT_KNOW, Refused, Result, ToolSpec, answer_of, tool
+from logos_data.cleaning import CleaningError
 from logos_data.context import add_range_check
-from logos_data.dictionary import add_document, confirm_role, propose_meaning
+from logos_data.dictionary import add_document, confirm_role, extract_text, propose_meaning
 from logos_data.findings import SKILLS
 from logos_data.objects import DatasetVersion, Document
 from sqlalchemy import select
@@ -249,13 +250,101 @@ def agent_toolkit(context) -> list[ToolSpec]:
         title="Đọc danh sách tài liệu nguồn",
     )
     async def data_documents() -> Result:
-        """The source documents of the dictionary: name and sha256 (quote them by sha256)."""
+        """The source documents of the dictionary: name and sha256 (quote them by sha256). Read
+        them (data_search_document, data_read_document) and keep what they say with
+        data_extract_from_document before you propose meanings or ask what they answer. When
+        there is none, ask the researcher once, in plain words (ask_researcher), whether they have
+        a file that describes the data, which they can upload; then go on either way."""
         docs = await run(lambda r: [d for d in r.items(Document)])
         group = {d.sha256: {"n": len(d.text), "label": d.name} for d in docs}
         return Result(
             {"documents": group},
             words=[*group, *(d.name for d in docs)],
         )
+
+    @tool(
+        reads_outcome=False,
+        changes_data=False,
+        decision=False,
+        words=["text", "start", "end", "total", "withheld"],
+        title="Read a source document from {start}",
+    )
+    async def data_read_document(sha256: str, start: int = 0, length: int = 0) -> Result:
+        """The text of a source document from character ``start`` (``end`` says where to go on,
+        ``total`` how long it is; length 0 reads as much as one call gives). A line that holds a
+        row of the data is withheld."""
+        got = await run(lambda r: service.read_document(r, sha256, start, length))
+        position = {k: str(got[k]) for k in ("start", "end", "total")}
+        return Result(
+            {"text": got["text"], **position, "withheld": {"n": got["withheld"]}},
+            words=[got["text"], *position.values()],
+        )
+
+    @tool(
+        reads_outcome=False,
+        changes_data=False,
+        decision=False,
+        words=["matches", "passages", "withheld"],
+        title="Search a source document for {query}",
+    )
+    async def data_search_document(sha256: str, query: str) -> Result:
+        """The passages of a source document around a phrase, each under its position (read
+        more there with data_read_document). A line that holds a row of the data is withheld."""
+        got = await run(lambda r: service.find_in_document(r, sha256, query))
+        group = {str(at): {"n": len(text), "label": text} for at, text in got["passages"]}
+        return Result(
+            {"matches": {"n": got["matches"]}, "passages": group,
+             "withheld": {"n": got["withheld"]}},
+            words=[*group, *(cell["label"] for cell in group.values())],
+        )  # fmt: skip
+
+    @tool(
+        reads_outcome=False,
+        changes_data=False,
+        decision=False,
+        words=["extracted", "sourced", "findings"],
+        title="Record what a document says ({kind})",
+    )
+    async def data_extract_from_document(
+        sha256: str,
+        kind: Literal[
+            "column_meaning", "unit", "code", "timing", "sampling", "collection", "other"
+        ],
+        content: str,
+        quote: str,
+        columns: list[str] | None = None,
+        role: str = "",
+        unit: str = "",
+        code: str = "",
+    ) -> Result:
+        """Keep one thing a source document says, quoting it word for word (a quote not in the
+        document is refused). column_meaning (with columns and role, unit if it has one) goes into
+        the column dictionary as sourced. code (with the column and the value, such as 999) says
+        what a special value stands for and attaches to its finding: classify with it. timing says
+        when a column is known (settle it yourself, and ask the researcher in plain words only
+        when the documents leave it open). sampling and collection go into the data context."""
+        made = await run(
+            lambda r: service.extract_from_document(
+                r, by, document_sha256=sha256, kind=kind, content=content, quote=quote,
+                columns=columns or [], role=role or None, unit=unit or None, code=code or None,
+            )
+        )  # fmt: skip
+        if made["context"] is not None:
+            await service.mark_stale_after_context(
+                context.app_state,
+                context.workspace_id,
+                made["context"]["context"],
+                made["context"]["replaced"],
+            )
+        return Result(
+            {"extracted": {"n": 1}, "sourced": {"n": made["sourced"]},
+             "findings": {"n": len(made["findings"])}},
+            refs=[
+                ref("documentextract", made["extract"]["id"]),
+                *(ref("columnmeaning", m) for m in made["meanings"]),
+                *(ref("finding", f) for f in made["findings"]),
+            ],
+        )  # fmt: skip
 
     # ---- the question -----------------------------------------------------------------------
 
@@ -546,8 +635,9 @@ def agent_toolkit(context) -> list[ToolSpec]:
         version_id, data, filename = await _take_in(
             context, found, got, data, filename, chosen_table=table
         )
+        page = await fetch.description_page(getter, found)
         checks = await run(
-            lambda r: _checked(r, data, filename, str(version_id), found, description)
+            lambda r: _checked(r, data, filename, str(version_id), found, description, page)
         )
         return Result(
             {"taken_in": {"n": 1}, "rows": {"n": checks["rows"]},
@@ -716,6 +806,9 @@ def agent_toolkit(context) -> list[ToolSpec]:
         data_propose_meaning,
         data_confirm_role,
         data_documents,
+        data_read_document,
+        data_search_document,
+        data_extract_from_document,
         ask_researcher,
         data_add_chart,
         data_outcome_chart,
@@ -725,12 +818,18 @@ def agent_toolkit(context) -> list[ToolSpec]:
     ]
 
 
-def _checked(record, data, filename, version_id, found, description) -> dict[str, Any]:
+def _checked(record, data, filename, version_id, found, description, page) -> dict[str, Any]:
     checked = service.run_checks(
         record, data, filename, version_id, outcome=found.target, positive=None
     )
     if description:
         add_document(record, f"{found.key} description", description, DOCUMENT_SOURCE)
+    if page is not None:
+        try:
+            text = extract_text("page.html", page.data)
+            add_document(record, f"{found.key} page", text, DOCUMENT_SOURCE, page.sha256)
+        except CleaningError:
+            pass  # a page without text, or too long to keep: the data are taken in all the same
     latest = service.latest(record)
     return {"rows": latest.rows, "findings": checked["findings"]}
 

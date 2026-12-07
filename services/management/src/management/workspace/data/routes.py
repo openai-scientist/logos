@@ -13,7 +13,7 @@ from __future__ import annotations
 from typing import Any, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, File, Request, UploadFile
 from logos_agent import read_skills
 from pydantic import BaseModel, Field
 from sqlalchemy import select
@@ -337,6 +337,32 @@ async def confirm_column(
         await _run(
             request, workspace, principal, lambda r: service.confirm(r, column, body.role, by)
         )
+    )
+
+
+@router.post("/documents", response_model=ApiResponse[dict[str, Any]], status_code=201)
+async def upload_document(
+    project_id: UUID,
+    workspace_id: UUID,
+    request: Request,
+    file: UploadFile = File(description="A TXT, Markdown, HTML or PDF file describing the data"),
+    principal: Principal = Depends(require_active_csrf),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[dict[str, Any]]:
+    """Keep a file that describes the data (a data dictionary, a codebook, a paper) as a source
+    document: its text and the hash of the file, in the Study Record under who uploaded it. The
+    size limit is the Workspace's ``document_max_bytes``; a scanned PDF has no text and is
+    refused."""
+    workspace = await _data_workspace(db, principal, project_id, workspace_id, write=True)
+    await db.commit()
+    limits = await _run(request, workspace, principal, service.params)
+    most = limits["params"]["document_max_bytes"]
+    data = await file.read(most + 1)
+    if len(data) > most:
+        raise APIError(413, "FILE_TOO_LARGE", f"A document is at most {most} bytes")
+    name = (file.filename or "document").replace("\\", "/").rsplit("/", 1)[-1][-200:]
+    return ok(
+        await _run(request, workspace, principal, lambda r: service.upload_document(r, name, data))
     )
 
 
