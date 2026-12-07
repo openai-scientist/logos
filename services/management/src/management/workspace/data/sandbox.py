@@ -14,6 +14,10 @@ Docker or the image, the shell is a tool that answers ``sandbox_unavailable``, r
 and puts "không điều tra được bằng code" on the quality card; code never runs outside the
 sandbox.
 
+The sandbox starts only once the outcome of the data version is declared, or declared to be none:
+before, a table without its outcome cannot be made, and ``exec_command`` refuses and says how to
+declare it.
+
 ``app.state.workspace_sandbox`` (tests) replaces how the client is made: a callable returning
 ``(client, options)``, or None for no sandbox.
 """
@@ -27,6 +31,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+import pandas as pd
 from agents.sandbox import Manifest, SandboxRunConfig
 from agents.sandbox.entries import File
 from logos_agent import (
@@ -58,6 +63,10 @@ EXPLORATION = "exploration.csv"
 UNAVAILABLE = "sandbox_unavailable"
 NO_CODE = "no_code_investigation"
 NO_CODE_TEXT = "không điều tra được bằng code"
+UNDECLARED = (
+    "the outcome is not declared: code would read it. Ask the researcher, then declare it "
+    "(data_confirm_role with role outcome) or declare there is none (data_declare_no_outcome)"
+)
 #: The check of the look a run that read the outcome is.
 RUN_LOOK = "agent_run"
 INSTRUCTIONS = (
@@ -107,10 +116,26 @@ def _sha(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+def levels(frame, min_cell: int) -> list[str]:
+    """The text levels of the table's columns that at least ``min_cell`` rows hold: a code to
+    clean (``unknown``, ``Male `` beside ``male``) the agent may name, as it names a column. A
+    rarer level may be one row's own value and stays withheld."""
+    out: set[str] = set()
+    for name in frame.columns:
+        cells = frame[name]
+        if pd.api.types.is_numeric_dtype(cells) or pd.api.types.is_datetime64_any_dtype(cells):
+            continue
+        tally = cells.dropna().map(str).value_counts()
+        out.update(str(v) for v, n in tally.items() if n >= min_cell)
+    return sorted(out)
+
+
 def features(record: WorkspaceRecord) -> dict[str, Any]:
-    """The table the sandbox starts with, without the outcome; empty with no data version."""
+    """The table the sandbox starts with, without the outcome; empty with no data version. The
+    words a result may hold: the column names and the levels at least ``Params.min_cell`` rows
+    hold."""
     if not list(record.items(DatasetVersion)):
-        return {"version": None, "files": {}, "columns": []}
+        return {"version": None, "files": {}, "columns": [], "declared": True}
     cleaning = service.cleaning(record)
     frame = cleaning.frame
     if cleaning.outcome is not None:
@@ -118,8 +143,12 @@ def features(record: WorkspaceRecord) -> dict[str, Any]:
     return {
         "version": cleaning.version.id,
         "files": {FEATURES: _csv(frame)},
-        "columns": [str(c) for c in cleaning.frame.columns],
+        "columns": [
+            *(str(c) for c in cleaning.frame.columns),
+            *levels(frame, Params().min_cell),
+        ],
         "outcome": cleaning.outcome,
+        "declared": cleaning.declared(),
     }
 
 
@@ -131,6 +160,7 @@ class DataSandbox:
     files: dict[str, bytes]
     columns: list[str]
     outcome: str | None = None
+    declared: bool = True
     session: Any = field(default=None, repr=False)
     tables: dict[str, str] = field(default_factory=dict)
 
@@ -196,7 +226,23 @@ class DataSandbox:
         )
 
     def tools(self) -> list[ToolSpec]:
+        if not self.declared:
+            return [self._undeclared()]
         return [self._load_outcome()] if self.available else [self._unavailable()]
+
+    def _undeclared(self) -> ToolSpec:
+        @tool(
+            reads_outcome=False,
+            changes_data=False,
+            decision=False,
+            title="Chạy code (chưa khai báo outcome)",
+            name="exec_command",
+        )
+        async def exec_command(cmd: str) -> Result:
+            """Run a shell command in the sandbox."""
+            raise Refused(UNDECLARED)
+
+        return exec_command
 
     def _load_outcome(self) -> ToolSpec:
         @tool(
@@ -267,9 +313,11 @@ async def data_sandbox(context) -> DataSandbox:
         features,
         Actor("agent", context.user_id, f"{context.role}:{context.model}"),
     )
+    declared = loaded.get("declared", True)
     return DataSandbox(
         context=context,
-        found=client_and_options(context.app_state),
+        found=client_and_options(context.app_state) if declared else None,
+        declared=declared,
         version=loaded["version"],
         files=loaded["files"],
         columns=loaded["columns"],

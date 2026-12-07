@@ -126,6 +126,7 @@ STATES = {
     "approved": "đã duyệt",
     "rejected": "bị từ chối",
     "superseded": "bị thay thế",
+    "in_fold": "handed to the fold",
 }
 
 
@@ -187,8 +188,11 @@ def _place(item: Stored, lives: dict[str, _Life]) -> tuple[str, _Life, _Life | N
         return "create", _Life(kind, item.id, 1, "committed", None), None
     earlier = [b for b in item.based_on if b in lives and lives[b].kind == kind]
     if not earlier:
-        first = "committed" if isinstance(item, Pattern) else status
+        # a step that learns is recorded in the fold at once: a fact, nothing waits on it
+        first = "committed" if isinstance(item, Pattern) or status == "in_fold" else status
         return "create", _Life(kind, item.id, 1, first, claim), None
+    if status == "in_fold":
+        status = "approved"  # a person's review sent it to the fold instead of layer 2
     before = lives[earlier[-1]]
     if claim != before.claim:
         return "version", _Life(kind, before.root, before.version + 1, "committed", claim), before

@@ -187,7 +187,8 @@ async def test_what_the_critic_proposes_is_proposed_by_the_critic(harness: Harne
         s, ws, base = await _prepared(harness, client, critic=True)
         critic = ScriptedModel([
             [function_call("data_propose_step", {
-                "kind": "to_missing", "columns": ["pdays"], "params_json": '{"values": [999]}',
+                "kind": "to_missing", "columns": ["pdays"],
+                "params_json": '{"values": [999], "reason": "not_applicable"}',
                 "reason": "999 là mã", "alternative": "flag_value", "why_not": "đơn giản hơn"},
                 call_id="c1")],
             [assistant_message("Tôi đề xuất đọc 999 là thiếu.")],
@@ -236,7 +237,8 @@ async def test_the_nine_phases_reach_the_handoff_in_every_mode(harness: Harness,
             assert answer.status_code == 200, answer.text
         nines = next(f for f in found if f["kind"] == "end_code" and f["columns"] == ["pdays"])
         await _say(harness, client, s, ws, sess, function_call("data_propose_step", {
-            "kind": "to_missing", "columns": ["pdays"], "params_json": '{"values": [999]}',
+            "kind": "to_missing", "columns": ["pdays"],
+            "params_json": '{"values": [999], "reason": "not_applicable"}',
             "findings": [nines["id"]], "reason": "999 là mã chưa liên lạc",
             "alternative": "flag_value", "why_not": "không cần cờ"}, call_id="p1"))  # fmt: skip
         step = next(x for x in (await client.get(f"{base}/steps")).json()["data"]

@@ -28,7 +28,7 @@ import pandas as pd
 from jsonschema import Draft202012Validator
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
-from logos_data.cleaning import MAIN, Cleaning, CleaningError
+from logos_data.cleaning import LATE_OUTCOME, MAIN, Cleaning, CleaningError
 from logos_data.eda import OUTCOME_LOOK
 from logos_data.explore import Exploration
 from logos_data.layers import frame_sha256
@@ -47,6 +47,7 @@ from logos_data.objects import (
 )
 from logos_data.seal import UNITS_SPLIT, UNSEALED
 from logos_data.steps import apply_recipe
+from logos_data.suite import strengths
 
 HANDOFF_VERSION = "1.2"  # 1.1: candidate_questions; 1.2: readiness.scoped
 SCHEMA_ID = f"https://logos.local/schemas/data-handoff/{HANDOFF_VERSION}.json"
@@ -305,13 +306,6 @@ def _answered(answer: TimingAnswer) -> dict[str, Any]:
 RELATED = ("outcome_association", "leakage_signal")
 
 
-def _strength(finding: Finding) -> float:
-    """The smallest p value a finding relating a column to the outcome gives."""
-    s = finding.statistics
-    found = [s.get("p_value")] + [s.get(t, {}).get("p_adjusted") for t in ("missing", "values")]
-    return min([float(p) for p in found if isinstance(p, int | float)] or [1.0])
-
-
 def _why(column: str, outcome: str | None, related: list[Finding]) -> str:
     asked = (
         f"every column is asked whether it is known before {outcome or 'the outcome'}: a column "
@@ -334,22 +328,18 @@ def _why(column: str, outcome: str | None, related: list[Finding]) -> str:
 
 def timing_questions(cleaning: Cleaning, *, gated: bool = False) -> list[dict[str, Any]]:
     """For every column but the outcome, whatever its p value: is it known before the outcome?
-    The columns the leakage check or the relation check found come first, the strongest first,
-    then the others in the table's order. Each with its answer once given. ``gated``: until
-    ``outcome_open``, only how many questions wait, one entry each with no column, no p value and
-    no finding."""
+    They come in the order of the largest effect size the leakage check measured for each (an
+    AUC or Cramér's V, never a p value), then the table's order. Each with its answer once
+    given. ``gated``: until ``outcome_open``, only how many questions wait, one entry each with no
+    column, no p value and no finding."""
     by_column: dict[str, list[Finding]] = {}
     for f in cleaning.findings():
         if f.kind in RELATED and f.columns and f.columns[0] != cleaning.outcome:
             by_column.setdefault(f.columns[0], []).append(f)
     names = [str(c) for c in cleaning.frame.columns if c != cleaning.outcome]
     order = {c: i for i, c in enumerate(names)}
-    names.sort(
-        key=lambda c: (
-            min((_strength(f) for f in by_column.get(c, [])), default=2.0),
-            order[c],
-        )
-    )
+    size = strengths(cleaning.findings())
+    names.sort(key=lambda c: (-size.get(c, 0.0), order[c]))
     given = answers(cleaning)
     if gated and not outcome_open(cleaning):
         waiting = [c for c in names if c not in given]
@@ -538,6 +528,7 @@ def readiness(cleaning: Cleaning, version: CleanVersion) -> dict[str, Any]:
     ]
     checked_leakage = any(f.kind != "skipped" for f in leakage)
     units_split = [x for x in cleaning.limitations() if x.kind == UNITS_SPLIT]
+    late = [x for x in cleaning.limitations() if x.kind == LATE_OUTCOME]
     if checked_outcome:
         outcome_why = (
             "the relation to the outcome was checked after the seal"
@@ -578,6 +569,13 @@ def readiness(cleaning: Cleaning, version: CleanVersion) -> dict[str, Any]:
                     "name": "outcome_checked",
                     "holds": checked_outcome,
                     "why": outcome_why,
+                },
+                {
+                    "name": "outcome_declared_first",
+                    "holds": not late,
+                    "why": late[0].text
+                    if late
+                    else "no code read the outcome before it was declared",
                 },
                 {
                     "name": "leakage_checked",

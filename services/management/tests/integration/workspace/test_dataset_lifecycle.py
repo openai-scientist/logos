@@ -300,7 +300,13 @@ async def test_each_change_of_a_step_is_a_new_revision_and_revisions_outlive_the
         intake = await _intake(client, s, await _upload(client, s, SCORES, "Scores"))
         ws = await _opened(client, s, intake["id"])
         two = await _step(
-            client, s, ws, 1, kind="to_missing", columns=["score"], params={"values": [20]}
+            client,
+            s,
+            ws,
+            1,
+            kind="to_missing",
+            columns=["score"],
+            params={"values": [20], "reason": "not_applicable"},
         )
         three = await _approve(client, s, ws, two)
         removed = await client.delete(
@@ -364,7 +370,13 @@ async def test_publishing_twice_gives_a_two_level_lineage_and_supersedes_the_old
         intake = await _intake(client, s, dataset)
         first_ws = await _opened(client, s, intake["id"], "prepare_for_others", name="First")
         revision = await _step(
-            client, s, first_ws, 1, kind="to_missing", columns=["score"], params={"values": [20]}
+            client,
+            s,
+            first_ws,
+            1,
+            kind="to_missing",
+            columns=["score"],
+            params={"values": [20], "reason": "not_applicable"},
         )
         revision = await _approve(client, s, first_ws, revision)
         first = await _published(client, s, first_ws, revision["number"])
@@ -419,7 +431,13 @@ async def test_a_step_waiting_for_review_refuses_the_publication(harness: Harnes
         intake = await _intake(client, s, await _upload(client, s, SCORES, "Scores"))
         ws = await _opened(client, s, intake["id"])
         revision = await _step(
-            client, s, ws, 1, kind="to_missing", columns=["score"], params={"values": [20]}
+            client,
+            s,
+            ws,
+            1,
+            kind="to_missing",
+            columns=["score"],
+            params={"values": [20], "reason": "not_applicable"},
         )
         assert _blocked(await _publish(client, s, ws, revision["number"])) == {"unapproved_steps"}
         preview = await client.get(

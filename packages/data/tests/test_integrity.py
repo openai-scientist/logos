@@ -16,7 +16,14 @@ from logos_data.params import Params
 from logos_data.rebuild import readable_from_bytes, rebuild_elsewhere
 from logos_data.record import MemoryRecord
 from logos_data.runs import add_run
-from logos_data.seal import UNITS_SPLIT, SealBroken, SealError, SealGate
+from logos_data.seal import (
+    NOT_STRATIFIED,
+    UNITS_SPLIT,
+    SealBroken,
+    SealError,
+    SealGate,
+    seal_mask,
+)
 from logos_data.steps import StepRefused, cell_key, missing_flag
 from logos_data.study import check
 from logos_data.verify import verify
@@ -348,3 +355,109 @@ def test_to_missing_needs_a_reason_and_keeps_the_codes_in_a_flag_column(tmp_path
     built = rebuild_elsewhere(data, name, version.recipe, version.outcome)
     assert built["tier2_sha256"] == version.tier2_sha256 == frame_sha256(clean)
     assert readable_from_bytes(data, name).frame["pdays"].tolist() == raw.tolist()
+
+
+# ---- a stratified seal --------------------------------------------------------------------------
+
+
+def test_a_rare_outcome_keeps_its_share_in_the_confirmation_part(tmp_path):
+    rng = np.random.default_rng(6)
+    n = 1000
+    frame = pd.DataFrame(
+        {"age": rng.integers(18, 90, n), "y": np.where(np.arange(n) % 9 == 0, "yes", "no")}
+    )
+    assert abs((frame["y"] == "yes").mean() - 0.11) < 0.005
+    for text in ("random:0.2", "tail_by_order:0.2"):
+        (tmp_path / text[:4]).mkdir()
+        _, cleaning = _checked(tmp_path / text[:4], frame, seal=text)
+        seal = cleaning.seal
+        assert seal.strata == "y"
+        confirm = seal_mask(cleaning.frame, seal)
+        sides = [cleaning.frame["y"][confirm], cleaning.frame["y"][~confirm]]
+        positives = [int((part == "yes").sum()) for part in sides]
+        expected = int(round((frame["y"] == "yes").sum() * 0.2))
+        assert positives[0] == expected  # the class share, within rounding
+        assert abs(len(sides[0]) - round(n * 0.2)) <= 1
+        assert not [x for x in cleaning.limitations() if x.kind == NOT_STRATIFIED]
+
+
+def test_a_class_too_small_to_split_leaves_the_seal_unstratified_with_a_limitation(tmp_path):
+    frame = _table()
+    frame.loc[:1, "y"] = "maybe"  # two rows: no row of it fits the confirmation part
+    _, cleaning = _checked(tmp_path, frame, seal="random:0.2")
+    assert cleaning.seal.strata is None
+    (limited,) = [x for x in cleaning.limitations() if x.kind == NOT_STRATIFIED]
+    assert limited.columns == ["y"] and "maybe:" in limited.text and "confirmation" in limited.text
+
+
+# ---- what a clean version changed ---------------------------------------------------------------
+
+
+def test_a_finding_gone_with_dropped_rows_is_fixed_only_when_a_step_names_it(tmp_path):
+    frame = _table()
+    frame = pd.concat([frame, frame.iloc[:6]], ignore_index=True)  # six exact copies
+    record, cleaning = _checked(tmp_path, frame)
+    copies = next(
+        f for f in cleaning.findings() if f.check == "exact_duplicates" and f.kind != "clear"
+    )
+    silent = cleaning.propose("drop_duplicates", reason="drop copies", by="ana")
+    version = cleaning.approve(silent.id, "binh").version
+    result = verify(cleaning, version)
+    findings = next(c for c in result.conditions if c["name"] == "findings")
+    assert findings["fixed"] == 0  # gone from layer 2, but no step names it
+    assert copies.id in {x["id"] for x in result.limitations if x["kind"] == "finding"}
+    (change,) = next(c for c in result.conditions if c["name"] == "steps")["changes"]
+    dropped = int(cleaning.frame.drop(columns=["y"]).duplicated().sum())
+    assert change["rows_dropped"] == dropped >= 6 and change["cells_changed"] == 0
+    text = f"changed: {dropped} rows dropped, 0 cells changed, 0 columns dropped by 1 steps"
+    assert text in result.label
+
+    (tmp_path / "named").mkdir()
+    record, cleaning = _checked(tmp_path / "named", frame)
+    copies = next(
+        f for f in cleaning.findings() if f.check == "exact_duplicates" and f.kind != "clear"
+    )
+    named = cleaning.propose(
+        "drop_duplicates", reason="drop copies", by="ana", findings=[copies.id]
+    )
+    version = cleaning.approve(named.id, "binh").version
+    findings = next(c for c in verify(cleaning, version).conditions if c["name"] == "findings")
+    assert findings["fixed"] == 1
+
+
+# ---- effect sizes, never a silent cut -----------------------------------------------------------
+
+
+def test_timing_questions_follow_the_effect_size_and_capped_columns_are_listed(tmp_path):
+    rng = np.random.default_rng(8)
+    n = 2000
+    positive = rng.random(n) < 0.3
+    frame = pd.DataFrame(
+        {
+            # a small effect on every row: the smaller p value
+            "weak": (rng.normal(0, 1, n) + 0.3 * positive).round(3),
+            # a large effect on forty rows only: the larger p value
+            "strong": np.where(
+                np.isin(np.arange(n), rng.choice(n, 40, replace=False)),
+                (3 * positive + rng.normal(0, 0.5, n)).round(3),
+                np.nan,
+            ),
+            "noise": rng.normal(0, 1, n).round(3),
+            "y": np.where(positive, "yes", "no"),
+        }
+    )
+    path = tmp_path / "t.csv"
+    frame.to_csv(path, index=False)
+    record = MemoryRecord()
+    capped = Params(permutations=40, max_candidates=1)
+    check(path, record, outcome="y", positive="yes", seal_text="random:0.2", p=capped)
+    cleaning = Cleaning(record, next(iter(record.items(DatasetVersion))), p=capped)
+    (reference,) = [f for f in cleaning.findings() if f.kind == "leakage_reference"]
+    tests = reference.statistics["columns"]
+    assert tests["weak"]["values"]["p_value"] < tests["strong"]["values"]["p_value"]
+    asked = [q["column"] for q in handoff.timing_questions(cleaning)]
+    assert asked[:2] == ["strong", "weak"]
+    card = {e["kind"]: e for e in cleaning.coverage(keep=False).entries}
+    left = card["leakage"]["not_considered"]
+    assert left["n"] == 2
+    assert left["columns"] == ["strong (over_max_candidates)", "noise (over_max_candidates)"]

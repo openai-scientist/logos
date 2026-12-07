@@ -11,8 +11,9 @@ from shuffles; and the leakage check (``_leakage``): for every other column, mos
 too, whether holding a value at all goes with the outcome, and how well its values separate the
 outcome, each with an effect size beside its p value. Suite 1.1 adds detectors wrapped from
 libraries (``detectors``): rows far from the rest (MCD, isolation forest), change points along
-the row order (PELT) and careless answers to a block of questions (longstring, IRV, Mahalanobis). Every read of the outcome passes ``SealGate``,
-which refuses before a seal and otherwise gives the exploration rows only and records a ``Look``.
+the row order (PELT) and careless answers to a block of questions (longstring, IRV, Mahalanobis).
+Every read of the outcome passes ``SealGate``, which refuses before a seal and otherwise gives the
+exploration rows only and records a ``Look``.
 
 A check that raises is recorded as skipped with the name of the error, never silently dropped."""
 
@@ -509,7 +510,10 @@ def _outcome_profile(
 def _outcome_relation(
     view: View, gate: SealGate, p: Params, seed: int, based_on: list[str]
 ) -> list[Finding]:
-    candidates = [c for c in [*view.numeric, *view.categorical]][: p.max_candidates]
+    measured = [*view.numeric, *view.categorical]
+    candidates = measured[: p.max_candidates]
+    # the columns past the cap are named, never dropped in silence (the coverage card lists them)
+    capped = [{"column": c, "reason": "over_max_candidates"} for c in measured[p.max_candidates :]]
     rows = gate.exploration("outcome_relation", [view.outcome, *candidates], len(candidates))
     target, numeric = _outcome_values(view, rows, p.ordinal_max_levels)
     cells = [(c, view.typed.loc[rows.index, c], c in view.numeric) for c in candidates]
@@ -552,7 +556,7 @@ def _outcome_relation(
             "noise_reference",
             [view.outcome],
             counts={"n_tested": len(answer["tests"]), "n_above_noise": len(above)},
-            statistics={"noise_bar": bar, "skipped": answer["skipped"]},
+            statistics={"noise_bar": bar, "skipped": [*answer["skipped"], *capped]},
             based_on=based_on,
             **common,
         )
@@ -561,6 +565,25 @@ def _outcome_relation(
 
 
 # ---- leakage ------------------------------------------------------------------------------------
+
+
+def separation(test: dict) -> float:
+    """An effect size on one scale from 0 (none) to 1: twice the distance of an AUC from one
+    half, or the size of Cramér's V, epsilon squared or Spearman's rho."""
+    value = float(test["value"])
+    return 2 * abs(value - 0.5) if test["effect"] == "auc" else abs(value)
+
+
+def strengths(findings: list[Finding]) -> dict[str, float]:
+    """The largest effect size the leakage check found for each column it tested."""
+    out: dict[str, float] = {}
+    for f in findings:
+        if f.kind != "leakage_reference":
+            continue
+        for column, entry in f.statistics.get("columns", {}).items():
+            tests = [entry[t] for t in ("missing", "values") if t in entry]
+            out[column] = max([separation(t) for t in tests] or [0.0])
+    return out
 
 
 def _effect(name: str, value: float, p_value: float, n: int) -> dict:
@@ -756,6 +779,12 @@ def run(
             "outcome_relation", lambda: _outcome_relation(view, gate, p, seed, sealed)
         )
         found += _guarded("leakage", lambda: _leakage(view, gate, positive, p, sealed))
+        # the relations to the outcome in the order of their effect size, the largest first
+        size = strengths(found)
+        related = [f for f in found if f.kind == "outcome_association"]
+        related.sort(key=lambda f: -size.get(f.columns[0], 0.0))
+        place = iter(related)
+        found = [next(place) if f.kind == "outcome_association" else f for f in found]
     # a skip written by the guard carries no data version yet: it is one of this table's
     return [
         f if f.based_on else Finding(**{**f.model_dump(exclude={"id"}), "based_on": based_on})

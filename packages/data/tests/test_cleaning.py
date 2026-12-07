@@ -28,7 +28,10 @@ from logos_data.study import check
 from logos_data.verify import INFORMATIONAL, verify
 from tests.bank_like import bank_like, checked_bank
 
-LABEL = re.compile(r"^Sạch v(\d+) theo bộ kiểm tra (\S+), còn (\d+) giới hạn$")
+LABEL = re.compile(
+    r"^Sạch v(\d+) theo bộ kiểm tra (\S+), còn (\d+) giới hạn; changed: \d+ rows dropped, "
+    r"\d+ cells changed, \d+ columns dropped by \d+ steps$"
+)
 
 
 def _finding(cleaning, kind, column):

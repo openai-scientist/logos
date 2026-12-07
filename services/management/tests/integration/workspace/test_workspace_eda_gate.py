@@ -77,11 +77,8 @@ async def test_the_handoff_of_main_leaves_out_a_step_approved_on_another_branch(
             headers=s.headers,
         )
         assert step.status_code == 201, step.text
-        approved = await client.post(
-            f"{base}/steps/{step.json()['data']['id']}/approve", json={}, headers=s.headers
-        )
-        assert approved.status_code == 200, approved.text
-        assert approved.json()["data"]["constraint"]["kind"] == "learn_in_fold"
+        # a step that learns never enters layer 2: it is handed on to the fold at once
+        assert step.json()["data"]["state"] == "in_fold"
 
         exp = (await client.get(f"{base}/handoff", params={"branch": "exp"})).json()["data"]
         assert "learn_in_fold" in {c["kind"] for c in exp["constraints"]}

@@ -107,7 +107,7 @@ async def test_a_dataset_version_is_checked_sealed_cleaned_and_verified_on_the_r
                 json={
                     "kind": "to_missing",
                     "columns": ["pdays"],
-                    "params": {"values": [999]},
+                    "params": {"values": [999], "reason": "not_applicable"},
                     "findings": [end_code["id"]],
                     "reason": "999 is no number of days",
                 },
@@ -206,7 +206,7 @@ async def test_an_outsider_is_refused_and_a_step_on_the_outcome_is_refused_with_
             json={
                 "kind": "to_missing",
                 "columns": ["income"],
-                "params": {"values": [0]},
+                "params": {"values": [0], "reason": "not_applicable"},
                 "derived_from": ["y"],
                 "reason": "the incomes of those who said no",
             },
@@ -327,7 +327,7 @@ async def test_a_step_the_agent_approves_names_the_person_who_said_yes(harness: 
             json={
                 "kind": "to_missing",
                 "columns": ["pdays"],
-                "params": {"values": [999]},
+                "params": {"values": [999], "reason": "not_applicable"},
                 "reason": "999 is no number of days",
             },
             headers=s.headers,

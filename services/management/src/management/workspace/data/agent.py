@@ -221,11 +221,38 @@ def agent_toolkit(context) -> list[ToolSpec]:
         title="Xác nhận vai trò {role} của cột {column}",
     )
     async def data_confirm_role(column: str, role: str) -> Result:
-        """The role of an important column (the outcome above all), once the researcher agrees."""
-        made = await run(
-            lambda r: confirm_role(service.cleaning(r), column, role, str(context.user_id))
-        )
+        """The role of an important column (the outcome above all), once the researcher agrees.
+        Role outcome declares the outcome, as the check's declaration does."""
+
+        def confirm(r) -> tuple[Any, int]:
+            cleaning = service.cleaning(r)
+            made = confirm_role(cleaning, column, role, str(context.user_id))
+            late = cleaning.declare_outcome(column)[1] if role == "outcome" else []
+            return made, len(late)
+
+        made, late = await run(confirm)
+        if late:
+            await note(
+                CLAIM_LOWERED,
+                f"{late} runs of code read {column} before it was declared the outcome: the "
+                "Workspace's claims are exploratory.",
+                column=column,
+                claim="exploratory",
+            )
         return Result({"confirmed": {"n": 1}}, refs=[ref("columnmeaning", made.id)])
+
+    @tool(
+        reads_outcome=False,
+        changes_data=False,
+        decision=True,
+        words=["declared"],
+        title="Khai báo dữ liệu chưa có outcome",
+    )
+    async def data_declare_no_outcome() -> Result:
+        """Once the researcher says the data has no outcome (yet): code may then run on every
+        column. Declaring an outcome later turns every run before into a look at it."""
+        made = await run(lambda r: service.cleaning(r).declare_no_outcome())
+        return Result({"declared": {"n": 1}}, refs=[ref("constraint", made.id)])
 
     @tool(
         reads_outcome=False,
@@ -559,6 +586,7 @@ def agent_toolkit(context) -> list[ToolSpec]:
         data_reject_finding,
         data_propose_meaning,
         data_confirm_role,
+        data_declare_no_outcome,
         data_documents,
         ask_researcher,
         data_add_chart,

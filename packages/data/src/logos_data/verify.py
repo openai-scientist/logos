@@ -17,6 +17,11 @@
    step answered and layer 2 still shows is new too. A new finding is recorded; once classified
    or rejected it is handled.
 
+A finding is fixed only when a step names it (its ``findings``): a finding that is gone from layer
+2 because rows or columns went, with no step naming it, keeps its status. The ``steps`` condition
+gives, for each step, the rows it dropped, the cells it changed and the columns it dropped and
+added, and the label gives the totals.
+
 The coverage card is no condition: every kind of error it does not check is a limitation. The
 label says "Sạch vN theo bộ kiểm tra X, còn K giới hạn", K being the unknown findings plus the
 kinds of error not checked; or which conditions do not hold. Findings that relate a column to the
@@ -29,11 +34,19 @@ from typing import Any
 from logos_data.cleaning import Cleaning, current
 from logos_data.coverage import unchecked
 from logos_data.findings import CLEAR, SKIPPED
-from logos_data.impact import findings_of, signature
+from logos_data.impact import findings_of, frame_change, signature
 from logos_data.layers import frame_sha256
 from logos_data.objects import CleanVersion, Finding, Step, Verification
 from logos_data.rebuild import RebuildError, readable_from_bytes, rebuild_elsewhere, recipe_sha256
-from logos_data.steps import CATALOGUE, CODE, StepRefused, apply_recipe, fresh, outcome_rule
+from logos_data.steps import (
+    CATALOGUE,
+    CODE,
+    StepRefused,
+    apply_recipe,
+    apply_step,
+    fresh,
+    outcome_rule,
+)
 
 CODE_LIMITATION = "code_step_rebuild_only"
 CODE_LIMITATION_TEXT = (
@@ -123,7 +136,46 @@ def _steps(cleaning: Cleaning, version: CleanVersion) -> dict[str, Any]:
             failing.append({"step": step.id, "reason": "learns_from_the_data"})
         elif not (local is True or (local is None and step.step_class == "rows")):  # type: ignore[attr-defined]
             failing.append({"step": step.id, "reason": "no_locality_pass"})
-    return {"holds": not failing, "failing": failing, "steps": len(version.recipe)}
+    return {
+        "holds": not failing,
+        "failing": failing,
+        "steps": len(version.recipe),
+        "changes": _changes(cleaning, version),
+    }
+
+
+def _changes(cleaning: Cleaning, version: CleanVersion) -> list[dict[str, Any]]:
+    """What each step of the recipe changed, applied in turn to layer 1."""
+    out: list[dict[str, Any]] = []
+    frame = cleaning.frame
+    for entry in version.recipe:
+        try:
+            after = apply_step(frame, entry, version.outcome)
+        except StepRefused:
+            break  # the rebuild condition reports a step that cannot be applied
+        change = frame_change(frame, after, version.outcome)
+        out.append(
+            {
+                "step": entry["step"],
+                "kind": entry["kind"],
+                "rows_dropped": change["rows_dropped"],
+                "cells_changed": change["cells_changed"],
+                "columns_dropped": change["columns_removed"],
+                "columns_added": change["columns_added"],
+            }
+        )
+        frame = after
+    return out
+
+
+def _changed_text(changes: list[dict[str, Any]]) -> str:
+    rows = sum(c["rows_dropped"] for c in changes)
+    cells = sum(c["cells_changed"] for c in changes)
+    columns = sum(len(c["columns_dropped"]) for c in changes)
+    return (
+        f"changed: {rows} rows dropped, {cells} cells changed, {columns} columns dropped "
+        f"by {len(changes)} steps"
+    )
 
 
 def _rerun(
@@ -231,6 +283,7 @@ def verify(cleaning: Cleaning, version: CleanVersion) -> Verification:
         for x in cleaning.limitations()
     ]
     failing = [c["name"] for c in conditions if not c["holds"]]
+    changed = _changed_text(next(c for c in conditions if c["name"] == "steps")["changes"])
     if failing:
         label = f"Chưa sạch v{version.number}: chưa đạt " + "; ".join(
             f"{name} ({NAMES[name]})" for name in failing
@@ -240,6 +293,7 @@ def verify(cleaning: Cleaning, version: CleanVersion) -> Verification:
             f"Sạch v{version.number} theo bộ kiểm tra {version.suite_version}, "
             f"còn {len(limitations)} giới hạn"
         )
+    label += f"; {changed}"
     result = Verification(
         clean_version=version.id,
         conditions=conditions,

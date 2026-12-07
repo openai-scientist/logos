@@ -133,6 +133,8 @@ class Seal(Stored):
     exploration_digest: str
     confirmation_digest: str
     label: Literal["confirmatory", "exploratory"]
+    # the categorical outcome whose class shares each part keeps (``seal.confirmation_mask``)
+    strata: str | None = None
 
 
 class Look(Stored):

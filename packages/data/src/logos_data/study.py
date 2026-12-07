@@ -27,8 +27,10 @@ from logos_data.seal import (
     decide,
     same_decision,
     seal_of,
+    strata_limitation,
     unit_limitation,
 )
+from logos_data.suite import _outcome_values
 
 
 @dataclass
@@ -109,12 +111,19 @@ def check(
         method, fraction, columns = parse_seal(seal_text)
         if not columns and method in ("by_group", "by_time"):
             columns = prof.recommendation.columns if prof.recommendation.method == method else []
-        asked = decide(ingested.frame, version, method, fraction, columns)  # type: ignore[arg-type]
+        # a categorical outcome: the seal keeps its class shares on both sides
+        strata = None
+        if outcome is not None and outcome in ingested.frame.columns:
+            _, numeric = _outcome_values(prof.view, ingested.frame, p.ordinal_max_levels)
+            strata = None if numeric else outcome
+        asked = decide(ingested.frame, version, method, fraction, columns, strata)  # type: ignore[arg-type]
         if seal is None:
             seal = asked
             _append_new(record, [seal])
         elif not same_decision(seal, asked):
             raise SealError(f"this content is already sealed ({seal.method}, {seal.id})")
+        if strata is not None and seal.strata is None and seal.method != "none":
+            _append_new(record, [strata_limitation(ingested.frame, seal, strata, version)])
     if seal is not None:
         limited = unit_limitation(seal, prof.findings, version)
         if limited is not None:

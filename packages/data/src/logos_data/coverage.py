@@ -68,6 +68,18 @@ def _check_state(check: str, findings: list[Finding], ran: set[str]) -> tuple[St
     return "unchecked", ["not_run"]
 
 
+def not_considered(findings: list[Finding]) -> list[str]:
+    """The columns a check of the relation to the outcome left out, with the reason."""
+    out: list[str] = []
+    for f in findings:
+        if f.kind in ("noise_reference", "leakage_reference"):
+            for entry in f.statistics.get("skipped", []):
+                name = f"{entry['column']} ({entry['reason']})"
+                if name not in out:
+                    out.append(name)
+    return out
+
+
 def suite_checks() -> set[str]:
     return {c for c in CHECKS if c not in ON_REQUEST}
 
@@ -114,6 +126,10 @@ def coverage(
             reasons = sorted({r for _, rs in states.values() for r in rs})
             entry.update(state="unchecked", reasons=reasons)
         entries.append(entry)
+    left_out = not_considered(findings)
+    for entry in entries:
+        if entry["kind"] == "leakage" and left_out:
+            entry["not_considered"] = {"n": len(left_out), "columns": left_out}
     return Coverage(
         target=target, suite_version=suite_version, entries=entries, based_on=based_on or [target]
     )

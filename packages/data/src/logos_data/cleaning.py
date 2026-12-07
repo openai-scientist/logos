@@ -28,6 +28,7 @@ import json
 from dataclasses import dataclass
 from typing import Any
 
+import numpy as np
 import pandas as pd
 
 from logos_data.coverage import coverage, suite_checks
@@ -55,7 +56,7 @@ from logos_data.params import SUITE_VERSION, Params
 from logos_data.profile import view_of
 from logos_data.rebuild import recipe_sha256, tier1
 from logos_data.record import StudyRecord
-from logos_data.seal import SealGate, confirmation_mask, seal_of
+from logos_data.seal import UNSEALED, SealGate, rows_digest, seal_mask, seal_of
 from logos_data.steps import (
     CATALOGUE,
     CODE,
@@ -74,6 +75,11 @@ MAIN = "main"
 LEARNS = "học từ dữ liệu"
 LEARNS_FROM_OTHER_ROWS = "learns_from_other_rows"
 AFTER_SEEING = "proposed after seeing the outcome"
+#: The declaration that a data version has no outcome (yet): code may then run on every column.
+NO_OUTCOME = "no_outcome"
+#: The limitation of an outcome declared after code ran on a table that held it.
+LATE_OUTCOME = "outcome_read_before_declared"
+LATE_LOOK = "late_outcome"
 AGENT_CHECK_VERSION = "agent"
 
 
@@ -190,13 +196,66 @@ class Cleaning:
                 return c.columns[0]  # type: ignore[attr-defined]
         return None
 
+    def declared(self) -> bool:
+        """Whether this data version's outcome is declared, or declared to be none."""
+        return self.outcome is not None or any(
+            c.kind == NO_OUTCOME and self.version.id in c.based_on  # type: ignore[attr-defined]
+            for c in self.record.items(Constraint)
+        )
+
+    def declare_no_outcome(self) -> Constraint:
+        """The data version has no outcome (yet): code may run on every column."""
+        if self.outcome is not None:
+            raise CleaningError(f"the outcome is already declared: {self.outcome}")
+        return self._append(Constraint(kind=NO_OUTCOME, based_on=[self.version.id]))  # type: ignore[return-value]
+
+    def declare_outcome(self, column: str) -> tuple[Constraint, list[Look]]:
+        """Declare ``column`` the outcome, as the check's declaration does. Every run of code on
+        this data version before it read a table that held the column: each becomes a look at
+        the outcome (every row read), and a limitation lowers the claim to exploration."""
+        if column not in self.frame.columns:
+            raise CleaningError(f"no column {column}")
+        if self.outcome is not None and self.outcome != column:
+            raise CleaningError(f"the outcome is already declared: {self.outcome}")
+        constraint = self._append(
+            Constraint(kind="outcome", columns=[column], based_on=[self.version.id])
+        )
+        if self.outcome == column:
+            return constraint, []  # type: ignore[return-value]
+        self.outcome = column
+        seal = UNSEALED if self.seal is None else self.seal.id
+        everything = np.arange(len(self.frame))
+        looks: list[Look] = []
+        for run in list(self.record.items(Run)):
+            if self.version.id not in run.based_on or run.status == "sandbox_unavailable":  # type: ignore[attr-defined]
+                continue
+            look = Look(
+                check=LATE_LOOK,
+                columns=[column],
+                seal=seal,
+                rows_read=len(everything),
+                rows_digest=rows_digest(everything),
+                comparisons=1,
+                sequence=self.record.count(Look),
+                based_on=[run.id],
+            )
+            self.record.append(look)
+            looks.append(look)
+        if looks:
+            self.add_limitation(
+                LATE_OUTCOME,
+                f"{len(looks)} runs of code read {column} before it was declared the outcome: "
+                "every claim on this data version is exploratory",
+            )
+        return constraint, looks  # type: ignore[return-value]
+
     def exploration(self, frame: pd.DataFrame) -> pd.DataFrame:
         """The rows of ``frame`` (a layer 2 of this version) in the exploration part, or all of
         them with no seal. The part is found from row positions alone: no outcome is read."""
         if self.seal is None:
             return frame
         s = self.seal
-        confirm = confirmation_mask(self.frame, s.method, s.fraction, s.seed, s.columns)
+        confirm = seal_mask(self.frame, s)
         kept = self.frame.index[~confirm]
         return frame.loc[frame.index.isin(kept)]
 
