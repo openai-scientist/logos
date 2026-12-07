@@ -25,7 +25,7 @@ every read of the outcome a ``Look`` of the Workspace, labelled ``critic:<model>
 traced and booked in the cost ledger like any turn.
 
 ``app.state.workspace_replay`` (tests) replaces the replay: a callable taking the run (its
-command, tables, status and output) and returning the output the replay disclosed, or None."""
+command, tables, statuses and output) and returning the output the replay disclosed, or None."""
 
 from __future__ import annotations
 
@@ -92,7 +92,6 @@ logger = logging.getLogger("management.workspace.data")
 BLIND = "critic.blind_analysis"
 CRITIQUE = "critic.critique"
 BY = "agent:critic"
-MAX_TURNS = 30
 KINDS = ("missed", "step", "conclusion")
 OPEN, UNREPRODUCED, REJECTED = "open", "unreproduced", "rejected"
 SIDES = {"critic": "phản biện", "assistant": "trợ lý"}
@@ -330,7 +329,7 @@ async def critique(app_state, workspace_id: UUID, user_id: UUID) -> dict[str, An
         blind_box,
         blind=True,
     )
-    blind_out = await runtime.run(brief_text(given), max_turns=MAX_TURNS)
+    blind_out = await runtime.run(brief_text(given))
     content = {
         "model": name,
         "dataset_version": version,
@@ -361,9 +360,7 @@ async def critique(app_state, workspace_id: UUID, user_id: UUID) -> dict[str, An
         {"blind_analysis": blind_ref["id"], "sha256": digest(content), "findings": work.notes},
         ensure_ascii=False,
     )
-    compared = await runtime.run(
-        f"Phân tích độc lập của bạn đã khóa:\n{locked}", max_turns=MAX_TURNS
-    )
+    compared = await runtime.run(f"Phân tích độc lập của bạn đã khóa:\n{locked}")
 
     judged = await _judge(app_state, context, actor, work.differences)
     counts = await _counts(app_state, workspace_id, since)
@@ -615,7 +612,12 @@ def _assistant_tool(context, actor) -> ToolSpec:
 
         seen = await _work_on(context, actor, read)
         mine = {
-            k: {"n": 1, "label": data["status"]}
+            k: {
+                "n": 1,
+                "label": data["output_status"]
+                if data["execution_status"] == "succeeded"
+                else "failed",
+            }
             for k, (row, data) in runs.items()
             if not _critic_row(row)
         }
@@ -731,7 +733,7 @@ async def _settled(value: Any) -> Any:
 async def replay(app_state, context, actor, run: dict[str, Any]) -> str:
     """Run a recorded run again on the same tables: ``reproduced`` when it ends ok with the same
     disclosed output, ``differs`` when not, ``unavailable`` with no sandbox."""
-    if run.get("status") != "ok":
+    if run.get("execution_status") != "succeeded" or run.get("output_status") == "withheld":
         return "differs"
     hook = getattr(app_state, "workspace_replay", None)
     if hook is not None:
@@ -780,8 +782,9 @@ async def _replay_in_sandbox(app_state, context, actor, run: dict[str, Any]) -> 
         "utf-8", "replace"
     )
     columns = await _work_on(context, actor, lambda r: data_sandbox_module.features(r)["columns"])
-    shown = judge(text, run["command"], CellDisclosure(), frozenset(columns))
-    return shown.output if shown.status == "ok" else None
+    shown = judge(text, run["command"], data_sandbox_module.disclosure(), frozenset(columns))
+    usable = shown.execution_status == "succeeded" and shown.output_status != "withheld"
+    return shown.output if usable else None
 
 
 def digest_bytes(data: bytes) -> str:

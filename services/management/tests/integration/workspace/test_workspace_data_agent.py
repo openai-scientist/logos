@@ -189,14 +189,16 @@ async def test_code_runs_in_docker_without_network_or_outcome_and_no_row_leaves(
         model = w.s.model
 
         mean = json.loads(sent(model, "mean"))
-        assert mean["status"] == "ok"
+        assert (mean["execution_status"], mean["output_status"]) == ("succeeded", "shown")
         assert abs(mean["output"]["age"]["mean"] - float(w.frame.age.mean())) < 1e-9
         outcome = json.loads(sent(model, "outcome"))
-        assert outcome["status"] == "failed" and outcome["reason"] == "exit code 1, KeyError"
+        assert outcome["execution_status"] == "failed"
+        assert outcome["reason"] == "exit code 1, KeyError"
         net = json.loads(sent(model, "net"))
-        assert net["status"] == "failed"
+        assert net["execution_status"] == "failed"
         rows = json.loads(sent(model, "rows"))
-        assert rows["status"] == "withheld" and "output" not in rows
+        assert (rows["execution_status"], rows["output_status"]) == ("succeeded", "withheld")
+        assert "output" not in rows
         assert sent(model, "early").startswith("refused")
 
         body = {"method": "tail_by_order", "fraction": 0.2}
@@ -204,11 +206,17 @@ async def test_code_runs_in_docker_without_network_or_outcome_and_no_row_leaves(
                                                              headers=w.s.headers))  # fmt: skip
         await turn(harness, client, w.s, w.ws["id"], w.session["id"])
         share = json.loads(sent(model, "share"))
-        assert share["status"] == "ok" and share["output"]["y"]["n"] == 240
+        assert share["output_status"] == "shown" and share["output"]["y"]["n"] == 240
 
         rows_ = await records(harness, w.ws["id"])
         runs = objects_of(rows_, "data.run")
-        assert [r["status"] for r in runs] == ["ok", "failed", "failed", "withheld", "ok"]
+        assert [(r["execution_status"], r["output_status"]) for r in runs] == [
+            ("succeeded", "shown"),
+            ("failed", "withheld"),
+            ("failed", "withheld"),
+            ("succeeded", "withheld"),
+            ("succeeded", "shown"),
+        ]
         assert all(r["image"] == image() and "features.csv" in r["tables"] for r in runs)
         assert runs[-1]["reads_outcome"] and "exploration.csv" in runs[-1]["tables"]
         shells = [r for r in rows_ if r.kind == "tool.finished"
@@ -238,7 +246,10 @@ async def test_without_docker_the_shell_answers_unavailable_and_the_card_lists_i
         answer = json.loads(sent(w.s.model, "c1"))
         assert answer == {"status": "sandbox_unavailable", "reason": NO_CODE_TEXT}
         rows = await records(harness, w.ws["id"])
-        assert [r["status"] for r in objects_of(rows, "data.run")] == ["sandbox_unavailable"]
+        assert [
+            (r["execution_status"], r["output_status"], r["reason_code"])
+            for r in objects_of(rows, "data.run")
+        ] == [("failed", "withheld", "sandbox_unavailable")]
         verified = await job(
             harness, client, w.base, await client.post(f"{w.base}/verify", json={},
                                                         headers=w.s.headers)

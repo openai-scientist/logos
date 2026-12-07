@@ -360,7 +360,9 @@ def _object(what, ident, **data):
 def test_each_milestone_is_one_line_as_it_arrives_and_holds_no_value(tmp_path):
     events = [
         _event("tool.started", tool="exec_command", call_id="c0", arguments={"cmd": SECRET}),
-        _object("data.run", "r1", status="ok", output=SECRET),
+        _object(
+            "data.run", "r1", execution_status="succeeded", output_status="shown", output=SECRET
+        ),
         _event("tool.finished", tool="exec_command", call_id="c0", status="ran", duration_ms=2500),
         _object("data.look", "l1", check="eda_outcome"),
         _object("data.finding", "f1", kind="end_code", columns=["pdays"], counts={"x": SECRET}),
@@ -432,3 +434,123 @@ def test_the_dirty_table_holds_every_planted_error_and_its_truth():
     assert len(made.cells("bp", 0)) == 20 and len(made.cells("days_gap", 999)) == 20
     assert made.cells("children", 0) and made.cells("price", 999)
     assert "_row" not in made.csv.decode().splitlines()[0]
+
+
+def _monitor(tmp_path):
+    lines = []
+    return Monitor(tmp_path, 1, Meter(), out=lines.append), lines
+
+
+def test_a_call_shows_its_title_and_why_a_held_run_is_not_an_error_and_a_thought_one_line(
+    tmp_path,
+):
+    monitor, lines = _monitor(tmp_path)
+    for body in (
+        _event(
+            "tool.started",
+            tool="exec_command",
+            call_id="c0",
+            title="Run code",
+            why="To size the groups.",
+        ),
+        _event(
+            "tool.finished",
+            tool="exec_command",
+            call_id="c0",
+            status="withheld",
+            execution_status="succeeded",
+            output_status="withheld",
+        ),
+        _object("data.run", "r1", execution_status="succeeded", output_status="withheld"),
+        _object(
+            "data.run",
+            "r2",
+            execution_status="succeeded",
+            output_status="partial",
+            output={"a": {"n": 9, "max": {"withheld": "extreme_value"}}},
+        ),
+        _object("data.run", "r3", execution_status="failed", output_status="withheld"),
+        _event("agent.reasoning", tokens=21, text=SECRET),
+        _event(
+            "usage",
+            retries={
+                "withheld_runs": 1,
+                "retries": 1,
+                "input_tokens": 200,
+                "output_tokens": 20,
+                "cost_usd": 0.5,
+                "duration_ms": 1500,
+            },
+        ),
+    ):
+        monitor.record(body)
+    said = [line.split(" | ")[3] for line in lines]
+    assert said == [
+        "Run code (To size the groups.) bắt đầu",
+        "Run code (To size the groups.) chạy xong, bị giữ lại",
+        "Run: chạy xong, bị giữ lại",
+        "Run: chạy xong, giữ lại một phần (1 trường)",
+        "Run: lỗi khi chạy",
+        "agent suy nghĩ (21 token)",
+        "1 Run bị giữ lại, 1 lần chạy lại",
+    ]
+    table = monitor.table()
+    assert "Run bị giữ lại: 1 · chạy lại: 1" in table
+    assert "220 token, 0.5000 USD, 1.5s" in table
+    assert "cộng khi hết lượt" in table
+    assert SECRET not in "".join(lines) + table
+
+
+class Unfinished(FakePlatform):
+    """The first ``short`` turns end ``incomplete``, the next ones ``done``."""
+
+    def __init__(self, short):
+        super().__init__([_event("tool.started", tool="read_input", call_id="c0")])
+        self.short, self.texts = short, []
+
+    def workspace(self, request, method, workspace, rest, body):
+        if rest and rest[-1] == "turns":
+            self.texts.append(body["text"])
+        return super().workspace(request, method, workspace, rest, body)
+
+    async def sse(self, workspace):
+        async for chunk in super().sse(workspace):
+            if self.turns <= self.short:
+                chunk = chunk.replace(b'"status": "done"}}', b'"status": "incomplete"}}')
+            yield chunk
+
+
+def _say(tmp_path, server):
+    lines = []
+
+    async def go():
+        async with httpx.AsyncClient(
+            base_url="http://platform.test", transport=httpx.MockTransport(server)
+        ) as client:
+            meter = Meter()
+            monitor = Monitor(tmp_path, 1, meter, out=lines.append)
+            live = Live(client, meter, monitor, logs=str, tamper=print)
+            await live.new_project()
+            workspace = await live.workspace("w")
+            session = await live.session(workspace)
+            ran = await live.say(workspace, session, "none", "hãy làm")
+            return ran, monitor.table()
+
+    ran, table = asyncio.run(go())
+    return ran, table, "\n".join(lines)
+
+
+def test_an_incomplete_turn_is_sent_continue_and_the_table_counts_it(tmp_path):
+    server = Unfinished(short=1)
+    ran, table, text = _say(tmp_path, server)
+    assert ran, text
+    assert server.texts == ["hãy làm", "tiếp tục"]
+    assert 'người giả lập gửi "tiếp tục" (lần 1)' in text
+    assert "Tiếp tục: 1 lần" in table
+
+
+def test_continue_is_sent_only_as_many_times_as_the_scenario_allows(tmp_path):
+    server = Unfinished(short=99)
+    ran, _, text = _say(tmp_path, server)
+    assert not ran
+    assert len(server.texts) == 4  # the request and three times "continue"

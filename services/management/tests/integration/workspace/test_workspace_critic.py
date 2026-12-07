@@ -454,7 +454,8 @@ async def test_the_critic_runs_code_in_its_sandbox_under_the_seal_and_its_runs_r
 
     rows = await records(harness, ws["id"])
     runs = [r for r in rows if r.object_kind == "data.run" and r.kind == "object.committed"]
-    assert [r.payload["data"]["status"] for r in runs] == ["ok", "ok"]
+    assert [r.payload["data"]["execution_status"] for r in runs] == ["succeeded", "succeeded"]
+    assert [r.payload["data"]["output_status"] for r in runs] == ["shown", "shown"]
     assert all(r.actor_label == CRITIC for r in runs)
     early = next(r for r in rows if r.kind == "rule.seal_blocked")
     assert early.payload["role"] == "critic"
