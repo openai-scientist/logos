@@ -7,7 +7,7 @@ from alembic.operations import Operations
 
 
 def test_migration_preserves_pipeline_stage_and_roundtrips_legacy_step():
-    path = Path("alembic/versions/20261014_0027_run_event_fields.py")
+    path = Path(__file__).parents[3] / "alembic/versions/20261014_0027_run_event_fields.py"
     spec = importlib.util.spec_from_file_location("timeline_migration", path)
     migration = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(migration)

@@ -23,7 +23,7 @@ from management.monitoring.queries import (
     request_events,
 )
 from management.projects.models import Project
-from management.research.models import FINISHED_RUN_STATUSES, ResearchRun, StageRun
+from management.research.models import FINISHED_RUN_STATUSES, CostEntry, ResearchRun
 
 OverviewSection = Literal["overview", "operations", "projects", "governance"]
 MAX_WINDOW = timedelta(days=366)
@@ -216,8 +216,8 @@ async def _recent_runs(db: AsyncSession, start: datetime, end: datetime) -> list
 
 async def _tokens_used(db: AsyncSession, start: datetime, end: datetime) -> int:
     value = await db.scalar(
-        select(func.sum(ResearchRun.tokens_used)).where(
-            ResearchRun.created_at >= start, ResearchRun.created_at < end
+        select(func.sum(CostEntry.input_tokens + CostEntry.output_tokens)).where(
+            CostEntry.occurred_at >= start, CostEntry.occurred_at < end
         )
     )
     return int(value or 0)
@@ -226,21 +226,20 @@ async def _tokens_used(db: AsyncSession, start: datetime, end: datetime) -> int:
 async def _tokens_by_model(
     db: AsyncSession, start: datetime, end: datetime
 ) -> list[dict[str, Any]]:
-    """Tokens of the stage runs created in the window, per model role and model name. The
-    per-role split is what the engines reported; PI consultations are not split by role."""
-    totals: dict[tuple[str, str], int] = {}
-    snapshots = await db.scalars(
-        select(StageRun.config_snapshot).where(
-            StageRun.created_at >= start, StageRun.created_at < end
+    """Tokens the cost ledger booked in the window, per model role and model name."""
+    rows = await db.execute(
+        select(
+            CostEntry.role,
+            CostEntry.model,
+            func.sum(CostEntry.input_tokens + CostEntry.output_tokens),
         )
+        .where(CostEntry.occurred_at >= start, CostEntry.occurred_at < end)
+        .group_by(CostEntry.role, CostEntry.model)
     )
-    for snapshot in snapshots:
-        models = (snapshot or {}).get("models") or {}
-        for role, used in ((snapshot or {}).get("usage") or {}).items():
-            model = (models.get(role) or {}).get("model") or "unknown"
-            totals[(role, model)] = totals.get((role, model), 0) + int(
-                used.get("input", 0) + used.get("output", 0)
-            )
+    totals: dict[tuple[str, str], int] = {}
+    for role, model, used in rows:
+        key = (role or "unknown", model or "unknown")
+        totals[key] = totals.get(key, 0) + int(used)
     return [
         {"id": f"{role}:{model}", "label": f"{model} ({role})", "value": value}
         for (role, model), value in sorted(totals.items(), key=lambda item: (-item[1], item[0]))

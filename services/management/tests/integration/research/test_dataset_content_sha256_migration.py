@@ -5,7 +5,7 @@ import sqlalchemy as sa
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
 
-PATH = Path("alembic/versions/20261105_0065_dataset_content_sha256.py")
+PATH = Path(__file__).parents[3] / "alembic/versions/20261105_0065_dataset_content_sha256.py"
 
 
 def _load():

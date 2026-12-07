@@ -6,7 +6,7 @@ import sqlalchemy as sa
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
 
-PATH = Path("alembic/versions/20261101_0059_envelope.py")
+PATH = Path(__file__).parents[3] / "alembic/versions/20261101_0059_envelope.py"
 
 
 def _load():

@@ -20,7 +20,9 @@ from alembic.migration import MigrationContext
 from alembic.operations import Operations
 from sqlalchemy.ext.asyncio import create_async_engine
 
-PATH = Path("alembic/versions/20261121_0097_disclosure_needs_local_storage.py")
+PATH = (
+    Path(__file__).parents[3] / "alembic/versions/20261121_0097_disclosure_needs_local_storage.py"
+)
 
 TABLE = """
 CREATE TABLE dataset_versions (
