@@ -365,3 +365,13 @@ async def test_reading_the_coverage_card_writes_nothing_to_the_record(harness: H
     card = read.json()["data"]
     assert {e["state"] for e in card["entries"]} <= {"checked", "not_applicable", "unchecked"}
     assert [r.id for r in after] == [r.id for r in before]
+
+
+async def test_the_coverage_card_that_is_only_read_has_no_id(harness: Harness):
+    async with harness.client() as client:
+        s = await study(harness, client)
+        _, base = await _checked(harness, client, s)
+        read = await client.get(f"{base}/coverage")
+    assert read.status_code == 200, read.text
+    # the card is not in the record: an id would point at nothing
+    assert read.json()["data"].get("id") is None

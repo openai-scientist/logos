@@ -381,3 +381,27 @@ def test_a_learning_step_an_agent_approved_has_no_person_as_its_reviewer(tmp_pat
     (steps,) = [c for c in result.conditions if c["name"] == "steps"]
     assert not steps["holds"] and not result.clean
     assert {"step": learned.step.id, "reason": "no_locality_pass_or_review"} in steps["failing"]
+
+
+@pytest.mark.parametrize("source", ["wrong_labels", "agent"])
+def test_a_finding_the_rerun_cannot_see_is_not_fixed_by_a_step_that_claims_it(tmp_path, source):
+    record, version = checked_bank(tmp_path)
+    cleaning = Cleaning(record, version)
+    if source == "wrong_labels":
+        claimed = cleaning.find_label_issues().finding
+    else:
+        evidence = cleaning.add_evidence("df.duration.max()", {"max": 1}, "agent")
+        claimed = cleaning.add_finding(
+            name="post_call", kind="post_event", columns=["duration"], evidence_id=evidence.id
+        )
+    step = cleaning.propose(
+        "normalize_text", ["job"], reason="claims it", by="ana", findings=[claimed.id]
+    )
+    cleaning.approve(step.id, "binh")
+    result = verify(cleaning, cleaning.head())
+    (treated,) = [c for c in result.conditions if c["name"] == "findings"]
+    assert treated["fixed"] == 0
+    assert treated["not_rechecked"] == [claimed.id] and not treated["holds"]
+    (limit,) = [x for x in result.limitations if x.get("id") == claimed.id]
+    assert limit["note"] == "chưa kiểm lại"
+    assert not result.clean and not result.label.startswith("Sạch"), result.label
