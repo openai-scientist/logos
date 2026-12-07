@@ -1,0 +1,416 @@
+"""The routes of a data Workspace: the checks and their findings, the seal, cleaning steps
+(propose, preview, approve, reject), branches, clean versions, comparison, verify and the coverage
+card. Heavy work answers with a job (202); its state and result are read from ``jobs/{id}``.
+
+Only counts, summaries, findings and specs leave: never a row of data. A person outside the
+project gets the same refusal as on the other routes of the project."""
+
+from __future__ import annotations
+
+from typing import Any, Literal
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, Request
+from pydantic import BaseModel, Field
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from management.access.service import ensure_writable_project, require_project_access
+from management.core.errors import APIError
+from management.core.responses import ApiResponse, ok
+from management.core.sessions import Principal, require_active_csrf, require_active_principal
+from management.datasets.models import Dataset
+from management.datasets.models import DatasetVersion as PlatformVersion
+from management.db.session import get_db
+from management.workspace.data import service
+from management.workspace.data.jobs import KNOWN, job_state, jobs_of, refusal
+from management.workspace.data.store import Actor
+from management.workspace.models import Workspace
+from management.workspace.record import study_reads
+
+#: Mounted under the Workspace router's ``/projects``.
+router = APIRouter(prefix="/{project_id}/workspaces/{workspace_id}/data", tags=["workspace data"])
+
+
+class JobItem(BaseModel):
+    id: str
+    kind: str | None
+    status: Literal["queued", "finished", "failed"]
+    result: Any = None
+    error: str | None = None
+
+
+class ChecksRun(BaseModel):
+    dataset_version_id: UUID
+    outcome: str | None = Field(default=None, max_length=200)
+    positive: str | None = Field(default=None, max_length=200)
+
+
+class SealDecision(BaseModel):
+    method: Literal["none", "random", "tail_by_order", "by_time", "by_group"]
+    fraction: float | None = Field(default=None, ge=0, lt=1)
+    columns: list[str] = Field(default_factory=list)
+
+
+class Classification(BaseModel):
+    status: Literal["error", "signal", "unknown"]
+    reason: str = Field(min_length=1, max_length=4000)
+
+
+class StepProposal(BaseModel):
+    kind: str = Field(min_length=1, max_length=60)
+    columns: list[str] = Field(default_factory=list)
+    params: dict[str, Any] = Field(default_factory=dict)
+    findings: list[str] = Field(default_factory=list)
+    derived_from: list[str] = Field(default_factory=list)
+    reason: str = Field(min_length=1, max_length=4000)
+    branch: str = Field(default="main", max_length=100)
+    replaces: str | None = Field(default=None, max_length=100)
+
+
+class Review(BaseModel):
+    reason: str | None = Field(default=None, max_length=4000)
+
+
+class Rejection(BaseModel):
+    reason: str = Field(min_length=1, max_length=4000)
+
+
+class BranchCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=100)
+    reason: str = Field(min_length=1, max_length=4000)
+    finding: str | None = Field(default=None, max_length=100)
+    start: str = Field(default="main", max_length=100)
+
+
+class Comparison(BaseModel):
+    a: str = Field(min_length=1, max_length=100)
+    b: str = Field(min_length=1, max_length=100)
+
+
+class VerifyRun(BaseModel):
+    version: str | None = Field(default=None, max_length=100)
+
+
+async def _data_workspace(
+    db: AsyncSession, principal: Principal, project_id: UUID, workspace_id: UUID, *, write: bool
+) -> Workspace:
+    project, _ = await require_project_access(db, principal, project_id, contribute=write)
+    if write:
+        ensure_writable_project(project)
+    row = await db.get(Workspace, workspace_id)
+    if row is None or row.project_id != project_id:
+        raise APIError(404, "NOT_FOUND", "Workspace was not found")
+    if row.kind != "data":
+        raise APIError(409, "NOT_A_DATA_WORKSPACE", "This route is for a data Workspace")
+    return row
+
+
+def _user(principal: Principal) -> Actor:
+    return Actor("user", principal.user.id, None)
+
+
+def _by(principal: Principal) -> str:
+    return str(principal.user.id)
+
+
+async def _run(request: Request, workspace: Workspace, principal: Principal, work) -> Any:
+    try:
+        return await jobs_of(request.app.state).run(
+            request.app.state, workspace.id, work, _user(principal)
+        )
+    except KNOWN as error:
+        raise refusal(error) from error
+
+
+async def _job(request: Request, workspace: Workspace, principal: Principal, kind, work):
+    jobs = jobs_of(request.app.state)
+    job_id = await jobs.submit(request.app.state, workspace.id, kind, work, _user(principal))
+    return ok(JobItem(id=job_id, kind=kind, status="queued"))
+
+
+@router.post("/checks", status_code=202, response_model=ApiResponse[JobItem])
+async def run_checks(
+    project_id: UUID,
+    workspace_id: UUID,
+    body: ChecksRun,
+    request: Request,
+    principal: Principal = Depends(require_active_csrf),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[JobItem]:
+    """Read a dataset version of the project into layers 0 and 1 and run the check suite; the
+    checks that read the outcome wait for the seal."""
+    workspace = await _data_workspace(db, principal, project_id, workspace_id, write=True)
+    version = await db.get(PlatformVersion, body.dataset_version_id)
+    dataset = None if version is None else await db.get(Dataset, version.dataset_id)
+    if version is None or dataset is None or dataset.project_id != project_id:
+        raise APIError(404, "NOT_FOUND", "Dataset version was not found")
+    if version.storage != "platform" or not version.storage_key:
+        raise APIError(422, "PLATFORM_STORAGE_REQUIRED", "Only a version stored on the platform")
+    store = request.app.state.file_store
+    data = b"".join([chunk async for chunk in store.open(version.storage_key)])
+    name, version_id = version.original_filename, str(version.id)
+    await db.commit()
+    return await _job(
+        request,
+        workspace,
+        principal,
+        "checks",
+        lambda r: service.run_checks(
+            r, data, name, version_id, outcome=body.outcome, positive=body.positive
+        ),
+    )
+
+
+@router.post("/seal", status_code=202, response_model=ApiResponse[JobItem])
+async def decide_seal(
+    project_id: UUID,
+    workspace_id: UUID,
+    body: SealDecision,
+    request: Request,
+    principal: Principal = Depends(require_active_csrf),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[JobItem]:
+    """Seal the latest data version (once: another decision on the same content is refused) and
+    run the suite again, the outcome read on the exploration rows only."""
+    workspace = await _data_workspace(db, principal, project_id, workspace_id, write=True)
+    await db.commit()
+    return await _job(
+        request,
+        workspace,
+        principal,
+        "seal",
+        lambda r: service.seal(r, body.method, body.fraction, body.columns),
+    )
+
+
+@router.get("/findings", response_model=ApiResponse[list[dict[str, Any]]])
+async def list_findings(
+    project_id: UUID,
+    workspace_id: UUID,
+    request: Request,
+    principal: Principal = Depends(require_active_principal),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[list[dict[str, Any]]]:
+    """The latest version of every finding of the latest data version, rejected ones included."""
+    workspace = await _data_workspace(db, principal, project_id, workspace_id, write=False)
+    await db.commit()
+    return ok(await _run(request, workspace, principal, service.findings))
+
+
+@router.post("/findings/{finding_id}/classification", response_model=ApiResponse[dict[str, Any]])
+async def classify_finding(
+    project_id: UUID,
+    workspace_id: UUID,
+    finding_id: str,
+    body: Classification,
+    request: Request,
+    principal: Principal = Depends(require_active_csrf),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[dict[str, Any]]:
+    """A new version of the finding: an error, a signal, or still unknown, with why."""
+    workspace = await _data_workspace(db, principal, project_id, workspace_id, write=True)
+    await db.commit()
+    by = _by(principal)
+    return ok(
+        await _run(
+            request,
+            workspace,
+            principal,
+            lambda r: service.classify(r, finding_id, body.status, body.reason, by),
+        )
+    )
+
+
+@router.get("/steps", response_model=ApiResponse[list[dict[str, Any]]])
+async def list_steps(
+    project_id: UUID,
+    workspace_id: UUID,
+    request: Request,
+    principal: Principal = Depends(require_active_principal),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[list[dict[str, Any]]]:
+    workspace = await _data_workspace(db, principal, project_id, workspace_id, write=False)
+    await db.commit()
+    return ok(await _run(request, workspace, principal, service.steps))
+
+
+@router.post("/steps", status_code=201, response_model=ApiResponse[dict[str, Any]])
+async def propose_step(
+    project_id: UUID,
+    workspace_id: UUID,
+    body: StepProposal,
+    request: Request,
+    principal: Principal = Depends(require_active_csrf),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[dict[str, Any]]:
+    """Propose a step of the catalogue; one chosen by the outcome is refused with its reason."""
+    workspace = await _data_workspace(db, principal, project_id, workspace_id, write=True)
+    await db.commit()
+    by = _by(principal)
+    asked = body.model_dump()
+    return ok(await _run(request, workspace, principal, lambda r: service.propose(r, by, **asked)))
+
+
+@router.post("/steps/{step_id}/preview", status_code=202, response_model=ApiResponse[JobItem])
+async def preview_step(
+    project_id: UUID,
+    workspace_id: UUID,
+    step_id: str,
+    request: Request,
+    principal: Principal = Depends(require_active_csrf),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[JobItem]:
+    """The measured effect of the step on the exploration rows, and its row-locality signal."""
+    workspace = await _data_workspace(db, principal, project_id, workspace_id, write=True)
+    await db.commit()
+    return await _job(
+        request, workspace, principal, "preview", lambda r: service.preview(r, step_id)
+    )
+
+
+@router.post("/steps/{step_id}/approve", response_model=ApiResponse[dict[str, Any]])
+async def approve_step(
+    project_id: UUID,
+    workspace_id: UUID,
+    step_id: str,
+    body: Review,
+    request: Request,
+    principal: Principal = Depends(require_active_csrf),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[dict[str, Any]]:
+    """Approve the step: a new clean version. A step that learns from the data is approved with
+    that label and hands the design stage an informational constraint."""
+    workspace = await _data_workspace(db, principal, project_id, workspace_id, write=True)
+    await db.commit()
+    by = _by(principal)
+    return ok(
+        await _run(
+            request, workspace, principal, lambda r: service.approve(r, step_id, by, body.reason)
+        )
+    )
+
+
+@router.post("/steps/{step_id}/reject", response_model=ApiResponse[dict[str, Any]])
+async def reject_step(
+    project_id: UUID,
+    workspace_id: UUID,
+    step_id: str,
+    body: Rejection,
+    request: Request,
+    principal: Principal = Depends(require_active_csrf),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[dict[str, Any]]:
+    workspace = await _data_workspace(db, principal, project_id, workspace_id, write=True)
+    await db.commit()
+    by = _by(principal)
+    return ok(
+        await _run(
+            request, workspace, principal, lambda r: service.reject(r, step_id, by, body.reason)
+        )
+    )
+
+
+@router.post("/branches", status_code=201, response_model=ApiResponse[dict[str, Any]])
+async def create_branch(
+    project_id: UUID,
+    workspace_id: UUID,
+    body: BranchCreate,
+    request: Request,
+    principal: Principal = Depends(require_active_csrf),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[dict[str, Any]]:
+    """A second recipe for a finding with more than one reasonable answer."""
+    workspace = await _data_workspace(db, principal, project_id, workspace_id, write=True)
+    await db.commit()
+    by = _by(principal)
+    return ok(
+        await _run(
+            request,
+            workspace,
+            principal,
+            lambda r: service.branch(r, body.name, body.reason, by, body.finding, body.start),
+        )
+    )
+
+
+@router.get("/versions", response_model=ApiResponse[list[dict[str, Any]]])
+async def list_versions(
+    project_id: UUID,
+    workspace_id: UUID,
+    request: Request,
+    principal: Principal = Depends(require_active_principal),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[list[dict[str, Any]]]:
+    """The clean versions of the latest data version, each with its recipe."""
+    workspace = await _data_workspace(db, principal, project_id, workspace_id, write=False)
+    await db.commit()
+    return ok(await _run(request, workspace, principal, service.versions))
+
+
+@router.post("/compare", status_code=202, response_model=ApiResponse[JobItem])
+async def compare_versions(
+    project_id: UUID,
+    workspace_id: UUID,
+    body: Comparison,
+    request: Request,
+    principal: Principal = Depends(require_active_csrf),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[JobItem]:
+    """Four answers about two clean versions: which steps differ, their effect, why, who
+    approved."""
+    workspace = await _data_workspace(db, principal, project_id, workspace_id, write=True)
+    await db.commit()
+    return await _job(
+        request, workspace, principal, "compare", lambda r: service.compare(r, body.a, body.b)
+    )
+
+
+@router.post("/verify", status_code=202, response_model=ApiResponse[JobItem])
+async def verify_version(
+    project_id: UUID,
+    workspace_id: UUID,
+    body: VerifyRun,
+    request: Request,
+    principal: Principal = Depends(require_active_csrf),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[JobItem]:
+    """The five conditions on a clean version (the main branch's now by default), with the
+    rebuild in a new process, and its label."""
+    workspace = await _data_workspace(db, principal, project_id, workspace_id, write=True)
+    await db.commit()
+    return await _job(
+        request, workspace, principal, "verify", lambda r: service.verify(r, body.version)
+    )
+
+
+@router.get("/coverage", response_model=ApiResponse[dict[str, Any]])
+async def read_coverage(
+    project_id: UUID,
+    workspace_id: UUID,
+    request: Request,
+    principal: Principal = Depends(require_active_principal),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[dict[str, Any]]:
+    """For each kind of error of the catalogue: checked (by which checks), not applicable (why)
+    or not checked."""
+    workspace = await _data_workspace(db, principal, project_id, workspace_id, write=False)
+    await db.commit()
+    return ok(await _run(request, workspace, principal, service.coverage))
+
+
+@router.get("/jobs/{job_id}", response_model=ApiResponse[JobItem])
+async def read_job(
+    project_id: UUID,
+    workspace_id: UUID,
+    job_id: str,
+    request: Request,
+    principal: Principal = Depends(require_active_principal),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[JobItem]:
+    workspace = await _data_workspace(db, principal, project_id, workspace_id, write=False)
+    await db.commit()
+    async with study_reads(request.app.state) as reads:
+        state = await job_state(reads, workspace.id, job_id)
+    if state is None:
+        raise APIError(404, "NOT_FOUND", "Job was not found")
+    return ok(JobItem(**state))

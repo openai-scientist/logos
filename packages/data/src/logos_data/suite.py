@@ -1,4 +1,4 @@
-"""Check suite 1.0. Every check has an id and a version (``findings.CHECKS``), records its
+"""Check suite 1.1. Every check has an id and a version (``findings.CHECKS``), records its
 parameters and seed in each finding, and leaves each finding's status ``unknown``: whether it is an
 error or a signal is for someone to say.
 
@@ -7,8 +7,10 @@ outcome among them; this module only turns what they return into findings. New c
 stand for a missing value, exact duplicate rows, ranges of very different size, and, through the
 seal's gate, whether the file is sorted by the outcome. After the seal, with an outcome: its
 profile (the share of each class) and its relation with each other column against a noise bar
-from shuffles. Every read of the outcome passes ``SealGate``, which refuses before a seal and
-otherwise gives the exploration rows only and records a ``Look``.
+from shuffles. Suite 1.1 adds detectors wrapped from libraries (``detectors``): rows far from the
+rest (MCD, isolation forest), change points along the row order (PELT) and careless answers to a
+block of questions (longstring, IRV, Mahalanobis). Every read of the outcome passes ``SealGate``,
+which refuses before a seal and otherwise gives the exploration rows only and records a ``Look``.
 
 A check that raises is recorded as skipped with the name of the error, never silently dropped."""
 
@@ -22,7 +24,7 @@ import numpy as np
 import pandas as pd
 from scipy import stats
 
-from logos_data import leads
+from logos_data import detectors, leads
 from logos_data.cross_rules import cross_rule_candidates
 from logos_data.findings import CLEAR, from_found, make, skipped
 from logos_data.numeric_anomalies import extreme_values, suspect_codes
@@ -30,7 +32,7 @@ from logos_data.objects import DatasetVersion, Finding
 from logos_data.params import Params, screening_args, screening_table
 from logos_data.profile import Profile, View
 from logos_data.screening import cells, completeness, distribution, structure
-from logos_data.seal import NotSealed, SealGate
+from logos_data.seal import NotSealed, SealGate, rows_digest, seed_of
 
 #: Words a file writes for a missing value, compared without case and edge spaces.
 MISSING_WORDS = (
@@ -65,6 +67,8 @@ def _guarded(check: str, run: Callable[[], list[Finding]]) -> list[Finding]:
         return run()
     except NotSealed:
         return [skipped(check, [], NOT_SEALED)]
+    except detectors.NotApplicable as reason:
+        return [skipped(check, [], str(reason))]
     except Exception as error:  # the message may quote a cell: only the error's name is kept
         return [skipped(check, [], f"{CHECK_FAILED}:{type(error).__name__}")]
 
@@ -305,6 +309,91 @@ def _scale_spread(view: View, p: Params, based_on: list[str]) -> list[Finding]:
     ]
 
 
+# ---- wrapped detectors (suite 1.1) --------------------------------------------------------------
+
+
+def _flagged(
+    check: str, kind: str, found: detectors.Flagged, params: dict, seed: int | None, based_on
+) -> Finding:
+    n = len(found.positions)
+    return make(
+        check,
+        kind if n else CLEAR,
+        found.columns,
+        counts={"n_rows": found.used_rows, "n_flagged": n},
+        statistics={**found.statistics, "rows_digest": rows_digest(found.positions)},
+        params=params,
+        seed=seed,
+        based_on=based_on,
+    )
+
+
+def _multivariate(view: View, p: Params, seed: int, based_on: list[str]) -> list[Finding]:
+    columns = detectors.outlier_columns(view.typed, view.numeric, p.max_columns)
+    mcd = detectors.mcd_outliers(view.typed, columns, seed=seed, alpha=p.outlier_alpha)
+    return [
+        _flagged("mcd", "multivariate_outlier", mcd, {"alpha": p.outlier_alpha}, seed, based_on)
+    ]
+
+
+def _isolation(view: View, p: Params, seed: int, based_on: list[str]) -> list[Finding]:
+    columns = detectors.outlier_columns(view.typed, view.numeric, p.max_columns)
+    found = detectors.isolation_outliers(
+        view.typed, columns, seed=seed, score_max=p.isolation_score_max
+    )
+    params = {"score_max": p.isolation_score_max}
+    return [_flagged("isolation_forest", "multivariate_outlier", found, params, seed, based_on)]
+
+
+def _change_points(view: View, p: Params, based_on: list[str]) -> list[Finding]:
+    columns = detectors.outlier_columns(view.typed, view.numeric, p.max_columns)
+    if not columns:
+        raise detectors.NotApplicable("too_few_columns")
+    found: list[Finding] = []
+    params = {"penalty_per_log_n": p.change_penalty}
+    for column in columns:
+        try:
+            breaks = detectors.change_points(view.typed[column], penalty_per_log_n=p.change_penalty)
+        except detectors.NotApplicable as reason:
+            found.append(skipped("change_points", [column], str(reason), params=params))
+            continue
+        n = len(view.typed)
+        found.append(
+            make(
+                "change_points",
+                "change_point" if breaks else CLEAR,
+                [column],
+                counts={"n_rows": n, "n_breaks": len(breaks)},
+                statistics={
+                    "at_share_of_rows": [round(b / n, 4) for b in breaks[: p.max_change_breaks]]
+                },
+                params=params,
+                based_on=based_on,
+            )
+        )
+    return found
+
+
+def _careless(view: View, p: Params, based_on: list[str]) -> list[Finding]:
+    items = detectors.item_block(view.typed, view.numeric)
+    found = detectors.careless(
+        view.typed,
+        items,
+        longstring_share=p.longstring_share,
+        irv_max=p.irv_max,
+        alpha=p.careless_alpha,
+    )
+    params = {
+        "longstring_share": p.longstring_share,
+        "irv_max": p.irv_max,
+        "alpha": p.careless_alpha,
+    }
+    return [
+        _flagged("careless", f"careless_{index}", flagged, params, None, based_on)
+        for index, flagged in found.items()
+    ]
+
+
 # ---- checks that read the outcome, through the gate ---------------------------------------------
 
 
@@ -481,6 +570,11 @@ def run(
     found += _guarded("missing_words", lambda: _missing_words(view, based_on))
     found += _guarded("exact_duplicates", lambda: _exact_duplicates(view, based_on))
     found += _guarded("scale_spread", lambda: _scale_spread(view, p, based_on))
+    seed = seed_of(version.raw_sha256)
+    found += _guarded("mcd", lambda: _multivariate(view, p, seed, based_on))
+    found += _guarded("isolation_forest", lambda: _isolation(view, p, seed, based_on))
+    found += _guarded("change_points", lambda: _change_points(view, p, based_on))
+    found += _guarded("careless", lambda: _careless(view, p, based_on))
     if view.outcome is None:
         found += [skipped(c, [], NO_OUTCOME) for c in OUTCOME_CHECKS]
     else:
@@ -493,7 +587,11 @@ def run(
         found += _guarded(
             "outcome_relation", lambda: _outcome_relation(view, gate, p, seed, sealed)
         )
-    return found
+    # a skip written by the guard carries no data version yet: it is one of this table's
+    return [
+        f if f.based_on else Finding(**{**f.model_dump(exclude={"id"}), "based_on": based_on})
+        for f in found
+    ]
 
 
 OUTCOME_CHECKS = ("sorted_by_outcome", "outcome_profile", "outcome_relation")

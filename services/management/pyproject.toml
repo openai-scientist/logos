@@ -17,6 +17,8 @@ dependencies = [
     "logos-agent",
     "logos-connectors",
     "logos-contract",
+    # The data core: a data Workspace's checks, seal, cleaning steps, versions and verify.
+    "logos-data",
     # The same split and table reading as the pipeline, so an exploration reads only its rows.
     "logos-tables",
     # The client only: the lab-notebook mirror of a run (the server runs in its own image).
@@ -37,6 +39,7 @@ dependencies = [
 logos-agent = { workspace = true }
 logos-contract = { workspace = true }
 logos-connectors = { workspace = true }
+logos-data = { workspace = true }
 logos-tables = { workspace = true }
 
 [build-system]

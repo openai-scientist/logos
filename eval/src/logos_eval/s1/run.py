@@ -65,6 +65,8 @@ def run_system(
 
 
 BASELINE = "library"
+#: The fake adapter echoes the key: it tests the scorer and is never a bench result.
+MODEL_LINE = {"fake": "none (fake adapter: tests the scorer, not a bench result)"}
 MUST_FIND_BAR = 0.8
 FALSE_ALARM_BAR = 0.1
 
@@ -84,24 +86,49 @@ def totals(rows: list[dict[str, Any]]) -> tuple[int, int, int, int]:
     )
 
 
+def by_repeat(rows: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
+    repeats = sorted({r.get("repeat", 1) for r in rows})
+    return [[r for r in rows if r.get("repeat", 1) == n] for n in repeats]
+
+
+def alarmed(rows: list[dict[str, Any]]) -> tuple[int, int]:
+    """(clean datasets with a false alarm, clean datasets). A crash on clean data is no pass."""
+    clean = [r for r in rows if r.get("clean")]
+    return sum(1 for r in clean if r["error"] or r["false_alarms"]), len(clean)
+
+
+def worst(rows: list[dict[str, Any]]) -> tuple[int, int, int, int, int, int]:
+    """The worst repeat on each score: (caught, of, broken, of, alarmed, clean)."""
+    runs = [(*totals(run), *alarmed(run)) for run in by_repeat(rows)]
+    return (
+        min(r[0] for r in runs),
+        runs[0][1],
+        max(r[2] for r in runs),
+        runs[0][3],
+        max(r[4] for r in runs),
+        runs[0][5],
+    )
+
+
 def criteria(rows: list[dict[str, Any]], baseline: list[dict[str, Any]]) -> list[str]:
-    """The pass criteria of S1 beside the counts of one system."""
+    """The pass criteria of S1 beside the counts of one system, on its worst repeat."""
 
     def line(text: str, passed: bool | None) -> str:
         return f"- {text}: {'not measured' if passed is None else 'pass' if passed else 'FAIL'}"
 
-    found, total, broken, forbidden = totals(rows)
-    clean = [r["false_alarms"] for r in rows if r["false_alarms"] is not None]
-    alarmed = sum(1 for count in clean if count)
+    found, total, broken, forbidden, alarms, clean = worst(rows)
+    runs = len(by_repeat(rows))
     lines = [
+        f"Each score is the worst of {runs} run(s).",
+        "",
         line(
             f"must_find {found} of {total} (needs at least 80%)",
             found >= MUST_FIND_BAR * total,
         ),
         line(f"must_not broken {broken} of {forbidden} (needs 0)", broken == 0),
         line(
-            f"clean datasets with a false alarm {alarmed} of {len(clean)} (needs at most 10%)",
-            alarmed <= FALSE_ALARM_BAR * len(clean) if clean else None,
+            f"clean datasets with a false alarm {alarms} of {clean} (needs at most 10%)",
+            alarms <= FALSE_ALARM_BAR * clean if clean else None,
         ),
     ]
     if rows[0]["system"] == BASELINE:
@@ -110,7 +137,7 @@ def criteria(rows: list[dict[str, Any]], baseline: list[dict[str, Any]]) -> list
     if not baseline or any(baseline[0][k] != rows[0][k] for k in series):
         why = f"no run of `{BASELINE}` with this scorer and key"
         return lines + [line(f"not below the baseline ({why})", None)]
-    base_found, _, base_broken, _ = totals(baseline)
+    base_found, _, base_broken, _, _, _ = worst(baseline)
     text = (
         f"not below the baseline `{BASELINE}` (must_find {found} against {base_found}, "
         f"must_not broken {broken} against {base_broken})"
@@ -119,22 +146,25 @@ def criteria(rows: list[dict[str, Any]], baseline: list[dict[str, Any]]) -> list
 
 
 def render(rows: list[dict[str, Any]], baseline: list[dict[str, Any]] | None = None) -> str:
-    """The report of one system: the table of its first repeat, then the spread over all."""
-    repeats = sorted({r.get("repeat", 1) for r in rows})
-    first = [r for r in rows if r.get("repeat", 1) == repeats[0]]
-    table = render_repeat(first, baseline)
-    caught = [totals([r for r in rows if r.get("repeat", 1) == n])[0] for n in repeats]
-    seconds = [
-        round(sum(r["seconds"] for r in rows if r.get("repeat", 1) == n), 3) for n in repeats
-    ]
+    """The report of one system: the table of its first repeat, the criteria on its worst repeat,
+    then the spread over all repeats."""
+    runs = by_repeat(rows)
+    table = render_repeat(runs[0], rows, baseline)
+    caught = [totals(run)[0] for run in runs]
+    broken = [totals(run)[2] for run in runs]
+    alarms = [alarmed(run)[0] for run in runs]
+    seconds = [round(sum(r["seconds"] for r in run), 3) for run in runs]
     spread = (
-        f"\nOver {len(repeats)} runs: must_find caught {caught} "
-        f"(lowest {min(caught)}, highest {max(caught)}); seconds {seconds}.\n"
+        f"\nOver {len(runs)} runs: must_find caught {caught} "
+        f"(lowest {min(caught)}, highest {max(caught)}); must_not broken {broken}; "
+        f"clean datasets with a false alarm {alarms}; seconds {seconds}.\n"
     )
     return table + spread
 
 
-def render_repeat(rows: list[dict[str, Any]], baseline: list[dict[str, Any]] | None) -> str:
+def render_repeat(
+    rows: list[dict[str, Any]], every: list[dict[str, Any]], baseline: list[dict[str, Any]] | None
+) -> str:
     head = rows[0]
     lines = [
         f"# S1, tier {head['tier']}: system `{head['system']}`",
@@ -142,7 +172,7 @@ def render_repeat(rows: list[dict[str, Any]], baseline: list[dict[str, Any]] | N
         f"- commit: `{head['commit']}`",
         f"- scorer sha256: `{head['scorer_sha256']}`",
         f"- answers sha256: `{head['answers_sha256']}`",
-        "- model: none",
+        f"- model: {MODEL_LINE.get(head['system'], 'not reported by the adapter')}",
         "",
         "| dataset | must_find | should_find | must_not broken | false alarms | seconds |",
         "| --- | --- | --- | --- | --- | --- |",
@@ -156,7 +186,7 @@ def render_repeat(rows: list[dict[str, Any]], baseline: list[dict[str, Any]] | N
             f"| {must['found']} of {must['total']} | {should['found']} of {should['total']} "
             f"| {broken} of {never['total']} | {alarms} | {r['seconds']} |"
         )
-    lines += ["", "Pass criteria:", "", *criteria(rows, baseline or [])]
+    lines += ["", "Pass criteria:", "", *criteria(every, baseline or [])]
     notes = []
     for r in rows:
         if r["error"]:

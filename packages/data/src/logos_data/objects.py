@@ -12,6 +12,9 @@ from pydantic import BaseModel, ConfigDict, Field
 
 Status = Literal["error", "signal", "unknown"]
 Part = Literal["all", "exploration"]
+Source = Literal["library", "agent", "rejected"]
+StepState = Literal["proposed", "approved", "rejected", "superseded"]
+StepClass = Literal["format", "value", "rows", "outcome"]
 Method = Literal["none", "random", "tail_by_order", "by_time", "by_group"]
 
 
@@ -70,7 +73,9 @@ class Column(Stored):
 class Finding(Stored):
     """What one check found. ``status`` stays ``unknown`` until someone classifies it as an error
     or a signal; ``part`` says which rows were read, ``reads_outcome`` whether the outcome's values
-    were among them."""
+    were among them. ``source``: a check of the library, the agent (with its evidence in
+    ``based_on``) or ``rejected`` (a later version of a finding someone rejected with evidence: it
+    stays readable). ``reason``: why it was classified or rejected."""
 
     check: str
     check_version: str
@@ -83,6 +88,8 @@ class Finding(Stored):
     status: Status = "unknown"
     part: Part = "all"
     reads_outcome: bool = False
+    source: Source = "library"
+    reason: str | None = None
 
 
 class Constraint(Stored):
@@ -158,6 +165,96 @@ class LineupChoice(Stored):
     found: bool
 
 
+class Evidence(Stored):
+    """A computation that backs a decision on a finding: the code that ran and what it returned
+    (numbers, never rows)."""
+
+    code: str
+    result: dict[str, Any]
+    author: str
+
+
+class Step(Stored):
+    """One cleaning step of layer 2: what it does (``kind``, ``columns``, ``params``), the findings
+    it answers (in ``findings`` and ``based_on``), why, and who reviewed it. A change of state is a
+    new version based on the one before; nothing is rewritten. ``derived_from``: the columns the
+    parameters were computed from. ``locality``: the result of the row-locality test."""
+
+    kind: str
+    step_class: StepClass
+    columns: list[str]
+    params: dict[str, Any] = {}
+    derived_from: list[str] = []
+    findings: list[str] = []
+    reason: str
+    proposed_by: str
+    state: StepState = "proposed"
+    reviewer: str | None = None
+    review_reason: str | None = None
+    branch: str = "main"
+    replaces: str | None = None
+    locality: dict[str, Any] = {}
+
+
+class Branch(Stored):
+    """A second reasonable recipe for a finding, from the version ``based_on`` names."""
+
+    name: str
+    parent: str
+    finding: str | None = None
+    reason: str
+    author: str
+
+
+class CleanVersion(Stored):
+    """Layer 2: layer 1 plus the approved steps of a branch. The identifier is the hash of layer
+    1's hash, the recipe and the suite version, so the same recipe on the same table is the same
+    version. ``number`` counts the clean versions of the data version when this one was made.
+    The steps rejected on the way are read from the record (``Cleaning.rejected``)."""
+
+    dataset_version: str
+    tier1_sha256: str
+    recipe: list[dict[str, Any]]
+    recipe_sha256: str
+    suite_version: str
+    tier2_sha256: str
+    number: int
+    branch: str = "main"
+    outcome: str | None = None
+    rows: int
+    columns: int
+
+    def model_post_init(self, _context: Any) -> None:
+        if not self.id:
+            key = version_key(self.tier1_sha256, self.recipe_sha256, self.suite_version)
+            object.__setattr__(self, "id", f"cleanversion-{key[:16]}")
+
+
+def version_key(tier1_sha256: str, recipe_sha256: str, suite_version: str) -> str:
+    return digest([tier1_sha256, recipe_sha256, suite_version])
+
+
+class Coverage(Stored):
+    """The coverage card: for each kind of error of the catalogue, ``checked`` (by which checks),
+    ``not_applicable`` (why) or ``unchecked``."""
+
+    target: str
+    suite_version: str
+    entries: list[dict[str, Any]]
+
+
+class Verification(Stored):
+    """Phase 7 on a clean version: the five conditions, each with whether it holds and why, the
+    rebuilt hash, the limitations and the label."""
+
+    clean_version: str
+    conditions: list[dict[str, Any]]
+    rebuilt_sha256: str | None
+    limitations: list[dict[str, Any]]
+    clean: bool
+    label: str
+
+
 KINDS: dict[str, type[Stored]] = {
     cls.__name__: cls
     for cls in (
@@ -170,5 +267,11 @@ KINDS: dict[str, type[Stored]] = {
         Prediction,
         Lineup,
         LineupChoice,
+        Evidence,
+        Step,
+        Branch,
+        CleanVersion,
+        Coverage,
+        Verification,
     )
 }

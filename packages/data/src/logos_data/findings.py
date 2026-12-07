@@ -8,7 +8,7 @@ from typing import Any
 from logos_data.objects import Finding, Part
 from logos_data.screening.model import Found, Hit, Skip
 
-#: The checks of suite 1.0 and their versions. A change to what a check computes raises its version.
+#: The checks of suite 1.1 and their versions. A change to what a check computes raises its version.
 CHECKS: dict[str, str] = {
     # pre-seal profile
     "key_candidates": "1",
@@ -37,7 +37,16 @@ CHECKS: dict[str, str] = {
     # after the seal, reading the outcome
     "outcome_profile": "1",
     "outcome_relation": "1",
+    # suite 1.1: wrapped detectors
+    "mcd": "1",
+    "isolation_forest": "1",
+    "change_points": "1",
+    "careless": "1",
+    # run on request after the seal, never by the suite
+    "label_issues": "1",
 }
+#: Checks the suite does not run: each is asked for on its own.
+ON_REQUEST = ("label_issues",)
 
 SKIPPED = "skipped"  # the check did not judge these columns; ``statistics.reason`` says why
 CLEAR = "clear"  # the check read these columns and found nothing
