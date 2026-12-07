@@ -80,6 +80,8 @@ from management.projects.router.project_files import router as project_files_rou
 from management.projects.router.projects import router as projects_router
 from management.projects.router.settings import router as project_settings_router
 from management.projects.router.spending import router as project_spending_router
+from management.research import credits
+from management.research.cost_ledger import record_workspace_usage
 from management.research.engines.registry import build_engine_registry
 from management.research.features import config_features
 from management.research.jobs.dataset_import import router as dataset_import_router
@@ -89,6 +91,7 @@ from management.research.jobs.runner_routes import router as runner_jobs_router
 from management.research.ledger_retention import router as ledger_router
 from management.research.pi.client import build_pi_client
 from management.research.pi.service import sweep_forever
+from management.research.project_budget import ensure_within_budget
 from management.research.router.admin_models import router as admin_models_router
 from management.research.router.admin_settings import router as admin_settings_router
 from management.research.router.admin_writing_bank import router as admin_writing_bank_router
@@ -115,6 +118,7 @@ from management.research.withdrawals import withdrawals_forever
 from management.research.writing_bank.client import build_writing_bank_client
 from management.runners.router import router as runners_router
 from management.workspace.router import router as workspaces_router
+from management.workspace.turns import Spending
 
 logger = logging.getLogger("management.http")
 
@@ -333,6 +337,13 @@ def create_app(
     app.state.monitoring_hub = monitoring_hub
     app.state.monitoring_metrics_cache = MetricsSnapshotCache()
     app.state.monitoring_telemetry = monitoring_telemetry
+    # A Workspace turn spends the project's budget; workspace may not import research.
+    app.state.workspace_spending = Spending(
+        ensure_within_budget=ensure_within_budget,
+        frozen=credits.frozen,
+        frozen_error=credits.frozen_error,
+        record_usage=record_workspace_usage,
+    )
     app.state.secret_box = (
         SecretBox(settings.connection_secret_key.get_secret_value())
         if settings.connection_secret_key
