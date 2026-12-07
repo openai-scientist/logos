@@ -372,13 +372,16 @@ def progress(
 ) -> dict[str, Any]:
     """The nine phases, the constraints, the limitations, the coverage card and the label;
     ``published``: a version published from the Workspace's recipe is active. ``critique``: the
-    state of the independent critique (``critic.state_of``); one of another data version is
-    stale, and its limitations join the label."""
+    state of the independent critique (``critic.state_of``); one of another data version or
+    another Working Revision is stale, and its limitations join the label."""
     work = cleaning(record)
     head_version = work.head()
     document = handoff_core.handoff(work, gated=True)
     state = None if critique is None else critique["state"]
-    if state in handoff_core.CRITIQUE_DONE and critique["dataset_version"] != work.version.id:
+    if state in handoff_core.CRITIQUE_DONE and (
+        critique["dataset_version"] != work.version.id
+        or critique.get("revision") != critique.get("current_revision")
+    ):
         state = "stale"
     limits = list(critique["limitations"]) if critique and state != "stale" else []
     label = document["verification"]["label"] if document["verification"] else None
