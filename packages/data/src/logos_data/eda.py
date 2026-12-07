@@ -52,6 +52,7 @@ LAYERS = (
 TARGET = 10  # charts in the story
 MIN_COLUMNS, MAX_COLUMNS = 2, 8  # column charts in the story
 MAX_BARS = 12  # bars of one categorical column; the rarer levels merge into "other"
+SMALL_CELL = 5  # a level seen in fewer rows would name those rows: it merges into "other"
 VALUE_BARS = 30  # a numeric column with at most this many values gets one bar per value
 MAX_PAIRS_COLUMNS = 15  # columns of each kind the relations read
 MAX_LEVELS = 30  # a categorical column of more levels is left out of the relations
@@ -153,14 +154,16 @@ def _labels(view: View, column: str) -> pd.Series:
 
 
 def _tally(labels: pd.Series) -> tuple[list[tuple[str, int]], int]:
-    """Levels by frequency, the rarer ones beyond ``MAX_BARS`` merged into ``other``; and how
-    many levels were merged."""
+    """Levels by frequency, those of fewer than ``SMALL_CELL`` rows and the rarer ones beyond
+    ``MAX_BARS`` merged into ``other``; and how many levels were merged."""
     counts = labels.value_counts()
     levels = [(str(k), int(v)) for k, v in counts.items()]
-    if len(levels) <= MAX_BARS:
+    common = [x for x in levels if x[1] >= SMALL_CELL]
+    if len(common) == len(levels) and len(levels) <= MAX_BARS:
         return levels, 0
-    kept, rest = levels[: MAX_BARS - 1], levels[MAX_BARS - 1 :]
-    return [*kept, (OTHER, sum(v for _, v in rest))], len(rest)
+    kept = common[: MAX_BARS - 1]
+    rest = len(levels) - len(kept)
+    return [*kept, (OTHER, sum(v for _, v in levels) - sum(v for _, v in kept))], rest
 
 
 def _box(x: np.ndarray) -> tuple[dict[str, float], int]:
@@ -194,7 +197,7 @@ def _edges(x: np.ndarray, log: bool) -> np.ndarray:
 
 
 def _uses_log(x: np.ndarray) -> bool:
-    return len(x) > 0 and x.min() > 0 and x.max() / x.min() >= 100 and _skew(x) > 2
+    return bool(len(x) > 0 and x.min() > 0 and x.max() / x.min() >= 100 and _skew(x) > 2)
 
 
 # ---- the findings -------------------------------------------------------------------------------
@@ -1023,7 +1026,7 @@ def _part(gate: SealGate) -> str:
     return "all" if gate.seal is not None and gate.seal.method == "none" else "exploration"
 
 
-def _candidates(view: View, p: Params) -> list[str]:
+def outcome_columns(view: View, p: Params) -> list[str]:
     return [*view.numeric, *view.categorical][: p.max_candidates]
 
 
@@ -1074,7 +1077,7 @@ def outcome_view(
     note = (note or "").strip()
     if not expected and not note:
         raise PredictionRequired("state a prediction before the chart of the outcome is shown")
-    candidates = _candidates(view, p)
+    candidates = outcome_columns(view, p)
     unknown = [c for c in expected if c not in candidates]
     if unknown:
         raise ValueError(f"not a column the chart shows: {', '.join(unknown)}")
@@ -1296,10 +1299,11 @@ def _groups(view: View, rows: pd.DataFrame, column: str) -> tuple[pd.Series, lis
         labels = pd.Series([names_[c] for c in codes], index=rows.index).where(x.notna())
         return labels, names_
     labels = _labels(view, column).loc[rows.index]
-    levels = labels.value_counts().index.tolist()
-    kept = levels[:5]
+    counts = labels.value_counts()
+    levels = counts.index.tolist()
+    kept = [k for k in levels[:5] if counts[k] >= SMALL_CELL]
     labels = labels.where(labels.isin(kept), OTHER)
-    return labels, kept + ([OTHER] if len(levels) > 5 else [])
+    return labels, kept + ([OTHER] if len(levels) > len(kept) else [])
 
 
 def lineup(

@@ -166,3 +166,28 @@ def test_the_lineup_hides_the_real_chart_and_records_the_pick(tmp_path):
     assert choice.found and record.count(LineupChoice) == 1
     with pytest.raises(eda.LineupError):
         eda.choose(record, entry.id, 1)
+
+
+def test_the_story_and_the_chart_of_the_outcome_are_plain_json(tmp_path):
+    import json
+
+    checked, _, gate = _checked(tmp_path, "random:0.2")
+    story = eda.story(checked.profile, checked.findings)
+    json.dumps(story.as_dict(), allow_nan=False)
+    view = eda.outcome_view(checked.profile, gate, expected=["age"], p=FAST)
+    json.dumps(view.as_dict(), allow_nan=False)
+
+
+def test_a_level_of_fewer_rows_than_a_small_cell_is_merged_not_named(tmp_path):
+    import json
+
+    frame = _table()
+    frame.loc[3, "job"] = "Nguyen Van A 1980-01-01"  # one row's own value
+    checked, _, gate = _checked(tmp_path, "random:0.2", frame=frame)
+    story = eda.story(checked.profile, checked.findings)
+    text = json.dumps([*_specs(story)])
+    assert "Nguyen Van A" not in text
+    entry, spec = eda.lineup(checked.profile, gate, "job", positive="yes", p=FAST)
+    assert "Nguyen Van A" not in json.dumps(spec)
+    job = next(i for i in [*story.items, *story.more] if i.columns == ["job"] and i.spec)
+    assert charts.honesty(job.spec) == []

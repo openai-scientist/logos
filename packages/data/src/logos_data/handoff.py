@@ -1,0 +1,662 @@
+"""Phase 8: what the data stage hands the stages after it, in a form a machine reads.
+
+- **Timing questions.** A column strongly related to the outcome may be known only after it (the
+  length of the call that sold the deposit). ``timing_questions`` asks, for each column above the
+  noise bar, whether it is known before the outcome; ``answer_timing`` records the answer, and a
+  column known only after the outcome becomes a ``forbidden_column`` constraint.
+- **Purpose views** (layer 3): the columns and rows of a clean version chosen for one purpose,
+  every row filter with why. A view that holds the outcome may not hold a forbidden column, and no
+  filter reads the outcome.
+- **Readiness**: exploration, analysis or confirmation, each level by conditions code checks.
+- **The handoff document**: the data version, the clean version, the constraints, the views, the
+  readiness and the verification, valid against ``SCHEMA`` (versioned).
+- **Progress**: the nine phases, each with its state and what it rests on.
+
+Publishing a version (frozen) comes with the version lifecycle, not here."""
+
+from __future__ import annotations
+
+from typing import Annotated, Any, Literal, get_args
+
+import pandas as pd
+from jsonschema import Draft202012Validator
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+
+from logos_data.cleaning import MAIN, Cleaning, CleaningError
+from logos_data.layers import frame_sha256
+from logos_data.objects import (
+    CleanVersion,
+    Column,
+    Constraint,
+    Coverage,
+    Finding,
+    Look,
+    Prediction,
+    PurposeView,
+    Step,
+    TimingAnswer,
+    Verification,
+)
+from logos_data.steps import apply_recipe
+
+HANDOFF_VERSION = "1.0"
+SCHEMA_ID = f"https://logos.local/schemas/data-handoff/{HANDOFF_VERSION}.json"
+AFTER_OUTCOME = "known only after the outcome"
+
+#: What each kind of constraint asks of the stages after this one.
+RULES: dict[str, str] = {
+    "outcome": "the column to explain or predict",
+    "positive_class": "the class counted as positive",
+    "forbidden_column": "never use as a predictor: " + AFTER_OUTCOME,
+    "keep_row_order": "do not shuffle the rows: validate on later rows only",
+    "split_by_group": "keep each group on one side of every split",
+    "sealed_part": "the sealed rows are read once, for confirmation",
+    "exploratory_only": "no rows are sealed: every result is exploratory",
+    "learn_in_fold": "fit this step inside each fold, not on all rows",
+}
+#: Kinds the design stage must enforce; the others inform.
+BINDING = {
+    "outcome",
+    "positive_class",
+    "forbidden_column",
+    "keep_row_order",
+    "split_by_group",
+    "sealed_part",
+    "exploratory_only",
+}
+
+PHASES = (
+    ("choose", "Chọn dữ liệu"),
+    ("intake", "Tiếp nhận"),
+    ("understand", "Hiểu"),
+    ("survey", "Khảo sát"),
+    ("diagnose", "Chẩn đoán"),
+    ("treat", "Xử lý"),
+    ("explore", "Khám phá"),
+    ("verify", "Kiểm chứng"),
+    ("handoff", "Bàn giao"),
+)
+
+Sha256 = Annotated[str, StringConstraints(pattern="^[0-9a-f]{64}$")]
+ConstraintKind = Literal[
+    "outcome",
+    "positive_class",
+    "forbidden_column",
+    "keep_row_order",
+    "split_by_group",
+    "sealed_part",
+    "exploratory_only",
+    "learn_in_fold",
+]
+Level = Literal["exploration", "analysis", "confirmation"]
+Operator = Literal["==", "!=", "<", "<=", ">", ">=", "in", "not_in", "not_missing"]
+OPERATORS: tuple[str, ...] = get_args(Operator)
+
+
+class _Strict(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+
+class HandedConstraint(_Strict):
+    """A constraint as the stages after this one read it."""
+
+    kind: ConstraintKind
+    columns: list[str]
+    value: Any = None
+    binding: bool
+    rule: str = Field(min_length=1)
+    based_on: list[str]
+
+
+class RowFilter(_Strict):
+    column: str
+    op: Operator
+    value: Any = None
+    reason: str = Field(min_length=1)
+
+
+class HandedView(_Strict):
+    id: str
+    name: str
+    purpose: str
+    columns: list[str] = Field(min_length=1)
+    filters: list[RowFilter]
+    reason: str
+    rows: int = Field(ge=0)
+    tier3_sha256: Sha256
+
+
+class Condition(_Strict):
+    name: str
+    holds: bool
+    why: str
+
+
+class LevelState(_Strict):
+    level: Level
+    reached: bool
+    conditions: list[Condition]
+
+
+class Readiness(_Strict):
+    level: Level
+    levels: list[LevelState]
+
+
+class HandedDataVersion(_Strict):
+    id: str
+    raw_sha256: Sha256
+    tier1_sha256: Sha256
+    source: str
+    rows: int = Field(ge=0)
+    columns: int = Field(ge=0)
+
+
+class HandedCleanVersion(_Strict):
+    id: str
+    number: int = Field(ge=1)
+    branch: str
+    tier2_sha256: Sha256
+    recipe_sha256: Sha256
+    rows: int = Field(ge=0)
+    columns: int = Field(ge=0)
+    steps: int = Field(ge=0)
+
+
+class HandedVerification(_Strict):
+    id: str
+    clean: bool
+    label: str
+    limitations: list[dict[str, Any]]
+
+
+class OpenQuestion(_Strict):
+    id: str
+    column: str
+    question: str
+
+
+class Handoff(_Strict):
+    """The handoff document, version ``HANDOFF_VERSION``."""
+
+    model_config = ConfigDict(
+        extra="forbid", frozen=True, title="Data handoff", json_schema_extra={"$id": SCHEMA_ID}
+    )
+
+    schema_id: Literal[SCHEMA_ID] = Field(SCHEMA_ID, alias="schema")  # type: ignore[valid-type]
+    schema_version: Literal[HANDOFF_VERSION] = HANDOFF_VERSION  # type: ignore[valid-type]
+    suite_version: str
+    dataset_version: HandedDataVersion
+    clean_version: HandedCleanVersion
+    outcome: str | None
+    positive_class: Any = None
+    constraints: list[HandedConstraint]
+    views: list[HandedView]
+    readiness: Readiness
+    verification: HandedVerification | None
+    open_questions: list[OpenQuestion]
+
+
+#: The JSON Schema of the handoff document, generated from ``Handoff``.
+SCHEMA: dict[str, Any] = Handoff.model_json_schema(by_alias=True)
+Draft202012Validator.check_schema(SCHEMA)
+_VALIDATOR = Draft202012Validator(SCHEMA)
+
+
+class HandoffError(CleaningError):
+    """The request does not fit the handoff rules."""
+
+
+def schema_errors(document: dict[str, Any]) -> list[str]:
+    """Where ``document`` breaks ``SCHEMA``; empty when it is valid."""
+    return [
+        f"{'/'.join(str(p) for p in e.absolute_path) or '(root)'}: {e.message}"
+        for e in _VALIDATOR.iter_errors(document)
+    ]
+
+
+# ---- the record ---------------------------------------------------------------------------------
+
+
+def _mine(cleaning: Cleaning, kind: type) -> list[Any]:
+    """The items of ``kind`` that rest on the data version (directly, or on its clean versions)."""
+    own = {cleaning.version.id, *(v.id for v in cleaning.versions())}
+    return [x for x in cleaning.record.items(kind) if own & set(x.based_on)]
+
+
+def answers(cleaning: Cleaning) -> dict[str, TimingAnswer]:
+    """The latest answer on each column."""
+    out: dict[str, TimingAnswer] = {}
+    for a in _mine(cleaning, TimingAnswer):
+        out[a.column] = a
+    return out
+
+
+def _positive(cleaning: Cleaning) -> Any:
+    for c in cleaning.record.items(Constraint):
+        if c.kind == "positive_class" and cleaning.version.id in c.based_on:  # type: ignore[attr-defined]
+            return c.value  # type: ignore[attr-defined]
+    return None
+
+
+def forbidden(cleaning: Cleaning) -> list[str]:
+    return [c for c, a in answers(cleaning).items() if not a.known_before]
+
+
+# ---- timing questions ---------------------------------------------------------------------------
+
+
+def _question(column: str, outcome: str | None) -> str:
+    return f"Is {column} known before {outcome or 'the outcome'} is observed?"
+
+
+def _answered(answer: TimingAnswer) -> dict[str, Any]:
+    return {"id": answer.id, "known_before": answer.known_before, "reason": answer.reason}
+
+
+def timing_questions(cleaning: Cleaning) -> list[dict[str, Any]]:
+    """For each column related to the outcome above the noise bar (strongest first): is it known
+    before the outcome? Each with its answer once given."""
+    related = [
+        f
+        for f in cleaning.findings()
+        if f.kind == "outcome_association" and f.columns and f.columns[0] != cleaning.outcome
+    ]
+    related.sort(key=lambda f: (f.statistics.get("p_value", 1.0), f.columns[0]))
+    given = answers(cleaning)
+    out: list[dict[str, Any]] = []
+    for f in related:
+        column = f.columns[0]
+        answer = given.get(column)
+        out.append(
+            {
+                "id": f"timing:{column}",
+                "column": column,
+                "question": _question(column, cleaning.outcome),
+                "why": (
+                    f"{column} is related to {cleaning.outcome} above the noise bar "
+                    f"(p = {f.statistics.get('p_value')}): a column measured after the outcome "
+                    "would look this strong"
+                ),
+                "based_on": [f.id],
+                "answer": None if answer is None else _answered(answer),
+            }
+        )
+    return out
+
+
+def answer_timing(
+    cleaning: Cleaning, column: str, known_before: bool, reason: str, by: str
+) -> tuple[TimingAnswer, Constraint | None]:
+    """Record whether ``column`` is known before the outcome; a column known only after it is
+    handed on as a forbidden predictor."""
+    if column not in cleaning.frame.columns:
+        raise HandoffError(f"no column {column}")
+    if column == cleaning.outcome:
+        raise HandoffError("the outcome is not asked about")
+    if not reason.strip():
+        raise HandoffError("an answer needs a reason")
+    asked = [
+        f.id
+        for f in cleaning.findings()
+        if f.kind == "outcome_association" and f.columns[:1] == [column]
+    ]
+    before = answers(cleaning).get(column)
+    answer = TimingAnswer(
+        column=column,
+        known_before=known_before,
+        reason=reason.strip(),
+        by=by,
+        version=1 if before is None else before.version + 1,
+        based_on=[cleaning.version.id, *asked, *([before.id] if before else [])],
+    )
+    cleaning.record.append(answer)
+    constraint = None
+    if not known_before:
+        constraint = Constraint(
+            kind="forbidden_column",
+            columns=[column],
+            value={"why": AFTER_OUTCOME, "reason": answer.reason},
+            based_on=[cleaning.version.id, answer.id],
+        )
+        cleaning.record.append(constraint)
+    return answer, constraint
+
+
+# ---- purpose views (layer 3) --------------------------------------------------------------------
+
+
+def _mask(frame: pd.DataFrame, f: dict[str, Any]) -> pd.Series:
+    values = frame[f["column"]]
+    op, value = f["op"], f.get("value")
+    if op == "not_missing":
+        return values.notna()
+    if op in ("in", "not_in"):
+        if not isinstance(value, list):
+            raise HandoffError(f"{op} needs a list of values")
+        inside = values.isin(value)
+        return inside if op == "in" else ~inside & values.notna()
+    if value is None:
+        raise HandoffError(f"{op} needs a value")
+    if op == "==":
+        return values == value
+    if op == "!=":
+        return (values != value) & values.notna()
+    numbers = pd.to_numeric(values, errors="coerce")
+    try:
+        bound = float(value)
+    except (TypeError, ValueError) as error:
+        raise HandoffError(f"{op} needs a number") from error
+    return {"<": numbers < bound, "<=": numbers <= bound, ">": numbers > bound}.get(
+        op, numbers >= bound
+    )
+
+
+def tier3(tier2: pd.DataFrame, columns: list[str], filters: list[dict[str, Any]]) -> pd.DataFrame:
+    """The rows every filter keeps, then the columns asked for, in their order."""
+    keep = pd.Series(True, index=tier2.index)
+    for f in filters:
+        keep &= _mask(tier2, f).fillna(False).astype(bool)
+    return tier2.loc[keep, columns]
+
+
+def purpose_view(
+    cleaning: Cleaning,
+    *,
+    name: str,
+    purpose: str,
+    columns: list[str],
+    reason: str,
+    by: str,
+    filters: list[dict[str, Any]] | None = None,
+    branch: str = MAIN,
+) -> PurposeView:
+    """Layer 3 of the branch's clean version for ``purpose``."""
+    filters = [dict(f) for f in filters or []]
+    version = cleaning.head(branch)
+    clean = apply_recipe(cleaning.frame, version.recipe, cleaning.outcome)
+    if not columns:
+        raise HandoffError("a view needs at least one column")
+    missing = [c for c in [*columns, *(f.get("column") for f in filters)] if c not in clean]
+    if missing:
+        raise HandoffError(f"no column {', '.join(str(c) for c in missing)}")
+    if not reason.strip():
+        raise HandoffError("a view needs a reason")
+    for f in filters:
+        if f.get("op") not in OPERATORS:
+            raise HandoffError(f"filter operator one of {', '.join(OPERATORS)}")
+        if not str(f.get("reason") or "").strip():
+            raise HandoffError(f"the filter on {f['column']} needs a reason")
+        if f["column"] == cleaning.outcome:
+            raise HandoffError("rows are not chosen by the outcome")
+    if cleaning.outcome in columns:
+        banned = [c for c in columns if c in forbidden(cleaning)]
+        if banned:
+            raise HandoffError(
+                f"{', '.join(banned)} is {AFTER_OUTCOME}: not in a view that holds the outcome"
+            )
+    table = tier3(clean, columns, filters)
+    view = PurposeView(
+        clean_version=version.id,
+        name=name,
+        purpose=purpose,
+        columns=list(columns),
+        filters=filters,
+        reason=reason.strip(),
+        by=by,
+        rows=len(table),
+        tier3_sha256=frame_sha256(table.reset_index(drop=True)),
+        based_on=[version.id],
+    )
+    cleaning.record.append(view)
+    return view
+
+
+def views(cleaning: Cleaning, version: CleanVersion) -> list[PurposeView]:
+    return [v for v in cleaning.record.items(PurposeView) if v.clean_version == version.id]  # type: ignore[misc,attr-defined]
+
+
+# ---- readiness ----------------------------------------------------------------------------------
+
+
+def _verification(cleaning: Cleaning, version: CleanVersion) -> Verification | None:
+    found = [v for v in cleaning.record.items(Verification) if v.clean_version == version.id]  # type: ignore[attr-defined]
+    return found[-1] if found else None  # type: ignore[return-value]
+
+
+def readiness(cleaning: Cleaning, version: CleanVersion) -> dict[str, Any]:
+    """The levels the clean version reaches, each by its conditions."""
+    checked = _verification(cleaning, version)
+    open_questions = [q for q in timing_questions(cleaning) if q["answer"] is None]
+    seal = cleaning.seal
+    levels = [
+        {
+            "level": "exploration",
+            "conditions": [
+                {
+                    "name": "data_version",
+                    "holds": True,
+                    "why": f"layer 1 read and checked against {cleaning.version.tier1_sha256[:12]}",
+                }
+            ],
+        },
+        {
+            "level": "analysis",
+            "conditions": [
+                {
+                    "name": "outcome_named",
+                    "holds": cleaning.outcome is not None,
+                    "why": "an outcome is declared"
+                    if cleaning.outcome
+                    else "no outcome is declared",
+                },
+                {
+                    "name": "verified_clean",
+                    "holds": bool(checked and checked.clean),
+                    "why": checked.label if checked else "this clean version is not verified",
+                },
+                {
+                    "name": "timing_answered",
+                    "holds": not open_questions,
+                    "why": "every timing question is answered"
+                    if not open_questions
+                    else f"{len(open_questions)} timing questions open",
+                },
+            ],
+        },
+        {
+            "level": "confirmation",
+            "conditions": [
+                {
+                    "name": "confirmatory_seal",
+                    "holds": seal is not None and seal.label == "confirmatory",
+                    "why": "no seal decision"
+                    if seal is None
+                    else f"seal {seal.method}, {seal.confirmation_rows} rows kept ({seal.label})",
+                }
+            ],
+        },
+    ]
+    reached = "exploration"
+    still = True
+    for level in levels:
+        level["reached"] = still and all(c["holds"] for c in level["conditions"])
+        still = level["reached"]
+        if still:
+            reached = level["level"]
+    return {"level": reached, "levels": levels}
+
+
+# ---- the document -------------------------------------------------------------------------------
+
+
+def constraints(cleaning: Cleaning) -> list[dict[str, Any]]:
+    """Every constraint on the data version, as the stages after this one read them. A forbidden
+    column whose latest answer changed, or a step since replaced, is no longer handed on."""
+    given = answers(cleaning)
+    live = {s.id for s in cleaning.steps() if s.state == "approved"}
+    own = {cleaning.version.id, *live}
+    out: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for c in cleaning.record.items(Constraint):
+        if not own & set(c.based_on):  # another data version's, or a step no longer approved
+            continue
+        if c.kind == "forbidden_column":
+            latest = given.get(c.columns[0])
+            if latest is None or latest.known_before or latest.id not in c.based_on:
+                continue
+        if c.id in seen or c.kind not in RULES:
+            continue
+        seen.add(c.id)
+        value = c.value
+        binding = c.kind in BINDING
+        if c.kind == "learn_in_fold" and isinstance(value, dict):
+            binding = bool(value.get("binding", False))
+        out.append(
+            {
+                "kind": c.kind,
+                "columns": list(c.columns),
+                "value": value,
+                "binding": binding,
+                "rule": RULES[c.kind],
+                "based_on": list(c.based_on),
+            }
+        )
+    return out
+
+
+def handoff(cleaning: Cleaning, branch: str = MAIN) -> dict[str, Any]:
+    """The handoff document of ``branch``'s clean version now, valid against ``SCHEMA``."""
+    version = cleaning.head(branch)
+    dv = cleaning.version
+    checked = _verification(cleaning, version)
+    document = {
+        "schema": SCHEMA_ID,
+        "schema_version": HANDOFF_VERSION,
+        "suite_version": version.suite_version,
+        "dataset_version": {
+            "id": dv.id,
+            "raw_sha256": dv.raw_sha256,
+            "tier1_sha256": dv.tier1_sha256,
+            "source": dv.source,
+            "rows": dv.rows,
+            "columns": dv.columns,
+        },
+        "clean_version": {
+            "id": version.id,
+            "number": version.number,
+            "branch": version.branch,
+            "tier2_sha256": version.tier2_sha256,
+            "recipe_sha256": version.recipe_sha256,
+            "rows": version.rows,
+            "columns": version.columns,
+            "steps": len(version.recipe),
+        },
+        "outcome": cleaning.outcome,
+        "positive_class": _positive(cleaning),
+        "constraints": constraints(cleaning),
+        "views": [
+            {
+                "id": v.id,
+                "name": v.name,
+                "purpose": v.purpose,
+                "columns": v.columns,
+                "filters": v.filters,
+                "reason": v.reason,
+                "rows": v.rows,
+                "tier3_sha256": v.tier3_sha256,
+            }
+            for v in views(cleaning, version)
+        ],
+        "readiness": readiness(cleaning, version),
+        "verification": None
+        if checked is None
+        else {
+            "id": checked.id,
+            "clean": checked.clean,
+            "label": checked.label,
+            "limitations": checked.limitations,
+        },
+        "open_questions": [
+            {"id": q["id"], "column": q["column"], "question": q["question"]}
+            for q in timing_questions(cleaning)
+            if q["answer"] is None
+        ],
+    }
+    errors = schema_errors(document)
+    if errors:  # a document of the core that breaks its own schema is a bug, not a refusal
+        raise AssertionError("; ".join(errors))
+    return document
+
+
+# ---- progress -----------------------------------------------------------------------------------
+
+
+def _state(done: bool, started: bool) -> str:
+    return "done" if done else ("in_progress" if started else "not_started")
+
+
+def progress(cleaning: Cleaning) -> list[dict[str, Any]]:
+    """The nine phases, each with its state and the counts it rests on."""
+    record = cleaning.record
+    findings: list[Finding] = cleaning.findings()
+    problems = [f for f in findings if f.kind not in ("clear", "skipped") and not f.reads_outcome]
+    unknown = [f for f in problems if f.status == "unknown"]
+    steps: list[Step] = cleaning.steps()
+    pending = [s for s in steps if s.state == "proposed"]
+    columns = [c for c in record.items(Column) if cleaning.version.id in c.based_on]
+    clean_ids = {x.id for x in cleaning.versions()}
+    verifications: list[Verification] = [
+        v
+        for v in record.items(Verification)
+        if v.clean_version in clean_ids  # type: ignore[attr-defined]
+    ]
+    predictions = record.count(Prediction)
+    outcome_looks = [k for k in record.items(Look) if k.check.startswith("eda_")]  # type: ignore[attr-defined]
+    views_made = [v for v in record.items(PurposeView) if v.clean_version in clean_ids]  # type: ignore[attr-defined]
+    given = answers(cleaning)
+    open_questions = [q for q in timing_questions(cleaning) if q["answer"] is None]
+    covered = any(True for _ in record.items(Coverage))
+    sealed = cleaning.seal is not None
+    rows = {
+        "choose": (True, True, {"data_version": cleaning.version.id}),
+        "intake": (sealed, True, {"sealed": sealed}),
+        "understand": (
+            bool(columns) and cleaning.outcome is not None,
+            bool(columns),
+            {"columns": len(columns), "outcome": cleaning.outcome},
+        ),
+        "survey": (bool(findings), bool(columns), {"findings": len(findings)}),
+        "diagnose": (
+            bool(findings) and not unknown,
+            bool(findings),
+            {"problems": len(problems), "unclassified": len(unknown), "coverage_card": covered},
+        ),
+        "treat": (
+            bool(steps) and not pending,
+            bool(steps),
+            {"steps": len(steps), "pending": len(pending), "clean_versions": len(clean_ids)},
+        ),
+        "explore": (
+            bool(outcome_looks),
+            bool(predictions or outcome_looks),
+            {"predictions": predictions, "outcome_looks": len(outcome_looks)},
+        ),
+        "verify": (
+            any(v.clean for v in verifications),
+            bool(verifications),
+            {"verifications": len(verifications)},
+        ),
+        "handoff": (
+            False,  # done when the version is published
+            bool(views_made or given),
+            {"views": len(views_made), "answers": len(given), "open": len(open_questions)},
+        ),
+    }
+    out = []
+    for number, (key, name) in enumerate(PHASES):
+        done, started, counts = rows[key]
+        out.append(
+            {"phase": number, "key": key, "name": name, "state": _state(done, started), **counts}
+        )
+    return out

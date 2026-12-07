@@ -1,0 +1,182 @@
+"""Phase 8 on a Bank-shaped table: a column known only after the outcome becomes a forbidden
+predictor, the seal's row order becomes "do not shuffle", a step that learns from the data asks to
+be fitted in the fold, purpose views keep their reasons, readiness follows checkable conditions,
+and the document is valid against its versioned schema, generated from its pydantic model."""
+
+import json
+
+import pytest
+
+from logos_data import handoff
+from logos_data.cleaning import Cleaning
+from logos_data.layers import frame_sha256
+from logos_data.objects import Finding
+from logos_data.verify import verify
+from tests.bank_like import checked_bank
+
+
+def _kinds(document):
+    return {c["kind"]: c for c in document["constraints"]}
+
+
+def _related_finding(cleaning, column):
+    """An outcome association the suite would report on ``column`` (the table is synthetic)."""
+    finding = Finding(
+        check="outcome_relation",
+        check_version="1",
+        kind="outcome_association",
+        columns=[column, "y"],
+        statistics={"p_value": 1e-9, "noise_bar": 0.01},
+        part="exploration",
+        reads_outcome=True,
+        based_on=[cleaning.version.id],
+    )
+    cleaning.record.append(finding)
+    return finding
+
+
+def test_a_column_known_after_the_outcome_is_handed_on_as_forbidden(tmp_path):
+    record, version = checked_bank(tmp_path)
+    cleaning = Cleaning(record, version)
+    _related_finding(cleaning, "duration")
+    asked = {q["column"]: q for q in handoff.timing_questions(cleaning)}
+    assert asked["duration"]["question"] == "Is duration known before y is observed?"
+    assert asked["duration"]["answer"] is None
+    before = handoff.handoff(cleaning)
+    assert "duration" in [q["column"] for q in before["open_questions"]]
+    assert "forbidden_column" not in _kinds(before)
+
+    answer, constraint = handoff.answer_timing(
+        cleaning, "duration", False, "the call's length is known when the call ends", "ana"
+    )
+    assert constraint is not None and constraint.columns == ["duration"]
+    document = handoff.handoff(cleaning)
+    assert handoff.schema_errors(document) == []
+    kinds = _kinds(document)
+    assert kinds["forbidden_column"]["columns"] == ["duration"]
+    assert kinds["forbidden_column"]["binding"] is True
+    assert answer.id in kinds["forbidden_column"]["based_on"]
+    assert kinds["keep_row_order"]["binding"] is True  # sealed by the row order: no shuffling
+    assert document["positive_class"] == "yes" and document["outcome"] == "y"
+    assert "duration" not in [q["column"] for q in document["open_questions"]]
+    json.dumps(document)  # plain JSON
+
+    # a later answer replaces the earlier one: the column is no longer handed on
+    handoff.answer_timing(cleaning, "duration", True, "recorded before the call here", "binh")
+    assert "forbidden_column" not in _kinds(handoff.handoff(cleaning))
+
+
+def test_answers_and_views_are_refused_when_they_break_the_rules(tmp_path):
+    record, version = checked_bank(tmp_path)
+    cleaning = Cleaning(record, version)
+    with pytest.raises(handoff.HandoffError):
+        handoff.answer_timing(cleaning, "y", False, "r", "ana")
+    with pytest.raises(handoff.HandoffError):
+        handoff.answer_timing(cleaning, "nope", False, "r", "ana")
+    with pytest.raises(handoff.HandoffError):
+        handoff.answer_timing(cleaning, "duration", False, "  ", "ana")
+    handoff.answer_timing(cleaning, "duration", False, "after the call", "ana")
+    common = {"name": "v", "purpose": "predict y", "reason": "the model", "by": "ana"}
+    with pytest.raises(handoff.HandoffError, match="known only after the outcome"):
+        handoff.purpose_view(cleaning, columns=["age", "duration", "y"], **common)
+    with pytest.raises(handoff.HandoffError, match="not chosen by the outcome"):
+        handoff.purpose_view(
+            cleaning,
+            columns=["age", "y"],
+            filters=[{"column": "y", "op": "==", "value": "yes", "reason": "r"}],
+            **common,
+        )
+    with pytest.raises(handoff.HandoffError, match="needs a reason"):
+        handoff.purpose_view(
+            cleaning,
+            columns=["age", "y"],
+            filters=[{"column": "age", "op": ">=", "value": 18, "reason": ""}],
+            **common,
+        )
+    # describing the calls may hold duration: there is no outcome in the view
+    described = handoff.purpose_view(
+        cleaning,
+        name="calls",
+        purpose="describe the calls",
+        columns=["duration", "campaign"],
+        reason="how long the calls were",
+        by="ana",
+    )
+    assert described.rows == len(cleaning.frame)
+
+
+def test_a_purpose_view_keeps_its_filters_and_the_hash_of_its_table(tmp_path):
+    record, version = checked_bank(tmp_path)
+    cleaning = Cleaning(record, version)
+    view = handoff.purpose_view(
+        cleaning,
+        name="adults",
+        purpose="predict y for adults under 60",
+        columns=["age", "job", "campaign", "y"],
+        filters=[
+            {"column": "age", "op": "<", "value": 60, "reason": "the offer is for under 60"},
+            {"column": "job", "op": "!=", "value": "unknown", "reason": "job is asked"},
+        ],
+        reason="the deployed model's population",
+        by="ana",
+    )
+    frame = cleaning.frame
+    expected = frame[(frame.age < 60) & (frame.job != "unknown")]
+    assert view.rows == len(expected)
+    again = handoff.tier3(cleaning.frame, view.columns, view.filters).reset_index(drop=True)
+    assert frame_sha256(again) == view.tier3_sha256
+    (listed,) = handoff.handoff(cleaning)["views"]
+    assert listed["id"] == view.id and listed["filters"][0]["reason"]
+
+
+def test_a_step_that_learns_from_the_data_asks_to_be_fitted_in_the_fold(tmp_path):
+    record, version = checked_bank(tmp_path)
+    cleaning = Cleaning(record, version)
+    step = cleaning.propose("standardize", ["age"], reason="scale", by="ana")
+    cleaning.approve(step.id, "binh")
+    learn = _kinds(handoff.handoff(cleaning))["learn_in_fold"]
+    assert learn["columns"] == ["age"] and learn["binding"] is False
+    replacing = cleaning.propose(
+        "clip", ["age"], {"upper": 85}, reason="r", by="ana", replaces=step.id
+    )
+    cleaning.approve(replacing.id, "binh")
+    assert "learn_in_fold" not in _kinds(handoff.handoff(cleaning))
+
+
+def test_readiness_rises_with_its_conditions_and_progress_names_nine_phases(tmp_path):
+    record, version = checked_bank(tmp_path)
+    cleaning = Cleaning(record, version)
+    first = handoff.handoff(cleaning)["readiness"]
+    assert first["level"] == "exploration"
+    analysis = next(x for x in first["levels"] if x["level"] == "analysis")
+    names = {c["name"]: c["holds"] for c in analysis["conditions"]}
+    assert names["verified_clean"] is False and names["outcome_named"] is True
+
+    phases = handoff.progress(cleaning)
+    assert [p["phase"] for p in phases] == list(range(9))
+    states = {p["key"]: p["state"] for p in phases}
+    assert states["intake"] == "done" and states["handoff"] == "not_started"
+    assert states["verify"] == "not_started"
+
+
+def test_verified_clean_counts_toward_analysis(tmp_path):
+    record, version = checked_bank(tmp_path)
+    cleaning = Cleaning(record, version)
+    head = cleaning.head()
+    result = verify(cleaning, head)
+    analysis = next(
+        x for x in handoff.readiness(cleaning, head)["levels"] if x["level"] == "analysis"
+    )
+    verified = next(c for c in analysis["conditions"] if c["name"] == "verified_clean")
+    assert verified["holds"] is result.clean
+    assert verified["why"] == result.label
+
+
+def test_the_schema_is_generated_from_the_model_and_versioned(tmp_path):
+    assert handoff.Handoff.model_json_schema(by_alias=True) == handoff.SCHEMA
+    assert handoff.SCHEMA["$id"].endswith(f"/{handoff.HANDOFF_VERSION}.json")
+    record, version = checked_bank(tmp_path)
+    document = handoff.handoff(Cleaning(record, version))
+    assert handoff.Handoff.model_validate(document).schema_version == handoff.HANDOFF_VERSION
+    broken = {**document, "constraints": [{**document["constraints"][0], "kind": "anything"}]}
+    assert handoff.schema_errors(broken)

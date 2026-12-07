@@ -255,6 +255,31 @@ class Verification(Stored):
     label: str
 
 
+class TimingAnswer(Stored):
+    """The researcher's answer to "is this column known before the outcome?". A column known only
+    after the outcome is a forbidden predictor; the latest answer on a column is the one kept."""
+
+    column: str
+    known_before: bool
+    reason: str
+    by: str
+
+
+class PurposeView(Stored):
+    """Layer 3: the columns and rows of a clean version chosen for one purpose, each row filter
+    with why. ``tier3_sha256`` is the hash of the table the view gives."""
+
+    clean_version: str
+    name: str
+    purpose: str
+    columns: list[str]
+    filters: list[dict[str, Any]] = []
+    reason: str
+    by: str
+    rows: int
+    tier3_sha256: str
+
+
 KINDS: dict[str, type[Stored]] = {
     cls.__name__: cls
     for cls in (
@@ -273,5 +298,7 @@ KINDS: dict[str, type[Stored]] = {
         CleanVersion,
         Coverage,
         Verification,
+        TimingAnswer,
+        PurposeView,
     )
 }
