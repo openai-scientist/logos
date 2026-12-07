@@ -13,7 +13,13 @@ raw row out of the kernel on any run.
    p < 0.05) and the lower bound of the 95% bootstrap interval of LOGOS - plain agent is above
    -delta: 0.01 for AUC, 0.02 for normalised RMSE. With both metrics in one set, each difference
    is divided by its own delta and the bound is compared with -1.
-4. Both hold: "valuable"; one: "partly valuable", naming which; neither: "not shown"."""
+4. Both hold: "valuable"; one: "partly valuable", naming which; neither: "not shown".
+
+Beside the verdict, never changing it: under ``STRONG_DATASETS`` datasets it is labelled
+preliminary evidence, with the 95% interval of each difference and the datasets whose difference
+has the other sign; and ``cost_lines`` gives each arm's money, tokens, time and points per dollar.
+A point is the held-out score above the constant guess (AUC - 0.5, or 1 - normalised RMSE); a
+crashed run has none."""
 
 from __future__ import annotations
 
@@ -30,6 +36,11 @@ DELTA = {"auc": 0.01, "rmse": 0.02}
 SHARE_BELOW = 0.75
 RESAMPLES = 10_000
 CONFIDENCE = 0.95
+#: fewer datasets than this is preliminary evidence (the official design has 12)
+STRONG_DATASETS = 30
+PRELIMINARY = "bằng chứng sơ bộ"
+STRONG = "đủ số dataset"
+CONSTANT_GUESS = {"auc": 0.5, "rmse": -1.0}
 
 VALUABLE = "agent có giá trị"
 PARTLY = "có giá trị một phần"
@@ -56,6 +67,66 @@ def lower_bound(differences: np.ndarray) -> float:
         random_state=SEED,
     )
     return float(found.confidence_interval.low)
+
+
+def interval(differences: np.ndarray) -> list[float] | None:
+    if len(differences) < 2 or np.ptp(differences) == 0:
+        return None
+    found = bootstrap(
+        (differences,),
+        np.mean,
+        n_resamples=RESAMPLES,
+        confidence_level=CONFIDENCE,
+        method="percentile",
+        random_state=SEED,
+    ).confidence_interval
+    return [float(found.low), float(found.high)]
+
+
+def strength(differences: dict[str, np.ndarray], datasets: int) -> dict[str, Any]:
+    """Each difference is above zero where it favours LOGOS."""
+    return {
+        "label": PRELIMINARY if datasets < STRONG_DATASETS else STRONG,
+        "datasets": datasets,
+        "differences": {
+            name: {
+                "mean": float(np.mean(d)),
+                "interval_95": interval(d),
+                "datasets_of_the_other_sign": int(np.sum(d < 0)),
+            }
+            for name, d in differences.items()
+        },
+    }
+
+
+def cost_lines(rows: list[dict[str, Any]]) -> list[str]:
+    """One line per arm from the rows of the runs, crashed ones included."""
+    lines = [
+        "| arm | runs | usd | tokens in/out | seconds | points | points per dollar |",
+        "| --- | --- | --- | --- | --- | --- | --- |",
+    ]
+    for arm in dict.fromkeys(r["arm"] for r in rows):
+        mine = [r for r in rows if r["arm"] == arm]
+        costs = [r.get("cost") or {} for r in mine]
+        money = [c.get("usd") for c in costs]
+        usd = None if None in money else sum(money)
+        seconds = sum(
+            c.get("arm_seconds", c.get("seconds") or 0) + c.get("harness_seconds", 0) for c in costs
+        )
+        points = sum(
+            r["holdout_score"] - CONSTANT_GUESS[r["metric"]] for r in mine if not r.get("error")
+        )
+        if usd is None:
+            spent, bought = "not recorded", "not recorded"
+        else:
+            spent = f"{usd:.4f}"
+            bought = f"{points / usd:.2f}" if usd else "free"
+        tokens = [sum(c.get(f"{k}_tokens") or 0 for c in costs) for k in ("input", "output")]
+        lines.append(
+            f"| {arm} | {len(mine)} | {spent} | {tokens[0]}/{tokens[1]} | {seconds:.1f} "
+            f"| {points:.4f} | {bought} |"
+        )
+    return lines
 
 
 def decide(rows: list[dict[str, Any]], integrity_failed: bool) -> dict[str, Any]:
@@ -87,6 +158,14 @@ def decide(rows: list[dict[str, Any]], integrity_failed: bool) -> dict[str, Any]
         verdict = NOT_SHOWN
     return {
         "verdict": verdict,
+        "strength": strength(
+            {
+                "gap_plain_minus_logos": gaps_p - gaps_l,
+                "holdout_logos_minus_library_over_delta": (held_l - held_f) / delta,
+                "holdout_logos_minus_plain_over_delta": (held_l - held_p) / delta,
+            },
+            len(rows),
+        ),
         "rule_1_integrity_failed": integrity_failed,
         "rule_2": {"below": below, "of": len(rows), "needed": needed, "p": p1, "holds": first},
         "rule_3": {"p_vs_library": p2, "lower_bound_over_delta": bound, "holds": second},

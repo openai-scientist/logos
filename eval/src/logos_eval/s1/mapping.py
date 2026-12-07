@@ -88,6 +88,8 @@ DATASET_OF = {
     "Concrete_Data.xls": "concrete",
     "cal_housing_py3.pkz": "california",
     "x1data.npz": "imblearn",
+    "clean_a.csv": "clean_a",
+    "clean_b.csv": "clean_b",
 }
 
 

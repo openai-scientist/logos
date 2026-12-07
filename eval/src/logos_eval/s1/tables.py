@@ -22,6 +22,8 @@ DOCUMENTS = {
     "Concrete_Data.xls": "Concrete_Readme.txt",
     "x1data.npz": "README.rst",
     "x5data.npz": "README.rst",
+    "clean_a.csv": "clean_a.names",
+    "clean_b.csv": "clean_b.names",
 }
 CALIFORNIA = "cal_housing_py3.pkz"
 

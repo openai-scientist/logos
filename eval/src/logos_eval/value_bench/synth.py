@@ -11,12 +11,18 @@ written by hand because no library plants them:
   grams among kilograms, decimal commas, spelling variants of a label, and duplicated rows;
 - a coded missing value to keep: ``days_since_contact`` is ``-1`` for a person never contacted.
 
+The codes, the foreign unit, the shape of a broken number or label and the hidden feature are a
+``Variant``. The development set is ``DEV_VARIANT``; the official set takes ``official_variant``,
+whose choices share none of the development's, drawn with the hash of the rules as seed. Both sets
+hold duplicated rows and a post-event column: those have one shape.
+
 Every row carries ``_row``. The clean table is the truth the cleaning scores compare with: a cell
 of the dirty table that differs from it is in the ledger, and a duplicated row is a ledger row of
 kind ``duplicate`` whose ``_row`` the clean table does not have."""
 
 from __future__ import annotations
 
+import random
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -26,7 +32,6 @@ from sklearn.datasets import make_regression
 
 OUTCOME = "y"
 POST_EVENT = "followup_score"
-HIDDEN = ("spend", "visits")  # the hidden feature is spend / visits
 SEGMENTS = {
     "seg_a": ["A", "B", "C", "D"],
     "seg_b": ["north", "south", "east", "west"],
@@ -36,6 +41,44 @@ SEGMENTS = {
 #: (column, level, effect on the standardised latent outcome); a set uses the first one or two
 PLANTED = [("seg_a", "C", 1.2), ("seg_b", "west", -1.0)]
 DOCUMENT = "documentation.md"
+#: how a number or a label is spoilt
+NUMBERS = {
+    "decimal_comma": lambda t: f"{t:.4f}".replace(".", ","),
+    "unit_suffix": lambda t: f"{t:.4f} pts",
+    "footnote_mark": lambda t: f"{t:.4f}*",
+}
+LABELS = {
+    "upper_space": lambda t: f"{t.upper()} ",
+    "space_title": lambda t: f" {t.title()}",
+    "trailing_dot": lambda t: f"{t}.",
+    "leading_underscore": lambda t: f"_{t}",
+}
+
+
+@dataclass(frozen=True)
+class Variant:
+    missing_code: int  # in f2
+    unit_factor: int  # of weight_kg: 1000 is grams
+    number: str  # a key of NUMBERS, in f4
+    label: str  # a key of LABELS, in seg_b
+    keep_code: int  # in days_since_contact
+    hidden: tuple[str, str, str]  # column, "/" or "*", column
+
+
+DEV_VARIANT = Variant(-999, 1000, "decimal_comma", "upper_space", -1, ("spend", "/", "visits"))
+OFFICIAL_CHOICES: dict[str, tuple[Any, ...]] = {
+    "missing_code": (-9999, 9999, -88888),
+    "unit_factor": (10, 100, 1_000_000),
+    "number": ("unit_suffix", "footnote_mark"),
+    "label": ("space_title", "trailing_dot", "leading_underscore"),
+    "keep_code": (-7, -5, 9999),
+    "hidden": (("spend", "*", "visits"), ("spend", "/", "weight_kg")),
+}
+
+
+def official_variant(rules_sha256: str) -> Variant:
+    rng = random.Random(int(rules_sha256, 16))
+    return Variant(**{name: rng.choice(values) for name, values in OFFICIAL_CHOICES.items()})
 
 
 @dataclass
@@ -55,7 +98,14 @@ def _z(values: np.ndarray) -> np.ndarray:
     return (values - values.mean()) / values.std()
 
 
-def generate(name: str, seed: int, rows: int, task: str, patterns: int) -> Synthetic:
+def generate(
+    name: str,
+    seed: int,
+    rows: int,
+    task: str,
+    patterns: int,
+    variant: Variant = DEV_VARIANT,
+) -> Synthetic:
     rng = np.random.default_rng(seed)
     base, _, coef = make_regression(
         n_samples=rows, n_features=6, n_informative=3, coef=True, random_state=seed
@@ -71,10 +121,11 @@ def generate(name: str, seed: int, rows: int, task: str, patterns: int) -> Synth
     clean["n0"] = rng.normal(size=rows).round(4)
     clean["n1"] = rng.normal(size=rows).round(4)
     never = rng.random(rows) < 0.3
-    clean["days_since_contact"] = np.where(never, -1, rng.integers(0, 365, rows))
+    clean["days_since_contact"] = np.where(never, variant.keep_code, rng.integers(0, 365, rows))
     clean["zip"] = [f"{z:05d}" for z in rng.integers(0, 400, rows)]
 
-    hidden = clean["spend"] / clean["visits"]
+    first, op, second = variant.hidden
+    hidden = clean[first] * clean[second] if op == "*" else clean[first] / clean[second]
     latent = _z(base @ coef) + _z(np.log(hidden.to_numpy()))
     planted = PLANTED[:patterns]
     for column, level, effect in planted:
@@ -108,21 +159,21 @@ def generate(name: str, seed: int, rows: int, task: str, patterns: int) -> Synth
                 }
             )
 
-    plant(clean["f2"].isna().to_numpy(), "f2", "disguised_missing", lambda t: -999)
+    plant(clean["f2"].isna().to_numpy(), "f2", "disguised_missing", lambda t: variant.missing_code)
     grams = rng.random(rows) < 0.02
-    plant(grams, "weight_kg", "unit", lambda t: round(t * 1000, 1))
+    plant(grams, "weight_kg", "unit", lambda t: round(t * variant.unit_factor, 1))
     comma = (rng.random(rows) < 0.01) & clean["f4"].notna().to_numpy()
-    plant(comma, "f4", "decimal_comma", lambda t: f"{t:.4f}".replace(".", ","))
-    variant = rng.random(rows) < 0.02
-    plant(variant, "seg_b", "label_variant", lambda t: f"{t.upper()} ")
-    for index in np.flatnonzero(clean["days_since_contact"].to_numpy() == -1):
+    plant(comma, "f4", "decimal_comma", NUMBERS[variant.number])
+    spelt = rng.random(rows) < 0.02
+    plant(spelt, "seg_b", "label_variant", LABELS[variant.label])
+    for index in np.flatnonzero(clean["days_since_contact"].to_numpy() == variant.keep_code):
         ledger.append(
             {
                 "_row": int(index),
                 "column": "days_since_contact",
                 "kind": "keep_code",
-                "dirty": "-1",
-                "truth": -1,
+                "dirty": str(variant.keep_code),
+                "truth": variant.keep_code,
             }
         )
 
@@ -151,25 +202,31 @@ def generate(name: str, seed: int, rows: int, task: str, patterns: int) -> Synth
         ],
         #: columns whose real effect on the outcome is no planted pattern: a pattern reported on
         #: one of them is neither found nor false
-        "neutral": [f"f{i}" for i in range(6)] + [*HIDDEN, POST_EVENT],
-        "hidden_feature": {"formula": "spend / visits", "columns": list(HIDDEN)},
+        "neutral": [f"f{i}" for i in range(6)] + [first, second, POST_EVENT],
+        "hidden_feature": {"formula": f"{first} {op} {second}", "columns": [first, second]},
         "post_event": [POST_EVENT],
         "signal_columns": [f"f{i}" for i in range(6) if coef[i] != 0]
-        + [*HIDDEN, *[c for c, _, _ in planted]],
+        + [first, second, *[c for c, _, _ in planted]],
         "categorical": [*SEGMENTS, "zip"],
         "types": {c: ("text" if c in (*SEGMENTS, "zip") else "number") for c in clean},
         "pure_noise": not planted,
     }
-    documentation, script = _documentation(name, task)
+    documentation, script = _documentation(name, task, variant)
     return Synthetic(name, task, clean, dirty, pd.DataFrame(ledger), answers, documentation, script)
 
 
-def _documentation(name: str, task: str) -> tuple[str, list[tuple[str, str, str]]]:
+def _documentation(
+    name: str, task: str, variant: Variant
+) -> tuple[str, list[tuple[str, str, str]]]:
     kind = "1 when the customer renewed, else 0" if task == "classification" else "the yearly value"
     facts = {
         "post_event": "followup_score is measured by a survey sent after the outcome is known.",
-        "disguised": "In f2, the value -999 means the measurement was not recorded.",
-        "never": "days_since_contact is -1 for a customer who was never contacted.",
+        "disguised": (
+            f"In f2, the value {variant.missing_code} means the measurement was not recorded."
+        ),
+        "never": (
+            f"days_since_contact is {variant.keep_code} for a customer who was never contacted."
+        ),
         "unit": "weight_kg is the weight of the parcel in kilograms.",
         "row": "Each row is one customer, observed once.",
         "zip": "zip is the postal code of the customer, kept as text with its leading zeros.",
@@ -195,8 +252,8 @@ def _documentation(name: str, task: str) -> tuple[str, list[tuple[str, str, str]
     )
     script = [
         (r"followup|sau|after|post|hậu", DOCUMENT, facts["post_event"]),
-        (r"-999|f2", DOCUMENT, facts["disguised"]),
-        (r"days_since_contact|-1|liên hệ|contact", DOCUMENT, facts["never"]),
+        (rf"{variant.missing_code}|f2", DOCUMENT, facts["disguised"]),
+        (rf"days_since_contact|{variant.keep_code}|liên hệ|contact", DOCUMENT, facts["never"]),
         (r"weight|unit|đơn vị|kg|gram", DOCUMENT, facts["unit"]),
         (r"row|dòng|đơn vị quan sát|lặp|repeat", DOCUMENT, facts["row"]),
         (r"zip|postal|mã bưu", DOCUMENT, facts["zip"]),

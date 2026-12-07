@@ -88,7 +88,8 @@ def transform(frame, state):
 
 def library(folder: Path) -> dict[str, Any]:
     """The floor: ydata-profiling detects, a fixed rule removes duplicates, drops constant and
-    id-like columns and imputes. It reads neither the documentation nor the facts."""
+    id-like columns and imputes. It gets the same facts as the agent arms: ``fact_constraints``
+    reads them for the forbidden columns and the split."""
     started = time.perf_counter()
     task = json.loads((folder / "task.json").read_text(encoding="utf-8"))
     out = folder.parent.parent / "work" / folder.name / "library_alerts.json"
@@ -121,10 +122,14 @@ def library(folder: Path) -> dict[str, Any]:
             if a["alert"] in DROPPED_ALERTS and a["column"] not in (None, "_row", task["outcome"])
         }
     )
+    columns = list(pd.read_csv(folder / "data.csv", nrows=0).columns)
+    constraints = fact_constraints(task["facts"], columns, task["outcome"])
+    forbidden = {c for k in constraints if k["kind"] == "forbidden_column" for c in k["columns"]}
+    drop = sorted({*drop, *forbidden})
     return {
         "recipe": LIBRARY_RECIPE.format(drop=drop, outcome=task["outcome"]),
         "drop": drop,
-        "cv": "random",
+        "cv": split_of(constraints),
         "patterns": [],
         "flags": [],
         "alerts": alerts,
@@ -137,6 +142,32 @@ def library(folder: Path) -> dict[str, Any]:
         "model": "none",
         "integrity": {},
     }
+
+
+#: how a fact says the rows are ordered, or that one unit has several of them
+ORDERED = re.compile(r"ordered by|in order of|time order", re.IGNORECASE)
+GROUPED = re.compile(r"more than one row|several rows|repeated measure", re.IGNORECASE)
+
+
+def fact_constraints(facts: str, columns: list[str], outcome: str) -> list[dict[str, Any]]:
+    """The library's fixed reading of the facts, in the shape of a handoff's constraints: a
+    sentence that says a column is known only after the outcome forbids it; one about the order
+    or the repeated unit of the rows sets the split."""
+    found = []
+    for line in facts.splitlines():
+        quote = line.partition(': "')[2].rstrip('"')
+        named = [
+            c
+            for c in columns
+            if c not in (outcome, "_row") and re.search(rf"(?<!\w){re.escape(c)}(?!\w)", quote)
+        ]
+        if named and AFTER_OUTCOME.search(quote):
+            found.append({"kind": "forbidden_column", "columns": named})
+        if ORDERED.search(quote):
+            found.append({"kind": "keep_row_order", "columns": named})
+        elif named and GROUPED.search(quote):
+            found.append({"kind": "split_by_group", "columns": named})
+    return found
 
 
 #: The plain agent's prompt, frozen with the set: its sha256 is in every report. It gets the
@@ -570,14 +601,15 @@ PATTERN_TAG = re.compile(r"\[\s*([^\[\]=,]+?)\s*=\s*([^\[\],]+?)\s*,\s*([+-])\s*
 AFTER_OUTCOME = re.compile(r"after the outcome|not known before", re.IGNORECASE)
 
 
-def _script(dataset: str, task: dict[str, Any]) -> list[tuple[str, str, str]]:
+def _script(folder: Path, task: dict[str, Any]) -> list[tuple[str, str, str]]:
     """The simulated researcher's script of a dataset, which must be the facts the other arms
     are given: none for a real dataset."""
     if not task["facts"]:
         return []
-    script = synth._documentation(dataset, task["task"])[1]
+    manifest = folder.parent.parent / "sealed" / "manifest.json"
+    script = json.loads(manifest.read_text(encoding="utf-8"))["datasets"][folder.name]["script"]
     if sets.facts(script) != task["facts"]:
-        raise BenchError(f"{dataset}: the researcher's script is not the facts of task.json")
+        raise BenchError(f"{folder.name}: the researcher's script is not the facts of task.json")
     return [tuple(s) for s in script]
 
 
@@ -686,7 +718,7 @@ def logos(
     if not {"url", "token"} <= connection.keys():
         raise BenchError("set BENCH_PLATFORM_URL and BENCH_PLATFORM_TOKEN")
     task = json.loads((folder / "task.json").read_text(encoding="utf-8"))
-    script = _script(folder.name, task)
+    script = _script(folder, task)
     documents = {synth.DOCUMENT: (folder / synth.DOCUMENT).read_text(encoding="utf-8")}
     sets.verify_script(folder.name, script, documents)
     url = connection["url"].rstrip("/")

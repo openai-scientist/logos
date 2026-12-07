@@ -46,7 +46,8 @@ def hidden_feature(
     if not spec:
         return {"found": None, "best": None}
     a, b = spec["columns"]
-    truth = (clean_holdout[a] / clean_holdout[b]).rename("truth")
+    left, right = clean_holdout[a], clean_holdout[b]
+    truth = (left * right if " * " in spec["formula"] else left / right).rename("truth")
     joined = prepared_holdout.set_index("_row").join(truth, how="inner")
     best = 0.0
     for column in new_columns:

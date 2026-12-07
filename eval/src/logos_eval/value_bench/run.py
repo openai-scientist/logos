@@ -188,6 +188,13 @@ def run(
                     "repeat": repeat,
                     "error": f"{type(crash).__name__}: {crash}",
                 }
+                if spent := getattr(crash, "run", None):  # a failed run still cost money
+                    row["cost"] = {
+                        "usd": spent.get("usd"),
+                        "input_tokens": spent.get("input_tokens", 0),
+                        "output_tokens": spent.get("output_tokens", 0),
+                        "seconds": spent.get("wall_s") or 0,
+                    }
             rows.append({**head, **row})
     results = root / "results.jsonl"
     kept = [r for r in read_rows(results) if r["arm"] != arm_name]
@@ -344,13 +351,36 @@ def paired(rows: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], bool]:
 def decision_lines(rows: list[dict[str, Any]]) -> list[str]:
     pairs, integrity = paired(rows)
     datasets = len(dict.fromkeys(r["dataset"] for r in rows))
+    costs = ["", "Cost of each arm:", "", *decide.cost_lines(rows)]
     if len(pairs) < datasets or not pairs:
         return [
             f"Not decided: {len(pairs)} of {datasets} datasets have a run of all three arms "
-            "without a crash."
+            "without a crash.",
+            *costs,
         ]
     found = decide.decide(pairs, integrity)
-    return [f"Verdict: **{found['verdict']}**", "", "```", json.dumps(found, indent=2), "```"]
+    strength = found["strength"]
+    differences = [
+        f"- {name}: mean {d['mean']:.4f}, 95% interval "
+        + (
+            "not defined"
+            if d["interval_95"] is None
+            else "[{:.4f}, {:.4f}]".format(*d["interval_95"])
+        )
+        + f", {d['datasets_of_the_other_sign']} of {strength['datasets']} datasets "
+        "of the other sign"
+        for name, d in strength["differences"].items()
+    ]
+    return [
+        f"Verdict: **{found['verdict']}** ({strength['label']}, {strength['datasets']} datasets)",
+        "",
+        *differences,
+        *costs,
+        "",
+        "```",
+        json.dumps(found, indent=2),
+        "```",
+    ]
 
 
 def stages(set_name: str = "dev", out: Path = sets.CACHE) -> str:
