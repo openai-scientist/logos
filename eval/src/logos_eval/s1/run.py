@@ -13,6 +13,7 @@ from typing import Any
 
 import numpy as np
 
+from logos_eval.s1 import clean as clean_part
 from logos_eval.s1.adapters import ADAPTERS, Adapter, prepare
 from logos_eval.s1.key import ROOT, BenchError, dataset_paths, file_problems, load_answers
 from logos_eval.s1.score import score
@@ -190,6 +191,35 @@ def worst(rows: list[dict[str, Any]]) -> tuple[int, int, int, int, int, int]:
     )
 
 
+def cost_line(rows: list[dict[str, Any]]) -> str:
+    """Money, tokens and time of every run, and what a dollar bought, beside the criteria."""
+    runs = [r.get("run") or {} for r in rows]
+    seconds = sum(r["seconds"] for r in rows)
+    tokens = [sum(run.get(f"{k}_tokens", 0) for run in runs) for k in ("input", "output")]
+    caught = totals(rows)[0]
+    if rows[0]["system"] in MODEL_LINE:
+        money, bought = "$0 (no model)", "free"
+    elif any(run.get("usd") is None for run in runs):
+        money, bought = "not priced", "not priced"
+    else:
+        usd = sum(run["usd"] for run in runs)
+        money = f"${usd:.4f}"
+        bought = f"{caught / usd:.1f}" if usd else "free"
+    return (
+        f"Cost over every run: {money}, {tokens[0]} input and {tokens[1]} output tokens, "
+        f"{seconds:.1f} s; must_find caught per dollar: {bought} ({caught} caught)."
+    )
+
+
+def unmatched_line(rows: list[dict[str, Any]]) -> str:
+    found = [r["unmatched"] for r in rows if "unmatched" in r]
+    return (
+        f"Findings that match no item of the key: {sum(u['count'] for u in found)} of "
+        f"{sum(u['of'] for u in found)} over every run. No system is told the words of the "
+        "mapping; what each reported is in `run.reported`."
+    )
+
+
 def criteria(rows: list[dict[str, Any]], baseline: list[dict[str, Any]]) -> list[str]:
     """The pass criteria of S1 beside the counts of one system, on its worst repeat."""
 
@@ -214,8 +244,8 @@ def criteria(rows: list[dict[str, Any]], baseline: list[dict[str, Any]]) -> list
     ]
     if rows[0]["system"] == BASELINE:
         return lines + [f"- not below the baseline: this is the baseline `{BASELINE}`"]
-    series = ("scorer_sha256", "answers_sha256")
-    if not baseline or any(baseline[0][k] != rows[0][k] for k in series):
+    series = ("scorer_sha256", "answers_sha256", "clean_sha256")
+    if not baseline or any(baseline[0].get(k) != rows[0].get(k) for k in series):
         why = f"no run of `{BASELINE}` with this scorer and key"
         return lines + [line(f"not below the baseline ({why})", None)]
     base_found, _, base_broken, _, _, _ = worst(baseline)
@@ -260,6 +290,7 @@ def render_repeat(
                 ("mapping_sha256", "mapping"),
                 ("script_sha256", "simulated researcher"),
                 ("prompt_sha256", "plain agent prompt"),
+                ("clean_sha256", "clean part"),
             )
             if key in head
         ),
@@ -278,6 +309,7 @@ def render_repeat(
             f"| {broken} of {never['total']} | {alarms} | {r['seconds']} |"
         )
     lines += ["", "Pass criteria:", "", *criteria(every, baseline or [])]
+    lines += ["", cost_line(every), "", unmatched_line(every)]
     notes = []
     for r in rows:
         if r["error"]:
@@ -318,6 +350,9 @@ def run(system: str, raw: Path, out: Path, repeats: int = 3) -> tuple[str, bool]
     answers, answers_hash = load_answers()
     if problems := file_problems(answers, raw):
         raise BenchError("\n".join(["data differs from the key (run `fetch`):", *problems]))
+    # the clean datasets are a part of their own, beside the frozen key and hashed apart
+    added, clean_hash = clean_part.write(raw)
+    answers = {**answers, "datasets": {**answers["datasets"], **added}}
     connection = connection_from_environment()
     hashes = prepare(system, answers, raw, connection)
     stamp = {
@@ -326,6 +361,7 @@ def run(system: str, raw: Path, out: Path, repeats: int = 3) -> tuple[str, bool]
         "commit": commit(),
         "scorer_sha256": scorer_hash(),
         "answers_sha256": answers_hash,
+        "clean_sha256": clean_hash,
     }
     rows = [
         {**stamp, "repeat": n, **row}

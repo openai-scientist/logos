@@ -331,7 +331,7 @@ def test_every_sentence_of_the_script_is_in_the_real_documentation():
         person.verify(name, adapters.tables.documents(key.dataset_paths(spec, key.CACHE / "raw")))
 
 
-def test_the_plain_agent_gets_the_facts_and_the_vocabulary_and_no_item_of_the_key(wine):
+def test_the_plain_agent_gets_the_facts_and_no_word_of_the_mapping(wine):
     answer = {
         "findings": [
             {
@@ -346,10 +346,10 @@ def test_the_plain_agent_gets_the_facts_and_the_vocabulary_and_no_item_of_the_ke
     report = plain.run_dataset(wine, model=model)
     assert score(WINE, report)["must_find"]["missed"] == ["classes"]
     assert report["run"]["turns"][0]["done_s"] is not None
-    prompt = plain.instructions()
-    assert "scale_spread" in prompt
-    for item in ("small_n", "no_missing", "duration_leak", "version_ambiguous"):
-        assert item not in prompt
+    prompt = plain.instructions() + plain.task_text("wine", {}, {}) + api.REQUEST
+    for word in (*mapping.VOCABULARY, *(r.item for r in mapping.RULES)):
+        # one-word names of items are English words the task may use
+        assert "_" not in word or word not in prompt, word
 
 
 def test_an_answer_that_is_not_the_report_fails_the_dataset(wine):

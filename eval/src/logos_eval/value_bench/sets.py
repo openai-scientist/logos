@@ -28,6 +28,7 @@ import random
 import re
 import tarfile
 import unicodedata
+from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
@@ -290,8 +291,9 @@ def build(name: str, out: Path = CACHE) -> tuple[Path, str]:
         raise BenchError(f"unknown set {name!r}")
     root = out / name
     datasets: dict[str, Any] = {}
+    variant = synth.official_variant(drawn["rules_sha256"]) if drawn else synth.DEV_VARIANT
     for ds, seed, rows, task, patterns in synthetic:
-        made = synth.generate(ds, seed, rows, task, patterns)
+        made = synth.generate(ds, seed, rows, task, patterns, variant)
         datasets[ds] = _write_dataset(
             root,
             ds,
@@ -307,6 +309,7 @@ def build(name: str, out: Path = CACHE) -> tuple[Path, str]:
     content: dict[str, Any] = {"set": name, "datasets": datasets}
     if drawn:
         content["draw"] = drawn
+        content["variant"] = asdict(variant)
         for group, names in drawn["picked"].items():
             for real in names:
                 slug = re.sub(r"\W+", "_", real.lower())

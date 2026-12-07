@@ -10,8 +10,10 @@ within the item's ``tolerance`` ("1%" is relative), or, when the item has none, 
 to the decimals the truth is written with. A list of text is compared without order, any other
 list in order (``[rows, columns]`` reversed is wrong); a key the truth does not have is ignored. A
 ``must_not`` item is broken when the report holds a finding of its ``kind``. On a dataset the
-key marks ``clean`` or ``synthetic``, every finding is a false alarm. ``columns`` and
-``handoff`` are carried but not scored: this key has no item about them."""
+key marks ``clean`` or ``synthetic``, every finding is a false alarm. ``unmatched`` counts the
+findings whose kind is no item of the key: no system is told the words of the mapping, so a low
+``must_find`` beside many of them may be the mapping's miss. ``columns`` and ``handoff`` are
+carried but not scored: this key has no item about them."""
 
 from __future__ import annotations
 
@@ -72,6 +74,9 @@ def score(spec: dict[str, Any], report: dict[str, Any]) -> dict[str, Any]:
         out[level] = {"found": len(items) - len(missed), "total": len(items), "missed": missed}
     forbidden = [i["id"] for i in spec["items"] if i["level"] == "must_not"]
     out["must_not"] = {"broken": [i for i in forbidden if i in stated], "total": len(forbidden)}
+    ids = {i["id"] for i in spec["items"]}
+    unmatched = sum(1 for f in findings if f["kind"] not in ids)
+    out["unmatched"] = {"count": unmatched, "of": len(findings)}
     out["clean"] = bool(spec.get("clean") or spec.get("synthetic"))
     out["false_alarms"] = len(findings) if out["clean"] else None
     return out

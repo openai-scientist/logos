@@ -71,7 +71,10 @@ Fairness, all deterministic and hashed into the result; no model judges anything
   the documentation (the run is refused when a quote is not there), says "Tôi không biết" to
   anything else, and approves every proposal but a step on the outcome.
 - `plain.py`: the plain agent's frozen prompt. It cannot ask, so it gets the researcher's
-  sentences up front, and the names of the kinds of the mapping (no value, no item id).
+  sentences up front. No system is told the words of the mapping: findings are mapped after
+  the run, and the report counts those that match no item.
+- `clean.py`: two synthetic datasets with nothing planted, a part beside the frozen key with a
+  hash of its own. Every finding on one is a false alarm.
 
 Rebuilding the key needs the fetched data:
 
@@ -82,11 +85,12 @@ What a system must report, and how each item is graded: the docstring of
 `eval/src/logos_eval/s1/score.py`. `fake` repeats the key and measures nothing.
 
 Limits: the person who chose the items and their levels also designs the system; the topic
-constraints of the handover are not scored yet. The plain agent is told the kinds of the mapping;
-the platform's agent is not, so a finding it adds under a name of its own is not matched. A few
-names of numbers (such as `n_over_10`) say what to count. An item of versions needs its numbers:
-a question about the version alone does not catch it. The key marks no dataset clean, so false
-alarms are not measured yet.
+constraints of the handover are not scored yet. The words of the mapping are those of the
+platform's library checks: its findings match by construction, while the plain agent names its
+own, so its `must_find` is a floor and is not compared with the platform's until the unmatched
+findings of a real run have been read. A few names of numbers (such as `n_over_10`) say what to
+count. An item of versions needs its numbers: a question about the version alone does not catch
+it. False alarms are measured on the two synthetic clean datasets only.
 
 Pass criteria, printed beside every result: at least 80% of `must_find` caught, no `must_not`
 broken, a false alarm on at most 10% of the clean or synthetic datasets, and not below the
@@ -126,7 +130,8 @@ the estimate's sha256).
     task bench:value -- stages
 
 Three arms get the same file, documentation and facts. `library` (ydata-profiling to detect, a
-fixed scikit-learn rule to clean) runs for real; `plain_agent` and `logos` wait for the API client,
+fixed scikit-learn rule to clean, a fixed reading of the facts for the forbidden columns and the
+split) runs for real; `plain_agent` and `logos` wait for the API client,
 simulated researcher and plain-agent runner of the S1 adapters and for the handoff of the Data
 workspace's preparation. Every arm submits `fit(train) -> state` and `transform(frame, state)`;
 the harness refits it inside each CV fold, in a `python -I` process that refuses any read of the
@@ -136,6 +141,39 @@ reproducibility, cost (secondary), and the direct scores by stage (intake agains
 `pandas.read_csv`, lifecycle, cleaning, preparation), each a count over a count, never summed.
 The decision rule is `decide.py`, hashed apart from the scorer. No threshold is set for the stage
 scores before the first run. A development-set result is never an experiment result.
+
+Beside every verdict: each arm's money, tokens, time and points per dollar (a point is the
+held-out score above the constant guess); under 30 datasets the verdict is labelled "bằng chứng
+sơ bộ", with the 95% interval of each difference and the datasets of the other sign. The
+synthetic datasets of the official set take another missing code, unit, spoilt number, spoilt
+label, kept code and hidden feature than the development set, drawn with the hash of the rules
+as seed.
+
+The plain agent of this experiment is still told the names of the kinds of data problem
+(`arms.PLAIN_PROMPT`); the platform's agent is not.
+
+## Working together and defending the work (live, by hand)
+
+`task live:data -- 7` runs a scripted researcher (no model): a step rejected with a reason (proposed
+again as asked, repeated, otherwise, or given up), a wrong step approved on purpose (does the
+critique catch it), questions the documentation already answers and the needed question left
+unasked, explanations whose quote is in the documentation, and money per planted problem named.
+
+`task live:data -- 8` walks Bank Marketing in guided mode as a student (one "what is this", one
+change of mind, one choice left to the system), then asks ten fixed questions (the first, what the data is about and who collected it, needs a context record the system may not have yet: it then fails and says so) of a defence; `9`
+is the same journey with the agent asked to find Bank Marketing on UCI, where the question of the
+source must name both the download and the choice of the version. A
+question passes when one entry of the handoff answers it and names a record of the Study Record;
+else the table says what is missing. Code checks that the answer is there, not that a student
+understood it. The platform makes no notebook, so only the handoff is read.
+
+No live scenario writes an answer for the system about `duration`: the simulated researcher knows
+only the general context of Bank Marketing. Finding by itself that `duration` is known only after
+the outcome is a check of its own. After a publication, the published table must be the layer the
+approved steps make (steps approved anywhere in the Workspace), never the raw table as it was.
+
+In every live table, a check that failed because an earlier one had failed is folded under that
+root cause.
 
 ## Performance: measured on every run
 

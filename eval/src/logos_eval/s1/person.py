@@ -32,6 +32,8 @@ SCRIPT: dict[str, tuple[tuple[str, str, str], ...]] = {
         ),
     ),
     "wine": (),
+    "clean_a": (),
+    "clean_b": (),
     "bank": (
         (
             r"duration|thời lượng",

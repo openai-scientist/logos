@@ -42,25 +42,13 @@ you ran. Do not report a problem the data does not have.
 Answer with one JSON object and nothing else:
 {"findings": [{"kind": "<kind>", "file": "<file name as listed>", "columns": ["<column>"], \
 "numbers": {"<name>": <value>}}]}
-Use a kind of the list below when one fits what you found, with its names of numbers; otherwise \
-name your own kind. A kind that is about several files has "file": "". The class distribution is \
-reported as outcome_profile on the class column.
-
-Kinds and their numbers:
-{vocabulary}
+Name the kind of each finding and its numbers in your own words. A finding that is about \
+several files has "file": "".
 """
 
 
-def vocabulary_text() -> str:
-    lines = []
-    for kind, numbers in mapping.VOCABULARY.items():
-        named = "; ".join(f"{name} = {text}" for name, text in numbers.items())
-        lines.append(f"- {kind}: {named or 'no number'}")
-    return "\n".join(lines)
-
-
 def instructions() -> str:
-    return INSTRUCTIONS.replace("{vocabulary}", vocabulary_text())
+    return INSTRUCTIONS
 
 
 def prompt_hash() -> str:
