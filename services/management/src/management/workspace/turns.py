@@ -30,6 +30,8 @@ from logos_agent import (
     build_model,
     tool,
 )
+from logos_agent.events import FINISHED, TURN_FINISHED
+from logos_agent.events import VERSION as EVENTS_VERSION
 from sqlalchemy import select
 
 from management.core.errors import APIError
@@ -133,11 +135,14 @@ async def study_sealed(db, study_id: UUID) -> bool:
 
 def claim_of(context: WorkspaceContext) -> Callable[[], Any]:
     """The most a message may claim, read from the graph: confirmatory only after the seal and
-    when no input of the Workspace carries the external label; the agent never sets it."""
+    when no object of the Workspace and no input it pins carries the external label (an input
+    unpinned leaves the objects built on it); the agent never sets it."""
 
     async def claim() -> str:
         async with study_reads(context.app_state) as db:
             if not await study_sealed(db, context.study_id):
+                return "exploratory"
+            if await objects.labelled(db, context.workspace_id, objects.EXTERNAL):
                 return "exploratory"
             for item in await objects.active_inputs(db, context.workspace_id):
                 row = await objects.creation(db, context.study_id, item.object_id, item.version)
@@ -158,11 +163,11 @@ def read_input_tool(context: WorkspaceContext) -> ToolSpec:
     async def read_input(object_id: str) -> Result:
         """Read an object of this Workspace, or the pinned version of one of its inputs."""
         async with study_reads(context.app_state) as db:
-            found = await objects.lookup(db, context.study_id, object_id)
-            if found is None:
+            version = await objects.latest_version(db, context.study_id, object_id)
+            if version is None:
                 raise Refused("no such object in this Study")
-            version = found["version"]
-            if found["workspace_id"] != str(context.workspace_id):
+            first = await objects.creation(db, context.study_id, object_id, 1)
+            if first.workspace_id != context.workspace_id:
                 pinned = [
                     item
                     for item in await objects.active_inputs(db, context.workspace_id)
@@ -249,6 +254,8 @@ class Turns:
         decisions: Mapping[str, Any] | None = None,
         turn_id: str | None = None,
     ) -> str:
+        if self.busy(session_id):
+            raise APIError(409, "SESSION_BUSY", "A turn of this session is already running")
         turn_id = turn_id or str(uuid.uuid4())
         if text is not None:
             events = runtime.stream(text, turn_id=turn_id)
@@ -260,22 +267,44 @@ class Turns:
 
     async def _run(self, app_state, session_id, runtime: Runtime, workspace_id, events) -> None:
         hub = hub_of(app_state)
+        error: str | None = None
         try:
             async for event in events:
                 if event["type"] == "message.delta":
                     hub.publish(workspace_id, ("delta", event))
         except Exception as exc:
             # the message of an exception may quote data: only its type is logged
-            logger.warning("workspace turn failed: %s", type(exc).__name__)
+            error = type(exc).__name__
+            logger.warning("workspace turn failed: %s", error)
         finally:
             outcome = runtime.outcome
-            async with study_writes(app_state) as db:
-                session = await db.get(AgentSession, session_id)
-                if session is not None:
-                    waiting = outcome is not None and outcome.state is not None
-                    session.status = "waiting_approval" if waiting else "idle"
-                    session.run_state = outcome.state if waiting else None
-            self.running.pop(session_id, None)
+            try:
+                async with study_writes(app_state) as db:
+                    session = await db.get(AgentSession, session_id)
+                    if session is not None:
+                        if outcome is not None:
+                            waiting = outcome.state is not None
+                            session.status = "waiting_approval" if waiting else "idle"
+                            session.run_state = outcome.state if waiting else None
+                        else:
+                            # it failed before it had an outcome: a call that waited still
+                            # waits, on its saved state, and nothing is lost
+                            waiting = session.run_state is not None
+                            session.status = "waiting_approval" if waiting else "idle"
+                        if outcome is None and error is not None:
+                            await append_record(
+                                db,
+                                workspace_id,
+                                kind=TURN_FINISHED,
+                                payload=_failed(runtime, session.turn_id, error),
+                                actor_kind="agent",
+                                actor_user_id=session.created_by,
+                                actor_label=f"{runtime.role}:{runtime.model_name}",
+                            )
+            finally:
+                mine = self.running.get(session_id)
+                if mine is not None and mine.task is asyncio.current_task():
+                    del self.running[session_id]
 
     async def cancel(self, session_id: UUID) -> bool:
         running = self.running.get(session_id)
@@ -284,6 +313,20 @@ class Turns:
         await running.runtime.cancel()
         await asyncio.gather(running.task, return_exceptions=True)
         return True
+
+
+def _failed(runtime: Runtime, turn_id: str | None, error: str) -> dict[str, Any]:
+    """The end of a turn that failed before the runtime could end it, as the runtime writes it."""
+    return {
+        "v": EVENTS_VERSION,
+        "type": TURN_FINISHED,
+        "summary": FINISHED["failed"],
+        "turn_id": turn_id,
+        "role": str(runtime.role),
+        "model": runtime.model_name,
+        "status": "failed",
+        "error": error,
+    }
 
 
 def turns_of(app_state) -> Turns:
