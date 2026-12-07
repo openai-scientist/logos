@@ -46,6 +46,7 @@ ignore = [
 "packages/analysis/tests/fixtures/separation_level_*" = ["logos-recompute:tests"]
 "packages/recompute/tests/shared_tables/**" = ["logos-recompute:tests"]  # the tables both computations read
 "services/runner/sandbox/harness.py" = ["logos-runner:tests"]  # a test loads the harness by path
+"packages/exec/src/logos_exec/kernel.py" = ["logos-exec:tests"]  # the kernel runs by path, never imported
 
 # One entry per workspace project. `roots` are composition roots (they import every feature):
 # the graph does not walk through them, and the tests that reach code only through them are
@@ -115,6 +116,9 @@ dir = "packages/recompute"
 
 [projects.logos-agent]
 dir = "packages/agent"
+
+[projects.logos-exec]
+dir = "packages/exec"
 
 # The lane tool's own tests; they run in the workspace root environment (no package).
 [projects.tooling]

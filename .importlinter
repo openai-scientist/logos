@@ -16,6 +16,8 @@ root_packages =
     logos_connectors
     logos_recompute
     logos_agent
+    logos_exec
+    logos_data
 
 [importlinter:contract:projects-independent]
 name = Services and stages never import each other (they talk over HTTP)
@@ -143,3 +145,27 @@ forbidden_modules =
     logos_engine
     logos_contract
     logos_tables
+
+; The execution core is new: it imports no old package and nothing that knows outcomes or the
+; seal (logos_data); only logos_agent, for the one rule of what may leave (CellDisclosure). Old
+; packages may import it (logos_analysis.sandbox re-exports its sandbox), never the other way.
+[importlinter:contract:exec-is-new-core]
+name = The execution core imports no service, stage or old package, and not the data package
+type = forbidden
+source_modules =
+    logos_exec
+forbidden_modules =
+    management
+    logos_hypothesis
+    logos_experiment_design
+    logos_dataset
+    logos_writing
+    logos_oversight
+    logos_engine
+    logos_contract
+    logos_tables
+    logos_analysis
+    logos_discovery
+    logos_connectors
+    logos_recompute
+    logos_data
