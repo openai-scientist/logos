@@ -23,7 +23,9 @@ from management.datasets.models import DatasetVersion as PlatformVersion
 from management.db.session import get_db
 from management.workspace.data import service
 from management.workspace.data.jobs import KNOWN, job_state, jobs_of, refusal
+from management.workspace.data.lifecycle import opening
 from management.workspace.data.store import Actor
+from management.workspace.data.tables import TABLE_NAME, ParentUnreadable, parent_table
 from management.workspace.models import Workspace
 from management.workspace.record import study_reads
 
@@ -138,17 +140,30 @@ async def run_checks(
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[JobItem]:
     """Read a dataset version of the project into layers 0 and 1 and run the check suite; the
-    checks that read the outcome wait for the seal."""
+    checks that read the outcome wait for the seal, unless the Workspace was opened with a
+    purpose (``data/open``): it may go without a seal, and every read of the outcome is then
+    recorded as a Look on all rows. An intake or a published version is read as its table."""
     workspace = await _data_workspace(db, principal, project_id, workspace_id, write=True)
     version = await db.get(PlatformVersion, body.dataset_version_id)
     dataset = None if version is None else await db.get(Dataset, version.dataset_id)
     if version is None or dataset is None or dataset.project_id != project_id:
         raise APIError(404, "NOT_FOUND", "Dataset version was not found")
-    if version.storage != "platform" or not version.storage_key:
-        raise APIError(422, "PLATFORM_STORAGE_REQUIRED", "Only a version stored on the platform")
     store = request.app.state.file_store
-    data = b"".join([chunk async for chunk in store.open(version.storage_key)])
-    name, version_id = version.original_filename, str(version.id)
+    if version.kind != "raw":
+        try:
+            data = await parent_table(db, store, version)
+        except ParentUnreadable as error:
+            raise APIError(409, "PARENT_UNREADABLE", str(error), reason=error.code) from error
+        name = TABLE_NAME
+    else:
+        if version.storage != "platform" or not version.storage_key:
+            raise APIError(
+                422, "PLATFORM_STORAGE_REQUIRED", "Only a version stored on the platform"
+            )
+        data = b"".join([chunk async for chunk in store.open(version.storage_key)])
+        name = version.original_filename
+    version_id = str(version.id)
+    unsealed = await opening(db, workspace) is not None
     await db.commit()
     return await _job(
         request,
@@ -156,7 +171,13 @@ async def run_checks(
         principal,
         "checks",
         lambda r: service.run_checks(
-            r, data, name, version_id, outcome=body.outcome, positive=body.positive
+            r,
+            data,
+            name,
+            version_id,
+            outcome=body.outcome,
+            positive=body.positive,
+            allow_unsealed=unsealed,
         ),
     )
 

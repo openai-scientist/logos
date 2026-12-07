@@ -421,7 +421,8 @@ def _level(value: object) -> str:
 
 
 def _part(gate: SealGate) -> str:
-    return "all" if gate.seal is not None and gate.seal.method == "none" else "exploration"
+    # no seal (the Workspace went without one) or the seal ``none``: every row was read
+    return "all" if gate.seal is None or gate.seal.method == "none" else "exploration"
 
 
 def _sorted_by_outcome(view: View, gate: SealGate, p: Params, based_on: list[str]) -> list[Finding]:

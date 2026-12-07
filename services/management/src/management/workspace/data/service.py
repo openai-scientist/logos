@@ -42,6 +42,7 @@ def _check(
     outcome: str | None,
     positive: str | None,
     seal_text: str | None,
+    allow_unsealed: bool = False,
 ) -> dict[str, Any]:
     with tempfile.TemporaryDirectory() as folder:
         path = Path(folder) / Path(file_name).name
@@ -53,6 +54,7 @@ def _check(
             positive=positive,
             seal_text=seal_text,
             source=source,
+            allow_unsealed=allow_unsealed,
         )
     rec = checked.profile.recommendation
     found = [f for f in checked.findings if f.kind not in ("clear", "skipped")]
@@ -79,11 +81,21 @@ def run_checks(
     *,
     outcome: str | None,
     positive: str | None,
+    allow_unsealed: bool = False,
 ) -> dict[str, Any]:
-    """Layers 0 and 1, the profile and the suite of a platform dataset version."""
+    """Layers 0 and 1, the profile and the suite of a platform dataset version. With
+    ``allow_unsealed`` (a Workspace opened with a purpose) and no seal, the checks that read the
+    outcome read every row, each read recorded as a Look."""
     source = f"{SOURCE_PREFIX}{platform_version_id}"
     return _check(
-        record, data, file_name, source, outcome=outcome, positive=positive, seal_text=None
+        record,
+        data,
+        file_name,
+        source,
+        outcome=outcome,
+        positive=positive,
+        seal_text=None,
+        allow_unsealed=allow_unsealed,
     )
 
 

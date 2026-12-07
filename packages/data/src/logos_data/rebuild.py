@@ -11,6 +11,7 @@ prints the hashes as JSON."""
 
 from __future__ import annotations
 
+import io
 import json
 import subprocess
 import sys
@@ -27,6 +28,7 @@ from logos_data.steps import apply_recipe
 
 REQUEST = "request.json"
 RAW = "raw"
+TABLE = "table"
 TIMEOUT_SECONDS = 600
 
 
@@ -73,13 +75,56 @@ def build(data: bytes, file_name: str, recipe: list[dict[str, Any]], outcome: st
     }
 
 
+def identity_sha256(
+    parent_output_sha256: str, recipe_sha: str, checks_version: str, environment: dict[str, str]
+) -> str:
+    """What names a version: its parent's output, its recipe, the checks and the environment."""
+    return digest([parent_output_sha256, recipe_sha, checks_version, environment])
+
+
+def table_from_bytes(table: bytes) -> pd.DataFrame:
+    """A stored table (parquet) read back."""
+    return pd.read_parquet(io.BytesIO(table))
+
+
+def table_bytes(frame: pd.DataFrame) -> bytes:
+    buffer = io.BytesIO()
+    frame.to_parquet(buffer, index=False)
+    return buffer.getvalue()
+
+
+def build_from_table(
+    table: bytes, recipe: list[dict[str, Any]], outcome: str | None
+) -> tuple[pd.DataFrame, dict]:
+    """The parent's table plus the recipe, read back as it will be stored, and its hashes."""
+    parent = table_from_bytes(table)
+    child = table_from_bytes(table_bytes(apply_recipe(parent, recipe, outcome)))
+    return child, {
+        "parent_sha256": frame_sha256(parent),
+        "output_sha256": frame_sha256(child),
+        "recipe_sha256": recipe_sha256(recipe),
+        "rows": len(child),
+    }
+
+
 def rebuild_elsewhere(
     data: bytes, file_name: str, recipe: list[dict[str, Any]], outcome: str | None
 ) -> dict:
     """``build`` in a new Python process that shares nothing with this one but the inputs."""
+    return _elsewhere(RAW, data, {"file_name": file_name, "recipe": recipe, "outcome": outcome})
+
+
+def rebuild_table_elsewhere(
+    table: bytes, recipe: list[dict[str, Any]], outcome: str | None
+) -> dict:
+    """``build_from_table`` in a new Python process that receives only the parent's table, the
+    recipe and the outcome's name."""
+    return _elsewhere(TABLE, table, {"recipe": recipe, "outcome": outcome})
+
+
+def _elsewhere(name: str, data: bytes, request: dict[str, Any]) -> dict:
     with tempfile.TemporaryDirectory() as folder:
-        (Path(folder) / RAW).write_bytes(data)
-        request = {"file_name": file_name, "recipe": recipe, "outcome": outcome}
+        (Path(folder) / name).write_bytes(data)
         (Path(folder) / REQUEST).write_text(json.dumps(request), encoding="utf-8")
         done = subprocess.run(
             [sys.executable, "-m", "logos_data.rebuild", folder],
@@ -97,6 +142,12 @@ def rebuild_elsewhere(
 def main(argv: list[str]) -> int:
     folder = Path(argv[1])
     request = json.loads((folder / REQUEST).read_text(encoding="utf-8"))
+    if (folder / TABLE).exists():
+        _, made = build_from_table(
+            (folder / TABLE).read_bytes(), request["recipe"], request["outcome"]
+        )
+        print(json.dumps(made))
+        return 0
     built = build(
         (folder / RAW).read_bytes(), request["file_name"], request["recipe"], request["outcome"]
     )

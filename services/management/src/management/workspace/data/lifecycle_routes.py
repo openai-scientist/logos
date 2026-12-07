@@ -1,0 +1,564 @@
+"""The routes of the dataset lifecycle: open a data Workspace from a version, change the steps of
+its recipe (each change a new revision), preview and publish a revision, withdraw a version and
+read its lineage.
+
+A revision is a version of the Workspace's ``recipe`` object in the Study Record: it is read
+through the Workspace's event stream (``/events``), like every other object, so it has no read
+route of its own. Only counts, hashes, recipes and labels leave: never a row of data. A person
+outside the project gets the same refusal as on the other routes of the project."""
+
+from __future__ import annotations
+
+from typing import Any, Literal
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, Request
+from pydantic import BaseModel, Field
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from management.access.service import ensure_writable_project, require_project_access
+from management.core.errors import APIError
+from management.core.responses import ApiResponse, ErrorResponse, error_response, ok
+from management.core.sessions import Principal, require_active_csrf, require_active_principal
+from management.datasets.models import Dataset, DatasetVersion
+from management.datasets.schemas import DatasetVersionItem
+from management.datasets.service import require_dataset_reader, version_item
+from management.db.session import get_db
+from management.workspace.data import lifecycle
+from management.workspace.data.routes import _data_workspace
+from management.workspace.models import Workspace
+from management.workspace.record import study_writes
+
+#: Mounted under the Workspace router's ``/projects``.
+router = APIRouter(prefix="/{project_id}", tags=["dataset lifecycle"])
+
+REFUSALS = {
+    403: {"model": ErrorResponse, "description": "Not allowed in this project"},
+    404: {"model": ErrorResponse, "description": "The project, Workspace or version was not found"},
+}
+
+
+class OpenWorkspace(BaseModel):
+    version_id: UUID = Field(description="An `intake` or `published` version of the project.")
+    purpose: Literal["explore", "predict_or_test", "prepare_for_others"] = Field(
+        description=(
+            "`explore`: describe or explore. `predict_or_test`: predict or test a hypothesis; "
+            "the answer suggests a seal. `prepare_for_others`: prepare data to publish."
+        )
+    )
+    outcome: str | None = Field(default=None, max_length=200)
+
+
+class StepItem(BaseModel):
+    id: str
+    kind: str
+    step_class: str
+    columns: list[str]
+    params: dict[str, Any]
+    derived_from: list[str]
+    reason: str
+    proposed_by: str
+    state: Literal["proposed", "approved"]
+    reviewer: str | None
+    review_reason: str | None
+    learns: Literal["data", "outcome"] | None = Field(
+        description="Set when the approved step learns from other rows of the data or outcome."
+    )
+    learned_from: str | None
+    locality: dict[str, Any]
+
+
+class RevisionItem(BaseModel):
+    """One version of the Workspace's `recipe` object; in the event stream its record carries
+    the same fields in `payload.data`."""
+
+    object_id: str = Field(description="The Workspace's `recipe` object in the Study Record.")
+    number: int = Field(description="The revision: the object's version.")
+    opened_from_version_id: str
+    purpose: str
+    outcome: str | None
+    steps: list[StepItem]
+    output_sha256: str | None = Field(
+        description="Hash of the revision's table; null until it could be computed."
+    )
+
+
+class OpenedWorkspace(BaseModel):
+    revision: RevisionItem
+    claim_level: Literal["exploratory", "confirmatory"]
+    seal_suggestion: dict[str, Any] | None = Field(
+        description="For `predict_or_test`: a seal is suggested, and why."
+    )
+    warnings: list[dict[str, Any]] = Field(
+        description="A `withdrawn` version (with its reason) or a `superseded` one."
+    )
+
+
+class StepAdd(BaseModel):
+    kind: str = Field(min_length=1, max_length=60)
+    columns: list[str] = Field(default_factory=list)
+    params: dict[str, Any] = Field(default_factory=dict)
+    derived_from: list[str] = Field(default_factory=list)
+    reason: str = Field(min_length=1, max_length=4000)
+
+
+class StepApproval(BaseModel):
+    reason: str | None = Field(default=None, max_length=4000)
+
+
+class PublishPreview(BaseModel):
+    revision: int
+    output_sha256: str | None
+    integrity_errors: list[dict[str, Any]] = Field(
+        description="Each refuses the publication: `code` and `message`."
+    )
+    limitations: list[dict[str, Any]] = Field(
+        description="Each goes into the label and refuses nothing: `code` and `text`."
+    )
+    claim_level: Literal["exploratory", "confirmatory"] = Field(
+        description="`exploratory` (khám phá) without a held-out part sealed before any look."
+    )
+    seal: dict[str, Any] | None
+    looks: int = Field(description="Reads of the outcome recorded as a Look.")
+    looks_before_seal: int
+    label: str
+
+
+class Withdrawal(BaseModel):
+    reason: str = Field(min_length=1, max_length=4000)
+
+
+class WorkspaceUse(BaseModel):
+    workspace_id: str
+    name: str
+    revision: int
+
+
+class Lineage(BaseModel):
+    version: DatasetVersionItem
+    parent: DatasetVersionItem | None
+    children: list[DatasetVersionItem]
+    workspaces: list[WorkspaceUse]
+
+
+def _revision_item(revision: lifecycle.Revision) -> RevisionItem:
+    return RevisionItem(
+        object_id=revision.object_id,
+        number=revision.number,
+        opened_from_version_id=str(revision.opened_from_version_id),
+        purpose=revision.purpose,
+        outcome=revision.outcome,
+        steps=[StepItem(**step) for step in revision.steps],
+        output_sha256=revision.output_sha256,
+    )
+
+
+async def _project_version(db: AsyncSession, project_id: UUID, version_id: UUID) -> DatasetVersion:
+    version = await db.get(DatasetVersion, version_id)
+    dataset = None if version is None else await db.get(Dataset, version.dataset_id)
+    if version is None or dataset is None or dataset.project_id != project_id:
+        raise APIError(404, "NOT_FOUND", "Dataset version was not found")
+    return version
+
+
+def _not_opened() -> APIError:
+    return APIError(409, "WORKSPACE_NOT_OPENED", "Open this Workspace from a dataset version first")
+
+
+async def _revision(db: AsyncSession, workspace: Workspace, number: int) -> lifecycle.Revision:
+    found = await lifecycle.revision_at(db, workspace, number)
+    if found is None:
+        raise APIError(404, "NOT_FOUND", "Revision was not found")
+    return found
+
+
+async def _latest(db: AsyncSession, workspace: Workspace, number: int) -> lifecycle.Revision:
+    """The revision a change starts from: it must be the latest."""
+    latest = await lifecycle.latest_revision(db, workspace)
+    if latest is None:
+        raise _not_opened()
+    if latest.number != number:
+        raise APIError(
+            409,
+            "REVISION_NOT_LATEST",
+            f"Revision {number} is not the latest ({latest.number}): read it again and retry",
+        )
+    return latest
+
+
+async def _next_revision(
+    request: Request,
+    db: AsyncSession,
+    workspace: Workspace,
+    previous: lifecycle.Revision,
+    steps: list[dict[str, Any]],
+    principal: Principal,
+    change: str,
+) -> lifecycle.Revision:
+    """Commit the next revision of ``previous`` with ``steps``, unless another one came first."""
+    output = await lifecycle.revision_output(
+        request.app.state, db, previous.opened_from_version_id, steps, previous.outcome
+    )
+    await db.commit()
+    async with study_writes(request.app.state) as writes:
+        workspace = await writes.get(Workspace, workspace.id)
+        latest = await _latest(writes, workspace, previous.number)
+        made = lifecycle.Revision(**{**vars(latest), "steps": steps, "output_sha256": output})
+        return await lifecycle.commit_revision(
+            writes, workspace, latest, made, principal.user.id, change
+        )
+
+
+@router.post(
+    "/workspaces/{workspace_id}/data/open",
+    status_code=201,
+    response_model=ApiResponse[OpenedWorkspace],
+    summary="Open a data Workspace from a dataset version",
+    responses=REFUSALS,
+)
+async def open_workspace(
+    project_id: UUID,
+    workspace_id: UUID,
+    body: OpenWorkspace,
+    request: Request,
+    principal: Principal = Depends(require_active_csrf),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[OpenedWorkspace]:
+    """From an `intake` or a `published` version, never from a `raw` file (409
+    `VERSION_NOT_OPENABLE`: open its intake). A `withdrawn` or `superseded` version opens with a
+    warning. Commits revision 1 of the Workspace's `recipe` object, with no step. A Workspace is
+    opened once; another line of work on the same version is another Workspace."""
+    workspace = await _data_workspace(db, principal, project_id, workspace_id, write=True)
+    version = await _project_version(db, project_id, body.version_id)
+    if version.kind not in lifecycle.OPENABLE:
+        raise APIError(
+            409,
+            "VERSION_NOT_OPENABLE",
+            "A raw file is not opened directly: open its intake, or a published version.",
+        )
+    if await lifecycle.recipe_id(db, workspace.id) is not None:
+        raise APIError(409, "WORKSPACE_ALREADY_OPENED", "This Workspace is already open")
+    warnings = lifecycle.warnings_for(version, await lifecycle.replacement(db, version))
+    output = await lifecycle.revision_output(request.app.state, db, version.id, [], body.outcome)
+    await db.commit()
+    async with study_writes(request.app.state) as writes:
+        workspace = await writes.get(Workspace, workspace.id)
+        if await lifecycle.recipe_id(writes, workspace.id) is not None:
+            raise APIError(409, "WORKSPACE_ALREADY_OPENED", "This Workspace is already open")
+        first = lifecycle.Revision(
+            object_id="",
+            workspace_id=workspace.id,
+            number=1,
+            opened_from_version_id=version.id,
+            purpose=body.purpose,
+            outcome=body.outcome,
+            steps=[],
+            output_sha256=output,
+        )
+        made = await lifecycle.commit_revision(
+            writes,
+            workspace,
+            None,
+            first,
+            principal.user.id,
+            f"mở từ {version.kind} v{version.version_number}, mục đích {body.purpose}",
+        )
+    return ok(
+        OpenedWorkspace(
+            revision=_revision_item(made),
+            claim_level="exploratory",
+            seal_suggestion=lifecycle.seal_suggestion(body.purpose),
+            warnings=warnings,
+        ),
+        "Workspace opened",
+    )
+
+
+@router.post(
+    "/workspaces/{workspace_id}/data/revisions/{number}/steps",
+    status_code=201,
+    response_model=ApiResponse[RevisionItem],
+    summary="Add a step: the next revision",
+    responses={**REFUSALS, 409: {"model": ErrorResponse, "description": "Not the latest"}},
+)
+async def add_step(
+    project_id: UUID,
+    workspace_id: UUID,
+    number: int,
+    body: StepAdd,
+    request: Request,
+    principal: Principal = Depends(require_active_csrf),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[RevisionItem]:
+    """A step of the catalogue, proposed. `number` is the latest revision; the answer is the
+    next one. A step chosen by the outcome is refused (422 `STEP_REFUSED`)."""
+    workspace = await _data_workspace(db, principal, project_id, workspace_id, write=True)
+    previous = await _latest(db, workspace, number)
+    steps = await lifecycle.step_added(
+        request.app.state, db, previous, previous.outcome, body.model_dump(), principal.user.id
+    )
+    made = await _next_revision(
+        request, db, workspace, previous, steps, principal, f"thêm bước {body.kind}"
+    )
+    return ok(_revision_item(made), "Step added")
+
+
+@router.delete(
+    "/workspaces/{workspace_id}/data/revisions/{number}/steps/{step_id}",
+    response_model=ApiResponse[RevisionItem],
+    summary="Remove a step: the next revision",
+    responses=REFUSALS,
+)
+async def remove_step(
+    project_id: UUID,
+    workspace_id: UUID,
+    number: int,
+    step_id: str,
+    request: Request,
+    principal: Principal = Depends(require_active_csrf),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[RevisionItem]:
+    workspace = await _data_workspace(db, principal, project_id, workspace_id, write=True)
+    previous = await _latest(db, workspace, number)
+    steps = lifecycle.step_removed(previous, step_id)
+    made = await _next_revision(request, db, workspace, previous, steps, principal, "bỏ một bước")
+    return ok(_revision_item(made), "Step removed")
+
+
+@router.post(
+    "/workspaces/{workspace_id}/data/revisions/{number}/steps/{step_id}/approve",
+    response_model=ApiResponse[RevisionItem],
+    summary="Approve a step: the next revision",
+    responses=REFUSALS,
+)
+async def approve_step(
+    project_id: UUID,
+    workspace_id: UUID,
+    number: int,
+    step_id: str,
+    body: StepApproval,
+    request: Request,
+    principal: Principal = Depends(require_active_csrf),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[RevisionItem]:
+    """The row-locality test runs on the table the step applies to. A step that learns from
+    other rows is approved with that label (`learns`), which goes into the quality label."""
+    workspace = await _data_workspace(db, principal, project_id, workspace_id, write=True)
+    previous = await _latest(db, workspace, number)
+    steps = await lifecycle.step_approved(
+        request.app.state, db, previous, previous.outcome, step_id, body.reason, principal.user.id
+    )
+    made = await _next_revision(
+        request, db, workspace, previous, steps, principal, "duyệt một bước"
+    )
+    return ok(_revision_item(made), "Step approved")
+
+
+async def _assessed(
+    request: Request,
+    db: AsyncSession,
+    principal: Principal,
+    project_id: UUID,
+    workspace_id: UUID,
+    number: int,
+    *,
+    rebuild: bool,
+) -> tuple[Workspace, lifecycle.Revision, lifecycle.Assessment, str]:
+    workspace = await _data_workspace(db, principal, project_id, workspace_id, write=rebuild)
+    revision = await _revision(db, workspace, number)
+    assessment = await lifecycle.assess(
+        db, request.app.state.file_store, workspace, revision, rebuild=rebuild
+    )
+    parent = await db.get(DatasetVersion, revision.opened_from_version_id)
+    dataset = await db.get(Dataset, parent.dataset_id)
+    newest = await db.scalar(
+        select(DatasetVersion.version_number)
+        .where(DatasetVersion.dataset_id == dataset.id, DatasetVersion.kind == "published")
+        .order_by(DatasetVersion.version_number.desc())
+        .limit(1)
+    )
+    label = assessment.label(dataset, int(newest or 0) + 1, parent, len(revision.steps))
+    return workspace, revision, assessment, label
+
+
+@router.get(
+    "/workspaces/{workspace_id}/data/revisions/{number}/publish-preview",
+    response_model=ApiResponse[PublishPreview],
+    summary="What publishing a revision would meet: integrity errors and quality limitations",
+    responses=REFUSALS,
+)
+async def preview_publication(
+    project_id: UUID,
+    workspace_id: UUID,
+    number: int,
+    request: Request,
+    principal: Principal = Depends(require_active_principal),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[PublishPreview]:
+    """Both lists before the button: the integrity errors that would refuse it, and the
+    limitations the label would carry, with the claim level and the seal. The rebuild in a new
+    process runs only on publishing."""
+    workspace, revision, assessment, label = await _assessed(
+        request, db, principal, project_id, workspace_id, number, rebuild=False
+    )
+    seal = lifecycle.sealing(await lifecycle.core_items(db, workspace.id))
+    return ok(
+        PublishPreview(
+            revision=revision.number,
+            output_sha256=assessment.output_sha256,
+            integrity_errors=assessment.errors,
+            limitations=assessment.limitations,
+            claim_level=assessment.claim_level,
+            seal=None
+            if seal.seal is None
+            else {"id": seal.seal.id, "method": seal.seal.method, "late": seal.late},
+            looks=len(seal.looks),
+            looks_before_seal=len(seal.looks_before_seal),
+            label=label,
+        )
+    )
+
+
+@router.post(
+    "/workspaces/{workspace_id}/data/revisions/{number}/publish",
+    status_code=201,
+    response_model=ApiResponse[DatasetVersionItem],
+    summary="Publish a revision as a dataset version",
+    responses={
+        **REFUSALS,
+        409: {
+            "model": ErrorResponse,
+            "description": (
+                "`PUBLISH_BLOCKED`: `error.details` lists each integrity error (`field` is its "
+                "code, `message` what to fix)"
+            ),
+        },
+    },
+)
+async def publish_revision(
+    project_id: UUID,
+    workspace_id: UUID,
+    number: int,
+    request: Request,
+    principal: Principal = Depends(require_active_csrf),
+    db: AsyncSession = Depends(get_db, scope="function"),
+):
+    """The Platform reads the parent again, applies the recipe in a new process and lists the
+    integrity errors: any of them refuses the publication (409). Without one: a `published`
+    version with its direct parent, recipe, `output_sha256`, frozen table and quality label; the
+    older published versions of the same line become `superseded` and the Workspaces on them are
+    told their input is stale."""
+    workspace, revision, assessment, _ = await _assessed(
+        request, db, principal, project_id, workspace_id, number, rebuild=True
+    )
+    await db.commit()
+    if assessment.errors:
+        return error_response(
+            409,
+            "PUBLISH_BLOCKED",
+            "Integrity errors refuse this publication: "
+            + ", ".join(e["code"] for e in assessment.errors),
+            getattr(request.state, "request_id", None),
+            details=[{"field": e["code"], "message": e["message"]} for e in assessment.errors],
+            reason="integrity_errors",
+        )
+    async with study_writes(request.app.state) as writes:
+        project, _ = await require_project_access(writes, principal, project_id, contribute=True)
+        ensure_writable_project(project)
+        version = await lifecycle.publish(
+            writes,
+            request.app.state.file_store,
+            await writes.get(Workspace, workspace.id),
+            revision,
+            assessment,
+            principal.user.id,
+            getattr(request.state, "request_id", None),
+        )
+    return ok(version_item(version), "Version published")
+
+
+@router.post(
+    "/datasets/{dataset_id}/versions/{version_id}/withdraw",
+    response_model=ApiResponse[DatasetVersionItem],
+    summary="Withdraw a dataset version",
+    responses={**REFUSALS, 409: {"model": ErrorResponse, "description": "Already withdrawn"}},
+)
+async def withdraw_version(
+    project_id: UUID,
+    dataset_id: UUID,
+    version_id: UUID,
+    body: Withdrawal,
+    request: Request,
+    principal: Principal = Depends(require_active_csrf),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[DatasetVersionItem]:
+    """Marks the version `withdrawn` with the reason, changing nothing else; audited. Every
+    Workspace opened from it gets an `input.withdrawn` record with the reason in its stream."""
+    project, _ = await require_project_access(db, principal, project_id, contribute=True)
+    ensure_writable_project(project)
+    version = await _project_version(db, project_id, version_id)
+    if version.dataset_id != dataset_id:
+        raise APIError(404, "NOT_FOUND", "Dataset version was not found")
+    await db.commit()
+    async with study_writes(request.app.state) as writes:
+        version = await writes.get(DatasetVersion, version_id)
+        if version.status == "withdrawn":
+            raise APIError(409, "VERSION_WITHDRAWN", "This version is already withdrawn")
+        await lifecycle.withdraw(
+            writes,
+            version,
+            body.reason.strip(),
+            principal.user.id,
+            getattr(request.state, "request_id", None),
+        )
+        await writes.flush()
+        item = version_item(version)
+    return ok(item, "Version withdrawn")
+
+
+@router.get(
+    "/datasets/{dataset_id}/versions/{version_id}/lineage",
+    response_model=ApiResponse[Lineage],
+    summary="A version's direct parent, its children and the Workspaces working on it",
+    responses=REFUSALS,
+)
+async def read_lineage(
+    project_id: UUID,
+    dataset_id: UUID,
+    version_id: UUID,
+    principal: Principal = Depends(require_active_principal),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[Lineage]:
+    """Only the direct parent is kept: walk back through the parents for the ancestors."""
+    await require_dataset_reader(db, principal, project_id)
+    version = await _project_version(db, project_id, version_id)
+    if version.dataset_id != dataset_id:
+        raise APIError(404, "NOT_FOUND", "Dataset version was not found")
+    parent = (
+        None
+        if version.parent_version_id is None
+        else await db.get(DatasetVersion, version.parent_version_id)
+    )
+    children = await db.scalars(
+        select(DatasetVersion)
+        .where(DatasetVersion.parent_version_id == version.id)
+        .order_by(DatasetVersion.created_at)
+    )
+    uses = []
+    for workspace_id in await lifecycle.pinned_workspaces(db, version):
+        workspace = await db.get(Workspace, workspace_id)
+        latest = await lifecycle.latest_revision(db, workspace)
+        uses.append(
+            WorkspaceUse(
+                workspace_id=str(workspace.id), name=workspace.name, revision=latest.number
+            )
+        )
+    return ok(
+        Lineage(
+            version=version_item(version),
+            parent=None if parent is None else version_item(parent),
+            children=[version_item(child) for child in children],
+            workspaces=uses,
+        )
+    )

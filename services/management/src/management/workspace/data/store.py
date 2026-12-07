@@ -28,6 +28,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.datasets.models import DatasetVersion as PlatformVersion
 from management.workspace import objects
+from management.workspace.data.tables import ParentUnreadable, parent_table
 from management.workspace.models import StudyRecord, Workspace
 from management.workspace.record import append_record
 
@@ -102,7 +103,13 @@ async def load(db: AsyncSession, file_store, workspace: Workspace) -> WorkspaceR
         if item["raw_sha256"] in raws or not source.startswith(SOURCE_PREFIX):
             continue
         platform = await db.get(PlatformVersion, UUID(source.removeprefix(SOURCE_PREFIX)))
-        if platform is not None and platform.storage_key:
+        if platform is not None and platform.kind != "raw":
+            # an intake or a published version: its table, read as the checks read it
+            try:
+                raws[item["raw_sha256"]] = await parent_table(db, file_store, platform)
+            except ParentUnreadable:
+                continue
+        elif platform is not None and platform.storage_key:
             raws[item["raw_sha256"]] = await _bytes(file_store, platform.storage_key)
     return WorkspaceRecord(lines, raws)
 
