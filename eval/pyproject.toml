@@ -11,6 +11,15 @@ dependencies = [
     # the fetch rewrites California Housing as scikit-learn caches it
     "joblib>=1.6,<2",
     "numpy>=2",
+    # the files of the key as the one CSV every system gets, and California's own reader and docs
+    "pandas>=2.2",
+    "scikit-learn>=1.5",
+    "xlrd>=2.0",
+    # the public API of the platform and its event stream
+    "httpx>=0.28,<1",
+    "httpx-sse>=0.4,<1",
+    # the plain agent: the same SDK and Docker sandbox as the system under test
+    "openai-agents[docker]==0.26.2",
 ]
 
 [tool.hatch.build.targets.wheel]
