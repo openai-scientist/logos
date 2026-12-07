@@ -55,6 +55,8 @@ NOT_APPLICABLE_REASONS = (
 
 def _check_state(check: str, findings: list[Finding], ran: set[str]) -> tuple[State, list[str]]:
     own = [f for f in findings if f.check == check]
+    if any(f.kind != SKIPPED for f in own):  # it ran, even if an earlier run was skipped
+        return "checked", []
     whole = [f for f in own if f.kind == SKIPPED and not f.columns]
     if whole:
         reasons = sorted({str(f.statistics.get("reason")) for f in whole})

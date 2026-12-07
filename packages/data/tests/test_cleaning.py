@@ -299,6 +299,26 @@ def test_an_error_no_step_fixes_keeps_the_version_unclean(tmp_path):
     assert not result.clean and "findings" in result.label
 
 
+def test_the_clean_label_lists_the_steps_that_learn_from_the_data(tmp_path):
+    record, version = checked_bank(tmp_path)
+    cleaning = Cleaning(record, version)
+    _sample_steps(cleaning)
+    fill = cleaning.propose("fill_mean", ["pdays"], reason="fill the gaps", by="ana")
+    cleaning.approve(fill.id, "binh", "the design stage refits it in each fold")
+    head = cleaning.head()
+    first = verify(cleaning, head)
+    (rerun,) = [c for c in first.conditions if c["name"] == "rerun"]
+    for new in rerun["new_unhandled"]:
+        cleaning.classify(new["id"], "signal", "a consequence of the recipe, kept", "ana")
+    result = verify(cleaning, head)
+    assert result.clean, result.label
+    head_part, learning = result.label.split("; ", 1)
+    assert LABEL.match(head_part)
+    assert learning == "học từ dữ liệu: fill_mean(pdays; {}) trên phần all"
+    (steps,) = [c for c in result.conditions if c["name"] == "steps"]
+    assert [x["reviewer"] for x in steps["learning"]] == ["binh"]
+
+
 @pytest.mark.slow
 @pytest.mark.skipif(not os.environ.get("LOGOS_BANK_CSV"), reason="set LOGOS_BANK_CSV to bank.csv")
 def test_verify_on_the_real_bank_file(tmp_path):
@@ -316,6 +336,12 @@ def test_verify_on_the_real_bank_file(tmp_path):
     ):
         step = cleaning.propose(kind, columns, params, reason="journey", by="ana")
         cleaning.approve(step.id, "binh")
+    first = verify(cleaning, cleaning.head())
+    # layer 2 shows what layer 1 hid (pdays drifts once 999 is gone): each new finding is read
+    # and classified, then the version is verified again
+    (rerun,) = [c for c in first.conditions if c["name"] == "rerun"]
+    for new in rerun["new_unhandled"]:
+        cleaning.classify(new["id"], "signal", "a consequence of the recipe, kept", "ana")
     _limits_and_label(cleaning, cleaning.head())
 
 

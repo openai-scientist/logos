@@ -19,7 +19,6 @@ from logos_data.layers import Ingested, Readable
 from logos_data.objects import DatasetVersion, Finding
 from logos_data.params import Params
 from logos_data.profile import profile
-from logos_data.quality import suppress_counts
 from logos_data.record import MemoryRecord
 from logos_data.seal import SealGate
 from logos_data.steps import same_cells
@@ -78,7 +77,8 @@ def finding_change(before: list[Finding], after: list[Finding]) -> dict[str, lis
 
 def summary(series: pd.Series, min_cell: int) -> dict[str, Any]:
     """A column in numbers: its size, missing cells and, for numbers, mean, spread and quantiles;
-    for text, the count of distinct values and of the most common levels (small counts withheld)."""
+    for text, the count of distinct values and of the most common levels. A level held by fewer
+    than ``min_cell`` rows is left out, name and count: a rare text may be one row's value."""
     out: dict[str, Any] = {"n": int(len(series)), "missing": int(series.isna().sum())}
     numeric = pd.api.types.is_numeric_dtype(series) and not pd.api.types.is_bool_dtype(series)
     if numeric:
@@ -93,9 +93,8 @@ def summary(series: pd.Series, min_cell: int) -> dict[str, Any]:
         return out
     counts = series.dropna().astype(str).value_counts()
     out["distinct"] = int(len(counts))
-    out["top"] = suppress_counts(
-        {str(k): int(v) for k, v in counts.head(TOP_LEVELS).items()}, min_cell
-    )
+    common = counts[counts >= min_cell].head(TOP_LEVELS)
+    out["top"] = {str(k): int(v) for k, v in common.items()}
     return out
 
 

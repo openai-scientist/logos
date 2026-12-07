@@ -8,9 +8,10 @@ the type or the codes of the outcome itself (``yes``/``no`` to 1/0) and reads no
 Row locality (from the spike): a step that belongs to layer 2 gives each row the same result
 whatever rows come with it. The test applies the step to a table and to random halves of it and
 compares every shared row by meaning: numbers within a tolerance, text without edge spaces, a
-missing cell equal to a missing cell. A step that learns from other rows (a mean fill, a
-standardisation, a frequency code) fails it and goes to the design stage as a constraint "learn
-inside the fold". A step that adds or drops rows is measured by its effect on the rows instead.
+missing cell equal to a missing cell. The result is a signal, not a gate: a step that learns from
+other rows (a mean fill, a standardisation, a frequency code) is labelled as learning from the
+data, always waits for a person, and tells the design stage it should learn inside the fold. A
+step that adds or drops rows is measured by its effect on the rows instead.
 The test is a probability: a step that learns but rarely changes a result can pass it."""
 
 from __future__ import annotations

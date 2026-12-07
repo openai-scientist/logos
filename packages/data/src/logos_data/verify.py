@@ -3,8 +3,9 @@
 1. ``findings``: every finding of the data version has a treatment: fixed by a step of the
    recipe, kept as a signal, rejected with evidence, or unknown and listed as a limitation. A
    finding classified as an error that no step fixes fails the condition.
-2. ``steps``: every step of the recipe passed the row-locality test (or, adding or dropping rows,
-   was measured by its effect) and keeps the outcome rule.
+2. ``steps``: every step of the recipe keeps the outcome rule, and passed the row-locality test,
+   or (adding or dropping rows) was measured by its effect, or learns from the data and was
+   approved by a person; the label lists the steps that learn from the data.
 3. ``rebuild``: layer 2 built again in a new process from layer 0 and the recipe has the hash
    recorded, and the recipe has the hash recorded.
 4. ``rerun``: the suite run again on layer 2 finds nothing new that is not handled. A new finding
@@ -19,7 +20,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from logos_data.cleaning import Cleaning, current
+from logos_data.cleaning import LEARNS, Cleaning, current, describe
 from logos_data.coverage import unchecked
 from logos_data.findings import CLEAR, SKIPPED
 from logos_data.impact import findings_of, signature
@@ -32,7 +33,7 @@ INFORMATIONAL = ("outcome_profile", "noise_reference", "outcome_association")
 
 NAMES = {
     "findings": "mọi phát hiện đã có xử lý",
-    "steps": "mọi bước qua phép thử cục bộ và không chạm quan hệ với outcome",
+    "steps": "mọi bước học từ dữ liệu đã có người duyệt, không bước nào chạm quan hệ với outcome",
     "rebuild": "dựng lại được từ gốc và công thức",
     "rerun": "chạy lại bộ kiểm tra không ra phát hiện mới chưa xử lý",
     "coverage": "phiếu phủ ghi rõ loại lỗi chưa kiểm",
@@ -73,20 +74,35 @@ def _treatments(cleaning: Cleaning, version: CleanVersion) -> tuple[dict, list[F
 
 
 def _steps(cleaning: Cleaning, version: CleanVersion) -> dict[str, Any]:
-    failing = []
+    failing, learning = [], []
     for entry in version.recipe:
         step = next(s for s in cleaning.record.items(Step) if s.id == entry["step"])
         local = step.locality.get("local")  # type: ignore[attr-defined]
-        ok = local is True or (local is None and step.step_class == "rows")  # type: ignore[attr-defined]
+        learns = local is False and step.locality.get("label") == LEARNS  # type: ignore[attr-defined]
+        reviewed = bool(step.reviewer)  # type: ignore[attr-defined]
+        ok = local is True or (local is None and step.step_class == "rows") or (learns and reviewed)  # type: ignore[attr-defined]
         try:
             outcome_rule(step.kind, step.columns, step.params, version.outcome, step.derived_from)  # type: ignore[attr-defined]
         except StepRefused as refused:
-            ok = False
             failing.append({"step": step.id, "reason": refused.reason})
             continue
         if not ok:
-            failing.append({"step": step.id, "reason": "no_locality_pass"})
-    return {"holds": not failing, "failing": failing, "steps": len(version.recipe)}
+            failing.append({"step": step.id, "reason": "no_locality_pass_or_review"})
+        if learns:
+            learning.append(
+                {
+                    "step": step.id,
+                    "described": describe(entry),
+                    "learned_from": step.locality.get("learned_from"),  # type: ignore[attr-defined]
+                    "reviewer": step.reviewer,  # type: ignore[attr-defined]
+                }
+            )
+    return {
+        "holds": not failing,
+        "failing": failing,
+        "steps": len(version.recipe),
+        "learning": learning,
+    }
 
 
 def _rerun(cleaning: Cleaning, version: CleanVersion) -> tuple[dict[str, Any], list[Finding]]:
@@ -170,6 +186,11 @@ def verify(cleaning: Cleaning, version: CleanVersion) -> Verification:
             f"Sạch v{version.number} theo bộ kiểm tra {version.suite_version}, "
             f"còn {len(limitations)} giới hạn"
         )
+        learning = next(c for c in conditions if c["name"] == "steps")["learning"]
+        if learning:
+            label += f"; {LEARNS}: " + ", ".join(
+                f"{x['described']} trên phần {x['learned_from']}" for x in learning
+            )
     result = Verification(
         clean_version=version.id,
         conditions=conditions,

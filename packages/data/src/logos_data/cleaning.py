@@ -2,9 +2,11 @@
 
 ``Cleaning`` holds the study record, the data version, its seal and its outcome. A step is
 proposed (with the findings it answers and why), previewed (its measured effect on the
-exploration rows when the content is sealed), then approved or rejected by a person. Approval runs
-the row-locality test: a step that learns from other rows is rejected and becomes a constraint
-"learn inside the fold" for the design stage. Every change of state is a new entry based on the
+exploration rows when the content is sealed, and the row-locality signal), then approved or
+rejected by a person. The row-locality test is a signal, not a gate: a step that learns from
+other rows is approved like any other, labelled "học từ dữ liệu" with the part of the data it
+learnt from, and hands the design stage an informational constraint "learn inside the fold"; the
+clean label lists it. Every change of state is a new entry based on the
 one before; nothing is rewritten.
 
 Layer 2 of a branch is layer 1 plus the recipe of the branch: the approved steps in order. Each
@@ -50,6 +52,8 @@ from logos_data.seal import SealGate, confirmation_mask
 from logos_data.steps import StepRefused, apply_recipe, locality, spec
 
 MAIN = "main"
+LEARNS = "học từ dữ liệu"
+LEARNS_FROM_OTHER_ROWS = "learns_from_other_rows"
 AGENT_CHECK_VERSION = "agent"
 
 
@@ -60,7 +64,7 @@ class CleaningError(ValueError):
 @dataclass
 class Review:
     """What a review left: the step in its new state, the clean version it made (approved) and the
-    constraint it handed on (rejected for learning from other rows)."""
+    constraint it handed on (approved while learning from other rows)."""
 
     step: Step
     version: CleanVersion | None = None
@@ -155,7 +159,11 @@ class Cleaning:
         return current(own)  # type: ignore[arg-type]
 
     def finding(self, finding_id: str) -> Finding:
-        for f in self.findings():
+        """The latest version of a finding of this data version or of one of its clean versions
+        (what verify found running the suite again on layer 2)."""
+        roots = {self.version.id, *(v.id for v in self.versions())}
+        own = [f for f in self.record.items(Finding) if roots & set(f.based_on)]
+        for f in current(own):  # type: ignore[arg-type]
             if f.id == finding_id or finding_id in f.based_on:
                 return f
         raise CleaningError(f"no finding {finding_id}")
@@ -408,8 +416,15 @@ class Cleaning:
         """The measured effect of the step on the exploration rows (all rows with no seal)."""
         step = self.step(step_id)
         before, after = self._frames(step)
+        entry = {"kind": step.kind, "step_class": step.step_class, "columns": step.columns}
+        try:
+            seed = self.seal.seed if self.seal is not None else 0
+            signal = locality({**entry, "params": step.params}, before, self.outcome, seed=seed)
+        except StepRefused as refused:
+            signal = {"local": False, "reason": refused.reason}
         return {
             "step": step.id,
+            "locality": signal,
             "part": "exploration"
             if self.seal is not None and self.seal.method != "none"
             else "all",
@@ -448,26 +463,40 @@ class Cleaning:
             local = locality(entry, before, self.outcome, seed=seed)
         except StepRefused as refused:
             local = {"local": False, "reason": refused.reason, "message": str(refused)}
-        if local["local"] is False:
-            why = f"{local['reason']}" + (f" in {local['column']}" if "column" in local else "")
+        if local["local"] is False and local["reason"] != LEARNS_FROM_OTHER_ROWS:
+            # the step cannot be applied as asked (a cast that loses cells): refused
             rejected = _next(
-                step, state="rejected", reviewer=reviewer, review_reason=why, locality=local
+                step,
+                state="rejected",
+                reviewer=reviewer,
+                review_reason=local["reason"],
+                locality=local,
             )
             self._append(rejected)
-            constraint = None
-            if local["reason"] == "learns_from_other_rows":
-                constraint = Constraint(
-                    kind="learn_in_fold",
-                    columns=list(step.columns),
-                    value={"step": step.kind, "params": step.params},
-                    based_on=[rejected.id],
-                )
-                self._append(constraint)
-            return Review(rejected, None, constraint)
+            return Review(rejected, None, None)
+        if local["local"] is False:
+            # the test is a signal, not a gate: the step is approved by the person who reviews
+            # it, labelled as learning from the data with the part it learnt from, and the
+            # design stage is told it should learn inside the fold
+            local = {**local, "label": LEARNS, "learned_from": "all"}
         approved = _next(
             step, state="approved", reviewer=reviewer, review_reason=reason, locality=local
         )
         self._append(approved)
+        constraint = None
+        if local["local"] is False:
+            constraint = Constraint(
+                kind="learn_in_fold",
+                columns=list(step.columns),
+                value={
+                    "step": step.kind,
+                    "params": step.params,
+                    "learned_from": local["learned_from"],
+                    "binding": False,
+                },
+                based_on=[approved.id],
+            )
+            self._append(constraint)
         if step.replaces is not None:
             old = self.step(step.replaces)
             if old.branch == step.branch and old.state == "approved":
@@ -477,7 +506,7 @@ class Cleaning:
                     old, state="superseded", review_reason=f"replaced by {approved.id}"
                 )
                 self._append(replaced)
-        return Review(approved, self.head(step.branch), None)
+        return Review(approved, self.head(step.branch), constraint)
 
     def reject(self, step_id: str, reviewer: str, reason: str) -> Step:
         step = self.step(step_id)
