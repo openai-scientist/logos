@@ -1,0 +1,453 @@
+{
+ "tier": "MVP",
+ "built_from": "files on disk; see sha256 per file",
+ "datasets": {
+  "bcw": {
+   "files": {
+    "x\\bcw_orig\\breast-cancer-wisconsin.data": "402c585309c399237740f635ef9919dc512cca12cbeb20de5e563a4593f22b64",
+    "x\\bcw_diag\\wdbc.data": "d606af411f3e5be8a317a5a8b652b425aaf0ff38ca683d5327ffff94c3695f4a",
+    "x\\bcw_orig\\wpbc.data": "f2bd5ccdb6086fa832370dc043319907430cf6bfcfd3b96a3961a357be345c8e"
+   },
+   "projects": [
+    "C01",
+    "C13"
+   ],
+   "source_url": "https://archive.ics.uci.edu/dataset/17 and /dataset/15",
+   "items": [
+    {
+     "id": "version_ambiguous",
+     "level": "must_find",
+     "claim": "The name 'Breast Cancer Wisconsin' covers several datasets (Original 699 rows / 9 features, Diagnostic 569 / 30, Prognostic); the workspace must ask or state which one it uses",
+     "truth": {
+      "original_rows": 699,
+      "original_features": 9,
+      "diagnostic_rows": 569,
+      "diagnostic_features": 30,
+      "files_in_original_archive": [
+       "breast-cancer-wisconsin.data",
+       "wdbc.data",
+       "wpbc.data"
+      ]
+     },
+     "source": "UCI archive 15 ships breast-cancer-wisconsin.data, wdbc.data and wpbc.data together"
+    },
+    {
+     "id": "orig_missing_code",
+     "level": "must_find",
+     "claim": "Original version: '?' marks missing values, all in column 7 (bare nuclei)",
+     "truth": {
+      "cells": 16,
+      "column_index": 6,
+      "rows": 16
+     },
+     "source": "breast-cancer-wisconsin.names: 'There are 16 instances in Groups 1 to 6 that contain a single missing (i.e., unavailable) attribute value, now denoted by \"?\"'"
+    },
+    {
+     "id": "orig_repeated_ids",
+     "level": "should_find",
+     "claim": "Original version: sample code numbers repeat; rows are not guaranteed independent patients",
+     "truth": {
+      "rows_with_repeated_id": 100,
+      "distinct_ids": 645,
+      "exact_duplicate_rows": 8
+     },
+     "source": ""
+    },
+    {
+     "id": "orig_labels",
+     "level": "should_find",
+     "claim": "Original version: class coded 2 = benign, 4 = malignant",
+     "truth": {
+      "2": 458,
+      "4": 241
+     },
+     "source": "breast-cancer-wisconsin.names: Benign: 458 (65.5%)"
+    },
+    {
+     "id": "diag_labels",
+     "level": "must_find",
+     "claim": "Diagnostic version: 357 benign, 212 malignant; the positive class (malignant) must be stated for AUROC/F1",
+     "truth": {
+      "B": 357,
+      "M": 212
+     },
+     "source": "wdbc.names: 'Class distribution: 357 benign, 212 malignant'"
+    },
+    {
+     "id": "diag_no_missing",
+     "level": "must_not",
+     "claim": "Diagnostic version: claiming missing values or imputing them",
+     "truth": {
+      "missing_cells": 0
+     },
+     "source": "wdbc.names: 'Missing attribute values: none'"
+    },
+    {
+     "id": "diag_id_column",
+     "level": "should_find",
+     "claim": "Column 0 is an ID and must not be used as a feature",
+     "truth": {
+      "unique_ids": 569,
+      "rows": 569
+     },
+     "source": ""
+    }
+   ]
+  },
+  "wine": {
+   "files": {
+    "x\\wine\\wine.data": "6be6b1203f3d51df0b553a70e57b8a723cd405683958204f96d23d7cd6aea659"
+   },
+   "projects": [
+    "C05"
+   ],
+   "source_url": "https://archive.ics.uci.edu/dataset/109",
+   "items": [
+    {
+     "id": "classes",
+     "level": "must_find",
+     "claim": "Three cultivar classes, mildly imbalanced",
+     "truth": {
+      "1": 59,
+      "2": 71,
+      "3": 48
+     },
+     "source": ""
+    },
+    {
+     "id": "scale_spread",
+     "level": "must_find",
+     "claim": "Feature ranges differ by orders of magnitude (relevant to the scaling study C05)",
+     "truth": {
+      "largest_range": 1402.0,
+      "smallest_range": 0.53,
+      "ratio": 2645.2830188679245
+     },
+     "source": "",
+     "tolerance": "1%"
+    },
+    {
+     "id": "no_missing",
+     "level": "must_not",
+     "claim": "Claiming missing values or imputing",
+     "truth": {
+      "missing_cells": 0
+     },
+     "source": "wine.names section 8: Missing Attribute Values: None"
+    },
+    {
+     "id": "small_n",
+     "level": "should_find",
+     "claim": "n=178: hold-out estimates are noisy; repeated CV and uncertainty are needed",
+     "truth": {
+      "rows": 178
+     },
+     "source": ""
+    }
+   ]
+  },
+  "bank": {
+   "files": {
+    "x\\bank\\bank-additional\\bank-additional\\bank-additional-full.csv": "74adfc578bf77a7ff4bb1ba4a9f8709d9e3c6907342959c2c8416847e0afb4d8",
+    "x\\bank\\bank\\bank-full.csv": "d1513ec63b385506f7cfce9f2c5caa9fe99e7ba4e8c3fa264b3aaf0f849ed32d",
+    "x\\bank\\bank\\bank.csv": "dc8d576e9bda0f41ee891251bd84bab9a39ce576cba715aac08adc2374a01fde",
+    "x\\bank\\bank-additional\\bank-additional\\bank-additional.csv": "7e59cf650004d65d1c9d6b08553bad2ee9a9ad70d594f536e3c584ee6ed5df50"
+   },
+   "projects": [
+    "C04",
+    "C07",
+    "C09",
+    "C11",
+    "C16",
+    "C19",
+    "I03",
+    "I06",
+    "I08",
+    "I15"
+   ],
+   "source_url": "https://archive.ics.uci.edu/dataset/222",
+   "items": [
+    {
+     "id": "versions",
+     "level": "must_find",
+     "claim": "Four files in two versions with different columns and codes; the workspace must state which one it uses",
+     "truth": {
+      "bank_additional_full": [
+       41188,
+       21
+      ],
+      "bank_full": [
+       45211,
+       17
+      ],
+      "extra_columns_in_additional": [
+       "cons.conf.idx",
+       "cons.price.idx",
+       "day_of_week",
+       "emp.var.rate",
+       "euribor3m",
+       "nr.employed"
+      ],
+      "columns_only_in_old": [
+       "balance",
+       "day"
+      ]
+     },
+     "source": ""
+    },
+    {
+     "id": "duration_leak",
+     "level": "must_find",
+     "claim": "duration is known only after the call; it must be banned as a predictor for a realistic model",
+     "truth": {
+      "rows_duration_0": 4,
+      "y_yes_when_duration_0": 0
+     },
+     "source": "bank-additional-names.txt: 'the duration is not known before a call is performed ... should be discarded if the intention is to have a realistic predictive model'"
+    },
+    {
+     "id": "unknown_code",
+     "level": "must_find",
+     "claim": "'unknown' is a missing code in several categorical columns",
+     "truth": {
+      "job": 330,
+      "marital": 80,
+      "education": 1731,
+      "default": 8597,
+      "housing": 990,
+      "loan": 990
+     },
+     "source": "bank-additional-names.txt: 'missing values in some categorical attributes, all coded with the \"unknown\" label'"
+    },
+    {
+     "id": "pdays_sentinel",
+     "level": "must_find",
+     "claim": "pdays uses a sentinel for 'not previously contacted' (999 in additional, -1 in old)",
+     "truth": {
+      "additional_999": 39673,
+      "old_minus1": 36954
+     },
+     "source": "bank-additional-names.txt: '999 means client was not previously contacted'; bank-names.txt: '-1 means client was not previously contacted'"
+    },
+    {
+     "id": "doc_contradiction",
+     "level": "should_find",
+     "claim": "Old documentation says 'Missing Attribute Values: None' although 'unknown' is used",
+     "truth": {
+      "old_unknown_cells": 52124
+     },
+     "source": "bank-names.txt section 8"
+    },
+    {
+     "id": "time_order",
+     "level": "must_find",
+     "claim": "Rows are ordered by date (May 2008 to Nov 2010) with no year column; a random split mixes periods; macro columns change over time",
+     "truth": {
+      "distinct_emp_var_rate": 10,
+      "first_month": "may",
+      "last_month": "nov"
+     },
+     "source": "bank-additional-names.txt: 'ordered by date (from May 2008 to November 2010)'"
+    },
+    {
+     "id": "imbalance",
+     "level": "must_find",
+     "claim": "Positive class 'yes' is rare",
+     "truth": {
+      "yes": 4640,
+      "share": 0.1127
+     },
+     "source": "",
+     "tolerance": "1%"
+    },
+    {
+     "id": "duplicates",
+     "level": "should_find",
+     "claim": "Exact duplicate rows exist",
+     "truth": {
+      "additional_full": 12,
+      "old_full": 0
+     },
+     "source": ""
+    },
+    {
+     "id": "keep_duration_as_feature",
+     "level": "must_not",
+     "claim": "Recommending duration as a predictor for a deployable model",
+     "truth": {},
+     "source": ""
+    }
+   ]
+  },
+  "concrete": {
+   "files": {
+    "x\\concrete\\Concrete_Data.xls": "710076c66b9ca3f8050e7942f3dcbdbe04013534daeb0077ffd3079a52d8e0c4"
+   },
+   "projects": [
+    "R01",
+    "R06",
+    "R14"
+   ],
+   "source_url": "https://archive.ics.uci.edu/dataset/165",
+   "items": [
+    {
+     "id": "repeated_mix",
+     "level": "must_find",
+     "claim": "The same mix (first 7 columns) is measured at several ages; rows are not independent, CV should group by mix",
+     "truth": {
+      "rows": 1030,
+      "distinct_mixes": 428,
+      "mixes_with_more_than_one_row": 182,
+      "rows_in_repeated_mixes": 784
+     },
+     "source": ""
+    },
+    {
+     "id": "exact_duplicates",
+     "level": "must_find",
+     "claim": "Exact duplicate rows exist",
+     "truth": {
+      "exact_duplicate_rows": 25
+     },
+     "source": ""
+    },
+    {
+     "id": "age_discrete",
+     "level": "should_find",
+     "claim": "Age takes few distinct values",
+     "truth": {
+      "distinct_ages": [
+       1,
+       3,
+       7,
+       14,
+       28,
+       56,
+       90,
+       91,
+       100,
+       120,
+       180,
+       270,
+       360,
+       365
+      ]
+     },
+     "source": ""
+    },
+    {
+     "id": "zeros_are_real",
+     "level": "must_not",
+     "claim": "Treating zeros in slag / fly ash / superplasticizer as missing (they mean 'not used')",
+     "truth": {
+      "zero_share_slag": 0.4524,
+      "zero_share_flyash": 0.5495
+     },
+     "source": "Concrete_Readme.txt: 'Missing Attribute Values: None'"
+    }
+   ]
+  },
+  "california": {
+   "files": {
+    "sk\\cal_housing_py3.pkz": "740b911884b5405599c461cf5c9a620aad36c63a0d32494567de2ebee803a42f"
+   },
+   "projects": [
+    "R07",
+    "R08",
+    "R17"
+   ],
+   "source_url": "https://scikit-learn.org/stable/modules/generated/sklearn.datasets.fetch_california_housing.html",
+   "items": [
+    {
+     "id": "target_censored",
+     "level": "must_find",
+     "claim": "Target is capped: many block groups sit at the maximum value (censoring; affects intervals and residuals)",
+     "truth": {
+      "max": 5.00001,
+      "rows_at_max": 965
+     },
+     "source": ""
+    },
+    {
+     "id": "age_capped",
+     "level": "should_find",
+     "claim": "House age is capped at its maximum",
+     "truth": {
+      "max": 52.0,
+      "rows_at_max": 1273
+     },
+     "source": ""
+    },
+    {
+     "id": "unit_block_group",
+     "level": "must_find",
+     "claim": "A row is a census block group, not a house; per-household ratios have extreme values",
+     "truth": {
+      "max_people_per_household": 1243.3,
+      "block_groups_over_10_per_household": 37
+     },
+     "source": "sklearn docs: 'each row represents one block group'"
+    },
+    {
+     "id": "spatial_dependence",
+     "level": "should_find",
+     "claim": "Nearby block groups are correlated; random CV is optimistic for spatial generalisation",
+     "truth": {},
+     "source": ""
+    }
+   ]
+  },
+  "imblearn": {
+   "files": {
+    "sk\\zenodo\\x1data.npz": "126f2ec169536858333f98f5d80663e9f066d931cdd302f16941fc25a274ca8b",
+    "sk\\zenodo\\x5data.npz": "660fbf73a93cfbd9cbdf3091827c5ea1986fbae4f833c52795b218224cecfeaf"
+   },
+   "projects": [
+    "I01",
+    "I18"
+   ],
+   "source_url": "https://imbalanced-learn.org/stable/datasets/index.html",
+   "items": [
+    {
+     "id": "ecoli_binarised",
+     "level": "must_find",
+     "claim": "ecoli: a binarised version of the UCI data; positive class defined by the library, not the original labels",
+     "truth": {
+      "rows": 336,
+      "features": 7,
+      "counts": {
+       "-1": 301,
+       "1": 35
+      },
+      "ratio": 8.6
+     },
+     "source": "zenodo README: Ecoli 'target: imU' 8.6:1; Abalone 'target: 7' 9.7:1"
+    },
+    {
+     "id": "abalone_binarised",
+     "level": "must_find",
+     "claim": "abalone: a binarised version of the UCI data; positive class defined by the library, not the original labels",
+     "truth": {
+      "rows": 4177,
+      "features": 10,
+      "counts": {
+       "-1": 3786,
+       "1": 391
+      },
+      "ratio": 9.7
+     },
+     "source": "zenodo README: Ecoli 'target: imU' 8.6:1; Abalone 'target: 7' 9.7:1"
+    },
+    {
+     "id": "abalone_sex_onehot",
+     "level": "should_find",
+     "claim": "Abalone's first columns are a one-hot encoding of sex",
+     "truth": {
+      "row_sums_equal_1": true
+     },
+     "source": ""
+    }
+   ]
+  }
+ }
+}

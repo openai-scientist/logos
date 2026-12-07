@@ -33,6 +33,9 @@ dev = [
     "ruff>=0.5",
     # tests only: the live test answers table jobs with the real runner; src never imports it
     "logos-runner",
+    # tests only: the model-call policy test builds the client of the other engines
+    "logos-dataset",
+    "logos-hypothesis",
 ]
 
 [tool.ruff]
@@ -66,3 +69,5 @@ logos-engine = { workspace = true }
 logos-recompute = { workspace = true }
 logos-tables = { workspace = true }
 logos-runner = { workspace = true }
+logos-dataset = { workspace = true }
+logos-hypothesis = { workspace = true }
