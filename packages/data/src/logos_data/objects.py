@@ -315,6 +315,76 @@ class Verification(Stored):
     label: str
 
 
+Claim = Literal["exploratory_uncorrected", "corrected"]
+Learning = Literal["local", "data", "outcome"]
+
+
+class Feature(Stored):
+    """A new column of the view layer, never a change of a column that exists: its ``formula``
+    (``kind`` and ``params`` over the source ``columns``), why, and how it learns: ``local`` (row
+    by row), ``data`` (from the other rows) or ``outcome`` (from the outcome, on the exploration
+    rows only, through one ``look``). ``after_outcome``: proposed once the outcome had been looked
+    at. ``runs`` and ``looks``: how many runs and looks the study record held then. ``claim``
+    stays ``exploratory_uncorrected`` until a run that reports its method and number of tests
+    (``correction``) corrects it. A change of state is a new version based on the one before."""
+
+    name: str
+    kind: str
+    columns: list[str]
+    params: dict[str, Any] = {}
+    formula: str
+    reason: str
+    proposed_by: str
+    clean_version: str
+    learning: Learning
+    label: str
+    learned_from: Part | None = None
+    look: str | None = None
+    rows_digest: str | None = None
+    locality: dict[str, Any] = {}
+    after_outcome: bool
+    runs: int = Field(ge=0)
+    looks: int = Field(ge=0)
+    claim: Claim = "exploratory_uncorrected"
+    correction: dict[str, Any] = {}
+    state: StepState = "proposed"
+    reviewer: str | None = None
+    review_reason: str | None = None
+
+
+class Pattern(Stored):
+    """A pattern the exploration found: what it is, the ``run`` that computed it, its columns and
+    its size (rows), with the open question it raises (generated after looking). ``runs`` and
+    ``looks`` as for a feature; ``claim`` as for a feature."""
+
+    description: str
+    run: str
+    columns: list[str]
+    size: int = Field(ge=0)
+    question: str | None = None
+    reads_outcome: bool
+    after_outcome: bool
+    runs: int = Field(ge=0)
+    looks: int = Field(ge=0)
+    claim: Claim = "exploratory_uncorrected"
+    correction: dict[str, Any] = {}
+    proposed_by: str
+
+
+class Multiverse(Stored):
+    """The main numbers (rows, missing share, medians) of a data version under every combination
+    of the reasonable recipes its branches offer, at most ``cap``; a number that moves much between
+    them is a limitation. No outcome is read."""
+
+    dataset_version: str
+    choices: list[dict[str, Any]]
+    combinations: int
+    cap: int
+    universes: list[dict[str, Any]]
+    columns: list[str]
+    limitations: list[dict[str, Any]]
+
+
 class TimingAnswer(Stored):
     """The researcher's answer to "is this column known before the outcome?". A column known only
     after the outcome is a forbidden predictor; the latest answer on a column is the one kept."""
@@ -362,6 +432,9 @@ KINDS: dict[str, type[Stored]] = {
         CleanVersion,
         Coverage,
         Verification,
+        Feature,
+        Pattern,
+        Multiverse,
         TimingAnswer,
         PurposeView,
     )

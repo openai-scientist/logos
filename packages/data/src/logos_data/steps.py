@@ -383,9 +383,12 @@ def locality(
     seed: int,
     trials: int = LOCALITY_TRIALS,
     sample: int = LOCALITY_SAMPLE,
+    apply: Callable[[pd.DataFrame, Mapping[str, Any], str | None], pd.DataFrame] | None = None,
 ) -> dict[str, Any]:
     """Whether ``step`` gives each row of ``frame`` the same result in any company. ``local`` is
-    None for a step that adds or drops rows: its effect on the rows is measured instead."""
+    None for a step that adds or drops rows: its effect on the rows is measured instead.
+    ``apply`` replaces ``apply_step`` for what is not a step of the catalogue (a feature)."""
+    apply = apply or apply_step
     if step.get("step_class") == "rows":
         return {"local": None, "reason": "rows_step_measured_by_impact"}
     rng = np.random.default_rng(seed)
@@ -394,7 +397,7 @@ def locality(
         if len(frame) <= sample
         else frame.iloc[np.sort(rng.choice(len(frame), sample, replace=False))]
     )
-    full = apply_step(table, step, outcome)
+    full = apply(table, step, outcome)
     compared = 0
     for trial in range(trials):
         positions = np.sort(
@@ -402,7 +405,7 @@ def locality(
                 len(table), max(1, len(table) // 2), replace=False
             )
         )
-        part = apply_step(table.iloc[positions], step, outcome)
+        part = apply(table.iloc[positions], step, outcome)
         common = part.index.intersection(full.index)
         for name in part.columns:
             same = same_cells(full.loc[common, name], part.loc[common, name])

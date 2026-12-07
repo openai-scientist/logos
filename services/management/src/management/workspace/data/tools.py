@@ -86,18 +86,25 @@ def data_toolkit(context) -> list[ToolSpec]:
         kind: str,
         columns: list[str],
         reason: str,
+        alternative: str,
+        why_not: str,
         params_json: str = "{}",
         findings: list[str] | None = None,
     ) -> Result:
-        """Propose a cleaning step of the catalogue (params as JSON) answering some findings."""
+        """Propose a cleaning step of the catalogue (params as JSON) answering some findings,
+        with why, one other reasonable step and why not that one. The findings are the evidence:
+        never one that read the outcome."""
         try:
             params = json.loads(params_json or "{}")
         except json.JSONDecodeError as error:
             raise Refused("params_json is not JSON") from error
+        if not alternative.strip() or not why_not.strip():
+            raise Refused("a proposal names one other reasonable step and why not that one")
+        why = f"{reason} Phương án khác: {alternative}. Không chọn vì: {why_not}."
         made = await run(
             lambda r: service.propose(
-                r, by, kind=kind, columns=columns, params=params, reason=reason,
-                findings=findings or [],
+                r, by, kind=kind, columns=columns, params=params, reason=why,
+                findings=findings or [], outcome_free_evidence=True,
             )
         )  # fmt: skip
         return Result({"proposed": {"n": 1}}, refs=[ref("step", made["id"])])
@@ -236,6 +243,144 @@ def data_toolkit(context) -> list[ToolSpec]:
             refs=[ref("verification", result["id"])],
         )
 
+    def attempts(made: dict[str, Any]) -> dict[str, Any]:
+        return {"runs": {"n": made["runs"]}, "looks": {"n": made["looks"]}}
+
+    @tool(
+        reads_outcome=False,
+        changes_data=False,
+        decision=False,
+        words=["proposed", "learns", "runs", "looks"],
+        title="Đề xuất đặc trưng {name}",
+    )
+    async def data_propose_feature(kind: str, name: str, columns: list[str], reason: str) -> Result:
+        """Propose a new column of the view layer: ``ratio`` (two columns) or ``frequency`` (one
+        column). It never changes a column that exists: that is a cleaning step."""
+        if kind == "target_mean":
+            raise Refused(
+                "a feature learnt from the outcome goes through data_propose_outcome_feature"
+            )
+        made = await run(
+            lambda r: service.propose_feature(
+                r, by, kind=kind, name=name, columns=columns, reason=reason
+            )
+        )
+        learns = int(made["learning"] != "local")
+        return Result(
+            {"proposed": {"n": 1}, "learns": {"n": learns}, **attempts(made)},
+            refs=[ref("feature", made["id"])],
+        )
+
+    @tool(
+        reads_outcome=True,
+        changes_data=False,
+        decision=False,
+        words=["proposed", "rows", "levels", "runs", "looks"],
+        title="Đề xuất đặc trưng {name} học từ outcome (sau niêm phong)",
+    )
+    async def data_propose_outcome_feature(name: str, column: str, reason: str) -> Result:
+        """Propose the outcome mean of each level of a column as a new column, learnt on the
+        exploration rows only once the seal is decided: one look, always reviewed."""
+        made = await run(
+            lambda r: service.propose_feature(
+                r, by, kind="target_mean", name=name, columns=[column], reason=reason
+            )
+        )
+        return Result(
+            {
+                "proposed": {"n": 1},
+                "rows": {"n": made["locality"]["rows"]},
+                "levels": {"n": made["locality"]["levels"]},
+                **attempts(made),
+            },
+            refs=[ref("feature", made["id"])],
+        )
+
+    @tool(
+        reads_outcome=False,
+        changes_data=False,
+        decision=True,
+        words=["approved", "learn_in_fold"],
+        title="Duyệt đặc trưng {feature_id}",
+    )
+    async def data_approve_feature(feature_id: str) -> Result:
+        """Approve a proposed feature once the researcher agrees."""
+        done = await run(lambda r: service.approve_feature(r, feature_id, by, None))
+        fold = int(done["constraint"] is not None)
+        return Result(
+            {"approved": {"n": 1}, "learn_in_fold": {"n": fold}},
+            refs=[ref("feature", feature_id)],
+        )
+
+    @tool(
+        reads_outcome=False,
+        changes_data=False,
+        decision=True,
+        words=["rejected"],
+        title="Từ chối đặc trưng {feature_id}",
+    )
+    async def data_reject_feature(feature_id: str, reason: str) -> Result:
+        """Reject a proposed feature, with why."""
+        await run(lambda r: service.reject_feature(r, feature_id, by, reason))
+        return Result({"rejected": {"n": 1}}, refs=[ref("feature", feature_id)])
+
+    @tool(
+        reads_outcome=False,
+        changes_data=False,
+        decision=False,
+        words=["recorded", "runs", "looks"],
+        title="Ghi mẫu hình trên {columns}",
+    )
+    async def data_add_pattern(
+        description: str, run_id: str, columns: list[str], size: int, question: str = ""
+    ) -> Result:
+        """Record a pattern with the run that computed it, and the open question it raises
+        (ending with '?'). It is labelled "khám phá, chưa hiệu chỉnh"; write no hypothesis."""
+        made = await run(
+            lambda r: service.add_pattern(
+                r, by, description=description, run=run_id, columns=columns, size=size,
+                question=question or None,
+            )
+        )  # fmt: skip
+        return Result({"recorded": {"n": 1}, **attempts(made)}, refs=[ref("pattern", made["id"])])
+
+    @tool(
+        reads_outcome=False,
+        changes_data=False,
+        decision=False,
+        words=["corrected", "m"],
+        title="Ghi hiệu chỉnh cho {object_id}",
+    )
+    async def data_correct(object_id: str, run_id: str) -> Result:
+        """Label a pattern or an approved feature "đã hiệu chỉnh" with the run that reports its
+        correction method and its number of tests m."""
+        made = await run(lambda r: service.correct(r, object_id, run_id))
+        kind = "feature" if made["type"] == "Feature" else "pattern"
+        return Result(
+            {"corrected": {"n": 1}, "m": {"n": made["correction"]["m"]}},
+            refs=[ref(kind, object_id)],
+        )
+
+    @tool(
+        reads_outcome=False,
+        changes_data=False,
+        decision=False,
+        words=["combinations", "universes", "limitations"],
+        title="Chạy multiverse làm sạch",
+    )
+    async def data_multiverse() -> Result:
+        """The main numbers under every combination of the branches' recipes (at most 32); a
+        number that moves much is a limitation. No outcome is read."""
+        made = await run(service.multiverse)
+        return Result(
+            {
+                "combinations": {"n": made["combinations"]},
+                "universes": {"n": len(made["universes"])},
+                "limitations": {"n": len(made["limitations"])},
+            },
+            refs=[ref("multiverse", made["id"])],
+        )
+
     return [
         data_findings,
         data_coverage,
@@ -248,4 +393,11 @@ def data_toolkit(context) -> list[ToolSpec]:
         data_label_issues,
         data_compare,
         data_verify,
+        data_propose_feature,
+        data_propose_outcome_feature,
+        data_approve_feature,
+        data_reject_feature,
+        data_add_pattern,
+        data_correct,
+        data_multiverse,
     ]

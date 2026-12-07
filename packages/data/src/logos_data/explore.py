@@ -1,0 +1,472 @@
+"""Features and patterns on one data version: what data preparation adds after cleaning.
+
+A feature is a new column of the view layer, never a change of a column that exists (that is a
+cleaning step, and is refused as one). Its formula comes from a small catalogue and is tested for
+row locality like a step: ``local`` row by row, ``data`` learning from the other rows (labelled
+"học từ dữ liệu"), or ``outcome`` learning from the outcome (labelled "học từ outcome"): only
+once the seal is decided, only on the exploration rows, through one look. A feature that learns
+waits for a person and hands the design stage a constraint "learn inside the fold".
+
+A pattern is what an exploration found, with the run that computed it. Without a run it is
+refused. Every feature and pattern starts "khám phá, chưa hiệu chỉnh" and becomes "đã hiệu
+chỉnh" only by a run that reports its correction method and its number of tests ``m``; there is
+no "confirmed" label. Each carries how many runs and looks the study record held when it was made.
+
+A run is a ``Run`` of the sandbox on this data version that ended ok: the code that ran and the
+numbers it returned after the disclosure check.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
+from typing import Any
+
+import numpy as np
+import pandas as pd
+from sklearn.preprocessing import TargetEncoder
+
+from logos_data.cleaning import (
+    LEARNS,
+    MAIN,
+    Cleaning,
+    CleaningError,
+    _next,
+    current,
+)
+from logos_data.objects import (
+    Constraint,
+    Feature,
+    Learning,
+    Look,
+    Pattern,
+    Run,
+    Stored,
+)
+from logos_data.seal import NotSealed, SealGate
+from logos_data.steps import CATALOGUE as STEPS
+from logos_data.steps import StepRefused, cell_key, locality
+
+LOCAL = "cục bộ"
+LEARNS_OUTCOME = "học từ outcome"
+LABELS: dict[Learning, str] = {"local": LOCAL, "data": LEARNS, "outcome": LEARNS_OUTCOME}
+CLAIMS = {"exploratory_uncorrected": "khám phá, chưa hiệu chỉnh", "corrected": "đã hiệu chỉnh"}
+AFTER_LOOKING = "sinh ra sau khi nhìn"
+CLEANING_STEP = "đây là bước làm sạch"
+
+
+class ExploreRefused(CleaningError):
+    """The feature or pattern cannot be recorded as asked; ``reason`` names the rule."""
+
+    def __init__(self, reason: str, message: str) -> None:
+        super().__init__(message)
+        self.reason = reason
+
+
+# ---- the catalogue ------------------------------------------------------------------------------
+
+
+def _numbers(series: pd.Series) -> pd.Series:
+    return pd.to_numeric(series, errors="coerce").astype("float64")
+
+
+def _ratio(frame: pd.DataFrame, columns: list[str], params: Mapping[str, Any]) -> pd.Series:
+    """The first column over the second; a zero or missing divisor gives a missing cell."""
+    top, bottom = _numbers(frame[columns[0]]), _numbers(frame[columns[1]])
+    return top / bottom.where(bottom != 0)
+
+
+def _frequency(frame: pd.DataFrame, columns: list[str], params: Mapping[str, Any]) -> pd.Series:
+    """Each level replaced by its share of the rows (the cleaning catalogue's own code, writing a
+    new column instead): it learns from the other rows."""
+    name = columns[0]
+    return STEPS["frequency_encode"].apply(frame[[name]], [name], params)[name]
+
+
+@dataclass(frozen=True)
+class FeatureKind:
+    compute: Callable[[pd.DataFrame, list[str], Mapping[str, Any]], pd.Series] | None
+    arity: int
+    formula: str
+    outcome: bool = False  # learns from the outcome, through the seal's gate
+
+
+CATALOGUE: dict[str, FeatureKind] = {
+    "ratio": FeatureKind(_ratio, 2, "{0} / {1}"),
+    "frequency": FeatureKind(_frequency, 1, "share of the rows with the level of {0}"),
+    "target_mean": FeatureKind(
+        None, 1, "mean outcome of the level of {0} on the exploration rows, smoothed", True
+    ),
+}
+
+
+def formula(kind: str, columns: list[str], params: Mapping[str, Any]) -> str:
+    text = CATALOGUE[kind].formula.format(*columns)
+    return text + (f" {json.dumps(dict(params), sort_keys=True)}" if params else "")
+
+
+def _positive(values: pd.Series, positive: Any) -> pd.Series:
+    """The outcome as numbers: 1 for the positive class when one is declared."""
+    if positive is not None:
+        keys = values.map(cell_key)
+        return (keys == cell_key(positive)).astype("float64").where(keys.notna())
+    numbers = _numbers(values)
+    if numbers.notna().sum() < values.notna().sum():
+        raise ExploreRefused(
+            "outcome_not_numeric",
+            "the outcome is not a number and no positive class is declared",
+        )
+    return numbers
+
+
+#: A missing cell is a level of its own for the encoder.
+MISSING_LEVEL = "\x00missing"
+
+
+def _levels(values: pd.Series) -> np.ndarray:
+    keys = values.map(cell_key)
+    return keys.where(keys.notna(), MISSING_LEVEL).to_numpy(dtype=object).reshape(-1, 1)
+
+
+def target_encoder(learned: pd.DataFrame, column: str, outcome: str, positive: Any):
+    """scikit-learn's ``TargetEncoder`` fitted on ``learned`` (the exploration rows): the
+    smoothed outcome mean of each level of ``column``. Kept in memory only: a level may be one
+    row's own value, so its encoding is never recorded; it is learnt again from the same rows."""
+    y = _positive(learned[outcome], positive).to_numpy()
+    kind = "binary" if positive is not None else "continuous"
+    return TargetEncoder(target_type=kind, random_state=0).fit(_levels(learned[column]), y)
+
+
+def encode(frame: pd.DataFrame, column: str, encoder) -> pd.Series:
+    """The feature on any rows, from an encoder learnt on the exploration rows."""
+    values = encoder.transform(_levels(frame[column]))[:, 0]
+    return pd.Series(values, index=frame.index, dtype="float64")
+
+
+# ---- counting the attempts ----------------------------------------------------------------------
+
+
+def attempts(record) -> dict[str, int]:
+    """How many runs of code and looks at the outcome the study record holds."""
+    return {"runs": record.count(Run), "looks": record.count(Look)}
+
+
+def _correction(run: Run) -> dict[str, Any] | None:
+    """The correction a run reports in its output: its method and its number of tests ``m``
+    (under ``correction``, or at the top), or None."""
+    result = run.output or {}
+    reported = result.get("correction") if isinstance(result.get("correction"), dict) else result
+    method, m = reported.get("method"), reported.get("m")
+    if not isinstance(method, str) or not method.strip():
+        return None
+    if not isinstance(m, int) or isinstance(m, bool) or m < 1:
+        return None
+    return {"method": method.strip(), "m": m, "run": run.id}
+
+
+# ---- the exploration ----------------------------------------------------------------------------
+
+
+class Exploration:
+    def __init__(self, cleaning: Cleaning) -> None:
+        self.cleaning = cleaning
+        self.record = cleaning.record
+        self.version = cleaning.version
+
+    def _append(self, item: Stored) -> Any:
+        return self.cleaning._append(item)
+
+    # ---- runs ------------------------------------------------------------------------------
+
+    def run(self, run_id: str) -> Run:
+        """A run of code on this data version that ended ok."""
+        for item in self.record.items(Run):
+            if item.id == run_id:
+                if self.version.id not in item.based_on:
+                    raise ExploreRefused(
+                        "run_on_other_version", f"run {run_id} is on another data version"
+                    )
+                if item.status != "ok":  # type: ignore[attr-defined]
+                    raise ExploreRefused("run_not_ok", f"run {run_id} did not end ok")
+                return item  # type: ignore[return-value]
+        raise ExploreRefused("no_run", f"no run {run_id} in the study record")
+
+    def reads_outcome(self, any_id: str) -> bool:
+        return self.cleaning.reads_outcome(any_id)
+
+    # ---- features --------------------------------------------------------------------------
+
+    def features(self) -> list[Feature]:
+        own = [f for f in self.record.items(Feature) if self.version.id in f.based_on]
+        return current(own)  # type: ignore[arg-type]
+
+    def feature(self, feature_id: str) -> Feature:
+        for f in self.features():
+            if f.id == feature_id or feature_id in f.based_on:
+                return f
+        raise CleaningError(f"no feature {feature_id}")
+
+    def propose_feature(
+        self,
+        kind: str,
+        name: str,
+        columns: list[str],
+        params: dict[str, Any] | None = None,
+        *,
+        reason: str,
+        by: str,
+        branch: str = MAIN,
+    ) -> Feature:
+        """Record a proposed feature, its locality measured on the exploration rows. A feature
+        that learns from the outcome reads it once, through the seal's gate."""
+        params = dict(params or {})
+        if kind not in CATALOGUE:
+            raise ExploreRefused(
+                "unknown_kind", f"no feature {kind}; one of {', '.join(CATALOGUE)}"
+            )
+        entry = CATALOGUE[kind]
+        head = self.cleaning.head(branch)
+        frame = self.cleaning.tier2(head)
+        outcome = self.cleaning.outcome
+        taken = {str(c) for c in frame.columns} | {
+            f.name for f in self.features() if f.state != "rejected"
+        }
+        if name in taken:
+            raise ExploreRefused(
+                "cleaning_step",
+                f"{name} is a column that exists: {CLEANING_STEP}; a feature makes a new column "
+                "and never changes one, and no cleaning step is learnt from the outcome",
+            )
+        if len(columns) != entry.arity:
+            raise ExploreRefused("columns", f"{kind} takes {entry.arity} column(s)")
+        absent = [c for c in columns if c not in frame.columns]
+        if absent:
+            raise ExploreRefused("no_column", f"no column {absent[0]}")
+        if outcome is not None and outcome in columns:
+            raise ExploreRefused(
+                "reads_outcome",
+                f"{kind} names the outcome {outcome} as a source column; a feature learns from "
+                "the outcome only through target_mean, after the seal",
+            )
+        looks_before = self.record.count(Look)
+        part = self.cleaning.exploration(frame)
+        look: Look | None = None
+        learned_from = None
+        if entry.outcome:
+            local = self._learn_outcome(frame, columns[0], name)
+            look = local.pop("look")
+            learning: Learning = "outcome"
+            learned_from = "exploration"
+        else:
+            local = self._locality(kind, name, columns, params, part)
+            learning = "local" if local["local"] else "data"
+            if learning == "data":
+                learned_from = "all"
+        feature = Feature(
+            name=name,
+            kind=kind,
+            columns=list(columns),
+            params=params,
+            formula=formula(kind, columns, params),
+            reason=reason,
+            proposed_by=by,
+            clean_version=head.id,
+            learning=learning,
+            label=LABELS[learning],
+            learned_from=learned_from,
+            look=None if look is None else look.id,
+            rows_digest=None if look is None else look.rows_digest,
+            locality=local,
+            after_outcome=looks_before > 0 or look is not None,
+            **attempts(self.record),
+            based_on=[self.version.id, head.id, *([look.id] if look else [])],
+        )
+        return self._append(feature)
+
+    def _locality(
+        self, kind: str, name: str, columns: list[str], params: dict, part: pd.DataFrame
+    ) -> dict[str, Any]:
+        compute = CATALOGUE[kind].compute
+        assert compute is not None
+
+        def apply(table: pd.DataFrame, _step: Mapping[str, Any], outcome: str | None):
+            hidden = table.drop(columns=[outcome]) if outcome in table.columns else table
+            return pd.DataFrame({name: compute(hidden, columns, params)}, index=table.index)
+
+        seed = self.cleaning.seal.seed if self.cleaning.seal is not None else 0
+        try:
+            return locality({"step_class": "value"}, part, self.cleaning.outcome, seed=seed,
+                            apply=apply)  # fmt: skip
+        except StepRefused as refused:
+            raise ExploreRefused(refused.reason, str(refused)) from refused
+
+    def _learn_outcome(self, frame: pd.DataFrame, column: str, name: str) -> dict[str, Any]:
+        """The feature learnt on the exploration rows through the gate: one look."""
+        outcome = self.cleaning.outcome
+        if outcome is None:
+            raise ExploreRefused("no_outcome", "no outcome is declared for this data version")
+        if self.cleaning.seal is None:
+            raise NotSealed(
+                "no seal decision yet: a feature learnt from the outcome waits for the seal; "
+                "decide the seal first (the data_seal tool, or POST .../data/seal), then it "
+                "learns on the exploration rows only"
+            )
+        positive = next(
+            (
+                c.value  # type: ignore[attr-defined]
+                for c in self.record.items(Constraint)
+                if c.kind == "positive_class" and self.version.id in c.based_on  # type: ignore[attr-defined]
+            ),
+            None,
+        )
+        gate = SealGate(self.cleaning.frame, self.cleaning.seal, self.record)
+        read = gate.exploration(f"feature:{name}", [column, outcome])
+        look = list(self.record.items(Look))[-1]
+        # the source column as layer 2 has it, on the exploration rows the gate gave
+        learned = read[[outcome]].join(frame[[column]], how="inner").dropna(subset=[outcome])
+        encoder = target_encoder(learned, column, outcome, positive)
+        return {
+            "local": False,
+            "reason": "learns_from_outcome",
+            "rows": int(len(learned)),
+            "levels": len(encoder.categories_[0]),
+            "look": look,
+        }
+
+    def _decide_feature(self, feature_id: str) -> Feature:
+        feature = self.feature(feature_id)
+        if feature.state != "proposed":
+            raise CleaningError(f"this feature is {feature.state}, not proposed")
+        return feature
+
+    def approve_feature(
+        self, feature_id: str, reviewer: str, reason: str | None = None
+    ) -> tuple[Feature, Constraint | None]:
+        """A person approves the feature; one that learns hands on "learn inside the fold"."""
+        feature = self._decide_feature(feature_id)
+        approved = self._append(
+            _next(feature, state="approved", reviewer=reviewer, review_reason=reason)
+        )
+        constraint = None
+        if feature.learning != "local":
+            constraint = self._append(
+                Constraint(
+                    kind="learn_in_fold",
+                    columns=[feature.name, *feature.columns],
+                    value={
+                        "feature": feature.name,
+                        "kind": feature.kind,
+                        "params": feature.params,
+                        "label": feature.label,
+                        "learned_from": feature.learned_from,
+                        "binding": False,
+                    },
+                    based_on=[approved.id],
+                )
+            )
+        return approved, constraint
+
+    def reject_feature(self, feature_id: str, reviewer: str, reason: str) -> Feature:
+        if not reason.strip():
+            raise CleaningError("a rejection needs a reason")
+        feature = self._decide_feature(feature_id)
+        return self._append(
+            _next(feature, state="rejected", reviewer=reviewer, review_reason=reason)
+        )
+
+    # ---- patterns --------------------------------------------------------------------------
+
+    def patterns(self) -> list[Pattern]:
+        own = [p for p in self.record.items(Pattern) if self.version.id in p.based_on]
+        return current(own)  # type: ignore[arg-type]
+
+    def add_pattern(
+        self,
+        *,
+        description: str,
+        run: str | None,
+        columns: list[str],
+        size: int,
+        by: str,
+        question: str | None = None,
+    ) -> Pattern:
+        """A pattern with the run that computed it; refused without one."""
+        if not run:
+            raise ExploreRefused("no_run", "a pattern needs the run that computed it")
+        computed = self.run(run)
+        if not description.strip():
+            raise ExploreRefused("no_description", "a pattern needs a description")
+        absent = [c for c in columns if c not in self.cleaning.frame.columns]
+        if absent:
+            raise ExploreRefused("no_column", f"no column {absent[0]}")
+        if question is not None and not question.strip().endswith("?"):
+            raise ExploreRefused(
+                "not_a_question", "a candidate question is an open question, ending with '?'"
+            )
+        looks = self.record.count(Look)
+        pattern = Pattern(
+            description=description,
+            run=computed.id,
+            columns=list(columns),
+            size=size,
+            question=question.strip() if question else None,
+            reads_outcome=self.reads_outcome(computed.id),
+            after_outcome=looks > 0,
+            **attempts(self.record),
+            proposed_by=by,
+            based_on=[self.version.id, computed.id],
+        )
+        return self._append(pattern)
+
+    def correct(self, object_id: str, run: str) -> Feature | Pattern:
+        """The feature or pattern labelled "đã hiệu chỉnh" by a run that reports its correction
+        method and its number of tests; refused otherwise."""
+        target: Feature | Pattern | None = next(
+            (x for x in [*self.features(), *self.patterns()]
+             if x.id == object_id or object_id in x.based_on),
+            None,
+        )  # fmt: skip
+        if target is None:
+            raise CleaningError(f"no feature or pattern {object_id}")
+        if isinstance(target, Feature) and target.state != "approved":
+            raise CleaningError(
+                f"this feature is {target.state}: only an approved one is corrected"
+            )
+        reported = _correction(self.run(run))
+        if reported is None:
+            raise ExploreRefused(
+                "no_correction",
+                "the run does not report its correction method and its number of tests m",
+            )
+        return self._append(_next(target, claim="corrected", correction=reported, _also=[run]))
+
+    def questions(self) -> list[dict[str, Any]]:
+        """The candidate questions the patterns raise, each with its source: open questions,
+        generated after looking, for the hand-off."""
+        return [
+            {
+                "text": p.question,
+                "source": p.id,
+                "run": p.run,
+                "label": AFTER_LOOKING,
+                "claim": CLAIMS[p.claim],
+                "runs": p.runs,
+                "looks": p.looks,
+            }
+            for p in self.patterns()
+            if p.question
+        ]
+
+
+def shown(item: Feature | Pattern) -> dict[str, Any]:
+    """The object as a route shows it: its claim in words and its attempts beside it."""
+    out = {
+        "type": type(item).__name__,
+        **item.model_dump(mode="json"),
+        "claim_label": CLAIMS[item.claim],
+        "attempts": {"runs": item.runs, "looks": item.looks},
+    }
+    if isinstance(item, Pattern) and item.question:
+        out["question_label"] = AFTER_LOOKING
+    return out

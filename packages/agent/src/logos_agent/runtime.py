@@ -13,6 +13,10 @@ The rules live here, in code around each tool, not in a prompt or a Skill:
 4. Every tool result passes ``Disclosure`` before the model sees it (``rule.withheld`` when not).
 5. Every turn, model call, tool call, look and decision is an event in the record, written
    before it is sent; ``message.delta`` alone is sent and not written.
+6. The critic is an SDK agent used as a tool (``Agent.as_tool``) on another model: it reads
+   through the same guarded tools that change no data and decide nothing, and its events carry
+   ``role = critic`` and its model. With no critic model, or the assistant's own, it does not run
+   and the record says the work is "chưa phản biện độc lập".
 
 A turn's tokens are the SDK's ``Usage`` (which a waiting turn's state carries on, so a resumed
 turn reports the turn's running totals) and its times come from the SDK's spans, kept in this
@@ -73,6 +77,17 @@ REFUSED_UNSEALED = (
 REJECTED = "rejected: the researcher declined this call; it did not run"
 CANCELLED = "cancelled: the researcher cancelled this turn; the call did not run"
 EVIDENCE = "evidence"  # the argument of a value change that names its Findings
+CRITIQUE = "critique"
+CRITIC_INSTRUCTIONS = (
+    "You are the critic of a research data workspace, on a different model than the assistant. "
+    "Look for a reasonable other way to prepare the data that would change the conclusion, "
+    "using only your tools. You only read and propose: a step you propose is reviewed by the "
+    "researcher. Answer in a few sentences, in the researcher's language."
+)
+CRITIQUE_DESCRIPTION = (
+    "Ask the independent critic (another model) to look for a reasonable other way to prepare "
+    "the data that would change the conclusion; give it what to examine."
+)
 DONT_KNOW = "Tôi không biết"  # always among the answers of a question to the researcher
 SHELL_TITLE = "Chạy code trong sandbox"
 
@@ -463,6 +478,8 @@ class Runtime:
         disclosure: Disclosure,
         mode: Mode = Mode.TOGETHER,
         role: Role = Role.ASSISTANT,
+        critic: Model | None = None,
+        critic_instructions: str = CRITIC_INSTRUCTIONS,
         skills: Path | None = None,
         sandbox: Sandbox | None = None,
         name: str = "logos",
@@ -484,7 +501,18 @@ class Runtime:
         guidance = load_skills(skills) if skills is not None else ""
         self.instructions = "\n\n".join(p for p in (instructions, guidance) if p)
         self.specs = {spec.name: spec for spec in tools}
-        guarded = [self._guarded(spec) for spec in tools]
+        self._hooks = _Ledger(self)
+        self.critic_name = None if critic is None else _model_name(critic)
+        if critic is None:
+            self.critic_missing: str | None = "missing"
+        elif self.critic_name == self.model_name:
+            self.critic_missing = "same_model"
+        else:
+            self.critic_missing = None
+        guarded = [
+            *(self._guarded(spec) for spec in tools),
+            self._critique(critic, critic_instructions, tools),
+        ]
         if sandbox is None:
             self.agent: Agent[Any] = Agent(
                 name=name, instructions=self.instructions, tools=guarded, model=model
@@ -639,14 +667,16 @@ class Runtime:
         self._turn = turn
         return turn
 
-    def _base(self, turn: _Turn, kind: str) -> AgentEvent:
+    def _base(self, turn: _Turn, kind: str, who: tuple[str, str] | None = None) -> AgentEvent:
+        """The fields every event has; ``who`` (role, model) for a call the critic makes."""
+        role, model = who or (str(self.role), self.model_name)
         return {
             "v": ev.VERSION,
             "type": kind,
             "summary": ev.DELTA_TEXT if kind == ev.MESSAGE_DELTA else "",
             "turn_id": turn.id,
-            "role": str(self.role),
-            "model": self.model_name,
+            "role": role,
+            "model": model,
         }
 
     async def _drive(
@@ -911,7 +941,103 @@ class Runtime:
                 return None
         return list(ids)
 
-    def _guarded(self, spec: ToolSpec) -> FunctionTool:
+    def _critique(
+        self, critic: Model | None, instructions: str, tools: Sequence[ToolSpec]
+    ) -> FunctionTool:
+        """The critic as a tool: an SDK agent on its own model, through ``Agent.as_tool``,
+        whose tools are the guarded ones that change no data and decide nothing."""
+        nested: FunctionTool | None = None
+        who = (str(Role.CRITIC), self.critic_name or "")
+        if self.critic_missing is None:
+            reading = [s for s in tools if s.labels.changes_data is None and not s.labels.decision]
+            agent: Agent[Any] = Agent(
+                name="critic",
+                instructions=instructions,
+                tools=[self._guarded(s, who=who) for s in reading],
+                model=critic,
+            )
+            nested = agent.as_tool(
+                tool_name=CRITIQUE,
+                tool_description=CRITIQUE_DESCRIPTION,
+                run_config=RunConfig(tracing_disabled=True),
+                hooks=self._hooks,
+            )
+
+        async def invoke(ctx: ToolContext[Any], arguments: str) -> str:
+            turn = self._turn
+            if turn is None:
+                return CANCELLED
+            call = {"tool": CRITIQUE, "call_id": ctx.tool_call_id}
+            if nested is None:
+                reason = self.critic_missing or "missing"
+                await turn.channel.emit(
+                    {
+                        **self._base(turn, ev.CRITIC_UNAVAILABLE),
+                        **call,
+                        "summary": ev.critic_unavailable_text(reason),
+                        "reason": reason,
+                        "limitation": ev.NOT_INDEPENDENT,
+                    }
+                )
+                return f"refused: no independent critic ({reason}); {ev.NOT_INDEPENDENT}"
+            started = time.monotonic()
+            await turn.channel.emit(
+                {
+                    **self._base(turn, ev.TOOL_STARTED, who),
+                    **call,
+                    "summary": "Bắt đầu: phản biện độc lập.",
+                    "labels": Labels(False, None, False).as_dict(),
+                    "arguments": _parsed(arguments),
+                }
+            )
+            try:
+                output = await nested.on_invoke_tool(ctx, arguments)
+                status, text = "ran", str(output)
+            except Exception as exc:  # the message may quote data: only its type goes on
+                status, text = "failed", f"the critic failed ({type(exc).__name__})"
+            if status == "ran":
+                await turn.channel.emit(
+                    {
+                        **self._base(turn, ev.CRITIC_ANSWERED, who),
+                        **call,
+                        "summary": ev.CRITIC_TEXT,
+                        "text": text,
+                    }
+                )
+            duration = round((time.monotonic() - started) * 1000)
+            await turn.channel.emit(
+                {
+                    **self._base(turn, ev.TOOL_FINISHED, who),
+                    **call,
+                    "summary": ev.tool_finished_text(
+                        "phản biện độc lập", status, duration, turn.cancelled
+                    ),
+                    "status": status,
+                    "duration_ms": duration,
+                    "sent_sha256": digest(text),
+                    "refs": [],
+                }
+            )
+            return text
+
+        return FunctionTool(
+            name=CRITIQUE,
+            description=CRITIQUE_DESCRIPTION,
+            params_json_schema=(
+                nested.params_json_schema
+                if nested is not None
+                else {
+                    "type": "object",
+                    "properties": {"input": {"type": "string"}},
+                    "required": ["input"],
+                    "additionalProperties": False,
+                }
+            ),
+            on_invoke_tool=invoke,
+            strict_json_schema=True,
+        )
+
+    def _guarded(self, spec: ToolSpec, who: tuple[str, str] | None = None) -> FunctionTool:
         schema = function_schema(spec.fn, name_override=spec.name)
         labels = spec.labels
 
@@ -932,7 +1058,7 @@ class Runtime:
             if turn is None:
                 return CANCELLED
             task = asyncio.ensure_future(
-                self._call(spec, schema, turn, ctx.tool_call_id, arguments)
+                self._call(spec, schema, turn, ctx.tool_call_id, arguments, who)
             )
             turn.inflight.add(task)
             task.add_done_callback(turn.inflight.discard)
@@ -949,16 +1075,26 @@ class Runtime:
         )
 
     async def _call(
-        self, spec: ToolSpec, schema: Any, turn: _Turn, call_id: str, arguments: str
+        self,
+        spec: ToolSpec,
+        schema: Any,
+        turn: _Turn,
+        call_id: str,
+        arguments: str,
+        who: tuple[str, str] | None = None,
     ) -> str:
         labels = spec.labels
+
+        def base(kind: str) -> AgentEvent:
+            return self._base(turn, kind, who)
+
         given = _parsed(arguments)
         title = ev.title_of(spec.title, spec.name, given)
         started = time.monotonic()
         call = {"tool": spec.name, "call_id": call_id}
         turn.saw()
         opening = {
-            **self._base(turn, ev.TOOL_STARTED),
+            **base(ev.TOOL_STARTED),
             **call,
             "summary": f"Bắt đầu: {title}.",
             "labels": labels.as_dict(),
@@ -978,7 +1114,7 @@ class Runtime:
             duration = round((time.monotonic() - started) * 1000)
             discarded = turn.cancelled
             event = {
-                **self._base(turn, ev.TOOL_FINISHED),
+                **base(ev.TOOL_FINISHED),
                 **call,
                 "summary": ev.tool_finished_text(title, status, duration, discarded),
                 "status": status,
@@ -996,7 +1132,7 @@ class Runtime:
             return await finish("refused", CANCELLED)
         if labels.reads_outcome and not await _settled(self.seal.decided()):
             await turn.channel.emit(
-                {**self._base(turn, ev.SEAL_BLOCKED), **call, "summary": ev.SEAL_BLOCKED_TEXT}
+                {**base(ev.SEAL_BLOCKED), **call, "summary": ev.SEAL_BLOCKED_TEXT}
             )
             return await finish("refused", REFUSED_UNSEALED)
         try:
@@ -1009,9 +1145,7 @@ class Runtime:
                 extra={"reason": "invalid_arguments"},
             )
         if labels.reads_outcome:
-            await turn.channel.emit(
-                {**self._base(turn, ev.LOOK_RECORDED), **call, "summary": ev.LOOK_TEXT}
-            )
+            await turn.channel.emit({**base(ev.LOOK_RECORDED), **call, "summary": ev.LOOK_TEXT})
         token = _ANSWER.set(turn.answers.get(call_id))
         try:
             if inspect.iscoroutinefunction(spec.fn):
@@ -1043,9 +1177,7 @@ class Runtime:
                 if isinstance(exc, Withheld)
                 else (f"the result could not be checked ({type(exc).__name__})")
             )
-            await turn.channel.emit(
-                {**self._base(turn, ev.WITHHELD), **call, "summary": ev.WITHHELD_TEXT}
-            )
+            await turn.channel.emit({**base(ev.WITHHELD), **call, "summary": ev.WITHHELD_TEXT})
             return await finish(
                 "withheld",
                 f"withheld: {reason}",

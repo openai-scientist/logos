@@ -53,7 +53,7 @@ from logos_data.profile import view_of
 from logos_data.rebuild import recipe_sha256, tier1
 from logos_data.record import StudyRecord
 from logos_data.seal import SealGate, confirmation_mask
-from logos_data.steps import CATALOGUE, StepRefused, apply_recipe, locality, spec
+from logos_data.steps import CATALOGUE, OutcomeUsed, StepRefused, apply_recipe, locality, spec
 
 MAIN = "main"
 LEARNS = "học từ dữ liệu"
@@ -242,6 +242,23 @@ class Cleaning:
                 raise CleaningError(f"finding {evidence_id} is no finding of the library")
             return found
         raise CleaningError(f"no evidence {evidence_id} in the study record")
+
+    def reads_outcome(self, any_id: str) -> bool:
+        """Whether an object of the record read the outcome: a look, a finding or a run that read
+        it, or an evidence based on a look."""
+        looks = {item.id for item in self.record.items(Look)}
+        if any_id in looks:
+            return True
+        for f in self.record.items(Finding):
+            if f.id == any_id:
+                return bool(f.reads_outcome)  # type: ignore[attr-defined]
+        for run in self.record.items(Run):
+            if run.id == any_id:
+                return bool(run.reads_outcome or looks & set(run.based_on))  # type: ignore[attr-defined]
+        for item in self.record.items(Evidence):
+            if item.id == any_id:
+                return bool(looks & set(item.based_on))
+        return False
 
     def _evidences(self, ids: list[str]) -> list[Evidence | Run | Finding]:
         if not ids:
@@ -525,9 +542,12 @@ class Cleaning:
         derived_from: list[str] | None = None,
         branch: str = MAIN,
         replaces: str | None = None,
+        outcome_free_evidence: bool = False,
     ) -> Step:
         """Record a proposed step. Refused at once (``StepRefused``, ``OutcomeUsed``) when it is
-        not in the catalogue, names no column of the table, or is chosen by the outcome."""
+        not in the catalogue, names no column of the table, or is chosen by the outcome; with
+        ``outcome_free_evidence`` (the agent's proposals), also when an object it cites as
+        evidence read the outcome."""
         if branch != MAIN and self._branch(branch) is None:
             raise CleaningError(f"no branch {branch}")
         head = self.head(branch)
@@ -537,6 +557,13 @@ class Cleaning:
         if kind == "drop_duplicates" and not columns:
             columns = [c for c in names if c != self.outcome]
         step_class, params = spec(kind, columns, params, names, self.outcome, derived_from)
+        read = [f for f in (findings or []) if outcome_free_evidence and self.reads_outcome(f)]
+        if read:
+            raise OutcomeUsed(
+                "evidence_reads_outcome",
+                f"the evidence {read[0]} read the outcome: cleaning is never chosen by its "
+                "relation with the outcome, so its evidence is never an object that read it",
+            )
         answered = [self.finding(f) for f in (findings or [])]
         rejected = [f.id for f in answered if f.source == "rejected"]
         if rejected:

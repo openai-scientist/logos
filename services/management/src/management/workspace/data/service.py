@@ -12,6 +12,8 @@ from logos_data import eda as eda_core
 from logos_data import handoff as handoff_core
 from logos_data.cleaning import Cleaning, CleaningError
 from logos_data.dictionary import confirm_role, label, meanings
+from logos_data.explore import Exploration, shown
+from logos_data.multiverse import multiverse as run_multiverse
 from logos_data.objects import CleanVersion, Constraint, DatasetVersion, Document, Run, Stored
 from logos_data.profile import Profile, profile
 from logos_data.seal import SealGate
@@ -346,3 +348,54 @@ def progress(record: WorkspaceRecord, published: bool = False) -> dict[str, Any]
         "coverage": dump(work.coverage()),
         "clean_version": head_version.id,
     }
+
+
+# ---- features, patterns and the multiverse ------------------------------------------------------
+
+
+def exploration(record: WorkspaceRecord) -> Exploration:
+    return Exploration(cleaning(record))
+
+
+def features(record: WorkspaceRecord) -> list[dict[str, Any]]:
+    """Every feature in its latest state, with its claim and the runs and looks beside it."""
+    return [shown(f) for f in exploration(record).features()]
+
+
+def patterns(record: WorkspaceRecord) -> list[dict[str, Any]]:
+    return [shown(p) for p in exploration(record).patterns()]
+
+
+def questions(record: WorkspaceRecord) -> list[dict[str, Any]]:
+    return exploration(record).questions()
+
+
+def propose_feature(record: WorkspaceRecord, by: str, **asked: Any) -> dict[str, Any]:
+    return shown(exploration(record).propose_feature(by=by, **asked))
+
+
+def approve_feature(
+    record: WorkspaceRecord, feature_id: str, reviewer: str, reason: str | None
+) -> dict[str, Any]:
+    feature, constraint = exploration(record).approve_feature(core_id(feature_id), reviewer, reason)
+    return {"feature": shown(feature), "constraint": dump(constraint)}
+
+
+def reject_feature(
+    record: WorkspaceRecord, feature_id: str, reviewer: str, reason: str
+) -> dict[str, Any]:
+    return shown(exploration(record).reject_feature(core_id(feature_id), reviewer, reason))
+
+
+def add_pattern(record: WorkspaceRecord, by: str, **asked: Any) -> dict[str, Any]:
+    if asked.get("run"):
+        asked["run"] = core_id(asked["run"])
+    return shown(exploration(record).add_pattern(by=by, **asked))
+
+
+def correct(record: WorkspaceRecord, object_id: str, run: str) -> dict[str, Any]:
+    return shown(exploration(record).correct(core_id(object_id), core_id(run)))
+
+
+def multiverse(record: WorkspaceRecord) -> dict[str, Any]:
+    return dump(run_multiverse(cleaning(record)))  # type: ignore[return-value]

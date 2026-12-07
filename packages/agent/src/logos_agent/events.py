@@ -49,6 +49,8 @@ APPROVAL_REQUESTED = "approval.requested"
 APPROVAL_DECIDED = "approval.decided"
 FAST_APPROVAL = "nudge.fast_approval"
 USAGE = "usage"
+CRITIC_ANSWERED = "critic.answered"
+CRITIC_UNAVAILABLE = "rule.critic_unavailable"
 
 PREDICTION_QUESTION = "Bạn đoán điều gì sẽ xảy ra?"
 
@@ -66,6 +68,16 @@ WITHHELD_TEXT = (
 )
 DELTA_TEXT = "Agent đang viết câu trả lời."
 CLAIM_NAMES = {"exploratory": "khám phá", "confirmatory": "xác nhận"}
+NOT_INDEPENDENT = "chưa phản biện độc lập"
+CRITIC_MISSING = {
+    "missing": "chưa cấu hình model phản biện",
+    "same_model": "model phản biện trùng model trợ lý",
+}
+CRITIC_TEXT = "Agent phản biện (model khác) đã trả lời."
+
+
+def critic_unavailable_text(reason: str) -> str:
+    return f"Không chạy phản biện: {CRITIC_MISSING[reason]}; giới hạn: {NOT_INDEPENDENT}."
 
 
 class _Blank(dict):

@@ -6,7 +6,9 @@ versions of its inputs, and nothing else of the Study. Each event of the turn go
 Record before it is sent (``StudyRecordPort``); the live text goes to the open streams only.
 
 The model comes from ``app.state.workspace_models`` (role → model) when set, else from the
-LOGOS_AGENT_* settings through 9Router.
+LOGOS_AGENT_* settings through 9Router. The critic's model is the same function's for the critic
+role, else LOGOS_AGENT_CRITIC_MODEL; with none (or the assistant's own) the critic does not run and
+the record says so.
 
 A turn spends the project's model budget through ``app.state.workspace_spending`` (``Spending``,
 wired by the app: this layer may not import research, which keeps the budget). Before a turn,
@@ -306,6 +308,18 @@ def model_for(app_state, role: Role):
         raise APIError(503, "AGENT_UNAVAILABLE", "The agent model is not configured") from exc
 
 
+def critic_for(app_state):
+    """The critic's model, or None when no critic model is set."""
+    factory = getattr(app_state, "workspace_models", None)
+    if factory is not None:
+        return factory(Role.CRITIC)
+    try:
+        critic = AgentConfig.from_env().critic()
+    except ConfigError:
+        return None
+    return None if critic is None else build_model(critic)
+
+
 def _context(app_state, workspace: Workspace, session: AgentSession, user_id: UUID, model):
     return WorkspaceContext(
         app_state=app_state,
@@ -354,6 +368,7 @@ def build_runtime(
         disclosure=CellDisclosure(),
         mode=Mode(session.mode),
         role=role,
+        critic=critic_for(app_state),
         claim=claim_of(context),
         # under this many seconds an approval gets a nudge; app.state may set it
         fast_approval_seconds=getattr(app_state, "workspace_fast_approval_seconds", 3.0),

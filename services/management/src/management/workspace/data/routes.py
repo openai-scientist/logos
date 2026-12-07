@@ -1,8 +1,9 @@
 """The routes of a data Workspace: the checks and their findings, the seal, cleaning steps
 (propose, preview, approve, reject), branches, clean versions, comparison, verify and the coverage
 card; the picture story (Vega-Lite specs), the chart of the outcome behind its gate, the handoff
-(timing questions, purpose views, constraints, readiness) and the progress of the nine phases.
-Heavy work answers with a job (202); its state and result are read from ``jobs/{id}``.
+(timing questions, purpose views, constraints, readiness), the progress of the nine phases, and
+the features and patterns (read). Heavy work answers with a job (202); its state and result are
+read from ``jobs/{id}``.
 
 Only counts, summaries, findings and specs leave: never a row of data. A person outside the
 project gets the same refusal as on the other routes of the project."""
@@ -550,6 +551,36 @@ async def read_coverage(
             lambda r: {**service.dump(service.cleaning(r).coverage(keep=False)), "id": None},
         )
     )
+
+
+@router.get("/features", response_model=ApiResponse[list[dict[str, Any]]])
+async def list_features(
+    project_id: UUID,
+    workspace_id: UUID,
+    request: Request,
+    principal: Principal = Depends(require_active_principal),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[list[dict[str, Any]]]:
+    """Every feature in its latest state: its formula, source columns, why, how it learns, its
+    claim, and the runs and looks the study record held when it was made."""
+    workspace = await _data_workspace(db, principal, project_id, workspace_id, write=False)
+    await db.commit()
+    return ok(await _run(request, workspace, principal, service.features))
+
+
+@router.get("/patterns", response_model=ApiResponse[list[dict[str, Any]]])
+async def list_patterns(
+    project_id: UUID,
+    workspace_id: UUID,
+    request: Request,
+    principal: Principal = Depends(require_active_principal),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[list[dict[str, Any]]]:
+    """Every pattern in its latest state, with its run, its claim, the runs and looks beside it
+    and the candidate question it raises (generated after looking)."""
+    workspace = await _data_workspace(db, principal, project_id, workspace_id, write=False)
+    await db.commit()
+    return ok(await _run(request, workspace, principal, service.patterns))
 
 
 @router.get("/jobs/{job_id}", response_model=ApiResponse[JobItem])

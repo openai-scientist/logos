@@ -20,6 +20,8 @@ from .tracing import local_tracing
 BASE_URL = "LOGOS_AGENT_BASE_URL"
 API_KEY = "LOGOS_AGENT_API_KEY"
 MODEL = "LOGOS_AGENT_MODEL"
+#: The critic's model, behind the same endpoint; it must differ from the assistant's.
+CRITIC_MODEL = "LOGOS_AGENT_CRITIC_MODEL"
 
 
 class ConfigError(Exception):
@@ -31,6 +33,7 @@ class AgentConfig:
     base_url: str
     model: str
     api_key: str = field(repr=False)
+    critic_model: str | None = None
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> AgentConfig:
@@ -38,7 +41,19 @@ class AgentConfig:
         missing = [name for name in (BASE_URL, API_KEY, MODEL) if not env.get(name)]
         if missing:
             raise ConfigError(f"missing settings: {', '.join(missing)}")
-        return cls(base_url=env[BASE_URL], model=env[MODEL], api_key=env[API_KEY])
+        return cls(
+            base_url=env[BASE_URL],
+            model=env[MODEL],
+            api_key=env[API_KEY],
+            critic_model=env.get(CRITIC_MODEL) or None,
+        )
+
+    def critic(self) -> AgentConfig | None:
+        """The critic's settings: the same endpoint with ``critic_model``; None when it is not
+        set (the runtime also refuses a critic on the assistant's own model)."""
+        if not self.critic_model:
+            return None
+        return AgentConfig(base_url=self.base_url, model=self.critic_model, api_key=self.api_key)
 
 
 def build_model(
