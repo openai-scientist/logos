@@ -23,6 +23,8 @@ dependencies = [
     # the value experiment: the statistics of the locked procedure, and the official real datasets
     "scipy>=1.13",
     "openml>=0.15",
+    # the live run of the data Workspace writes an SPSS file that declares its missing codes
+    "pyreadstat>=1.2.8",
 ]
 
 [tool.hatch.build.targets.wheel]
