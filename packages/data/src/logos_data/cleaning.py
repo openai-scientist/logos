@@ -39,6 +39,7 @@ from logos_data.objects import (
     DatasetVersion,
     Evidence,
     Finding,
+    Look,
     Seal,
     Status,
     Step,
@@ -49,12 +50,14 @@ from logos_data.profile import view_of
 from logos_data.rebuild import recipe_sha256, tier1
 from logos_data.record import StudyRecord
 from logos_data.seal import SealGate, confirmation_mask
-from logos_data.steps import StepRefused, apply_recipe, locality, spec
+from logos_data.steps import OutcomeUsed, StepRefused, apply_recipe, locality, spec
 
 MAIN = "main"
 LEARNS = "học từ dữ liệu"
 LEARNS_FROM_OTHER_ROWS = "learns_from_other_rows"
 AGENT_CHECK_VERSION = "agent"
+#: The kinds of the record that are runs of code; the sandbox's runs join them.
+RUN_KINDS: tuple[type[Stored], ...] = (Evidence,)
 
 
 class CleaningError(ValueError):
@@ -182,6 +185,21 @@ class Cleaning:
             if e.id == evidence_id:
                 return e  # type: ignore[return-value]
         raise CleaningError(f"no evidence {evidence_id} in the study record")
+
+    def reads_outcome(self, any_id: str) -> bool:
+        """Whether an object of the record read the outcome: a look, a finding that read it, or
+        a run based on a look."""
+        looks = {item.id for item in self.record.items(Look)}
+        if any_id in looks:
+            return True
+        for f in self.record.items(Finding):
+            if f.id == any_id:
+                return bool(f.reads_outcome)  # type: ignore[attr-defined]
+        for kind in RUN_KINDS:
+            for item in self.record.items(kind):
+                if item.id == any_id:
+                    return bool(looks & set(item.based_on))
+        return False
 
     def add_evidence(self, code: str, result: dict[str, Any], author: str) -> Evidence:
         """Record what a computation returned (numbers, never rows)."""
@@ -383,6 +401,13 @@ class Cleaning:
         if kind == "drop_duplicates" and not columns:
             columns = [c for c in names if c != self.outcome]
         step_class, params = spec(kind, columns, params, names, self.outcome, derived_from)
+        read = [f for f in (findings or []) if self.reads_outcome(f)]
+        if read:
+            raise OutcomeUsed(
+                "evidence_reads_outcome",
+                f"the evidence {read[0]} read the outcome: cleaning is never chosen by its "
+                "relation with the outcome, so its evidence is never an object that read it",
+            )
         answered = [self.finding(f).id for f in (findings or [])]
         if replaces is not None:
             replaces = self.step(replaces).id
