@@ -331,13 +331,14 @@ def handoff(record: WorkspaceRecord, branch: str) -> dict[str, Any]:
     return handoff_core.handoff(cleaning(record), branch, gated=True)
 
 
-def progress(record: WorkspaceRecord) -> dict[str, Any]:
-    """The nine phases, the constraints, the limitations, the coverage card and the label."""
+def progress(record: WorkspaceRecord, published: bool = False) -> dict[str, Any]:
+    """The nine phases, the constraints, the limitations, the coverage card and the label;
+    ``published``: a version published from the Workspace's recipe is active."""
     work = cleaning(record)
     head_version = work.head()
     document = handoff_core.handoff(work, gated=True)
     return {
-        "phases": handoff_core.progress(work),
+        "phases": handoff_core.progress(work, published),
         "constraints": document["constraints"],
         "readiness": document["readiness"],
         "verification": document["verification"],

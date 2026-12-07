@@ -654,8 +654,10 @@ def _state(done: bool, started: bool) -> str:
     return "done" if done else ("in_progress" if started else "not_started")
 
 
-def progress(cleaning: Cleaning) -> list[dict[str, Any]]:
-    """The nine phases, each with its state and the counts it rests on."""
+def progress(cleaning: Cleaning, published: bool = False) -> list[dict[str, Any]]:
+    """The nine phases, each with its state and the counts it rests on. ``published``: a version
+    published from the Workspace's recipe is active (the platform knows, not the core record); the
+    handoff is done while it is."""
     record = cleaning.record
     findings: list[Finding] = cleaning.findings()
     problems = [f for f in findings if f.kind not in ("clear", "skipped") and not f.reads_outcome]
@@ -706,9 +708,14 @@ def progress(cleaning: Cleaning) -> list[dict[str, Any]]:
             {"verifications": len(verifications)},
         ),
         "handoff": (
-            False,  # done when the version is published
-            bool(views_made or given),
-            {"views": len(views_made), "answers": len(given), "open": len(open_questions)},
+            published,
+            published or bool(views_made or given),
+            {
+                "views": len(views_made),
+                "answers": len(given),
+                "open": len(open_questions),
+                "published": published,
+            },
         ),
     }
     out = []

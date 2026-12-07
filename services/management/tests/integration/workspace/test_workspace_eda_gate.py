@@ -167,3 +167,55 @@ async def test_a_workspace_opened_without_a_seal_opens_the_chart_with_a_predicti
         assert "duration" in [f["columns"][0] for f in after if f["kind"] == "outcome_association"]
         asked = (await client.get(f"{base}/handoff/questions")).json()["data"]
         assert "duration" in [q["column"] for q in asked]
+
+
+async def test_the_handoff_phase_is_done_while_a_version_published_from_the_recipe_is_active(
+    harness: Harness,
+):
+    from tests.helpers.projects import PROJECTS
+    from tests.integration.workspace.test_dataset_lifecycle import (
+        _intake,
+        _opened,
+        _published,
+        _upload,
+        bank,
+    )
+
+    async def handoff_state(base: str) -> str:
+        phases = (await client.get(f"{base}/progress")).json()["data"]["phases"]
+        return next(p["state"] for p in phases if p["key"] == "handoff")
+
+    async with harness.client() as client:
+        s = await study(harness, client)
+        dataset = await _upload(client, s, bank(), "Bank")
+        intake = await _intake(client, s, dataset)
+        ws = await _opened(client, s, intake["id"], "explore", "y")
+        other = await _opened(client, s, intake["id"], "explore", "y", name="Other")
+        for opened in (ws, other):
+            base = f"{s.base}/{opened['id']}/data"
+            await _job(
+                harness,
+                client,
+                base,
+                await client.post(
+                    f"{base}/checks",
+                    json={"dataset_version_id": intake["id"], "outcome": "y"},
+                    headers=s.headers,
+                ),
+            )
+        base = f"{s.base}/{ws['id']}/data"
+        assert await handoff_state(base) != "done"
+
+        published = await _published(client, s, ws, 1)
+        assert await handoff_state(base) == "done"
+        # a version published from another Workspace's recipe does not count
+        assert await handoff_state(f"{s.base}/{other['id']}/data") != "done"
+
+        withdrawn = await client.post(
+            f"{PROJECTS}/{s.project['id']}/datasets/{dataset['id']}/versions/"
+            f"{published['id']}/withdraw",
+            json={"reason": "wrong codebook"},
+            headers=s.headers,
+        )
+        assert withdrawn.status_code == 200, withdrawn.text
+        assert await handoff_state(base) != "done"
