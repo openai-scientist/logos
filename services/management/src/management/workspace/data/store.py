@@ -8,8 +8,10 @@ Record is the only record: nothing of the core is kept anywhere else.
 
 Each core object is a Workspace object of kind ``data.<type>`` at version 1, whose id is the
 core's content id with the Workspace's mark (two Workspaces of a Study may hold the same
-content). A step keeps one object for its life: proposed, then approved, rejected or superseded
-by a transition of that object, each carrying the core's new state. ``based_on`` holds the refs
+content). A step and a feature keep one object for their life: proposed, then approved,
+rejected or superseded by a transition of that object, each carrying the core's new state. A new
+claim of a feature or a pattern ("đã hiệu chỉnh") is a new version of its object, the version
+before it superseded. ``based_on`` holds the refs
 of the objects the core says it is based on. The core line is kept in ``payload.core`` and the
 object in ``payload.data``; neither holds a row of data.
 """
@@ -21,7 +23,8 @@ from dataclasses import dataclass
 from typing import Any
 from uuid import UUID
 
-from logos_data.objects import KINDS, Seal, Step, Stored
+from logos_data.explore import CLAIMS
+from logos_data.objects import KINDS, Feature, Multiverse, Pattern, Seal, Step, Stored
 from logos_data.record import MemoryRecord
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -30,6 +33,7 @@ from management.datasets.models import DatasetVersion as PlatformVersion
 from management.workspace import objects
 from management.workspace.data.tables import ParentUnreadable, parent_table
 from management.workspace.models import StudyRecord, Workspace
+from management.workspace.objects import OFFICIAL
 from management.workspace.record import append_record
 
 KIND_PREFIX = "data."
@@ -114,20 +118,40 @@ async def load(db: AsyncSession, file_store, workspace: Workspace) -> WorkspaceR
     return WorkspaceRecord(lines, raws)
 
 
+#: Core objects whose later versions are the same Workspace object: its life (proposed, then
+#: approved or rejected) by transitions, a new claim ("đã hiệu chỉnh") by a new version.
+LINEAGES = (Step, Feature, Pattern)
+STATES = {
+    "proposed": "đề xuất",
+    "approved": "đã duyệt",
+    "rejected": "bị từ chối",
+    "superseded": "bị thay thế",
+}
+
+
 def _summary(item: Stored) -> str:
     match item:
         case Step():
-            names = {
-                "proposed": "đề xuất",
-                "approved": "đã duyệt",
-                "rejected": "bị từ chối",
-                "superseded": "bị thay thế",
-            }
             learns = item.locality.get("label")
             return (
-                f"Bước {item.kind} trên {', '.join(item.columns)}: {names[item.state]}"
+                f"Bước {item.kind} trên {', '.join(item.columns)}: {STATES[item.state]}"
                 + (f" ({learns})" if learns else "")
                 + "."
+            )
+        case Feature():
+            return (
+                f"Đặc trưng {item.name} = {item.formula}: {STATES[item.state]} ({item.label}; "
+                f"{CLAIMS[item.claim]}; {item.runs} lần chạy, {item.looks} lần nhìn outcome)."
+            )
+        case Pattern():
+            return (
+                f"Mẫu hình trên {', '.join(item.columns)}: {CLAIMS[item.claim]}; "
+                f"{item.runs} lần chạy, {item.looks} lần nhìn outcome."
+            )
+        case Multiverse():
+            return (
+                f"Multiverse làm sạch: {len(item.universes)}/{item.combinations} tổ hợp, "
+                f"{len(item.limitations)} giới hạn."
             )
         case _:
             name = type(item).__name__
@@ -141,60 +165,86 @@ def _summary(item: Stored) -> str:
             return f"{name}: {detail()}." if detail else f"{name}."
 
 
+@dataclass
+class _Life:
+    """Where an object of a lineage is: its Workspace object, version and status."""
+
+    kind: str
+    root: str
+    version: int
+    status: str
+    claim: str | None
+
+
+def _place(item: Stored, lives: dict[str, _Life]) -> tuple[str, _Life, _Life | None]:
+    """What ``item`` is in the Study Record: a new object (``create``), the next step of the life
+    of its version (``transition``), or a new version of its object (``version``); and the place
+    of the version of the same lineage it follows."""
+    kind = type(item).__name__
+    claim = getattr(item, "claim", None)
+    status = getattr(item, "state", "proposed")
+    if not isinstance(item, LINEAGES):
+        return "create", _Life(kind, item.id, 1, "committed", None), None
+    earlier = [b for b in item.based_on if b in lives and lives[b].kind == kind]
+    if not earlier:
+        first = "committed" if isinstance(item, Pattern) else status
+        return "create", _Life(kind, item.id, 1, first, claim), None
+    before = lives[earlier[-1]]
+    if claim != before.claim:
+        return "version", _Life(kind, before.root, before.version + 1, "committed", claim), before
+    return "transition", _Life(kind, before.root, before.version, status, claim), before
+
+
 async def flush(
     db: AsyncSession, workspace: Workspace, record: WorkspaceRecord, actor: Actor
 ) -> list[dict[str, Any]]:
     """Write every object the operation appended as records of ``workspace``; returns their
     refs, in order."""
+    lives: dict[str, _Life] = {}
     refs: dict[str, dict[str, Any]] = {}
-    roots: dict[str, str] = {}
 
-    def register(item: Stored) -> None:
-        if isinstance(item, Step):
-            earlier = [b for b in item.based_on if b in roots]
-            roots[item.id] = roots[earlier[-1]] if earlier else item.id
-            root = roots[item.id]
-            refs[item.id] = objects.ref(object_kind(item), object_id(root, workspace.id), 1)
-        else:
-            refs[item.id] = objects.ref(object_kind(item), object_id(item.id, workspace.id), 1)
+    def ref(item: Stored, life: _Life) -> dict[str, Any]:
+        return objects.ref(object_kind(item), object_id(life.root, workspace.id), life.version)
 
     for line in record.lines[: record.loaded]:
-        register(parse(line))
+        item = parse(line)
+        lives[item.id] = _place(item, lives)[1]
+        refs[item.id] = ref(item, lives[item.id])
     written: list[dict[str, Any]] = []
+    actor_args = {
+        "actor_kind": actor.kind,
+        "actor_user_id": actor.user_id,
+        "actor_label": actor.label,
+    }
     for line in record.new_lines():
         item = parse(line)
-        register(item)
-        ref = refs[item.id]
-        data = item.model_dump(mode="json")
-        actor_args = {
-            "actor_kind": actor.kind,
-            "actor_user_id": actor.user_id,
-            "actor_label": actor.label,
-        }
-        if isinstance(item, Step) and roots[item.id] != item.id:
+        action, life, previous = _place(item, lives)
+        lives[item.id] = life
+        mine = refs[item.id] = ref(item, life)
+        payload = {"summary": _summary(item), "data": item.model_dump(mode="json"), CORE: line}
+        if action == "transition":
             await objects.transition(
-                db,
-                workspace.project_id,
-                ref["id"],
-                1,
-                item.state,
-                payload={"summary": _summary(item), "data": data, CORE: line},
+                db, workspace.project_id, mine["id"], life.version, life.status, payload=payload,
                 **actor_args,
-            )
+            )  # fmt: skip
         else:
-            status = "proposed" if isinstance(item, Step) else "committed"
             await append_record(
                 db,
                 workspace.id,
-                kind=f"object.{status}",
-                payload={"summary": _summary(item), "data": data, CORE: line},
+                kind=f"object.{life.status}",
+                payload=payload,
                 based_on=[refs[b] for b in item.based_on if b in refs],
-                object_id=ref["id"],
-                object_kind=ref["kind"],
-                version=1,
-                status=status,
+                object_id=mine["id"],
+                object_kind=mine["kind"],
+                version=life.version,
+                status=life.status,
                 **actor_args,
             )
+            if action == "version" and previous is not None and previous.status in OFFICIAL:
+                await objects.transition(
+                    db, workspace.project_id, mine["id"], previous.version, "superseded",
+                    payload={"summary": f"Thay bằng phiên bản {life.version}."}, **actor_args,
+                )  # fmt: skip
         if isinstance(item, Seal):
             # the Study's seal: from now on the agent's tools that read the outcome may run
             await append_record(
@@ -202,8 +252,8 @@ async def flush(
                 workspace.id,
                 kind=SEAL_DECIDED,
                 payload={"summary": f"Đã niêm phong: {item.method} {item.fraction}."},
-                refs=[ref],
+                refs=[mine],
                 **actor_args,
             )
-        written.append(ref)
+        written.append(mine)
     return written

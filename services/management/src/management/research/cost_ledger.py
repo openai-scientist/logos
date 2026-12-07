@@ -154,6 +154,45 @@ async def record_translation_usage(
     await _write(db, [_row(run, "translation", translation_id, key, part, datetime.now(UTC))])
 
 
+async def record_workspace_usage(
+    db: AsyncSession,
+    project_id: UUID,
+    turn_id: UUID,
+    *,
+    report: int,
+    role: str,
+    model: str | None,
+    input_tokens: int,
+    output_tokens: int,
+) -> None:
+    """Record a Workspace agent turn's usage report: the turn's running totals for its role.
+
+    A turn that waited for the researcher reports again when it goes on, with the totals of the
+    whole turn, so only what goes past the recorded totals is booked. ``report`` numbers the
+    report (the model calls counted so far): a replayed report is skipped. The turn belongs to
+    no research run, so the row's ``run_id`` is empty.
+    """
+    done_in, done_out = (await _recorded(db, turn_id)).get(role, (0, 0))
+    added_in, added_out = max(input_tokens - done_in, 0), max(output_tokens - done_out, 0)
+    if not (added_in or added_out):
+        return
+    row = {
+        "id": uuid4(),
+        "project_id": project_id,
+        "run_id": None,
+        "source": "workspace",
+        "source_id": turn_id,
+        "source_key": f"workspace:{turn_id}:{report}:{role}",
+        "role": role,
+        "provider": None,
+        "model": model,
+        "input_tokens": added_in,
+        "output_tokens": added_out,
+        "occurred_at": datetime.now(UTC),
+    }
+    await _write(db, [row])
+
+
 def _row(
     run: ResearchRun, source: str, source_id: UUID, key: str, part: Part, occurred_at: datetime
 ) -> dict:

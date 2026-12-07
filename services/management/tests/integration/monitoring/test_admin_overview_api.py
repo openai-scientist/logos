@@ -7,7 +7,7 @@ from sqlalchemy import select
 from management.identity.bootstrap_admin import bootstrap_admin
 from management.identity.models import User
 from management.projects.models import Project
-from management.research.models import ResearchRun, StageRun
+from management.research.models import CostEntry, ResearchRun, StageRun
 from tests.helpers.harness import Harness
 from tests.helpers.identity import login
 from tests.helpers.research import case_dict
@@ -145,6 +145,26 @@ async def test_overview_uses_real_sources_and_half_open_windows(harness: Harness
                             "review": {"input": 400, "output": 100},
                         },
                     },
+                )
+            )
+            # A stage run's two roles, then one outside the window.
+            db.add_all(
+                CostEntry(
+                    project_id=active_project.id,
+                    run_id=first_run_id,
+                    source="stage",
+                    source_id=uuid4(),
+                    source_key=uuid4().hex,
+                    role=role,
+                    model=model,
+                    input_tokens=i,
+                    output_tokens=o,
+                    occurred_at=at,
+                )
+                for role, model, i, o, at in (
+                    ("stage", "gpt-x", 1_500, 500, start),
+                    ("review", "judge-y", 400, 100, start),
+                    ("stage", "gpt-x", 9_000, 9_000, end),
                 )
             )
             await db.commit()

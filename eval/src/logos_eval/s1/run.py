@@ -11,7 +11,9 @@ import traceback
 from pathlib import Path
 from typing import Any
 
-from logos_eval.s1.adapters import ADAPTERS, Adapter
+import numpy as np
+
+from logos_eval.s1.adapters import ADAPTERS, Adapter, prepare
 from logos_eval.s1.key import ROOT, BenchError, dataset_paths, file_problems, load_answers
 from logos_eval.s1.score import score
 
@@ -49,26 +51,104 @@ def run_system(
     rows = []
     for dataset, spec in answers["datasets"].items():
         start = time.perf_counter()
-        error = None
+        error = spent = None
         try:
             report = adapter(dataset_paths(spec, raw), spec, connection or {})
-            result = score(spec, json.loads(json.dumps(report)))
+            report = json.loads(json.dumps(report))
+            result = score(spec, report)
+            spent = report.get("run")
         except Exception as crash:
             traceback.print_exc()
             error = f"{type(crash).__name__}: {crash}"
+            spent = getattr(crash, "run", None)  # what the failed run had spent
             result = score(spec, {})
         seconds = round(time.perf_counter() - start, 3)
         rows.append(
             {"system": name, "dataset": dataset, **result, "seconds": seconds, "error": error}
+            | ({"run": spent} if spent else {})
         )
     return rows
 
 
 BASELINE = "library"
 #: The fake adapter echoes the key: it tests the scorer and is never a bench result.
-MODEL_LINE = {"fake": "none (fake adapter: tests the scorer, not a bench result)"}
+MODEL_LINE = {
+    "fake": "none (fake adapter: tests the scorer, not a bench result)",
+    "library": "none (ydata-profiling, no model)",
+}
 MUST_FIND_BAR = 0.8
 FALSE_ALARM_BAR = 0.1
+
+
+def model_line(rows: list[dict[str, Any]]) -> str:
+    """The models the system's own events named, over every run."""
+    system = rows[0]["system"]
+    named = sorted({m for r in rows for m in r.get("run", {}).get("models", [])})
+    return MODEL_LINE.get(system) or ", ".join(named) or "not reported by the adapter"
+
+
+def spread_of(values: list[float]) -> str:
+    if not values:
+        return "not measured"
+    p50, p95 = np.percentile(values, [50, 95])
+    return f"p50 {p50:.1f} s, p95 {p95:.1f} s, max {max(values):.1f} s over {len(values)} turns"
+
+
+def performance(rows: list[dict[str, Any]]) -> list[str]:
+    """Time, speed, tools, waiting, tokens and money of every run, from the client's side."""
+    spent = [(r, r["run"]) for r in rows if "turns" in r.get("run", {})]
+    if not spent:
+        return []
+    turns = [t for _, run in spent for t in run["turns"]]
+
+    def values(key: str) -> list[float]:
+        return [t[key] for t in turns if t[key] is not None]
+
+    def total(key: str) -> int:
+        return sum(run[key] for _, run in spent)
+
+    tools: dict[str, float] = {}
+    for turn in turns:
+        for name, seconds in turn["tool_s"].items():
+            tools[name] = tools.get(name, 0.0) + seconds
+    done = sum(values("done_s"))
+    streaming = sum(values("stream_s"))
+    speed = f"{total('output_tokens') / streaming:.1f}" if streaming else "not measured"
+    share = f"{sum(tools.values()) / done:.0%}" if done else "not measured"
+    caught = sum(r["must_find"]["found"] for r, _ in spent)
+    priced = all(run["usd"] is not None for _, run in spent)
+    usd = sum(run["usd"] for _, run in spent) if priced else None
+    money = "not priced" if usd is None else f"${usd:.4f}"
+    per_item = "" if usd is None or not caught else f", ${usd / caught:.4f} per must_find caught"
+    lines = [
+        "",
+        "Performance, over every run:",
+        "",
+        f"- to the first event: {spread_of(values('first_event_s'))}",
+        f"- to the first token: {spread_of(values('first_token_s'))}",
+        f"- to done: {spread_of(values('done_s'))}",
+        f"- output tokens per second of streaming: {speed} "
+        f"({total('output_tokens')} tokens over {streaming:.1f} s)",
+        "- tools: "
+        + (", ".join(f"{n} {s:.1f} s" for n, s in sorted(tools.items())) or "none")
+        + f"; share of the turns {share}",
+        f"- waited for the simulated researcher: {sum(values('waited_s')):.1f} s (not latency)",
+        f"- tokens: {total('input_tokens')} input ({total('cached_tokens')} cached), "
+        f"{total('output_tokens')} output ({total('reasoning_tokens')} reasoning)",
+        f"- money: {money}{per_item}",
+        f"- failed: {total('errors')} of {len(spent)} dataset runs; "
+        f"retried requests: {sum(run.get('retries', 0) for _, run in spent)}",
+        "",
+        "| dataset | run | seconds | input tokens | output tokens | money |",
+        "| --- | --- | --- | --- | --- | --- |",
+    ]
+    for row, run in spent:
+        cost = "not priced" if run["usd"] is None else f"${run['usd']:.4f}"
+        lines.append(
+            f"| {row['dataset']} | {row.get('repeat', 1)} | {row['seconds']} "
+            f"| {run['input_tokens']} | {run['output_tokens']} | {cost} |"
+        )
+    return lines
 
 
 def broken_count(row: dict[str, Any]) -> int:
@@ -159,7 +239,8 @@ def render(rows: list[dict[str, Any]], baseline: list[dict[str, Any]] | None = N
         f"(lowest {min(caught)}, highest {max(caught)}); must_not broken {broken}; "
         f"clean datasets with a false alarm {alarms}; seconds {seconds}.\n"
     )
-    return table + spread
+    measured = "".join(f"{line}\n" for line in performance(rows))
+    return table + spread + measured
 
 
 def render_repeat(
@@ -172,7 +253,16 @@ def render_repeat(
         f"- commit: `{head['commit']}`",
         f"- scorer sha256: `{head['scorer_sha256']}`",
         f"- answers sha256: `{head['answers_sha256']}`",
-        f"- model: {MODEL_LINE.get(head['system'], 'not reported by the adapter')}",
+        *(
+            f"- {label} sha256: `{head[key]}`"
+            for key, label in (
+                ("mapping_sha256", "mapping"),
+                ("script_sha256", "simulated researcher"),
+                ("prompt_sha256", "plain agent prompt"),
+            )
+            if key in head
+        ),
+        f"- model: {model_line(every)}",
         "",
         "| dataset | must_find | should_find | must_not broken | false alarms | seconds |",
         "| --- | --- | --- | --- | --- | --- |",
@@ -227,13 +317,15 @@ def run(system: str, raw: Path, out: Path, repeats: int = 3) -> tuple[str, bool]
     answers, answers_hash = load_answers()
     if problems := file_problems(answers, raw):
         raise BenchError("\n".join(["data differs from the key (run `fetch`):", *problems]))
+    connection = connection_from_environment()
+    hashes = prepare(system, answers, raw, connection)
     stamp = {
+        **hashes,
         "tier": answers["tier"],
         "commit": commit(),
         "scorer_sha256": scorer_hash(),
         "answers_sha256": answers_hash,
     }
-    connection = connection_from_environment()
     rows = [
         {**stamp, "repeat": n, **row}
         for n in range(1, repeats + 1)

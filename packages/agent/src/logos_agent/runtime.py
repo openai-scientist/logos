@@ -13,6 +13,14 @@ The rules live here, in code around each tool, not in a prompt or a Skill:
 4. Every tool result passes ``Disclosure`` before the model sees it (``rule.withheld`` when not).
 5. Every turn, model call, tool call, look and decision is an event in the record, written
    before it is sent; ``message.delta`` alone is sent and not written.
+6. The critic is an SDK agent used as a tool (``Agent.as_tool``) on another model: it reads
+   through the same guarded tools that change no data and decide nothing, and its events carry
+   ``role = critic`` and its model. With no critic model, or the assistant's own, it does not run
+   and the record says the work is "chưa phản biện độc lập".
+
+A turn's tokens are the SDK's ``Usage`` (which a waiting turn's state carries on, so a resumed
+turn reports the turn's running totals) and its times come from the SDK's spans, kept in this
+process by ``tracing.local_tracing``: both go into the turn's ``usage`` event.
 
 ``stream`` and ``resume_stream`` yield the events; ``run`` and ``resume`` read the stream to its
 end. The state of a turn that waits (``Outcome.state``) holds the pending approvals: keep it on
@@ -51,6 +59,8 @@ from agents import (
 from agents.function_schema import function_schema
 from agents.sandbox import SandboxAgent
 from agents.tool_context import ToolContext
+from agents.tracing import gen_trace_id
+from agents.usage import Usage
 
 from . import events as ev
 from .disclosure import is_cell
@@ -58,6 +68,7 @@ from .events import AgentEvent, Change, Role
 from .ports import Disclosure, Record, Refused, SealState, Withheld
 from .sandbox import Sandbox
 from .skills import load_skills
+from .tracing import local_tracing
 
 REFUSED_UNSEALED = (
     "refused: this tool reads the outcome and the seal is not decided yet; "
@@ -66,6 +77,17 @@ REFUSED_UNSEALED = (
 REJECTED = "rejected: the researcher declined this call; it did not run"
 CANCELLED = "cancelled: the researcher cancelled this turn; the call did not run"
 EVIDENCE = "evidence"  # the argument of a value change that names its Findings
+CRITIQUE = "critique"
+CRITIC_INSTRUCTIONS = (
+    "You are the critic of a research data workspace, on a different model than the assistant. "
+    "Look for a reasonable other way to prepare the data that would change the conclusion, "
+    "using only your tools. You only read and propose: a step you propose is reviewed by the "
+    "researcher. Answer in a few sentences, in the researcher's language."
+)
+CRITIQUE_DESCRIPTION = (
+    "Ask the independent critic (another model) to look for a reasonable other way to prepare "
+    "the data that would change the conclusion; give it what to examine."
+)
 DONT_KNOW = "Tôi không biết"  # always among the answers of a question to the researcher
 SHELL_TITLE = "Chạy code trong sandbox"
 
@@ -336,6 +358,40 @@ class _Turn:
     cancelled: bool = False
     error: BaseException | None = None
     outcome: Outcome | None = None
+    trace_id: str | None = None
+    began: float = field(default_factory=time.monotonic)
+    first_event: float | None = None  # the first event of the model's run
+    first_token: float | None = None
+    approval_wait_ms: int = 0
+
+    def saw(self, *, token: bool = False) -> None:
+        now = time.monotonic()
+        self.first_event = self.first_event or now
+        if token:
+            self.first_token = self.first_token or now
+
+
+def _timing(turn: _Turn, spans: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """The turn's times in ms from its start, and its model and tool time from the SDK's spans;
+    tokens per second are this run's output tokens over its model time. The time a call waited
+    for the researcher lies between two runs, so it is only ``approval_wait_ms``."""
+
+    def since(moment: float | None) -> float | None:
+        return None if moment is None else round((moment - turn.began) * 1000, 3)
+
+    def spent(*kinds: str) -> float:
+        return round(sum(s["duration_ms"] or 0 for s in spans if s["type"] in kinds), 3)
+
+    model_ms, output = spent("generation", "response"), sum(c["output_tokens"] for c in turn.calls)
+    return {
+        "first_event_ms": since(turn.first_event),
+        "first_token_ms": since(turn.first_token),
+        "total_ms": since(time.monotonic()),
+        "model_ms": model_ms,
+        "tool_ms": spent("function"),
+        "tokens_per_s": round(output * 1000 / model_ms, 3) if model_ms > 0 else None,
+        "approval_wait_ms": turn.approval_wait_ms,
+    }
 
 
 class _Ledger(RunHooks[Any]):
@@ -392,11 +448,14 @@ class _Ledger(RunHooks[Any]):
         if turn is None:
             return
         output = [item.model_dump(mode="json") for item in response.output]
+        used = response.usage
         turn.calls.append(
             {
                 "model": _model_name(agent.model),
-                "input_tokens": response.usage.input_tokens,
-                "output_tokens": response.usage.output_tokens,
+                "input_tokens": used.input_tokens,
+                "output_tokens": used.output_tokens,
+                "cached_tokens": used.input_tokens_details.cached_tokens or 0,
+                "reasoning_tokens": used.output_tokens_details.reasoning_tokens or 0,
                 "tool_calls": [
                     {"name": item["name"], "call_id": item["call_id"]}
                     for item in output
@@ -419,6 +478,8 @@ class Runtime:
         disclosure: Disclosure,
         mode: Mode = Mode.TOGETHER,
         role: Role = Role.ASSISTANT,
+        critic: Model | None = None,
+        critic_instructions: str = CRITIC_INSTRUCTIONS,
         skills: Path | None = None,
         sandbox: Sandbox | None = None,
         name: str = "logos",
@@ -440,12 +501,23 @@ class Runtime:
         guidance = load_skills(skills) if skills is not None else ""
         self.instructions = "\n\n".join(p for p in (instructions, guidance) if p)
         self.specs = {spec.name: spec for spec in tools}
-        guarded = [self._guarded(spec) for spec in tools]
+        self._hooks = _Ledger(self)
+        self.critic_name = None if critic is None else _model_name(critic)
+        if critic is None:
+            self.critic_missing: str | None = "missing"
+        elif self.critic_name == self.model_name:
+            self.critic_missing = "same_model"
+        else:
+            self.critic_missing = None
+        guarded = [
+            *(self._guarded(spec) for spec in tools),
+            self._critique(critic, critic_instructions, tools),
+        ]
         if sandbox is None:
             self.agent: Agent[Any] = Agent(
                 name=name, instructions=self.instructions, tools=guarded, model=model
             )
-            self._config = RunConfig(tracing_disabled=True)
+            self._sandbox_config = None
         else:
             self.agent = SandboxAgent(
                 name=name,
@@ -455,8 +527,9 @@ class Runtime:
                 default_manifest=sandbox.manifest,
                 capabilities=list(sandbox.capabilities),
             )
-            self._config = RunConfig(tracing_disabled=True, sandbox=sandbox.run_config)
+            self._sandbox_config = sandbox.run_config
         self._hooks = _Ledger(self)
+        self._traces = local_tracing()
         self._turn: _Turn | None = None
         self.outcome: Outcome | None = None
 
@@ -594,14 +667,16 @@ class Runtime:
         self._turn = turn
         return turn
 
-    def _base(self, turn: _Turn, kind: str) -> AgentEvent:
+    def _base(self, turn: _Turn, kind: str, who: tuple[str, str] | None = None) -> AgentEvent:
+        """The fields every event has; ``who`` (role, model) for a call the critic makes."""
+        role, model = who or (str(self.role), self.model_name)
         return {
             "v": ev.VERSION,
             "type": kind,
             "summary": ev.DELTA_TEXT if kind == ev.MESSAGE_DELTA else "",
             "turn_id": turn.id,
-            "role": str(self.role),
-            "model": self.model_name,
+            "role": role,
+            "model": model,
         }
 
     async def _drive(
@@ -651,11 +726,20 @@ class Runtime:
             await opening()
             # a turn cancelled before its run began never calls the model
             if not turn.cancelled:
+                turn.trace_id = gen_trace_id()
+                self._traces.keep(turn.trace_id)
+                config = RunConfig(
+                    workflow_name="logos turn",
+                    trace_id=turn.trace_id,
+                    group_id=turn.id,
+                    trace_include_sensitive_data=False,  # a span never holds a tool's data
+                    sandbox=self._sandbox_config,
+                )
                 turn.result = Runner.run_streamed(
                     self.agent,
                     start,
                     hooks=self._hooks,
-                    run_config=self._config,
+                    run_config=config,
                     max_turns=max_turns,
                 )
                 try:
@@ -670,14 +754,18 @@ class Runtime:
         except Exception as exc:  # the record itself failed: nothing more can be written
             turn.error = turn.error or exc
         finally:
+            if turn.trace_id is not None:
+                self._traces.take(turn.trace_id)
             turn.channel.flush()
             turn.channel.end()
 
     async def _translate(self, turn: _Turn, item: Any) -> None:
         if item.type == "raw_response_event":
             if getattr(item.data, "type", None) == "response.output_text.delta":
+                turn.saw(token=True)
                 turn.channel.delta(item.data.delta)
         elif item.type == "run_item_stream_event" and item.name == "message_output_created":
+            turn.saw()
             claim = str(await _settled(self.claim()))
             level = ev.CLAIM_NAMES.get(claim, claim)
             await turn.channel.emit(
@@ -700,22 +788,10 @@ class Runtime:
             for item in interruptions
         ]
         for p in pending:
+            turn.saw()
             turn.asked[p.call_id] = self.clock()
             await turn.channel.emit(await self._requested(turn, p))
-        await turn.channel.emit(
-            {
-                **self._base(turn, ev.USAGE),
-                "summary": ev.usage_text(
-                    turn.started_calls,
-                    sum(c["input_tokens"] for c in turn.calls),
-                    sum(c["output_tokens"] for c in turn.calls),
-                ),
-                "calls_started": turn.started_calls,
-                "calls": turn.calls,
-                "input_tokens": sum(c["input_tokens"] for c in turn.calls),
-                "output_tokens": sum(c["output_tokens"] for c in turn.calls),
-            }
-        )
+        await turn.channel.emit(self._usage(turn))
         if turn.cancelled:
             status = "cancelled"
         elif turn.error is not None:
@@ -741,6 +817,25 @@ class Runtime:
             state=state,
             status=status,
         )
+
+    def _usage(self, turn: _Turn) -> AgentEvent:
+        """The turn's ``Usage`` as the SDK counted it, each model call, and its spans and times."""
+        usage = turn.result.context_wrapper.usage if turn.result is not None else Usage()
+        spans = self._traces.take(turn.trace_id) if turn.trace_id is not None else []
+        return {
+            **self._base(turn, ev.USAGE),
+            "summary": ev.usage_text(turn.started_calls, usage.input_tokens, usage.output_tokens),
+            "calls_started": turn.started_calls,
+            "calls": turn.calls,
+            "requests": usage.requests,
+            "input_tokens": usage.input_tokens,
+            "output_tokens": usage.output_tokens,
+            "cached_tokens": usage.input_tokens_details.cached_tokens or 0,
+            "reasoning_tokens": usage.output_tokens_details.reasoning_tokens or 0,
+            "total_tokens": usage.total_tokens,
+            "timing": _timing(turn, spans),
+            "spans": spans,
+        }
 
     async def _requested(self, turn: _Turn, pending: Pending) -> AgentEvent:
         spec = self.specs.get(pending.tool)
@@ -793,6 +888,7 @@ class Runtime:
         spec = self.specs.get(item.name or "")
         title = ev.title_of(spec.title if spec else None, item.name or "", _parsed(item.arguments))
         elapsed = None if item.call_id not in asked else max(0.0, now - asked[item.call_id])
+        turn.approval_wait_ms += 0 if elapsed is None else round(elapsed * 1000)
         verb = "duyệt" if decision == "approved" else "từ chối"
         event = {
             **self._base(turn, ev.APPROVAL_DECIDED),
@@ -845,7 +941,103 @@ class Runtime:
                 return None
         return list(ids)
 
-    def _guarded(self, spec: ToolSpec) -> FunctionTool:
+    def _critique(
+        self, critic: Model | None, instructions: str, tools: Sequence[ToolSpec]
+    ) -> FunctionTool:
+        """The critic as a tool: an SDK agent on its own model, through ``Agent.as_tool``,
+        whose tools are the guarded ones that change no data and decide nothing."""
+        nested: FunctionTool | None = None
+        who = (str(Role.CRITIC), self.critic_name or "")
+        if self.critic_missing is None:
+            reading = [s for s in tools if s.labels.changes_data is None and not s.labels.decision]
+            agent: Agent[Any] = Agent(
+                name="critic",
+                instructions=instructions,
+                tools=[self._guarded(s, who=who) for s in reading],
+                model=critic,
+            )
+            nested = agent.as_tool(
+                tool_name=CRITIQUE,
+                tool_description=CRITIQUE_DESCRIPTION,
+                run_config=RunConfig(tracing_disabled=True),
+                hooks=self._hooks,
+            )
+
+        async def invoke(ctx: ToolContext[Any], arguments: str) -> str:
+            turn = self._turn
+            if turn is None:
+                return CANCELLED
+            call = {"tool": CRITIQUE, "call_id": ctx.tool_call_id}
+            if nested is None:
+                reason = self.critic_missing or "missing"
+                await turn.channel.emit(
+                    {
+                        **self._base(turn, ev.CRITIC_UNAVAILABLE),
+                        **call,
+                        "summary": ev.critic_unavailable_text(reason),
+                        "reason": reason,
+                        "limitation": ev.NOT_INDEPENDENT,
+                    }
+                )
+                return f"refused: no independent critic ({reason}); {ev.NOT_INDEPENDENT}"
+            started = time.monotonic()
+            await turn.channel.emit(
+                {
+                    **self._base(turn, ev.TOOL_STARTED, who),
+                    **call,
+                    "summary": "Bắt đầu: phản biện độc lập.",
+                    "labels": Labels(False, None, False).as_dict(),
+                    "arguments": _parsed(arguments),
+                }
+            )
+            try:
+                output = await nested.on_invoke_tool(ctx, arguments)
+                status, text = "ran", str(output)
+            except Exception as exc:  # the message may quote data: only its type goes on
+                status, text = "failed", f"the critic failed ({type(exc).__name__})"
+            if status == "ran":
+                await turn.channel.emit(
+                    {
+                        **self._base(turn, ev.CRITIC_ANSWERED, who),
+                        **call,
+                        "summary": ev.CRITIC_TEXT,
+                        "text": text,
+                    }
+                )
+            duration = round((time.monotonic() - started) * 1000)
+            await turn.channel.emit(
+                {
+                    **self._base(turn, ev.TOOL_FINISHED, who),
+                    **call,
+                    "summary": ev.tool_finished_text(
+                        "phản biện độc lập", status, duration, turn.cancelled
+                    ),
+                    "status": status,
+                    "duration_ms": duration,
+                    "sent_sha256": digest(text),
+                    "refs": [],
+                }
+            )
+            return text
+
+        return FunctionTool(
+            name=CRITIQUE,
+            description=CRITIQUE_DESCRIPTION,
+            params_json_schema=(
+                nested.params_json_schema
+                if nested is not None
+                else {
+                    "type": "object",
+                    "properties": {"input": {"type": "string"}},
+                    "required": ["input"],
+                    "additionalProperties": False,
+                }
+            ),
+            on_invoke_tool=invoke,
+            strict_json_schema=True,
+        )
+
+    def _guarded(self, spec: ToolSpec, who: tuple[str, str] | None = None) -> FunctionTool:
         schema = function_schema(spec.fn, name_override=spec.name)
         labels = spec.labels
 
@@ -866,7 +1058,7 @@ class Runtime:
             if turn is None:
                 return CANCELLED
             task = asyncio.ensure_future(
-                self._call(spec, schema, turn, ctx.tool_call_id, arguments)
+                self._call(spec, schema, turn, ctx.tool_call_id, arguments, who)
             )
             turn.inflight.add(task)
             task.add_done_callback(turn.inflight.discard)
@@ -883,15 +1075,26 @@ class Runtime:
         )
 
     async def _call(
-        self, spec: ToolSpec, schema: Any, turn: _Turn, call_id: str, arguments: str
+        self,
+        spec: ToolSpec,
+        schema: Any,
+        turn: _Turn,
+        call_id: str,
+        arguments: str,
+        who: tuple[str, str] | None = None,
     ) -> str:
         labels = spec.labels
+
+        def base(kind: str) -> AgentEvent:
+            return self._base(turn, kind, who)
+
         given = _parsed(arguments)
         title = ev.title_of(spec.title, spec.name, given)
         started = time.monotonic()
         call = {"tool": spec.name, "call_id": call_id}
+        turn.saw()
         opening = {
-            **self._base(turn, ev.TOOL_STARTED),
+            **base(ev.TOOL_STARTED),
             **call,
             "summary": f"Bắt đầu: {title}.",
             "labels": labels.as_dict(),
@@ -911,7 +1114,7 @@ class Runtime:
             duration = round((time.monotonic() - started) * 1000)
             discarded = turn.cancelled
             event = {
-                **self._base(turn, ev.TOOL_FINISHED),
+                **base(ev.TOOL_FINISHED),
                 **call,
                 "summary": ev.tool_finished_text(title, status, duration, discarded),
                 "status": status,
@@ -929,7 +1132,7 @@ class Runtime:
             return await finish("refused", CANCELLED)
         if labels.reads_outcome and not await _settled(self.seal.decided()):
             await turn.channel.emit(
-                {**self._base(turn, ev.SEAL_BLOCKED), **call, "summary": ev.SEAL_BLOCKED_TEXT}
+                {**base(ev.SEAL_BLOCKED), **call, "summary": ev.SEAL_BLOCKED_TEXT}
             )
             return await finish("refused", REFUSED_UNSEALED)
         try:
@@ -942,9 +1145,7 @@ class Runtime:
                 extra={"reason": "invalid_arguments"},
             )
         if labels.reads_outcome:
-            await turn.channel.emit(
-                {**self._base(turn, ev.LOOK_RECORDED), **call, "summary": ev.LOOK_TEXT}
-            )
+            await turn.channel.emit({**base(ev.LOOK_RECORDED), **call, "summary": ev.LOOK_TEXT})
         token = _ANSWER.set(turn.answers.get(call_id))
         try:
             if inspect.iscoroutinefunction(spec.fn):
@@ -976,9 +1177,7 @@ class Runtime:
                 if isinstance(exc, Withheld)
                 else (f"the result could not be checked ({type(exc).__name__})")
             )
-            await turn.channel.emit(
-                {**self._base(turn, ev.WITHHELD), **call, "summary": ev.WITHHELD_TEXT}
-            )
+            await turn.channel.emit({**base(ev.WITHHELD), **call, "summary": ev.WITHHELD_TEXT})
             return await finish(
                 "withheld",
                 f"withheld: {reason}",

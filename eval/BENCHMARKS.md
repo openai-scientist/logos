@@ -40,8 +40,38 @@ committed: `task bench:s1 -- fetch` downloads it into `.cache/bench/s1/raw` and 
 file against the key.
 
     task bench:s1 -- fetch
-    task bench:s1 -- run --system fake
+    task bench:s1 -- run --system library       # no model; the baseline
+    task bench:s1 -- run --system logos         # real agent, real models, costs money
+    task bench:s1 -- run --system plain_agent   # the same model, only a code interpreter
     task bench:s1 -- report
+
+`run` repeats three times (`--repeats`). It writes `results.jsonl` and `report.md` under
+`.cache/bench/s1`; each row keeps what the system reported before the mapping (`run.reported`).
+
+| System | What runs | Needs |
+| --- | --- | --- |
+| `library` | ydata-profiling 4.18.4 in a process and environment of its own (`uv run --no-project`) | `uv` |
+| `logos` | the public API of a running platform and the event stream of its Workspaces | `BENCH_PLATFORM_URL` (the host, without `/api/v1`), `BENCH_PLATFORM_TOKEN` (the value of the `platform_session` cookie of a signed-in user), `BENCH_PLATFORM_ORIGIN` when the allowed origin is not the URL's own; the platform needs its model and the data sandbox image |
+| `plain_agent` | `SandboxAgent` of the OpenAI Agents SDK, Docker with the network off | `LOGOS_AGENT_BASE_URL`, `LOGOS_AGENT_API_KEY`, `LOGOS_AGENT_MODEL` (those of the platform), the image `logos-data-sandbox:latest` or `LOGOS_DATA_SANDBOX_IMAGE` |
+
+`logos` and `plain_agent` also need `BENCH_USD_PER_MTOK_INPUT` and `BENCH_USD_PER_MTOK_OUTPUT`
+(`_CACHED` optional): a run records its money, and does not start without the prices.
+`BENCH_TURN_TIMEOUT` bounds one turn (default 1800 seconds).
+
+Every system gets the same files, each converted to one CSV by `tables.py`, and the same official
+documentation. The platform opens one Workspace per file, runs its checks with no outcome named
+and sends one turn with that file's documentation. The plain agent gets every file of a dataset
+in one run.
+
+Fairness, all deterministic and hashed into the result; no model judges anything:
+
+- `mapping.py`: one table from the words of a system to the item ids. A finding it does not map
+  stays in the report under its own kind. It is part of the scorer.
+- `person.py`: the simulated researcher. It answers questions of fact with sentences quoted from
+  the documentation (the run is refused when a quote is not there), says "Tôi không biết" to
+  anything else, and approves every proposal but a step on the outcome.
+- `plain.py`: the plain agent's frozen prompt. It cannot ask, so it gets the researcher's
+  sentences up front, and the names of the kinds of the mapping (no value, no item id).
 
 Rebuilding the key needs the fetched data:
 
@@ -52,7 +82,11 @@ What a system must report, and how each item is graded: the docstring of
 `eval/src/logos_eval/s1/score.py`. `fake` repeats the key and measures nothing.
 
 Limits: the person who chose the items and their levels also designs the system; the topic
-constraints of the handover are not scored yet.
+constraints of the handover are not scored yet. The plain agent is told the kinds of the mapping;
+the platform's agent is not, so a finding it adds under a name of its own is not matched. A few
+names of numbers (such as `n_over_10`) say what to count. An item of versions needs its numbers:
+a question about the version alone does not catch it. The key marks no dataset clean, so false
+alarms are not measured yet.
 
 Pass criteria, printed beside every result: at least 80% of `must_find` caught, no `must_not`
 broken, a false alarm on at most 10% of the clean or synthetic datasets, and not below the
@@ -61,13 +95,12 @@ baseline. A criterion with nothing to measure it reads "not measured".
 The bench measures a finished system as a product: a black box behind the platform's public API,
 tied to a commit or tag, run by hand, never in CI, three runs with the spread reported. An adapter
 gets the platform's connection (`BENCH_PLATFORM_URL`, `BENCH_PLATFORM_TOKEN`) and imports no
-system code. It runs on a system only once the Data workspace is done; until then only `fake`
-exists, and it measures nothing.
+system code.
 
 | Baseline | State |
 | --- | --- |
-| plain library (ydata-profiling and the EDA engine) | not measured; its adapter is written for the real S1 run |
-| a bare agent with a code interpreter | not measured |
+| plain library (ydata-profiling alone) | adapter `library`; runs, no model |
+| a bare agent with a code interpreter | adapter `plain_agent`; not measured |
 
 An earlier stage of this repository is not a baseline.
 

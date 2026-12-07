@@ -10,7 +10,7 @@ from datetime import UTC, datetime
 from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import case, func, select, text
+from sqlalchemy import String, and_, case, cast, func, or_, select, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -30,6 +30,7 @@ from management.research.models import (
     active_run_filter,
 )
 from management.research.platform_settings import load_platform_settings
+from management.workspace.models import StudyRecord
 
 ALERT_KINDS = {"warning": "budget_warning", "exceeded": "budget_exceeded"}
 
@@ -86,15 +87,26 @@ async def _active_runs(db: AsyncSession, user_id: UUID | None) -> int:
 
 
 async def _month_tokens(db: AsyncSession, user_id: UUID | None) -> int:
-    """Tokens (input + output) the ledger holds this calendar month (UTC), for one user's runs
-    or for the whole Platform. Like the project budget, it counts what was already reported."""
+    """Tokens (input + output) the ledger holds this calendar month (UTC), for one user (their
+    runs and the Workspace agent turns they sent) or for the whole Platform. Like the project
+    budget, it counts what was already reported."""
     _, start, end = month_bounds(None, ZoneInfo("UTC"), datetime.now(UTC))
     query = select(
         func.coalesce(func.sum(CostEntry.input_tokens + CostEntry.output_tokens), 0)
     ).where(CostEntry.occurred_at >= start, CostEntry.occurred_at < end)
     if user_id is not None:
-        query = query.join(ResearchRun, ResearchRun.id == CostEntry.run_id).where(
-            ResearchRun.created_by_user_id == user_id
+        runs = select(ResearchRun.id).where(ResearchRun.created_by_user_id == user_id)
+        # A turn's sender is the actor of its `turn.started` record. The dashes are dropped
+        # because the databases differ in how they write a UUID as text.
+        turns = select(func.replace(StudyRecord.payload["turn_id"].as_string(), "-", "")).where(
+            StudyRecord.kind == "turn.started", StudyRecord.actor_user_id == user_id
+        )
+        turn = func.replace(cast(CostEntry.source_id, String), "-", "")
+        query = query.where(
+            or_(
+                CostEntry.run_id.in_(runs),
+                and_(CostEntry.source == "workspace", turn.in_(turns)),
+            )
         )
     return int(await db.scalar(query) or 0)
 
