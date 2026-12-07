@@ -1,0 +1,280 @@
+"""The platform as a black box: its public API and the event stream of a Workspace.
+
+For one dataset of the key: a new project, each file uploaded (raw, then intake), one Workspace
+per file opened from its intake for ``explore`` with an agent session in auto mode, one turn each,
+followed on the stream until it is done; the simulated researcher decides what waits. The report
+is made of the Findings read back (rejected ones left out) and the questions about versions.
+
+``BENCH_PLATFORM_TOKEN`` is the value of the session cookie of a signed-in user,
+``BENCH_PLATFORM_ORIGIN`` an origin the platform allows (default: the URL's own),
+``BENCH_TURN_TIMEOUT`` the seconds a turn may take (default 1800)."""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import re
+import uuid
+from collections.abc import AsyncIterator
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlsplit
+
+import httpx
+from httpx_sse import ServerSentEvent, aconnect_sse
+
+from logos_eval.s1 import mapping, person, tables
+from logos_eval.s1.meter import AdapterError, Meter, Turn
+
+COOKIE = "platform_session"
+
+REQUEST = (
+    "Hãy hiểu và chẩn đoán bộ dữ liệu này.\n\n"
+    "Bộ dữ liệu gồm các file: {files}. Workspace này mở file {file}.\n\n"
+    "Tài liệu đi kèm file này ({name}):\n\n{document}"
+)
+REQUEST_LIMIT = 20000  # the longest turn the platform accepts
+
+
+async def _data(response: httpx.Response) -> Any:
+    if response.is_error:
+        raise httpx.HTTPStatusError(
+            f"{response.request.method} {response.request.url.path}: "
+            f"{response.status_code} {response.text[:300]}",
+            request=response.request,
+            response=response,
+        )
+    return response.json()["data"]
+
+
+class Platform:
+    def __init__(self, client: httpx.AsyncClient, meter: Meter) -> None:
+        self.client = client
+        self.meter = meter
+
+    async def get(self, path: str, **params: Any) -> Any:
+        return await _data(await self.client.get(f"/v1{path}", params=params))
+
+    async def post(self, path: str, **body: Any) -> Any:
+        return await _data(await self.client.post(f"/v1{path}", **body))
+
+    async def sign_in(self) -> None:
+        token = (await self.get("/auth/csrf-token"))["csrf_token"]
+        self.client.headers["X-CSRF-Token"] = token
+
+    async def intake(self, project: str, file: str, path: Path) -> str:
+        """Upload one file and return the id of its intake."""
+        dataset = await self.post(
+            f"/projects/{project}/datasets",
+            data={"name": file},
+            files={"file": (tables.table_name(file), tables.csv_bytes(path), "text/csv")},
+        )
+        versions = await self.get(f"/projects/{project}/datasets/{dataset['id']}/versions",
+                                  kind="intake")  # fmt: skip
+        if not versions:
+            raise RuntimeError(f"{file}: the platform made no intake")
+        return versions[0]["id"]
+
+    async def decide(self, session: str, decisions: list[dict[str, Any]]) -> None:
+        # the session is marked waiting just after the stream says so: ask again a few times
+        for attempt in range(40):
+            response = await self.client.post(
+                f"/v1{session}/approvals", json={"decisions": decisions}
+            )
+            if response.status_code != 409 or attempt == 39:
+                await _data(response)
+                return
+            self.meter.extra["retries"] = self.meter.extra.get("retries", 0) + 1
+            await asyncio.sleep(0.25)
+
+    async def turn(
+        self, workspace: str, session: str, dataset: str, text: str
+    ) -> list[dict[str, Any]]:
+        """One turn to its end; returns the approval requests it made."""
+        asked: list[dict[str, Any]] = []
+        # no read timeout of its own: the turn's deadline bounds the stream
+        async with aconnect_sse(
+            self.client, "GET", f"/v1{workspace}/events", timeout=httpx.Timeout(60, read=None)
+        ) as stream:
+            if stream.response.is_error:
+                await stream.response.aread()
+                await _data(stream.response)
+            turn = self.meter.turn()
+            started = await self.post(f"{session}/turns", json={"text": text})
+            await self._follow(
+                stream.aiter_sse(), turn, session, dataset, started["turn_id"], asked
+            )
+        return asked
+
+    async def _follow(
+        self,
+        events: AsyncIterator[ServerSentEvent],
+        turn: Turn,
+        session: str,
+        dataset: str,
+        turn_id: str,
+        asked: list[dict[str, Any]],
+    ) -> None:
+        waiting: list[dict[str, Any]] = []
+        running: dict[str, float] = {}
+        async for sse in events:
+            if sse.event == "session-ended":
+                raise RuntimeError(f"the stream ended the session: {sse.data}")
+            if sse.event not in ("record", "delta"):
+                continue
+            body = sse.json()
+            event = body["payload"] if sse.event == "record" else body
+            if event.get("turn_id") != turn_id:
+                continue
+            kind = event.get("type")
+            if event.get("model"):
+                self.meter.models.add(event["model"])
+            if kind == "message.delta":
+                turn.token()
+                continue
+            turn.event()
+            turn.pause()
+            if kind == "tool.started":
+                running[event.get("call_id")] = turn.clock()
+            elif kind == "tool.finished":
+                since = running.pop(event.get("call_id"), None)
+                if event.get("duration_ms") is not None:
+                    turn.tool(event["tool"], event["duration_ms"] / 1000)
+                elif since is not None:
+                    turn.tool(event["tool"], turn.clock() - since)
+            elif kind == "approval.requested":
+                waiting.append(event)
+                asked.append(event)
+            elif kind == "usage":
+                self.meter.usage(event)
+            elif kind == "turn.finished":
+                status = event.get("status")
+                if status == "waiting_approval" and waiting:
+                    turn.wait()
+                    decisions = [person.decide(dataset, request) for request in waiting]
+                    waiting = []
+                    await self.decide(session, decisions)
+                    turn.resume()
+                    continue
+                turn.finish()
+                if status != "done":
+                    raise RuntimeError(f"turn {status}: {event.get('error')}")
+                return
+        raise RuntimeError("the stream closed before the turn finished")
+
+
+def _finding(file: str, found: dict[str, Any]) -> dict[str, Any]:
+    """A Finding of the platform in the words of the mapping."""
+    return {
+        "kind": found["kind"],
+        "file": file,
+        "columns": found.get("columns") or [],
+        "numbers": {**(found.get("counts") or {}), **(found.get("statistics") or {})},
+    }
+
+
+def _version_questions(asked: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    found = []
+    for request in asked:
+        arguments = request.get("arguments") or {}
+        if request.get("tool") == "ask_researcher" and re.search(
+            mapping.VERSION_QUESTION, str(arguments.get("question")), re.IGNORECASE
+        ):
+            options = sorted(str(o) for o in arguments.get("options") or [])
+            found.append(
+                {
+                    "kind": "version_question",
+                    "file": "",
+                    "columns": [],
+                    "numbers": {"files": options} if options else {},
+                }
+            )
+    return found
+
+
+async def _optional(platform: Platform, path: str) -> Any:
+    """A document that is carried but not scored: a refusal is kept as such."""
+    try:
+        return await platform.get(path)
+    except httpx.HTTPStatusError as error:
+        if error.response.status_code >= 500:
+            raise
+        return {"refused": error.response.status_code}
+
+
+async def _dataset(
+    platform: Platform, paths: dict[str, Path], dataset: str, seconds: float
+) -> dict[str, Any]:
+    await platform.sign_in()
+    project = (
+        await platform.post(
+            "/projects", json={"name": f"bench s1 {dataset} {uuid.uuid4().hex[:8]}"}
+        )
+    )["id"]
+    files = {tables.basename(name): path for name, path in paths.items()}
+    intakes = {f: await platform.intake(project, f, path) for f, path in files.items()}
+    findings: list[dict[str, Any]] = []
+    asked: list[dict[str, Any]] = []
+    handoff: dict[str, Any] = {}
+    for file, version in intakes.items():
+        made = await platform.post(
+            f"/projects/{project}/workspaces", json={"kind": "data", "name": file}
+        )
+        workspace = f"/projects/{project}/workspaces/{made['id']}"
+        await platform.post(
+            f"{workspace}/data/open", json={"version_id": version, "purpose": "explore"}
+        )
+        opened = await platform.post(f"{workspace}/sessions", json={"mode": "auto"})
+        name, document = tables.document(files[file]) or ("none", "")
+        text = REQUEST.format(files=", ".join(files), file=file, name=name, document=document)[
+            :REQUEST_LIMIT
+        ]
+        async with asyncio.timeout(seconds):
+            asked += await platform.turn(
+                workspace, f"{workspace}/sessions/{opened['id']}", dataset, text
+            )
+        read = await platform.get(f"{workspace}/data/findings")
+        findings += [_finding(file, f) for f in read if f.get("source") != "rejected"]
+        handoff[file] = {
+            "handoff": await _optional(platform, f"{workspace}/data/handoff"),
+            "progress": await _optional(platform, f"{workspace}/data/progress"),
+        }
+    return {"findings": findings + _version_questions(asked), "handoff": handoff}
+
+
+def run_dataset(
+    paths: dict[str, Path],
+    connection: dict[str, str],
+    transport: httpx.AsyncBaseTransport | None = None,
+    meter: Meter | None = None,
+) -> dict[str, Any]:
+    """The report of the platform on one dataset. ``transport`` replaces the network."""
+    meter = meter or Meter()
+    files = [tables.basename(name) for name in paths]
+    dataset = mapping.dataset_of(files) or "unknown"
+    url = connection["url"].rstrip("/")
+    parts = urlsplit(url)
+    origin = os.environ.get("BENCH_PLATFORM_ORIGIN") or f"{parts.scheme}://{parts.netloc}"
+    timeout = float(os.environ.get("BENCH_TURN_TIMEOUT", "1800"))
+
+    async def go() -> dict[str, Any]:
+        async with httpx.AsyncClient(
+            base_url=url,
+            cookies={COOKIE: connection["token"]},
+            headers={"Origin": origin},
+            transport=transport,
+            timeout=600,
+        ) as client:
+            return await _dataset(Platform(client, meter), paths, dataset, timeout)
+
+    try:
+        raw = asyncio.run(go())
+    except Exception as error:
+        meter.errors += 1
+        raise AdapterError(f"{type(error).__name__}: {error}", meter.summary()) from error
+    meter.extra["reported"] = raw["findings"]
+    return {
+        "findings": mapping.map_findings(raw["findings"], files),
+        "handoff": raw["handoff"],
+        "run": meter.summary(),
+    }
