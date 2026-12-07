@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
+import random
 
 import numpy as np
 import pandas as pd
@@ -85,8 +87,78 @@ def test_a_changed_file_stops_the_harness(small, tmp_path):
         sets.load("dev", tmp_path)
 
 
-def test_build_official_refuses_without_the_six_real_datasets(tmp_path):
-    with pytest.raises(BenchError, match="6 real datasets"):
+RULES = "the rules of the draw"
+POOL = {
+    "C": ["c1", "c2", "c3", "small"],
+    "R": ["r1", "r2", "r3", "closed"],
+    "I": ["c1", "c2", "c3", "i1", "i2"],
+}
+
+
+@pytest.fixture
+def sources(tmp_path, monkeypatch):
+    """A pool of made-up candidates with the metadata their sources would give."""
+    pool = tmp_path / "official_real.json"
+    pool.write_text(json.dumps({"rules": RULES, "pool": POOL}), encoding="utf-8")
+    names = sorted({n for group in POOL.values() for n in group})
+    measured = {n: {"rows": 600, "columns": 4, "licence": "CC BY 4.0", "from": n} for n in names}
+    measured["small"]["rows"] = 499
+    measured["closed"]["licence"] = "CC BY-NC 4.0"
+    monkeypatch.setattr(sets, "POOL_FILE", pool)
+    monkeypatch.setattr(sets, "SOURCES", {n: ("made-up", n) for n in names})
+    monkeypatch.setattr(sets, "measure", measured.__getitem__)
+
+    def table_of(name):
+        y = ["no", "yes"] * 300 if name[0] != "r" else list(range(600))
+        return pd.DataFrame({"a": range(600), "y": y}), ["y"], f"About {name}."
+
+    monkeypatch.setattr(sets, "table_of", table_of)
+    return measured
+
+
+def test_the_draw_filters_on_what_was_measured_and_comes_out_the_same(sources):
+    first = sets.draw()
+    assert set(first["excluded"]) == {"small", "closed"}
+    assert "499 rows" in first["excluded"]["small"]
+    assert sets.draw() == first
+    rng = random.Random(int(hashlib.sha256(RULES.encode()).hexdigest(), 16))
+    assert first["picked"]["C"] == rng.sample(["c1", "c2", "c3"], 2)
+    drawn = [n for names in first["picked"].values() for n in names]
+    assert len(set(drawn)) == 6
+    sources["small"]["rows"] = 500
+    assert "small" not in sets.draw()["excluded"]
+
+
+def test_build_official_writes_the_draw_into_the_manifest(sources, tmp_path, monkeypatch):
+    sealed = []
+    monkeypatch.setattr(sets, "seal_official", sealed.append)
+    monkeypatch.setattr(sets, "OFFICIAL_SYNTHETIC", [])
+    root, digest = sets.build("official", tmp_path / "a")
+    assert sets.build("official", tmp_path / "b")[1] == digest and sealed == [digest, digest]
+    manifest = json.loads((root / "sealed" / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["draw"] == sets.draw()
+    assert len(manifest["datasets"]) == 6
+    name = manifest["draw"]["picked"]["C"][0]
+    data = pd.read_csv(root / "arm" / name / "data.csv")
+    assert set(data["y"]) == {0, 1} and "_row" in data
+
+
+def test_build_official_refuses_a_target_the_locked_procedure_cannot_score(
+    sources, tmp_path, monkeypatch
+):
+    monkeypatch.setattr(sets, "OFFICIAL_SYNTHETIC", [])
+    three = pd.DataFrame({"y": ["a", "b", "c"] * 200})
+    monkeypatch.setattr(sets, "table_of", lambda name: (three, ["y"], ""))
+    with pytest.raises(BenchError, match="3 classes"):
+        sets.build("official", tmp_path)
+    monkeypatch.setattr(sets, "table_of", lambda name: (three, ["y", "z"], ""))
+    with pytest.raises(BenchError, match="takes one"):
+        sets.build("official", tmp_path)
+
+
+def test_build_official_refuses_without_the_candidate_pool(tmp_path, monkeypatch):
+    monkeypatch.setattr(sets, "POOL_FILE", tmp_path / "none.json")
+    with pytest.raises(BenchError, match="no candidate pool"):
         sets.build("official", tmp_path)
 
 

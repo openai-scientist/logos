@@ -11,20 +11,31 @@ Layout under ``.cache/bench/value/<set>/``::
     sealed/<dataset>/ledger.csv     the planted errors (synthetic sets)
 
 An arm only ever gets ``arm/<dataset>``; ``locked`` refuses any read under ``sealed`` once the
-harness has loaded what it needs. The set's hash is the sha256 of ``sealed/manifest.json``."""
+harness has loaded what it needs. The set's hash is the sha256 of ``sealed/manifest.json``.
+
+The real datasets of the official set are drawn, not picked: ``draw`` reads the candidate pool
+and its rules (``POOL_FILE``), measures each candidate at its source (rows, columns, licence),
+leaves out the small and the unlicensed, and draws two per group with the hash of the rules as
+seed. The draw and what was measured are in the manifest."""
 
 from __future__ import annotations
 
+import functools
 import hashlib
+import io
 import json
+import random
 import re
+import tarfile
 import unicodedata
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import pandas as pd
 from sklearn.model_selection import GroupShuffleSplit, train_test_split
 
+from logos_eval.s1 import fetch
 from logos_eval.s1.key import ROOT, BenchError
 from logos_eval.value_bench import synth
 
@@ -49,11 +60,144 @@ OFFICIAL_SYNTHETIC = [
     ("syn_noise_a", 9005, 2500, "classification", 0),
     ("syn_noise_b", 9006, 2500, "regression", 0),
 ]
-#: The six real datasets of section 4 (OpenML or UCI), one dict each: name, source ("openml"),
-#: id, target, task, post_event (known columns measured after the event), structure (see
-#: ``split``), and the script of the simulated researcher. Not chosen yet: the user picks them
-#: before the official set is sealed, and ``build-official`` refuses until there are six.
+#: Sizes of real datasets for the cost projection of ``run.estimate``: still empty.
 OFFICIAL_REAL: list[dict[str, Any]] = []
+
+#: the candidate pool and the rules of the draw, outside the repository
+POOL_FILE = Path.home() / "specs" / "logos" / "official_real.json"
+#: where each candidate of the pool is: an address, never a size or a licence
+SOURCES: dict[str, tuple[str, Any]] = {
+    "UCI Adult Income": ("uci", 2),
+    "UCI Airfoil Self-Noise": ("uci", 291),
+    "UCI Energy Efficiency": ("uci", 242),
+    "UCI German Credit": ("uci", 144),
+    "UCI Mushroom": ("uci", 73),
+    "UCI Wine Quality": ("uci", 186),
+    "OpenML Electricity": ("openml", 151),
+    "ULB Credit Card Fraud": ("openml", 1597),
+    "imblearn Optical Digits": ("imblearn", "Optical Digits"),
+    "imblearn Pen Digits": ("imblearn", "Pen Digits"),
+    "imblearn Satimage": ("imblearn", "SatImage"),
+    "imblearn Spectrometer": ("imblearn", "Spectrometer"),
+}
+GROUPS = {"C": "classification", "R": "regression", "I": "classification"}
+PER_GROUP = 2
+MIN_ROWS = 500
+#: licences, as the sources write them, that let the data be used and the result published
+LICENCES = {"public", "public domain", "cc0", "cc by 4.0", "cc by-sa 4.0", "odc-odbl", "odbl"}
+
+
+@functools.cache
+def _download(url: str) -> bytes:
+    return fetch.download(url)
+
+
+def _uci(number: int) -> tuple[dict[str, Any], pd.DataFrame]:
+    """(what the UCI API says, its data file without the id columns)."""
+    url = f"https://archive.ics.uci.edu/api/dataset?id={number}"
+    about = json.loads(_download(url))["data"]
+    frame = pd.read_csv(io.BytesIO(_download(about["data_url"])))
+    ids = [v["name"] for v in about["variables"] if v["role"] == "ID"]
+    return about, frame.drop(columns=ids, errors="ignore")
+
+
+def _imblearn(name: str) -> tuple[str, pd.DataFrame]:
+    """(the README, the table) of one dataset of the imbalanced-learn archive on Zenodo; the
+    README's own table says which file holds it."""
+    with tarfile.open(fileobj=io.BytesIO(_download(fetch.ZENODO))) as archive:
+        readme = archive.extractfile("README.rst").read().decode("utf-8")  # type: ignore[union-attr]
+        found = re.search(rf"^\|(\d+)\s*\|{re.escape(name)}\s*\|", readme, re.M)
+        if not found:
+            raise BenchError(f"the imbalanced-learn README names no {name}")
+        member = archive.extractfile(f"x{found[1]}data.npz")
+        with np.load(io.BytesIO(member.read())) as arrays:  # type: ignore[union-attr]
+            data, label = arrays["data"], arrays["label"]
+    frame = pd.DataFrame(data, columns=[f"f{i}" for i in range(data.shape[1])])
+    frame["target"] = np.ravel(label)
+    return readme, frame
+
+
+def measure(name: str) -> dict[str, Any]:
+    """Rows, columns and licence of a candidate, read from its source."""
+    kind, key = SOURCES[name]
+    if kind == "openml":
+        import openml
+
+        found = openml.datasets.get_dataset(key, download_data=False, download_qualities=True)
+        rows = found.qualities["NumberOfInstances"]
+        columns = found.qualities["NumberOfFeatures"]
+        licence, where = found.licence, f"openml:{key}"
+    elif kind == "uci":
+        about, frame = _uci(key)
+        page = _download(about["repository_url"]).decode("utf-8", "replace")
+        said = re.search(r"licensed under a\s*<a[^>]*>[^<]*</a>\s*\(([^)]+)\)", page)
+        rows, columns = frame.shape
+        licence, where = said[1] if said else None, f"uci:{key}"
+    else:
+        record = json.loads(_download("https://zenodo.org/api/records/61452"))
+        rows, columns = _imblearn(key)[1].shape
+        licence = (record["metadata"].get("license") or {}).get("id")
+        where = f"zenodo:61452:{key}"
+    return {"rows": int(rows), "columns": int(columns), "licence": licence or "", "from": where}
+
+
+def table_of(name: str) -> tuple[pd.DataFrame, list[str], str]:
+    """(the table, the target columns its source names, its documentation)."""
+    kind, key = SOURCES[name]
+    if kind == "openml":
+        import openml
+
+        found = openml.datasets.get_dataset(key, download_data=True)
+        frame, *_ = found.get_data(dataset_format="dataframe")
+        targets = (found.default_target_attribute or "").split(",")
+        return frame, [t for t in targets if t], found.description or ""
+    if kind == "uci":
+        about, frame = _uci(key)
+        extra = about.get("additional_info") or {}
+        parts = [about.get("abstract"), extra.get("summary"), extra.get("variable_info")]
+        parts += [
+            f"{v['name']}: {v['description']}" for v in about["variables"] if v.get("description")
+        ]
+        return frame, list(about["target_col"]), "\n\n".join(p for p in parts if p)
+    readme, frame = _imblearn(key)
+    return frame, ["target"], readme
+
+
+def draw(pool: Path | None = None) -> dict[str, Any]:
+    """Measure every candidate, filter by the rules and draw ``PER_GROUP`` per group, in the
+    order C, R, I, from the sorted names, seeded by the hash of the rules; a dataset drawn once
+    is not drawn again."""
+    pool = pool or POOL_FILE
+    if not pool.is_file():
+        raise BenchError(f"no candidate pool of real datasets at {pool}")
+    given = json.loads(pool.read_text(encoding="utf-8"))
+    names = sorted({n for group in given["pool"].values() for n in group})
+    if unknown := [n for n in names if n not in SOURCES]:
+        raise BenchError(f"no source for {', '.join(unknown)}: add it to value_bench/sets.py")
+    measured = {n: measure(n) for n in names}
+    excluded = {}
+    for name, found in measured.items():
+        if found["rows"] < MIN_ROWS:
+            excluded[name] = f"{found['rows']} rows, fewer than {MIN_ROWS}"
+        elif found["licence"].strip().lower() not in LICENCES:
+            excluded[name] = f"licence {found['licence']!r}"
+    digest = sha256_bytes(given["rules"].encode())
+    rng = random.Random(int(digest, 16))
+    picked: dict[str, list[str]] = {}
+    used: set[str] = set(excluded)
+    for group in GROUPS:
+        candidates = sorted(n for n in given["pool"][group] if n not in used)
+        if len(candidates) < PER_GROUP:
+            raise BenchError(f"group {group} has {len(candidates)} eligible candidates")
+        picked[group] = rng.sample(candidates, PER_GROUP)
+        used |= set(picked[group])
+    return {
+        "rules": given["rules"],
+        "rules_sha256": digest,
+        "measured": measured,
+        "excluded": excluded,
+        "picked": picked,
+    }
 
 
 def sha256_bytes(data: bytes) -> str:
@@ -137,15 +281,11 @@ def _write_dataset(
 
 def build(name: str, out: Path = CACHE) -> tuple[Path, str]:
     """Build one set into ``out/<name>`` and return (its folder, its hash)."""
+    drawn = None
     if name == "dev":
-        synthetic, real = DEV, []
+        synthetic = DEV
     elif name == "official":
-        synthetic, real = OFFICIAL_SYNTHETIC, OFFICIAL_REAL
-        if len(real) != 6:
-            raise BenchError(
-                f"the official set needs 6 real datasets; {len(real)} chosen in "
-                "value_bench/sets.py OFFICIAL_REAL (the user picks them before the seal)"
-            )
+        synthetic, drawn = OFFICIAL_SYNTHETIC, draw()
     else:
         raise BenchError(f"unknown set {name!r}")
     root = out / name
@@ -164,9 +304,14 @@ def build(name: str, out: Path = CACHE) -> tuple[Path, str]:
             {"kind": "random"},
             {"clean.csv": made.clean, "ledger.csv": made.ledger},
         )
-    for spec in real:  # pragma: no cover - runs once the real datasets are chosen
-        datasets[spec["name"]] = _real(root, spec)
-    manifest = json.dumps({"set": name, "datasets": datasets}, indent=2, sort_keys=True)
+    content: dict[str, Any] = {"set": name, "datasets": datasets}
+    if drawn:
+        content["draw"] = drawn
+        for group, names in drawn["picked"].items():
+            for real in names:
+                slug = re.sub(r"\W+", "_", real.lower())
+                datasets[slug] = _real(root, slug, real, GROUPS[group])
+    manifest = json.dumps(content, indent=2, sort_keys=True)
     path = root / "sealed" / "manifest.json"
     path.write_bytes(manifest.encode("utf-8"))
     digest = sha256_file(path)
@@ -175,32 +320,40 @@ def build(name: str, out: Path = CACHE) -> tuple[Path, str]:
     return root, digest
 
 
-def _real(root: Path, spec: dict[str, Any]) -> dict[str, Any]:  # pragma: no cover
-    """A real dataset from OpenML, stored outside the repository; its hash goes in the manifest."""
-    import openml
-
-    found = openml.datasets.get_dataset(spec["id"], download_data=True)
-    frame, *_ = found.get_data(dataset_format="dataframe")
+def _real(root: Path, slug: str, name: str, task: str) -> dict[str, Any]:
+    """A drawn dataset, stored outside the repository; its files' hashes go in the manifest.
+    The simulated researcher knows no sentence about it, and no column is named post-event."""
+    frame, targets, documentation = table_of(name)
+    if len(targets) != 1:
+        raise BenchError(f"{name}: its source names the targets {targets}; the procedure takes one")
+    outcome = targets[0]
     frame = frame.reset_index(drop=True)
+    if task == "classification":
+        levels = sorted(frame[outcome].dropna().astype(str).unique())
+        if len(levels) != 2:
+            raise BenchError(
+                f"{name}: {outcome} has {len(levels)} classes; the locked procedure scores two"
+            )
+        # which class is 1 does not move the AUC
+        frame[outcome] = (frame[outcome].astype(str) == levels[1]).astype(int)
     frame.insert(0, "_row", range(len(frame)))
-    task = "classification" if spec["task"] == "classification" else "regression"
     return _write_dataset(
         root,
-        spec["name"],
+        slug,
         frame,
-        spec.get("seed", 0),
-        {"outcome": spec["target"], "task": task},
-        found.description or "",
-        spec["script"],
+        0,
+        {"outcome": outcome, "task": task},
+        documentation,
+        [],
         {
             "task": task,
-            "outcome": spec["target"],
-            "post_event": spec.get("post_event", []),
+            "outcome": outcome,
+            "post_event": [],
             "patterns": [],
             "neutral": [],
             "synthetic": False,
         },
-        spec.get("structure", {"kind": "random"}),
+        {"kind": "random"},
         {},
     )
 
