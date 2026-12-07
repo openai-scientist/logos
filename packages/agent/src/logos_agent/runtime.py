@@ -1,19 +1,22 @@
-"""The agent runtime: an OpenAI Agents SDK run whose every tool call passes the integrity rules.
+"""The agent runtime: a streamed OpenAI Agents SDK run whose every tool call passes the rules.
 
 The rules live here, in code around each tool, not in a prompt or a Skill:
 
-1. Each tool declares its labels: ``reads_outcome``, ``changes_data``, ``decision``.
-2. A ``reads_outcome`` tool is refused while the seal is undecided (the model gets the refusal);
-   when it runs, the record gets one ``look``.
-3. A ``changes_data`` or ``decision`` tool waits for the researcher: the run stops on the SDK's
-   approval interruption and returns its state, and ``resume`` goes on from that state.
-4. Every tool result passes ``Disclosure`` before the model sees it.
-5. Every model turn and tool call goes into the record: name, arguments, hashes, tokens; never
-   the content of a result.
+1. Each tool declares its labels: ``reads_outcome``, ``changes_data`` (with its tier: format,
+   value, rows, outcome) and ``decision``.
+2. A ``reads_outcome`` tool is refused while the seal is undecided (``rule.seal_blocked``); when
+   it runs, the look is recorded (``rule.look_recorded``). This holds in every mode.
+3. A data change or a decision waits for the researcher by its tier and the mode:
+   guided asks every tier (and asks for a prediction first), together runs ``format`` alone,
+   auto also runs ``value`` when the call carries evidence the Study Record confirms;
+   ``rows``, ``outcome`` and ``decision`` always ask.
+4. Every tool result passes ``Disclosure`` before the model sees it (``rule.withheld`` when not).
+5. Every turn, model call, tool call, look and decision is an event in the record, written
+   before it is sent; ``message.delta`` alone is sent and not written.
 
-The mode is recorded with each run; it does not yet change which calls wait, and rules 2 and 4
-hold in every mode. The serialized state carries pending approvals: keep it on the server and
-apply the researcher's decisions to it, never a client's copy.
+``stream`` and ``resume_stream`` yield the events; ``run`` and ``resume`` read the stream to its
+end. The state of a turn that waits (``Outcome.state``) holds the pending approvals: keep it on
+the server and apply the researcher's decisions to it, never a client's copy.
 """
 
 from __future__ import annotations
@@ -22,7 +25,9 @@ import asyncio
 import hashlib
 import inspect
 import json
-from collections.abc import Callable, Iterable, Sequence
+import time
+import uuid
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
@@ -31,18 +36,23 @@ from typing import Any
 from agents import (
     Agent,
     FunctionTool,
+    ItemHelpers,
     Model,
     ModelResponse,
     RunConfig,
     RunContextWrapper,
     RunHooks,
     Runner,
+    RunResultStreaming,
     RunState,
 )
 from agents.function_schema import function_schema
 from agents.tool_context import ToolContext
 
-from .ports import Disclosure, Record, SealState, Withheld
+from . import events as ev
+from .disclosure import is_cell
+from .events import AgentEvent, Change, Role
+from .ports import Disclosure, Record, Refused, SealState, Withheld
 from .skills import load_skills
 
 REFUSED_UNSEALED = (
@@ -50,6 +60,8 @@ REFUSED_UNSEALED = (
     "the seal must be decided before any look at the outcome"
 )
 REJECTED = "rejected: the researcher declined this call; it did not run"
+CANCELLED = "cancelled: the researcher cancelled this turn; the call did not run"
+EVIDENCE = "evidence"  # the argument of a value change that names its Findings
 
 
 class Mode(StrEnum):
@@ -61,11 +73,15 @@ class Mode(StrEnum):
 @dataclass(frozen=True)
 class Labels:
     reads_outcome: bool
-    changes_data: bool
+    changes_data: Change | None
     decision: bool
 
-    def names(self) -> list[str]:
-        return [k for k in ("reads_outcome", "changes_data", "decision") if getattr(self, k)]
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "reads_outcome": self.reads_outcome,
+            "changes_data": None if self.changes_data is None else str(self.changes_data),
+            "decision": self.decision,
+        }
 
 
 @dataclass(frozen=True)
@@ -74,30 +90,86 @@ class ToolSpec:
     name: str
     labels: Labels
     words: frozenset[str] = frozenset()
+    title: str | None = None
+    target: str | None = None
+    preview: Callable[..., Any] | None = None
+
+
+@dataclass(frozen=True)
+class Result:
+    """A tool result with the objects it touched: ``data`` goes to ``Disclosure``, ``refs``
+    (``{kind, id, version}``) go into the events so the frontend can link them."""
+
+    data: Any
+    refs: Sequence[Mapping[str, Any]] = ()
+
+
+def _tier(changes_data: bool | str | Change) -> Change | None:
+    if changes_data is False:
+        return None
+    if changes_data is True:  # a change of unknown tier is taken as the deepest
+        return Change.OUTCOME
+    return Change(changes_data)
 
 
 def tool(
     *,
     reads_outcome: bool,
-    changes_data: bool,
+    changes_data: bool | str | Change,
     decision: bool,
     words: Iterable[str] = (),
     name: str | None = None,
+    title: str | None = None,
+    target: str | None = None,
+    preview: Callable[..., Any] | None = None,
 ) -> Callable[[Callable[..., Any]], ToolSpec]:
     """Declare a function as an agent tool with its labels; every label must be stated.
-    ``words`` are the strings its results may hold besides its call's arguments, such as the
-    column names and level labels it may name."""
+
+    ``changes_data`` is False or the tier of the change (``True`` means ``outcome``). ``words``
+    are the strings its results may hold besides its call's arguments, such as column names.
+    ``title`` is the sentence shown for a call, with arguments in braces ("Lọc {dataset}").
+    ``target`` names the argument that holds the id of the object a value change changes; the
+    call's ``evidence`` must be Findings based on that object's current version. ``preview``
+    takes the call's arguments and returns the expected impact, shown with the approval."""
 
     def wrap(fn: Callable[..., Any]) -> ToolSpec:
-        labels = Labels(reads_outcome, changes_data, decision)
-        return ToolSpec(fn=fn, name=name or fn.__name__, labels=labels, words=frozenset(words))
+        labels = Labels(reads_outcome, _tier(changes_data), decision)
+        return ToolSpec(
+            fn=fn,
+            name=name or fn.__name__,
+            labels=labels,
+            words=frozenset(words),
+            title=title,
+            target=target,
+            preview=preview,
+        )
 
     return wrap
 
 
-def needs_approval(labels: Labels) -> bool:
-    """A data change or a decision waits for the researcher, in every mode."""
-    return labels.changes_data or labels.decision
+def needs_approval(labels: Labels, mode: Mode, *, evidenced: bool = False) -> bool:
+    """Whether a call waits for the researcher. ``evidenced``: a value change whose evidence the
+    Study Record confirms."""
+    if labels.decision:
+        return True
+    tier = labels.changes_data
+    if tier is None:
+        return False
+    if mode == Mode.GUIDED:
+        return True
+    if tier == Change.FORMAT:
+        return False
+    if mode == Mode.AUTO and tier == Change.VALUE:
+        return not evidenced
+    return True
+
+
+class PredictionRequired(Exception):  # noqa: N818 - it names what is missing
+    """In guided mode the researcher states a prediction before approving a call."""
+
+    def __init__(self, call_ids: Sequence[str]) -> None:
+        super().__init__(f"a prediction is required before approving: {', '.join(call_ids)}")
+        self.call_ids = list(call_ids)
 
 
 @dataclass(frozen=True)
@@ -111,12 +183,17 @@ class Pending:
 class Outcome:
     output: str | None
     pending: list[Pending] = field(default_factory=list)
-    state: str | None = None  # the run to resume, when calls wait for the researcher
+    state: str | None = None  # the turn to resume, when calls wait for the researcher
+    status: str = "done"
 
 
 def digest(obj: Any) -> str:
     text = obj if isinstance(obj, str) else json.dumps(obj, sort_keys=True, default=str)
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+async def _settled(value: Any) -> Any:
+    return await value if inspect.isawaitable(value) else value
 
 
 def _parsed(arguments: str | None) -> Any:
@@ -137,23 +214,109 @@ def _strings(node: Any) -> frozenset[str]:
     return frozenset()
 
 
+def _cells(node: Any) -> int:
+    """How many cells a disclosed result holds: the shape the events show, never its content."""
+    if is_cell(node):
+        return 1
+    if isinstance(node, Mapping):
+        return sum(_cells(v) for v in node.values())
+    if isinstance(node, list | tuple):
+        return sum(_cells(v) for v in node)
+    return 0
+
+
 def _model_name(model: Any) -> str:
     name = getattr(model, "model", None)
     return name if isinstance(name, str) else type(model).__name__
 
 
-class _Ledger(RunHooks[Any]):
-    def __init__(self, record: Record) -> None:
+def _refs(refs: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    return [{"kind": r.get("kind"), "id": r.get("id"), "version": r.get("version")} for r in refs]
+
+
+_END = object()
+_WAKE = object()  # deltas began to gather: the stream must start the window's clock
+
+
+class _Channel:
+    """One ordered sequence of events: each is written to the record, then queued for the
+    stream. Deltas are gathered for at most ``window`` seconds and never written."""
+
+    def __init__(self, record: Record, window: float, base: Callable[[str], AgentEvent]) -> None:
         self.record = record
+        self.window = window
+        self.base = base
+        self.queue: asyncio.Queue[Any] = asyncio.Queue()
+        self.lock = asyncio.Lock()
+        self.buffer: list[str] = []
+        self.since = 0.0
+
+    async def emit(self, event: AgentEvent) -> None:
+        async with self.lock:
+            self.flush()
+            await _settled(self.record.append(event))
+            self.queue.put_nowait(event)
+
+    def delta(self, text: str) -> None:
+        if not text:
+            return
+        if not self.buffer:
+            self.since = time.monotonic()
+            self.queue.put_nowait(_WAKE)
+        self.buffer.append(text)
+        if self.due() == 0:
+            self.flush()
+
+    def due(self) -> float | None:
+        """Seconds until the gathered deltas must go out; None when there are none."""
+        if not self.buffer:
+            return None
+        return max(0.0, self.window - (time.monotonic() - self.since))
+
+    def flush(self) -> None:
+        # Deltas come from the model's stream, which waits while a tool runs, so the deltas
+        # gathered here always precede the next written event.
+        if self.buffer:
+            text, self.buffer = "".join(self.buffer), []
+            self.queue.put_nowait({**self.base(ev.MESSAGE_DELTA), "text": text})
+
+    def end(self) -> None:
+        self.queue.put_nowait(_END)
+
+
+@dataclass
+class _Turn:
+    id: str
+    channel: _Channel
+    asked: dict[str, float] = field(default_factory=dict)
+    evidence: dict[str, list[str]] = field(default_factory=dict)
+    calls: list[dict[str, Any]] = field(default_factory=list)
+    started_calls: int = 0
+    inflight: set[asyncio.Task[Any]] = field(default_factory=set)
+    result: RunResultStreaming | None = None
+    cancelled: bool = False
+    error: BaseException | None = None
+    outcome: Outcome | None = None
+
+
+class _Ledger(RunHooks[Any]):
+    def __init__(self, runtime: Runtime) -> None:
+        self.runtime = runtime
+
+    async def on_llm_start(self, context, agent, system_prompt, input_items) -> None:  # noqa: ANN001
+        turn = self.runtime._turn
+        if turn is not None:
+            turn.started_calls += 1
 
     async def on_llm_end(
         self, context: RunContextWrapper[Any], agent: Agent[Any], response: ModelResponse
     ) -> None:
+        turn = self.runtime._turn
+        if turn is None:
+            return
         output = [item.model_dump(mode="json") for item in response.output]
-        self.record.append(
+        turn.calls.append(
             {
-                "kind": "model",
-                "agent": agent.name,
                 "model": _model_name(agent.model),
                 "input_tokens": response.usage.input_tokens,
                 "output_tokens": response.usage.output_tokens,
@@ -178,33 +341,110 @@ class Runtime:
         seal: SealState,
         disclosure: Disclosure,
         mode: Mode = Mode.TOGETHER,
+        role: Role = Role.ASSISTANT,
         skills: Path | None = None,
         name: str = "logos",
+        claim: Callable[[], Any] | None = None,
+        fast_approval_seconds: float = 3.0,
+        delta_window: float = 0.05,
+        clock: Callable[[], float] = time.time,
     ) -> None:
         self.record = record
         self.seal = seal
         self.disclosure = disclosure
-        self.mode = mode
+        self.mode = Mode(mode)
+        self.role = Role(role)
+        self.model_name = _model_name(model)
+        self.claim = claim or (lambda: "exploratory")
+        self.fast_approval_seconds = fast_approval_seconds
+        self.delta_window = delta_window
+        self.clock = clock
         guidance = load_skills(skills) if skills is not None else ""
+        self.instructions = "\n\n".join(p for p in (instructions, guidance) if p)
+        self.specs = {spec.name: spec for spec in tools}
         self.agent: Agent[Any] = Agent(
             name=name,
-            instructions="\n\n".join(p for p in (instructions, guidance) if p),
+            instructions=self.instructions,
             tools=[self._guarded(spec) for spec in tools],
             model=model,
         )
-        self._hooks = _Ledger(record)
+        self._hooks = _Ledger(self)
         self._config = RunConfig(tracing_disabled=True)
+        self._turn: _Turn | None = None
+        self.outcome: Outcome | None = None
+
+    # --- the public surface -------------------------------------------------------------
+
+    async def stream(
+        self, text: str, *, max_turns: int = 10, turn_id: str | None = None
+    ) -> AsyncIterator[AgentEvent]:
+        """Run one turn on the researcher's ``text`` and yield its events as they happen."""
+        turn = self._begin(turn_id or str(uuid.uuid4()))
+
+        async def opening() -> None:
+            await turn.channel.emit(
+                {
+                    **self._base(turn, ev.TURN_STARTED),
+                    "summary": f"Bắt đầu lượt mới (chế độ {ev.MODE_NAMES[self.mode]}).",
+                    "mode": str(self.mode),
+                    "text": text,
+                    "input_sha256": digest(text),
+                    "instructions_sha256": digest(self.instructions),
+                    "tools": sorted(self.specs),
+                }
+            )
+
+        async for event in self._drive(turn, opening, text, max_turns):
+            yield event
+
+    async def resume_stream(
+        self,
+        state: str,
+        *,
+        approve: Iterable[str] = (),
+        reject: Iterable[str] = (),
+        predictions: Mapping[str, str] | None = None,
+        max_turns: int = 10,
+    ) -> AsyncIterator[AgentEvent]:
+        """Go on with a waiting turn from its saved ``state`` and the researcher's decisions, by
+        call id. A call left undecided waits again. In guided mode an approval needs a
+        prediction (``predictions[call_id]``); without one nothing runs."""
+        approve, reject = set(approve), set(reject)
+        predictions = dict(predictions or {})
+        saved = json.loads(state)
+        run_state = await RunState.from_string(self.agent, saved["sdk"])
+        items = run_state.get_interruptions()
+        if self.mode == Mode.GUIDED:
+            missing = [
+                i.call_id
+                for i in items
+                if i.call_id in approve and not (predictions.get(i.call_id) or "").strip()
+            ]
+            if missing:
+                raise PredictionRequired(missing)
+        turn = self._begin(saved["turn_id"])
+        now = self.clock()
+
+        async def opening() -> None:
+            for item in items:
+                if item.call_id in approve:
+                    run_state.approve(item)
+                    decision = "approved"
+                elif item.call_id in reject:
+                    run_state.reject(item, rejection_message=REJECTED)
+                    decision = "rejected"
+                else:
+                    continue
+                await self._decided(turn, item, decision, predictions, now, saved["asked"])
+
+        async for event in self._drive(turn, opening, run_state, max_turns):
+            yield event
 
     async def run(self, text: str, *, max_turns: int = 10) -> Outcome:
-        self.record.append(
-            {
-                "kind": "run",
-                "agent": self.agent.name,
-                "mode": str(self.mode),
-                "input_sha256": digest(text),
-            }
-        )
-        return await self._go(text, max_turns)
+        async for _ in self.stream(text, max_turns=max_turns):
+            pass
+        assert self.outcome is not None
+        return self.outcome
 
     async def resume(
         self,
@@ -212,107 +452,296 @@ class Runtime:
         *,
         approve: Iterable[str] = (),
         reject: Iterable[str] = (),
+        predictions: Mapping[str, str] | None = None,
         max_turns: int = 10,
     ) -> Outcome:
-        """Go on from a saved ``state`` with the researcher's decisions, by call id. A call left
-        undecided waits again."""
-        approve, reject = set(approve), set(reject)
-        run_state = await RunState.from_string(self.agent, state)
-        for item in run_state.get_interruptions():
-            if item.call_id in approve:
-                run_state.approve(item)
-                self._decided(item.call_id, item.name, "approved")
-            elif item.call_id in reject:
-                run_state.reject(item, rejection_message=REJECTED)
-                self._decided(item.call_id, item.name, "rejected")
-        return await self._go(run_state, max_turns)
+        async for _ in self.resume_stream(
+            state, approve=approve, reject=reject, predictions=predictions, max_turns=max_turns
+        ):
+            pass
+        assert self.outcome is not None
+        return self.outcome
 
-    async def _go(self, start: str | RunState[Any], max_turns: int) -> Outcome:
+    async def cancel(self) -> None:
+        """Cancel the running turn: a tool already running finishes and its result is dropped,
+        then the turn ends ``cancelled``. Nothing runs on after it."""
+        turn = self._turn
+        if turn is None or turn.cancelled:
+            return
+        turn.cancelled = True
+        while turn.inflight:
+            await asyncio.gather(*list(turn.inflight), return_exceptions=True)
+        if turn.result is not None:
+            turn.result.cancel(mode="immediate")
+
+    # --- the turn ----------------------------------------------------------------------
+
+    def _begin(self, turn_id: str) -> _Turn:
+        if self._turn is not None:
+            raise RuntimeError("a turn is already running on this runtime")
+        self.outcome = None
+        turn = _Turn(id=turn_id, channel=None)  # type: ignore[arg-type]
+        turn.channel = _Channel(self.record, self.delta_window, lambda t: self._base(turn, t))
+        self._turn = turn
+        return turn
+
+    def _base(self, turn: _Turn, kind: str) -> AgentEvent:
+        return {
+            "v": ev.VERSION,
+            "type": kind,
+            "summary": ev.DELTA_TEXT if kind == ev.MESSAGE_DELTA else "",
+            "turn_id": turn.id,
+            "role": str(self.role),
+            "model": self.model_name,
+        }
+
+    async def _drive(
+        self,
+        turn: _Turn,
+        opening: Callable[[], Awaitable[None]],
+        start: str | RunState[Any],
+        max_turns: int,
+    ) -> AsyncIterator[AgentEvent]:
+        pump = asyncio.create_task(self._pump(turn, opening, start, max_turns))
         try:
-            result = await Runner.run(
+            while True:
+                wait = turn.channel.due()
+                try:
+                    if wait is None:
+                        item = await turn.channel.queue.get()
+                    else:
+                        item = await asyncio.wait_for(turn.channel.queue.get(), wait)
+                except TimeoutError:
+                    turn.channel.flush()
+                    continue
+                if item is _END:
+                    break
+                if item is not _WAKE:
+                    yield item
+            await pump
+            self.outcome = turn.outcome
+            if turn.error is not None:
+                raise turn.error
+        finally:
+            if not pump.done():
+                turn.cancelled = True
+                if turn.result is not None:
+                    turn.result.cancel(mode="immediate")
+                pump.cancel()
+                await asyncio.gather(pump, return_exceptions=True)
+            self._turn = None
+
+    async def _pump(
+        self,
+        turn: _Turn,
+        opening: Callable[[], Awaitable[None]],
+        start: str | RunState[Any],
+        max_turns: int,
+    ) -> None:
+        try:
+            await opening()
+            turn.result = Runner.run_streamed(
                 self.agent, start, hooks=self._hooks, run_config=self._config, max_turns=max_turns
             )
-        except Exception as exc:
-            self.record.append({"kind": "run_failed", "error": type(exc).__name__})
-            raise
-        if result.interruptions:
-            pending = [
-                Pending(item.call_id or "", item.name or "", _parsed(item.arguments))
-                for item in result.interruptions
-            ]
-            for p in pending:
-                self.record.append(
-                    {"kind": "approval", "decision": "asked", "tool": p.tool, "call_id": p.call_id}
-                )
-            return Outcome(output=None, pending=pending, state=result.to_state().to_string())
-        output = result.final_output
-        return Outcome(output=None if output is None else str(output))
+            try:
+                async for item in turn.result.stream_events():
+                    await self._translate(turn, item)
+            except Exception as exc:
+                if not turn.cancelled:
+                    turn.error = exc
+            if turn.result.run_loop_task is not None:
+                await asyncio.gather(turn.result.run_loop_task, return_exceptions=True)
+            await self._close(turn)
+        except Exception as exc:  # the record itself failed: nothing more can be written
+            turn.error = turn.error or exc
+        finally:
+            turn.channel.flush()
+            turn.channel.end()
 
-    def _decided(self, call_id: str | None, tool_name: str | None, decision: str) -> None:
-        self.record.append(
-            {"kind": "approval", "decision": decision, "tool": tool_name, "call_id": call_id}
+    async def _translate(self, turn: _Turn, item: Any) -> None:
+        if item.type == "raw_response_event":
+            if getattr(item.data, "type", None) == "response.output_text.delta":
+                turn.channel.delta(item.data.delta)
+        elif item.type == "run_item_stream_event" and item.name == "message_output_created":
+            claim = str(await _settled(self.claim()))
+            level = ev.CLAIM_NAMES.get(claim, claim)
+            await turn.channel.emit(
+                {
+                    **self._base(turn, ev.MESSAGE_DONE),
+                    "summary": f"Agent đã trả lời (mức khẳng định: {level}).",
+                    "text": ItemHelpers.text_message_output(item.item),
+                    "claim": claim,
+                }
+            )
+
+    async def _close(self, turn: _Turn) -> None:
+        result = turn.result
+        assert result is not None
+        interruptions = [] if turn.cancelled or turn.error else list(result.interruptions)
+        pending = [
+            Pending(item.call_id or "", item.name or "", _parsed(item.arguments))
+            for item in interruptions
+        ]
+        for p in pending:
+            turn.asked[p.call_id] = self.clock()
+            await turn.channel.emit(await self._requested(turn, p))
+        await turn.channel.emit(
+            {
+                **self._base(turn, ev.USAGE),
+                "summary": ev.usage_text(
+                    turn.started_calls,
+                    sum(c["input_tokens"] for c in turn.calls),
+                    sum(c["output_tokens"] for c in turn.calls),
+                ),
+                "calls_started": turn.started_calls,
+                "calls": turn.calls,
+                "input_tokens": sum(c["input_tokens"] for c in turn.calls),
+                "output_tokens": sum(c["output_tokens"] for c in turn.calls),
+            }
         )
+        if turn.cancelled:
+            status = "cancelled"
+        elif turn.error is not None:
+            status = "failed"
+        elif pending:
+            status = "waiting_approval"
+        else:
+            status = "done"
+        finished = {**self._base(turn, ev.TURN_FINISHED), "summary": ev.FINISHED[status]}
+        finished["status"] = status
+        if turn.error is not None and not turn.cancelled:
+            finished["error"] = type(turn.error).__name__
+        await turn.channel.emit(finished)
+        state = None
+        if pending:
+            state = json.dumps(
+                {"sdk": result.to_state().to_string(), "turn_id": turn.id, "asked": turn.asked}
+            )
+        output = result.final_output if status == "done" else None
+        turn.outcome = Outcome(
+            output=None if output is None else str(output),
+            pending=pending,
+            state=state,
+            status=status,
+        )
+
+    async def _requested(self, turn: _Turn, pending: Pending) -> AgentEvent:
+        spec = self.specs.get(pending.tool)
+        title = ev.title_of(spec.title if spec else None, pending.tool, pending.arguments)
+        event = {
+            **self._base(turn, ev.APPROVAL_REQUESTED),
+            "summary": f"Cần bạn duyệt: {title}.",
+            "call_id": pending.call_id,
+            "tool": pending.tool,
+            "arguments": pending.arguments,
+            "labels": spec.labels.as_dict() if spec else None,
+        }
+        if self.mode == Mode.GUIDED:
+            event["summary"] += f" {ev.PREDICTION_QUESTION}"
+            event["question"] = ev.PREDICTION_QUESTION
+        if spec is not None and spec.preview is not None:
+            event["preview"] = await self._preview(spec, pending.arguments)
+        return event
+
+    async def _preview(self, spec: ToolSpec, arguments: Any) -> Any:
+        """The expected impact, through ``Disclosure`` like any result the researcher's agent
+        could relay; None when it cannot be shown."""
+        try:
+            schema = function_schema(spec.preview, name_override=spec.name)
+            parsed = schema.params_pydantic_model.model_validate(arguments or {})
+            args, kwargs = schema.to_call_args(parsed)
+            raw = await _settled(spec.preview(*args, **kwargs))
+            allowed = spec.words | _strings(parsed.model_dump(mode="json"))
+            return self.disclosure.check(raw, allowed=allowed)
+        except Exception:
+            return None
+
+    async def _decided(
+        self,
+        turn: _Turn,
+        item: Any,
+        decision: str,
+        predictions: Mapping[str, str],
+        now: float,
+        asked: Mapping[str, float],
+    ) -> None:
+        spec = self.specs.get(item.name or "")
+        title = ev.title_of(spec.title if spec else None, item.name or "", _parsed(item.arguments))
+        elapsed = None if item.call_id not in asked else max(0.0, now - asked[item.call_id])
+        verb = "duyệt" if decision == "approved" else "từ chối"
+        event = {
+            **self._base(turn, ev.APPROVAL_DECIDED),
+            "summary": f"Bạn đã {verb}: {title}.",
+            "call_id": item.call_id,
+            "tool": item.name,
+            "decision": decision,
+            "elapsed_ms": None if elapsed is None else round(elapsed * 1000),
+        }
+        if predictions.get(item.call_id):
+            event["prediction"] = predictions[item.call_id]
+        await turn.channel.emit(event)
+        if decision == "approved" and elapsed is not None and elapsed < self.fast_approval_seconds:
+            await turn.channel.emit(
+                {
+                    **self._base(turn, ev.FAST_APPROVAL),
+                    "summary": ev.fast_approval_text(elapsed),
+                    "call_id": item.call_id,
+                    "elapsed_ms": round(elapsed * 1000),
+                    "threshold_ms": round(self.fast_approval_seconds * 1000),
+                }
+            )
+
+    # --- the tools ---------------------------------------------------------------------
+
+    async def _evidenced(self, spec: ToolSpec, params: Mapping[str, Any]) -> list[str] | None:
+        """The Finding ids of a value change when the Study Record confirms every one: each is a
+        Finding based on the current version of the object the call changes. None otherwise."""
+        lookup = getattr(self.record, "lookup", None)
+        ids = params.get(EVIDENCE)
+        target_id = params.get(spec.target) if spec.target else None
+        if lookup is None or not isinstance(target_id, str) or not isinstance(ids, list) or not ids:
+            return None
+        if not all(isinstance(i, str) for i in ids):
+            return None
+        target = await _settled(lookup(target_id))
+        if not target:
+            return None
+        for finding_id in ids:
+            finding = await _settled(lookup(finding_id))
+            if not finding or finding.get("kind") != "finding":
+                return None
+            if not any(
+                ref.get("id") == target_id and ref.get("version") == target.get("version")
+                for ref in finding.get("based_on") or []
+            ):
+                return None
+        return list(ids)
 
     def _guarded(self, spec: ToolSpec) -> FunctionTool:
         schema = function_schema(spec.fn, name_override=spec.name)
         labels = spec.labels
 
         async def ask_researcher(
-            _ctx: RunContextWrapper[Any], _params: dict[str, Any], _id: str
+            _ctx: RunContextWrapper[Any], params: dict[str, Any], call_id: str
         ) -> bool:
-            return needs_approval(labels)
+            evidence = None
+            if self.mode == Mode.AUTO and labels.changes_data == Change.VALUE:
+                evidence = await self._evidenced(spec, params or {})
+            if evidence is not None and self._turn is not None:
+                self._turn.evidence[call_id] = evidence
+            return needs_approval(labels, self.mode, evidenced=evidence is not None)
 
         async def invoke(ctx: ToolContext[Any], arguments: str) -> str:
-            entry: dict[str, Any] = {
-                "kind": "tool",
-                "name": spec.name,
-                "call_id": ctx.tool_call_id,
-                "labels": labels.names(),
-                "arguments": _parsed(arguments),
-            }
-            if labels.reads_outcome and not self.seal.decided():
-                return self._sent(entry, "refused", REFUSED_UNSEALED)
-            try:
-                parsed = schema.params_pydantic_model.model_validate_json(arguments or "{}")
-                args, kwargs = schema.to_call_args(parsed)
-            except Exception as exc:
-                return self._sent(
-                    entry, "invalid_arguments", f"invalid arguments ({type(exc).__name__})"
-                )
-            if labels.reads_outcome:
-                self.record.append(
-                    {
-                        "kind": "look",
-                        "tool": spec.name,
-                        "call_id": ctx.tool_call_id,
-                        "arguments": entry["arguments"],
-                    }
-                )
-            try:
-                if inspect.iscoroutinefunction(spec.fn):
-                    raw = await spec.fn(*args, **kwargs)
-                else:
-                    raw = await asyncio.to_thread(spec.fn, *args, **kwargs)
-            except Exception as exc:
-                # the message of an exception may quote data: only its type reaches the model
-                return self._sent(entry, "failed", f"the tool failed ({type(exc).__name__})")
-            # the model may echo its own validated arguments (a key the tool does not take is
-            # dropped by the validation) and the words the tool declares
-            allowed = spec.words | _strings(parsed.model_dump(mode="json"))
-            try:
-                entry["result_sha256"] = digest(raw)
-                text = json.dumps(self.disclosure.check(raw, allowed=allowed), ensure_ascii=False)
-            except Withheld as withheld:
-                return self._sent(entry, "withheld", f"withheld: {withheld.reason}")
-            except Exception as exc:
-                # a result that cannot be hashed or checked is withheld, and the call still recorded
-                entry.setdefault("result_sha256", None)
-                return self._sent(
-                    entry,
-                    "withheld",
-                    f"withheld: the result could not be checked ({type(exc).__name__})",
-                )
-            return self._sent(entry, "ran", text)
+            turn = self._turn
+            if turn is None or turn.cancelled:
+                return CANCELLED
+            task = asyncio.ensure_future(
+                self._call(spec, schema, turn, ctx.tool_call_id, arguments)
+            )
+            turn.inflight.add(task)
+            task.add_done_callback(turn.inflight.discard)
+            # a cancelled turn lets the call finish (and drops its result), never cuts it short
+            return await asyncio.shield(task)
 
         return FunctionTool(
             name=spec.name,
@@ -323,6 +752,106 @@ class Runtime:
             needs_approval=ask_researcher,
         )
 
-    def _sent(self, entry: dict[str, Any], status: str, text: str) -> str:
-        self.record.append({**entry, "status": status, "sent_sha256": digest(text)})
-        return text
+    async def _call(
+        self, spec: ToolSpec, schema: Any, turn: _Turn, call_id: str, arguments: str
+    ) -> str:
+        labels = spec.labels
+        given = _parsed(arguments)
+        title = ev.title_of(spec.title, spec.name, given)
+        started = time.monotonic()
+        call = {"tool": spec.name, "call_id": call_id}
+        opening = {
+            **self._base(turn, ev.TOOL_STARTED),
+            **call,
+            "summary": f"Bắt đầu: {title}.",
+            "labels": labels.as_dict(),
+            "arguments": given,
+        }
+        if call_id in turn.evidence:
+            opening["evidence"] = turn.evidence[call_id]
+        await turn.channel.emit(opening)
+
+        async def finish(
+            status: str,
+            text: str,
+            *,
+            refs: Iterable[Mapping[str, Any]] = (),
+            extra: Mapping[str, Any] | None = None,
+        ) -> str:
+            duration = round((time.monotonic() - started) * 1000)
+            discarded = turn.cancelled
+            event = {
+                **self._base(turn, ev.TOOL_FINISHED),
+                **call,
+                "summary": ev.tool_finished_text(title, status, duration, discarded),
+                "status": status,
+                "duration_ms": duration,
+                "sent_sha256": digest(text),
+                "refs": _refs(refs),
+                **(extra or {}),
+            }
+            if discarded:
+                event["discarded"] = True
+            await turn.channel.emit(event)
+            return text
+
+        if labels.reads_outcome and not await _settled(self.seal.decided()):
+            await turn.channel.emit(
+                {**self._base(turn, ev.SEAL_BLOCKED), **call, "summary": ev.SEAL_BLOCKED_TEXT}
+            )
+            return await finish("refused", REFUSED_UNSEALED)
+        try:
+            parsed = schema.params_pydantic_model.model_validate_json(arguments or "{}")
+            args, kwargs = schema.to_call_args(parsed)
+        except Exception as exc:
+            return await finish(
+                "failed",
+                f"invalid arguments ({type(exc).__name__})",
+                extra={"reason": "invalid_arguments"},
+            )
+        if labels.reads_outcome:
+            await turn.channel.emit(
+                {**self._base(turn, ev.LOOK_RECORDED), **call, "summary": ev.LOOK_TEXT}
+            )
+        try:
+            if inspect.iscoroutinefunction(spec.fn):
+                raw = await spec.fn(*args, **kwargs)
+            else:
+                raw = await asyncio.to_thread(spec.fn, *args, **kwargs)
+        except Refused as refused:
+            return await finish("refused", f"refused: {refused.reason}")
+        except Exception as exc:
+            # the message of an exception may quote data: only its type reaches the model
+            return await finish("failed", f"the tool failed ({type(exc).__name__})")
+        refs: Sequence[Mapping[str, Any]] = ()
+        if isinstance(raw, Result):
+            raw, refs = raw.data, raw.refs
+        # the model may echo its own validated arguments (a key the tool does not take is
+        # dropped by the validation) and the words the tool declares
+        allowed = spec.words | _strings(parsed.model_dump(mode="json"))
+        result_sha256: str | None = None
+        try:
+            result_sha256 = digest(raw)
+            shown = self.disclosure.check(raw, allowed=allowed)
+            text = json.dumps(shown, ensure_ascii=False)
+        except Exception as exc:
+            reason = (
+                exc.reason
+                if isinstance(exc, Withheld)
+                else (f"the result could not be checked ({type(exc).__name__})")
+            )
+            await turn.channel.emit(
+                {**self._base(turn, ev.WITHHELD), **call, "summary": ev.WITHHELD_TEXT}
+            )
+            return await finish(
+                "withheld",
+                f"withheld: {reason}",
+                refs=refs,
+                extra={"result_sha256": result_sha256},
+            )
+        return await finish(
+            "ran",
+            text,
+            refs=refs,
+            extra={"result_sha256": result_sha256, "result": {"cells": _cells(shown)}},
+        )

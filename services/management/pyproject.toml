@@ -13,6 +13,8 @@ dependencies = [
     "google-cloud-bigquery>=3.30,<4",
     "httpx>=0.27,<1",
     "jsonschema>=4.23,<5",
+    # The agent core: a Workspace's agent turns and their integrity rules.
+    "logos-agent",
     "logos-connectors",
     "logos-contract",
     # The same split and table reading as the pipeline, so an exploration reads only its rows.
@@ -32,6 +34,7 @@ dependencies = [
 ]
 
 [tool.uv.sources]
+logos-agent = { workspace = true }
 logos-contract = { workspace = true }
 logos-connectors = { workspace = true }
 logos-tables = { workspace = true }
@@ -87,7 +90,7 @@ root_package = "management"
 name = "Feature layering"
 type = "layers"
 layers = [
-    "management.research | management.monitoring",
+    "management.research | management.monitoring | management.workspace",
     "management.datasets | management.runners",
     "management.connections",
     "management.projects",
@@ -125,6 +128,7 @@ source_modules = [
     "management.projects",
     "management.research",
     "management.runners",
+    "management.workspace",
 ]
 forbidden_modules = [
     "management.*.router",

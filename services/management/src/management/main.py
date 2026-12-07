@@ -114,6 +114,7 @@ from management.research.run_event_stream import RunEventHub
 from management.research.withdrawals import withdrawals_forever
 from management.research.writing_bank.client import build_writing_bank_client
 from management.runners.router import router as runners_router
+from management.workspace.router import router as workspaces_router
 
 logger = logging.getLogger("management.http")
 
@@ -180,6 +181,7 @@ v1_router.include_router(run_explorations_router)
 v1_router.include_router(run_ledger_router)
 v1_router.include_router(system_router)
 v1_router.include_router(model_gateway_router)
+v1_router.include_router(workspaces_router)
 
 
 AUTH_EVENT_BY_CODE = {

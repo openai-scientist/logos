@@ -1,0 +1,484 @@
+"""Objects of the Study Record: their shared life, the inputs that pin them, and what follows.
+
+Every object goes draft → proposed (with a preview of its impact) → approved or committed →
+superseded, or proposed → rejected. Nothing is overwritten: each step is a new record, and a step
+the life does not allow is refused. When a newer version of an object is approved or committed,
+the older ones are superseded, and every input pinned to an older version and every object built
+on one (and on those, down the graph) is marked stale in its own Workspace. Nothing re-runs.
+
+An external input is an object of the Workspace that pins it, labelled unverified; the label
+follows every object built on it.
+"""
+
+from collections.abc import Callable, Iterable, Mapping
+from datetime import UTC, datetime
+from typing import Any
+from uuid import UUID, uuid4
+
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from management.core.errors import APIError
+from management.workspace.models import StudyRecord, Workspace, WorkspaceInput
+from management.workspace.record import append_record
+
+EXTERNAL = "nguồn ngoài, chưa kiểm"
+OFFICIAL = ("approved", "committed")
+ALLOWED = {
+    None: {"draft", "proposed", "committed"},
+    "draft": {"proposed"},
+    "proposed": {"approved", "rejected"},
+    "approved": {"superseded"},
+    "committed": {"superseded"},
+}
+STATUS_TEXT = {
+    "draft": "nháp",
+    "proposed": "đề xuất",
+    "approved": "đã duyệt",
+    "committed": "đã cam kết",
+    "rejected": "bị từ chối",
+    "superseded": "bị thay thế",
+}
+REQUEST_KINDS = ("xin_du_lieu", "doi_pham_vi", "sai_lech_thiet_ke")
+REQUEST_NAMES = {
+    "xin_du_lieu": "xin dữ liệu",
+    "doi_pham_vi": "đổi phạm vi",
+    "sai_lech_thiet_ke": "sai lệch thiết kế",
+}
+
+# The impact of a request is the target stage's to tell: (target kind, request kind) → a
+# function of (target workspace, request payload) that returns the preview.
+ImpactPreview = Callable[[Workspace, Mapping[str, Any]], Mapping[str, Any]]
+IMPACT_PREVIEWS: dict[tuple[str, str], ImpactPreview] = {}
+
+
+def register_impact_preview(target_kind: str, request_kind: str, preview: ImpactPreview) -> None:
+    IMPACT_PREVIEWS[(target_kind, request_kind)] = preview
+
+
+def ref(kind: str | None, object_id: str, version: int | None) -> dict[str, Any]:
+    return {"kind": kind, "id": object_id, "version": version}
+
+
+async def creation(db: AsyncSession, study_id: UUID, object_id: str, version: int):
+    """The record that created ``object_id`` at ``version``, or None."""
+    return await db.scalar(
+        select(StudyRecord)
+        .where(
+            StudyRecord.study_id == study_id,
+            StudyRecord.object_id == object_id,
+            StudyRecord.version == version,
+        )
+        .order_by(StudyRecord.created_at.asc(), StudyRecord.seq.asc())
+        .limit(1)
+    )
+
+
+async def status_of(db: AsyncSession, study_id: UUID, object_id: str, version: int) -> str | None:
+    rows = await db.scalars(
+        select(StudyRecord.status)
+        .where(
+            StudyRecord.study_id == study_id,
+            StudyRecord.object_id == object_id,
+            StudyRecord.version == version,
+            StudyRecord.status.is_not(None),
+        )
+        .order_by(StudyRecord.created_at.asc(), StudyRecord.seq.asc())
+    )
+    statuses = list(rows)
+    return statuses[-1] if statuses else None
+
+
+async def latest_version(db: AsyncSession, study_id: UUID, object_id: str) -> int | None:
+    return await db.scalar(
+        select(func.max(StudyRecord.version)).where(
+            StudyRecord.study_id == study_id, StudyRecord.object_id == object_id
+        )
+    )
+
+
+async def lookup(db: AsyncSession, study_id: UUID, object_id: str) -> dict[str, Any] | None:
+    """The latest version of an object: its kind, version and ``based_on``."""
+    version = await latest_version(db, study_id, object_id)
+    if version is None:
+        return None
+    row = await creation(db, study_id, object_id, version)
+    return {
+        "id": object_id,
+        "kind": row.object_kind,
+        "version": version,
+        "based_on": row.based_on,
+        "workspace_id": str(row.workspace_id),
+        "labels": row.labels,
+    }
+
+
+async def _inherited_labels(
+    db: AsyncSession, study_id: UUID, based_on: Iterable[Mapping[str, Any]]
+) -> list[str]:
+    labels: set[str] = set()
+    for item in based_on:
+        if item.get("version") is None:
+            continue
+        row = await creation(db, study_id, str(item.get("id")), int(item["version"]))
+        if row is not None:
+            labels.update(row.labels)
+    return sorted(labels)
+
+
+async def create_object(
+    db: AsyncSession,
+    workspace: Workspace,
+    *,
+    object_kind: str,
+    data: Mapping[str, Any],
+    status: str,
+    actor_kind: str,
+    actor_user_id: UUID | None,
+    actor_label: str | None = None,
+    based_on: Iterable[Mapping[str, Any]] = (),
+    refs: Iterable[Mapping[str, Any]] = (),
+    labels: Iterable[str] = (),
+    object_id: str | None = None,
+    summary: str | None = None,
+) -> StudyRecord:
+    """A new object, or a new version of ``object_id``, in ``workspace``."""
+    if status not in ALLOWED[None]:
+        raise APIError(409, "LIFECYCLE_REFUSED", f"An object cannot start as {status}")
+    based_on = [dict(item) for item in based_on]
+    if object_id is None:
+        object_id, version = str(uuid4()), 1
+    else:
+        first = await creation(db, workspace.project_id, object_id, 1)
+        if first is None or first.workspace_id != workspace.id:
+            raise APIError(409, "LIFECYCLE_REFUSED", "Only its own Workspace versions an object")
+        version = (await latest_version(db, workspace.project_id, object_id) or 0) + 1
+    all_labels = sorted(
+        set(labels) | set(await _inherited_labels(db, workspace.project_id, based_on))
+    )
+    row = await append_record(
+        db,
+        workspace.id,
+        kind=f"object.{status}",
+        payload={
+            "summary": summary or f"Tạo {object_kind} phiên bản {version} ({STATUS_TEXT[status]}).",
+            "data": dict(data),
+        },
+        actor_kind=actor_kind,
+        actor_user_id=actor_user_id,
+        actor_label=actor_label,
+        refs=refs,
+        based_on=based_on,
+        labels=all_labels,
+        object_id=object_id,
+        object_kind=object_kind,
+        version=version,
+        status=status,
+    )
+    if status in OFFICIAL:
+        await _became_official(db, workspace.project_id, object_id, version, actor_user_id)
+    return row
+
+
+async def transition(
+    db: AsyncSession,
+    study_id: UUID,
+    object_id: str,
+    version: int,
+    to: str,
+    *,
+    actor_kind: str,
+    actor_user_id: UUID | None,
+    actor_label: str | None = None,
+    payload: Mapping[str, Any] | None = None,
+) -> StudyRecord:
+    """The next step of an object's life; any other step, such as overwriting an approved
+    object, is refused."""
+    row = await creation(db, study_id, object_id, version)
+    if row is None:
+        raise APIError(404, "NOT_FOUND", "Object was not found")
+    current = await status_of(db, study_id, object_id, version)
+    if to not in ALLOWED.get(current, set()):
+        raise APIError(
+            409,
+            "LIFECYCLE_REFUSED",
+            f"An object that is {current} cannot become {to}; nothing is overwritten",
+        )
+    step = await append_record(
+        db,
+        row.workspace_id,
+        kind=f"object.{to}",
+        payload={
+            "summary": f"{row.object_kind} phiên bản {version}: {STATUS_TEXT[to]}.",
+            **(payload or {}),
+        },
+        actor_kind=actor_kind,
+        actor_user_id=actor_user_id,
+        actor_label=actor_label,
+        refs=[ref(row.object_kind, object_id, version)],
+        object_id=object_id,
+        object_kind=row.object_kind,
+        version=version,
+        status=to,
+    )
+    if to in OFFICIAL:
+        await _became_official(db, study_id, object_id, version, actor_user_id)
+    return step
+
+
+async def _became_official(
+    db: AsyncSession, study_id: UUID, object_id: str, version: int, actor_user_id: UUID | None
+) -> None:
+    """Supersede the older official versions and mark what was built on them stale."""
+    newer = await creation(db, study_id, object_id, version)
+    new_ref = ref(newer.object_kind, object_id, version)
+    for older in range(1, version):
+        if await status_of(db, study_id, object_id, older) in OFFICIAL:
+            await transition(
+                db,
+                study_id,
+                object_id,
+                older,
+                "superseded",
+                actor_kind="user",
+                actor_user_id=actor_user_id,
+                payload={"by": new_ref},
+            )
+    pinned = await db.scalars(
+        select(WorkspaceInput).where(
+            WorkspaceInput.object_id == object_id,
+            WorkspaceInput.version < version,
+            WorkspaceInput.unpinned_at.is_(None),
+        )
+    )
+    for item in pinned:
+        old_ref = ref(newer.object_kind, object_id, item.version)
+        await append_record(
+            db,
+            item.workspace_id,
+            kind="input.stale",
+            payload={
+                "summary": (
+                    f"Đầu vào đã cũ: {newer.object_kind} có phiên bản {version}, Workspace "
+                    f"này vẫn dùng phiên bản {item.version}. Không có gì tự chạy lại."
+                ),
+                "input_id": str(item.id),
+                "by": new_ref,
+            },
+            actor_kind="user",
+            actor_user_id=actor_user_id,
+            refs=[old_ref, new_ref],
+        )
+    await _mark_stale(db, study_id, [(object_id, v) for v in range(1, version)], new_ref)
+
+
+async def _mark_stale(
+    db: AsyncSession, study_id: UUID, upstream: list[tuple[str, int]], cause: dict[str, Any]
+) -> None:
+    """Every object built on ``upstream``, and on those in turn, gets one stale record."""
+    built = list(
+        await db.scalars(
+            select(StudyRecord).where(
+                StudyRecord.study_id == study_id,
+                StudyRecord.object_id.is_not(None),
+                StudyRecord.kind.like("object.%"),
+            )
+        )
+    )
+    creations = [r for r in built if r.based_on]
+    seen: set[tuple[str, int]] = set()
+    frontier = set(upstream)
+    while frontier:
+        reached = set()
+        for row in creations:
+            key = (row.object_id, row.version)
+            if key in seen:
+                continue
+            if any((b.get("id"), b.get("version")) in frontier for b in row.based_on):
+                seen.add(key)
+                reached.add(key)
+                await append_record(
+                    db,
+                    row.workspace_id,
+                    kind="object.stale",
+                    payload={
+                        "summary": (
+                            f"{row.object_kind} phiên bản {row.version} đã cũ: nó dựa trên "
+                            "một phiên bản đã có bản mới hơn. Không có gì tự chạy lại."
+                        ),
+                        "by": cause,
+                    },
+                    actor_kind="user",
+                    actor_user_id=None,
+                    refs=[ref(row.object_kind, row.object_id, row.version), cause],
+                    object_id=row.object_id,
+                    object_kind=row.object_kind,
+                    version=row.version,
+                )
+        frontier = reached
+
+
+async def pin_input(
+    db: AsyncSession,
+    workspace: Workspace,
+    *,
+    actor_user_id: UUID,
+    object_id: str | None = None,
+    version: int | None = None,
+    external: Mapping[str, Any] | None = None,
+) -> WorkspaceInput:
+    """Pin one version of another Workspace's object, or an external source."""
+    if external is not None:
+        made = await create_object(
+            db,
+            workspace,
+            object_kind="external",
+            data=external,
+            status="committed",
+            actor_kind="user",
+            actor_user_id=actor_user_id,
+            labels=[EXTERNAL],
+            summary=f"Nguồn ngoài: {external.get('title') or external.get('source')} ({EXTERNAL}).",
+        )
+        object_id, version, source, object_kind = made.object_id, 1, None, "external"
+    else:
+        if object_id is None or version is None:
+            raise APIError(422, "INPUT_REQUIRED", "Pin an object and its version, or a source")
+        row = await creation(db, workspace.project_id, object_id, version)
+        if row is None:
+            raise APIError(404, "NOT_FOUND", "Object was not found in this Study")
+        if row.workspace_id == workspace.id:
+            raise APIError(422, "OWN_OBJECT", "A Workspace reads its own objects without pins")
+        source, object_kind = row.workspace_id, row.object_kind
+    item = WorkspaceInput(
+        id=uuid4(),
+        workspace_id=workspace.id,
+        object_id=object_id,
+        version=version,
+        source_workspace_id=source,
+        external=external is not None,
+        pinned_by=actor_user_id,
+    )
+    db.add(item)
+    await append_record(
+        db,
+        workspace.id,
+        kind="input.pinned",
+        payload={
+            "summary": f"Ghim đầu vào: {object_kind} phiên bản {version}.",
+            "input_id": str(item.id),
+            "source_workspace_id": None if source is None else str(source),
+        },
+        actor_kind="user",
+        actor_user_id=actor_user_id,
+        refs=[ref(object_kind, object_id, version)]
+        + ([] if source is None else [ref("workspace", str(source), None)]),
+    )
+    return item
+
+
+async def unpin_input(
+    db: AsyncSession, workspace: Workspace, input_id: UUID, *, actor_user_id: UUID
+) -> None:
+    item = await db.get(WorkspaceInput, input_id)
+    if item is None or item.workspace_id != workspace.id or item.unpinned_at is not None:
+        raise APIError(404, "NOT_FOUND", "Input was not found")
+    item.unpinned_at = datetime.now(UTC)
+    await append_record(
+        db,
+        workspace.id,
+        kind="input.unpinned",
+        payload={"summary": "Bỏ ghim một đầu vào.", "input_id": str(item.id)},
+        actor_kind="user",
+        actor_user_id=actor_user_id,
+        refs=[ref(None, item.object_id, item.version)],
+    )
+
+
+async def active_inputs(db: AsyncSession, workspace_id: UUID) -> list[WorkspaceInput]:
+    return list(
+        await db.scalars(
+            select(WorkspaceInput)
+            .where(
+                WorkspaceInput.workspace_id == workspace_id,
+                WorkspaceInput.unpinned_at.is_(None),
+            )
+            .order_by(WorkspaceInput.pinned_at.asc())
+        )
+    )
+
+
+async def create_request(
+    db: AsyncSession,
+    source: Workspace,
+    target: Workspace,
+    *,
+    kind: str,
+    message: str,
+    based_on: Iterable[Mapping[str, Any]],
+    actor_user_id: UUID,
+) -> StudyRecord:
+    """A request back up the chain: proposed in the target's stream with the target's preview of
+    its impact, and noted in the source's stream."""
+    if source.project_id != target.project_id or source.id == target.id:
+        raise APIError(422, "INVALID_TARGET", "A request goes to another Workspace of the Study")
+    body = {"message": message, "from_workspace_id": str(source.id)}
+    preview_fn = IMPACT_PREVIEWS.get((target.kind, kind))
+    preview = (
+        dict(preview_fn(target, body))
+        if preview_fn
+        else {
+            "available": False,
+            "summary": "Workspace đích chưa có xem trước tác động cho loại yêu cầu này.",
+        }
+    )
+    made = await create_object(
+        db,
+        target,
+        object_kind=kind,
+        data={**body, "preview": preview},
+        status="proposed",
+        actor_kind="user",
+        actor_user_id=actor_user_id,
+        based_on=based_on,
+        refs=[ref("workspace", str(source.id), None)],
+        summary=f"Yêu cầu {REQUEST_NAMES[kind]} từ Workspace {source.name}: {message}",
+    )
+    await append_record(
+        db,
+        source.id,
+        kind="request.sent",
+        payload={"summary": f"Đã gửi yêu cầu {REQUEST_NAMES[kind]} tới Workspace {target.name}."},
+        actor_kind="user",
+        actor_user_id=actor_user_id,
+        refs=[ref(kind, made.object_id, 1), ref("workspace", str(target.id), None)],
+    )
+    return made
+
+
+async def decide_request(
+    db: AsyncSession, target: Workspace, object_id: str, *, approve: bool, actor_user_id: UUID
+) -> StudyRecord:
+    row = await creation(db, target.project_id, object_id, 1)
+    if row is None or row.workspace_id != target.id or row.object_kind not in REQUEST_KINDS:
+        raise APIError(404, "NOT_FOUND", "Request was not found")
+    status = "approved" if approve else "rejected"
+    step = await transition(
+        db, target.project_id, object_id, 1, status, actor_kind="user", actor_user_id=actor_user_id
+    )
+    source_id = row.payload.get("data", {}).get("from_workspace_id")
+    if source_id:
+        await append_record(
+            db,
+            UUID(source_id),
+            kind="request.decided",
+            payload={
+                "summary": f"Yêu cầu {REQUEST_NAMES[row.object_kind]} gửi Workspace "
+                f"{target.name} {STATUS_TEXT[status]}.",
+                "status": status,
+            },
+            actor_kind="user",
+            actor_user_id=actor_user_id,
+            refs=[ref(row.object_kind, object_id, 1), ref("workspace", str(target.id), None)],
+        )
+    return step

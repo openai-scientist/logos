@@ -1776,36 +1776,14 @@ name = "logos-eval"
 version = "0.1.0"
 source = { editable = "eval" }
 dependencies = [
-    { name = "httpx" },
-    { name = "logos-analysis" },
-    { name = "logos-contract" },
-    { name = "logos-dataset" },
-    { name = "logos-engine" },
-    { name = "logos-execution" },
-    { name = "logos-experiment-design" },
-    { name = "logos-hypothesis" },
-    { name = "logos-runner" },
-    { name = "logos-writing" },
-    { name = "pandas" },
-    { name = "pydantic" },
-    { name = "pyyaml" },
+    { name = "joblib" },
+    { name = "numpy" },
 ]
 
 [package.metadata]
 requires-dist = [
-    { name = "httpx", specifier = ">=0.27" },
-    { name = "logos-analysis", editable = "packages/analysis" },
-    { name = "logos-contract", editable = "packages/contract" },
-    { name = "logos-dataset", editable = "stages/dataset" },
-    { name = "logos-engine", editable = "packages/engine" },
-    { name = "logos-execution", editable = "stages/execution" },
-    { name = "logos-experiment-design", editable = "stages/experiment-design" },
-    { name = "logos-hypothesis", editable = "stages/hypothesis" },
-    { name = "logos-runner", editable = "services/runner" },
-    { name = "logos-writing", editable = "stages/writing" },
-    { name = "pandas", specifier = ">=2.2" },
-    { name = "pydantic", specifier = ">=2.6,<3" },
-    { name = "pyyaml", specifier = ">=6" },
+    { name = "joblib", specifier = ">=1.6,<2" },
+    { name = "numpy", specifier = ">=2" },
 ]
 
 [[package]]
@@ -1874,6 +1852,8 @@ dependencies = [
 [package.dev-dependencies]
 dev = [
     { name = "jsonschema" },
+    { name = "logos-dataset" },
+    { name = "logos-hypothesis" },
     { name = "logos-runner" },
     { name = "pytest" },
     { name = "pytest-asyncio" },
@@ -1896,6 +1876,8 @@ requires-dist = [
 [package.metadata.requires-dev]
 dev = [
     { name = "jsonschema", specifier = ">=4" },
+    { name = "logos-dataset", editable = "stages/dataset" },
+    { name = "logos-hypothesis", editable = "stages/hypothesis" },
     { name = "logos-runner", editable = "services/runner" },
     { name = "pytest", specifier = ">=8" },
     { name = "pytest-asyncio", specifier = ">=0.24,<2" },
@@ -2186,6 +2168,7 @@ dependencies = [
     { name = "google-cloud-bigquery" },
     { name = "httpx" },
     { name = "jsonschema" },
+    { name = "logos-agent" },
     { name = "logos-connectors" },
     { name = "logos-contract" },
     { name = "logos-tables" },
@@ -2221,6 +2204,7 @@ requires-dist = [
     { name = "google-cloud-bigquery", specifier = ">=3.30,<4" },
     { name = "httpx", specifier = ">=0.27,<1" },
     { name = "jsonschema", specifier = ">=4.23,<5" },
+    { name = "logos-agent", editable = "packages/agent" },
     { name = "logos-connectors", editable = "packages/connectors" },
     { name = "logos-contract", editable = "packages/contract" },
     { name = "logos-tables", editable = "packages/tables" },

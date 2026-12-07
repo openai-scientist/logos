@@ -75,13 +75,13 @@ async def test_an_outcome_tool_is_refused_before_the_seal_and_looks_once_after(m
     await rt.run("how often is the outcome positive?")
     assert ran == []
     assert sent_to_model(model, "early") == REFUSED_UNSEALED
-    assert record.of_kind("look") == []
+    assert record.of_type("rule.look_recorded") == []
 
     seal.decide()
     await rt.run("now, after the seal")
     assert ran == ["a"]
     assert json.loads(sent_to_model(model, "late")) == {"n": 40, "positive": 12}
-    looks = record.of_kind("look")
+    looks = record.of_type("rule.look_recorded")
     assert [(look["tool"], look["call_id"]) for look in looks] == [("outcome_rate", "late")]
 
 
@@ -118,11 +118,16 @@ async def test_a_data_change_waits_for_the_researcher_and_resumes_from_the_saved
 
     # a new runtime, as after a restart, goes on from the saved state alone
     later = runtime(model, [drop_rows], record, seal, mode)
-    done = await later.resume(waiting.state, **{decision: ["c1"]})
+    # guided mode asks for the researcher's prediction before an approval; it is recorded
+    done = await later.resume(waiting.state, **{decision: ["c1"]}, predictions={"c1": "12 rows go"})
     assert done.output == "ok" and done.pending == []
 
-    decisions = [(e["decision"], e["call_id"]) for e in record.of_kind("approval")]
-    tool_runs = [e for e in record.of_kind("tool") if e["status"] == "ran"]
+    decisions = [
+        ("asked" if e["type"] == "approval.requested" else e["decision"], e["call_id"])
+        for e in record.entries
+        if e["type"] in ("approval.requested", "approval.decided")
+    ]
+    tool_runs = [e for e in record.of_type("tool.finished") if e["status"] == "ran"]
     if decision == "approve":
         assert ran == ["age < 0"]
         assert decisions == [("asked", "c1"), ("approved", "c1")]
@@ -193,7 +198,7 @@ async def test_raw_rows_never_reach_the_model(mode, payload, expected, arguments
         assert received.startswith("withheld:")
     else:
         assert json.loads(received) == expected
-    (entry,) = record.of_kind("tool")  # the call is in the record, whatever its result
+    (entry,) = record.of_type("tool.finished")  # the call is in the record, whatever its result
     assert entry["status"] == ("withheld" if expected == "withheld" else "ran")
     # the record holds the model's own arguments, and nothing of the result
     kept = json.dumps([{k: v for k, v in e.items() if k != "arguments"} for e in record.entries])
@@ -218,6 +223,26 @@ def chat_completion(message: dict, usage: tuple[int, int]) -> dict:
     }
 
 
+def as_stream(completion: dict) -> bytes:
+    """A chat completion as the server-sent chunks 9Router sends when asked to stream."""
+    message = completion["choices"][0]["message"]
+    delta: dict = {"role": "assistant"}
+    if message.get("content"):
+        delta["content"] = message["content"]
+    if message.get("tool_calls"):
+        delta["tool_calls"] = [{"index": i, **call} for i, call in enumerate(message["tool_calls"])]
+    base = {k: completion[k] for k in ("id", "created", "model")}
+    base["object"] = "chat.completion.chunk"
+    finish = "tool_calls" if message.get("tool_calls") else "stop"
+    chunks = [
+        {**base, "choices": [{"index": 0, "delta": delta, "finish_reason": None}]},
+        {**base, "choices": [{"index": 0, "delta": {}, "finish_reason": finish}]},
+        {**base, "choices": [], "usage": completion["usage"]},
+    ]
+    frames = [f"data: {json.dumps(c)}\n\n" for c in chunks] + ["data: [DONE]\n\n"]
+    return "".join(frames).encode()
+
+
 async def test_the_record_holds_every_call_and_never_the_key(caplog):
     replies = [
         chat_completion(
@@ -240,7 +265,12 @@ async def test_the_record_holds_every_call_and_never_the_key(caplog):
 
     def router(request: httpx.Request) -> httpx.Response:
         seen_keys.append(request.headers["authorization"])
-        return httpx.Response(200, json=replies[len(seen_keys) - 1])
+        reply = replies[len(seen_keys) - 1]
+        if json.loads(request.content).get("stream"):  # the runtime streams every turn
+            return httpx.Response(
+                200, content=as_stream(reply), headers={"content-type": "text/event-stream"}
+            )
+        return httpx.Response(200, json=reply)
 
     config = AgentConfig(base_url="http://router.test/v1", model="router-model", api_key=API_KEY)
     model = build_model(
@@ -263,14 +293,16 @@ async def test_the_record_holds_every_call_and_never_the_key(caplog):
     assert out.output == "There are 50 rows."
     assert seen_keys == [f"Bearer {API_KEY}"] * 2  # the key did reach 9Router
 
-    models = record.of_kind("model")
+    (usage,) = record.of_type("usage")
+    models = usage["calls"]
     assert [(m["model"], m["input_tokens"], m["output_tokens"]) for m in models] == [
         ("router-model", 31, 9),
         ("router-model", 52, 6),
     ]
     assert models[0]["tool_calls"] == [{"name": "count_rows", "call_id": "t1"}]
-    (call,) = record.of_kind("tool")
-    assert (call["name"], call["arguments"], call["status"]) == (
+    (started,) = record.of_type("tool.started")
+    (call,) = record.of_type("tool.finished")
+    assert (call["tool"], started["arguments"], call["status"]) == (
         "count_rows",
         {"group": "a"},
         "ran",

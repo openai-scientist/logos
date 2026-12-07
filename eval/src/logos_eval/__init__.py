@@ -1,1 +1,1 @@
-"""Scored evaluation of the research stages."""
+"""The LOGOS benchmark: one package per level that is built."""
