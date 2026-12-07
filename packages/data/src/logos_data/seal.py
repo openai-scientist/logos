@@ -7,6 +7,17 @@ Five methods. ``none`` keeps every row for exploration and labels the study expl
 ``by_time`` keeps the latest times aside, never splitting one time between the parts.
 ``by_group`` keeps whole groups aside, so no group has rows on both sides.
 
+One seal per content: the same raw file, the same readable table, or the same rows in another
+order (``rows_sha256``) keep the seal first decided for them (``seal_of``), so reading the file
+again with its rows shuffled draws no new seal. A random seal over a table whose rows repeat a
+unit (``unit_candidates``) leaves rows of one unit on both sides: ``unit_limitation`` says so.
+
+With a categorical outcome the seal is stratified (``strata``): the method runs within each class
+of the outcome (for ``by_group``, the class most of a group's rows hold), so the confirmation part
+keeps the class shares, within rounding. Only the class of each row is read to place it; no value
+leaves. When a class has too few rows to put one on each side, the seal is not stratified and
+``strata_limitation`` gives the rows of each class on each side.
+
 A check that reads the outcome's values asks the gate for rows. With no seal the gate refuses,
 unless the Workspace chose to go without one (``allow_unsealed``): it then gives every row and still
 writes a ``Look``, whose ``seal`` is ``UNSEALED``, so the study can claim no more than exploration.
@@ -20,13 +31,17 @@ import hashlib
 import numpy as np
 import pandas as pd
 
-from logos_data.layers import frame_sha256
-from logos_data.objects import DatasetVersion, Look, Method, Seal
+from logos_data.layers import frame_sha256, rows_sha256
+from logos_data.objects import DatasetVersion, Finding, Limitation, Look, Method, Seal
 from logos_data.record import StudyRecord
 
 METHODS: tuple[Method, ...] = ("none", "random", "tail_by_order", "by_time", "by_group")
 #: The ``seal`` of a ``Look`` taken with no seal decided (the seal was skipped, not yet made).
 UNSEALED = "unsealed"
+#: The limitation of a random seal over rows that repeat a unit.
+UNITS_SPLIT = "random_seal_splits_units"
+#: The limitation of a seal that could not keep the outcome's class shares.
+NOT_STRATIFIED = "seal_not_stratified"
 
 
 class SealError(ValueError):
@@ -75,9 +90,45 @@ def orderable(values: pd.Series) -> bool:
     return True
 
 
+def _seals_content(seal: Seal, raw: str, tier1: str, rows: str) -> bool:
+    return (
+        seal.raw_sha256 == raw
+        or seal.tier1_sha256 == tier1
+        or (bool(seal.rows_sha256) and seal.rows_sha256 == rows)
+    )
+
+
+def seal_of(record: StudyRecord, version: DatasetVersion, frame: pd.DataFrame) -> Seal | None:
+    """The seal first decided for this content: the same raw file, readable table or rows."""
+    rows = rows_sha256(frame)
+    for s in record.items(Seal):
+        if _seals_content(s, version.raw_sha256, version.tier1_sha256, rows):  # type: ignore[arg-type]
+            return s  # type: ignore[return-value]
+    return None
+
+
+def unit_limitation(
+    seal: Seal, findings: list[Finding], version: DatasetVersion
+) -> Limitation | None:
+    """The limitation of a random seal over rows that repeat a unit: rows of one unit end on both
+    sides, so the confirmation part is not independent of the exploration part."""
+    units = sorted({f.columns[0] for f in findings if f.kind == "unit_candidate" and f.columns})
+    if seal.method != "random" or not units:
+        return None
+    return Limitation(
+        kind=UNITS_SPLIT,
+        text=(
+            f"a random seal over rows that repeat a unit ({', '.join(units)}): rows of one unit "
+            "are on both sides; seal by_group on the unit to confirm"
+        ),
+        columns=units,
+        based_on=[version.id, seal.id],
+    )
+
+
 def same_decision(a: Seal, b: Seal) -> bool:
     """Two seals of one content that keep the same rows aside."""
-    keys = ("method", "fraction", "columns", "seed", "exploration_digest")
+    keys = ("method", "fraction", "columns", "seed", "strata", "exploration_digest")
     return all(getattr(a, k) == getattr(b, k) for k in keys)
 
 
@@ -96,7 +147,72 @@ def group_codes(frame: pd.DataFrame, columns: list[str]) -> np.ndarray:
     return pd.DataFrame(keys).groupby(columns, sort=True, dropna=False).ngroup().to_numpy()
 
 
+def _classes(values: pd.Series) -> np.ndarray:
+    """The class of each row as text, an empty cell a class of its own."""
+    text = values.astype("string").str.strip()
+    return text.fillna("\x00missing").to_numpy(dtype=object)
+
+
 def confirmation_mask(
+    frame: pd.DataFrame,
+    method: Method,
+    fraction: float,
+    seed: int,
+    columns: list[str],
+    strata: str | None = None,
+) -> np.ndarray:
+    """True for each row kept aside for confirmation; with ``strata`` (a column of classes), the
+    method runs within each class so both parts keep the class shares. Raises ``SealError`` when
+    a class cannot have a row on each side."""
+    if strata is None or method == "none":
+        return _plain_mask(frame, method, fraction, seed, columns)
+    if strata not in frame.columns:
+        raise SealError(f"no column {strata}")
+    classes = _classes(frame[strata])
+    if method == "by_group":
+        # a group stays whole: it goes with the class most of its rows hold
+        codes = group_codes(frame, columns)
+        modal = pd.Series(classes).groupby(codes).agg(lambda v: v.value_counts().index[0])
+        classes = modal.to_numpy()[codes]
+    mask = np.zeros(len(frame), dtype=bool)
+    for i, level in enumerate(sorted(set(classes))):
+        rows = np.flatnonzero(classes == level)
+        part = frame.iloc[rows].reset_index(drop=True)
+        try:
+            mask[rows] = _plain_mask(part, method, fraction, seed + i, columns)
+        except SealError as error:
+            raise SealError(f"the class {level!r} cannot be split: {error}") from error
+    return mask
+
+
+def seal_mask(frame: pd.DataFrame, seal: Seal) -> np.ndarray:
+    """The confirmation rows of ``seal`` on ``frame``."""
+    return confirmation_mask(
+        frame, seal.method, seal.fraction, seal.seed, seal.columns, seal.strata
+    )
+
+
+def strata_limitation(
+    frame: pd.DataFrame, seal: Seal, outcome: str, version: DatasetVersion
+) -> Limitation:
+    """The limitation of a seal that could not keep the outcome's class shares: the rows of each
+    class on each side."""
+    confirm = seal_mask(frame, seal)
+    classes = pd.Series(_classes(frame[outcome]))
+    counts = {
+        str(level): (int((~confirm[rows]).sum()), int(confirm[rows].sum()))
+        for level, rows in classes.groupby(classes).indices.items()
+    }
+    shown = "; ".join(f"{k}: {e} exploration, {c} confirmation" for k, (e, c) in counts.items())
+    return Limitation(
+        kind=NOT_STRATIFIED,
+        text=f"a class of {outcome} has too few rows to keep its share on both sides ({shown})",
+        columns=[outcome],
+        based_on=[version.id, seal.id],
+    )
+
+
+def _plain_mask(
     frame: pd.DataFrame, method: Method, fraction: float, seed: int, columns: list[str]
 ) -> np.ndarray:
     """True for each row kept aside for confirmation."""
@@ -152,14 +268,23 @@ def decide(
     method: Method,
     fraction: float = 0.0,
     columns: list[str] | None = None,
+    strata: str | None = None,
 ) -> Seal:
-    """The seal of ``method`` over the table of ``version``."""
+    """The seal of ``method`` over the table of ``version``, stratified by the classes of
+    ``strata`` when every class can have a row on each side (``Seal.strata`` says whether)."""
     if method not in METHODS:
         raise SealError(f"unknown method {method}")
     fraction = 0.0 if method == "none" else fraction
     columns = [] if method in ("none", "random") else list(columns or [])
     seed = seed_of(version.raw_sha256)
-    confirm = confirmation_mask(frame, method, fraction, seed, columns)
+    strata = None if method == "none" else strata
+    try:
+        confirm = confirmation_mask(frame, method, fraction, seed, columns, strata)
+    except SealError:
+        if strata is None:
+            raise
+        strata = None  # a class too small: not stratified, a limitation says so
+        confirm = confirmation_mask(frame, method, fraction, seed, columns)
     positions = np.arange(len(frame))
     return Seal(
         method=method,
@@ -167,6 +292,7 @@ def decide(
         columns=columns,
         raw_sha256=version.raw_sha256,
         tier1_sha256=version.tier1_sha256,
+        rows_sha256=rows_sha256(frame),
         seed=seed,
         rows=len(frame),
         exploration_rows=int((~confirm).sum()),
@@ -174,6 +300,7 @@ def decide(
         exploration_digest=rows_digest(positions[~confirm]),
         confirmation_digest=rows_digest(positions[confirm]),
         label="exploratory" if method == "none" else "confirmatory",
+        strata=strata,
         based_on=[version.id],
     )
 
@@ -227,13 +354,13 @@ class SealGate:
         recorded = [
             r
             for r in self.record.items(Seal)
-            if r.raw_sha256 == s.raw_sha256 or r.tier1_sha256 == s.tier1_sha256  # type: ignore[attr-defined]
+            if _seals_content(r, s.raw_sha256, s.tier1_sha256, s.rows_sha256)  # type: ignore[arg-type]
         ]
         if not recorded or recorded[0].id != s.id:
             raise SealError("this seal is not the one the study record holds for this content")
         if frame_sha256(self.frame) != s.tier1_sha256:
             raise SealBroken("the table is not the content the seal was decided on")
-        confirm = confirmation_mask(self.frame, s.method, s.fraction, s.seed, s.columns)
+        confirm = seal_mask(self.frame, s)
         positions = np.flatnonzero(~confirm)
         digest = rows_digest(positions)
         if len(self.frame) != s.rows or digest != s.exploration_digest:

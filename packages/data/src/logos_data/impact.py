@@ -21,7 +21,7 @@ from logos_data.params import Params
 from logos_data.profile import profile
 from logos_data.record import MemoryRecord
 from logos_data.seal import SealGate
-from logos_data.steps import same_cells
+from logos_data.steps import flag_columns, same_cells
 
 TOP_LEVELS = 5
 
@@ -34,8 +34,10 @@ def findings_of(
     p: Params,
 ) -> list[Finding]:
     """The suite's findings over ``frame`` (a layer 2 of ``version``, or a part of it), without
-    the checks that read the outcome. The rows are renumbered: no check reads their identity."""
+    the checks that read the outcome. The rows are renumbered: no check reads their identity. The
+    flags ``to_missing`` wrote are left out: each repeats the finding its step answered."""
     frame = frame.reset_index(drop=True)
+    frame = frame.drop(columns=sorted(flag_columns(frame.columns)))
     table = Readable(
         frame,
         readable.reader,

@@ -29,7 +29,7 @@ CATALOGUE: dict[str, tuple[str, tuple[str, ...]]] = {
     "unit_errors": ("Sai đơn vị", ()),
     "label_errors": ("Nhãn sai", ("label_issues",)),
     "careless_responding": ("Cẩu thả trong khảo sát", ("careless",)),
-    "leakage": ("Rò rỉ", ()),
+    "leakage": ("Rò rỉ", ("leakage",)),
     "temporal_drift": ("Trôi theo thời gian", ("drift", "change_points")),
     "sorted_by_outcome": ("File sắp theo outcome", ("sorted_by_outcome",)),
     "inconsistency": ("Mâu thuẫn giữa các cột", ("cross_rules",)),
@@ -68,6 +68,18 @@ def _check_state(check: str, findings: list[Finding], ran: set[str]) -> tuple[St
     return "unchecked", ["not_run"]
 
 
+def not_considered(findings: list[Finding]) -> list[str]:
+    """The columns a check of the relation to the outcome left out, with the reason."""
+    out: list[str] = []
+    for f in findings:
+        if f.kind in ("noise_reference", "leakage_reference"):
+            for entry in f.statistics.get("skipped", []):
+                name = f"{entry['column']} ({entry['reason']})"
+                if name not in out:
+                    out.append(name)
+    return out
+
+
 def suite_checks() -> set[str]:
     return {c for c in CHECKS if c not in ON_REQUEST}
 
@@ -92,7 +104,12 @@ def coverage(
             entry.update(state="unchecked", reasons=["no_check_in_suite"])
             entries.append(entry)
             continue
-        if outcome is None and kind in ("label_errors", "class_imbalance", "sorted_by_outcome"):
+        if outcome is None and kind in (
+            "label_errors",
+            "class_imbalance",
+            "sorted_by_outcome",
+            "leakage",
+        ):
             entry.update(state="not_applicable", reasons=["no_outcome"])
             entries.append(entry)
             continue
@@ -109,6 +126,10 @@ def coverage(
             reasons = sorted({r for _, rs in states.values() for r in rs})
             entry.update(state="unchecked", reasons=reasons)
         entries.append(entry)
+    left_out = not_considered(findings)
+    for entry in entries:
+        if entry["kind"] == "leakage" and left_out:
+            entry["not_considered"] = {"n": len(left_out), "columns": left_out}
     return Coverage(
         target=target, suite_version=suite_version, entries=entries, based_on=based_on or [target]
     )

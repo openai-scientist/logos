@@ -1,4 +1,4 @@
-"""Phase 7: whether a clean version is clean, by the five conditions code can check.
+"""Phase 7: whether a clean version is clean, by the four conditions code can check.
 
 1. ``findings``: every finding of the data version has a treatment: fixed by a step of the
    recipe (the step answers it and the suite run on layer 2 no longer finds it), kept as a
@@ -7,9 +7,8 @@
    suite run on layer 2 cannot see (it reads the outcome, or the agent added it): it is not
    checked again, and listed as a limitation.
 2. ``steps``: every step of the recipe keeps the outcome rule, and passed the row-locality test,
-   or (adding or dropping rows) was measured by its effect, or learns from the data and was
-   approved by a person (an ``agent:`` reviewer is no person); the label lists the steps that
-   learn from the data.
+   or (adding or dropping rows) was measured by its effect. A step that learns from the data
+   fails, whoever approved it: layer 2 learns no parameter, such a step is fitted in the fold.
 3. ``rebuild``: layer 2 built again in a new process from layer 0 and the recipe has the hash
    recorded, and the recipe has the hash recorded. A recipe with a step written as code is built
    again by running that code again in the sandbox, never from what a run kept; such a step only
@@ -17,9 +16,14 @@
 4. ``rerun``: the suite run again on layer 2 finds nothing new that is not handled. A finding a
    step answered and layer 2 still shows is new too. A new finding is recorded; once classified
    or rejected it is handled.
-5. ``coverage``: the coverage card gives every kind of error of the catalogue a state.
 
-The label says "Sạch vN theo bộ kiểm tra X, còn K giới hạn", K being the unknown findings plus the
+A finding is fixed only when a step names it (its ``findings``): a finding that is gone from layer
+2 because rows or columns went, with no step naming it, keeps its status. The ``steps`` condition
+gives, for each step, the rows it dropped, the cells it changed and the columns it dropped and
+added, and the label gives the totals.
+
+The coverage card is no condition: every kind of error it does not check is a limitation. The
+label says "Sạch vN theo bộ kiểm tra X, còn K giới hạn", K being the unknown findings plus the
 kinds of error not checked; or which conditions do not hold. Findings that relate a column to the
 outcome are hypotheses for phase 6, not problems of the data, and are no limitation."""
 
@@ -27,14 +31,22 @@ from __future__ import annotations
 
 from typing import Any
 
-from logos_data.cleaning import LEARNS, Cleaning, current, describe
+from logos_data.cleaning import Cleaning, current
 from logos_data.coverage import unchecked
 from logos_data.findings import CLEAR, SKIPPED
-from logos_data.impact import findings_of, signature
+from logos_data.impact import findings_of, frame_change, signature
 from logos_data.layers import frame_sha256
 from logos_data.objects import CleanVersion, Finding, Step, Verification
 from logos_data.rebuild import RebuildError, readable_from_bytes, rebuild_elsewhere, recipe_sha256
-from logos_data.steps import CODE, StepRefused, apply_recipe, fresh, outcome_rule
+from logos_data.steps import (
+    CATALOGUE,
+    CODE,
+    StepRefused,
+    apply_recipe,
+    apply_step,
+    fresh,
+    outcome_rule,
+)
 
 CODE_LIMITATION = "code_step_rebuild_only"
 CODE_LIMITATION_TEXT = (
@@ -43,14 +55,19 @@ CODE_LIMITATION_TEXT = (
 )
 
 #: Kinds that describe the outcome or a relation with it: read in phase 6, never a limitation.
-INFORMATIONAL = ("outcome_profile", "noise_reference", "outcome_association")
+INFORMATIONAL = (
+    "outcome_profile",
+    "noise_reference",
+    "outcome_association",
+    "leakage_signal",
+    "leakage_reference",
+)
 
 NAMES = {
     "findings": "mọi phát hiện đã có xử lý",
-    "steps": "mọi bước học từ dữ liệu đã có người duyệt, không bước nào chạm quan hệ với outcome",
+    "steps": "không bước nào học từ dữ liệu hay chạm quan hệ với outcome",
     "rebuild": "dựng lại được từ gốc và công thức",
     "rerun": "chạy lại bộ kiểm tra không ra phát hiện mới chưa xử lý",
-    "coverage": "phiếu phủ ghi rõ loại lỗi chưa kiểm",
 }
 
 
@@ -106,36 +123,59 @@ def _treatments(
 
 
 def _steps(cleaning: Cleaning, version: CleanVersion) -> dict[str, Any]:
-    failing, learning = [], []
+    failing = []
     for entry in version.recipe:
         step = next(s for s in cleaning.record.items(Step) if s.id == entry["step"])
         local = step.locality.get("local")  # type: ignore[attr-defined]
-        learns = local is False and step.locality.get("label") == LEARNS  # type: ignore[attr-defined]
-        reviewer = step.reviewer or ""  # type: ignore[attr-defined]
-        reviewed = bool(reviewer) and not reviewer.startswith("agent:")
-        ok = local is True or (local is None and step.step_class == "rows") or (learns and reviewed)  # type: ignore[attr-defined]
         try:
             outcome_rule(step.kind, step.columns, step.params, version.outcome, step.derived_from)  # type: ignore[attr-defined]
         except StepRefused as refused:
             failing.append({"step": step.id, "reason": refused.reason})
             continue
-        if not ok:
-            failing.append({"step": step.id, "reason": "no_locality_pass_or_review"})
-        if learns:
-            learning.append(
-                {
-                    "step": step.id,
-                    "described": describe(entry),
-                    "learned_from": step.locality.get("learned_from"),  # type: ignore[attr-defined]
-                    "reviewer": step.reviewer,  # type: ignore[attr-defined]
-                }
-            )
+        if step.kind in CATALOGUE and CATALOGUE[step.kind].learns:  # type: ignore[attr-defined]
+            failing.append({"step": step.id, "reason": "learns_from_the_data"})
+        elif not (local is True or (local is None and step.step_class == "rows")):  # type: ignore[attr-defined]
+            failing.append({"step": step.id, "reason": "no_locality_pass"})
     return {
         "holds": not failing,
         "failing": failing,
         "steps": len(version.recipe),
-        "learning": learning,
+        "changes": _changes(cleaning, version),
     }
+
+
+def _changes(cleaning: Cleaning, version: CleanVersion) -> list[dict[str, Any]]:
+    """What each step of the recipe changed, applied in turn to layer 1."""
+    out: list[dict[str, Any]] = []
+    frame = cleaning.frame
+    for entry in version.recipe:
+        try:
+            after = apply_step(frame, entry, version.outcome)
+        except StepRefused:
+            break  # the rebuild condition reports a step that cannot be applied
+        change = frame_change(frame, after, version.outcome)
+        out.append(
+            {
+                "step": entry["step"],
+                "kind": entry["kind"],
+                "rows_dropped": change["rows_dropped"],
+                "cells_changed": change["cells_changed"],
+                "columns_dropped": change["columns_removed"],
+                "columns_added": change["columns_added"],
+            }
+        )
+        frame = after
+    return out
+
+
+def _changed_text(changes: list[dict[str, Any]]) -> str:
+    rows = sum(c["rows_dropped"] for c in changes)
+    cells = sum(c["cells_changed"] for c in changes)
+    columns = sum(len(c["columns_dropped"]) for c in changes)
+    return (
+        f"changed: {rows} rows dropped, {cells} cells changed, {columns} columns dropped "
+        f"by {len(changes)} steps"
+    )
 
 
 def _rerun(
@@ -221,15 +261,6 @@ def verify(cleaning: Cleaning, version: CleanVersion) -> Verification:
     conditions.append({"name": "rerun", **rerun})
     card = cleaning.coverage()
     gaps = unchecked(card)
-    states = {e["kind"]: e["state"] for e in card.entries}
-    conditions.append(
-        {
-            "name": "coverage",
-            "holds": all(s in ("checked", "not_applicable", "unchecked") for s in states.values()),
-            "coverage": card.id,
-            "unchecked": [e["kind"] for e in gaps],
-        }
-    )
     limitations = [
         {
             "kind": "finding",
@@ -242,10 +273,17 @@ def verify(cleaning: Cleaning, version: CleanVersion) -> Verification:
         for f in [*unknown, *unseen]
     ] + [{"kind": "coverage", "error": e["kind"], "name": e["name"]} for e in gaps]
     limitations += [
-        {"kind": "limitation", "id": x.id, "limitation": x.kind, "text": x.text}
+        {
+            "kind": "limitation",
+            "id": x.id,
+            "limitation": x.kind,
+            "text": x.text,
+            "columns": list(x.columns),
+        }  # fmt: skip
         for x in cleaning.limitations()
     ]
     failing = [c["name"] for c in conditions if not c["holds"]]
+    changed = _changed_text(next(c for c in conditions if c["name"] == "steps")["changes"])
     if failing:
         label = f"Chưa sạch v{version.number}: chưa đạt " + "; ".join(
             f"{name} ({NAMES[name]})" for name in failing
@@ -255,11 +293,7 @@ def verify(cleaning: Cleaning, version: CleanVersion) -> Verification:
             f"Sạch v{version.number} theo bộ kiểm tra {version.suite_version}, "
             f"còn {len(limitations)} giới hạn"
         )
-        learning = next(c for c in conditions if c["name"] == "steps")["learning"]
-        if learning:
-            label += f"; {LEARNS}: " + ", ".join(
-                f"{x['described']} trên phần {x['learned_from']}" for x in learning
-            )
+    label += f"; {changed}"
     result = Verification(
         clean_version=version.id,
         conditions=conditions,

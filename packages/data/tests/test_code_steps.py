@@ -78,9 +78,11 @@ def test_a_step_that_learns_from_other_rows_is_labelled_and_hands_on_a_constrain
     with code_runner(FakeSandbox()):
         step = cleaning.propose_code(FILL, reason="centre", by="agent:assistant")
         assert step.locality["local"] is False
-        review = cleaning.approve(step.id, "ana")
-    assert review.step.locality["label"] == LEARNS
-    assert any(c.kind == "learn_in_fold" for c in record.items(Constraint))
+    # it never enters layer 2: handed on to be fitted in each fold, binding
+    assert step.state == "in_fold" and step.locality["label"] == LEARNS
+    assert step.id not in [e["step"] for e in cleaning.head().recipe]
+    (fold,) = [c for c in record.items(Constraint) if c.kind == "learn_in_fold"]
+    assert fold.value["binding"] is True and step.id in fold.based_on
 
 
 def test_without_a_sandbox_or_with_the_row_key_lost_the_step_is_refused(bank):

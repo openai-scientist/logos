@@ -110,7 +110,12 @@ def test_a_rejection_is_kept_at_once_restored_with_both_opinions_and_backs_no_st
     assert any(f.id == zeros.id and f.source == "library" for f in record.items(Finding))
     with pytest.raises(CleaningError, match="was rejected"):
         cleaning.propose(
-            "to_missing", ["previous"], {"values": [0]}, reason="r", by="ana", findings=[zeros.id]
+            "to_missing",
+            ["previous"],
+            {"values": [0], "reason": "not_applicable"},
+            reason="r",
+            by="ana",
+            findings=[zeros.id],
         )
     restored = cleaning.restore_finding(zeros.id, "zeros mean no contact", "user:ana")
     assert restored.source == "library" and rejected.id in restored.based_on

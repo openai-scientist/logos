@@ -28,7 +28,10 @@ from logos_data.study import check
 from logos_data.verify import INFORMATIONAL, verify
 from tests.bank_like import bank_like, checked_bank
 
-LABEL = re.compile(r"^Sạch v(\d+) theo bộ kiểm tra (\S+), còn (\d+) giới hạn$")
+LABEL = re.compile(
+    r"^Sạch v(\d+) theo bộ kiểm tra (\S+), còn (\d+) giới hạn; changed: \d+ rows dropped, "
+    r"\d+ cells changed, \d+ columns dropped by \d+ steps$"
+)
 
 
 def _finding(cleaning, kind, column):
@@ -38,8 +41,18 @@ def _finding(cleaning, kind, column):
 def _sample_steps(cleaning):
     """The steps of the spike's journey on Bank: unknown and 999 to missing, copies dropped."""
     for kind, columns, params, finding in (
-        ("to_missing", ["job", "education"], {"values": ["unknown"]}, ("missing_word", "job")),
-        ("to_missing", ["pdays"], {"values": [999]}, ("end_code", "pdays")),
+        (
+            "to_missing",
+            ["job", "education"],
+            {"values": ["unknown"], "reason": "not_applicable"},
+            ("missing_word", "job"),
+        ),
+        (
+            "to_missing",
+            ["pdays"],
+            {"values": [999], "reason": "not_applicable"},
+            ("end_code", "pdays"),
+        ),
         ("drop_duplicates", None, None, ("exact_duplicates", "age")),
     ):
         step = cleaning.propose(
@@ -74,7 +87,13 @@ def test_the_preview_counts_rows_cells_and_findings_on_the_exploration_rows(tmp_
     cleaning = Cleaning(record, next(iter(record.items(DatasetVersion))))
     explored = n - int(round(n * 0.2))
 
-    step = cleaning.propose("to_missing", ["city"], {"values": ["unknown"]}, reason="r", by="ana")
+    step = cleaning.propose(
+        "to_missing",
+        ["city"],
+        {"values": ["unknown"], "reason": "not_applicable"},
+        reason="r",
+        by="ana",
+    )
     seen = cleaning.preview(step.id)
     in_part = int((planted < explored).sum())
     assert seen["part"] == "exploration"
@@ -113,7 +132,11 @@ def test_two_answers_to_999_are_two_versions_that_compare_in_four_answers(tmp_pa
     cleaning = Cleaning(record, version)
     nines = _finding(cleaning, "end_code", "pdays")
     unknown = cleaning.propose(
-        "to_missing", ["job"], {"values": ["unknown"]}, reason="unknown is missing", by="ana"
+        "to_missing",
+        ["job"],
+        {"values": ["unknown"], "reason": "not_applicable"},
+        reason="unknown is missing",
+        by="ana",
     )
     cleaning.approve(unknown.id, "binh")
     branch = cleaning.branch(
@@ -122,7 +145,7 @@ def test_two_answers_to_999_are_two_versions_that_compare_in_four_answers(tmp_pa
     missing = cleaning.propose(
         "to_missing",
         ["pdays"],
-        {"values": [999]},
+        {"values": [999], "reason": "not_applicable"},
         reason="999 is a missing number of days",
         by="ana",
         findings=[nines],
@@ -145,7 +168,7 @@ def test_two_answers_to_999_are_two_versions_that_compare_in_four_answers(tmp_pa
 
     answer = cleaning.compare(a.id, b.id)
     assert answer["steps"] == {
-        "a": ['to_missing(pdays; {"values": [999]})'],
+        "a": ['to_missing(pdays; {"reason": "not_applicable", "values": [999]})'],
         "b": ['flag_value(pdays; {"flag": "never_contacted", "value": 999})'],
     }
     assert answer["impact"]["columns_added"] == ["never_contacted"]
@@ -171,8 +194,7 @@ def test_every_act_is_in_the_study_record_based_on_what_it_came_from(tmp_path):
     record, version = checked_bank(tmp_path)
     cleaning = Cleaning(record, version)
     _sample_steps(cleaning)
-    fill = cleaning.propose("fill_mean", ["pdays"], reason="r", by="ana")  # gaps after 999
-    cleaning.approve(fill.id, "binh")
+    cleaning.propose("fill_mean", ["pdays"], reason="r", by="ana")  # learns: in the fold
     no = cleaning.propose("clip", ["duration"], {"upper": 3000}, reason="r", by="ana")
     cleaning.reject(no.id, "binh", "no reason to cap")
     cleaning.branch("other", reason="r", by="ana")
@@ -181,11 +203,11 @@ def test_every_act_is_in_the_study_record_based_on_what_it_came_from(tmp_path):
     by_id = {s.id: s for s in steps}
     assert all(version.id in s.based_on for s in steps)
     for s in steps:
-        if s.state != "proposed":
+        if s.state not in ("proposed", "in_fold"):
             earlier = by_id[s.based_on[-1]]  # a review is based on the state before it
             assert earlier.state == "proposed" and earlier.kind == s.kind
             assert s.reviewer == "binh"
-    assert {s.state for s in steps} == {"proposed", "approved", "rejected"}
+    assert {s.state for s in steps} == {"proposed", "approved", "rejected", "in_fold"}
     assert any(s.state == "rejected" and s.review_reason == "no reason to cap" for s in steps)
     for s in steps:
         assert set(s.findings) <= set(s.based_on)
@@ -248,7 +270,7 @@ def test_a_clean_version_is_rebuilt_in_a_new_process_and_a_changed_byte_is_repor
     assert rebuild["holds"] and rebuild["rebuilt_sha256"] == head.tier2_sha256
 
     recipe = [dict(e, params=dict(e["params"])) for e in head.recipe]
-    recipe[1]["params"] = {"values": [998]}  # one byte: 999 becomes 998
+    recipe[1]["params"] = {"values": [998], "reason": "not_applicable"}  # one byte: 999 becomes 998
     tampered = head.model_copy(update={"recipe": recipe})
     result = verify(cleaning, tampered)
     rebuild = next(c for c in result.conditions if c["name"] == "rebuild")
@@ -287,7 +309,7 @@ def test_verify_on_bank_gives_its_label_with_unknown_findings_and_unchecked_kind
     assert int(match.group(3)) == len(left) + len(gaps)
     assert {x["id"] for x in result.limitations if x["kind"] == "finding"} == {f.id for f in left}
     assert result in list(record.items(Verification))
-    for name in ("findings", "steps", "rebuild", "rerun", "coverage"):
+    for name in ("findings", "steps", "rebuild", "rerun"):  # coverage gaps are limitations
         assert next(c for c in result.conditions if c["name"] == name)["holds"], name
 
 
@@ -299,24 +321,23 @@ def test_an_error_no_step_fixes_keeps_the_version_unclean(tmp_path):
     assert not result.clean and "findings" in result.label
 
 
-def test_the_clean_label_lists_the_steps_that_learn_from_the_data(tmp_path):
+def test_a_step_that_learns_from_the_data_stays_out_of_the_clean_version(tmp_path):
     record, version = checked_bank(tmp_path)
     cleaning = Cleaning(record, version)
     _sample_steps(cleaning)
     fill = cleaning.propose("fill_mean", ["pdays"], reason="fill the gaps", by="ana")
-    cleaning.approve(fill.id, "binh", "the design stage refits it in each fold")
+    assert fill.state == "in_fold"
     head = cleaning.head()
+    assert "fill_mean" not in [e["kind"] for e in head.recipe]
     first = verify(cleaning, head)
     (rerun,) = [c for c in first.conditions if c["name"] == "rerun"]
     for new in rerun["new_unhandled"]:
         cleaning.classify(new["id"], "signal", "a consequence of the recipe, kept", "ana")
     result = verify(cleaning, head)
     assert result.clean, result.label
-    head_part, learning = result.label.split("; ", 1)
-    assert LABEL.match(head_part)
-    assert learning == "học từ dữ liệu: fill_mean(pdays; {}) trên phần all"
+    assert LABEL.match(result.label) and "học từ dữ liệu" not in result.label
     (steps,) = [c for c in result.conditions if c["name"] == "steps"]
-    assert [x["reviewer"] for x in steps["learning"]] == ["binh"]
+    assert steps["holds"] and "learning" not in steps
 
 
 @pytest.mark.slow
@@ -329,9 +350,9 @@ def test_verify_on_the_real_bank_file(tmp_path):
         (
             "to_missing",
             ["job", "marital", "education", "default", "housing", "loan"],
-            {"values": ["unknown"]},
+            {"values": ["unknown"], "reason": "not_applicable"},
         ),
-        ("to_missing", ["pdays"], {"values": [999]}),
+        ("to_missing", ["pdays"], {"values": [999], "reason": "not_applicable"}),
         ("drop_duplicates", None, None),
     ):
         step = cleaning.propose(kind, columns, params, reason="journey", by="ana")
@@ -370,17 +391,21 @@ def test_a_step_that_claims_a_finding_it_leaves_in_place_does_not_fix_it(tmp_pat
     )
 
 
-def test_a_learning_step_an_agent_approved_has_no_person_as_its_reviewer(tmp_path):
+def test_a_learning_step_no_one_approves_into_layer_2(tmp_path):
     record, version = checked_bank(tmp_path)
     cleaning = Cleaning(record, version)
-    nines = cleaning.propose("to_missing", ["pdays"], {"values": [999]}, reason="r", by="ana")
+    nines = cleaning.propose(
+        "to_missing", ["pdays"], {"values": [999], "reason": "not_applicable"}, reason="r", by="ana"
+    )
     cleaning.approve(nines.id, "binh")
     fill = cleaning.propose("fill_mean", ["pdays"], reason="fill the gaps", by="agent:assistant")
-    learned = cleaning.approve(fill.id, "agent:assistant")
+    for reviewer in ("agent:assistant", "binh"):
+        with pytest.raises(CleaningError, match="in_fold"):
+            cleaning.approve(fill.id, reviewer, "approve it")
+    assert fill.id not in [e["step"] for e in cleaning.head().recipe]
     result = verify(cleaning, cleaning.head())
     (steps,) = [c for c in result.conditions if c["name"] == "steps"]
-    assert not steps["holds"] and not result.clean
-    assert {"step": learned.step.id, "reason": "no_locality_pass_or_review"} in steps["failing"]
+    assert steps["holds"] and steps["failing"] == []
 
 
 @pytest.mark.parametrize("source", ["wrong_labels", "agent"])
@@ -397,7 +422,8 @@ def test_a_finding_the_rerun_cannot_see_is_not_fixed_by_a_step_that_claims_it(tm
     step = cleaning.propose(
         "normalize_text", ["job"], reason="claims it", by="ana", findings=[claimed.id]
     )
-    cleaning.approve(step.id, "binh")
+    # proposed after the label check read the outcome: its review says why
+    cleaning.approve(step.id, "binh", "the text is normalised whatever the labels say")
     result = verify(cleaning, cleaning.head())
     (treated,) = [c for c in result.conditions if c["name"] == "findings"]
     assert treated["fixed"] == 0

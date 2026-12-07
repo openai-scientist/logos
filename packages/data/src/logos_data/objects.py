@@ -23,7 +23,9 @@ _LEGACY_RUN_STATUS: dict[str, tuple[str, str, str | None]] = {
     "timeout": ("failed", "withheld", "timeout"),
     "sandbox_unavailable": ("failed", "withheld", "sandbox_unavailable"),
 }
-StepState = Literal["proposed", "approved", "rejected", "superseded"]
+#: ``in_fold``: a step that learns from the data, never in layer 2, handed on as "learn inside
+#: the fold" instead.
+StepState = Literal["proposed", "approved", "rejected", "superseded", "in_fold"]
 StepClass = Literal["format", "value", "rows", "outcome"]
 Method = Literal["none", "random", "tail_by_order", "by_time", "by_group"]
 
@@ -128,9 +130,11 @@ class Seal(Stored):
     method: Method
     fraction: float = Field(ge=0, lt=1)
     columns: list[str] = []
-    # the content sealed: one seal per raw file and per readable table, whatever their name
+    # the content sealed: one seal per raw file and per readable table, whatever their name, and
+    # per set of rows whatever their order (``rows_sha256``, ``seal.rows_sha256``)
     raw_sha256: str
     tier1_sha256: str
+    rows_sha256: str = ""
     seed: int
     rows: int
     exploration_rows: int
@@ -138,6 +142,8 @@ class Seal(Stored):
     exploration_digest: str
     confirmation_digest: str
     label: Literal["confirmatory", "exploratory"]
+    # the categorical outcome whose class shares each part keeps (``seal.confirmation_mask``)
+    strata: str | None = None
 
 
 class Look(Stored):
@@ -233,10 +239,12 @@ class Run(Stored):
 
 
 class Limitation(Stored):
-    """A limit of what was checked on a data version, listed on the quality card (verify)."""
+    """A limit of what was checked on a data version, listed on the quality card (verify).
+    ``columns``: the columns it limits (empty: the whole data version)."""
 
     kind: str
     text: str
+    columns: list[str] = []
 
 
 class Document(Stored):
@@ -285,6 +293,10 @@ class Step(Stored):
     branch: str = "main"
     replaces: str | None = None
     locality: dict[str, Any] = {}
+    # the looks at the outcome a person or the agent saw when it was proposed, and the label of a
+    # step proposed after one (its review needs a reason)
+    looks: int = Field(0, ge=0)
+    label: str | None = None
 
 
 class Branch(Stored):

@@ -149,6 +149,11 @@ CELLS = {
     "by_level": [{"level": "rare_diagnosis", **RARE}, {"level": "common_diagnosis", **COMMON}],
     "by_group": {"rare_diagnosis": RARE, "common_diagnosis": COMMON},
 }
+SMALL_WITHHELD = {
+    "count": 123,
+    "by_level": [{"level": "rare_diagnosis", "n": 3}, {"level": "common_diagnosis", **COMMON}],
+    "by_group": {"rare_diagnosis": {"n": 3}, "common_diagnosis": COMMON},
+}
 ASKED = {"column": "diagnosis"}
 
 
@@ -173,8 +178,9 @@ ASKED = {"column": "diagnosis"}
         ({("rare_diagnosis", "age"): 3}, "withheld", ASKED),  # not JSON: tuple keys
         # a string the model slips into an argument the tool does not take allows nothing
         ({"column": "name", "label": RAW_NAME}, "withheld", {"column": "name", "x": RAW_NAME}),
-        # cells, totals and statistics reach the model as they are, small ones too
-        (CELLS, CELLS, ASKED),
+        # cells, totals and statistics reach the model as they are; a cell of fewer than five
+        # rows keeps its count and its label only
+        (CELLS, SMALL_WITHHELD, ASKED),
     ],
 )
 async def test_raw_rows_never_reach_the_model(mode, payload, expected, arguments):

@@ -38,6 +38,7 @@ CHECKS: dict[str, str] = {
     # after the seal, reading the outcome
     "outcome_profile": "1",
     "outcome_relation": "1",
+    "leakage": "1",
     # suite 1.1: wrapped detectors
     "mcd": "1",
     "isolation_forest": "1",

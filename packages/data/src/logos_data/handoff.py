@@ -1,13 +1,17 @@
 """Phase 8: what the data stage hands the stages after it, in a form a machine reads.
 
-- **Timing questions.** A column strongly related to the outcome may be known only after it (the
-  length of the call that sold the deposit). ``timing_questions`` asks, for each column above the
-  noise bar, whether it is known before the outcome; ``answer_timing`` records the answer, and a
-  column known only after the outcome becomes a ``forbidden_column`` constraint.
+- **Timing questions.** A column may be known only after the outcome (the length of the call that
+  sold the deposit). ``timing_questions`` asks, for every column of the table but the outcome,
+  whatever its p value, whether it is known before the outcome; the leakage check orders them,
+  the strongest first. ``answer_timing`` records the answer, and a column known only after the
+  outcome becomes a ``forbidden_column`` constraint.
 - **Purpose views** (layer 3): the columns and rows of a clean version chosen for one purpose,
   every row filter with why. A view that holds the outcome may not hold a forbidden column, and no
   filter reads the outcome.
-- **Readiness**: exploration, analysis or confirmation, each level by conditions code checks.
+- **Readiness**: exploration, analysis or confirmation, each level by conditions code checks; the
+  level is the highest one every condition below it reaches, so the worst problem sets it. A
+  limitation of some columns (an unknown the researcher could not answer about them) lowers only
+  those columns, and the purpose views that hold them, to exploration (``scoped``).
 - **The handoff document**: the data version, the clean version, the constraints, the views, the
   readiness, the verification, the open timing questions and the candidate questions the
   patterns raised (each with its source, generated after looking), valid against ``SCHEMA``
@@ -24,7 +28,7 @@ import pandas as pd
 from jsonschema import Draft202012Validator
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
-from logos_data.cleaning import MAIN, Cleaning, CleaningError
+from logos_data.cleaning import LATE_OUTCOME, MAIN, Cleaning, CleaningError
 from logos_data.eda import OUTCOME_LOOK
 from logos_data.explore import Exploration
 from logos_data.layers import frame_sha256
@@ -41,10 +45,11 @@ from logos_data.objects import (
     TimingAnswer,
     Verification,
 )
-from logos_data.seal import UNSEALED
+from logos_data.seal import UNITS_SPLIT, UNSEALED
 from logos_data.steps import apply_recipe
+from logos_data.suite import strengths
 
-HANDOFF_VERSION = "1.1"  # 1.1: candidate_questions
+HANDOFF_VERSION = "1.2"  # 1.1: candidate_questions; 1.2: readiness.scoped
 SCHEMA_ID = f"https://logos.local/schemas/data-handoff/{HANDOFF_VERSION}.json"
 AFTER_OUTCOME = "known only after the outcome"
 WITHHELD = "withheld until a prediction opens the chart of the outcome (eda/outcome)"
@@ -144,9 +149,21 @@ class LevelState(_Strict):
     conditions: list[Condition]
 
 
+class ScopedLevel(_Strict):
+    """A part of the data a limitation holds to a lower level than the rest: some columns, and the
+    purpose views that hold them."""
+
+    columns: list[str]
+    views: list[str]
+    level: Level
+    limitation: str
+    why: str
+
+
 class Readiness(_Strict):
     level: Level
     levels: list[LevelState]
+    scoped: list[ScopedLevel] = []
 
 
 class HandedDataVersion(_Strict):
@@ -285,19 +302,47 @@ def _answered(answer: TimingAnswer) -> dict[str, Any]:
     return {"id": answer.id, "known_before": answer.known_before, "reason": answer.reason}
 
 
+#: The kinds of finding that relate one column to the outcome.
+RELATED = ("outcome_association", "leakage_signal")
+
+
+def _why(column: str, outcome: str | None, related: list[Finding]) -> str:
+    asked = (
+        f"every column is asked whether it is known before {outcome or 'the outcome'}: a column "
+        "measured after the outcome leaks it, whatever its p value"
+    )
+    shown = []
+    for f in related:
+        if f.kind == "outcome_association":
+            shown.append(f"related above the noise bar (p = {f.statistics.get('p_value')})")
+        for t in ("missing", "values"):
+            test = f.statistics.get(t) if f.kind == "leakage_signal" else None
+            if test:
+                part = "holding a value" if t == "missing" else "its values"
+                shown.append(
+                    f"{part}: {test['effect']} = {test['value']} (adjusted p = "
+                    f"{test.get('p_adjusted')})"
+                )
+    return f"{column}: " + ("; ".join(shown) + "; " if shown else "") + asked
+
+
 def timing_questions(cleaning: Cleaning, *, gated: bool = False) -> list[dict[str, Any]]:
-    """For each column related to the outcome above the noise bar (strongest first): is it known
-    before the outcome? Each with its answer once given. ``gated``: until ``outcome_open``, only
-    how many questions wait, one entry each with no column, no p value and no finding."""
-    related = [
-        f
-        for f in cleaning.findings()
-        if f.kind == "outcome_association" and f.columns and f.columns[0] != cleaning.outcome
-    ]
-    related.sort(key=lambda f: (f.statistics.get("p_value", 1.0), f.columns[0]))
+    """For every column but the outcome, whatever its p value: is it known before the outcome?
+    They come in the order of the largest effect size the leakage check measured for each (an
+    AUC or Cramér's V, never a p value), then the table's order. Each with its answer once
+    given. ``gated``: until ``outcome_open``, only how many questions wait, one entry each with no
+    column, no p value and no finding."""
+    by_column: dict[str, list[Finding]] = {}
+    for f in cleaning.findings():
+        if f.kind in RELATED and f.columns and f.columns[0] != cleaning.outcome:
+            by_column.setdefault(f.columns[0], []).append(f)
+    names = [str(c) for c in cleaning.frame.columns if c != cleaning.outcome]
+    order = {c: i for i, c in enumerate(names)}
+    size = strengths(cleaning.findings())
+    names.sort(key=lambda c: (-size.get(c, 0.0), order[c]))
     given = answers(cleaning)
     if gated and not outcome_open(cleaning):
-        waiting = [f for f in related if f.columns[0] not in given]
+        waiting = [c for c in names if c not in given]
         return [
             {
                 "id": f"timing:withheld:{i}",
@@ -311,20 +356,16 @@ def timing_questions(cleaning: Cleaning, *, gated: bool = False) -> list[dict[st
             for i in range(1, len(waiting) + 1)
         ]
     out: list[dict[str, Any]] = []
-    for f in related:
-        column = f.columns[0]
+    for column in names:
         answer = given.get(column)
+        related = by_column.get(column, [])
         out.append(
             {
                 "id": f"timing:{column}",
                 "column": column,
                 "question": _question(column, cleaning.outcome),
-                "why": (
-                    f"{column} is related to {cleaning.outcome} above the noise bar "
-                    f"(p = {f.statistics.get('p_value')}): a column measured after the outcome "
-                    "would look this strong"
-                ),
-                "based_on": [f.id],
+                "why": _why(column, cleaning.outcome, related),
+                "based_on": [f.id for f in related],
                 "answer": None if answer is None else _answered(answer),
                 "withheld": False,
             }
@@ -343,11 +384,7 @@ def answer_timing(
         raise HandoffError("the outcome is not asked about")
     if not reason.strip():
         raise HandoffError("an answer needs a reason")
-    asked = [
-        f.id
-        for f in cleaning.findings()
-        if f.kind == "outcome_association" and f.columns[:1] == [column]
-    ]
+    asked = [f.id for f in cleaning.findings() if f.kind in RELATED and f.columns[:1] == [column]]
     before = answers(cleaning).get(column)
     answer = TimingAnswer(
         column=column,
@@ -484,6 +521,14 @@ def readiness(cleaning: Cleaning, version: CleanVersion) -> dict[str, Any]:
         if f.check == "outcome_relation" and (seal is None or seal.id in f.based_on)
     ]
     checked_outcome = any(f.kind != "skipped" for f in relation)
+    leakage = [
+        f
+        for f in cleaning.findings()
+        if f.check == "leakage" and (seal is None or seal.id in f.based_on)
+    ]
+    checked_leakage = any(f.kind != "skipped" for f in leakage)
+    units_split = [x for x in cleaning.limitations() if x.kind == UNITS_SPLIT]
+    late = [x for x in cleaning.limitations() if x.kind == LATE_OUTCOME]
     if checked_outcome:
         outcome_why = (
             "the relation to the outcome was checked after the seal"
@@ -526,6 +571,21 @@ def readiness(cleaning: Cleaning, version: CleanVersion) -> dict[str, Any]:
                     "why": outcome_why,
                 },
                 {
+                    "name": "outcome_declared_first",
+                    "holds": not late,
+                    "why": late[0].text
+                    if late
+                    else "no code read the outcome before it was declared",
+                },
+                {
+                    "name": "leakage_checked",
+                    "holds": checked_leakage,
+                    "why": "the leakage check ran on every column"
+                    + ("" if seal is None else " after the seal")
+                    if checked_leakage
+                    else "leakage is not checked: no analysis rests on columns that may leak",
+                },
+                {
                     "name": "timing_answered",
                     "holds": not open_questions,
                     "why": "every timing question is answered"
@@ -544,7 +604,14 @@ def readiness(cleaning: Cleaning, version: CleanVersion) -> dict[str, Any]:
                     "why": "no seal decision"
                     if seal is None
                     else f"seal {seal.method}, {seal.confirmation_rows} rows kept ({seal.label})",
-                }
+                },
+                {
+                    "name": "units_kept_together",
+                    "holds": not units_split,
+                    "why": units_split[0].text
+                    if units_split
+                    else "no unit has rows on both sides of the seal",
+                },
             ],
         },
     ]
@@ -555,19 +622,48 @@ def readiness(cleaning: Cleaning, version: CleanVersion) -> dict[str, Any]:
         still = level["reached"]
         if still:
             reached = level["level"]
-    return {"level": reached, "levels": levels}
+    scoped = [
+        {
+            "columns": list(x.columns),
+            "views": [v.id for v in views(cleaning, version) if set(v.columns) & set(x.columns)],
+            "level": "exploration",
+            "limitation": x.id,
+            "why": x.text,
+        }
+        for x in cleaning.limitations()
+        if x.columns and x.kind != UNITS_SPLIT
+    ]
+    return {"level": reached, "levels": levels, "scoped": scoped}
 
 
 # ---- the document -------------------------------------------------------------------------------
 
 
-def constraints(cleaning: Cleaning, version: CleanVersion | None = None) -> list[dict[str, Any]]:
+def _line(cleaning: Cleaning, branch: str) -> set[str]:
+    """``branch`` and every branch it started from."""
+    names: set[str] = set()
+    while branch not in names:
+        names.add(branch)
+        b = cleaning._branch(branch) if branch != MAIN else None
+        if b is None:
+            break
+        branch = cleaning.clean_version(b.parent).branch
+    return names
+
+
+def constraints(
+    cleaning: Cleaning, version: CleanVersion | None = None, branch: str | None = None
+) -> list[dict[str, Any]]:
     """Every constraint on the data version and on the steps of ``version``'s recipe (the head of
     main by default), as the stages after this one read them. A forbidden column whose latest
     answer changed, a step since replaced or a step of another branch is not handed on."""
     given = answers(cleaning)
     version = version or cleaning.head()
-    own = {cleaning.version.id, *(e["step"] for e in version.recipe)}
+    # two branches with the same recipe share one clean version: the branch asked for decides
+    # which steps handed on to the fold are its own
+    line = _line(cleaning, branch or version.branch)
+    folded = {s.id for s in cleaning.steps() if s.state == "in_fold" and s.branch in line}
+    own = {cleaning.version.id, *(e["step"] for e in version.recipe), *folded}
     out: list[dict[str, Any]] = []
     seen: set[str] = set()
     for c in cleaning.record.items(Constraint):
@@ -628,7 +724,7 @@ def handoff(cleaning: Cleaning, branch: str = MAIN, *, gated: bool = False) -> d
         },
         "outcome": cleaning.outcome,
         "positive_class": _positive(cleaning),
-        "constraints": constraints(cleaning, version),
+        "constraints": constraints(cleaning, version, branch),
         "views": [
             {
                 "id": v.id,

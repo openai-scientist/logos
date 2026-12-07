@@ -269,7 +269,8 @@ async def test_a_mean_fill_the_agent_proposes_learns_from_the_data_and_always_as
         nines = next(f for f in found if f["kind"] == "end_code" and f["columns"] == ["pdays"])
         first = await client.post(
             f"{base}/steps",
-            json={"kind": "to_missing", "columns": ["pdays"], "params": {"values": [999]},
+            json={"kind": "to_missing", "columns": ["pdays"],
+                  "params": {"values": [999], "reason": "not_applicable"},
                   "findings": [nines["id"]], "reason": "999 không là số ngày"},
             headers=s.headers,
         )  # fmt: skip
@@ -296,20 +297,16 @@ async def test_a_mean_fill_the_agent_proposes_learns_from_the_data_and_always_as
         fill = next(x for x in steps if x["kind"] == "fill_mean")
         assert "Phương án khác: giữ ô thiếu và thêm cờ" in fill["reason"]
         assert "Không chọn vì: mô hình sau cần số" in fill["reason"]
-        asked = function_call("data_approve_step", {"step_id": fill["id"]}, call_id="a1")
-        await _say(harness, client, s, ws, sess, asked)
-        waiting = await records(harness, ws["id"])
-        assert any(r.kind == "approval.requested" and r.payload["call_id"] == "a1" for r in waiting)
-        await _approve(harness, client, s, ws, sess, "a1", mode)
-        steps = (await client.get(f"{base}/steps")).json()["data"]
+        # it learns from the data: never in layer 2, handed on to the fold, binding
+        assert fill["state"] == "in_fold" and fill["locality"]["label"] == "học từ dữ liệu"
 
-    fill = next(x for x in steps if x["kind"] == "fill_mean")
-    assert fill["state"] == "approved" and fill["locality"]["label"] == "học từ dữ liệu"
     rows = await records(harness, ws["id"])
-    assert any(
-        r.object_kind == "data.constraint" and r.payload["data"]["kind"] == "learn_in_fold"
+    folds = [
+        r.payload["data"]
         for r in rows
-    )
+        if r.object_kind == "data.constraint" and r.payload["data"]["kind"] == "learn_in_fold"
+    ]
+    assert folds and folds[-1]["value"]["binding"] is True
 
 
 async def test_in_auto_mode_evidence_that_read_the_outcome_is_refused_and_rows_steps_ask(
@@ -328,7 +325,8 @@ async def test_in_auto_mode_evidence_that_read_the_outcome_is_refused_and_rows_s
             sess,
             function_call(
                 "data_propose_step",
-                {"kind": "to_missing", "columns": ["pdays"], "params_json": '{"values": [999]}',
+                {"kind": "to_missing", "columns": ["pdays"],
+                 "params_json": '{"values": [999], "reason": "not_applicable"}',
                  "reason": "r", "alternative": "a", "why_not": "w", "findings": [look]},
                 call_id="o1",
             ),
@@ -362,7 +360,7 @@ async def test_the_multiverse_of_two_branches_for_999_reports_every_combination(
         found = (await client.get(f"{base}/findings")).json()["data"]
         nines = next(f for f in found if f["kind"] == "end_code" and f["columns"] == ["pdays"])
         for name, kind, params in (
-            ("missing", "to_missing", {"values": [999]}),
+            ("missing", "to_missing", {"values": [999], "reason": "not_applicable"}),
             ("never", "flag_value", {"value": 999, "flag": "never_contacted"}),
         ):
             made = await client.post(

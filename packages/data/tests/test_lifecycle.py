@@ -22,7 +22,12 @@ from logos_data.study import check
 from tests.test_intake import CSV
 
 RECIPE = [
-    {"kind": "to_missing", "step_class": "value", "columns": ["score"], "params": {"values": [20]}}
+    {
+        "kind": "to_missing",
+        "step_class": "value",
+        "columns": ["score"],
+        "params": {"values": [20], "reason": "not_applicable"},
+    }
 ]
 MORE = [{"kind": "clip", "step_class": "value", "columns": ["score"], "params": {"upper": 14}}]
 

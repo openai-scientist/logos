@@ -162,7 +162,8 @@ async def test_the_blind_analysis_sees_nothing_of_the_assistant_and_is_locked_fi
                 "critic_evidence": [own], "assistant_evidence": [mine["run"]]},
                 call_id="c2")],
             [function_call("data_propose_step", {
-                "kind": "to_missing", "columns": ["pdays"], "params_json": '{"values": [999]}',
+                "kind": "to_missing", "columns": ["pdays"],
+                "params_json": '{"values": [999], "reason": "not_applicable"}',
                 "reason": "999 là mã, không phải số ngày", "alternative": "giữ nguyên",
                 "why_not": "trung vị sẽ lệch", "findings": [end_code]}, call_id="c3")],
             {"output": [assistant_message("So sánh xong.")], "usage": usage(30, 4)},
@@ -462,9 +463,11 @@ async def test_the_critic_runs_code_in_its_sandbox_under_the_seal_and_its_runs_r
     early = next(r for r in rows if r.kind == "rule.seal_blocked")
     assert early.payload["role"] == "critic"
     looks = [r for r in rows if r.object_kind == "data.look" and r.actor_label == CRITIC]
-    assert len(looks) == 1 and looks[0].payload["data"]["rows_read"] == 320
+    # the load is one look and the run that read the outcome after it is another
+    assert [x.payload["data"]["check"] for x in looks] == ["agent_sandbox", "agent_run"]
+    assert all(x.payload["data"]["rows_read"] == 320 for x in looks)
     assert found["critique"]["runs"] == [runs[1].object_id]
-    assert found["critique"]["looks"] == 1
+    assert found["critique"]["looks"] == 2  # the load and the run after it
 
     # the critic's first run gives the same output again in a new sandbox
     context = critic_module.WorkspaceContext(

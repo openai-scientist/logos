@@ -55,8 +55,9 @@ SKILLS_ENV = "LOGOS_AGENT_SKILLS"
 KINDS = ("fact", "value")
 CLAIM_LOWERED = "claim.lowered"
 #: What "Tôi không biết" writes: the safe default, the lowered claim, the limitation, the question
-#: for the instructor.
+#: for the instructor. A question about some columns lowers only them (``CLAIM_SCOPED``).
 DONT_KNOW_RECORDS = ("ask.safe_default", CLAIM_LOWERED, "ask.limitation", "ask.instructor")
+CLAIM_SCOPED = "claim.scoped"
 DOCUMENT_SOURCE = "catalogue"
 ANSWER_SOURCE = "researcher"  # the researcher's answer to a question, kept to be quoted
 
@@ -237,9 +238,38 @@ def agent_toolkit(context) -> list[ToolSpec]:
         title="Xác nhận vai trò {role} của cột {column}",
     )
     async def data_confirm_role(column: str, role: str) -> Result:
-        """The role of an important column (the outcome above all), once the researcher agrees."""
-        made = await run(lambda r: confirm_role(service.cleaning(r), column, role, by))
+        """The role of an important column (the outcome above all), once the researcher agrees.
+        Role outcome declares the outcome, as the check's declaration does."""
+
+        def confirm(r) -> tuple[Any, int]:
+            cleaning = service.cleaning(r)
+            made = confirm_role(cleaning, column, role, str(context.user_id))
+            late = cleaning.declare_outcome(column)[1] if role == "outcome" else []
+            return made, len(late)
+
+        made, late = await run(confirm)
+        if late:
+            await note(
+                CLAIM_LOWERED,
+                f"{late} runs of code read {column} before it was declared the outcome: the "
+                "Workspace's claims are exploratory.",
+                column=column,
+                claim="exploratory",
+            )
         return Result({"confirmed": {"n": 1}}, refs=[ref("columnmeaning", made.id)])
+
+    @tool(
+        reads_outcome=False,
+        changes_data=False,
+        decision=True,
+        words=["declared"],
+        title="Khai báo dữ liệu chưa có outcome",
+    )
+    async def data_declare_no_outcome() -> Result:
+        """Once the researcher says the data has no outcome (yet): code may then run on every
+        column. Declaring an outcome later turns every run before into a look at it."""
+        made = await run(lambda r: service.cleaning(r).declare_no_outcome())
+        return Result({"declared": {"n": 1}}, refs=[ref("constraint", made.id)])
 
     @tool(
         reads_outcome=False,
@@ -274,11 +304,13 @@ def agent_toolkit(context) -> list[ToolSpec]:
         safe_default: str,
         recommendation: str = "",
         consequence: str = "",
+        columns: list[str] | None = None,
     ) -> Result:
         """Ask the researcher what only they know: a fact only the data's source knows (kind
         fact) or a value or a goal (kind value, with your recommendation and its consequence).
         Answer what you can find yourself; choose methods yourself and explain. "Tôi không biết"
-        is always offered; ``safe_default`` is what applies then."""
+        is always offered; ``safe_default`` is what applies then. ``columns``: the columns the
+        question is about; then not knowing lowers only those columns, not the Workspace."""
         problem = question_problem(
             {"question": question, "kind": kind, "recommendation": recommendation,
              "consequence": consequence, "safe_default": safe_default}
@@ -296,17 +328,27 @@ def agent_toolkit(context) -> list[ToolSpec]:
             question=question,
             safe_default=safe_default,
         )
-        await note(
-            CLAIM_LOWERED,
-            "Hạ mức khẳng định của Workspace xuống khám phá.",
-            question=question,
-            claim="exploratory",
-        )
+        scope = list(columns or [])
+        if scope:
+            await note(
+                CLAIM_SCOPED,
+                f"Unknown: {question}; only {', '.join(scope)} is lowered to exploration.",
+                question=question,
+                claim="exploratory",
+                columns=scope,
+            )
+        else:
+            await note(
+                CLAIM_LOWERED,
+                "Hạ mức khẳng định của Workspace xuống khám phá.",
+                question=question,
+                claim="exploratory",
+            )
 
         def limit(record) -> Any:
             if list(record.items(DatasetVersion)):
                 service.cleaning(record).add_limitation(
-                    "unanswered_question", f"Chưa biết: {question}"
+                    "unanswered_question", f"Chưa biết: {question}", scope
                 )
 
         await run(limit)
@@ -715,6 +757,7 @@ def agent_toolkit(context) -> list[ToolSpec]:
         data_propose_params,
         data_propose_meaning,
         data_confirm_role,
+        data_declare_no_outcome,
         data_documents,
         ask_researcher,
         data_add_chart,

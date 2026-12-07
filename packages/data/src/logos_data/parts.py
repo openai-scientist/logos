@@ -24,7 +24,7 @@ import pandas as pd
 from pydantic import BaseModel, ConfigDict
 
 from logos_data.objects import Seal
-from logos_data.seal import confirmation_mask, rows_digest
+from logos_data.seal import rows_digest, seal_mask
 
 PartName = Literal["exploration", "confirmation"]
 PartState = Literal["sealed", "opened"]
@@ -100,7 +100,7 @@ def _digest(seal: Seal, part: PartName) -> str:
 def _positions(seal: Seal, part: PartName, frame: pd.DataFrame | None) -> tuple[int, ...]:
     """The row positions of ``part``, checked against the seal's digest."""
     table = frame if frame is not None else pd.DataFrame(index=range(seal.rows))
-    confirm = confirmation_mask(table, seal.method, seal.fraction, seal.seed, seal.columns)
+    confirm = seal_mask(table, seal)
     chosen = np.flatnonzero(confirm if part == "confirmation" else ~confirm)
     if rows_digest(chosen) != _digest(seal, part):
         raise ValueError(f"these are not the rows of the {part} part: give the table it sealed")

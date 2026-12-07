@@ -23,7 +23,7 @@ def test_mean_fill_is_labelled_as_learning_and_missing_codes_pass_unlabelled(tmp
     unknown = cleaning.propose(
         "to_missing",
         ["job", "education"],
-        {"values": ["unknown"]},
+        {"values": ["unknown"], "reason": "not_applicable"},
         reason="unknown stands for a missing answer",
         by="ana",
         findings=[_finding(cleaning, "missing_word", "job")],
@@ -31,7 +31,7 @@ def test_mean_fill_is_labelled_as_learning_and_missing_codes_pass_unlabelled(tmp
     nines = cleaning.propose(
         "to_missing",
         ["pdays"],
-        {"values": [999]},
+        {"values": [999], "reason": "not_applicable"},
         reason="999 is no number of days",
         by="ana",
         findings=[_finding(cleaning, "end_code", "pdays")],
@@ -43,26 +43,22 @@ def test_mean_fill_is_labelled_as_learning_and_missing_codes_pass_unlabelled(tmp
     assert "label" not in review.step.locality and review.constraint is None
 
     fill = cleaning.propose("fill_mean", ["pdays"], reason="fill the gaps", by="ana")
-    assert cleaning.preview(fill.id)["locality"]["local"] is False  # shown before the review
-    learned = cleaning.approve(fill.id, "binh", "a fill the design stage refits")
-    # a signal, not a gate: approved by the person, labelled with the part it learnt from
-    assert learned.step.state == "approved" and learned.step.reviewer == "binh"
-    assert learned.step.locality["reason"] == "learns_from_other_rows"
-    assert learned.step.locality["label"] == "học từ dữ liệu"
-    assert learned.step.locality["learned_from"] == "all"
-    assert learned.constraint is not None and learned.constraint.kind == "learn_in_fold"
-    assert learned.constraint.columns == ["pdays"]
-    assert learned.constraint.value["binding"] is False  # informational
-    assert learned.constraint in list(record.items(Constraint))
-    assert learned.step.id in learned.constraint.based_on
-    assert [e["kind"] for e in learned.version.recipe] == ["to_missing", "to_missing", "fill_mean"]
+    assert cleaning.preview(fill.id)["locality"]["local"] is False  # shown to the reviewer
+    # layer 2 learns nothing: the step is handed on to be fitted in each fold, never approved
+    assert fill.state == "in_fold"
+    assert fill.locality["reason"] == "learns_from_other_rows"
+    assert fill.locality["label"] == "học từ dữ liệu"
+    (constraint,) = [c for c in record.items(Constraint) if c.kind == "learn_in_fold"]
+    assert constraint.columns == ["pdays"] and constraint.value["binding"] is True
+    assert fill.id in constraint.based_on
+    assert [e["kind"] for e in cleaning.head().recipe] == ["to_missing", "to_missing"]
     assert cleaning.rejected() == []
 
 
 @pytest.mark.parametrize(
     ("kind", "params", "local"),
     [
-        ("to_missing", {"values": [0]}, True),
+        ("to_missing", {"values": [0], "reason": "not_applicable"}, True),
         ("normalize_text", {"case": "lower"}, True),
         ("convert_units", {"factor": 25_000}, True),
         ("clip", {"upper": 500}, True),
@@ -111,7 +107,9 @@ def test_a_step_chosen_by_the_outcome_is_refused_with_its_reason(tmp_path):
         cleaning.propose("map_values", ["job"], {"mapping": {}, "by": "y"}, reason="r", by="a")
     assert raised.value.reason == "reads_outcome"
     with pytest.raises(OutcomeUsed, match="may not change the outcome") as raised:
-        cleaning.propose("to_missing", ["y"], {"values": ["no"]}, reason="r", by="a")
+        cleaning.propose(
+            "to_missing", ["y"], {"values": ["no"], "reason": "not_applicable"}, reason="r", by="a"
+        )
     assert raised.value.reason == "changes_outcome"
 
 
@@ -141,7 +139,6 @@ def test_a_mean_fill_learns_from_the_data_even_when_the_test_sample_misses_its_g
     cleaning = Cleaning(record, next(iter(record.items(DatasetVersion))))
     fill = cleaning.propose("fill_mean", ["x"], reason="five gaps", by="ana")
     assert cleaning.preview(fill.id)["locality"]["local"] is False
-    learned = cleaning.approve(fill.id, "binh", "the design stage refits it in each fold")
-    assert learned.step.locality["label"] == "học từ dữ liệu"
-    assert learned.constraint is not None and learned.constraint.kind == "learn_in_fold"
-    assert learned.constraint.columns == ["x"]
+    assert fill.state == "in_fold" and fill.locality["label"] == "học từ dữ liệu"
+    (constraint,) = [c for c in record.items(Constraint) if c.kind == "learn_in_fold"]
+    assert constraint.columns == ["x"] and fill.id in constraint.based_on

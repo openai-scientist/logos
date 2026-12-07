@@ -9,8 +9,11 @@ waits for a person and hands the design stage a constraint "learn inside the fol
 
 A pattern is what an exploration found, with the run that computed it. Without a run it is
 refused. Every feature and pattern starts "khám phá, chưa hiệu chỉnh" and becomes "đã hiệu
-chỉnh" only by a run that reports its correction method and its number of tests ``m``; there is
-no "confirmed" label. Each carries how many runs and looks the study record held when it was made.
+chỉnh" only by a run that reports its p values: the correction is computed here (Benjamini and
+Hochberg, ``fdr.py``) over a family of at least every test the record counts since the seal (the
+comparisons of every ``Look``), never fewer; a method or an ``m`` the run prints is kept as
+information only. There is no "confirmed" label. Each carries how many runs and looks the study
+record held when it was made.
 
 A run is a ``Run`` of the sandbox on this data version that ended ok: the code that ran and the
 numbers it returned after the disclosure check.
@@ -38,6 +41,7 @@ from logos_data.cleaning import (
     _next,
     current,
 )
+from logos_data.fdr import benjamini_hochberg
 from logos_data.numbers import unknown
 from logos_data.objects import (
     Constraint,
@@ -48,7 +52,7 @@ from logos_data.objects import (
     Run,
     Stored,
 )
-from logos_data.seal import NotSealed, SealGate
+from logos_data.seal import UNSEALED, NotSealed, SealGate
 from logos_data.steps import CATALOGUE as STEPS
 from logos_data.steps import StepRefused, cell_key, locality
 
@@ -167,9 +171,29 @@ def attempts(record) -> dict[str, int]:
     return {"runs": record.count(Run), "looks": record.count(Look)}
 
 
-def _correction(run: Run) -> dict[str, Any] | None:
-    """The correction a run reports in its output: its method and its number of tests ``m``
-    (under ``correction``, or at the top), or None."""
+def _p_values(node: Any) -> list[float]:
+    """Every number a run's output gives under ``p_value``, in the order written."""
+    if isinstance(node, dict):
+        out: list[float] = []
+        for key, value in node.items():
+            if key == "p_value" and isinstance(value, int | float) and not isinstance(value, bool):
+                out.append(float(value))
+            else:
+                out += _p_values(value)
+        return out
+    if isinstance(node, list | tuple):
+        return [p for item in node for p in _p_values(item)]
+    return []
+
+
+def tests_counted(record, seal_key: str) -> int:
+    """The tests the record counts under the seal ``seal_key``: the comparisons of every look."""
+    return sum(k.comparisons for k in record.items(Look) if k.seal == seal_key)  # type: ignore[attr-defined]
+
+
+def _reported(run: Run) -> dict[str, Any] | None:
+    """The correction a run prints in its output: its method and its number of tests ``m``
+    (under ``correction``, or at the top), or None. Information only."""
     result = run.output or {}
     reported = result.get("correction") if isinstance(result.get("correction"), dict) else result
     method, m = reported.get("method"), reported.get("m")
@@ -177,7 +201,27 @@ def _correction(run: Run) -> dict[str, Any] | None:
         return None
     if not isinstance(m, int) or isinstance(m, bool) or m < 1:
         return None
-    return {"method": method.strip(), "m": m, "run": run.id}
+    return {"method": method.strip(), "m": m}
+
+
+def correction(run: Run, counted: int) -> dict[str, Any] | None:
+    """The Benjamini-Hochberg correction of the run's p values over a family of ``m`` tests, ``m``
+    the larger of its own tests and ``counted``; None when the run gives no p value."""
+    p_values = _p_values(run.output or {})
+    if not p_values or any(not 0.0 <= p <= 1.0 for p in p_values):
+        return None
+    m = max(len(p_values), counted)
+    # tests the run does not report count as p = 1: they lower no adjusted value
+    adjusted = benjamini_hochberg([*p_values, *[1.0] * (m - len(p_values))])[: len(p_values)]
+    return {
+        "method": "benjamini_hochberg",
+        "m": m,
+        "counted": counted,
+        "p_values": p_values,
+        "adjusted": adjusted,
+        "reported": _reported(run),
+        "run": run.id,
+    }
 
 
 # ---- the exploration ----------------------------------------------------------------------------
@@ -437,8 +481,8 @@ class Exploration:
         return self._append(pattern)
 
     def correct(self, object_id: str, run: str) -> Feature | Pattern:
-        """The feature or pattern labelled "đã hiệu chỉnh" by a run that reports its correction
-        method and its number of tests; refused otherwise."""
+        """The feature or pattern labelled "đã hiệu chỉnh" by the correction of the p values a run
+        reports, over at least the tests counted since the seal; refused with no p value."""
         target: Feature | Pattern | None = next(
             (x for x in [*self.features(), *self.patterns()]
              if x.id == object_id or object_id in x.based_on),
@@ -450,11 +494,14 @@ class Exploration:
             raise CleaningError(
                 f"this feature is {target.state}: only an approved one is corrected"
             )
-        reported = _correction(self.run(run))
+        seal = self.cleaning.seal
+        counted = tests_counted(self.record, UNSEALED if seal is None else seal.id)
+        reported = correction(self.run(run), counted)
         if reported is None:
             raise ExploreRefused(
                 "no_correction",
-                "the run does not report its correction method and its number of tests m",
+                "the run reports no p_value: the correction is computed from the p values of "
+                "the run, over every test counted since the seal",
             )
         return self._append(_next(target, claim="corrected", correction=reported, _also=[run]))
 
