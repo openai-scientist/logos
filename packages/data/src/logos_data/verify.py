@@ -3,7 +3,9 @@
 1. ``findings``: every finding of the data version has a treatment: fixed by a step of the
    recipe (the step answers it and the suite run on layer 2 no longer finds it), kept as a
    signal, rejected with evidence, or unknown and listed as a limitation. A finding classified
-   as an error that no step fixes fails the condition.
+   as an error that no step fixes fails the condition. So does a finding a step answers that the
+   suite run on layer 2 cannot see (it reads the outcome, or the agent added it): it is not
+   checked again, and listed as a limitation.
 2. ``steps``: every step of the recipe keeps the outcome rule, and passed the row-locality test,
    or (adding or dropping rows) was measured by its effect, or learns from the data and was
    approved by a person (an ``agent:`` reviewer is no person); the label lists the steps that
@@ -62,7 +64,7 @@ def _answered(f: Finding, claimed: set[str]) -> bool:
 
 def _treatments(
     cleaning: Cleaning, version: CleanVersion, found: list[Finding]
-) -> tuple[dict, list[Finding]]:
+) -> tuple[dict, list[Finding], list[Finding]]:
     claimed = _claimed(cleaning, version)
     still = {signature(f) for f in _problems(found)}
     detail: dict[str, Any] = {
@@ -71,11 +73,17 @@ def _treatments(
         "rejected": 0,
         "unknown": 0,
         "errors_unfixed": [],
+        "not_rechecked": [],
     }
     unknown: list[Finding] = []
+    unseen: list[Finding] = []
     for f in _problems(cleaning.findings()):
         if f.source == "rejected":
             detail["rejected"] += 1
+        elif _answered(f, claimed) and (f.source == "agent" or f.reads_outcome):
+            # the rerun reads no outcome and runs no check of the agent: its silence says nothing
+            detail["not_rechecked"].append(f.id)
+            unseen.append(f)
         elif _answered(f, claimed) and signature(f) not in still:
             detail["fixed"] += 1
         elif f.status == "signal":
@@ -85,7 +93,7 @@ def _treatments(
         else:
             detail["unknown"] += 1
             unknown.append(f)
-    return detail, unknown
+    return detail, unknown, unseen
 
 
 def _steps(cleaning: Cleaning, version: CleanVersion) -> dict[str, Any]:
@@ -163,10 +171,9 @@ def verify(cleaning: Cleaning, version: CleanVersion) -> Verification:
         version.outcome,
         cleaning.p,
     )
-    treated, unknown = _treatments(cleaning, version, found)
-    conditions: list[dict[str, Any]] = [
-        {"name": "findings", "holds": not treated["errors_unfixed"], **treated}
-    ]
+    treated, unknown, unseen = _treatments(cleaning, version, found)
+    holds = not treated["errors_unfixed"] and not treated["not_rechecked"]
+    conditions: list[dict[str, Any]] = [{"name": "findings", "holds": holds, **treated}]
     conditions.append({"name": "steps", **_steps(cleaning, version)})
     rebuilt: str | None = None
     try:
@@ -201,8 +208,15 @@ def verify(cleaning: Cleaning, version: CleanVersion) -> Verification:
         }
     )
     limitations = [
-        {"kind": "finding", "id": f.id, "check": f.check, "finding": f.kind, "columns": f.columns}
-        for f in unknown
+        {
+            "kind": "finding",
+            "id": f.id,
+            "check": f.check,
+            "finding": f.kind,
+            "columns": f.columns,
+            **({"note": "chưa kiểm lại"} if f.id in treated["not_rechecked"] else {}),
+        }
+        for f in [*unknown, *unseen]
     ] + [{"kind": "coverage", "error": e["kind"], "name": e["name"]} for e in gaps]
     failing = [c["name"] for c in conditions if not c["holds"]]
     if failing:
