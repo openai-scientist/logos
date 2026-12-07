@@ -26,6 +26,8 @@ the server and apply the researcher's decisions to it, never a client's copy.
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import contextvars
 import hashlib
 import inspect
 import json
@@ -51,12 +53,14 @@ from agents import (
     RunState,
 )
 from agents.function_schema import function_schema
+from agents.sandbox import SandboxAgent
 from agents.tool_context import ToolContext
 
 from . import events as ev
 from .disclosure import is_cell
 from .events import AgentEvent, Change, Role
 from .ports import Disclosure, Record, Refused, SealState, Withheld
+from .sandbox import Sandbox
 from .skills import load_skills
 
 REFUSED_UNSEALED = (
@@ -77,6 +81,22 @@ CRITIQUE_DESCRIPTION = (
     "Ask the independent critic (another model) to look for a reasonable other way to prepare "
     "the data that would change the conclusion; give it what to examine."
 )
+DONT_KNOW = "Tôi không biết"  # always among the answers of a question to the researcher
+SHELL_TITLE = "Chạy code trong sandbox"
+
+_ANSWER: contextvars.ContextVar[str | None] = contextvars.ContextVar("answer", default=None)
+
+
+def answer_of() -> str | None:
+    """Inside a question tool: the researcher's answer to this call, None when there is none."""
+    return _ANSWER.get()
+
+
+def options_of(arguments: Any) -> list[str]:
+    """The answers a question offers: its own options, then always ``DONT_KNOW``."""
+    given = arguments.get("options") if isinstance(arguments, Mapping) else None
+    options = [str(o) for o in given or [] if str(o).strip() and str(o) != DONT_KNOW]
+    return [*dict.fromkeys(options), DONT_KNOW]
 
 
 class Mode(StrEnum):
@@ -108,15 +128,21 @@ class ToolSpec:
     title: str | None = None
     target: str | None = None
     preview: Callable[..., Any] | None = None
+    # a question to the researcher: checks the call's arguments (a reason when the question is
+    # not fit to ask, so the call runs at once and the tool refuses it); a fit one waits for an
+    # answer
+    asks: Callable[[Mapping[str, Any]], str | None] | None = None
 
 
 @dataclass(frozen=True)
 class Result:
     """A tool result with the objects it touched: ``data`` goes to ``Disclosure``, ``refs``
-    (``{kind, id, version}``) go into the events so the frontend can link them."""
+    (``{kind, id, version}``) go into the events so the frontend can link them. ``words``: strings
+    this result may hold that are no value of a row, such as the names a catalogue gives."""
 
     data: Any
     refs: Sequence[Mapping[str, Any]] = ()
+    words: Iterable[str] = ()
 
 
 def _tier(changes_data: bool | str | Change) -> Change | None:
@@ -137,6 +163,7 @@ def tool(
     title: str | None = None,
     target: str | None = None,
     preview: Callable[..., Any] | None = None,
+    asks: Callable[[Mapping[str, Any]], str | None] | None = None,
 ) -> Callable[[Callable[..., Any]], ToolSpec]:
     """Declare a function as an agent tool with its labels; every label must be stated.
 
@@ -145,7 +172,9 @@ def tool(
     ``title`` is the sentence shown for a call, with arguments in braces ("Lọc {dataset}").
     ``target`` names the argument that holds the id of the object a value change changes; the
     call's ``evidence`` must be Findings based on that object's current version. ``preview``
-    takes the call's arguments and returns the expected impact, shown with the approval."""
+    takes the call's arguments and returns the expected impact, shown with the approval.
+    ``asks`` makes it a question to the researcher (see ``ToolSpec.asks``); the tool reads the
+    answer with ``answer_of``."""
 
     def wrap(fn: Callable[..., Any]) -> ToolSpec:
         labels = Labels(reads_outcome, _tier(changes_data), decision)
@@ -157,6 +186,7 @@ def tool(
             title=title,
             target=target,
             preview=preview,
+            asks=asks,
         )
 
     return wrap
@@ -177,6 +207,14 @@ def needs_approval(labels: Labels, mode: Mode, *, evidenced: bool = False) -> bo
     if mode == Mode.AUTO and tier == Change.VALUE:
         return not evidenced
     return True
+
+
+class AnswerNotOffered(Exception):  # noqa: N818 - it names what is wrong
+    """An answer to a question that is not one of the answers it offers."""
+
+    def __init__(self, call_ids: Sequence[str]) -> None:
+        super().__init__(f"the answer is not one the question offers: {', '.join(call_ids)}")
+        self.call_ids = list(call_ids)
 
 
 class PredictionRequired(Exception):  # noqa: N818 - it names what is missing
@@ -304,6 +342,7 @@ class _Turn:
     id: str
     channel: _Channel
     asked: dict[str, float] = field(default_factory=dict)
+    answers: dict[str, str] = field(default_factory=dict)
     evidence: dict[str, list[str]] = field(default_factory=dict)
     calls: list[dict[str, Any]] = field(default_factory=list)
     started_calls: int = 0
@@ -317,6 +356,44 @@ class _Turn:
 class _Ledger(RunHooks[Any]):
     def __init__(self, runtime: Runtime) -> None:
         self.runtime = runtime
+
+    async def on_tool_start(self, context, agent, tool) -> None:  # noqa: ANN001
+        """A tool of the SDK (the sandbox's shell) shows on the stream like the runtime's own;
+        its result is the guardrail's, never what the command printed."""
+        turn = self.runtime._turn
+        name = getattr(tool, "name", "")
+        if turn is None or name in self.runtime.specs:
+            return
+        call = {"tool": name, "call_id": getattr(context, "tool_call_id", None)}
+        await turn.channel.emit(
+            {
+                **self.runtime._base(turn, ev.TOOL_STARTED),
+                **call,
+                "summary": f"Bắt đầu: {SHELL_TITLE}.",
+                "labels": {"reads_outcome": False, "changes_data": None, "decision": False},
+            }
+        )
+
+    async def on_tool_end(self, context, agent, tool, result) -> None:  # noqa: ANN001
+        turn = self.runtime._turn
+        name = getattr(tool, "name", "")
+        if turn is None or name in self.runtime.specs:
+            return
+        text = result if isinstance(result, str) else str(result)
+        status = "ran"
+        with contextlib.suppress(ValueError, KeyError, TypeError):
+            status = {"ok": "ran", "withheld": "withheld"}.get(json.loads(text)["status"], "failed")
+        await turn.channel.emit(
+            {
+                **self.runtime._base(turn, ev.TOOL_FINISHED),
+                "tool": name,
+                "call_id": getattr(context, "tool_call_id", None),
+                "summary": ev.tool_finished_text(SHELL_TITLE, status, 0, turn.cancelled),
+                "status": status,
+                "sent_sha256": digest(text),
+                "refs": [],
+            }
+        )
 
     async def on_llm_start(self, context, agent, system_prompt, input_items) -> None:  # noqa: ANN001
         turn = self.runtime._turn
@@ -360,6 +437,7 @@ class Runtime:
         critic: Model | None = None,
         critic_instructions: str = CRITIC_INSTRUCTIONS,
         skills: Path | None = None,
+        sandbox: Sandbox | None = None,
         name: str = "logos",
         claim: Callable[[], Any] | None = None,
         fast_approval_seconds: float = 3.0,
@@ -387,16 +465,25 @@ class Runtime:
             self.critic_missing = "same_model"
         else:
             self.critic_missing = None
-        self.agent: Agent[Any] = Agent(
-            name=name,
-            instructions=self.instructions,
-            tools=[
-                *(self._guarded(spec) for spec in tools),
-                self._critique(critic, critic_instructions, tools),
-            ],
-            model=model,
-        )
-        self._config = RunConfig(tracing_disabled=True)
+        guarded = [
+            *(self._guarded(spec) for spec in tools),
+            self._critique(critic, critic_instructions, tools),
+        ]
+        if sandbox is None:
+            self.agent: Agent[Any] = Agent(
+                name=name, instructions=self.instructions, tools=guarded, model=model
+            )
+            self._config = RunConfig(tracing_disabled=True)
+        else:
+            self.agent = SandboxAgent(
+                name=name,
+                instructions=self.instructions,
+                tools=guarded,
+                model=model,
+                default_manifest=sandbox.manifest,
+                capabilities=list(sandbox.capabilities),
+            )
+            self._config = RunConfig(tracing_disabled=True, sandbox=sandbox.run_config)
         self._turn: _Turn | None = None
         self.outcome: Outcome | None = None
 
@@ -431,25 +518,41 @@ class Runtime:
         approve: Iterable[str] = (),
         reject: Iterable[str] = (),
         predictions: Mapping[str, str] | None = None,
+        answers: Mapping[str, str] | None = None,
         max_turns: int = 10,
     ) -> AsyncIterator[AgentEvent]:
         """Go on with a waiting turn from its saved ``state`` and the researcher's decisions, by
         call id. A call left undecided waits again. In guided mode an approval needs a
-        prediction (``predictions[call_id]``); without one nothing runs."""
-        approve, reject = set(approve), set(reject)
+        prediction (``predictions[call_id]``); without one nothing runs. An answer to a question
+        (``answers[call_id]``) approves it and needs no prediction; it must be one the question
+        offers, when it offers some."""
+        answers = {k: str(v) for k, v in (answers or {}).items()}
+        approve, reject = set(approve) | set(answers), set(reject) - set(answers)
         predictions = dict(predictions or {})
         saved = json.loads(state)
         run_state = await RunState.from_string(self.agent, saved["sdk"])
         items = run_state.get_interruptions()
+        wrong = []
+        for i in items:
+            spec = self.specs.get(i.name or "")
+            if i.call_id in answers and spec is not None and spec.asks is not None:
+                arguments = _parsed(i.arguments) or {}
+                if arguments.get("options") and answers[i.call_id] not in options_of(arguments):
+                    wrong.append(i.call_id)
+        if wrong:
+            raise AnswerNotOffered(wrong)
         if self.mode == Mode.GUIDED:
             missing = [
                 i.call_id
                 for i in items
-                if i.call_id in approve and not (predictions.get(i.call_id) or "").strip()
+                if i.call_id in approve
+                and i.call_id not in answers
+                and not (predictions.get(i.call_id) or "").strip()
             ]
             if missing:
                 raise PredictionRequired(missing)
         turn = self._begin(saved["turn_id"])
+        turn.answers = answers
         now = self.clock()
 
         async def opening() -> None:
@@ -462,7 +565,7 @@ class Runtime:
                     decision = "rejected"
                 else:
                     continue
-                await self._decided(turn, item, decision, predictions, now, saved["asked"])
+                await self._decided(turn, item, decision, predictions, now, saved["asked"], answers)
 
         async for event in self._drive(turn, opening, run_state, max_turns):
             yield event
@@ -480,10 +583,16 @@ class Runtime:
         approve: Iterable[str] = (),
         reject: Iterable[str] = (),
         predictions: Mapping[str, str] | None = None,
+        answers: Mapping[str, str] | None = None,
         max_turns: int = 10,
     ) -> Outcome:
         async for _ in self.resume_stream(
-            state, approve=approve, reject=reject, predictions=predictions, max_turns=max_turns
+            state,
+            approve=approve,
+            reject=reject,
+            predictions=predictions,
+            answers=answers,
+            max_turns=max_turns,
         ):
             pass
         assert self.outcome is not None
@@ -673,6 +782,13 @@ class Runtime:
             "arguments": pending.arguments,
             "labels": spec.labels.as_dict() if spec else None,
         }
+        if spec is not None and spec.asks is not None:
+            arguments = pending.arguments if isinstance(pending.arguments, dict) else {}
+            question = str(arguments.get("question") or "")
+            event["summary"] = f"Agent hỏi bạn: {question}"
+            event["question"] = question
+            event["options"] = options_of(arguments)
+            return event
         if self.mode == Mode.GUIDED:
             event["summary"] += f" {ev.PREDICTION_QUESTION}"
             event["question"] = ev.PREDICTION_QUESTION
@@ -701,6 +817,7 @@ class Runtime:
         predictions: Mapping[str, str],
         now: float,
         asked: Mapping[str, float],
+        answers: Mapping[str, str] | None = None,
     ) -> None:
         spec = self.specs.get(item.name or "")
         title = ev.title_of(spec.title if spec else None, item.name or "", _parsed(item.arguments))
@@ -716,6 +833,9 @@ class Runtime:
         }
         if predictions.get(item.call_id):
             event["prediction"] = predictions[item.call_id]
+        if answers and item.call_id in answers:
+            event["answer"] = answers[item.call_id]
+            event["summary"] = f"Bạn đã trả lời: {answers[item.call_id]}."
         await turn.channel.emit(event)
         if decision == "approved" and elapsed is not None and elapsed < self.fast_approval_seconds:
             await turn.channel.emit(
@@ -857,6 +977,8 @@ class Runtime:
         async def ask_researcher(
             _ctx: RunContextWrapper[Any], params: dict[str, Any], call_id: str
         ) -> bool:
+            if spec.asks is not None:  # a question fit to ask waits; one that is not runs, refused
+                return spec.asks(params or {}) is None
             evidence = None
             if self.mode == Mode.AUTO and labels.changes_data == Change.VALUE:
                 evidence = await self._evidenced(spec, params or {})
@@ -956,6 +1078,7 @@ class Runtime:
             )
         if labels.reads_outcome:
             await turn.channel.emit({**base(ev.LOOK_RECORDED), **call, "summary": ev.LOOK_TEXT})
+        token = _ANSWER.set(turn.answers.get(call_id))
         try:
             if inspect.iscoroutinefunction(spec.fn):
                 raw = await spec.fn(*args, **kwargs)
@@ -966,12 +1089,15 @@ class Runtime:
         except Exception as exc:
             # the message of an exception may quote data: only its type reaches the model
             return await finish("failed", f"the tool failed ({type(exc).__name__})")
+        finally:
+            _ANSWER.reset(token)
         refs: Sequence[Mapping[str, Any]] = ()
+        extra: frozenset[str] = frozenset()
         if isinstance(raw, Result):
-            raw, refs = raw.data, raw.refs
+            raw, refs, extra = raw.data, raw.refs, frozenset(raw.words)
         # the model may echo its own validated arguments (a key the tool does not take is
         # dropped by the validation) and the words the tool declares
-        allowed = spec.words | _strings(parsed.model_dump(mode="json"))
+        allowed = spec.words | extra | _strings(parsed.model_dump(mode="json"))
         result_sha256: str | None = None
         try:
             result_sha256 = digest(raw)

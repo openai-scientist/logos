@@ -38,6 +38,9 @@ from sqlalchemy import select
 
 from management.core.errors import APIError
 from management.workspace import objects
+from management.workspace.data.agent import CLAIM_LOWERED, agent_toolkit
+from management.workspace.data.sandbox import INSTRUCTIONS as SANDBOX_INSTRUCTIONS
+from management.workspace.data.sandbox import DataSandbox, data_sandbox
 from management.workspace.data.tools import data_toolkit
 from management.workspace.models import AgentSession, StudyRecord, Workspace
 from management.workspace.record import append_record, hub_of, study_reads, study_writes
@@ -50,7 +53,10 @@ INSTRUCTIONS = (
     "the researcher's language."
 )
 SEAL = "seal.decided"
-#: The tools of each Workspace kind, unless app.state sets its own.
+
+
+#: The tools of each Workspace kind, unless app.state sets its own. With the data kind's default
+#: toolkit come the agent's own tools (``data.agent``) and the sandbox.
 DEFAULT_TOOLKITS = {"data": data_toolkit}
 
 
@@ -144,6 +150,16 @@ def claim_of(context: WorkspaceContext) -> Callable[[], Any]:
         async with study_reads(context.app_state) as db:
             if not await study_sealed(db, context.study_id):
                 return "exploratory"
+            lowered = await db.scalar(
+                select(StudyRecord.id)
+                .where(
+                    StudyRecord.workspace_id == context.workspace_id,
+                    StudyRecord.kind == CLAIM_LOWERED,
+                )
+                .limit(1)
+            )
+            if lowered is not None:  # the researcher did not know something it rests on
+                return "exploratory"
             if await objects.labelled(db, context.workspace_id, objects.EXTERNAL):
                 return "exploratory"
             for item in await objects.active_inputs(db, context.workspace_id):
@@ -188,6 +204,17 @@ def read_input_tool(context: WorkspaceContext) -> ToolSpec:
     return read_input
 
 
+async def make_runtime(app_state, workspace: Workspace, session: AgentSession, user_id: UUID):
+    """``build_runtime``, with the data sandbox when the data Workspace runs its default
+    toolkit: the sandbox's tables are read from the Study Record first."""
+    if workspace.kind != "data" or _kit(app_state, workspace) is not DEFAULT_TOOLKITS["data"]:
+        return build_runtime(app_state, workspace, session, user_id)
+    model = model_for(app_state, Role(session.role))
+    context = _context(app_state, workspace, session, user_id, model)
+    sandbox = await data_sandbox(context)
+    return build_runtime(app_state, workspace, session, user_id, model=model, sandbox=sandbox)
+
+
 def model_for(app_state, role: Role):
     factory = getattr(app_state, "workspace_models", None)
     if factory is not None:
@@ -210,25 +237,49 @@ def critic_for(app_state):
     return None if critic is None else build_model(critic)
 
 
-def build_runtime(app_state, workspace: Workspace, session: AgentSession, user_id: UUID):
-    role = Role(session.role)
-    model = model_for(app_state, role)
-    context = WorkspaceContext(
+def _context(app_state, workspace: Workspace, session: AgentSession, user_id: UUID, model):
+    return WorkspaceContext(
         app_state=app_state,
         workspace_id=workspace.id,
         study_id=workspace.project_id,
         kind=workspace.kind,
         user_id=user_id,
-        role=str(role),
+        role=str(Role(session.role)),
         model=getattr(model, "model", None) or type(model).__name__,
     )
+
+
+def _kit(app_state, workspace: Workspace):
     toolkits = getattr(app_state, "workspace_toolkits", None) or DEFAULT_TOOLKITS
-    kit = toolkits.get(workspace.kind)
+    return toolkits.get(workspace.kind)
+
+
+def build_runtime(
+    app_state,
+    workspace: Workspace,
+    session: AgentSession,
+    user_id: UUID,
+    *,
+    model=None,
+    sandbox: DataSandbox | None = None,
+):
+    role = Role(session.role)
+    model = model if model is not None else model_for(app_state, role)
+    context = _context(app_state, workspace, session, user_id, model)
+    kit = _kit(app_state, workspace)
     tools = [read_input_tool(context), *(kit(context) if kit else [])]
+    instructions = INSTRUCTIONS
+    if workspace.kind == "data" and kit is DEFAULT_TOOLKITS["data"]:
+        tools += agent_toolkit(context)
+    if sandbox is not None:
+        sandbox.context = context
+        tools += sandbox.tools()
+        instructions = f"{INSTRUCTIONS}\n\n{SANDBOX_INSTRUCTIONS}"
     return Runtime(
         model=model,
         tools=tools,
-        instructions=INSTRUCTIONS,
+        instructions=instructions,
+        sandbox=sandbox.sandbox() if sandbox is not None and sandbox.available else None,
         record=StudyRecordPort(context),
         seal=StudySeal(context),
         disclosure=CellDisclosure(),

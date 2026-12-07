@@ -11,9 +11,10 @@ from typing import Any
 from logos_data import eda as eda_core
 from logos_data import handoff as handoff_core
 from logos_data.cleaning import Cleaning, CleaningError
+from logos_data.dictionary import confirm_role, label, meanings
 from logos_data.explore import Exploration, shown
 from logos_data.multiverse import multiverse as run_multiverse
-from logos_data.objects import CleanVersion, Constraint, DatasetVersion, Stored
+from logos_data.objects import CleanVersion, Constraint, DatasetVersion, Document, Run, Stored
 from logos_data.profile import Profile, profile
 from logos_data.seal import SealGate
 from logos_data.study import check
@@ -135,6 +136,52 @@ def seal(
 
 def findings(record: WorkspaceRecord) -> list[dict[str, Any]]:
     return [dump(f) for f in cleaning(record).findings()]  # type: ignore[misc]
+
+
+def findings_of(record: WorkspaceRecord, source: str) -> list[dict[str, Any]]:
+    """The findings of one source (library, agent, rejected); an agent's and a rejected one come
+    with every version of it, so the reason, the evidence and the restoration show."""
+    work = cleaning(record)
+    out = []
+    for f in work.findings():
+        if f.source != source:
+            continue
+        item = dump(f)
+        if source != "library" or f.version > 1:
+            item["history"] = [dump(v) for v in work.history(f.id)]  # type: ignore[index]
+        out.append(item)  # type: ignore[arg-type]
+    return out
+
+
+def restore(record: WorkspaceRecord, finding_id: str, reason: str, by: str) -> dict[str, Any]:
+    work = cleaning(record)
+    restored = work.restore_finding(core_id(finding_id), reason, by)
+    return {**dump(restored), "history": [dump(v) for v in work.history(restored.id)]}  # type: ignore[dict-item]
+
+
+def dictionary(record: WorkspaceRecord) -> dict[str, Any]:
+    """The meaning of each column (with "có nguồn" or "chưa có nguồn") and the documents."""
+    work = cleaning(record)
+    return {
+        "columns": [{**dump(m), "label": label(m)} for m in meanings(work)],  # type: ignore[dict-item]
+        "documents": [
+            {"name": d.name, "sha256": d.sha256, "source": d.source, "characters": len(d.text)}
+            for d in record.items(Document)  # type: ignore[attr-defined]
+        ],
+    }
+
+
+def confirm(record: WorkspaceRecord, column: str, role: str, by: str) -> dict[str, Any]:
+    made = confirm_role(cleaning(record), column, role, by)
+    return {**dump(made), "label": label(made)}  # type: ignore[dict-item]
+
+
+def run_of(record: WorkspaceRecord, run_id: str) -> dict[str, Any] | None:
+    """A run of the sandbox: its command, the hashes, how it ended, its disclosed output."""
+    for item in record.items(Run):
+        if item.id == core_id(run_id):
+            return dump(item)
+    return None
 
 
 def classify(

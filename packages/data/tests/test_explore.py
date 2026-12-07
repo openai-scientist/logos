@@ -16,7 +16,16 @@ from logos_data.explore import (
     shown,
 )
 from logos_data.multiverse import multiverse
-from logos_data.objects import Constraint, DatasetVersion, Evidence, Feature, Look, Pattern, Seal
+from logos_data.objects import (
+    Constraint,
+    DatasetVersion,
+    Evidence,
+    Feature,
+    Look,
+    Pattern,
+    Run,
+    Seal,
+)
 from logos_data.record import MemoryRecord
 from logos_data.seal import NotSealed
 from logos_data.steps import OutcomeUsed
@@ -32,6 +41,20 @@ def _unsealed(tmp_path):
     return record, next(iter(record.items(DatasetVersion)))
 
 
+def _run(record, version_id, output=None, status="ok", based_on=()):
+    """A run of the sandbox as the data Workspace records it."""
+    return record.append(
+        Run(
+            command="python -c 'print(1)'",
+            image="logos-sandbox:test",
+            status=status,
+            output=output or {"n": 1},
+            sequence=record.count(Run),
+            based_on=[version_id, *based_on],
+        )
+    )
+
+
 def _finding(cleaning, kind, column):
     return next(f.id for f in cleaning.findings() if f.kind == kind and f.columns[0] == column)
 
@@ -39,7 +62,7 @@ def _finding(cleaning, kind, column):
 def test_a_ratio_of_two_columns_passes_the_locality_test_with_every_field(tmp_path):
     record, version = checked_bank(tmp_path)
     explore = Exploration(Cleaning(record, version))
-    record.append(Evidence(code="x = 1", result={"n": 1}, author="a", based_on=[version.id]))
+    _run(record, version.id)
 
     feature = explore.propose_feature(
         "ratio",
@@ -56,7 +79,7 @@ def test_a_ratio_of_two_columns_passes_the_locality_test_with_every_field(tmp_pa
     assert feature.claim == "exploratory_uncorrected"
     # the checks with the seal looked at the outcome before: the feature says it came after
     assert feature.after_outcome is True
-    assert feature.runs == record.count(Evidence) == 1
+    assert feature.runs == record.count(Run) == 1
     assert feature.looks == record.count(Look)
     view = shown(feature)
     assert view["claim_label"] == "khám phá, chưa hiệu chỉnh"
@@ -126,24 +149,26 @@ def test_a_pattern_needs_its_run_and_correction_needs_a_run_that_reports_it(tmp_
     with pytest.raises(ExploreRefused) as none:
         explore.add_pattern(run=None, by="agent", **asked)
     assert none.value.reason == "no_run"
-    elsewhere = record.append(Evidence(code="c", result={"n": 1}, author="a", based_on=["other"]))
+    elsewhere = _run(record, "other")
     with pytest.raises(ExploreRefused) as other:
         explore.add_pattern(run=elsewhere.id, by="agent", **asked)
     assert other.value.reason == "run_on_other_version"
     assert record.count(Pattern) == 0
 
-    plain = cleaning.add_evidence("groupby age", {"n": 80}, "agent")
+    failed = _run(record, version.id, status="failed")
+    with pytest.raises(ExploreRefused) as not_ok:
+        explore.add_pattern(run=failed.id, by="agent", **asked)
+    assert not_ok.value.reason == "run_not_ok"
+    plain = _run(record, version.id, {"n": 80})
     pattern = explore.add_pattern(
         run=plain.id, by="agent", question="Do older clients answer more often?", **asked
     )
     assert pattern.claim == "exploratory_uncorrected" and pattern.run == plain.id
-    assert (pattern.runs, pattern.looks) == (record.count(Evidence), record.count(Look))
+    assert (pattern.runs, pattern.looks) == (record.count(Run), record.count(Look))
     with pytest.raises(ExploreRefused) as uncorrected:
         explore.correct(pattern.id, plain.id)
     assert uncorrected.value.reason == "no_correction"
-    reported = cleaning.add_evidence(
-        "multipletests(p, method='fdr_bh')", {"correction": {"method": "fdr_bh", "m": 12}}, "a"
-    )
+    reported = _run(record, version.id, {"correction": {"method": "fdr_bh", "m": 12}})
     corrected = explore.correct(pattern.id, reported.id)
     assert corrected.claim == "corrected" and corrected.correction["m"] == 12
     assert pattern.id in corrected.based_on and reported.id in corrected.based_on
@@ -166,7 +191,8 @@ def test_an_agent_cleaning_step_whose_evidence_read_the_outcome_is_refused(tmp_p
         Evidence(code="c", result={"n": 1}, author="a", based_on=[version.id, look.id])
     )
     read = next(f for f in cleaning.findings() if f.reads_outcome)
-    for evidence in (look.id, on_look.id, read.id):
+    outcome_run = _run(record, version.id, based_on=[look.id])
+    for evidence in (look.id, on_look.id, read.id, outcome_run.id):
         with pytest.raises(OutcomeUsed) as refused:
             cleaning.propose(
                 "to_missing",
@@ -247,7 +273,7 @@ def test_a_candidate_question_from_a_pattern_is_in_the_handoff_with_its_source(t
 
     record, version = checked_bank(tmp_path)
     cleaning = Cleaning(record, version)
-    run = cleaning.add_evidence("groupby job", {"n": 4}, "agent")
+    run = _run(record, version.id, {"n": 4})
     pattern = Exploration(cleaning).add_pattern(
         description="blue-collar clients answer less",
         run=run.id,

@@ -31,6 +31,7 @@ from logos_data.coverage import coverage, suite_checks
 from logos_data.impact import finding_change, findings_of, frame_change, impact
 from logos_data.layers import frame_sha256
 from logos_data.mislabels import LabelIssues, label_issues
+from logos_data.numbers import unknown
 from logos_data.objects import (
     Branch,
     CleanVersion,
@@ -39,7 +40,9 @@ from logos_data.objects import (
     DatasetVersion,
     Evidence,
     Finding,
+    Limitation,
     Look,
+    Run,
     Seal,
     Status,
     Step,
@@ -56,8 +59,6 @@ MAIN = "main"
 LEARNS = "học từ dữ liệu"
 LEARNS_FROM_OTHER_ROWS = "learns_from_other_rows"
 AGENT_CHECK_VERSION = "agent"
-#: The kinds of the record that are runs of code; the sandbox's runs join them.
-RUN_KINDS: tuple[type[Stored], ...] = (Evidence,)
 
 
 class CleaningError(ValueError):
@@ -88,6 +89,43 @@ def current(items: list[Any]) -> list[Any]:
     """The latest version of each lineage: the items no other item is based on."""
     replaced = {i for item in items for i in item.based_on}
     return [item for item in items if item.id not in replaced]
+
+
+def _payload(item: Stored) -> Any:
+    """The numbers an object of evidence gives."""
+    if isinstance(item, Run):
+        return item.output or {}
+    if isinstance(item, Finding):
+        return {"counts": item.counts, "statistics": item.statistics}
+    if isinstance(item, Evidence):
+        return item.result
+    return item.model_dump(mode="json")
+
+
+def _numbers_of(text: str | None, evidence: list[Any]) -> None:
+    strange = unknown(text, *[_payload(e) for e in evidence])
+    if strange:
+        raise CleaningError(
+            "numbers no evidence gives: "
+            + ", ".join(strange[:5])
+            + "; write only numbers of the runs or findings the text rests on"
+        )
+
+
+def _flat_numbers(node: Any) -> list[float]:
+    if isinstance(node, bool) or node is None:
+        return []
+    if isinstance(node, int | float):
+        return [node]
+    if isinstance(node, dict):
+        return [v for value in node.values() for v in _flat_numbers(value)]
+    if isinstance(node, list | tuple):
+        return [v for value in node for v in _flat_numbers(value)]
+    return []
+
+
+def _written(value: float) -> str:
+    return repr(value) if isinstance(value, float) else str(value)
 
 
 def describe(entry: dict[str, Any]) -> str:
@@ -180,26 +218,56 @@ class Cleaning:
             raise CleaningError("this finding was rejected")
         return self._append(_next(old, status=status, reason=f"{by}: {reason}"))  # type: ignore[return-value]
 
-    def _evidence(self, evidence_id: str) -> Evidence:
-        for e in self.record.items(Evidence):
-            if e.id == evidence_id:
-                return e  # type: ignore[return-value]
+    def _evidence(self, evidence_id: str) -> Evidence | Run | Finding:
+        """An object that backs a finding of the agent or a rejection, on this data version: an
+        ``Evidence``, a ``Run`` that ended ``ok``, or a finding of the library not rejected."""
+        for item in self.record.items(Evidence):
+            if item.id == evidence_id:
+                if self.version.id not in item.based_on:
+                    raise CleaningError(f"evidence {evidence_id} is of another data version")
+                return item  # type: ignore[return-value]
+        for item in self.record.items(Run):
+            if item.id == evidence_id:
+                if self.version.id not in item.based_on:
+                    raise CleaningError(f"run {evidence_id} ran on another data version")
+                if item.status != "ok":  # type: ignore[attr-defined]
+                    raise CleaningError(f"run {evidence_id} did not end ok")
+                return item  # type: ignore[return-value]
+        own = [f for f in self.record.items(Finding) if f.id == evidence_id]
+        if own:
+            if self.version.id not in own[0].based_on:
+                raise CleaningError(f"finding {evidence_id} is of another data version")
+            found = self.finding(evidence_id)
+            if found.source != "library":
+                raise CleaningError(f"finding {evidence_id} is no finding of the library")
+            return found
         raise CleaningError(f"no evidence {evidence_id} in the study record")
 
     def reads_outcome(self, any_id: str) -> bool:
-        """Whether an object of the record read the outcome: a look, a finding that read it, or
-        a run based on a look."""
+        """Whether an object of the record read the outcome: a look, a finding or a run that read
+        it, or an evidence based on a look."""
         looks = {item.id for item in self.record.items(Look)}
         if any_id in looks:
             return True
         for f in self.record.items(Finding):
             if f.id == any_id:
                 return bool(f.reads_outcome)  # type: ignore[attr-defined]
-        for kind in RUN_KINDS:
-            for item in self.record.items(kind):
-                if item.id == any_id:
-                    return bool(looks & set(item.based_on))
+        for run in self.record.items(Run):
+            if run.id == any_id:
+                return bool(run.reads_outcome or looks & set(run.based_on))  # type: ignore[attr-defined]
+        for item in self.record.items(Evidence):
+            if item.id == any_id:
+                return bool(looks & set(item.based_on))
         return False
+
+    def _evidences(self, ids: list[str]) -> list[Evidence | Run | Finding]:
+        if not ids:
+            raise CleaningError("this needs evidence: a run of code or a finding of the library")
+        return [self._evidence(i) for i in ids]
+
+    def attempts(self) -> dict[str, int]:
+        """The runs of code and the looks at the outcome the record holds so far."""
+        return {"runs": self.record.count(Run), "looks": self.record.count(Look)}
 
     def add_evidence(self, code: str, result: dict[str, Any], author: str) -> Evidence:
         """Record what a computation returned (numbers, never rows)."""
@@ -209,15 +277,67 @@ class Cleaning:
             Evidence(code=code, result=result, author=author, based_on=[self.version.id])
         )
 
-    def reject_finding(self, finding_id: str, evidence_id: str, reason: str, by: str) -> Finding:
-        """Reject a finding of the library, with evidence computed by code: a new version whose
-        source is ``rejected``. The finding before stays in the record and in ``findings``."""
-        evidence = self._evidence(evidence_id)
+    def reject_finding(
+        self,
+        finding_id: str,
+        evidence_id: str | list[str],
+        reason: str,
+        by: str,
+        *,
+        check_numbers: bool = False,
+    ) -> Finding:
+        """Reject a finding of the library, with evidence on this data version: a new version
+        whose source is ``rejected``, at once. The finding before stays in the record and in
+        ``findings``. ``check_numbers`` (the agent's text): every number of ``reason`` must be
+        one of the evidence or of the finding."""
+        ids = [evidence_id] if isinstance(evidence_id, str) else list(evidence_id)
+        evidence = self._evidences(ids)
         old = self.finding(finding_id)
         if old.source == "rejected":
             raise CleaningError("this finding is already rejected")
-        revised = _next(old, source="rejected", reason=f"{by}: {reason}", _also=[evidence.id])
+        if old.source != "library":
+            raise CleaningError("only a finding of the library is rejected")
+        if check_numbers:
+            _numbers_of(reason, [old, *evidence])
+        revised = _next(
+            old,
+            source="rejected",
+            reason=f"{by}: {reason}",
+            attempts=self.attempts(),
+            _also=[e.id for e in evidence],
+        )
         return self._append(revised)  # type: ignore[return-value]
+
+    def restore_finding(self, finding_id: str, reason: str, by: str) -> Finding:
+        """The researcher takes back a rejection: a new version as it was before the rejection,
+        based on the rejected one, so both opinions stay in its history."""
+        rejected = self.finding(finding_id)
+        if rejected.source != "rejected":
+            raise CleaningError("this finding is not rejected")
+        before = [f for f in self.record.items(Finding) if f.id in rejected.based_on]
+        prior: Finding = before[-1]  # type: ignore[assignment]
+        restored = _next(
+            rejected,
+            source=prior.source,
+            status=prior.status,
+            reason=f"{by}: {reason}" if reason.strip() else prior.reason,
+            attempts={},
+        )
+        return self._append(restored)  # type: ignore[return-value]
+
+    def history(self, finding_id: str) -> list[Finding]:
+        """Every version of a finding, the first first: the rejection and the restoration show."""
+        current_one = self.finding(finding_id)
+        by_id = {f.id: f for f in self.record.items(Finding)}
+        chain: list[Finding] = []
+        ids = [current_one.id]
+        while ids:
+            item = by_id.get(ids.pop())
+            if item is None or item in chain:
+                continue
+            chain.append(item)  # type: ignore[arg-type]
+            ids += [b for b in item.based_on if b in by_id]
+        return sorted(chain, key=lambda f: f.version)
 
     def add_finding(
         self,
@@ -225,16 +345,33 @@ class Cleaning:
         name: str,
         kind: str,
         columns: list[str],
-        evidence_id: str,
+        evidence_id: str | list[str],
         counts: dict[str, Any] | None = None,
         statistics: dict[str, Any] | None = None,
         reads_outcome: bool = False,
+        reason: str | None = None,
     ) -> Finding:
-        """A finding of the agent, backed by evidence in the record."""
-        evidence = self._evidence(evidence_id)
+        """A finding of the agent, backed by evidence on this data version (an ``Evidence``, a
+        run that ended ok or a finding of the library). Every number it states (``counts``,
+        ``statistics``, ``reason``) must be one of the evidence."""
+        ids = [evidence_id] if isinstance(evidence_id, str) else list(evidence_id)
+        evidence = self._evidences(ids)
         absent = [c for c in columns if c not in self.frame.columns]
         if absent:
             raise CleaningError(f"no column {absent[0]}")
+        _numbers_of(reason, evidence)
+        stated = {**(counts or {}), **(statistics or {})}
+        strange = [
+            str(v)
+            for v in _flat_numbers(stated)
+            if unknown(_written(v), [_payload(e) for e in evidence])
+        ]
+        if strange:
+            raise CleaningError(
+                "numbers no evidence gives: "
+                + ", ".join(strange[:5])
+                + "; state only numbers of the runs or findings it rests on"
+            )
         finding = Finding(
             check=f"agent:{name}",
             check_version=AGENT_CHECK_VERSION,
@@ -244,9 +381,24 @@ class Cleaning:
             statistics=statistics or {},
             source="agent",
             reads_outcome=reads_outcome,
-            based_on=[self.version.id, evidence.id],
+            reason=reason,
+            attempts=self.attempts(),
+            based_on=[self.version.id, *(e.id for e in evidence)],
         )
         return self._append(finding)  # type: ignore[return-value]
+
+    def add_limitation(self, kind: str, text: str) -> Limitation:
+        """A limit of what was checked on this data version, for the quality card."""
+        return self._append(  # type: ignore[return-value]
+            Limitation(kind=kind, text=text, based_on=[self.version.id])
+        )
+
+    def limitations(self) -> list[Limitation]:
+        return [
+            item  # type: ignore[misc]
+            for item in self.record.items(Limitation)
+            if self.version.id in item.based_on
+        ]
 
     def find_label_issues(self) -> LabelIssues:
         """Confident learning on the exploration rows (raises ``NotSealed`` before a seal); the
@@ -412,7 +564,11 @@ class Cleaning:
                 f"the evidence {read[0]} read the outcome: cleaning is never chosen by its "
                 "relation with the outcome, so its evidence is never an object that read it",
             )
-        answered = [self.finding(f).id for f in (findings or [])]
+        answered = [self.finding(f) for f in (findings or [])]
+        rejected = [f.id for f in answered if f.source == "rejected"]
+        if rejected:
+            raise CleaningError(f"finding {rejected[0]} was rejected: it backs no step")
+        answered = [f.id for f in answered]
         if replaces is not None:
             replaces = self.step(replaces).id
         step = Step(

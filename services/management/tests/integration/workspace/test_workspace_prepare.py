@@ -10,6 +10,7 @@ import pytest
 from agents.testing import ScriptedModel, assistant_message, function_call
 from logos_agent import Role
 from logos_agent.events import NOT_INDEPENDENT
+from logos_data.objects import Run
 
 from management.workspace.data import service
 from management.workspace.data.jobs import jobs_of
@@ -108,8 +109,15 @@ async def test_features_and_patterns_show_their_runs_and_looks_as_the_study_reco
         run = await jobs_of(harness.app.state).run(
             harness.app.state,
             UUID(ws["id"]),
-            lambda r: service.cleaning(r).add_evidence(
-                "df.groupby('city').size()", {"n": 3}, "agent:assistant"
+            lambda r: r.append(
+                Run(
+                    command="python -c 'print(df.groupby(\"city\").size())'",
+                    image="logos-sandbox:test",
+                    status="ok",
+                    output={"n": 3},
+                    sequence=r.count(Run),
+                    based_on=[service.latest(r).id],
+                )
             ),
             Actor("agent", None, "assistant:test"),
         )
@@ -147,7 +155,7 @@ async def test_features_and_patterns_show_their_runs_and_looks_as_the_study_reco
     done = _finished(rows)
     assert done["f1"]["status"] == "ran" and done["p1"]["status"] == "ran"
     assert done["p2"]["status"] == "refused"
-    runs, looks = _count(rows, "data.evidence"), _count(rows, "data.look")
+    runs, looks = _count(rows, "data.run"), _count(rows, "data.look")
     assert runs == 1 and looks > 0
     (feature,) = features.json()["data"]
     assert feature["label"] == "cục bộ" and feature["formula"] == "income / age"

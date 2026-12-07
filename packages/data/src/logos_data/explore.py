@@ -12,8 +12,8 @@ refused. Every feature and pattern starts "khám phá, chưa hiệu chỉnh" and
 chỉnh" only by a run that reports its correction method and its number of tests ``m``; there is
 no "confirmed" label. Each carries how many runs and looks the study record held when it was made.
 
-A run, until the sandbox's own runs come, is an ``Evidence`` of the record: the code that ran and
-the numbers it returned, on this data version. A run read the outcome when it is based on a look.
+A run is a ``Run`` of the sandbox on this data version that ended ok: the code that ran and the
+numbers it returned after the disclosure check.
 """
 
 from __future__ import annotations
@@ -30,7 +30,6 @@ from sklearn.preprocessing import TargetEncoder
 from logos_data.cleaning import (
     LEARNS,
     MAIN,
-    RUN_KINDS,
     Cleaning,
     CleaningError,
     _next,
@@ -42,6 +41,7 @@ from logos_data.objects import (
     Learning,
     Look,
     Pattern,
+    Run,
     Stored,
 )
 from logos_data.seal import NotSealed, SealGate
@@ -147,18 +147,15 @@ def encode(frame: pd.DataFrame, column: str, encoder) -> pd.Series:
 # ---- counting the attempts ----------------------------------------------------------------------
 
 
-def runs_of(record) -> int:
-    return sum(record.count(kind) for kind in RUN_KINDS)
-
-
 def attempts(record) -> dict[str, int]:
-    """How many runs and looks at the outcome the study record holds."""
-    return {"runs": runs_of(record), "looks": record.count(Look)}
+    """How many runs of code and looks at the outcome the study record holds."""
+    return {"runs": record.count(Run), "looks": record.count(Look)}
 
 
-def _correction(run: Stored) -> dict[str, Any] | None:
-    """The correction a run reports: its method and its number of tests ``m``, or None."""
-    result = getattr(run, "result", None) or {}
+def _correction(run: Run) -> dict[str, Any] | None:
+    """The correction a run reports in its output: its method and its number of tests ``m``
+    (under ``correction``, or at the top), or None."""
+    result = run.output or {}
     reported = result.get("correction") if isinstance(result.get("correction"), dict) else result
     method, m = reported.get("method"), reported.get("m")
     if not isinstance(method, str) or not method.strip():
@@ -182,16 +179,17 @@ class Exploration:
 
     # ---- runs ------------------------------------------------------------------------------
 
-    def run(self, run_id: str) -> Stored:
-        """A run on this data version."""
-        for kind in RUN_KINDS:
-            for item in self.record.items(kind):
-                if item.id == run_id:
-                    if self.version.id not in item.based_on:
-                        raise ExploreRefused(
-                            "run_on_other_version", f"run {run_id} is on another data version"
-                        )
-                    return item
+    def run(self, run_id: str) -> Run:
+        """A run of code on this data version that ended ok."""
+        for item in self.record.items(Run):
+            if item.id == run_id:
+                if self.version.id not in item.based_on:
+                    raise ExploreRefused(
+                        "run_on_other_version", f"run {run_id} is on another data version"
+                    )
+                if item.status != "ok":  # type: ignore[attr-defined]
+                    raise ExploreRefused("run_not_ok", f"run {run_id} did not end ok")
+                return item  # type: ignore[return-value]
         raise ExploreRefused("no_run", f"no run {run_id} in the study record")
 
     def reads_outcome(self, any_id: str) -> bool:
