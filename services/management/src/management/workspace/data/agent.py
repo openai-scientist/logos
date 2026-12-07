@@ -24,11 +24,15 @@ import asyncio
 import dataclasses
 import io
 import json
+import os
+from pathlib import Path
 from typing import Any, Literal
 from uuid import UUID, uuid4
 
 from logos_agent import DONT_KNOW, Refused, Result, ToolSpec, answer_of, tool
+from logos_data.context import add_range_check
 from logos_data.dictionary import add_document, confirm_role, propose_meaning
+from logos_data.findings import SKILLS
 from logos_data.objects import DatasetVersion, Document
 from sqlalchemy import select
 
@@ -47,12 +51,24 @@ from management.workspace.models import StudyRecord, Workspace
 from management.workspace.record import append_record, study_reads, study_writes
 
 ASK = "ask_researcher"
+SKILLS_ENV = "LOGOS_AGENT_SKILLS"
 KINDS = ("fact", "value")
 CLAIM_LOWERED = "claim.lowered"
 #: What "Tôi không biết" writes: the safe default, the lowered claim, the limitation, the question
 #: for the instructor.
 DONT_KNOW_RECORDS = ("ask.safe_default", CLAIM_LOWERED, "ask.limitation", "ask.instructor")
 DOCUMENT_SOURCE = "catalogue"
+ANSWER_SOURCE = "researcher"  # the researcher's answer to a question, kept to be quoted
+
+
+def skills_for(app_state) -> Path | None:
+    """The Skills of the data agents (assistant and critic): ``logos_data``'s, unless
+    ``app.state.workspace_skills`` is False or ``LOGOS_AGENT_SKILLS=off`` (the ablation of the
+    value bench: no Skills), or ``workspace_skills`` names another directory."""
+    chosen = getattr(app_state, "workspace_skills", None)
+    if chosen is False or (chosen is None and os.environ.get(SKILLS_ENV, "").lower() == "off"):
+        return None
+    return SKILLS if chosen is None else Path(chosen)
 
 
 def question_problem(arguments: dict[str, Any]) -> str | None:
@@ -90,6 +106,7 @@ async def answered(app_state, workspace_id: UUID, answer: str) -> bool:
 def agent_toolkit(context) -> list[ToolSpec]:
     actor = Actor("agent", context.user_id, f"{context.role}:{context.model}")
     by = f"agent:{context.role}"
+    reviewer = str(context.user_id)  # a decision runs once this person said yes
 
     async def run(work) -> Any:
         try:
@@ -397,8 +414,7 @@ def agent_toolkit(context) -> list[ToolSpec]:
         source, _, dataset_id = key.partition(":")
         try:
             if source == "openml":
-                found = await asyncio.to_thread(fetch.openml_candidate, dataset_id)
-                return found, ""
+                return await asyncio.to_thread(fetch.openml_described, dataset_id)
             if source == "uci":
                 return await fetch.uci_candidate(fetcher(), dataset_id)
         except fetch.FetchRefused as error:
@@ -539,9 +555,164 @@ def agent_toolkit(context) -> list[ToolSpec]:
             refs=[objects.ref("dataset_version", str(version_id), 1)],
         )  # fmt: skip
 
+    # ---- the context of the data and the thresholds ------------------------------------------
+
+    async def answer_text(call_id: str) -> str:
+        """The researcher's answer to a question of this Workspace, by its call id."""
+        async with study_reads(context.app_state) as db:
+            rows = await db.scalars(
+                select(StudyRecord).where(
+                    StudyRecord.workspace_id == context.workspace_id,
+                    StudyRecord.kind == "approval.decided",
+                )
+            )
+            for r in rows:
+                payload = r.payload or {}
+                if payload.get("call_id") == call_id and payload.get("answer"):
+                    return str(payload["answer"])
+        raise Refused(f"no answer of the researcher to {call_id}")
+
+    @tool(
+        reads_outcome=False,
+        changes_data=False,
+        decision=False,
+        words=["settled", "uncertain"],
+        title="Chốt bối cảnh dữ liệu: {domain}",
+    )
+    async def data_settle_context(
+        domain: str,
+        certainty: str,
+        evidence_json: str,
+        alternatives_json: str = "[]",
+        datasheet_json: str = "{}",
+        reason: str = "",
+    ) -> Result:
+        """Settle the context of the data yourself (no one has to confirm it): the domain, the
+        evidence (a JSON list of items, each {"ref": ...}: "column:<name>", a finding id, a
+        document's sha256 with a word-for-word "quote", or "answer:<call_id>" with a "quote" of
+        the researcher's answer to a plain question you asked), the readings you set aside
+        (JSON list of {"reading", "why_not"}), certainty "settled" or "uncertain" (the evidence
+        leaves it open, the researcher could not say), and the datasheet (JSON object of
+        creator, purpose, funding, unit_of_observation, sampling, collection, time_and_place,
+        intended_uses; leave out what nobody knows). Read the Skill dataset-context first."""
+        try:
+            evidence = json.loads(evidence_json or "[]")
+            alternatives = json.loads(alternatives_json or "[]")
+            datasheet = json.loads(datasheet_json or "{}")
+        except ValueError as error:
+            raise Refused("evidence_json, alternatives_json and datasheet_json are JSON") from error
+        if not isinstance(evidence, list) or not all(isinstance(e, dict) for e in evidence):
+            raise Refused("evidence_json is a list of objects with a ref")
+        kept: list[dict[str, Any]] = []
+        answers: list[tuple[str, str]] = []
+        for item in evidence:
+            target = str(item.get("ref") or "")
+            if target.startswith("answer:"):
+                call_id = target.removeprefix("answer:")
+                answers.append((call_id, await answer_text(call_id)))
+            kept.append(item)
+
+        def settle(r):
+            items = []
+            for item in kept:
+                target = str(item.get("ref") or "")
+                if target.startswith("answer:"):
+                    call_id = target.removeprefix("answer:")
+                    text = dict(answers)[call_id]
+                    doc = add_document(r, f"researcher answer {call_id}", text, ANSWER_SOURCE)
+                    item = {**item, "ref": doc.sha256}
+                items.append(item)
+            return service.settle_data_context(
+                r, by, domain=domain, certainty=certainty, evidence=items,
+                alternatives=alternatives if isinstance(alternatives, list) else [],
+                datasheet=datasheet if isinstance(datasheet, dict) else {},
+                reason=reason or None,
+            )  # fmt: skip
+
+        made = await run(settle)
+        await service.mark_stale_after_context(
+            context.app_state, context.workspace_id, made["context"], made["replaced"]
+        )
+        state = made["context"]["certainty"]
+        return Result({state: {"n": 1}}, refs=[ref("datacontext", made["context"]["id"])])
+
+    @tool(
+        reads_outcome=False,
+        changes_data=False,
+        decision=False,
+        words=["added", "runs", "looks"],
+        title="Kiểm khoảng hợp lệ của {column}",
+    )
+    async def data_add_range_check(
+        column: str,
+        evidence: list[str],
+        source_json: str,
+        reason: str,
+        low: float | None = None,
+        high: float | None = None,
+        counts_json: str = "{}",
+    ) -> Result:
+        """Record what your own code found outside a valid range of a column (an age of 0 to
+        120, a count never below 0), set from the settled context, never from a list. Run the
+        check in the sandbox first and print the bounds you used and the counts: ``evidence`` is
+        that run's id. ``source_json`` says where the range comes from: {"kind": "document",
+        "ref": <sha256>, "quote": <word for word>}, {"kind": "context", "ref": <context id>} or
+        {"kind": "reasoning", "said": <your reasoning>}. A range without a source is refused.
+        Nothing is changed in the data; the finding keeps its readings open."""
+        try:
+            source = json.loads(source_json or "{}")
+            counts = json.loads(counts_json or "{}")
+        except ValueError as error:
+            raise Refused("source_json and counts_json are JSON") from error
+        if not isinstance(source, dict):
+            raise Refused("source_json is an object with a kind")
+        if isinstance(source.get("ref"), str):
+            source = {**source, "ref": core_id(source["ref"])}
+        made = await run(
+            lambda r: add_range_check(
+                service.cleaning(r), column=column, low=low, high=high, source=source,
+                evidence=[core_id(e) for e in evidence], reason=reason,
+                counts=counts if isinstance(counts, dict) else {},
+            )
+        )  # fmt: skip
+        return Result(
+            {"added": {"n": 1}, "runs": {"n": made.attempts["runs"]},
+             "looks": {"n": made.attempts["looks"]}},
+            refs=[ref("finding", made.id)],
+        )  # fmt: skip
+
+    @tool(
+        reads_outcome=False,
+        changes_data=False,
+        decision=True,
+        words=["changed", "stale"],
+        title="Đổi ngưỡng {field} thành {value}",
+    )
+    async def data_propose_params(field: str, value: str, reason: str) -> Result:
+        """Propose a change of one threshold of this Workspace (a field of Params; ``value`` as
+        JSON, e.g. 10 or 0.05), with why. It waits for the researcher; approved, it is written to
+        the Study Record and what the old threshold made goes stale. The bounds of the integrity
+        rules (min_cell, the false discovery rate of a correction) cannot be crossed."""
+        try:
+            parsed = json.loads(value)
+        except ValueError:
+            parsed = value
+        who = f"{reviewer} (proposed by {by})"
+        made = await run(lambda r: service.change_param(r, field, parsed, reason, who))
+        stale = await service.mark_stale_after_params(
+            context.app_state, context.workspace_id, made["change"], made["computed"]
+        )
+        return Result(
+            {"changed": {"n": 1}, "stale": {"n": stale}},
+            refs=[ref("paramschange", made["change"]["id"])],
+        )
+
     return [
         data_add_finding,
         data_reject_finding,
+        data_settle_context,
+        data_add_range_check,
+        data_propose_params,
         data_propose_meaning,
         data_confirm_role,
         data_documents,

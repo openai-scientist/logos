@@ -4,7 +4,8 @@ combination of the reasonable recipes its branches offer.
 A branch answers a finding a second way (999 as missing, or as "never contacted"). Each finding
 with branches is a choice between the main recipe and each branch; a universe takes one option
 per choice: the main recipe, with the steps a chosen branch replaced taken out and the branch's
-own steps added. At most ``CAP`` universes are computed; more is a limitation.
+own steps added. At most ``universe_cap`` universes are computed; more is a limitation. The cap
+and the shifts that make a limitation are the cleaning's own ``Params``.
 
 The numbers are the rows, the missing share and, for each column whose role is confirmed (every
 column but the outcome while none is), its missing share and its median, on the exploration rows
@@ -24,14 +25,6 @@ from logos_data.objects import Column, Multiverse
 from logos_data.params import Params
 from logos_data.rebuild import recipe_sha256
 from logos_data.steps import apply_recipe
-
-#: The cap and the shifts are fields of ``Params``; the names stay for their readers.
-_P = Params()
-CAP = _P.universe_cap
-#: How much a number may move between universes before it is a limitation.
-ROWS_SHIFT = _P.rows_shift
-MISSING_SHIFT = _P.missing_shift
-MEDIAN_SHIFT = _P.median_shift
 
 
 def _choices(cleaning: Cleaning) -> list[dict[str, Any]]:
@@ -106,7 +99,9 @@ def _moved(values: list[float | None], relative: bool, limit: float) -> bool:
     return scale > 0 and (high - low) / scale > limit
 
 
-def _limitations(universes: list[dict[str, Any]], columns: list[str]) -> list[dict[str, Any]]:
+def _limitations(
+    universes: list[dict[str, Any]], columns: list[str], p: Params
+) -> list[dict[str, Any]]:
     numbers = [u["numbers"] for u in universes]
     out: list[dict[str, Any]] = []
 
@@ -123,25 +118,28 @@ def _limitations(universes: list[dict[str, Any]], columns: list[str]) -> list[di
         )
 
     rows = [n["rows"] for n in numbers]
-    if _moved(rows, True, ROWS_SHIFT):
+    if _moved(rows, True, p.rows_shift):
         note("rows", rows)
     missing = [n["missing_share"] for n in numbers]
-    if _moved(missing, False, MISSING_SHIFT):
+    if _moved(missing, False, p.missing_shift):
         note("missing_share", missing)
     for name in columns:
         entries = [n["columns"].get(name, {}) for n in numbers]
         share = [e.get("missing_share") for e in entries]
-        if _moved(share, False, MISSING_SHIFT):
+        if _moved(share, False, p.missing_shift):
             note("missing_share", share, name)
         if any("median" in e for e in entries):
             medians = [e.get("median") for e in entries]
-            if _moved(medians, True, MEDIAN_SHIFT):
+            if _moved(medians, True, p.median_shift):
                 note("median", medians, name)
     return out
 
 
-def multiverse(cleaning: Cleaning, cap: int = CAP) -> Multiverse:
-    """The main numbers under every combination of the branches' recipes, recorded."""
+def multiverse(cleaning: Cleaning, cap: int | None = None) -> Multiverse:
+    """The main numbers under every combination of the branches' recipes, recorded. ``cap``: the
+    cleaning's ``universe_cap`` unless given."""
+    p: Params = cleaning.p
+    cap = p.universe_cap if cap is None else cap
     choices = _choices(cleaning)
     combinations = math.prod(len(c["options"]) for c in choices)
     columns, confirmed = _columns(cleaning)
@@ -160,7 +158,7 @@ def multiverse(cleaning: Cleaning, cap: int = CAP) -> Multiverse:
                 "numbers": _numbers(frame, columns),
             }
         )
-    limitations = _limitations(universes, columns)
+    limitations = _limitations(universes, columns, p)
     if combinations > cap:
         limitations.append(
             {"kind": "multiverse_capped", "combinations": combinations, "computed": cap}

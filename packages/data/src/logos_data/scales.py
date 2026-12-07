@@ -19,7 +19,6 @@ OUTSIDE = re.compile(
     r"^n/?a$|^other\b|refuse|none of the",
     re.IGNORECASE,
 )
-MIN_LEVELS = Params().scale_min_levels
 
 _NUMBER = r"(\d[\d,]*)"
 _LOW_OPEN = re.compile(rf"^(?:under|less than|fewer than|below)\s+{_NUMBER}(?P<rest>.*)$", re.I)
@@ -84,10 +83,10 @@ def _band(label: str) -> tuple[int | None, int | None, str] | None:
     return None
 
 
-def _interval_scale(labels: Sequence[str]) -> Scale | None:
+def _interval_scale(labels: Sequence[str], least: int) -> Scale | None:
     outside = tuple(sorted(x for x in labels if OUTSIDE.search(x)))
     bands = {x: _band(x) for x in labels if x not in outside}
-    if len(bands) < MIN_LEVELS or any(band is None for band in bands.values()):
+    if len(bands) < least or any(band is None for band in bands.values()):
         return None
     if len({band[2] for band in bands.values() if band}) != 1:
         return None
@@ -151,10 +150,10 @@ _LIKERT: dict[str, tuple[frozenset[str], ...]] = {
 }
 
 
-def _likert_scale(labels: Sequence[str]) -> Scale | None:
+def _likert_scale(labels: Sequence[str], least: int) -> Scale | None:
     outside = tuple(sorted(x for x in labels if OUTSIDE.search(x)))
     inside = [x for x in labels if x not in outside]
-    if len(inside) < MIN_LEVELS:
+    if len(inside) < least:
         return None
     for family, positions in _LIKERT.items():
         where = {
@@ -167,8 +166,10 @@ def _likert_scale(labels: Sequence[str]) -> Scale | None:
     return None
 
 
-def read_scale(labels: Sequence[str]) -> Scale | None:
+def read_scale(labels: Sequence[str], *, p: Params | None = None) -> Scale | None:
     """The order of a column whose levels are ``labels``, or None when its labels do not name one
-    standard order. One label that cannot be placed and is not a refusal leaves the column alone."""
+    standard order. One label that cannot be placed and is not a refusal leaves the column alone.
+    An order needs at least ``p.scale_min_levels`` levels."""
+    least = (p or Params()).scale_min_levels
     levels = list(dict.fromkeys(str(x) for x in labels))
-    return _interval_scale(levels) or _likert_scale(levels)
+    return _interval_scale(levels, least) or _likert_scale(levels, least)

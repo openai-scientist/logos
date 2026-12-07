@@ -1,7 +1,13 @@
 """The thresholds of the check suite, in one object, and the screening view they build.
 
 The defaults are those the dataset stage gives its screening, so a check reads a table here as it
-does there. Every finding records the parameters of its check."""
+does there. Every finding records the parameters of its check.
+
+A Workspace keeps its own ``Params``: the defaults with the changes of its record
+(``ParamsChange``) laid over them, in order. A change names its reason and who made it. The rules
+that keep the data honest have a bound in code that no change crosses (``INTEGRITY``): a cell is
+never shown on fewer than five rows, and the false discovery rate of a correction is never looser
+than 0.01."""
 
 from __future__ import annotations
 
@@ -10,6 +16,8 @@ from typing import Any
 import pandas as pd
 from pydantic import BaseModel, ConfigDict, Field
 
+from logos_data.objects import ParamsChange
+from logos_data.record import StudyRecord
 from logos_data.screening.model import ScreeningArgs, Table
 
 SUITE_VERSION = "1.1"
@@ -196,6 +204,59 @@ class Params(BaseModel):
         ("rare_event", 1),
         ("sparse_levels", 1),
     )
+
+
+#: The bounds of the integrity rules, by field: ``("min", v)`` no value below v, ``("max", v)`` no
+#: value above it. Written here, not read from the defaults, so a default can move and they stay.
+INTEGRITY: dict[str, tuple[str, float]] = {
+    "min_cell": ("min", 5),  # the small-cell rule
+    "missing_model_alpha": ("max", 0.01),  # the false discovery rate of the predictor screen
+}
+
+
+class ParamsRefused(ValueError):
+    """A change of ``Params`` that is not taken, with why."""
+
+
+def params_of(record: StudyRecord) -> Params:
+    """This record's ``Params``: the defaults with every ``ParamsChange`` laid over them, in
+    order."""
+    values: dict[str, Any] = {}
+    for change in record.items(ParamsChange):
+        values[change.field] = change.new  # type: ignore[attr-defined]
+    return Params(**values)
+
+
+def change_params(
+    record: StudyRecord, field: str, value: Any, reason: str, by: str
+) -> ParamsChange:
+    """Change one field of this record's ``Params``: it needs a reason, a field that exists, a
+    value of the field's type and, for an integrity rule, one inside its bound (``INTEGRITY``).
+    The change is appended; what depends on it is marked stale by the Workspace."""
+    if not reason.strip():
+        raise ParamsRefused("a change of a threshold needs its reason")
+    if field not in Params.model_fields or field == "chart_weights":
+        raise ParamsRefused(f"no threshold {field}")
+    current = params_of(record)
+    try:
+        changed = current.model_copy(update={field: value})
+        changed = Params(**changed.model_dump())  # validates the new value
+    except ValueError as error:
+        raise ParamsRefused(f"{field} cannot take {value!r}") from error
+    new = getattr(changed, field)
+    bound = INTEGRITY.get(field)
+    if bound is not None:
+        side, limit = bound
+        if (side == "min" and new < limit) or (side == "max" and new > limit):
+            word = "below" if side == "min" else "above"
+            raise ParamsRefused(f"{field} cannot go {word} {limit:g}: an integrity rule")
+    old = getattr(current, field)
+    if new == old:
+        raise ParamsRefused(f"{field} is already {old!r}")
+    number = sum(1 for _ in record.items(ParamsChange)) + 1
+    made = ParamsChange(field=field, old=old, new=new, reason=reason.strip(), by=by, number=number)
+    record.append(made)
+    return made
 
 
 def screening_args(p: Params, numeric: list[str], dates: list[str], groupings: list[str]) -> Any:

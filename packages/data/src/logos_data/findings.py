@@ -3,6 +3,7 @@ gives records them with the parameters and the seed it ran with."""
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
 from logos_data.objects import Finding, Part
@@ -48,6 +49,62 @@ CHECKS: dict[str, str] = {
 #: Checks the suite does not run: each is asked for on its own.
 ON_REQUEST = ("label_issues",)
 
+#: The Skills of the data agents: Markdown files with a frontmatter of ``name`` and ``when``.
+SKILLS = Path(__file__).parent / "skills"
+
+#: What a finding of each kind may mean, and the Skill that says how to decide. Code measures
+#: where a value stands and how many rows hold it; it never chooses the meaning. Each reading stays
+#: open (the finding's status ``unknown``) until a document or a person answers.
+READINGS: dict[str, tuple[tuple[str, ...], str]] = {
+    "end_code": (
+        ("a code: not asked, refused, not known or not applicable", "a real value of the measure"),
+        "codes-and-zeros",
+    ),
+    "zero_at_end": (
+        ("a real zero", "a value that was not taken", "a code for missing"),
+        "codes-and-zeros",
+    ),
+    "zero_inflation": (
+        ("none: a real zero amount", "not measured or not applicable, written as 0"),
+        "codes-and-zeros",
+    ),
+    "missing_word": (("a missing value", "a real answer of the column"), "codes-and-zeros"),
+    "out_of_range": (
+        (
+            "an error of entry or of unit",
+            "a real value the range did not foresee",
+            "a code for a missing value",
+        ),
+        "dataset-context",
+    ),
+    "sparse_levels": (("a real rare level", "a typing or coding error"), "codes-and-zeros"),
+    "rare_event": (("a real rare event", "a typing or coding error"), "codes-and-zeros"),
+    "unit_candidate": (
+        ("a unit observed on several rows", "a grouping that is not a unit"),
+        "unit-of-observation",
+    ),
+    "repeated_configuration": (
+        ("the same unit measured several times", "different units that look alike"),
+        "unit-of-observation",
+    ),
+    "cluster_icc": (
+        ("rows of one group depend on each other", "a grouping that matters little"),
+        "unit-of-observation",
+    ),
+    "little_mcar": (
+        (
+            "missing at random, given other columns",
+            "missing not at random",
+            "missing completely at random (a test can reject it, never confirm it)",
+        ),
+        "missing-mechanisms",
+    ),
+    "co_missing": (
+        ("one cause empties these columns together", "a skip rule of the questionnaire"),
+        "missing-mechanisms",
+    ),
+}
+
 SKIPPED = "skipped"  # the check did not judge these columns; ``statistics.reason`` says why
 CLEAR = "clear"  # the check read these columns and found nothing
 
@@ -65,13 +122,18 @@ def make(
     reads_outcome: bool = False,
     based_on: list[str] | None = None,
 ) -> Finding:
+    statistics = dict(statistics or {})
+    if kind in READINGS:  # the meaning stays open: every reading, and how to decide
+        readings, skill = READINGS[kind]
+        statistics.setdefault("readings", list(readings))
+        statistics.setdefault("skill", skill)
     return Finding(
         check=check,
         check_version=CHECKS[check],
         kind=kind,
         columns=[str(c) for c in columns],
         counts=counts or {},
-        statistics=statistics or {},
+        statistics=statistics,
         params=params or {},
         seed=seed,
         part=part,

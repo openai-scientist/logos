@@ -110,7 +110,7 @@ def _end_codes(view: View, p: Params, based_on: list[str]) -> list[Finding]:
     params = {"min_cell": p.min_cell, "end_code_gap_steps": p.end_code_gap_steps}
     seen: set[tuple[str, float]] = set()
     found: list[Finding] = []
-    for item in suspect_codes(view.typed, numeric, view.declared, NO_SUPPRESSION):
+    for item in suspect_codes(view.typed, numeric, view.declared, NO_SUPPRESSION, p=p):
         value = -item["value"] if item["negative"] else item["value"]
         if value == 0 and _zero_heavy(view.typed[item["column"]], p):
             continue
@@ -169,6 +169,7 @@ def _extremes(view: View, p: Params, based_on: list[str]) -> list[Finding]:
         NO_SUPPRESSION,
         p.max_columns,
         p.ordinal_max_levels,
+        p=p,
     )
     return [
         make(
@@ -206,6 +207,7 @@ def _cross_rules(view: View, p: Params, based_on: list[str]) -> list[Finding]:
         max_per_family=p.cross_max_per_family,
         ordinal_max_levels=p.ordinal_max_levels,
         order_min_rank_r=p.cross_order_min_rank_r,
+        p=p,
     )
     return [
         make(
@@ -323,31 +325,33 @@ def _flagged(
 
 
 def _multivariate(view: View, p: Params, seed: int, based_on: list[str]) -> list[Finding]:
-    columns = detectors.outlier_columns(view.typed, view.numeric, p.max_columns)
-    mcd = detectors.mcd_outliers(view.typed, columns, seed=seed, alpha=p.outlier_alpha)
+    columns = detectors.outlier_columns(view.typed, view.numeric, p.max_columns, p=p)
+    mcd = detectors.mcd_outliers(view.typed, columns, seed=seed, alpha=p.outlier_alpha, p=p)
     return [
         _flagged("mcd", "multivariate_outlier", mcd, {"alpha": p.outlier_alpha}, seed, based_on)
     ]
 
 
 def _isolation(view: View, p: Params, seed: int, based_on: list[str]) -> list[Finding]:
-    columns = detectors.outlier_columns(view.typed, view.numeric, p.max_columns)
+    columns = detectors.outlier_columns(view.typed, view.numeric, p.max_columns, p=p)
     found = detectors.isolation_outliers(
-        view.typed, columns, seed=seed, score_max=p.isolation_score_max
+        view.typed, columns, seed=seed, score_max=p.isolation_score_max, p=p
     )
     params = {"score_max": p.isolation_score_max}
     return [_flagged("isolation_forest", "multivariate_outlier", found, params, seed, based_on)]
 
 
 def _change_points(view: View, p: Params, based_on: list[str]) -> list[Finding]:
-    columns = detectors.outlier_columns(view.typed, view.numeric, p.max_columns)
+    columns = detectors.outlier_columns(view.typed, view.numeric, p.max_columns, p=p)
     if not columns:
         raise detectors.NotApplicable("too_few_columns")
     found: list[Finding] = []
     params = {"penalty_per_log_n": p.change_penalty}
     for column in columns:
         try:
-            breaks = detectors.change_points(view.typed[column], penalty_per_log_n=p.change_penalty)
+            breaks = detectors.change_points(
+                view.typed[column], penalty_per_log_n=p.change_penalty, p=p
+            )
         except detectors.NotApplicable as reason:
             found.append(skipped("change_points", [column], str(reason), params=params))
             continue
@@ -369,13 +373,14 @@ def _change_points(view: View, p: Params, based_on: list[str]) -> list[Finding]:
 
 
 def _careless(view: View, p: Params, based_on: list[str]) -> list[Finding]:
-    items = detectors.item_block(view.typed, view.numeric)
+    items = detectors.item_block(view.typed, view.numeric, p=p)
     found = detectors.careless(
         view.typed,
         items,
         longstring_share=p.longstring_share,
         irv_max=p.irv_max,
         alpha=p.careless_alpha,
+        p=p,
     )
     params = {
         "longstring_share": p.longstring_share,

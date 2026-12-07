@@ -41,8 +41,6 @@ CellState = Literal["value", "missing", "unreadable", "coded_missing"]
 NOT_A_NUMBER = "not_a_number"
 ROUND_TRIP_DIFFERS = "round_trip_differs"
 _LOGICAL = frozenset({"true", "false", "yes", "no", "t", "f", "y", "n", "0", "1"})
-_CATEGORICAL_MAX_LEVELS = Params().intake_categorical_max_levels
-_CATEGORICAL_LEVEL_SHARE = Params().intake_categorical_level_share
 
 
 class IntakeError(ValueError):
@@ -193,7 +191,7 @@ def _form(present: list[str]) -> str:
     return best if counts[best] * 2 > len(present) else "text"
 
 
-def _text_type(present: list[str]) -> str:
+def _text_type(present: list[str], p: Params) -> str:
     if not present:
         return "text"
     if all(c.strip().lower() in _LOGICAL for c in present) and len({*present}) <= 2:
@@ -201,12 +199,15 @@ def _text_type(present: list[str]) -> str:
     if pd.to_datetime(pd.Series(present), errors="coerce", format="ISO8601").notna().all():
         return "datetime"
     levels = len(set(present))
-    if levels <= _CATEGORICAL_MAX_LEVELS and levels <= _CATEGORICAL_LEVEL_SHARE * len(present):
+    if (
+        levels <= p.intake_categorical_max_levels
+        and levels <= p.intake_categorical_level_share * len(present)
+    ):
         return "categorical"
     return "text"
 
 
-def _numeric_type(series: pd.Series) -> str:
+def _numeric_type(series: pd.Series, p: Params) -> str:
     if pd.api.types.is_bool_dtype(series):
         return "logical"
     if pd.api.types.is_integer_dtype(series):
@@ -215,10 +216,10 @@ def _numeric_type(series: pd.Series) -> str:
         return "float"
     if pd.api.types.is_datetime64_any_dtype(series):
         return "datetime"
-    return _text_type([str(v) for v in series.dropna().tolist()])
+    return _text_type([str(v) for v in series.dropna().tolist()], p)
 
 
-def _typed_text(readable: Readable) -> Intake:
+def _typed_text(readable: Readable, p: Params) -> Intake:
     names = [str(c) for c in readable.frame.columns]
     texts = readable.texts or []
     columns: dict[str, pd.Series] = {}
@@ -231,7 +232,7 @@ def _typed_text(readable: Readable) -> Intake:
         form = _form(present)
         forms[name] = form
         if form == "text":
-            types[name] = _text_type(present)
+            types[name] = _text_type(present, p)
             columns[name] = pd.Series([c if c != "" else None for c in cells], dtype="string")
             continue
         types[name] = "integer" if form == "int" else "float"
@@ -252,10 +253,10 @@ def _typed_text(readable: Readable) -> Intake:
     return Intake(frame, types, forms, exceptions, {}, readable.reader)
 
 
-def _typed_other(readable: Readable) -> Intake:
+def _typed_other(readable: Readable, p: Params) -> Intake:
     frame = readable.frame
     names = [str(c) for c in frame.columns]
-    types = {name: _numeric_type(frame[name]) for name in names}
+    types = {name: _numeric_type(frame[name], p) for name in names}
     forms = {
         name: "int"
         if pd.api.types.is_integer_dtype(frame[name])
@@ -294,10 +295,12 @@ def mismatches(intake: Intake, readable: Readable) -> int:
     )
 
 
-def build_intake(data: bytes, file_name: str) -> Intake:
-    """The Intake of a raw file; ``IntakeError`` when it does not give back every cell."""
+def build_intake(data: bytes, file_name: str, *, p: Params | None = None) -> Intake:
+    """The Intake of a raw file; ``IntakeError`` when it does not give back every cell. A text
+    column is categorical within the limits of ``p``."""
+    p = p or Params()
     readable = readable_from_bytes(data, file_name)
-    typed = _typed_text(readable) if readable.texts is not None else _typed_other(readable)
+    typed = _typed_text(readable, p) if readable.texts is not None else _typed_other(readable, p)
     intake = _normalised(typed)
     bad = mismatches(intake, readable)
     if bad:

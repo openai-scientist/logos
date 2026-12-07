@@ -1,0 +1,283 @@
+"""Knowledge out of the code: the Skills load with their frontmatter, a 0 or an end code keeps
+every reading open, thresholds are the Workspace's own ``Params`` with a bound on the integrity
+rules, the unit of observation and the missing mechanism carry their readings, and the context of
+the data and its valid ranges rest on evidence of the record."""
+
+import re
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from logos_data.cleaning import Cleaning
+from logos_data.context import (
+    UNKNOWN,
+    ContextRefused,
+    add_range_check,
+    context_of,
+    correct_context,
+    settle_context,
+)
+from logos_data.dictionary import add_document
+from logos_data.findings import READINGS, SKILLS
+from logos_data.numeric_anomalies import suspect_codes
+from logos_data.objects import DataContext, ParamsChange
+from logos_data.params import INTEGRITY, Params, ParamsRefused, change_params, params_of
+from logos_data.record import MemoryRecord
+from logos_data.runs import add_run
+from logos_data.scales import read_scale
+from logos_data.study import check
+
+STARTING = {
+    "unit-of-observation",
+    "missing-mechanisms",
+    "codes-and-zeros",
+    "leakage-and-timing",
+    "explaining-to-a-beginner",
+    "dataset-context",
+}
+SRC = Path(__file__).resolve().parents[1] / "src"
+
+
+class _Skill:
+    """A Skill file read as the agents' loader reads it: frontmatter of name and when, a body."""
+
+    def __init__(self, path: Path) -> None:
+        lines = path.read_text(encoding="utf-8").splitlines()
+        assert lines[0] == "---", path.name
+        end = lines.index("---", 1)
+        fields = dict(line.split(":", 1) for line in lines[1:end] if ":" in line)
+        self.name = fields.get("name", "").strip()
+        self.when = fields.get("when", "").strip()
+        self.text = "\n".join(lines[end + 1 :]).strip()
+        self.path = path
+
+
+def read_skills(directory: Path, strict: bool = True) -> list[_Skill]:
+    return [_Skill(p) for p in sorted(directory.glob("*.md"))]
+
+
+def test_every_skill_loads_with_its_name_and_when():
+    skills = read_skills(SKILLS, strict=True)
+    assert {s.name for s in skills} == STARTING
+    for skill in skills:
+        assert skill.when and len(skill.text) > 200, skill.name
+        assert skill.path.stem == skill.name
+    used = {skill for _, skill in READINGS.values()}
+    assert used <= STARTING  # every finding points to a Skill that exists
+
+
+def test_the_five_roles_of_teaching_live_in_the_skill_not_in_the_code():
+    (beginner,) = [s for s in read_skills(SKILLS) if s.name == "explaining-to-a-beginner"]
+    for role in ("Model", "Coach", "Scaffold", "predict", "explain back"):
+        assert role in beginner.text
+    code = "\n".join(p.read_text(encoding="utf-8") for p in SRC.rglob("*.py"))
+    assert "Scaffold" not in code
+
+
+def _coded(tmp_path, n=400, seed=5):
+    rng = np.random.default_rng(seed)
+    visits = rng.integers(1, 30, n).astype(float)
+    visits[:20] = 999  # a code or a real count: the table does not say
+    glucose = rng.normal(100, 12, n).round(1)
+    glucose[20:28] = 0  # a rare 0 below every other value
+    frame = pd.DataFrame({"visits": visits, "glucose": glucose, "x": rng.normal(size=n)})
+    path = tmp_path / "coded.csv"
+    frame.to_csv(path, index=False)
+    return check(path, MemoryRecord())
+
+
+def test_a_zero_and_an_end_code_keep_both_readings_and_stay_unknown(tmp_path):
+    checked = _coded(tmp_path)
+    code = next(f for f in checked.findings if f.kind == "end_code" and f.columns == ["visits"])
+    zero = next(f for f in checked.findings if f.kind == "zero_at_end")
+    for finding in (code, zero):
+        assert finding.status == "unknown"
+        readings = finding.statistics["readings"]
+        assert len(readings) >= 2
+        assert any("real" in r for r in readings)  # a real value is always one of them
+        assert any("code" in r or "not taken" in r for r in readings)
+        assert finding.statistics["skill"] == "codes-and-zeros"
+    assert code.statistics["value"] == 999 and code.counts["n_rows"] == 20
+    assert zero.counts["n_rows"] == 8
+
+
+def test_no_module_freezes_params_and_the_functions_take_p():
+    frozen = re.compile(r"^_?[A-Z_]+ = Params\(\)", re.M)
+    for path in (SRC / "logos_data").rglob("*.py"):
+        assert not frozen.search(path.read_text(encoding="utf-8")), path.name
+    frame = pd.DataFrame({"v": [1.0, 2.0, 3.0, 4.0, 5.0] * 20 + [999.0] * 6})
+    assert suspect_codes(frame, ["v"], {}, 1)  # six rows share 999: a suspect by default
+    fewer = Params(min_code_rows=10)
+    assert suspect_codes(frame, ["v"], {}, 1, p=fewer) == []
+    labels = ["Never", "Sometimes", "Always"]
+    assert read_scale(labels) is not None
+    assert read_scale(labels, p=Params(scale_min_levels=4)) is None
+
+
+def test_a_change_of_params_needs_a_reason_is_recorded_and_keeps_the_integrity_bounds():
+    record = MemoryRecord()
+    with pytest.raises(ParamsRefused, match="reason"):
+        change_params(record, "min_cell", 10, "  ", "user-1")
+    with pytest.raises(ParamsRefused, match="integrity rule"):
+        change_params(record, "min_cell", 4, "smaller cells", "user-1")
+    with pytest.raises(ParamsRefused, match="integrity rule"):
+        change_params(record, "missing_model_alpha", 0.05, "looser", "user-1")
+    with pytest.raises(ParamsRefused, match="no threshold"):
+        change_params(record, "nothing", 1, "why", "user-1")
+    assert INTEGRITY["min_cell"] == ("min", 5)
+    made = change_params(record, "min_cell", 10, "a small study: wider cells", "user-1")
+    assert (made.field, made.old, made.new, made.by, made.number) == (
+        "min_cell", 5, 10, "user-1", 1,
+    )  # fmt: skip
+    stricter = change_params(record, "missing_model_alpha", 0.001, "many tests", "user-1")
+    assert stricter.number == 2
+    assert params_of(record).min_cell == 10 and params_of(record).missing_model_alpha == 0.001
+    assert [c.field for c in record.items(ParamsChange)] == ["min_cell", "missing_model_alpha"]
+
+
+def _people(tmp_path, n_people=80, visits=4, seed=11):
+    rng = np.random.default_rng(seed)
+    person = np.repeat(np.arange(n_people), visits)
+    age = np.repeat(rng.integers(20, 80, n_people), visits)
+    sex = np.repeat(rng.choice(["f", "m"], n_people), visits)
+    level = np.repeat(rng.normal(0, 3, n_people), visits) + rng.normal(0, 1, n_people * visits)
+    score = level + rng.normal(0, 1, len(level))
+    score[rng.random(len(score)) < 0.2] = np.nan
+    frame = pd.DataFrame(
+        {"person": person, "age": age, "sex": sex, "level": level.round(2), "score": score}
+    )
+    path = tmp_path / "people.csv"
+    frame.to_csv(path, index=False)
+    return check(path, MemoryRecord())
+
+
+def test_the_unit_of_observation_carries_its_intraclass_correlation_and_readings(tmp_path):
+    checked = _people(tmp_path)
+    unit = next(f for f in checked.findings if f.kind == "unit_candidate")
+    assert unit.columns == ["person"] and unit.counts["n_units"] == 80
+    assert unit.statistics["icc_median"] > 0.5  # a person's rows are alike
+    assert unit.statistics["skill"] == "unit-of-observation"
+    assert len(unit.statistics["readings"]) == 2
+
+
+def _version(record):
+    from logos_data.objects import DatasetVersion
+
+    return next(iter(record.items(DatasetVersion)))
+
+
+@pytest.fixture
+def worked(tmp_path):
+    rng = np.random.default_rng(2)
+    frame = pd.DataFrame({"age": rng.integers(18, 90, 200), "calls": rng.integers(0, 9, 200)})
+    frame.loc[:2, "age"] = 140
+    path = tmp_path / "clients.csv"
+    frame.to_csv(path, index=False)
+    record = MemoryRecord()
+    check(path, record)
+    return record, Cleaning(record, _version(record))
+
+
+def test_a_context_needs_evidence_of_the_record(worked):
+    record, _ = worked
+    with pytest.raises(ContextRefused, match="evidence"):
+        settle_context(record, domain="clients", evidence=[], certainty="settled", by="agent:a")
+    with pytest.raises(ContextRefused, match="no column"):
+        settle_context(
+            record, domain="bank clients", evidence=[{"ref": "column:salary"}],
+            certainty="settled", by="agent:a",
+        )  # fmt: skip
+    with pytest.raises(ContextRefused, match="no object"):
+        settle_context(
+            record, domain="bank clients", evidence=[{"ref": "finding-nothing"}],
+            certainty="settled", by="agent:a",
+        )  # fmt: skip
+    doc = add_document(record, "openml:1 description", "Clients of a bank called by phone.", "x")
+    with pytest.raises(ContextRefused, match="quote"):
+        settle_context(
+            record, domain="bank clients",
+            evidence=[{"ref": doc.sha256, "quote": "clients of an insurer"}],
+            certainty="settled", by="agent:a",
+        )  # fmt: skip
+    with pytest.raises(ContextRefused, match="numbers no evidence gives: 1987"):
+        settle_context(
+            record, domain="bank clients called in 1987",
+            evidence=[{"ref": doc.sha256, "quote": "called by phone"}],
+            certainty="settled", by="agent:a",
+        )  # fmt: skip
+    with pytest.raises(ContextRefused, match="why it was set aside"):
+        settle_context(
+            record, domain="bank clients", evidence=[{"ref": "column:age"}],
+            certainty="settled", by="agent:a", alternatives=[{"reading": "insurance"}],
+        )  # fmt: skip
+
+
+def test_the_agent_settles_without_an_answer_and_a_correction_is_a_new_version(worked):
+    record, _ = worked
+    first = settle_context(
+        record,
+        domain="clients of a bank called by phone",
+        evidence=[{"ref": "column:age"}, {"ref": "column:calls"}],
+        certainty="uncertain",  # the researcher could not say; settled all the same
+        by="agent:assistant",
+        alternatives=[{"reading": "a survey", "why_not": "calls counts contacts, not answers"}],
+        datasheet={"unit_of_observation": "one client"},
+    )
+    assert first.certainty == "uncertain" and first.by == "agent:assistant"
+    assert first.datasheet["unit_of_observation"] == "one client"
+    assert first.datasheet["creator"] == UNKNOWN
+    with pytest.raises(ContextRefused, match="settles the context again"):
+        correct_context(record, by="agent:assistant", reason="I changed my mind")
+    fixed = correct_context(
+        record, by="user-1", reason="It is our own CRM export.", datasheet={"creator": "our bank"}
+    )
+    assert fixed.based_on == [first.id] and fixed.certainty == "settled"
+    assert fixed.domain == first.domain and fixed.datasheet["creator"] == "our bank"
+    assert fixed.datasheet["unit_of_observation"] == "one client"
+    assert context_of(record).id == fixed.id
+    assert len(list(record.items(DataContext))) == 2
+
+
+def _run(record, version_id, output):
+    return add_run(
+        record,
+        command="python3 -c '...'",
+        image="logos-data-sandbox:test",
+        status="ok",
+        version_id=version_id,
+        tables={},
+        output=output,
+    )
+
+
+def test_a_valid_range_the_agent_writes_is_a_finding_with_its_source(worked):
+    record, cleaning = worked
+    run = _run(record, cleaning.version.id, {"low": 0, "high": 120, "outside": {"n": 3}})
+    with pytest.raises(ContextRefused, match="needs its source"):
+        add_range_check(
+            cleaning, column="age", low=0, high=120, source={}, evidence=[run.id],
+            reason="Ages above the range.",
+        )  # fmt: skip
+    with pytest.raises(ContextRefused, match="writes the reasoning out"):
+        add_range_check(
+            cleaning, column="age", low=0, high=120, source={"kind": "reasoning"},
+            evidence=[run.id], reason="Ages above the range.",
+        )  # fmt: skip
+    with pytest.raises(ContextRefused, match="no context"):
+        add_range_check(
+            cleaning, column="age", low=0, high=120, source={"kind": "context", "ref": "x"},
+            evidence=[run.id], reason="Ages above the range.",
+        )  # fmt: skip
+    made = add_range_check(
+        cleaning, column="age", low=0, high=120,
+        source={"kind": "reasoning", "said": "no person is older than 120 years"},
+        evidence=[run.id], reason="3 ages above the range.", counts={"n_outside": 3},
+    )  # fmt: skip
+    assert made.kind == "out_of_range" and made.source == "agent" and made.status == "unknown"
+    assert made.statistics["range_source"]["kind"] == "reasoning"
+    assert (made.statistics["low"], made.statistics["high"]) == (0, 120)
+    assert len(made.statistics["readings"]) == 3
+    assert run.id in made.based_on
+    assert (cleaning.frame["age"] == 140).sum() == 3  # nothing in the data changed
