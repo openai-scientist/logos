@@ -7,9 +7,10 @@ import logging
 from typing import Any, Literal
 from uuid import UUID, uuid4
 
+from agents import RunState
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import StreamingResponse
-from logos_agent import Mode, Role
+from logos_agent import Mode, Role, options_of
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -42,7 +43,7 @@ from management.workspace.record import (
     study_reads,
     study_writes,
 )
-from management.workspace.turns import build_runtime, turns_of
+from management.workspace.turns import make_runtime, turns_of
 
 logger = logging.getLogger("management.workspace")
 
@@ -115,6 +116,8 @@ class Decision(BaseModel):
     approve: bool
     # guided mode: what the researcher expects to happen, stated before approving
     prediction: str | None = Field(default=None, max_length=4000)
+    # the answer to a question of the agent (ask_researcher); it approves the call
+    answer: str | None = Field(default=None, min_length=1, max_length=4000)
 
 
 class Decisions(BaseModel):
@@ -415,7 +418,7 @@ async def send_turn(
     await _writable(db, principal, project_id)
     workspace = await _workspace(db, project_id, workspace_id)
     session = await _session(db, workspace, session_id)
-    runtime = build_runtime(request.app.state, workspace, session, principal.user.id)
+    runtime = await make_runtime(request.app.state, workspace, session, principal.user.id)
     session = await _set_running(request.app.state, session.id, waiting=False)
     turns_of(request.app.state).start(
         request.app.state,
@@ -426,6 +429,27 @@ async def send_turn(
         turn_id=session.turn_id,
     )
     return ok(TurnStarted(turn_id=session.turn_id))
+
+
+async def _check_answers(runtime, state: str, answers: dict[str, str]) -> None:
+    """An answer goes only to a waiting question, and is one the question offers."""
+    if not answers:
+        return
+    saved = json.loads(state)
+    waiting = {
+        item.call_id: item
+        for item in (await RunState.from_string(runtime.agent, saved["sdk"])).get_interruptions()
+    }
+    for call_id, answer in answers.items():
+        item = waiting.get(call_id)
+        spec = runtime.specs.get(item.name or "") if item is not None else None
+        if spec is None or spec.asks is None:
+            raise APIError(422, "NOT_A_QUESTION", f"No question waits under {call_id}")
+        arguments = json.loads(item.arguments or "{}")
+        if arguments.get("options") and answer not in options_of(arguments):
+            raise APIError(
+                422, "ANSWER_NOT_OFFERED", f"Not an answer the question offers: {call_id}"
+            )
 
 
 @router.post(
@@ -450,7 +474,9 @@ async def decide_approvals(
         raise APIError(409, "NOTHING_WAITING", "No call of this session waits for a decision")
     if session.mode == Mode.GUIDED:
         missing = [
-            d.call_id for d in body.decisions if d.approve and not (d.prediction or "").strip()
+            d.call_id
+            for d in body.decisions
+            if d.approve and d.answer is None and not (d.prediction or "").strip()
         ]
         if missing:
             raise APIError(
@@ -463,8 +489,10 @@ async def decide_approvals(
         "approve": [d.call_id for d in body.decisions if d.approve],
         "reject": [d.call_id for d in body.decisions if not d.approve],
         "predictions": {d.call_id: d.prediction for d in body.decisions if d.prediction},
+        "answers": {d.call_id: d.answer for d in body.decisions if d.answer is not None},
     }
-    runtime = build_runtime(request.app.state, workspace, session, principal.user.id)
+    runtime = await make_runtime(request.app.state, workspace, session, principal.user.id)
+    await _check_answers(runtime, session.run_state, decisions["answers"])
     session = await _set_running(request.app.state, session.id, waiting=True)
     turns_of(request.app.state).start(
         request.app.state,
