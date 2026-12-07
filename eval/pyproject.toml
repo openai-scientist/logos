@@ -11,6 +11,12 @@ dependencies = [
     # the fetch rewrites California Housing as scikit-learn caches it
     "joblib>=1.6,<2",
     "numpy>=2",
+    # the value experiment: datasets, the locked modelling procedure and its statistics
+    "pandas>=2.2",
+    "scikit-learn>=1.5",
+    "scipy>=1.13",
+    # the real datasets of the official value set, stored outside the repository
+    "openml>=0.15",
 ]
 
 [tool.hatch.build.targets.wheel]

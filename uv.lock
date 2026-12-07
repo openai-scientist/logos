@@ -1861,12 +1861,20 @@ source = { editable = "eval" }
 dependencies = [
     { name = "joblib" },
     { name = "numpy" },
+    { name = "openml" },
+    { name = "pandas" },
+    { name = "scikit-learn" },
+    { name = "scipy" },
 ]
 
 [package.metadata]
 requires-dist = [
     { name = "joblib", specifier = ">=1.6,<2" },
     { name = "numpy", specifier = ">=2" },
+    { name = "openml", specifier = ">=0.15" },
+    { name = "pandas", specifier = ">=2.2" },
+    { name = "scikit-learn", specifier = ">=1.5" },
+    { name = "scipy", specifier = ">=1.13" },
 ]
 
 [[package]]

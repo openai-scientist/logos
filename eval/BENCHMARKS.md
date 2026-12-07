@@ -71,6 +71,39 @@ exists, and it measures nothing.
 
 An earlier stage of this repository is not a baseline.
 
+## Value experiment of the Data workspace
+
+Does the agent of the Data workspace make prepared data better and more honest than the library
+alone, and than a plain agent of the same model with a code interpreter? The plan is a
+preregistration, written before any official run; this file records its hash, and every report
+prints it. Code: `eval/src/logos_eval/value_bench/`.
+
+- preregistration sha256: `not registered`
+- official set sha256: `not sealed`
+
+The official set is sealed once: `build-official` writes its hash above, and a rebuild or a run on
+a set with another hash stops. An official run also stops without the user's signed approval of
+the cost estimate (`cost-approval.json` beside `estimate.json`: name, date, approved amount, and
+the estimate's sha256).
+
+    task bench:value -- build-dev
+    task bench:value -- estimate --arms library
+    task bench:value -- run --arm library --set dev --repeats 3
+    task bench:value -- report
+    task bench:value -- stages
+
+Three arms get the same file, documentation and facts. `library` (ydata-profiling to detect, a
+fixed scikit-learn rule to clean) runs for real; `plain_agent` and `logos` wait for the API client,
+simulated researcher and plain-agent runner of the S1 adapters and for the handoff of the Data
+workspace's preparation. Every arm submits `fit(train) -> state` and `transform(frame, state)`;
+the harness refits it inside each CV fold, in a `python -I` process that refuses any read of the
+held-out rows and answers, then scores two fixed models on the held-out part. What is reported:
+the optimism gap and held-out score (main), patterns, hidden feature, post-event columns,
+reproducibility, cost (secondary), and the direct scores by stage (intake against
+`pandas.read_csv`, lifecycle, cleaning, preparation), each a count over a count, never summed.
+The decision rule is `decide.py`, hashed apart from the scorer. No threshold is set for the stage
+scores before the first run. A development-set result is never an experiment result.
+
 ## Performance: measured on every run
 
 Every bench run also measures the system as a software application, from the client side of the
