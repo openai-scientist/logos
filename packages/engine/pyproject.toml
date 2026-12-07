@@ -4,6 +4,7 @@ version = "0.1.0"
 description = "One engine skeleton for every stage: step runner, run store and the engine HTTP runtime."
 requires-python = ">=3.12"
 dependencies = [
+    "logos-agent",
     "logos-contract",
     "fastapi>=0.110,<1",
     "httpx>=0.27",
@@ -20,6 +21,7 @@ module-name = "logos_engine"
 module-root = "src"
 
 [tool.uv.sources]
+logos-agent = { workspace = true }
 logos-contract = { workspace = true }
 
 [tool.pytest.ini_options]

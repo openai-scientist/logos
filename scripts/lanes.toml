@@ -114,6 +114,9 @@ dir = "packages/analysis"
 [projects.logos-recompute]
 dir = "packages/recompute"
 
+[projects.logos-agent]
+dir = "packages/agent"
+
 # The lane tool's own tests; they run in the workspace root environment (no package).
 [projects.tooling]
 dir = "scripts"

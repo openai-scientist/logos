@@ -1,0 +1,52 @@
+"""Where the model is: 9Router's OpenAI-compatible endpoint, read from the environment.
+
+The key goes into the HTTP client and the log scrubber, nowhere else: its ``repr`` is hidden, and
+the SDK's tracing to OpenAI is off (the run is written to the local record instead).
+"""
+
+from __future__ import annotations
+
+import os
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+
+import httpx
+from agents import OpenAIChatCompletionsModel, set_tracing_disabled
+from openai import AsyncOpenAI
+
+from . import redact
+
+BASE_URL = "LOGOS_AGENT_BASE_URL"
+API_KEY = "LOGOS_AGENT_API_KEY"
+MODEL = "LOGOS_AGENT_MODEL"
+
+
+class ConfigError(Exception):
+    """A setting the agent needs is missing."""
+
+
+@dataclass(frozen=True)
+class AgentConfig:
+    base_url: str
+    model: str
+    api_key: str = field(repr=False)
+
+    @classmethod
+    def from_env(cls, env: Mapping[str, str] | None = None) -> AgentConfig:
+        env = os.environ if env is None else env
+        missing = [name for name in (BASE_URL, API_KEY, MODEL) if not env.get(name)]
+        if missing:
+            raise ConfigError(f"missing settings: {', '.join(missing)}")
+        return cls(base_url=env[BASE_URL], model=env[MODEL], api_key=env[API_KEY])
+
+
+def build_model(
+    config: AgentConfig, *, http_client: httpx.AsyncClient | None = None
+) -> OpenAIChatCompletionsModel:
+    """The chat-completions model behind 9Router (not the Responses API, which 9Router may not
+    serve). ``http_client`` replaces the network, for a proxy or a recorded exchange."""
+    redact.register(config.api_key)
+    redact.install_log_scrubbing()
+    set_tracing_disabled(True)
+    client = AsyncOpenAI(base_url=config.base_url, api_key=config.api_key, http_client=http_client)
+    return OpenAIChatCompletionsModel(model=config.model, openai_client=client)

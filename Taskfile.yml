@@ -20,6 +20,7 @@ vars:
   DIR_logos-analysis: packages/analysis
   DIR_logos-connectors: packages/connectors
   DIR_logos-recompute: packages/recompute
+  DIR_logos-agent: packages/agent
 
 includes:
   platform:
