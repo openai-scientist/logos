@@ -25,7 +25,7 @@ from management.core.sessions import Principal, require_active_csrf, require_act
 from management.datasets.models import Dataset
 from management.datasets.models import DatasetVersion as PlatformVersion
 from management.db.session import get_db
-from management.workspace.data import critic, service
+from management.workspace.data import critic, dossier, service
 from management.workspace.data.jobs import KNOWN, job_state, jobs_of, refusal
 from management.workspace.data.lifecycle import opening, recipe_id
 from management.workspace.data.store import Actor
@@ -852,3 +852,67 @@ async def _published_from_recipe(db: AsyncSession, workspace: Workspace) -> bool
         )
     )
     return any((v.source_details or {}).get("recipe_object_id") == recipe for v in versions)
+
+
+# ---- the cards of what was found and what is proposed -------------------------------------------
+
+
+class Technical(BaseModel):
+    text: str
+    sources: list[dict[str, Any]]
+
+
+class Levels(BaseModel):
+    short: str = Field(description="One sentence.")
+    paragraph: str
+    technical: Technical
+
+
+class FindingCard(BaseModel):
+    id: str
+    kind: str
+    columns: list[str]
+    observed: str
+    numbers: dict[str, Any]
+    readings: list[str] | None
+    status: Literal["error", "signal", "unknown"]
+    status_basis: str
+    explanation: Levels
+    missing: dict[str, str] = Field(description="For each null field, why it is null.")
+
+
+class ProposalCard(BaseModel):
+    id: str
+    source: Literal["study_record", "working_revision"]
+    state: str
+    what: dict[str, Any]
+    tier: dict[str, Any]
+    why: dict[str, Any] = Field(description="`reason`, and the `numbers` of the findings.")
+    impact: dict[str, Any] | None
+    risk: str | None
+    alternatives: list[dict[str, Any]] | None
+    question_effect: dict[str, Any] | None
+    missing: dict[str, str] = Field(description="For each null field, why it is null.")
+
+
+class Cards(BaseModel):
+    findings: list[FindingCard]
+    proposals: list[ProposalCard]
+    missing: str | None = Field(description="Why the Study Record gave no card.")
+
+
+@router.get("/cards", response_model=ApiResponse[Cards])
+async def read_cards(
+    project_id: UUID,
+    workspace_id: UUID,
+    request: Request,
+    principal: Principal = Depends(require_active_principal),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[Cards]:
+    """A card for each finding (three levels of explanation) and for each proposed or applied
+    step, of the Study Record and of the latest Working Revision."""
+    workspace = await _data_workspace(db, principal, project_id, workspace_id, write=False)
+    revised = await dossier.revision_proposals(request.app.state, db, workspace)
+    await db.commit()
+    found = await _run(request, workspace, principal, dossier.core_cards)
+    return ok(Cards(**{**found, "proposals": [*found["proposals"], *revised]}))

@@ -9,10 +9,16 @@ outside the project gets the same refusal as on the other routes of the project.
 
 from __future__ import annotations
 
+import json
 from typing import Any, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, Request, Response
+from fastapi.concurrency import run_in_threadpool
+from logos_data import compare as compare_core
+from logos_data import notebook, review_pack
+from logos_data.objects import DatasetVersion as CoreVersion
+from logos_data.params import Params
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -25,8 +31,8 @@ from management.datasets.models import Dataset, DatasetVersion
 from management.datasets.schemas import DatasetVersionItem
 from management.datasets.service import require_dataset_reader, version_item
 from management.db.session import get_db
-from management.workspace.data import lifecycle
-from management.workspace.data.routes import _data_workspace
+from management.workspace.data import dossier, lifecycle, service
+from management.workspace.data.routes import _data_workspace, _run
 from management.workspace.models import Workspace
 from management.workspace.record import study_writes
 
@@ -562,3 +568,171 @@ async def read_lineage(
             workspaces=uses,
         )
     )
+
+
+# ---- what a student hands over: comparison, Methods, notebook, instructor's zip -----------------
+
+
+class RevisionComparison(BaseModel):
+    a: int
+    b: int
+    what: dict[str, Any] = Field(description="Steps added, removed, changed; schema, rows, cells.")
+    impact: dict[str, Any] = Field(description="Cells and distributions; never the outcome's.")
+    why: list[dict[str, Any]]
+    who: list[dict[str, Any]]
+
+
+class Ref(BaseModel):
+    kind: str
+    id: str
+    version: int | None
+
+
+class Sentence(BaseModel):
+    text: str
+    refs: list[Ref]
+
+
+class DefenceQuestion(BaseModel):
+    question: str
+    answer: str | None
+    refs: list[Ref]
+    missing: str | None
+
+
+class ExplainedHandoff(BaseModel):
+    revision: int
+    handoff: dict[str, Any] | None = Field(description="The document of `data/handoff`.")
+    handoff_missing: str | None
+    methods: list[Sentence]
+    defence_questions: list[DefenceQuestion]
+    limitations: list[dict[str, Any]]
+
+
+async def _read(
+    db: AsyncSession, principal: Principal, project_id: UUID, workspace_id: UUID, number: int
+) -> tuple[Workspace, lifecycle.Revision]:
+    workspace = await _data_workspace(db, principal, project_id, workspace_id, write=False)
+    return workspace, await _revision(db, workspace, number)
+
+
+async def _handoff(
+    request: Request, db: AsyncSession, workspace: Workspace, principal: Principal
+) -> tuple[dict[str, Any] | None, str | None]:
+    items = await lifecycle.core_items(db, workspace.id)
+    await db.commit()
+    if not any(isinstance(i, CoreVersion) for i in items):
+        return None, "no checks have run yet"
+    return await _run(request, workspace, principal, lambda r: service.handoff(r, "main")), None
+
+
+@router.get(
+    "/workspaces/{workspace_id}/data/revisions/{a}/compare/{b}",
+    response_model=ApiResponse[RevisionComparison],
+    summary="Compare two revisions: what differs, how much, why, who approved",
+    responses=REFUSALS,
+)
+async def compare_revisions(
+    project_id: UUID,
+    workspace_id: UUID,
+    a: int,
+    b: int,
+    request: Request,
+    principal: Principal = Depends(require_active_principal),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[RevisionComparison]:
+    workspace, first = await _read(db, principal, project_id, workspace_id, a)
+    second = await _revision(db, workspace, b)
+    frame = await dossier.parent_frame(request.app.state, db, first)
+    steps_a = await dossier.revision_steps(db, workspace, first)
+    steps_b = await dossier.revision_steps(db, workspace, second)
+    made = await run_in_threadpool(
+        compare_core.compare,
+        frame,
+        second.outcome,
+        steps_a,
+        steps_b,
+        min_cell=Params().min_cell,
+    )
+    return ok(RevisionComparison(a=a, b=b, **made))
+
+
+@router.get(
+    "/workspaces/{workspace_id}/data/revisions/{number}/explained-handoff",
+    response_model=ApiResponse[ExplainedHandoff],
+    summary="The handoff with its Methods paragraph and the questions to be able to answer",
+    responses=REFUSALS,
+)
+async def explained_handoff(
+    project_id: UUID,
+    workspace_id: UUID,
+    number: int,
+    request: Request,
+    principal: Principal = Depends(require_active_principal),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[ExplainedHandoff]:
+    workspace, revision = await _read(db, principal, project_id, workspace_id, number)
+    study, records = await dossier.study(request.app.state, db, workspace, revision)
+    document, missing = await _handoff(request, db, workspace, principal)
+    return ok(
+        ExplainedHandoff(
+            revision=number,
+            handoff=document,
+            handoff_missing=missing,
+            methods=review_pack.methods(study, records),
+            defence_questions=review_pack.defence_questions(study, records),
+            limitations=records.limitations,
+        )
+    )
+
+
+def _download(content: bytes, media_type: str, name: str) -> Response:
+    return Response(
+        content,
+        media_type=media_type,
+        headers={"Content-Disposition": f'attachment; filename="{name}"'},
+    )
+
+
+@router.get(
+    "/workspaces/{workspace_id}/data/revisions/{number}/notebook",
+    summary="The revision as a notebook that rebuilds it from the raw file",
+    response_class=Response,
+    responses={**REFUSALS, 200: {"content": {"application/x-ipynb+json": {}}}},
+)
+async def export_notebook(
+    project_id: UUID,
+    workspace_id: UUID,
+    number: int,
+    request: Request,
+    principal: Principal = Depends(require_active_principal),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> Response:
+    workspace, revision = await _read(db, principal, project_id, workspace_id, number)
+    study, _ = await dossier.study(request.app.state, db, workspace, revision)
+    return _download(
+        json.dumps(notebook.build(study), ensure_ascii=False, indent=1).encode(),
+        "application/x-ipynb+json",
+        f"revision-{number}.ipynb",
+    )
+
+
+@router.get(
+    "/workspaces/{workspace_id}/data/revisions/{number}/review-pack",
+    summary="The instructor's zip of a revision",
+    response_class=Response,
+    responses={**REFUSALS, 200: {"content": {"application/zip": {}}}},
+)
+async def export_review_pack(
+    project_id: UUID,
+    workspace_id: UUID,
+    number: int,
+    request: Request,
+    principal: Principal = Depends(require_active_principal),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> Response:
+    workspace, revision = await _read(db, principal, project_id, workspace_id, number)
+    study, records = await dossier.study(request.app.state, db, workspace, revision)
+    document, missing = await _handoff(request, db, workspace, principal)
+    content = await run_in_threadpool(review_pack.pack, study, records, document, missing)
+    return _download(content, "application/zip", f"revision-{number}-review.zip")
