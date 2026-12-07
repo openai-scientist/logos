@@ -218,6 +218,10 @@ def verify(cleaning: Cleaning, version: CleanVersion) -> Verification:
         }
         for f in [*unknown, *unseen]
     ] + [{"kind": "coverage", "error": e["kind"], "name": e["name"]} for e in gaps]
+    limitations += [
+        {"kind": "limitation", "id": x.id, "limitation": x.kind, "text": x.text}
+        for x in cleaning.limitations()
+    ]
     failing = [c["name"] for c in conditions if not c["holds"]]
     if failing:
         label = f"Chưa sạch v{version.number}: chưa đạt " + "; ".join(

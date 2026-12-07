@@ -91,6 +91,14 @@ class Comparison(BaseModel):
     b: str = Field(min_length=1, max_length=100)
 
 
+class Restoration(BaseModel):
+    reason: str = Field(default="", max_length=4000)
+
+
+class RoleConfirmation(BaseModel):
+    role: str = Field(min_length=1, max_length=60)
+
+
 class VerifyRun(BaseModel):
     version: str | None = Field(default=None, max_length=100)
 
@@ -241,13 +249,98 @@ async def list_findings(
     project_id: UUID,
     workspace_id: UUID,
     request: Request,
+    source: Literal["library", "agent", "rejected"] | None = None,
     principal: Principal = Depends(require_active_principal),
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[list[dict[str, Any]]]:
-    """The latest version of every finding of the latest data version, rejected ones included."""
+    """The latest version of every finding of the latest data version, rejected ones included;
+    with ``source``, those of the library, of the agent (with the runs and looks counted when it
+    was added) or rejected (with the reason, the evidence and every version)."""
     workspace = await _data_workspace(db, principal, project_id, workspace_id, write=False)
     await db.commit()
-    return ok(await _run(request, workspace, principal, service.findings))
+    if source is None:
+        return ok(await _run(request, workspace, principal, service.findings))
+    return ok(await _run(request, workspace, principal, lambda r: service.findings_of(r, source)))
+
+
+@router.post("/findings/{finding_id}/restore", response_model=ApiResponse[dict[str, Any]])
+async def restore_finding(
+    project_id: UUID,
+    workspace_id: UUID,
+    finding_id: str,
+    body: Restoration,
+    request: Request,
+    principal: Principal = Depends(require_active_csrf),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[dict[str, Any]]:
+    """Take back the agent's rejection of a finding: it is as before the rejection, and its
+    history shows both opinions."""
+    workspace = await _data_workspace(db, principal, project_id, workspace_id, write=True)
+    await db.commit()
+    by = _by(principal)
+    return ok(
+        await _run(
+            request,
+            workspace,
+            principal,
+            lambda r: service.restore(r, finding_id, body.reason, by),
+        )
+    )
+
+
+@router.get("/dictionary", response_model=ApiResponse[dict[str, Any]])
+async def read_dictionary(
+    project_id: UUID,
+    workspace_id: UUID,
+    request: Request,
+    principal: Principal = Depends(require_active_principal),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[dict[str, Any]]:
+    """What each column means, its unit and role, the checked quote ("có nguồn") or none
+    ("chưa có nguồn"), and the source documents."""
+    workspace = await _data_workspace(db, principal, project_id, workspace_id, write=False)
+    await db.commit()
+    return ok(await _run(request, workspace, principal, service.dictionary))
+
+
+@router.post("/dictionary/{column}/confirm", response_model=ApiResponse[dict[str, Any]])
+async def confirm_column(
+    project_id: UUID,
+    workspace_id: UUID,
+    column: str,
+    body: RoleConfirmation,
+    request: Request,
+    principal: Principal = Depends(require_active_csrf),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[dict[str, Any]]:
+    """The researcher confirms a column's role."""
+    workspace = await _data_workspace(db, principal, project_id, workspace_id, write=True)
+    await db.commit()
+    by = _by(principal)
+    return ok(
+        await _run(
+            request, workspace, principal, lambda r: service.confirm(r, column, body.role, by)
+        )
+    )
+
+
+@router.get("/runs/{run_id}", response_model=ApiResponse[dict[str, Any]])
+async def read_run(
+    project_id: UUID,
+    workspace_id: UUID,
+    run_id: str,
+    request: Request,
+    principal: Principal = Depends(require_active_principal),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[dict[str, Any]]:
+    """A run of the agent's code: the command, the hashes of the tables and the image, how it
+    ended and its output after the disclosure check (never a row)."""
+    workspace = await _data_workspace(db, principal, project_id, workspace_id, write=False)
+    await db.commit()
+    found = await _run(request, workspace, principal, lambda r: service.run_of(r, run_id))
+    if found is None:
+        raise APIError(404, "NOT_FOUND", "Run was not found")
+    return ok(found)
 
 
 @router.post("/findings/{finding_id}/classification", response_model=ApiResponse[dict[str, Any]])
