@@ -13,6 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field
 Status = Literal["error", "signal", "unknown"]
 Part = Literal["all", "exploration"]
 Source = Literal["library", "agent", "rejected"]
+RunStatus = Literal["ok", "failed", "withheld", "timeout", "sandbox_unavailable"]
 StepState = Literal["proposed", "approved", "rejected", "superseded"]
 StepClass = Literal["format", "value", "rows", "outcome"]
 Method = Literal["none", "random", "tail_by_order", "by_time", "by_group"]
@@ -90,6 +91,15 @@ class Finding(Stored):
     reads_outcome: bool = False
     source: Source = "library"
     reason: str | None = None
+    # the Workspace's runs of code and looks at the outcome when the agent added or rejected it,
+    # counted from the record; empty on a finding of the library (and then not in its id)
+    attempts: dict[str, int] = {}
+
+    def model_post_init(self, _context: Any) -> None:
+        if not self.id:
+            skip = {"id"} if self.attempts else {"id", "attempts"}
+            content = self.model_dump(mode="json", exclude=skip)
+            object.__setattr__(self, "id", f"finding-{digest(content)[:16]}")
 
 
 class Constraint(Stored):
@@ -172,6 +182,56 @@ class Evidence(Stored):
     code: str
     result: dict[str, Any]
     author: str
+
+
+class Run(Stored):
+    """One call of the agent's code in its sandbox: the command, the tables the sandbox held (file
+    name to sha256), the image, how it ended and what it returned after the disclosure check
+    (``output``, cells and statistics, never rows; None when withheld). ``sequence`` numbers the
+    runs of a record, so two equal calls are two runs. ``based_on``: the data version it ran on."""
+
+    command: str
+    tables: dict[str, str] = {}
+    image: str
+    status: RunStatus
+    exit_code: int | None = None
+    output: dict[str, Any] | None = None
+    output_sha256: str | None = None
+    reads_outcome: bool = False
+    sequence: int = Field(ge=0)
+
+
+class Limitation(Stored):
+    """A limit of what was checked on a data version, listed on the quality card (verify)."""
+
+    kind: str
+    text: str
+
+
+class Document(Stored):
+    """A source document of the column dictionary (a codebook, the official description, a file
+    the researcher gave), kept by the sha256 of its text."""
+
+    name: str
+    source: str
+    sha256: str
+    text: str
+
+
+class ColumnMeaning(Stored):
+    """What a column means: meaning, unit, role, and the quote of a document that says so. A quote
+    found in the document (``sourced``) is checked by code; one not found leaves the column
+    "chưa có nguồn". ``confirmed_by``: the person who confirmed the role (a later version)."""
+
+    column: str
+    meaning: str
+    unit: str | None = None
+    role: str
+    document: str | None = None  # the document's sha256
+    quote: str | None = None
+    sourced: bool = False
+    proposed_by: str
+    confirmed_by: str | None = None
 
 
 class Step(Stored):
@@ -293,6 +353,10 @@ KINDS: dict[str, type[Stored]] = {
         Lineup,
         LineupChoice,
         Evidence,
+        Run,
+        Limitation,
+        Document,
+        ColumnMeaning,
         Step,
         Branch,
         CleanVersion,
