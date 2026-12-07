@@ -30,7 +30,7 @@ mean the same thing here. A part is built together with the stage it measures.
 | | S4 reporting | not built, built with the Writing stage |
 | X, across stages | X1 to X5 | not built, built with the stages they join |
 | E, end to end | E1 to E3 | not built, built with the last stage |
-| Y, system properties | Y1 to Y7 | not built, built with the stage that gives each property |
+| Y, system properties | Y1 to Y7 | not built, built with the stage that gives each property; cost and speed are measured on every run (see Performance) |
 
 ## S1: data understanding
 
@@ -70,6 +70,30 @@ exists, and it measures nothing.
 | a bare agent with a code interpreter | not measured |
 
 An earlier stage of this repository is not a baseline.
+
+## Performance: measured on every run
+
+Every bench run also measures the system as a software application, from the client side of the
+platform's public API (the same black box the scores use). The numbers come with the scores of
+the same run, the same commit and the same models, and as for every rate, each one names what it
+counts.
+
+- Latency of a turn: time from the request to the first event, to the first token of the answer,
+  and to `turn.finished`. Reported as median, 95th percentile and maximum over the run.
+- Speed of the models: output tokens per second while the answer streams, and input and output
+  tokens per turn, per model and role.
+- Tools: time per tool call, by tool, and the share of a turn spent in tools.
+- Waiting on the person is counted apart: time a turn waits for an approval or an answer is not
+  latency of the system.
+- End to end: wall-clock time per dataset, from upload to handoff.
+- Cost: money and tokens per dataset, and per `must_find` item caught.
+- Reliability: turns that failed, timed out or were retried, and errors returned by the API.
+- Load: the same run with 1, 5 and 10 studies at once. Report how latency and errors change, and
+  the CPU and memory of the platform and of the sandbox hosts.
+
+No target is set yet. The first real run sets the baseline, and a later release is compared with
+it on the same machine class and models. A slower release is a finding to publish, like a missed
+item.
 
 ## S2: ideas kept from the removed review bench
 
