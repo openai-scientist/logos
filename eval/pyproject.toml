@@ -20,6 +20,9 @@ dependencies = [
     "httpx-sse>=0.4,<1",
     # the plain agent: the same SDK and Docker sandbox as the system under test
     "openai-agents[docker]==0.26.2",
+    # the value experiment: the statistics of the locked procedure, and the official real datasets
+    "scipy>=1.13",
+    "openml>=0.15",
 ]
 
 [tool.hatch.build.targets.wheel]
