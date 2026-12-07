@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from logos_data.objects import Run, RunStatus, digest
+from logos_data.objects import ExecutionStatus, OutputStatus, Run, digest
 from logos_data.record import StudyRecord
 
 
@@ -14,19 +14,33 @@ def add_run(
     *,
     command: str,
     image: str,
-    status: RunStatus,
     version_id: str | None,
+    execution_status: ExecutionStatus | None = None,
+    output_status: OutputStatus | None = None,
+    reason_code: str | None = None,
+    status: str | None = None,
     tables: dict[str, str] | None = None,
     exit_code: int | None = None,
     output: dict[str, Any] | None = None,
     reads_outcome: bool = False,
 ) -> Run:
-    """Record one run; ``output`` is what passed the disclosure check, never a row."""
+    """Record one run; ``output`` is what passed the disclosure check, never a row. A run has two
+    statuses (how its code ran, what of its output may be shown); ``status``, the one status of
+    before (``ok``, ``failed``...), is read as the two."""
+    statuses: dict[str, Any] = (
+        {"status": status}
+        if status is not None
+        else {
+            "execution_status": execution_status,
+            "output_status": output_status,
+            "reason_code": reason_code,
+        }
+    )
     run = Run(
         command=command,
         tables=dict(tables or {}),
         image=image,
-        status=status,
+        **statuses,
         exit_code=exit_code,
         output=output,
         output_sha256=None if output is None else digest(output),

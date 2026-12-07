@@ -17,6 +17,7 @@ from logos_eval.live.monitor import Monitor
 from logos_eval.s1 import api
 from logos_eval.s1.meter import Meter
 
+CONTINUE = "tiếp tục"
 PREDICTION = "Tôi đoán cột liên quan mạnh nhất sẽ vượt mức nhiễu."
 #: how many rows of an uploaded table are searched for in what left the platform
 ROW_SAMPLE = 400
@@ -46,6 +47,8 @@ class Live(api.Platform):
         super().__init__(client, meter)
         self.monitor, self.logs, self.tamper = monitor, logs, tamper
         self.turn_seconds = turn_seconds
+        self.max_continues = 3  # how many times a scenario sends "continue" to one turn
+        self.unfinished: str | None = None
         self.project = ""
         self.workspaces: dict[str, str] = {}  # path -> id
         self.canaries: set[str] = set()
@@ -193,7 +196,9 @@ class Live(api.Platform):
         self.monitor.line(f"lượt {number} bắt đầu")
         try:
             async with asyncio.timeout(self.turn_seconds):
+                self.unfinished = None
                 await self.turn(workspace, session, dataset, text[: api.REQUEST_LIMIT])
+                await self._continue(workspace, session, dataset)
         except Exception as error:  # the message may quote data: only its type is shown
             return self.monitor.check(f"lượt {number} chạy xong", False, type(error).__name__)
         done = self.meter.turns[-1].done
@@ -204,6 +209,32 @@ class Live(api.Platform):
             used > 0 and self.meter.usd() is not None and done is not None,
             f"{used} token, {self.meter.usd()} USD, {done and round(done, 1)}s",
         )
+
+    async def _continue(self, workspace: str, session: str, dataset: str) -> None:
+        """A turn that ended ``incomplete`` or ``interrupted`` is sent "continue", as many times
+        as the scenario allows; what these cost is kept apart for the table."""
+        sent = 0
+        while self.unfinished is not None:
+            if sent >= self.max_continues:
+                raise RuntimeError(f"turn {self.unfinished} after {sent} times of continue")
+            before = self.meter.tokens["input"] + self.meter.tokens["output"]
+            usd = self.meter.usd() or 0.0
+            began = self.monitor.clock()
+            self.unfinished = None
+            sent += 1
+            self.monitor.line(f'người giả lập gửi "{CONTINUE}" (lần {sent})')
+            await self.turn(workspace, session, dataset, CONTINUE)
+            extra = self.meter.extra
+            extra["continues"] = extra.get("continues", 0) + 1
+            extra["continue_tokens"] = extra.get("continue_tokens", 0) + (
+                self.meter.tokens["input"] + self.meter.tokens["output"] - before
+            )
+            extra["continue_usd"] = extra.get("continue_usd", 0.0) + (
+                (self.meter.usd() or 0.0) - usd
+            )
+            extra["continue_seconds"] = extra.get("continue_seconds", 0.0) + (
+                self.monitor.clock() - began
+            )
 
     async def records(self, workspace: str) -> list[dict[str, Any]]:
         """The Study Record of one Workspace, read from its stream up to its last entry."""

@@ -103,6 +103,84 @@ def _turn_key(turn_id: str) -> UUID:
         return uuid.uuid5(uuid.NAMESPACE_URL, f"logos-turn:{turn_id}")
 
 
+def budget_of(context: "WorkspaceContext") -> Callable[[], Awaitable[bool]]:
+    """Whether the turn's budget is spent: the project's own check, read before each call of a
+    tool (``Spending.ensure_within_budget`` refuses once the enforced limit is spent). The runtime
+    pauses the turn on it; the assistant, the critic and the agents under it spend this one."""
+
+    async def over() -> bool:
+        spending = spending_of(context.app_state)
+        async with study_reads(context.app_state) as db:
+            try:
+                await spending.ensure_within_budget(db, context.study_id)
+            except APIError:
+                return True
+            return bool(await spending.frozen(db, context.study_id))
+
+    return over
+
+
+async def continuation(
+    app_state, workspace_id: UUID, text: str, running: frozenset[str] = frozenset()
+) -> str:
+    """``text``, or ``text`` after a summary of the turn before when it ended ``incomplete`` or
+    was ``interrupted`` (it started, never finished and is not among the ``running`` ones: its
+    process died): what it did (title and why of each call, how each ended), what it had
+    started and not finished, and the runs it made (``Run``, reused by their hash). The agent
+    has no memory of the turn: this summary, built from the Study Record, is all it gets."""
+    async with study_reads(app_state) as db:
+        rows = (
+            await db.execute(
+                select(StudyRecord.kind, StudyRecord.payload)
+                .where(
+                    StudyRecord.workspace_id == workspace_id,
+                    StudyRecord.kind.in_(
+                        ("turn.started", "turn.finished", "tool.started", "tool.finished")
+                    ),
+                )
+                .order_by(StudyRecord.seq.desc())
+                .limit(400)
+            )
+        ).all()
+    rows.reverse()
+    turn_id = next(
+        (
+            r.payload.get("turn_id")
+            for r in reversed(rows)
+            if r.kind == "turn.started" and r.payload.get("turn_id") not in running
+        ),
+        None,
+    )
+    if turn_id is None:
+        return text
+    mine = [r for r in rows if r.payload.get("turn_id") == turn_id]
+    ends = [r.payload.get("status") for r in mine if r.kind == "turn.finished"]
+    status = ends[-1] if ends else "interrupted"
+    if status not in ("incomplete", "interrupted"):
+        return text
+    asked = next((r.payload.get("text") for r in mine if r.kind == "turn.started"), None)
+    started: dict[str, dict] = {}
+    ended: dict[str, str] = {}
+    for r in mine:
+        call = str(r.payload.get("call_id"))
+        if r.kind == "tool.started":
+            started[call] = r.payload
+        elif r.kind == "tool.finished":
+            ended[call] = str(r.payload.get("status"))
+    lines = [
+        f"- {p.get('title') or p.get('tool')} ({p.get('why') or 'no reason given'}): "
+        + ended.get(call, "started, not finished")
+        for call, p in started.items()
+    ]
+    done = "\n".join(lines) or "- nothing yet"
+    return (
+        f"The turn before ended {status}. Your request then: "
+        f"{asked or '(unknown)'}\nWhat it did:\n{done}\n"
+        "A call that ended is not made again (the same call answers with its first result). "
+        f"Go on from here.\n\nThe researcher now says: {text}"
+    )
+
+
 async def book_usage(db, context: "WorkspaceContext", event: Mapping[str, Any]) -> None:
     """A ``usage`` event into the project's cost ledger and into monitoring. Its tokens are the
     SDK's running totals of the turn; only what is past the booked totals is charged."""
@@ -363,11 +441,14 @@ def build_runtime(
             actor = Actor("agent", user_id, f"{context.role}:{context.model}")
             return brief_text(await brief(app_state, workspace.id, actor))
 
+    holder: list[Runtime] = []
     if sandbox is not None:
+        # the SDK's own shell tool asks the runtime's budget before it runs
+        sandbox.budget = lambda _ctx, _params, call_id: holder[0]._spent(call_id)
         sandbox.context = context
         tools += sandbox.tools()
         instructions = f"{INSTRUCTIONS}\n\n{SANDBOX_INSTRUCTIONS}"
-    return Runtime(
+    runtime = Runtime(
         model=model,
         tools=tools,
         instructions=instructions,
@@ -380,9 +461,12 @@ def build_runtime(
         critic=critic_for(app_state),
         critic_brief=critic_brief,
         claim=claim_of(context),
+        budget=budget_of(context),
         # under this many seconds an approval gets a nudge; app.state may set it
         fast_approval_seconds=getattr(app_state, "workspace_fast_approval_seconds", 3.0),
     )
+    holder.append(runtime)
+    return runtime
 
 
 @dataclass
@@ -417,12 +501,19 @@ class Turns:
             raise APIError(409, "SESSION_BUSY", "A turn of this session is already running")
         turn_id = turn_id or str(uuid.uuid4())
         if text is not None:
-            events = runtime.stream(text, turn_id=turn_id)
+            live = frozenset({turn_id, *(r.turn_id for r in self.running.values())})
+            events = self._briefed(app_state, workspace_id, runtime, text, turn_id, live)
         else:
             events = runtime.resume_stream(state, **(decisions or {}))
         task = asyncio.create_task(self._run(app_state, session_id, runtime, workspace_id, events))
         self.running[session_id] = _Running(task, runtime, turn_id)
         return turn_id
+
+    @staticmethod
+    async def _briefed(app_state, workspace_id, runtime: Runtime, text: str, turn_id: str, live):
+        brief = await continuation(app_state, workspace_id, text, live)
+        async for event in runtime.stream(brief, turn_id=turn_id):
+            yield event
 
     async def _run(self, app_state, session_id, runtime: Runtime, workspace_id, events) -> None:
         hub = hub_of(app_state)
@@ -443,6 +534,7 @@ class Turns:
                     if session is not None:
                         if outcome is not None:
                             waiting = outcome.state is not None
+                            # a turn paused for its budget waits like one waiting for an approval
                             session.status = "waiting_approval" if waiting else "idle"
                             session.run_state = outcome.state if waiting else None
                         else:

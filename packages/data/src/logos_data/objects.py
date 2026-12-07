@@ -8,12 +8,21 @@ import hashlib
 import json
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 Status = Literal["error", "signal", "unknown"]
 Part = Literal["all", "exploration"]
 Source = Literal["library", "agent", "rejected"]
-RunStatus = Literal["ok", "failed", "withheld", "timeout", "sandbox_unavailable"]
+ExecutionStatus = Literal["succeeded", "failed"]
+OutputStatus = Literal["shown", "partial", "withheld"]
+#: a record written before the two statuses: its one ``status`` read as the two
+_LEGACY_RUN_STATUS: dict[str, tuple[str, str, str | None]] = {
+    "ok": ("succeeded", "shown", None),
+    "withheld": ("succeeded", "withheld", None),
+    "failed": ("failed", "withheld", None),
+    "timeout": ("failed", "withheld", "timeout"),
+    "sandbox_unavailable": ("failed", "withheld", "sandbox_unavailable"),
+}
 StepState = Literal["proposed", "approved", "rejected", "superseded"]
 StepClass = Literal["format", "value", "rows", "outcome"]
 Method = Literal["none", "random", "tail_by_order", "by_time", "by_group"]
@@ -193,12 +202,34 @@ class Run(Stored):
     command: str
     tables: dict[str, str] = {}
     image: str
-    status: RunStatus
+    execution_status: ExecutionStatus  # how the code ran, by its exit code
+    output_status: OutputStatus  # what of its output may be shown
+    reason_code: str | None = None  # the rule that held the output back, or why it failed
     exit_code: int | None = None
     output: dict[str, Any] | None = None
     output_sha256: str | None = None
     reads_outcome: bool = False
     sequence: int = Field(ge=0)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _two_statuses(cls, data: Any) -> Any:
+        """A run written with the one ``status`` of before reads as the two statuses."""
+        if isinstance(data, dict) and "status" in data and "execution_status" not in data:
+            data = dict(data)
+            executed, output, code = _LEGACY_RUN_STATUS[data.pop("status")]
+            data.update(execution_status=executed, output_status=output)
+            data.setdefault("reason_code", code)
+        return data
+
+    @property
+    def status(self) -> str:
+        """Read only, from the two statuses, for the readers of before: ``ok`` when the code ran
+        and some of its output may be shown (a run that may be cited), else ``failed`` or
+        ``withheld``. Never stored."""
+        if self.execution_status != "succeeded":
+            return "failed"
+        return "withheld" if self.output_status == "withheld" else "ok"
 
 
 class Limitation(Stored):

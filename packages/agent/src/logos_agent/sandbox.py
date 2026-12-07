@@ -8,18 +8,20 @@ nothing of a row leaves it.
   through ``session.exec``; no PTY, no ``write_stdin``), with ``shell_guardrail`` on its output.
   One call is one run, and on Docker for Windows the SDK's PTY path loses the output.
 - ``shell_guardrail`` is a ``ToolOutputGuardrail``: what the command printed never reaches the
-  model as it is. The last line that is a JSON object passes ``Disclosure`` (cells and summary
-  statistics); anything else, or a failed check, is withheld; an error leaves only as its exit
-  code and the name of its exception. ``on_run`` gets every run (command, status, exit code, the
-  disclosed output) and returns the id it was recorded under, which the model gets to cite.
+  model as it is. The last line that is a JSON object passes ``ExecDisclosure`` field by field
+  (a field that breaks a rule is replaced, the others pass); anything else, or a failed check, is
+  withheld; an error leaves only as its exit code and the name of its exception. A run has two
+  statuses: how the code ran and what of its output may be shown. ``on_run`` gets every run and
+  returns the id it was recorded under, which the model gets to cite.
 """
 
 from __future__ import annotations
 
+import hashlib
 import inspect
 import json
 import re
-from collections.abc import Awaitable, Callable, Iterable, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -29,13 +31,17 @@ from agents.sandbox.capabilities import Capability, Shell, ShellToolSet
 from agents.sandbox.capabilities.tools import ExecCommandTool
 from pydantic import Field
 
-from .ports import Disclosure, Withheld
+from .disclosure import NO_JSON, WITHHELD_KEY, ExecDisclosure
+from .events import with_why
 
 SHELL_TOOL = "exec_command"
-PRINT_JSON = (
-    "print one JSON object on the last line: cells ({'n': rows, ...statistics}) and summary "
-    "statistics under their names, never rows or raw values"
-)
+SUCCEEDED = "succeeded"
+WITHHELD = "withheld"
+TIMEOUT = "timeout"
+TIMEOUT_TEXT = "the command did not end in time"
+TIMEOUT_ALTERNATIVE = "run a smaller piece of work per call"
+EXIT_CODE = "exit_code"
+CHECK_FAILED = "check_failed"
 _EXIT = re.compile(r"^Process exited with code (-?\d+)$", re.M)
 _HEADER = "\nOutput:\n"
 _EXCEPTION = re.compile(r"^([A-Za-z_][\w.]*(?:Error|Exception|Warning|Interrupt|Exit))\b", re.M)
@@ -51,13 +57,23 @@ class Sandbox:
 
 @dataclass(frozen=True)
 class ShellRun:
-    """One command and how it ended, as the guardrail saw it: ``output`` passed ``Disclosure``."""
+    """One command and how it ended, as the guardrail saw it. ``execution_status`` is how the
+    code ran (``succeeded`` or ``failed``, by its exit code); ``output_status`` is what of its
+    output may be shown (``shown``, ``partial`` or ``withheld``): code that ran but printed what
+    may not leave is ``succeeded`` and ``withheld``, never ``failed``. ``output`` passed the
+    disclosure (a withheld field is a placeholder); the reason fields name the first rule
+    broken, never a value."""
 
     command: str
-    status: str  # ok, failed, withheld, timeout
+    execution_status: str  # succeeded, failed
+    output_status: str  # shown, partial, withheld
     exit_code: int | None
     output: dict[str, Any] | None
+    reason_code: str | None = None
     reason: str | None = None
+    safe_alternative: str | None = None
+    withheld_fields: int = 0
+    rules: tuple[str, ...] = ()  # every rule broken, in order, once each
 
 
 OnRun = Callable[[ShellRun], Awaitable[str | None] | str | None]
@@ -92,27 +108,45 @@ def _last_json(text: str) -> Any:
     return None
 
 
-def judge(text: Any, command: str, disclosure: Disclosure, words: frozenset[str]) -> ShellRun:
+def judge(text: Any, command: str, disclosure: ExecDisclosure, words: frozenset[str]) -> ShellRun:
     """How a command ended and what of its output may be shown, from ``exec_command``'s text."""
     text = text if isinstance(text, str) else str(text)
     found = _EXIT.search(text)
     exit_code = int(found.group(1)) if found else None
     printed = text.split(_HEADER, 1)[1] if _HEADER in text else ""
     if exit_code is None:
-        return ShellRun(command, "timeout", None, None, "the command did not end in time")
+        return ShellRun(command, "failed", WITHHELD, None, None, TIMEOUT, TIMEOUT_TEXT,
+                        TIMEOUT_ALTERNATIVE)  # fmt: skip
     if exit_code != 0:
         errors = _EXCEPTION.findall(printed)
         name = errors[-1].rsplit(".", 1)[-1] if errors else None
         reason = f"exit code {exit_code}" + (f", {name}" if name else "")
-        return ShellRun(command, "failed", exit_code, None, reason)
+        return ShellRun(command, "failed", WITHHELD, exit_code, None, EXIT_CODE, reason)
     payload = _last_json(printed)
+    codes: list[str]
     if payload is None:
-        return ShellRun(command, "withheld", 0, None, f"no JSON object: {PRINT_JSON}")
-    try:
-        shown = disclosure.check(payload, allowed=words | _strings_of(command))
-    except Withheld as withheld:
-        return ShellRun(command, "withheld", 0, None, withheld.reason)
-    return ShellRun(command, "ok", 0, shown)
+        shown, codes = None, [NO_JSON]
+    else:
+        shown, codes = disclosure.sift(payload, allowed=words | _strings_of(command))
+    if not codes:
+        return ShellRun(command, SUCCEEDED, "shown", 0, shown)
+    rules = tuple(dict.fromkeys(codes))
+    first = disclosure.rules[rules[0]]
+    kept = shown is not None and any(
+        not (isinstance(v, dict) and set(v) == {WITHHELD_KEY}) for v in shown.values()
+    )
+    return ShellRun(
+        command,
+        SUCCEEDED,
+        "partial" if kept else WITHHELD,
+        0,
+        shown if kept else None,
+        first.code,
+        first.reason,
+        first.safe_alternative,
+        len(codes),
+        rules,
+    )
 
 
 def _command(data: ToolOutputGuardrailData) -> str:
@@ -123,33 +157,106 @@ def _command(data: ToolOutputGuardrailData) -> str:
     return str(arguments.get("cmd") or "") if isinstance(arguments, dict) else ""
 
 
+def feedback(run: ShellRun, run_id: str | None, disclosure: ExecDisclosure) -> dict[str, Any]:
+    """What the model gets of a run: its id, both statuses, what may be shown, and for a field
+    or a run held back the rule (code, reason, a safe way to print it); never a value."""
+    message: dict[str, Any] = {
+        "run_id": run_id,
+        "execution_status": run.execution_status,
+        "output_status": run.output_status,
+    }
+    if run.exit_code is not None:
+        message["exit_code"] = run.exit_code
+    if run.output is not None:
+        message["output"] = run.output
+    if run.reason_code:
+        message["reason_code"] = run.reason_code
+    if run.reason:
+        message["reason"] = run.reason
+    if run.safe_alternative:
+        message["safe_alternative"] = run.safe_alternative
+    if run.withheld_fields:
+        message["withheld_fields"] = run.withheld_fields
+    others = [disclosure.rules[c] for c in run.rules[1:]]
+    if others:
+        message["other_rules"] = [
+            {"reason_code": r.code, "reason": r.reason, "safe_alternative": r.safe_alternative}
+            for r in others
+        ]
+    return message
+
+
+def call_key(arguments: str | None, state: Any = None) -> str:
+    """The hash of a call: its command and the state the sandbox is in (``why`` is not part of
+    it: the same command asked for another reason is the same call)."""
+    return digest_of([_parsed_arguments(arguments).get("cmd"), state])
+
+
+def _parsed_arguments(arguments: str | None) -> dict[str, Any]:
+    try:
+        given = json.loads(arguments or "{}")
+    except ValueError:
+        return {}
+    return given if isinstance(given, dict) else {}
+
+
+def digest_of(value: Any) -> str:
+    text = json.dumps(value, sort_keys=True, default=str)
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
 def shell_guardrail(
-    disclosure: Disclosure,
+    disclosure: ExecDisclosure,
     on_run: OnRun,
     words: Callable[[], Iterable[str]] = frozenset,
+    state: Callable[[], Any] = lambda: None,
+    known: Mapping[str, dict[str, Any]] | None = None,
 ) -> ToolOutputGuardrail[Any]:
-    """The guardrail on ``exec_command``: the model gets the run's id, its status and the
-    disclosed output, or why it was withheld; never what the command printed."""
+    """The guardrail on ``exec_command``: the model gets ``feedback`` (the run's id, its two
+    statuses, the disclosed output and the rules a held field broke); never what the command
+    printed."""
+
+    ran: dict[str, dict[str, Any]] = dict(known or {})  # call hash -> what the model was sent
 
     async def disclose(data: ToolOutputGuardrailData) -> ToolGuardrailFunctionOutput:
         command = _command(data)
+        key = call_key(data.context.tool_arguments, state())
+        if key in ran:  # the same call again: the first answer, the sandbox did not run it
+            note = {**ran[key], "note": "already ran: this is the result of the same call"}
+            return ToolGuardrailFunctionOutput.reject_content(
+                json.dumps(note, ensure_ascii=False),
+                output_info={"execution_status": "repeated", "output_status": "repeated"},
+            )
         try:
             run = judge(data.output, command, disclosure, frozenset(words()))
         except Exception as exc:  # a check that failed shows nothing
-            run = ShellRun(command, "withheld", None, None, type(exc).__name__)
+            run = ShellRun(command, SUCCEEDED, WITHHELD, None, None, CHECK_FAILED,
+                           f"the output could not be checked ({type(exc).__name__})")  # fmt: skip
         recorded = on_run(run)
         run_id = await recorded if inspect.isawaitable(recorded) else recorded
-        message: dict[str, Any] = {"run_id": run_id, "status": run.status}
-        if run.exit_code is not None:
-            message["exit_code"] = run.exit_code
-        if run.output is not None:
-            message["output"] = run.output
-        if run.reason:
-            message["reason"] = run.reason
-        text = json.dumps(message, ensure_ascii=False)
-        return ToolGuardrailFunctionOutput.reject_content(text, output_info={"status": run.status})
+        sent = feedback(run, run_id, disclosure)
+        if run.execution_status == SUCCEEDED:
+            ran[key] = sent
+        text = json.dumps(sent, ensure_ascii=False)
+        info = {"execution_status": run.execution_status, "output_status": run.output_status}
+        return ToolGuardrailFunctionOutput.reject_content(text, output_info=info)
 
-    return ToolOutputGuardrail(guardrail_function=disclose, name="cell_disclosure")
+    guardrail = ToolOutputGuardrail(guardrail_function=disclose, name="cell_disclosure")
+    guardrail.ran = ran  # type: ignore[attr-defined]
+    guardrail.state = state  # type: ignore[attr-defined]
+    return guardrail
+
+
+class _Once(ExecCommandTool):
+    """``exec_command`` that does not run a call whose answer the guardrail already has."""
+
+    guardrail: Any = None
+
+    async def _invoke(self, ctx: object, raw_input: str) -> str:
+        key = call_key(raw_input, self.guardrail.state())
+        if key in self.guardrail.ran:
+            return ""  # the guardrail answers with the first result
+        return await super()._invoke(ctx, raw_input)
 
 
 class _GuardedShell(Shell):
@@ -163,16 +270,28 @@ class _GuardedShell(Shell):
 
 
 def shell(
-    guardrail: ToolOutputGuardrail[Any], on_bind: Callable[[Any], None] | None = None
+    guardrail: ToolOutputGuardrail[Any],
+    on_bind: Callable[[Any], None] | None = None,
+    description: str | None = None,
+    needs_approval: Callable[..., Any] | bool = False,
 ) -> Shell:
-    """The SDK's ``Shell`` capability, one-shot, with ``guardrail`` on its output. ``on_bind``
-    gets the live session (for tools that write files into it)."""
+    """The SDK's ``Shell`` capability, one-shot, with ``guardrail`` on its output and ``why`` among
+    its arguments. ``on_bind`` gets the live session (for tools that write files into it);
+    ``description`` replaces the SDK's (the disclosure policy goes there). ``needs_approval`` is
+    the SDK's: the runtime's budget check goes here."""
 
     def configure(toolset: ShellToolSet) -> None:
         old = toolset.exec_command
-        tool = ExecCommandTool(
-            session=_OneShot(old.session), user=old.user, workspace_scope=toolset.workspace_scope
+        tool = _Once(
+            session=_OneShot(old.session),
+            user=old.user,
+            workspace_scope=toolset.workspace_scope,
+            needs_approval=needs_approval,
         )
+        tool.guardrail = guardrail
+        tool.params_json_schema = with_why(tool.params_json_schema)
+        if description:
+            tool.description = description
         tool.tool_output_guardrails = [guardrail]
         toolset.exec_command = tool
         toolset.write_stdin = None

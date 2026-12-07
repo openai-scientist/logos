@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+import json
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -27,18 +28,20 @@ from typing import Any
 from agents.sandbox import Manifest, SandboxRunConfig
 from agents.sandbox.entries import File
 from logos_agent import (
-    CellDisclosure,
+    ExecDisclosure,
     Refused,
     Result,
     Sandbox,
     ShellRun,
     ToolSpec,
+    call_key,
     shell_guardrail,
     tool,
 )
 from logos_agent import shell as shell_capability
 from logos_data.cleaning import CleaningError
-from logos_data.objects import DatasetVersion
+from logos_data.objects import DatasetVersion, Run
+from logos_data.params import Params
 from logos_data.runs import add_run
 from logos_data.seal import SealGate
 
@@ -60,9 +63,15 @@ INSTRUCTIONS = (
     "without the outcome; after the seal, data_load_outcome adds exploration.csv (the "
     "exploration rows with the outcome). The sandbox has no network. Your code must print one "
     "JSON object on its last line: cells ({'n': rows, 'mean': ...}) and summary statistics "
-    "under their names, never rows or raw values; anything else is withheld. Each call gives a "
-    "run_id: cite it as evidence when you add or reject a finding."
+    "under their names, never rows or raw values; a field that breaks the disclosure policy "
+    "(see exec_command) comes back as a placeholder with a reason_code and safe_alternative. "
+    "Each call gives a run_id: cite it as evidence when you add or reject a finding."
 )
+
+
+def disclosure() -> ExecDisclosure:
+    """What code may print: the rules of the guardrail, with the data core's ``min_cell``."""
+    return ExecDisclosure(min_cell=Params().min_cell)
 
 
 def image() -> str:
@@ -109,9 +118,19 @@ def features(record: WorkspaceRecord) -> dict[str, Any]:
     frame = cleaning.frame
     if cleaning.outcome is not None:
         frame = frame.drop(columns=[cleaning.outcome])
+    files = {FEATURES: _csv(frame)}
+    tables = {name: _sha(data) for name, data in files.items()}
+    made = [
+        run
+        for run in record.items(Run)
+        if run.execution_status == "succeeded"
+        and run.tables == tables
+        and cleaning.version.id in run.based_on
+    ]
     return {
         "version": cleaning.version.id,
-        "files": {FEATURES: _csv(frame)},
+        "runs": made,
+        "files": files,
         "columns": [str(c) for c in cleaning.frame.columns],
         "outcome": cleaning.outcome,
     }
@@ -127,6 +146,11 @@ class DataSandbox:
     outcome: str | None = None
     session: Any = field(default=None, repr=False)
     tables: dict[str, str] = field(default_factory=dict)
+    # runs already made on these tables, by the hash of their call: a call that comes again, in
+    # this turn or after an interrupted one, gets the run it made, and the sandbox does not run
+    known: dict[str, dict[str, Any]] = field(default_factory=dict)
+    # the runtime's budget check, for the SDK's own tool (set where the runtime is built)
+    budget: Any = False
 
     def __post_init__(self) -> None:
         self.tables = {name: _sha(data) for name, data in self.files.items()}
@@ -156,7 +180,9 @@ class DataSandbox:
                 r,
                 command=run.command,
                 image=image(),
-                status=run.status,  # type: ignore[arg-type]
+                execution_status=run.execution_status,  # type: ignore[arg-type]
+                output_status=run.output_status,  # type: ignore[arg-type]
+                reason_code=run.reason_code,
                 version_id=self.version,
                 tables=dict(self.tables),
                 exit_code=run.exit_code,
@@ -172,10 +198,21 @@ class DataSandbox:
     def sandbox(self) -> Sandbox:
         assert self.found is not None
         client, options = self.found
-        guard = shell_guardrail(CellDisclosure(), self.on_run, lambda: self.columns)
+        policy = disclosure()
+        guard = shell_guardrail(
+            policy,
+            self.on_run,
+            lambda: self.columns,
+            state=lambda: self.tables,  # the same call on other tables is another call
+            known=self.known,
+        )
         return Sandbox(
             run_config=SandboxRunConfig(client=client, options=options),
-            capabilities=[shell_capability(guard, self.bind)],
+            capabilities=[
+                shell_capability(
+                    guard, self.bind, description=policy.policy(), needs_approval=self.budget
+                )
+            ],
             manifest=Manifest(entries={n: File(content=d) for n, d in self.files.items()}),
         )
 
@@ -227,7 +264,9 @@ class DataSandbox:
                     record,
                     command=cmd,
                     image=image(),
-                    status=UNAVAILABLE,
+                    execution_status="failed",
+                    output_status="withheld",
+                    reason_code=UNAVAILABLE,
                     version_id=self.version,
                 )
                 if self.version is not None:
@@ -251,7 +290,7 @@ async def data_sandbox(context) -> DataSandbox:
         features,
         Actor("agent", context.user_id, f"{context.role}:{context.model}"),
     )
-    return DataSandbox(
+    sandbox = DataSandbox(
         context=context,
         found=client_and_options(context.app_state),
         version=loaded["version"],
@@ -259,3 +298,14 @@ async def data_sandbox(context) -> DataSandbox:
         columns=loaded["columns"],
         outcome=loaded.get("outcome"),
     )
+    # a run of this call on these tables is not made twice, in this turn or after an interrupted
+    # one: the call hash finds it
+    for run in loaded.get("runs") or []:
+        key = call_key(json.dumps({"cmd": run.command}), sandbox.tables)
+        sandbox.known[key] = {
+            "run_id": sandbox._id(run.id),
+            "execution_status": run.execution_status,
+            "output_status": run.output_status,
+            **({"output": run.output} if run.output is not None else {}),
+        }
+    return sandbox

@@ -102,3 +102,158 @@ class CellDisclosure:
         if not isinstance(text, str) or text not in words:
             raise Withheld(ROWS)
         return text
+
+
+# --- the disclosure of the sandbox's code (exec): field by field ---------------------------------
+
+EXTREMES = frozenset({"min", "max"})  # one row's value each
+EXEC_STATISTICS = STATISTICS - EXTREMES
+WITHHELD_KEY = "withheld"  # a field that broke a rule comes back as {"withheld": reason_code}
+
+
+@dataclass(frozen=True)
+class Rule:
+    """One rule of the disclosure of code output: its code, why it holds, and how to print the
+    same thing safely. None of them holds a value of the output."""
+
+    code: str
+    reason: str
+    safe_alternative: str
+
+
+def _rows(value: Any) -> bool:
+    """A non-empty list that is neither cells nor strings: rows or raw values."""
+    return (
+        isinstance(value, list | tuple)
+        and bool(value)
+        and not all(is_cell(v) for v in value)
+        and not all(isinstance(v, str) for v in value)
+    )
+
+
+NO_JSON = "no_json_object"
+RAW_STRING = "raw_string"
+RAW_ROWS = "rows"
+EXTREME = "extreme_value"
+SMALL_CELL = "small_cell"
+UNNAMED = "unnamed_number"
+
+
+@dataclass(frozen=True)
+class ExecDisclosure:
+    """What code in the sandbox may print, checked on each leaf field of its last JSON line: a
+    field that breaks a rule is replaced by ``{"withheld": reason_code}`` and the safe fields still
+    pass. ``min_cell`` is the fewest rows a cell may have (``Params.min_cell``)."""
+
+    min_cell: int
+
+    @property
+    def rules(self) -> dict[str, Rule]:
+        rules = [
+            Rule(
+                NO_JSON,
+                "output without one JSON object on its last line",
+                "print one JSON object on the last line with counts, shares and summary statistics",
+            ),
+            Rule(
+                RAW_ROWS,
+                "rows or raw values in a list (such as head or tail)",
+                "print counts or summary statistics instead of rows; never head or tail",
+            ),
+            Rule(
+                RAW_STRING,
+                "a string that is not a column name, a statistic name or a word quoted in the "
+                "command (a cell's raw value, a rare value)",
+                "name groups by column names or by words quoted in your command, and print "
+                "counts per level instead of the values",
+            ),
+            Rule(
+                EXTREME,
+                f"{' or '.join(sorted(EXTREMES))} (each is one row's value)",
+                "print quantiles (q1, median, q3) instead of min/max",
+            ),
+            Rule(
+                SMALL_CELL,
+                f"a cell or level of fewer than min_cell = {self.min_cell} rows",
+                "print counts per level with levels under min_cell merged into one level",
+            ),
+            Rule(
+                UNNAMED,
+                "a number that is not under a statistic name",
+                "put each number under a statistic name inside a cell, such as {'n': rows, "
+                "'mean': ...}",
+            ),
+        ]
+        return {r.code: r for r in rules}
+
+    def policy(self) -> str:
+        """The rules as the tool's description states them, made from the rules themselves."""
+        names = ", ".join(sorted(EXEC_STATISTICS))
+        never = "; ".join(r.reason for r in self.rules.values())
+        return (
+            "Disclosure policy of the output (checked field by field on the last line). "
+            f"You may print: counts, shares and summary statistics ({names}) of groups of at "
+            f"least min_cell = {self.min_cell} rows, as cells {{'n': rows, ...}} keyed by column "
+            "names or words quoted in your command. "
+            f"You may not print: {never}. "
+            f"A field that breaks a rule comes back as {{'{WITHHELD_KEY}': reason_code}}; the "
+            "other fields come back as printed."
+        )
+
+    def sift(
+        self, payload: Any, *, allowed: frozenset[str] = frozenset()
+    ) -> tuple[dict[str, Any] | None, list[str]]:
+        """The payload with each field that breaks a rule replaced, and the codes of the rules
+        broken (one per field). Not an object: nothing passes (``rows``)."""
+        if not isinstance(payload, Mapping):
+            return None, [RAW_ROWS]
+        broken: list[str] = []
+        words = allowed | EXEC_STATISTICS | EXTREMES | LABELS
+        if is_cell(payload) and payload["n"] < self.min_cell:
+            return None, [SMALL_CELL]
+        return self._object(payload, words, broken), broken
+
+    def _held(self, code: str, broken: list[str]) -> dict[str, str]:
+        broken.append(code)
+        return {WITHHELD_KEY: code}
+
+    def _object(self, node: Mapping[Any, Any], words: frozenset[str], broken: list[str]) -> dict:
+        out: dict[str, Any] = {}
+        hidden = 0
+        for key, value in node.items():
+            if not isinstance(key, str) or key not in words:
+                # the key may be a raw value; rows under it are named as rows
+                hidden += 1
+                code = RAW_ROWS if _rows(value) else RAW_STRING
+                out[f"{WITHHELD_KEY}_{hidden}"] = self._held(code, broken)
+                continue
+            out[key] = self._value(key, value, words, broken)
+        return out
+
+    def _value(self, key: str, value: Any, words: frozenset[str], broken: list[str]) -> Any:
+        if key in EXTREMES:
+            return self._held(EXTREME, broken)
+        if is_cell(value):
+            if value["n"] < self.min_cell:
+                return self._held(SMALL_CELL, broken)
+            return self._object(value, words, broken)
+        if isinstance(value, Mapping):
+            return self._object(value, words, broken)
+        if isinstance(value, bool) or value is None:
+            return value
+        if isinstance(value, int | float):
+            return value if key in EXEC_STATISTICS else self._held(UNNAMED, broken)
+        if isinstance(value, str):
+            return value if value in words else self._held(RAW_STRING, broken)
+        if isinstance(value, list | tuple):
+            if value and all(isinstance(v, str) for v in value):
+                return (
+                    list(value)
+                    if all(v in words for v in value)
+                    else self._held(RAW_STRING, broken)
+                )
+            if value and all(is_cell(v) for v in value):
+                return [self._value(key, v, words, broken) for v in value]
+            if not value:
+                return []
+        return self._held(RAW_ROWS, broken)

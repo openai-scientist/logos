@@ -51,6 +51,11 @@ FAST_APPROVAL = "nudge.fast_approval"
 USAGE = "usage"
 CRITIC_ANSWERED = "critic.answered"
 CRITIC_UNAVAILABLE = "rule.critic_unavailable"
+REASONING = "agent.reasoning"
+
+#: the argument every tool takes besides its own: why the agent makes this call
+WHY = "why"
+WHY_DESCRIPTION = "One short sentence, in English: why you make this call now."
 
 PREDICTION_QUESTION = "Bạn đoán điều gì sẽ xảy ra?"
 
@@ -60,6 +65,9 @@ FINISHED = {
     "waiting_approval": "Lượt dừng lại để chờ bạn duyệt.",
     "failed": "Lượt bị lỗi và đã dừng.",
     "cancelled": "Lượt đã bị hủy; không còn việc nào chạy tiếp.",
+    "incomplete": "The turn reached the safety net of model calls; send 'continue' to go on.",
+    "paused": "The turn is paused: its budget is spent; raise it or send 'continue'.",
+    "interrupted": "The turn was interrupted before it ended; send 'continue' to go on.",
 }
 SEAL_BLOCKED_TEXT = "Chưa niêm phong nên agent chưa được xem outcome."
 LOOK_TEXT = "Đã niêm phong; lần agent xem outcome này được ghi vào sổ nhìn."
@@ -78,6 +86,23 @@ CRITIC_TEXT = "Agent phản biện (model khác) đã trả lời."
 
 def critic_unavailable_text(reason: str) -> str:
     return f"Không chạy phản biện: {CRITIC_MISSING[reason]}; giới hạn: {NOT_INDEPENDENT}."
+
+
+def with_why(schema: dict[str, Any]) -> dict[str, Any]:
+    """A tool's parameter schema with ``why`` added as a required string."""
+    properties = {**(schema.get("properties") or {}), WHY: {"type": "string",
+                  "description": WHY_DESCRIPTION}}  # fmt: skip
+    required = [*(r for r in schema.get("required") or [] if r != WHY), WHY]
+    return {**schema, "properties": properties, "required": required}
+
+
+def split_why(arguments: Any) -> tuple[Any, str | None]:
+    """The call's arguments without ``why``, and its ``why`` (None when the call gave none)."""
+    if not isinstance(arguments, dict) or WHY not in arguments:
+        return arguments, None
+    rest = {k: v for k, v in arguments.items() if k != WHY}
+    why = arguments[WHY]
+    return rest, why if isinstance(why, str) else None
 
 
 class _Blank(dict):

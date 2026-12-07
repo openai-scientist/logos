@@ -1,12 +1,13 @@
 """The agent core: an OpenAI Agents SDK runtime via 9Router, with the integrity rules in code."""
 
 from .config import AgentConfig, ConfigError, build_model
-from .disclosure import CellDisclosure
+from .disclosure import CellDisclosure, ExecDisclosure
 from .events import AgentEvent, Change, Role
 from .ports import Disclosure, MemoryRecord, MemorySeal, Record, Refused, SealState, Withheld
 from .runtime import (
     BLIND_REFUSED,
     DONT_KNOW,
+    SAFETY_NET_TURNS,
     AnswerNotOffered,
     Labels,
     Mode,
@@ -22,11 +23,12 @@ from .runtime import (
     options_of,
     tool,
 )
-from .sandbox import Sandbox, ShellRun, shell, shell_guardrail
+from .sandbox import Sandbox, ShellRun, call_key, shell, shell_guardrail
 from .skills import load_skills
 
 __all__ = [
     "BLIND_REFUSED",
+    "SAFETY_NET_TURNS",
     "DONT_KNOW",
     "AgentConfig",
     "AnswerNotOffered",
@@ -35,6 +37,7 @@ __all__ = [
     "Change",
     "ConfigError",
     "Disclosure",
+    "ExecDisclosure",
     "Labels",
     "MemoryRecord",
     "MemorySeal",
@@ -54,6 +57,7 @@ __all__ = [
     "Withheld",
     "answer_of",
     "build_model",
+    "call_key",
     "caller_of",
     "load_skills",
     "needs_approval",

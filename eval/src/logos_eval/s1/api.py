@@ -176,7 +176,9 @@ class Platform:
                 self.meter.usage(_new_tokens(event, counted))
             elif kind == "turn.finished":
                 status = event.get("status")
-                if status == "waiting_approval" and waiting:
+                if status in ("waiting_approval", "paused") and waiting:
+                    if status == "paused":  # the budget paused it: approving goes on
+                        self.meter.extra["continues"] = self.meter.extra.get("continues", 0) + 1
                     turn.wait()
                     decisions = [person.decide(dataset, request) for request in waiting]
                     waiting = []
@@ -184,6 +186,9 @@ class Platform:
                     turn.resume()
                     continue
                 turn.finish()
+                if status in ("incomplete", "interrupted"):  # the caller sends "continue"
+                    self.unfinished = status
+                    return
                 if status != "done":
                     raise RuntimeError(f"turn {status}: {event.get('error')}")
                 return

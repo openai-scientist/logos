@@ -26,6 +26,45 @@ def _name(value: Any) -> str:
     return text if re.fullmatch(r"[A-Za-z0-9_.]{1,60}", text) else "khác"
 
 
+def _text(value: Any) -> str:
+    """The title or the reason of a call: one line of words the agent wrote about itself."""
+    return " ".join(str(value or "").split())[:160]
+
+
+def _ended(what: str, payload: dict[str, Any]) -> str:
+    executed, shown = payload.get("execution_status"), payload.get("output_status")
+    if executed != "succeeded":
+        return f"{what} lỗi khi chạy"
+    if shown == "withheld":
+        return f"{what} chạy xong, bị giữ lại"
+    if shown == "partial":
+        return f"{what} chạy xong, giữ lại một phần"
+    return f"{what} kết thúc: ran"
+
+
+def _run_line(data: dict[str, Any]) -> str:
+    """A Run by its two statuses: how the code ran, then what of its output may be shown."""
+    executed, shown = data.get("execution_status"), data.get("output_status")
+    if executed != "succeeded":
+        return "Run: lỗi khi chạy"
+    if shown == "withheld":
+        return "Run: chạy xong, bị giữ lại"
+    if shown == "partial":
+        fields = _held_fields(data.get("output"))
+        return f"Run: chạy xong, giữ lại một phần ({fields} trường)"
+    return "Run: ok"
+
+
+def _held_fields(node: Any) -> int:
+    if isinstance(node, dict):
+        if set(node) == {"withheld"}:
+            return 1
+        return sum(_held_fields(v) for v in node.values())
+    if isinstance(node, list):
+        return sum(_held_fields(v) for v in node)
+    return 0
+
+
 class Monitor:
     def __init__(
         self,
@@ -47,6 +86,13 @@ class Monitor:
         self._seen: set[tuple[str, Any]] = set()
         self._phases: dict[str, str] = {}
         self._tools: dict[str, float] = {}
+        self._said: dict[str, str] = {}  # call id -> "title (why)" of a call that started
+        self.runs_held = 0  # Run that ran and had its output held back, in whole or in part
+        self.retries = 0  # runs made right after a held-back one
+        self.retry_tokens = 0
+        self.retry_usd = 0.0
+        self.retry_ms = 0.0
+        self._after_held = False
         self._findings: set[str] = set()
 
     def line(self, event: str, seconds: float | None = None) -> None:
@@ -89,6 +135,10 @@ class Monitor:
             self._object(body, payload.get("data") or {})
         elif kind in ("tool.started", "tool.finished"):
             self._tool(kind, payload)
+        elif kind == "agent.reasoning":
+            self.line(f"agent suy nghĩ ({int(payload.get('tokens') or 0)} token)")
+        elif kind == "usage":
+            self._usage(payload)
         elif kind == "approval.requested":
             arguments = payload.get("arguments") or {}
             if payload.get("tool") == "ask_researcher":
@@ -110,21 +160,48 @@ class Monitor:
         what = f"phản biện (model {payload.get('model')})" if name == CRITIQUE else f"tool {name}"
         if kind == "tool.started":
             self._tools[call] = self.clock()
+            title, why = _text(payload.get("title")), _text(payload.get("why"))
+            if title:  # the call said what it does and why, in place of the tool's name
+                what = f"{title} ({why})" if why else title
+            self._said[call] = what
             self.line(f"{what} bắt đầu")
             return
+        what = self._said.pop(call, what)
+        if kind == "tool.finished" and payload.get("execution_status") is not None:
+            self.line(_ended(what, payload), self._seconds(call, payload))
+            return
+        seconds = self._seconds(call, payload)
+        if payload.get("status") == "withheld":
+            self.line(f"{what} chạy xong, kết quả bị giữ lại", seconds)
+            return
+        self.line(f"{what} kết thúc: {_name(payload.get('status'))}", seconds)
+
+    def _seconds(self, call: str, payload: dict[str, Any]) -> float | None:
         since = self._tools.pop(call, None)
         milliseconds = payload.get("duration_ms")
         if milliseconds is not None:
-            seconds = milliseconds / 1000
-        else:
-            seconds = None if since is None else self.clock() - since
-        self.line(f"{what} kết thúc: {_name(payload.get('status'))}", seconds)
+            return milliseconds / 1000
+        return None if since is None else self.clock() - since
+
+    def _usage(self, payload: dict[str, Any]) -> None:
+        """What the turn's held-back runs and the retries after them cost."""
+        retries = payload.get("retries") or {}
+        self.runs_held += int(retries.get("withheld_runs") or 0)
+        self.retries += int(retries.get("retries") or 0)
+        self.retry_tokens += int(retries.get("input_tokens") or 0) + int(
+            retries.get("output_tokens") or 0
+        )
+        self.retry_usd += float(retries.get("cost_usd") or 0.0)
+        self.retry_ms += float(retries.get("duration_ms") or 0.0)
+        if retries.get("withheld_runs"):
+            held, again = retries["withheld_runs"], retries.get("retries", 0)
+            self.line(f"{held} Run bị giữ lại, {again} lần chạy lại")
 
     def _object(self, body: dict[str, Any], data: dict[str, Any]) -> None:
         kind, key = body["object_kind"], str(body.get("object_id"))
         if kind == "data.run" and key not in self.runs:
             self.runs.add(key)
-            self.line("Run: ok" if data.get("status") == "ok" else "Run: lỗi")
+            self.line(_run_line(data))
         elif kind == "data.look" and key not in self.looks:
             self.looks.add(key)
             self.line("Look")
@@ -175,9 +252,15 @@ class Monitor:
             "| phải thấy | thấy | đạt |",
             "| --- | --- | --- |",
             *(f"| {n} | {s} | {'đạt' if ok else 'TRƯỢT'} |" for n, s, ok in self.checks),
-            f"\nTiền: {'?' if usd is None else f'{usd:.4f}'} USD · token: {tokens} · "
+            f"\nTiền: {'?' if usd is None else f'{usd:.4f}'} USD · "
+            f"token: {tokens} (cộng khi hết lượt) · "
             f"thời gian: {self.clock() - self.started:.0f}s · Run: {len(self.runs)} · "
             f"Look: {len(self.looks)}",
+            f"Run bị giữ lại: {self.runs_held} · chạy lại: {self.retries} · chi phí chạy lại: "
+            f"{self.retry_tokens} token, {self.retry_usd:.4f} USD, {self.retry_ms / 1000:.1f}s",
+            f"Tiếp tục: {self.meter.extra.get('continues', 0)} lần · chi phí: "
+            f"{self.meter.extra.get('continue_tokens', 0)} token, "
+            f"{self.meter.extra.get('continue_usd', 0.0):.4f} USD",
         ]
         text = "\n".join(rows)
         self.out(text)

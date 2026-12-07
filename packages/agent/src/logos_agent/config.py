@@ -24,6 +24,9 @@ MODEL = "LOGOS_AGENT_MODEL"
 CRITIC_MODEL = "LOGOS_AGENT_CRITIC_MODEL"
 
 
+MODEL_RETRIES = 5
+
+
 class ConfigError(Exception):
     """A setting the agent needs is missing."""
 
@@ -64,5 +67,11 @@ def build_model(
     redact.register(config.api_key, API_KEY)
     redact.install_log_scrubbing()
     local_tracing()
-    client = AsyncOpenAI(base_url=config.base_url, api_key=config.api_key, http_client=http_client)
+    # a network error or a rate limit is tried again by the client, spaced out, and costs no turn
+    client = AsyncOpenAI(
+        base_url=config.base_url,
+        api_key=config.api_key,
+        http_client=http_client,
+        max_retries=MODEL_RETRIES,
+    )
     return OpenAIChatCompletionsModel(model=config.model, openai_client=client)
