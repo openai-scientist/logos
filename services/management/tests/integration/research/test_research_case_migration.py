@@ -8,7 +8,7 @@ from alembic.migration import MigrationContext
 from alembic.operations import Operations
 from logos_contract import ResearchCase
 
-PATH = Path("alembic/versions/20261022_0048_research_case.py")
+PATH = Path(__file__).parents[3] / "alembic/versions/20261022_0048_research_case.py"
 DATASET = uuid4()
 OLD_CHARTER = {
     "question": "Does A beat B?",

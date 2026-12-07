@@ -11,12 +11,16 @@ from agents.usage import Usage
 from sqlalchemy import func, select
 
 from management.core import telemetry
+from management.identity.bootstrap_admin import bootstrap_admin
 from management.projects.models import Notification
 from management.projects.settings_service import patch_section
 from management.research.models import BudgetAccount, CostEntry, CostLedgerStart
 from management.workspace.record import study_writes
 from management.workspace.turns import WorkspaceContext, book_usage
 from tests.helpers.harness import Harness
+from tests.helpers.identity import login
+from tests.helpers.projects import code, create_project
+from tests.helpers.research import start_run
 from tests.integration.workspace.helpers import (
     agent_session,
     records,
@@ -178,3 +182,35 @@ async def test_a_frozen_budget_account_gets_no_new_turn(harness: Harness):
 
     assert refused.status_code == 409, refused.text
     assert refused.json()["error"]["code"] == "ACCOUNT_FROZEN"
+
+
+async def test_a_turn_counts_in_the_admin_overview_and_for_its_sender_only(harness: Harness):
+    await harness.set_platform(user_monthly_token_limit=1000)
+    async with harness.client() as client, harness.client() as other:
+        s = await study(
+            harness,
+            client,
+            steps=[{"output": [assistant_message("hi")], "usage": usage(900, 200)}],
+        )
+        ws = await workspace(client, s)
+        sess = await agent_session(client, s, ws["id"])
+        await turn(harness, client, s, ws["id"], sess["id"])
+
+        refused = await start_run(client, s.session, s.project["id"], "")
+        assert code(refused) == (409, "USER_TOKEN_LIMIT")
+        bob = await login(harness, other, uid="bob", email="bob@example.com")
+        project = await create_project(other, bob)
+        assert (await start_run(other, bob, project["id"], "")).status_code == 201
+
+        await bootstrap_admin(
+            "bob@example.com", settings=harness.settings, session_factory=harness.factory
+        )
+        overview = await other.get("/api/v1/admin/overview")
+
+    assert overview.status_code == 200, overview.text
+    data = overview.json()["data"]
+    assert data["metrics"]["token_usage"]["value"] == 1100
+    by_model = next(b for b in data["breakdowns"] if b["key"] == "token_usage_by_model")
+    assert by_model["items"] == [
+        {"id": "assistant:ScriptedModel", "label": "ScriptedModel (assistant)", "value": 1100}
+    ]

@@ -7,7 +7,7 @@ import sqlalchemy as sa
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
 
-PATH = Path("alembic/versions/20261026_0054_drop_stage_review.py")
+PATH = Path(__file__).parents[3] / "alembic/versions/20261026_0054_drop_stage_review.py"
 OLD_KINDS = (
     "'charter','gate_question','gate_review','stage_outcome','failure','close','stage_review'"
 )

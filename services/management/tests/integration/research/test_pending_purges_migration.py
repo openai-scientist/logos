@@ -5,7 +5,7 @@ import sqlalchemy as sa
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
 
-PATH = Path("alembic/versions/20261104_0063_pending_purges.py")
+PATH = Path(__file__).parents[3] / "alembic/versions/20261104_0063_pending_purges.py"
 
 
 def _load():

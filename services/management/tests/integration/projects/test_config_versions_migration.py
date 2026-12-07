@@ -7,7 +7,7 @@ import sqlalchemy as sa
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
 
-PATH = Path("alembic/versions/20261119_0074_config_versions.py")
+PATH = Path(__file__).parents[3] / "alembic/versions/20261119_0074_config_versions.py"
 PROJECT = UUID("11111111-2222-3333-4444-555555555555")
 
 
