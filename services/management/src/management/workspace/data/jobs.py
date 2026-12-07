@@ -19,6 +19,7 @@ from typing import Any
 from uuid import UUID, uuid4
 
 from logos_data.cleaning import CleaningError
+from logos_data.eda import PredictionRequired
 from logos_data.layers import ReadError
 from logos_data.rebuild import RebuildError
 from logos_data.seal import NotSealed, SealBroken, SealError
@@ -43,6 +44,7 @@ KNOWN = (
     SealBroken,
     ReadError,
     RebuildError,
+    PredictionRequired,
     KeyError,
 )
 
@@ -59,6 +61,8 @@ def refusal(error: BaseException) -> APIError:
     """The API's answer to a refusal of the core."""
     if isinstance(error, NotSealed):
         return APIError(409, "NOT_SEALED", _message(error))
+    if isinstance(error, PredictionRequired):
+        return APIError(422, "PREDICTION_REQUIRED", _message(error))
     if isinstance(error, StepRefused):
         return APIError(422, "STEP_REFUSED", _message(error), reason=error.reason)
     return APIError(409, "DATA_REFUSED", _message(error))
