@@ -11,7 +11,7 @@ from agents.testing import assistant_message, function_call
 from management.workspace.data.jobs import jobs_of
 from tests.helpers.harness import Harness
 from tests.integration.workspace.helpers import records, turn
-from tests.integration.workspace.test_workspace_data_agent import script, sent
+from tests.integration.workspace.test_workspace_data_agent import job, script, sent
 from tests.integration.workspace.test_workspace_documents import checked
 
 
@@ -40,7 +40,7 @@ async def test_the_agent_mines_and_a_pattern_rests_on_the_run(harness: Harness):
             [function_call("data_mine", {"method": "clusters", "columns": ["y", "spend"]},
                            call_id="outcome")],
             [function_call("data_mine_subgroups", {"columns": ["region", "plan"]},
-                           call_id="subgroups")],
+                           call_id="early")],
             [assistant_message("mined")],
         ]  # fmt: skip
         script(harness, w, first)
@@ -56,7 +56,20 @@ async def test_the_agent_mines_and_a_pattern_rests_on_the_run(harness: Harness):
         assert "region=north -> plan=gold" in rules["rules"] and rules["found"]["n"] >= 1
         # the outcome is never a column clusters or rules read
         assert "not a column of the clean version" in sent(model, "outcome")
-        groups = json.loads(sent(model, "subgroups"))
+        # the outcome is read only after the seal: the researcher decides it, then it is read
+        assert "the seal must be decided" in sent(model, "early")
+        sealed = await client.post(
+            f"{w.base}/seal", json={"method": "random", "fraction": 0.2}, headers=w.s.headers
+        )
+        await job(harness, client, w.base, sealed)
+        script(harness, w, [
+            [function_call("data_mine_subgroups", {"columns": ["region", "plan"]},
+                           call_id="subgroups")],
+            [assistant_message("mined")],
+        ])  # fmt: skip
+        await turn(harness, client, w.s, w.ws["id"], w.session["id"])
+        await jobs_of(harness.app.state).settle()
+        groups = json.loads(sent(w.s.model, "subgroups"))
         assert next(iter(groups["subgroups"])) == "region=north & plan=gold"
         rows = await records(harness, w.ws["id"])
         looks = [r.payload["data"] for r in rows if r.object_kind == "data.look"]
