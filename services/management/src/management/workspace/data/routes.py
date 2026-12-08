@@ -197,6 +197,12 @@ async def run_checks(
             raise APIError(
                 422, "PLATFORM_STORAGE_REQUIRED", "Only a version stored on the platform"
             )
+        if not await store.exists(version.storage_key):
+            raise APIError(
+                409,
+                "DATASET_FILE_MISSING",
+                "The file of this dataset version is no longer in storage; upload it again.",
+            )
         data = b"".join([chunk async for chunk in store.open(version.storage_key)])
         name = version.original_filename
     version_id = str(version.id)
