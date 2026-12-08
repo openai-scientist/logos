@@ -340,11 +340,14 @@ async def test_a_step_the_agent_approves_names_the_person_who_said_yes(harness: 
                 [assistant_message("đã duyệt")],
             ]
         )
-        sess = await agent_session(client, s, ws["id"])
+        # decision-rights-1: the card waits in guided mode alone (together applies provisionally)
+        sess = await agent_session(client, s, ws["id"], mode="guided")
         await turn(harness, client, s, ws["id"], sess["id"])
         decided = await client.post(
             f"{s.base}/{ws['id']}/sessions/{sess['id']}/approvals",
-            json={"decisions": [{"call_id": "a1", "approve": True}]},
+            json={
+                "decisions": [{"call_id": "a1", "approve": True, "prediction": "pdays loses 999"}]
+            },
             headers=s.headers,
         )
         assert decided.status_code == 202, decided.text
@@ -380,6 +383,8 @@ async def test_a_step_the_agent_approves_is_in_the_published_version(harness: Ha
                 "why_not": "the codebook says missing"}, call_id="p1")],
             [assistant_message("đã đề xuất")],
         ])  # fmt: skip
+        # decision-rights-1: in together mode the approval applies the step at once,
+        # provisionally; it is in the recipe the published version is built from
         sess = await agent_session(client, s, ws["id"])
         await turn(harness, client, s, ws["id"], sess["id"])
         (step,) = (await client.get(f"{base}/steps")).json()["data"]
@@ -388,12 +393,6 @@ async def test_a_step_the_agent_approves_is_in_the_published_version(harness: Ha
             [assistant_message("đã duyệt")],
         ])  # fmt: skip
         await turn(harness, client, s, ws["id"], sess["id"])
-        decided = await client.post(
-            f"{s.base}/{ws['id']}/sessions/{sess['id']}/approvals",
-            json={"decisions": [{"call_id": "a1", "approve": True}]},
-            headers=s.headers,
-        )
-        assert decided.status_code == 202, decided.text
         await settle(harness)
         number = await latest_revision(harness, ws)
         published = await client.post(f"{base}/revisions/{number}/publish", headers=s.headers)

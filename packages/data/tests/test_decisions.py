@@ -237,3 +237,69 @@ def test_with_no_answer_every_phase_ends_on_provisional_outcomes(bank):
     unconfirmed = [d for d in document["decisions"] if d["state"] == "provisional"]
     assert {d["id"] for d in unconfirmed} >= {"outcome", "prediction"}
     assert all("not confirmed" in (d["limitation"] or "") for d in unconfirmed)
+
+
+def test_with_no_answer_the_nine_phases_carry_each_provisional_item_once(bank):
+    """Through the nine phases with no word of the researcher: no phase moved past leaves an
+    item open (the agent settled each provisionally), and each provisional item is carried
+    once as "not confirmed", as many times as the phases are walked."""
+    cleaning = _fresh(bank)
+    for column in [str(c) for c in cleaning.frame.columns]:
+        propose_meaning(cleaning, column=column, meaning="m", role="measure", by="agent:a")
+    from logos_data.context import settle_context
+    from logos_data.dictionary import declare_one_row_per_case
+
+    declare_one_row_per_case(cleaning, "agent:a")
+    settle_context(
+        cleaning.record, by="agent:a", domain="marketing", certainty="uncertain",
+        evidence=[{"ref": "column:age"}], alternatives=[], datasheet={},
+    )  # fmt: skip
+    cleaning.change_outcome("y", P, provisional=True)
+    for i in decisions.items(cleaning):
+        if i["kind"] == "classify" and i["state"] == "open":
+            cleaning.classify(i["finding"], "signal", "read", "agent:a")
+    for _ in range(2):  # walked twice: nothing doubles
+        for to in ("understand", "survey", "diagnose", "treat", "explore", "verify", "handoff"):
+            handoff.change_phase(cleaning, to, by="ana", summary="on")
+        carried = handoff.carried(cleaning)
+        handoff.change_phase(cleaning, "intake", by="ana", summary="again", reason="redo")
+    passed = ("intake", "understand", "survey", "diagnose", "treat", "explore")
+    assert not [x for x in carried if x["kind"] == decisions.UNMET and x["phase"] in passed]
+    unconfirmed = [x["item"] for x in carried if x["kind"] == decisions.UNCONFIRMED]
+    provisional = {i["id"] for i in decisions.items(cleaning) if i["state"] == "provisional"}
+    assert sorted(unconfirmed) == sorted(provisional) and {"outcome", "prediction"} <= provisional
+
+
+def test_clean_data_with_no_outcome_goes_through_the_treatment_with_no_limitation(tmp_path):
+    """Clean synthetic data (no code, no gap, no copy) and no outcome: nothing to treat, the
+    treatment is done with no step, and nothing of the treatment or of an outcome is carried."""
+    import numpy as np
+    import pandas as pd
+
+    from logos_data.objects import DatasetVersion
+
+    rng = np.random.default_rng(3)
+    n = 240
+    frame = pd.DataFrame(
+        {"site": rng.choice(["north", "south", "east"], n),
+         "height": rng.normal(170, 8, n).round(1),
+         "weight": rng.normal(70, 9, n).round(1), "visits": rng.poisson(4, n)}
+    )  # fmt: skip
+    path = tmp_path / "clean.csv"
+    frame.to_csv(path, index=False)
+    record = MemoryRecord()
+    check(path, record, seal_text="random:0.2")
+    cleaning = Cleaning(record, next(iter(record.items(DatasetVersion))))
+    cleaning.declare_no_outcome(by="ana")
+    for i in decisions.items(cleaning):  # what the checks raise, read as signals
+        if i["kind"] == "classify" and i["state"] == "open":
+            cleaning.classify(i["finding"], "signal", "read", "agent:a")
+    for to in ("understand", "survey", "diagnose", "treat", "explore", "verify", "handoff"):
+        handoff.change_phase(cleaning, to, by="ana", summary="on")
+    found = decisions.items(cleaning)
+    assert decisions.done(found, "treat")
+    assert not [i for i in found if i["kind"] == "step"]
+    carried = handoff.carried(cleaning)
+    assert not [x for x in carried if x["phase"] in ("diagnose", "treat")]
+    kinds = {x["item"].split(":")[0] for x in carried}
+    assert not kinds & {"outcome", "prediction", "outcome_look", "timing"}

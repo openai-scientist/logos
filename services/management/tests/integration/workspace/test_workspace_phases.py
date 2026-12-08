@@ -48,8 +48,10 @@ async def test_a_new_workspace_chooses_its_data_then_is_in_the_intake(harness: H
 
         s, ws, base = await _prepared(harness, client, sealed=False)
         now = _current(await _progress(client, base))
-    assert now["key"] == "intake" and now["state"] == "in_progress"
-    assert [c["met"] for c in now["exit"]] == [False]  # the seal is not decided yet
+    # decision-rights-1: opened from a version allowed without a seal, the seal is not
+    # applicable: the intake has nothing left to decide
+    assert now["key"] == "intake" and now["state"] == "done"
+    assert [(c["key"], c["met"]) for c in now["exit"]] == [("seal", True)] and now["todo"] == []
 
 
 @pytest.mark.parametrize("mode", MODES)
@@ -67,7 +69,10 @@ async def test_a_change_of_phase_waits_for_the_researcher_in_every_mode(harness:
         preview = asked["preview"]
         assert preview["from"] == "intake" and preview["to"] == "explore"
         assert preview["direction"] == "forward"
-        assert any("cleaning steps are proposed" in text for text in preview["open"])
+        # decision-rights-1: the phases moved past leave their open items (the meanings of the
+        # understanding here) carried as limitations
+        assert preview["open"] == []  # the intake has nothing open
+        assert any("what the column means" in text for text in preview["carried"])
         assert not [r for r in rows if r.kind == "phase.entered"]
         assert _current(await _progress(client, base))["key"] == "intake"
 

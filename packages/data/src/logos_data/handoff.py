@@ -1135,6 +1135,12 @@ def phase_change(
         for i in p["items"]
         if not decisions.has_outcome(i)
     ]
+    kinds: dict[str, int] = {}  # what is carried, counted by phase and kind (no column named)
+    for p in [] if back else passed:
+        for i in p["items"]:
+            if not decisions.has_outcome(i):
+                text = f"{p['name']}: {decisions.DECISIONS[i['kind']].text}"
+                kinds[text] = kinds.get(text, 0) + 1
     return {
         "from": now["key"],
         "to": to,
@@ -1142,6 +1148,7 @@ def phase_change(
         "counts": {k: v for k, v in now.items() if k not in _NOT_COUNTS},
         "open": unmet,
         "carried": [] if back else [*unmet, *later],
+        "carried_kinds": kinds,
     }
 
 

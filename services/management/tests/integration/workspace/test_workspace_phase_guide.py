@@ -80,15 +80,26 @@ async def test_a_proposed_step_returns_its_id_and_preview_and_reject_take_it(har
                 "data_reject_step", {"step_id": made["id"], "reason": "not now"}, call_id="r1"
             ),
         )
-        url = f"{s.base}/{ws['id']}/sessions/{sess['id']}/approvals"
-        done = await client.post(
-            url, json={"decisions": [{"call_id": "r1", "approve": True}]}, headers=s.headers
-        )
-        assert done.status_code == 202, done.text
-        from tests.integration.workspace.helpers import settle
-
-        await settle(harness)
+        # decision-rights-1: in together mode the rejection runs at once, provisionally; the
+        # researcher sees it in their list and confirms it there
+        assert _finished(await records(harness, ws["id"]))["r1"]["status"] == "ran"
         steps = (await client.get(f"{base}/steps")).json()["data"]
+        assert [(x["state"], x["reviewer"]) for x in steps if x["id"] == made["id"]] == [
+            ("rejected", "agent:provisional")
+        ]
+        item = f"step:{made['id']}"
+        listed = {
+            i["id"]: i for i in (await client.get(f"{base}/progress")).json()["data"]["decisions"]
+        }
+        assert listed[item]["state"] == "provisional"
+        done = await client.post(
+            f"{base}/decisions/{item}", json={"response": "decide", "value": False},
+            headers=s.headers,
+        )  # fmt: skip
+        assert done.status_code == 200, done.text
+        listed = (await client.get(f"{base}/progress")).json()["data"]["decisions"]
+        steps = (await client.get(f"{base}/steps")).json()["data"]
+    assert item not in [i["id"] for i in listed]
     assert [x["state"] for x in steps if x["id"] == made["id"]] == ["rejected"]
 
 
@@ -162,7 +173,7 @@ def _phase(progress: dict, key: str) -> dict:
 async def test_progress_and_phase_now_carry_the_list_of_work_with_ids_and_doers(
     harness: Harness,
 ):
-    from logos_data.handoff import DOERS
+    from logos_data.decisions import DECISIONS
 
     async with harness.client() as client:
         s, ws, base = await _prepared(harness, client)
@@ -173,17 +184,21 @@ async def test_progress_and_phase_now_carry_the_list_of_work_with_ids_and_doers(
         rows = await records(harness, ws["id"])
     for phase in progress["phases"]:
         for item in phase["todo"]:
-            assert item["id"] and item["doer"] == DOERS[item["kind"]]
+            # decision-rights-1: who decides each item is the one table of kinds
+            assert item["id"] and item["doer"] == DECISIONS[item["kind"]].decider
         done = all(c["met"] for c in phase["exit"])
-        assert phase["todo"] or done  # an empty list only when the exit conditions hold
-        if not done:
-            assert phase["todo"]
+        # an empty list only when the exit conditions hold, or the phase ahead has no item yet
+        # (decision-rights-1: then it has not started)
+        assert phase["todo"] or done or phase["state"] == "not_started"
+        assert not (done and [i for i in phase["todo"] if i["phase"] == phase["key"]])
     understand = _phase(progress, "understand")["todo"]
     kinds = [i["kind"] for i in understand]
     assert "meaning" in kinds  # no column has a meaning yet
-    assert kinds.index("meaning") < max(i for i, k in enumerate(kinds) if k.startswith("timing"))
+    # decision-rights-1: the meanings come first; a timing item arises only from a source (a
+    # document says when, or a finding once the outcome is open), and this table has none
+    assert kinds[0] == "meaning" and "timing" not in kinds
     diagnose = _phase(progress, "diagnose")["todo"]
-    assert diagnose and all(i["kind"] in ("classify", "classified") for i in diagnose)
+    assert diagnose and all(i["kind"] == "classify" for i in diagnose)
     # the intake is done (the seal is decided): its list is empty, and code offered the move
     told = s.model.calls[0].system_instructions
     assert "List of work: empty" in told
@@ -233,7 +248,8 @@ async def test_entering_the_verification_rebuilds_and_starts_the_critique_by_its
         )
         assert again.status_code == 201, again.text
         verify = _phase(await _progress(client, base), "verify")
-    (failed,) = [i for i in verify["todo"] if i["kind"] == "entry_failed"]
+    # decision-rights-1: a failed entry is the item ``entry`` of its phase, with why
+    (failed,) = [i for i in verify["todo"] if i["kind"] == "entry"]
     assert "could not read the table" in failed["reason"]
 
 
@@ -316,7 +332,14 @@ async def test_a_code_finding_a_document_entry_explains_is_classified_by_the_sys
 def _question(items):
     return {
         "question": "What do you expect to see of y?", "kind": "fact",
-        "context": {"seen": "the outcome is not shown yet", "refs": []}, "options": [],
+        "context": {"seen": "the outcome is not shown yet", "refs": []},
+        # decision-rights-1: every question offers options, one recommended, and "unknown"
+        "options": [
+            {"label": "y rises with age", "consequence": "a prediction to check",
+             "recommended": True, "value": "y rises with age"},
+            {"label": "I do not know", "consequence": "no prediction", "recommended": False,
+             "value": "unknown"},
+        ],
         "explanation": "only you know what you expect", "safe_default": "no prediction",
         "scope": [], "blocks": [], "items": items,
     }  # fmt: skip
@@ -346,7 +369,12 @@ async def test_a_question_serves_an_open_item_of_the_researcher_or_is_refused(ha
             function_call("ask_researcher", _question(["prediction"]), call_id="q1"),
         )
         rows = await records(harness, ws["id"])
-    assert [r for r in rows if r.kind == "approval.requested" and r.payload["call_id"] == "q1"]
+    # decision-rights-1: the question never stops the turn; it is kept open, and the item is
+    # provisional on the recommended option until the researcher answers
+    assert not [r for r in rows if r.kind == "approval.requested" and r.payload["call_id"] == "q1"]
+    assert [r for r in rows if r.kind == "ask.open"]
+    sent = json.loads(_received(s, "q1"))
+    assert sent["response"] == "provisional" and sent["value"] == "y rises with age"
 
 
 async def test_a_step_waiting_is_on_its_own_card_and_shows_before_the_handoff(harness: Harness):
@@ -384,10 +412,12 @@ async def test_a_step_waiting_is_on_its_own_card_and_shows_before_the_handoff(ha
         )
         progress = await _progress(client, base)
     refused = _received(s, "q1")
-    assert refused.startswith("refused") and step in refused  # on its card, not a question
-    for key in ("treat", "handoff"):
-        (item,) = [i for i in _phase(progress, key)["todo"] if i["kind"] == "decide_step"]
-        assert item["id"] == step and item["doer"] == "researcher"
+    assert refused.startswith("refused") and step in refused  # in the list, not a question
+    # decision-rights-1: the step is an item of the treatment the researcher decides, and it is
+    # in their list of decisions before the handoff
+    (item,) = [i for i in _phase(progress, "treat")["todo"] if i["kind"] == "step"]
+    assert item["id"] == f"step:{step}" and item["doer"] == "researcher"
+    assert f"step:{step}" in [i["id"] for i in progress["decisions"]]
 
 
 # ---- the handoff kept with the published version -------------------------------------------------

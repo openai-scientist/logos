@@ -622,19 +622,28 @@ def blocked_of(app_state, workspace_id: UUID):
 
 
 async def answered(app_state, workspace_id: UUID, answer: str) -> bool:
-    """Whether the researcher answered a question of this Workspace with ``answer`` (chosen or
-    in their own words)."""
+    """Whether a question of this Workspace settled ``answer``: the researcher answered it (on a
+    card, or in their list of decisions), or it was asked and ``answer`` is the recommended
+    option the agent goes on with provisionally (decision-rights-1: a question never waits)."""
     async with study_reads(app_state, workspace_id) as db:
         rows = await db.scalars(
             select(StudyRecord).where(
                 StudyRecord.workspace_id == workspace_id,
-                StudyRecord.kind == "approval.decided",
+                StudyRecord.kind.in_(("approval.decided", ASK_OPEN, ASK_ANSWERED)),
             )
         )
-        return any(
-            (r.payload or {}).get("tool") == ASK and (r.payload or {}).get("answer") == answer
-            for r in rows
-        )
+        carded = False
+        last: dict[str, str] = {}  # per item, the last word: an answer replaces the choice
+        for r in rows:
+            p = r.payload or {}
+            if r.kind == "approval.decided":
+                carded = carded or (p.get("tool") == ASK and p.get("answer") == answer)
+            elif r.kind == ASK_OPEN:
+                for item in p.get("items") or [""]:
+                    last[str(item)] = str(p.get("value") or p.get("chosen"))
+            else:
+                last[str(p.get("item"))] = str(p.get("value"))
+        return carded or answer in last.values()
 
 
 def agent_toolkit(context) -> list[ToolSpec]:
@@ -1667,7 +1676,7 @@ def agent_toolkit(context) -> list[ToolSpec]:
 
     async def phase_preview(to: str) -> dict[str, Any]:
         """What the approval card shows: the phase left and entered, the direction, the counts
-        of the phase left and the exit conditions not met."""
+        of the phase left, its items without an outcome and what the move carries."""
         published, critique = await phase_inputs(context.app_state, context.workspace_id)
         plan = await run(lambda r: service.phase_preview(r, to, published, critique))
         counts = {
@@ -1680,6 +1689,8 @@ def agent_toolkit(context) -> list[ToolSpec]:
             "to": plan["to"],
             "direction": "back" if plan["back"] else "forward",
             "open": plan["open"],
+            # what becomes a limitation carried to the handoff, counted by phase and kind
+            "carried": {k: {"n": n} for k, n in plan["carried_kinds"].items()},
             **counts,
         }
 
@@ -1748,6 +1759,7 @@ PHASE_WORDS = [
     "to",
     "direction",
     "open",
+    "carried",
     "forward",
     "back",
     *(key for key, _ in handoff_core.PHASES),
