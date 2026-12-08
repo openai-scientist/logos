@@ -111,3 +111,46 @@ async def test_the_options_of_a_finding_reach_the_model_side_by_side(harness: Ha
         assert options["change"]["keep"]["count"] == 0
         made_missing = options["columns"]["to_missing"]["pdays"]["missing"]
         assert made_missing == options["change"]["to_missing"]["missing"] > 0
+
+
+class HereRunner:
+    """The sandbox's runner, run in this process; it keeps the tables it was given."""
+
+    def __init__(self) -> None:
+        self.tables: list[pd.DataFrame] = []
+
+    def __call__(self, table, code, parts):
+        self.tables.append(table)
+        space: dict = {}
+        exec(compile(code, "step.py", "exec"), space)  # noqa: S102 - the test's own code
+        return [space["step"](table.copy()), *(space["step"](table.loc[p].copy()) for p in parts)]
+
+
+CORRELATION = "def mine(df):\n    return {'r': abs(df['spend'].corr(df['visits']))}\n"
+
+
+async def test_any_mining_code_of_the_agent_is_checked_and_a_pattern_rests_on_it(
+    harness: Harness, monkeypatch
+):
+    from management.workspace.data import code as code_module
+
+    here = HereRunner()
+    monkeypatch.setattr(code_module, "runner", lambda app_state, loop: here)
+    async with harness.client() as client:
+        w = await checked(harness, client, planted())
+        script(harness, w, [
+            [function_call("data_check_pattern", {"code": CORRELATION, "null": "shuffle_columns"},
+                           call_id="check")],
+            [assistant_message("checked")],
+        ])  # fmt: skip
+        await turn(harness, client, w.s, w.ws["id"], w.session["id"])
+        await jobs_of(harness.app.state).settle()
+        checked_now = json.loads(sent(w.s.model, "check"))
+        r = checked_now["numbers"]["r"]
+        # the three planted groups make spend and visits move apart: more than chance
+        assert r["p_value"] <= 0.05 and r["estimate"] > r["statistic"]
+        assert "y" not in here.tables[0].columns  # the outcome never reaches the code
+        rows = await records(harness, w.ws["id"])
+        (run,) = [r.payload["data"] for r in rows if r.object_kind == "data.run"
+                  and r.payload["data"].get("image") == "logos_data.mining.harness"]  # fmt: skip
+        assert run["command"] == CORRELATION and run["output"]["tests"]

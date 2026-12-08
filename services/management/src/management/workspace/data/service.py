@@ -1073,6 +1073,48 @@ def mine(
     return {"run": run.id, **found}
 
 
+def check_pattern(
+    record: WorkspaceRecord, code: str, null: str, larger: bool = True
+) -> dict[str, Any]:
+    """The agent's own mining code (``mine(df)`` returning the numbers a pattern rests on), run
+    in the sandbox by the data core's harness on the clean version's exploration rows (the
+    outcome kept out), on tables with no structure (``null``) and on bootstrap resamples; the
+    numbers judged and recorded as a ``Run`` a pattern can name, its tests counted."""
+    from logos_data import mining
+    from logos_data.runs import add_run
+    from logos_data.steps import run_code
+
+    if "def mine(" not in code:
+        raise CleaningError("the code must define mine(df) returning a dict of numbers")
+    if null not in ("shuffle_columns", "gaussian"):
+        raise CleaningError("null is shuffle_columns or gaussian")
+    work = cleaning(record)
+    table = work.exploration(work.tier2(work.head())).drop(columns=work.protected)
+    settings = mining.MiningParams()
+    seed = work.seal.seed if work.seal is not None else seed_of(work.version.raw_sha256)
+    wrapped = mining.harness_code(code, seed=seed, null=null, rows=settings.sample, p=settings)
+    (numbers,) = run_code(table, wrapped)
+    judged = mining.judged(numbers.reset_index(drop=True), larger)
+    if not judged:
+        raise CleaningError("mine(df) gave no finite number")
+    run = add_run(
+        record,
+        command=code,
+        image="logos_data.mining.harness",
+        version_id=work.version.id,
+        status="ok",
+        output={
+            "method": "agent code",
+            "null": null,
+            "claim": "larger" if larger else "smaller",
+            "rows": min(len(table), settings.sample),
+            "numbers": judged,
+            "tests": [{"p_value": v["null_p"]} for v in judged.values()],
+        },
+    )
+    return {"run": run.id, "rows": min(len(table), settings.sample), "numbers": judged}
+
+
 def treatment_options(record: WorkspaceRecord, finding_id: str) -> list[dict[str, Any]]:
     from logos_data.multiverse import treatment_options as options
 

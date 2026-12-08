@@ -87,3 +87,43 @@ def test_a_planted_subgroup_of_two_conditions_comes_first():
 def test_too_few_rows_is_refused_not_guessed():
     with pytest.raises(MiningRefused):
         clusters(_blobs(n=12), ["a", "b", "c"], seed=1, min_cell=5, p=P)
+
+
+def _harnessed(code: str, frame: pd.DataFrame, null: str) -> dict:
+    """The harness as the sandbox runs it (here, in this process)."""
+    from logos_data.mining import harness_code, judged
+
+    space: dict = {}
+    exec(harness_code(code, seed=3, null=null, rows=2000, p=P), space)  # noqa: S102
+    keyed = frame.copy()
+    keyed.index = pd.RangeIndex(len(frame), name="row_key")
+    return judged(space["step"](keyed))
+
+
+SILHOUETTE = """
+from sklearn.cluster import KMeans
+from sklearn.metrics import silhouette_score
+
+def mine(df):
+    x = df[["a", "b", "c"]].to_numpy()
+    labels = KMeans(3, n_init=3, random_state=0).fit_predict(x)
+    return {"silhouette": silhouette_score(x, labels)}
+"""
+
+
+def test_any_method_the_agent_writes_is_checked_against_no_structure_and_resampling():
+    real = _harnessed(SILHOUETTE, _blobs(), "gaussian")["silhouette"]
+    assert real["null_p"] <= 0.05 and real["stable"] == 1.0
+    assert real["ci_low"] > real["null_bar"]
+    flat = _harnessed(SILHOUETTE, _blobs(separated=False), "gaussian")["silhouette"]
+    assert flat["null_p"] > 0.05
+
+
+def test_a_correlation_holds_against_shuffled_columns_and_noise_does_not():
+    rng = np.random.default_rng(9)
+    x = rng.normal(size=600)
+    code = "def mine(df):\n    return {'r': abs(df['x'].corr(df['y']))}\n"
+    related = pd.DataFrame({"x": x, "y": x + rng.normal(0, 1, 600)})
+    assert _harnessed(code, related, "shuffle_columns")["r"]["null_p"] <= 0.05
+    noise = pd.DataFrame({"x": x, "y": rng.normal(size=600)})
+    assert _harnessed(code, noise, "shuffle_columns")["r"]["null_p"] > 0.05

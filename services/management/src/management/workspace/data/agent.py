@@ -655,9 +655,7 @@ def agent_toolkit(context) -> list[ToolSpec]:
         evidence = await evidenced(evidence_json)
         if not reason.strip():
             raise Refused("a classification needs its reason")
-        made = await run(
-            lambda r: service.classify(r, finding_id, status, reason, by)
-        )
+        made = await run(lambda r: service.classify(r, finding_id, status, reason, by))
         await note(
             "finding.classified", f"Agent phân loại {made['kind']}: {status}; bạn có thể sửa.",
             finding=made["id"], status=status, evidence=evidence, reason=reason, by=by,
@@ -1184,6 +1182,44 @@ def agent_toolkit(context) -> list[ToolSpec]:
         return mined(made)
 
     @tool(
+        reads_outcome=False,
+        changes_data=False,
+        decision=False,
+        words=["rows", "run", "numbers"],
+        title="Kiểm mẫu hình bằng code của agent",
+    )
+    async def data_check_pattern(
+        code: str,
+        null: Literal["shuffle_columns", "gaussian"],
+        larger: bool = True,
+    ) -> Result:
+        """Check a pattern found by any method you write (any library of the sandbox): ``code``
+        defines ``mine(df)`` returning a dict of the numbers the pattern rests on (a silhouette,
+        a lift, a correlation, a share of a group). The platform runs it on the clean version's
+        exploration rows (no outcome, at most 2000 rows), on 19 tables with no structure and 20
+        bootstrap resamples. Choose the null that removes what your claim says is there:
+        shuffle_columns breaks every relation between columns (for associations, rules,
+        correlations); gaussian keeps them in one cloud (for groups: shuffling keeps each
+        column's own modes). ``larger``: the claim is that the number exceeds chance. Each number
+        comes back with its null bar, null_p, bootstrap interval and stability; record what holds
+        with data_add_pattern(run_id=the run here)."""
+        made = await run(lambda r: service.check_pattern(r, code, null, larger))
+        run_id = object_id(made["run"], context.workspace_id)
+        numbers = {
+            name: {
+                "n": made["rows"], "estimate": v["observed"], "mean": v["null_mean"],
+                "statistic": v["null_bar"], "p_value": v["null_p"], "ci_low": v["ci_low"],
+                "ci_high": v["ci_high"], "share": v["stable"],
+            }
+            for name, v in made["numbers"].items()
+        }  # fmt: skip
+        return Result(
+            {"run": {"n": made["rows"], "label": run_id}, "numbers": numbers},
+            refs=[ref("run", made["run"])],
+            words=[run_id, *numbers],
+        )
+
+    @tool(
         reads_outcome=True,
         changes_data=False,
         decision=False,
@@ -1632,6 +1668,7 @@ def agent_toolkit(context) -> list[ToolSpec]:
         data_outcome_chart,
         data_mine,
         data_mine_subgroups,
+        data_check_pattern,
         data_search,
         data_choose,
         data_intake,

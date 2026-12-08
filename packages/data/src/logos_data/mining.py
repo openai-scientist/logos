@@ -384,3 +384,97 @@ def subgroups(
         "subgroups": kept[: p.shown],
         "p_value": [t["p_value"] for t in tested],
     }
+
+
+# ---- any method, checked the same way ---------------------------------------------------------
+
+Null = Literal["shuffle_columns", "gaussian"]
+
+#: The code that runs in the sandbox around the agent's ``mine(df)``: the observed numbers, then
+#: the same numbers on ``nulls`` tables with no structure and on ``resamples`` bootstrap tables,
+#: written as a table of numbers only (no row leaves the sandbox).
+HARNESS = """
+def step(df):
+    import numpy as np
+    import pandas as pd
+
+    rng = np.random.default_rng({seed})
+    key = df.index.name
+    if len(df) > {rows}:
+        df = df.sample({rows}, random_state={seed})
+
+    def null_of(frame):
+        out = frame.copy()
+        if "{null}" == "gaussian":
+            numbers = frame.select_dtypes("number").dropna()
+            if numbers.shape[1]:
+                drawn = rng.multivariate_normal(
+                    numbers.mean().to_numpy(), np.cov(numbers.to_numpy(), rowvar=False).reshape(
+                        numbers.shape[1], numbers.shape[1]), len(frame))
+                for j, name in enumerate(numbers.columns):
+                    out[name] = drawn[:, j]
+            for name in frame.columns.difference(numbers.columns):
+                out[name] = rng.permutation(frame[name].to_numpy())
+        else:
+            for name in frame.columns:
+                out[name] = rng.permutation(frame[name].to_numpy())
+        return out
+
+    rows = []
+    def add(kind, i, frame):
+        found = mine(frame)
+        rows.append({{"kind": kind, "i": i, **{{str(k): float(v) for k, v in found.items()}}}})
+
+    add("observed", 0, df)
+    for i in range({nulls}):
+        add("null", i, null_of(df))
+    for i in range({resamples}):
+        seed_i = int(rng.integers(1 << 30))
+        add("resample", i, df.sample(len(df), replace=True, random_state=seed_i))
+    out = pd.DataFrame(rows)
+    # the runner reads results by row key: the numbers take the first keys, they are no rows
+    out.index = pd.RangeIndex(len(out), name=key)
+    return out
+"""
+
+
+def harness_code(code: str, *, seed: int, null: Null, rows: int, p: MiningParams) -> str:
+    """The agent's code (it defines ``mine(df)`` returning a dict of numbers) with the harness
+    that runs it on the table, on tables with no structure and on bootstrap resamples."""
+    return (
+        code
+        + "\n"
+        + HARNESS.format(
+            seed=int(seed), rows=int(rows), null=null, nulls=p.nulls, resamples=p.resamples
+        )
+    )
+
+
+def judged(numbers: pd.DataFrame, larger: bool = True) -> dict[str, Any]:
+    """Each number ``mine`` gave, judged: observed, its value in the tables with no structure
+    (mean and 95th percentile; 5th when smaller is the claim), ``null_p`` (the share of those
+    as extreme, counting the observed: ``(1 + k) / (1 + nulls)``), and the bootstrap 2.5% and
+    97.5% with ``stable``, the share of resamples beyond the null bar."""
+    observed = numbers[numbers["kind"] == "observed"].iloc[0]
+    null = numbers[numbers["kind"] == "null"]
+    boot = numbers[numbers["kind"] == "resample"]
+    out: dict[str, Any] = {}
+    for name in [c for c in numbers.columns if c not in ("kind", "i")]:
+        value = float(observed[name])
+        nv = null[name].astype(float).to_numpy()
+        bv = boot[name].astype(float).to_numpy()
+        if not np.isfinite(value) or not len(nv):
+            continue
+        bar = float(np.percentile(nv, 95 if larger else 5))
+        extreme = (nv >= value) if larger else (nv <= value)
+        beyond = (bv > bar) if larger else (bv < bar)
+        out[name] = {
+            "observed": _round(value),
+            "null_mean": _round(nv.mean()),
+            "null_bar": _round(bar),
+            "null_p": _round((1 + int(extreme.sum())) / (1 + len(nv)), 4),
+            "ci_low": _round(np.percentile(bv, 2.5)) if len(bv) else None,
+            "ci_high": _round(np.percentile(bv, 97.5)) if len(bv) else None,
+            "stable": _round(beyond.mean(), 3) if len(bv) else None,
+        }
+    return out
