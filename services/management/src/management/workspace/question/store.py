@@ -133,3 +133,24 @@ async def flush(
             )
         written.append(mine)
     return written
+
+
+async def readiness_of(app_state, data: Workspace | None, actor: Actor) -> str | None:
+    """The level the data Workspace's clean version reaches, as its handoff says; None while it
+    has no data version or its handoff cannot be made yet."""
+    if data is None:
+        return None
+    from logos_data.objects import DatasetVersion
+
+    from management.workspace.data import service
+    from management.workspace.data.jobs import KNOWN, jobs_of
+
+    def level(record) -> str | None:
+        if not any(True for _ in record.items(DatasetVersion)):
+            return None
+        return service.handoff(record)["readiness"]["level"]
+
+    try:
+        return await jobs_of(app_state).run(app_state, data.id, level, actor)
+    except KNOWN:
+        return None

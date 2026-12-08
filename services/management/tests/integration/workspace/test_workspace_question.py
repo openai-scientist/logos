@@ -98,3 +98,115 @@ async def test_a_question_names_only_columns_of_the_data_version(harness: Harnes
         )  # fmt: skip
         assert answer.status_code == 422, answer.text
         assert "no_such_column" in answer.text
+
+
+async def _checked_data(harness, client, s) -> dict:
+    """A data Workspace whose checks ran on the bank table: a data version with its columns."""
+    data = await workspace(client, s)
+    uploaded = await upload_dataset(
+        client, s.session, s.project["id"], content=table(), filename="bank.csv"
+    )
+    version_id = await intake_of(client, s, uploaded.json()["data"])
+    await open_data(client, s, data, version_id, outcome="y")
+    await _job(
+        harness,
+        client,
+        f"{s.base}/{data['id']}/data",
+        await client.post(
+            f"{s.base}/{data['id']}/data/checks",
+            json={"dataset_version_id": version_id, "outcome": "y", "positive": "yes"},
+            headers=s.headers,
+        ),
+    )
+    return data
+
+
+async def test_an_effect_question_goes_through_every_phase_to_its_handoff(harness: Harness):
+    async with harness.client() as client:
+        s = await study(harness, client)
+        await _checked_data(harness, client, s)
+        ws = await workspace(client, s, kind="question", name="Câu hỏi")
+        base = f"{s.base}/{ws['id']}/question"
+
+        async def post(path, body=None, status=201):
+            answer = await client.post(f"{base}{path}", json=body or {}, headers=s.headers)
+            assert answer.status_code == status, answer.text
+            return answer.json().get("data")
+
+        async def phase(key):
+            got = (await client.get(f"{base}/progress")).json()["data"]["phases"]
+            return next(p for p in got if p["key"] == key)
+
+        def decide(stop, choice, known=True):
+            return post(
+                "/decisions",
+                {"stop": stop, "subject": "study", "choice": choice, "known": known},
+            )
+
+        effect = {
+            "text": "Does an earlier contact raise subscription?",
+            "kind": "effect",
+            "family": "effect",
+            "targets": {"exposure": ["pdays"], "outcome": ["y"]},
+        }
+        # the domain is not confirmed: only describe, explore or structure questions
+        refused = await post("/questions", effect, status=422)
+        assert refused is None
+        await decide("goal", "decide where to call")
+        await decide("sensitive", "", known=False)  # Tôi không biết: the checklist is asked
+        assert {e["key"]: e["met"] for e in (await phase("frame"))["exit"]}["ethics"] is False
+        await decide("ethics", "no personal identifiers; consent by the bank")
+        await decide("domain", "a bank's phone campaign for term deposits")
+        assert (await phase("frame"))["state"] == "done"
+
+        question = await post("/questions", effect)
+        # the data stage's clean version is not verified: ready for exploration only
+        assert question["ceiling"] == "explore"
+        assert any("exploration" in r for r in question["ceiling_reasons"])
+        progress = (await client.get(f"{base}/progress")).json()["data"]["data"]
+        assert progress["readiness"] == "exploration" and progress["domain_known"]
+
+        threats = (await phase("threats"))["exit"]
+        assert {e["key"]: e["met"] for e in threats} == {"named": False, "reviewed": False}
+        question = await post(
+            f"/questions/{question['id']}/threats",
+            {"threats": ["age confounds both"], "rivals": ["seasonality"]},
+        )
+        await decide("rivals", "reviewed")
+        assert (await phase("threats"))["state"] == "done"
+
+        hypothesis = await post(
+            "/hypotheses",
+            {
+                "question_id": question["id"],
+                "form": "direction",
+                "statement": "A recent contact raises subscription.",
+                "refuted_if": "No higher rate among the recently contacted.",
+                "columns": {"exposure": ["pdays"], "outcome": ["y"]},
+            },
+        )
+        assert hypothesis["look"] in ("before", "after")
+        assert (await phase("hypotheses"))["state"] == "done"
+
+        critique = await post("/critique")
+        assert critique["state"] == "not_independent"  # the critic is the assistant's model
+        assert {e["key"]: e["met"] for e in (await phase("check"))["exit"]}["critique"] is True
+
+        await post("/handoff", status=422)  # nobody chose yet
+        chosen = await post(f"/questions/{question['id']}/choose", {"reason": "the goal"})
+        # choosing makes a new version: the critique is stale until it runs again
+        assert (await phase("check"))["critique"] == "stale"
+        await post("/critique")
+        handed = await post("/handoff")
+        assert handed["document"]["question"]["id"] == chosen["id"]
+        assert len(handed["document"]["hypotheses"]) == 1
+        assert (await phase("handoff"))["state"] == "done"
+
+        edited = await client.patch(
+            f"{base}/questions/{chosen['id']}",
+            json={"text": "Does a recent contact raise subscription?"},
+            headers=s.headers,
+        )
+        assert edited.status_code == 201, edited.text
+        assert edited.json()["data"]["chosen_by"] is None  # a change of meaning loses the choice
+        assert (await phase("handoff"))["state"] != "done"

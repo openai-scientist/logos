@@ -1,18 +1,25 @@
-"""The routes of a question Workspace: the progress of the nine phases, the handoff to the design
-stage, the questions (proposed, then one chosen by a person), the decisions a person makes at a
-stop, and the change of phase. The question stage reads the project's data Workspace directly and
-writes only to its own Workspace. No route returns a row of data."""
+"""The routes of a question Workspace: the progress of the nine phases; the questions (proposed,
+edited, their threats named, one chosen by a person); the hypotheses; a source card's quote
+checked against the full text the researcher read; the decisions a person
+makes at a stop (goal, domain, sensitive, ethics, gap, theory, rivals); the independent critique;
+the handoff to the design stage (previewed, then made); and the change of phase.
+
+The question stage reads the project's data Workspace directly (its record and the readiness of
+its clean version) and writes only to its own Workspace. No route returns a row of data."""
 
 from __future__ import annotations
 
+import hashlib
+import json
+from collections.abc import Callable
 from typing import Any
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Request
-from logos_question import data_view, handoff, phases, rules
+from logos_question import cards, data_view, handoff, phases, proposals
 from logos_question.families import Family
 from logos_question.handoff import HandoffRefused
-from logos_question.objects import Decision, Question, QuestionSource
+from logos_question.objects import Decision, Handed, QuestionSource
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -23,13 +30,15 @@ from management.core.sessions import Principal, require_active_csrf, require_act
 from management.db.session import get_db
 from management.workspace.data.store import Actor
 from management.workspace.models import Workspace
-from management.workspace.question import store
-from management.workspace.record import study_writes
+from management.workspace.question import critic, store
+from management.workspace.record import study_reads, study_writes
 
 #: Mounted under the Workspace router's ``/projects``.
 router = APIRouter(
     prefix="/{project_id}/workspaces/{workspace_id}/question", tags=["workspace question"]
 )
+
+Item = ApiResponse[dict[str, Any]]
 
 
 class QuestionProposal(BaseModel):
@@ -42,6 +51,45 @@ class QuestionProposal(BaseModel):
     population: str = Field(default="", max_length=4000)
     targets: dict[str, list[str]] = Field(default_factory=dict)
     done_when: str = Field(default="", max_length=4000)
+
+
+class QuestionEdit(BaseModel):
+    """The fields a person changes; the others stay. A change of meaning loses the choice."""
+
+    text: str | None = Field(default=None, min_length=1, max_length=4000)
+    why_it_matters: str | None = Field(default=None, max_length=4000)
+    kind: str | None = Field(default=None, min_length=1, max_length=100)
+    family: Family | None = None
+    unit: str | None = Field(default=None, max_length=400)
+    population: str | None = Field(default=None, max_length=4000)
+    targets: dict[str, list[str]] | None = None
+    done_when: str | None = Field(default=None, max_length=4000)
+    measurement_validity: dict[str, str] | None = None
+
+
+class Threats(BaseModel):
+    threats: list[str] = Field(default_factory=list, max_length=50)
+    rivals: list[str] = Field(default_factory=list, max_length=50)
+
+
+class HypothesisWritten(BaseModel):
+    question_id: str = Field(min_length=1, max_length=100)
+    form: str = Field(min_length=1, max_length=100)
+    statement: str = Field(min_length=1, max_length=4000)
+    refuted_if: str = Field(min_length=1, max_length=4000)
+    reasoning: list[str] = Field(default_factory=list, max_length=20)
+    columns: dict[str, list[str]] = Field(default_factory=dict)
+    grounds: list[str] = Field(default_factory=list, max_length=50)
+    rival: bool = False
+    limits: list[str] = Field(default_factory=list, max_length=20)
+
+
+class FullText(BaseModel):
+    """The full text of a study the researcher read: the quote is checked against it, and the
+    text itself is not kept."""
+
+    text: str = Field(min_length=1, max_length=2_000_000)
+    quote: str | None = Field(default=None, max_length=4000)
 
 
 class Choice(BaseModel):
@@ -76,38 +124,55 @@ async def _question_workspace(
     return row
 
 
-async def _run(request: Request, workspace: Workspace, principal: Principal, work) -> Any:
-    """Load the record, run ``work`` on it, write what it appended; a refusal of the core is 422."""
+def _actor(principal: Principal) -> Actor:
+    return Actor("user", principal.user.id, None)
+
+
+def _by(principal: Principal) -> str:
+    return str(principal.user.id)
+
+
+async def _readiness(request: Request, workspace: Workspace, principal: Principal) -> str | None:
+    async with study_reads(request.app.state, workspace.id) as db:
+        data = await store.data_workspace(db, workspace)
+    return await store.readiness_of(request.app.state, data, _actor(principal))
+
+
+async def _run(
+    request: Request,
+    workspace: Workspace,
+    principal: Principal,
+    work: Callable[[store.QuestionRecord, data_view.DataView], Any],
+) -> Any:
+    """Load the record with the data stage's readiness, run ``work`` on it and write what it
+    appended; a refusal of the core is 422 with its reasons."""
+    readiness = await _readiness(request, workspace, principal)
     async with study_writes(request.app.state, workspace.id) as db:
         record = await store.load(db, workspace)
         try:
-            result = work(record)
+            result = work(record, data_view.read(record, readiness))
         except (ValueError, HandoffRefused) as error:
             raise APIError(422, "QUESTION_REFUSED", str(error)) from error
-        await store.flush(db, workspace, record, Actor("user", principal.user.id, None))
+        await store.flush(db, workspace, record, _actor(principal))
         return result
 
 
-def _find(record, question_id: str) -> Question:
-    for item in phases.latest(list(record.items(Question))):
-        if item.id == question_id:
-            return item
-    raise ValueError(f"no question {question_id}")
+def _dump(item) -> dict[str, Any]:
+    return item.model_dump(mode="json")
 
 
-@router.get("/progress", response_model=ApiResponse[dict[str, Any]])
+@router.get("/progress", response_model=Item)
 async def read_progress(
     project_id: UUID,
     workspace_id: UUID,
     request: Request,
     principal: Principal = Depends(require_active_principal),
     db: AsyncSession = Depends(get_db, scope="function"),
-) -> ApiResponse[dict[str, Any]]:
+) -> Item:
     """The nine phases with their state, the current phase and what the data stage settled."""
     workspace = await _question_workspace(db, principal, project_id, workspace_id, write=False)
 
-    def work(record):
-        data = data_view.read(record)
+    def work(record, data):
         return {
             "phases": phases.progress(record, data),
             "data": {
@@ -115,35 +180,17 @@ async def read_progress(
                 if record.data_workspace is None
                 else str(record.data_workspace.id),
                 "version": data.version,
+                "domain": data.domain,
                 "domain_known": data.domain_known,
                 "roles": data.roles,
+                "readiness": data.readiness,
             },
         }
 
     return ok(await _run(request, workspace, principal, work))
 
 
-@router.get("/handoff", response_model=ApiResponse[dict[str, Any]])
-async def read_handoff(
-    project_id: UUID,
-    workspace_id: UUID,
-    request: Request,
-    principal: Principal = Depends(require_active_principal),
-    db: AsyncSession = Depends(get_db, scope="function"),
-) -> ApiResponse[dict[str, Any]]:
-    """The document handed to the design stage; refused until a person chose one main question."""
-    workspace = await _question_workspace(db, principal, project_id, workspace_id, write=False)
-    return ok(
-        await _run(
-            request,
-            workspace,
-            principal,
-            lambda r: handoff.handoff(r, data_view.read(r).version),
-        )
-    )
-
-
-@router.post("/questions", status_code=201, response_model=ApiResponse[dict[str, Any]])
+@router.post("/questions", status_code=201, response_model=Item)
 async def propose_question(
     project_id: UUID,
     workspace_id: UUID,
@@ -151,31 +198,70 @@ async def propose_question(
     request: Request,
     principal: Principal = Depends(require_active_csrf),
     db: AsyncSession = Depends(get_db, scope="function"),
-) -> ApiResponse[dict[str, Any]]:
+) -> Item:
     """Propose a question: code sets its ceiling from the data stage and refuses a question the
     data cannot carry (columns not in the data, the domain not yet confirmed)."""
     workspace = await _question_workspace(db, principal, project_id, workspace_id, write=True)
 
-    def work(record):
-        data = data_view.read(record)
-        claim, reasons = rules.ceiling(body.family, data)
-        question = Question(
-            **body.model_dump(),
-            ceiling=claim,
-            ceiling_reasons=reasons,
-            proposed_by=str(principal.user.id),
-        )
-        if problems := rules.question_problems(question, data):
-            raise ValueError("; ".join(problems))
-        record.append(question)
-        return question.model_dump(mode="json")
+    def work(record, data):
+        made = proposals.new_question(record, data, **body.model_dump(), proposed_by=_by(principal))
+        return _dump(made)
 
     return ok(await _run(request, workspace, principal, work))
 
 
-@router.post(
-    "/questions/{question_id}/choose", status_code=201, response_model=ApiResponse[dict[str, Any]]
-)
+@router.patch("/questions/{question_id}", status_code=201, response_model=Item)
+async def edit_question(
+    project_id: UUID,
+    workspace_id: UUID,
+    question_id: str,
+    body: QuestionEdit,
+    request: Request,
+    principal: Principal = Depends(require_active_csrf),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> Item:
+    """A person edits a question: a new version, its ceiling set again; an agent's question whose
+    words a person changed is ``researcher_edited``."""
+    workspace = await _question_workspace(db, principal, project_id, workspace_id, write=True)
+    changes = body.model_dump(exclude_none=True)
+    if not changes:
+        raise APIError(422, "NOTHING_CHANGED", "Change at least one field")
+
+    def work(record, data):
+        old = proposals.find(record, question_id)
+        if old.source in ("agent", "proposal_kept"):
+            changes["source"] = "researcher_edited"
+        return _dump(proposals.revise_question(record, data, question_id, **changes))
+
+    return ok(await _run(request, workspace, principal, work))
+
+
+@router.post("/questions/{question_id}/threats", status_code=201, response_model=Item)
+async def name_threats(
+    project_id: UUID,
+    workspace_id: UUID,
+    question_id: str,
+    body: Threats,
+    request: Request,
+    principal: Principal = Depends(require_active_csrf),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> Item:
+    """Name what else could explain the answer of a comparison, association or effect question,
+    and the rival theories (phase 5); a person reviews them at the ``rivals`` stop."""
+    workspace = await _question_workspace(db, principal, project_id, workspace_id, write=True)
+    return ok(
+        await _run(
+            request,
+            workspace,
+            principal,
+            lambda r, d: _dump(
+                proposals.name_threats(r, d, question_id, body.threats, body.rivals)
+            ),
+        )
+    )
+
+
+@router.post("/questions/{question_id}/choose", status_code=201, response_model=Item)
 async def choose_question(
     project_id: UUID,
     workspace_id: UUID,
@@ -184,40 +270,77 @@ async def choose_question(
     request: Request,
     principal: Principal = Depends(require_active_csrf),
     db: AsyncSession = Depends(get_db, scope="function"),
-) -> ApiResponse[dict[str, Any]]:
+) -> Item:
     """A person chooses the main question: a new version of it, and of any question that was main
     before, with the decision and its reason on the record."""
     workspace = await _question_workspace(db, principal, project_id, workspace_id, write=True)
-    by = str(principal.user.id)
+    by = _by(principal)
 
-    def work(record):
-        chosen = _find(record, question_id)
-        for other in phases.latest(list(record.items(Question))):
+    def work(record, data):
+        chosen = proposals.find(record, question_id)
+        for other in proposals.questions(record):
             if other.main and other.id != chosen.id:
-                record.append(
-                    other.model_copy(update={"id": "", "main": False, "based_on": [other.id]})
-                )
-        new = Question(
-            **{
-                **chosen.model_dump(exclude={"id", "based_on", "version"}),
-                "main": True,
-                "chosen_by": by,
-                # the person keeps the agent's words as they were
-                "source": "proposal_kept" if chosen.source == "agent" else chosen.source,
-            },
-            version=chosen.version + 1,
-            based_on=[chosen.id],
+                proposals.revise_question(record, data, other.id, main=False, chosen_by=None)
+        source = "proposal_kept" if chosen.source == "agent" else chosen.source
+        new = proposals.revise_question(
+            record, data, chosen.id, main=True, chosen_by=by, source=source
         )
-        record.append(new)
         record.append(
             Decision(stop="choose", subject=new.id, choice="main", reason=body.reason, by=by)
         )
-        return new.model_dump(mode="json")
+        return _dump(new)
 
     return ok(await _run(request, workspace, principal, work))
 
 
-@router.post("/decisions", status_code=201, response_model=ApiResponse[dict[str, Any]])
+@router.post("/hypotheses", status_code=201, response_model=Item)
+async def write_hypothesis(
+    project_id: UUID,
+    workspace_id: UUID,
+    body: HypothesisWritten,
+    request: Request,
+    principal: Principal = Depends(require_active_csrf),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> Item:
+    """A person writes a hypothesis of a question: code computes whether it is stated before or
+    after its columns were looked at, and checks its grounds and its family's limit."""
+    workspace = await _question_workspace(db, principal, project_id, workspace_id, write=True)
+    fields = body.model_dump()
+    question_id = fields.pop("question_id")
+
+    def work(record, data):
+        made = proposals.new_hypothesis(
+            record, data, question_id=question_id, proposed_by=_by(principal), **fields
+        )
+        return _dump(made)
+
+    return ok(await _run(request, workspace, principal, work))
+
+
+@router.post("/sources/{card_id}/text", status_code=201, response_model=Item)
+async def check_full_text(
+    project_id: UUID,
+    workspace_id: UUID,
+    card_id: str,
+    body: FullText,
+    request: Request,
+    principal: Principal = Depends(require_active_csrf),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> Item:
+    """Check a card's quote (or a new one) against the full text the researcher read: a new
+    version of the card, citable once the quote is found word for word."""
+    workspace = await _question_workspace(db, principal, project_id, workspace_id, write=True)
+    return ok(
+        await _run(
+            request,
+            workspace,
+            principal,
+            lambda r, _d: _dump(cards.recheck(r, card_id, body.text, body.quote)),
+        )
+    )
+
+
+@router.post("/decisions", status_code=201, response_model=Item)
 async def make_decision(
     project_id: UUID,
     workspace_id: UUID,
@@ -225,20 +348,72 @@ async def make_decision(
     request: Request,
     principal: Principal = Depends(require_active_csrf),
     db: AsyncSession = Depends(get_db, scope="function"),
-) -> ApiResponse[dict[str, Any]]:
-    """A person's decision at a stop (goal, domain, ethics...); ``known=false`` is "Tôi không
-    biết", kept as such."""
+) -> Item:
+    """A person's decision at a stop (goal, domain, sensitive, ethics, gap, theory, rivals);
+    ``known=false`` is "Tôi không biết", kept as such."""
     workspace = await _question_workspace(db, principal, project_id, workspace_id, write=True)
 
-    def work(record):
-        decision = Decision(**body.model_dump(), by=str(principal.user.id))
-        record.append(decision)
-        return decision.model_dump(mode="json")
+    def work(record, data):
+        decision = Decision(**body.model_dump(), by=_by(principal))
+        return _dump(record.append(decision))
 
     return ok(await _run(request, workspace, principal, work))
 
 
-@router.post("/phase", status_code=201, response_model=ApiResponse[dict[str, Any]])
+@router.post("/critique", status_code=201, response_model=Item)
+async def run_critique(
+    project_id: UUID,
+    workspace_id: UUID,
+    request: Request,
+    principal: Principal = Depends(require_active_csrf),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> Item:
+    """The independent critique of the questions and hypotheses (phase 7), by the critic's own
+    model; without one it is recorded as not independent. It changes nothing."""
+    workspace = await _question_workspace(db, principal, project_id, workspace_id, write=True)
+    return ok(await critic.critique(request.app.state, workspace, principal.user.id))
+
+
+@router.get("/handoff", response_model=Item)
+async def read_handoff(
+    project_id: UUID,
+    workspace_id: UUID,
+    request: Request,
+    principal: Principal = Depends(require_active_principal),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> Item:
+    """The document the design stage would get now; refused until a person chose one main
+    question that holds the hypotheses its family needs."""
+    workspace = await _question_workspace(db, principal, project_id, workspace_id, write=False)
+    return ok(await _run(request, workspace, principal, lambda r, d: handoff.handoff(r, d.version)))
+
+
+@router.post("/handoff", status_code=201, response_model=Item)
+async def make_handoff(
+    project_id: UUID,
+    workspace_id: UUID,
+    request: Request,
+    principal: Principal = Depends(require_active_csrf),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> Item:
+    """Hand the chosen question to the design stage: the document, and its sha256 on the record
+    (phase 8 is done until the main question changes)."""
+    workspace = await _question_workspace(db, principal, project_id, workspace_id, write=True)
+
+    def work(record, data):
+        document = handoff.handoff(record, data.version)
+        digest = hashlib.sha256(
+            json.dumps(document, sort_keys=True, ensure_ascii=False).encode()
+        ).hexdigest()
+        record.append(
+            Handed(question=document["question"]["id"], document_sha256=digest, by=_by(principal))
+        )
+        return {"document": document, "sha256": digest}
+
+    return ok(await _run(request, workspace, principal, work))
+
+
+@router.post("/phase", status_code=201, response_model=Item)
 async def change_phase(
     project_id: UUID,
     workspace_id: UUID,
@@ -246,15 +421,15 @@ async def change_phase(
     request: Request,
     principal: Principal = Depends(require_active_csrf),
     db: AsyncSession = Depends(get_db, scope="function"),
-) -> ApiResponse[dict[str, Any]]:
+) -> Item:
     """Move the stage to another phase; going back needs a reason."""
     workspace = await _question_workspace(db, principal, project_id, workspace_id, write=True)
-    by = str(principal.user.id)
+    by = _by(principal)
     return ok(
         await _run(
             request,
             workspace,
             principal,
-            lambda r: phases.enter(r, body.to, by, body.reason).model_dump(mode="json"),
+            lambda r, d: _dump(phases.enter(r, body.to, by, body.reason)),
         )
     )
