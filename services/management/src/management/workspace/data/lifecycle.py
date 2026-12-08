@@ -61,6 +61,7 @@ from logos_data.rebuild import (
 )
 from logos_data.seal import UNSEALED
 from logos_data.steps import CODE, CodeRunner, StepRefused, code_runner, fresh
+from logos_data.worklist import CODE_KINDS
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -470,6 +471,27 @@ def _limitations(
                 "code": "unknown_findings",
                 "text": f"{len(unknown)} Finding chưa biết",
                 "findings": [f.id for f in unknown],
+            }
+        )
+    # a code among a column's values (999, "unknown") that no approved step re-encodes stays in
+    # the published table, whatever its class: an analysis reads it as a value of the measure
+    treated = {c for s in steps if s.get("state") == "approved" for c in s.get("columns", [])}
+    coded = [
+        f
+        for f in findings
+        if f.kind in CODE_KINDS
+        and f.status != "rejected"
+        and not set(f.columns[:1]) & treated
+        and touches(f.columns, f.reads_outcome, in_use)
+    ]
+    if coded:
+        columns = sorted({c for f in coded for c in f.columns[:1]})
+        found.append(
+            {
+                "code": "codes_among_values",
+                "text": f"{len(coded)} mã còn lẫn trong giá trị của {', '.join(columns)}",
+                "findings": [f.id for f in coded],
+                "columns": columns,
             }
         )
     ran = suite_checks() if any(f.source == "library" for f in findings) else set()
