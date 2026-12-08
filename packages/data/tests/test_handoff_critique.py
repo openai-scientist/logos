@@ -42,12 +42,12 @@ def _verify(phases) -> dict:
         ("not_independent", "done"),
     ],
 )
-def test_the_verification_waits_for_the_critique(tmp_path, critique, state):
+def test_the_verification_waits_for_the_critic_review(tmp_path, critique, state):
     phase = _verify(handoff.progress(_verified(tmp_path), critique=critique))
     assert phase["state"] == state and phase["critique"] == critique
 
 
-def test_a_critique_without_a_clean_verification_is_not_done(tmp_path):
+def test_a_critic_review_without_a_clean_verification_is_not_done(tmp_path):
     record, version = checked_bank(tmp_path)
     phase = _verify(handoff.progress(Cleaning(record, version), critique="done"))
     assert phase["state"] == "in_progress"

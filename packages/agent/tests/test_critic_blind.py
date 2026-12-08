@@ -1,7 +1,6 @@
 """The critic's own runtime: no ``critique`` tool of its own; in the blind analysis a result that
 holds the assistant's work is refused by a ``ToolOutputGuardrail``, even from a tool chosen by
-mistake; the assistant's ``critique`` tool gives the critic the Study Record's brief, not the
-assistant's summary, and its run is traced. The models are scripted."""
+mistake. The models are scripted."""
 
 from __future__ import annotations
 
@@ -98,36 +97,3 @@ async def test_out_of_the_blind_analysis_the_same_result_passes():
     )
     await critic_runtime(model, MemoryRecord(), blind=False).run("so sánh")
     assert json.loads(sent(model, "bad")) == {"source": "agent", "findings": {"n": 2}}
-
-
-async def test_the_critique_tool_gives_the_critic_the_records_brief_and_is_traced():
-    brief = "Phiên bản dữ liệu dv-1; mục đích: dự đoán; niêm phong: tail_by_order 0.2."
-    assistant = ScriptedModel(
-        [
-            [function_call("critique", {"input": SECRET}, call_id="k1")],
-            [assistant_message("ok")],
-        ]
-    )
-    critic = ScriptedModel([[assistant_message("Không thấy cách khác.")]])
-    critic.model = "critic-model"
-    record = MemoryRecord()
-    runtime = Runtime(
-        model=assistant,
-        tools=[library_findings],
-        instructions="You are a research assistant.",
-        record=record,
-        seal=MemorySeal(True),
-        disclosure=CellDisclosure(),
-        critic=critic,
-        critic_brief=lambda: brief,
-    )
-
-    await runtime.run("phản biện")
-
-    given = json.dumps([i for i in critic.first_call.input], ensure_ascii=False, default=str)
-    assert brief in given
-    used = record.of_type("usage")[-1]
-    assert "critic-model" in {c["model"] for c in used["calls"]}
-    # the critic's run is traced: its agent span is in the turn's local trace
-    names = {s.get("name") for s in used["spans"]}
-    assert "critic" in names, used["spans"]

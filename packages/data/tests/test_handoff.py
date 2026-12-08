@@ -135,10 +135,9 @@ def test_a_step_that_learns_from_the_data_asks_to_be_fitted_in_the_fold(tmp_path
     step = cleaning.propose("standardize", ["age"], reason="scale", by="ana")
     learn = _kinds(handoff.handoff(cleaning))["learn_in_fold"]
     assert learn["columns"] == ["age"] and learn["binding"] is True
-    replacing = cleaning.propose(
-        "clip", ["age"], {"upper": 85}, reason="r", by="ana", replaces=step.id
-    )
-    cleaning.approve(replacing.id, "binh")
+    # taken out of the Working Revision, it is no longer handed on
+    kept = [s for s in cleaning.step_dicts() if s["id"] != step.id]
+    cleaning = Cleaning(record, version, steps=kept)
     assert "learn_in_fold" not in _kinds(handoff.handoff(cleaning))
 
 
@@ -225,17 +224,6 @@ def test_relations_to_the_outcome_are_withheld_until_a_prediction_opens_the_char
     assert "duration" in [q["column"] for q in shown]
     opened = handoff.handoff(cleaning, gated=True)
     assert "duration" in [q["column"] for q in opened["open_questions"]]
-
-
-def test_the_constraints_of_a_branch_come_from_its_own_recipe(tmp_path):
-    record, version = checked_bank(tmp_path)
-    cleaning = Cleaning(record, version)
-    cleaning.branch("exp", reason="try scaling", by="ana")
-    step = cleaning.propose("standardize", ["age"], reason="scale", by="ana", branch="exp")
-    assert "learn_in_fold" in _kinds(handoff.handoff(cleaning, "exp"))
-    main = handoff.handoff(cleaning, "main")
-    assert "learn_in_fold" not in _kinds(main)
-    assert step.id not in json.dumps(main["constraints"])
 
 
 def _clean_verdict(cleaning):

@@ -36,7 +36,7 @@ from logos_data.coverage import unchecked
 from logos_data.findings import CLEAR, SKIPPED
 from logos_data.impact import findings_of, frame_change, signature
 from logos_data.layers import frame_sha256
-from logos_data.objects import CleanVersion, Finding, Step, Verification
+from logos_data.objects import CleanVersion, Finding, Verification
 from logos_data.rebuild import RebuildError, readable_from_bytes, rebuild_elsewhere, recipe_sha256
 from logos_data.steps import (
     CATALOGUE,
@@ -79,8 +79,8 @@ def _claimed(cleaning: Cleaning, version: CleanVersion) -> set[str]:
     """The findings the steps of the recipe say they answer."""
     claimed: set[str] = set()
     for entry in version.recipe:
-        step = next(s for s in cleaning.record.items(Step) if s.id == entry["step"])
-        claimed.update(step.findings)  # type: ignore[attr-defined]
+        step = cleaning.step(entry["step"])
+        claimed.update(step.findings)
     return claimed
 
 
@@ -125,7 +125,7 @@ def _treatments(
 def _steps(cleaning: Cleaning, version: CleanVersion) -> dict[str, Any]:
     failing = []
     for entry in version.recipe:
-        step = next(s for s in cleaning.record.items(Step) if s.id == entry["step"])
+        step = cleaning.step(entry["step"])
         local = step.locality.get("local")  # type: ignore[attr-defined]
         try:
             outcome_rule(step.kind, step.columns, step.params, version.outcome, step.derived_from)  # type: ignore[attr-defined]

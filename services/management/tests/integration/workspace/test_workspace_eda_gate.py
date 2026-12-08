@@ -62,30 +62,6 @@ async def _checked_and_sealed(harness, client):
     return s, ws, base
 
 
-async def test_the_handoff_of_main_leaves_out_a_step_approved_on_another_branch(
-    harness: Harness,
-):
-    async with harness.client() as client:
-        s, _, base = await _checked_and_sealed(harness, client)
-        made = await client.post(
-            f"{base}/branches", json={"name": "exp", "reason": "try scaling"}, headers=s.headers
-        )
-        assert made.status_code == 201, made.text
-        step = await client.post(
-            f"{base}/steps",
-            json={"kind": "standardize", "columns": ["age"], "reason": "scale", "branch": "exp"},
-            headers=s.headers,
-        )
-        assert step.status_code == 201, step.text
-        # a step that learns never enters layer 2: it is handed on to the fold at once
-        assert step.json()["data"]["state"] == "in_fold"
-
-        exp = (await client.get(f"{base}/handoff", params={"branch": "exp"})).json()["data"]
-        assert "learn_in_fold" in {c["kind"] for c in exp["constraints"]}
-        main = (await client.get(f"{base}/handoff", params={"branch": "main"})).json()["data"]
-        assert "learn_in_fold" not in {c["kind"] for c in main["constraints"]}
-
-
 async def test_no_route_names_a_relation_to_the_outcome_before_a_prediction(harness: Harness):
     async with harness.client() as client:
         s, ws, base = await _checked_and_sealed(harness, client)

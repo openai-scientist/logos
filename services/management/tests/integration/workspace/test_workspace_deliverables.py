@@ -64,12 +64,13 @@ async def test_the_deliverables_of_a_published_revision(harness: Harness, tmp_pa
             {"dataset_version_id": intake["id"], "outcome": "y", "positive": "yes"},
         )  # fmt: skip
         two = await _step(
-            client, s, ws, 1, kind="to_missing", columns=["city"], params={"values": ["hue"]}
-        )
+            client, s, ws, 1, kind="to_missing", columns=["city"],
+            params={"values": ["hue"], "reason": "not_applicable"},
+        )  # fmt: skip
         three = await _approve(client, s, ws, two)
         published = await _published(client, s, ws, three["number"])
         proposed = await client.post(
-            f"{s.base}/{ws['id']}/data/steps",
+            f"{s.base}/{ws['id']}/data/revisions/{three['number']}/steps",
             json={"kind": "clip", "columns": ["age"], "params": {"upper": 70}, "reason": "why"},
             headers=s.headers,
         )
@@ -81,9 +82,11 @@ async def test_the_deliverables_of_a_published_revision(harness: Harness, tmp_pa
             for f in made["findings"]
         )
         assert not any(f["kind"] == "outcome_association" for f in made["findings"])
-        by_source = {p["source"]: p for p in made["proposals"]}
-        assert by_source["working_revision"]["impact"]["cells_changed"] > 0
-        assert by_source["study_record"]["what"]["kind"] == "clip"
+        # one card per step of the Working Revision, the only store of steps
+        assert {p["source"] for p in made["proposals"]} == {"working_revision"}
+        by_kind = {p["what"]["kind"]: p for p in made["proposals"]}
+        assert by_kind["to_missing"]["impact"]["cells_changed"] > 0
+        assert by_kind["clip"]["state"] == "proposed"
         for card in made["proposals"]:
             for key in ("impact", "risk", "alternatives", "question_effect"):
                 assert card[key] is not None or card["missing"][key]

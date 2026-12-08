@@ -1,10 +1,8 @@
 """The cleaning multiverse, at its smallest: the main numbers of a data version under every
-combination of the reasonable recipes its branches offer.
+combination of the reasonable recipes it offers.
 
-A branch answers a finding a second way (999 as missing, or as "never contacted"). Each finding
-with branches is a choice between the main recipe and each branch; a universe takes one option
-per choice: the main recipe, with the steps a chosen branch replaced taken out and the branch's
-own steps added. At most ``universe_cap`` universes are computed; more is a limitation. The cap
+The Working Revision keeps one recipe, so there is no choice yet and one universe: the approved
+steps. At most ``universe_cap`` universes are computed; more is a limitation. The cap
 and the shifts that make a limitation are the cleaning's own ``Params``.
 
 The numbers are the rows, the missing share and, for each column whose role is confirmed (every
@@ -20,7 +18,7 @@ from typing import Any
 
 import pandas as pd
 
-from logos_data.cleaning import MAIN, Cleaning
+from logos_data.cleaning import Cleaning
 from logos_data.objects import Column, Multiverse
 from logos_data.params import Params
 from logos_data.rebuild import recipe_sha256
@@ -28,32 +26,8 @@ from logos_data.steps import apply_recipe
 
 
 def _choices(cleaning: Cleaning) -> list[dict[str, Any]]:
-    """One choice per finding with branches (a branch with no finding is a choice of its own)."""
-    points: dict[str, list[str]] = {}
-    for b in cleaning.branches():
-        points.setdefault(b.finding or f"branch:{b.name}", []).append(b.name)
-    return [{"finding": k, "options": [MAIN, *names]} for k, names in points.items()]
-
-
-def _own(cleaning: Cleaning, name: str) -> tuple[list[dict[str, Any]], set[str]]:
-    """The steps a branch adds to its parent, and the parent's steps it replaced."""
-    branch = cleaning._branch(name)
-    assert branch is not None
-    parent = {e["step"] for e in cleaning.clean_version(branch.parent).recipe}
-    recipe = cleaning.recipe(name)
-    mine = {e["step"] for e in recipe}
-    return [e for e in recipe if e["step"] not in parent], parent - mine
-
-
-def _recipe(cleaning: Cleaning, picked: tuple[str, ...]) -> list[dict[str, Any]]:
-    added: list[dict[str, Any]] = []
-    removed: set[str] = set()
-    for name in picked:
-        if name != MAIN:
-            own, replaced = _own(cleaning, name)
-            added += own
-            removed |= replaced
-    return [e for e in cleaning.recipe(MAIN) if e["step"] not in removed] + added
+    """The choices between reasonable recipes. The Working Revision keeps one recipe: none."""
+    return []
 
 
 def _columns(cleaning: Cleaning) -> tuple[list[str], bool]:
@@ -145,7 +119,7 @@ def multiverse(cleaning: Cleaning, cap: int | None = None) -> Multiverse:
     columns, confirmed = _columns(cleaning)
     universes: list[dict[str, Any]] = []
     for picked in itertools.islice(itertools.product(*(c["options"] for c in choices)), cap):
-        recipe = _recipe(cleaning, picked)
+        recipe = cleaning.recipe()
         frame = apply_recipe(cleaning.frame, recipe, cleaning.outcome)
         frame = cleaning.exploration(frame)
         if cleaning.outcome in frame.columns:
@@ -171,6 +145,6 @@ def multiverse(cleaning: Cleaning, cap: int | None = None) -> Multiverse:
         universes=universes,
         columns=columns if confirmed else [],
         limitations=limitations,
-        based_on=[cleaning.version.id, *(b.id for b in cleaning.branches())],
+        based_on=[cleaning.version.id],
     )
     return cleaning._append(made)  # type: ignore[return-value]

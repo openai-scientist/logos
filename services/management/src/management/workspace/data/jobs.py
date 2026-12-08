@@ -22,6 +22,7 @@ from uuid import UUID, uuid4
 from logos_data.cleaning import CleaningError
 from logos_data.eda import PredictionRequired
 from logos_data.layers import ReadError
+from logos_data.objects import DatasetVersion as CoreVersion
 from logos_data.rebuild import RebuildError
 from logos_data.seal import NotSealed, SealBroken, SealError
 from logos_data.steps import StepRefused, code_runner
@@ -29,8 +30,16 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.core.errors import APIError
-from management.workspace.data import code
-from management.workspace.data.store import Actor, WorkspaceRecord, flush, load
+from management.datasets.models import DatasetVersion as PlatformVersion
+from management.workspace.data import code, lifecycle
+from management.workspace.data.store import (
+    SOURCE_PREFIX,
+    Actor,
+    WorkspaceRecord,
+    flush,
+    load,
+)
+from management.workspace.data.tables import ParentUnreadable, cached_parent
 from management.workspace.models import StudyRecord, Workspace
 from management.workspace.record import append_record, study_reads, study_writes
 
@@ -78,18 +87,60 @@ class DataJobs:
     def _lock(self, workspace_id: UUID) -> asyncio.Lock:
         return self.locks.setdefault(workspace_id, asyncio.Lock())
 
-    async def run(self, app_state, workspace_id: UUID, work: Work, actor: Actor) -> Any:
-        """``work`` on the Workspace's core record; what it appended is written before this
-        returns. A refusal of the core is raised as is."""
+    async def run(
+        self,
+        app_state,
+        workspace_id: UUID,
+        work: Work,
+        actor: Actor,
+        revision: int | None = None,
+    ) -> Any:
+        """``work`` on the Workspace's core record and the steps of its latest Working
+        Revision; what it appended is written, and the steps it changed committed as the next
+        revision, before this returns. ``revision``: the revision the change starts from, refused
+        when it is not the latest. A refusal of the core is raised as is."""
         async with self._lock(workspace_id):
             async with study_reads(app_state) as db:
                 workspace = await db.get(Workspace, workspace_id)
+                latest = await lifecycle.latest_revision(db, workspace)
+                if revision is not None:
+                    lifecycle.ensure_latest(latest, revision)
                 record = await load(db, app_state.file_store, workspace)
+                if latest is not None:
+                    record.steps = [dict(s) for s in latest.steps]
+                    record.opened_from = str(latest.opened_from_version_id)
+                    record.outcome = latest.outcome
+                    if not any(
+                        v.source == f"{SOURCE_PREFIX}{record.opened_from}"
+                        for v in record.items(CoreVersion)
+                    ):
+                        try:
+                            record.parent_table = await cached_parent(
+                                app_state,
+                                db,
+                                await db.get(PlatformVersion, latest.opened_from_version_id),
+                            )
+                        except ParentUnreadable:
+                            record.parent_table = None
             run_code = code.runner(app_state, asyncio.get_running_loop())
             result = await asyncio.to_thread(_within, run_code, work, record)
+            output = None
+            changed = latest is not None and record.change is not None
+            if changed:
+                async with study_reads(app_state) as db:
+                    output = await lifecycle.revision_output(
+                        app_state, db, latest.opened_from_version_id, record.steps, latest.outcome
+                    )
             async with study_writes(app_state) as db:
                 workspace = await db.get(Workspace, workspace_id)
                 await flush(db, workspace, record, actor)
+                if changed:
+                    made = lifecycle.Revision(
+                        **{**vars(latest), "steps": record.steps, "output_sha256": output}
+                    )
+                    await lifecycle.commit_revision(
+                        db, workspace, latest, made, actor, record.change
+                    )
             return result
 
     async def submit(

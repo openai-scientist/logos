@@ -1,16 +1,14 @@
 """Data preparation by the agent, part two, through the API with a scripted model: a cleaning step
 the agent writes as code runs in the Docker sandbox, shows its measured effect with its approval,
 is built again there and is only rebuildable; a chart the agent writes rests on a run and keeps
-the honesty rules; a chart of the outcome waits for the researcher's prediction; what the critic
-proposes is the critic's; and the nine phases run to the handoff in each mode. No route, record or
-event holds a raw value."""
+the honesty rules; a chart of the outcome waits for the researcher's prediction; and the nine
+phases run to the handoff in each mode. No route, record or event holds a raw value."""
 
 import json
 from uuid import UUID
 
 import pytest
-from agents.testing import ScriptedModel, assistant_message, function_call
-from logos_agent import Role
+from agents.testing import assistant_message, function_call
 from logos_data import charts
 from logos_data.objects import Run
 
@@ -177,30 +175,6 @@ async def test_a_chart_rests_on_a_run_keeps_the_honesty_rules_and_the_outcome_wa
                and r.kind == "object.committed" and "look" in r.payload["data"]]  # fmt: skip
     assert len(outcome) == 1 and outcome[0]["spec"]["usermeta"]["logos"]["prediction"]
     assert RAW_VALUE not in _text(rows)
-
-
-# ---- the critic's proposal ----------------------------------------------------------------------
-
-
-async def test_what_the_critic_proposes_is_proposed_by_the_critic(harness: Harness):
-    async with harness.client() as client:
-        s, ws, base = await _prepared(harness, client, critic=True)
-        critic = ScriptedModel([
-            [function_call("data_propose_step", {
-                "kind": "to_missing", "columns": ["pdays"],
-                "params_json": '{"values": [999], "reason": "not_applicable"}',
-                "reason": "999 là mã", "alternative": "flag_value", "why_not": "đơn giản hơn"},
-                call_id="c1")],
-            [assistant_message("Tôi đề xuất đọc 999 là thiếu.")],
-        ])  # fmt: skip
-        critic.model = "critic-model"
-        harness.app.state.workspace_models = lambda role: critic if role == Role.CRITIC else s.model
-        sess = await agent_session(client, s, ws["id"])
-        await _say(harness, client, s, ws, sess,
-                   function_call("critique", {"input": "xem lại 999"}, call_id="k1"))  # fmt: skip
-        steps = (await client.get(f"{base}/steps")).json()["data"]
-    (proposed,) = [x for x in steps if x["kind"] == "to_missing"]
-    assert proposed["proposed_by"] == "agent:critic"
 
 
 # ---- the nine phases ----------------------------------------------------------------------------

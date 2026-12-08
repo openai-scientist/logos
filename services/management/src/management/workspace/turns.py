@@ -45,10 +45,8 @@ from management.core.errors import APIError
 from management.core.telemetry import emit
 from management.workspace import objects
 from management.workspace.data.agent import CLAIM_LOWERED, agent_toolkit, skills_for
-from management.workspace.data.brief import brief, brief_text
 from management.workspace.data.sandbox import INSTRUCTIONS as SANDBOX_INSTRUCTIONS
 from management.workspace.data.sandbox import DataSandbox, data_sandbox
-from management.workspace.data.store import Actor
 from management.workspace.data.tools import data_toolkit
 from management.workspace.models import AgentSession, StudyRecord, Workspace
 from management.workspace.record import append_record, hub_of, study_reads, study_writes
@@ -432,14 +430,8 @@ def build_runtime(
     kit = _kit(app_state, workspace)
     tools = [read_input_tool(context), *(kit(context) if kit else [])]
     instructions = INSTRUCTIONS
-    critic_brief = None
     if workspace.kind == "data" and kit is DEFAULT_TOOLKITS["data"]:
         tools += agent_toolkit(context)
-
-        async def critic_brief() -> str:
-            """The critic's input comes from the Study Record, not from the assistant."""
-            actor = Actor("agent", user_id, f"{context.role}:{context.model}")
-            return brief_text(await brief(app_state, workspace.id, actor))
 
     holder: list[Runtime] = []
     if sandbox is not None:
@@ -458,8 +450,6 @@ def build_runtime(
         disclosure=CellDisclosure(),
         mode=Mode(session.mode),
         role=role,
-        critic=critic_for(app_state),
-        critic_brief=critic_brief,
         skills=skills_for(app_state) if workspace.kind == "data" else None,
         claim=claim_of(context),
         budget=budget_of(context),

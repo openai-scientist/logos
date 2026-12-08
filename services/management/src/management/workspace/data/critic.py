@@ -61,7 +61,6 @@ from logos_data.objects import (
     Document,
     Finding,
     Look,
-    Step,
     Verification,
     digest,
 )
@@ -216,20 +215,11 @@ async def latest(db, workspace: Workspace) -> dict[str, Any] | None:
     data = row.payload["data"]
     stale = any(r.kind == "object.stale" and r.object_id == row.object_id for r in rows)
     state = "stale" if stale else data["state"]
-    # the Working Revision it rests on, and the current one: a revision committed while the
-    # critique ran marks nothing stale, so ``progress`` compares the two
-    based = next((b.get("version") for b in row.based_on or [] if b.get("kind") == "recipe"), None)
-    recipe = await recipe_id(db, workspace.id)
-    current = (
-        None if recipe is None else await objects.latest_version(db, workspace.project_id, recipe)
-    )
     return {
         "object_id": row.object_id,
         "version": row.version,
         "state": state,
         "dataset_version": data.get("dataset_version"),
-        "revision": based,
-        "current_revision": current,
         "limitations": limitations(data),
         "critique": data,
     }
@@ -285,7 +275,49 @@ async def _refs(app_state, workspace_id: UUID, version: str | None) -> list[dict
 
 
 async def _create(context: WorkspaceContext, kind: str, data, based_on) -> dict:
-    return await context.create_object(object_kind=kind, data=data, based_on=based_on)
+    made = await context.create_object(object_kind=kind, data=data, based_on=based_on)
+    if kind == CRITIQUE:
+        await _stale_if_behind(context.app_state, context.workspace_id, based_on)
+    return made
+
+
+async def _stale_if_behind(app_state, workspace_id: UUID, based_on) -> None:
+    """A critique resting on a revision or a data version replaced while it ran (by anyone but
+    the critic's own proposals) is marked stale at once, by the Study Record's own mechanism
+    (``object.stale``): nothing compares later."""
+    async with study_writes(app_state) as db:
+        workspace = await db.get(Workspace, workspace_id)
+        recipe = await recipe_id(db, workspace.id)
+        newest = await db.scalar(
+            select(StudyRecord.object_id)
+            .where(
+                StudyRecord.workspace_id == workspace.id,
+                StudyRecord.object_kind == "data.datasetversion",
+            )
+            .order_by(StudyRecord.seq.desc())
+            .limit(1)
+        )
+        for b in based_on:
+            cause = None
+            if b.get("kind") == "recipe" and recipe is not None:
+                number = await objects.latest_version(db, workspace.project_id, recipe)
+                later = await db.scalars(
+                    select(StudyRecord).where(
+                        StudyRecord.workspace_id == workspace.id,
+                        StudyRecord.object_id == recipe,
+                        StudyRecord.kind == "object.committed",
+                        StudyRecord.version > b["version"],
+                    )
+                )
+                # the critic's own proposals make a newer revision: that is what it saw
+                if not all(_critic_row(r) for r in later):
+                    cause = objects.ref("recipe", recipe, number)
+            elif b.get("kind") == "data.datasetversion" and newest not in (None, b["id"]):
+                cause = objects.ref("data.datasetversion", newest, 1)
+            if cause is not None:
+                await objects._mark_stale(
+                    db, workspace.project_id, [(b["id"], b["version"])], cause
+                )
 
 
 async def critique(app_state, workspace_id: UUID, user_id: UUID) -> dict[str, Any]:
@@ -444,12 +476,26 @@ async def _counts(app_state, workspace_id: UUID, since: int) -> dict[str, Any]:
                 .order_by(StudyRecord.seq.asc())
             )
         )
+        before = await db.scalar(
+            select(StudyRecord)
+            .where(
+                StudyRecord.workspace_id == workspace_id,
+                StudyRecord.seq <= since,
+                StudyRecord.object_kind == "recipe",
+                StudyRecord.kind == "object.committed",
+            )
+            .order_by(StudyRecord.seq.desc())
+            .limit(1)
+        )
     mine = [r for r in rows if _critic_row(r) and r.kind == "object.committed"]
-    steps = [
-        r.object_id
-        for r in rows
-        if r.object_kind == "data.step" and r.kind == "object.proposed" and _critic_row(r)
-    ]
+    recipes = [r for r in rows if r.object_kind == "recipe" and r.kind == "object.committed"]
+
+    def critics(row) -> list[str]:  # the steps of a revision the critic proposed
+        found = (row.payload or {}).get("data", {}).get("steps", []) if row is not None else []
+        return [x["id"] for x in found if x.get("proposed_by") == "agent:critic"]
+
+    known = set(critics(before))
+    steps = [i for i in critics(recipes[-1] if recipes else None) if i not in known]
     return {
         "runs": [r.object_id for r in mine if r.object_kind == "data.run"],
         "looks": sum(1 for r in mine if r.object_kind == "data.look"),
@@ -626,9 +672,9 @@ def _assistant_tool(context, actor) -> ToolSpec:
                 for f in work.findings() if f.source != "library"
             }  # fmt: skip
             steps = {
-                object_id(s.id, context.workspace_id): {"n": 1, "label": s.kind, "group": s.state,
-                                                        "column": (s.columns or [""])[0]}
-                for s in record.items(Step)
+                s.id: {"n": 1, "label": s.kind, "group": s.state,
+                       "column": (s.columns or [""])[0]}
+                for s in work.steps()
             }  # fmt: skip
             labels = [v.label for v in record.items(Verification)]
             return {

@@ -1,9 +1,9 @@
-"""The routes of a data Workspace: the checks and their findings, the seal, cleaning steps
-(propose, preview, approve, reject), branches, clean versions, comparison, verify and the coverage
-card; the picture story (Vega-Lite specs), the chart of the outcome behind its gate, the handoff
-(timing questions, purpose views, constraints, readiness), the progress of the nine phases, and
-the features and patterns (read). Heavy work answers with a job (202); its state and result are
-read from ``jobs/{id}``.
+"""The routes of a data Workspace: the checks and their findings, the seal, the steps of the
+Working Revision (read, preview; they change through ``revisions/{n}/steps``), clean versions,
+comparison, verify and the coverage card; the picture story (Vega-Lite specs), the chart of the
+outcome behind its gate, the handoff (timing questions, purpose views, constraints, readiness),
+the progress of the nine phases, and the features and patterns (read). Heavy work answers with
+a job (202); its state and result are read from ``jobs/{id}``.
 
 Only counts, summaries, findings and specs leave: never a row of data. A person outside the
 project gets the same refusal as on the other routes of the project."""
@@ -64,32 +64,6 @@ class Classification(BaseModel):
     reason: str = Field(min_length=1, max_length=4000)
 
 
-class StepProposal(BaseModel):
-    kind: str = Field(min_length=1, max_length=60)
-    columns: list[str] = Field(default_factory=list)
-    params: dict[str, Any] = Field(default_factory=dict)
-    findings: list[str] = Field(default_factory=list)
-    derived_from: list[str] = Field(default_factory=list)
-    reason: str = Field(min_length=1, max_length=4000)
-    branch: str = Field(default="main", max_length=100)
-    replaces: str | None = Field(default=None, max_length=100)
-
-
-class Review(BaseModel):
-    reason: str | None = Field(default=None, max_length=4000)
-
-
-class Rejection(BaseModel):
-    reason: str = Field(min_length=1, max_length=4000)
-
-
-class BranchCreate(BaseModel):
-    name: str = Field(min_length=1, max_length=100)
-    reason: str = Field(min_length=1, max_length=4000)
-    finding: str | None = Field(default=None, max_length=100)
-    start: str = Field(default="main", max_length=100)
-
-
 class Comparison(BaseModel):
     a: str = Field(min_length=1, max_length=100)
     b: str = Field(min_length=1, max_length=100)
@@ -146,7 +120,6 @@ class PurposeViewCreate(BaseModel):
     columns: list[str] = Field(min_length=1, max_length=2000)
     filters: list[RowFilter] = Field(default_factory=list, max_length=50)
     reason: str = Field(min_length=1, max_length=4000)
-    branch: str = Field(default="main", max_length=100)
 
 
 async def _data_workspace(
@@ -396,23 +369,6 @@ async def list_steps(
     return ok(await _run(request, workspace, principal, service.steps))
 
 
-@router.post("/steps", status_code=201, response_model=ApiResponse[dict[str, Any]])
-async def propose_step(
-    project_id: UUID,
-    workspace_id: UUID,
-    body: StepProposal,
-    request: Request,
-    principal: Principal = Depends(require_active_csrf),
-    db: AsyncSession = Depends(get_db, scope="function"),
-) -> ApiResponse[dict[str, Any]]:
-    """Propose a step of the catalogue; one chosen by the outcome is refused with its reason."""
-    workspace = await _data_workspace(db, principal, project_id, workspace_id, write=True)
-    await db.commit()
-    by = _by(principal)
-    asked = body.model_dump()
-    return ok(await _run(request, workspace, principal, lambda r: service.propose(r, by, **asked)))
-
-
 @router.post("/steps/{step_id}/preview", status_code=202, response_model=ApiResponse[JobItem])
 async def preview_step(
     project_id: UUID,
@@ -427,71 +383,6 @@ async def preview_step(
     await db.commit()
     return await _job(
         request, workspace, principal, "preview", lambda r: service.preview(r, step_id)
-    )
-
-
-@router.post("/steps/{step_id}/approve", response_model=ApiResponse[dict[str, Any]])
-async def approve_step(
-    project_id: UUID,
-    workspace_id: UUID,
-    step_id: str,
-    body: Review,
-    request: Request,
-    principal: Principal = Depends(require_active_csrf),
-    db: AsyncSession = Depends(get_db, scope="function"),
-) -> ApiResponse[dict[str, Any]]:
-    """Approve the step: a new clean version. A step that learns from the data is approved with
-    that label and hands the design stage an informational constraint."""
-    workspace = await _data_workspace(db, principal, project_id, workspace_id, write=True)
-    await db.commit()
-    by = _by(principal)
-    return ok(
-        await _run(
-            request, workspace, principal, lambda r: service.approve(r, step_id, by, body.reason)
-        )
-    )
-
-
-@router.post("/steps/{step_id}/reject", response_model=ApiResponse[dict[str, Any]])
-async def reject_step(
-    project_id: UUID,
-    workspace_id: UUID,
-    step_id: str,
-    body: Rejection,
-    request: Request,
-    principal: Principal = Depends(require_active_csrf),
-    db: AsyncSession = Depends(get_db, scope="function"),
-) -> ApiResponse[dict[str, Any]]:
-    workspace = await _data_workspace(db, principal, project_id, workspace_id, write=True)
-    await db.commit()
-    by = _by(principal)
-    return ok(
-        await _run(
-            request, workspace, principal, lambda r: service.reject(r, step_id, by, body.reason)
-        )
-    )
-
-
-@router.post("/branches", status_code=201, response_model=ApiResponse[dict[str, Any]])
-async def create_branch(
-    project_id: UUID,
-    workspace_id: UUID,
-    body: BranchCreate,
-    request: Request,
-    principal: Principal = Depends(require_active_csrf),
-    db: AsyncSession = Depends(get_db, scope="function"),
-) -> ApiResponse[dict[str, Any]]:
-    """A second recipe for a finding with more than one reasonable answer."""
-    workspace = await _data_workspace(db, principal, project_id, workspace_id, write=True)
-    await db.commit()
-    by = _by(principal)
-    return ok(
-        await _run(
-            request,
-            workspace,
-            principal,
-            lambda r: service.branch(r, body.name, body.reason, by, body.finding, body.start),
-        )
     )
 
 
@@ -536,7 +427,7 @@ async def verify_version(
     principal: Principal = Depends(require_active_csrf),
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[JobItem]:
-    """The five conditions on a clean version (the main branch's now by default), with the
+    """The five conditions on a clean version (the head now by default), with the
     rebuild in a new process, and its label."""
     workspace = await _data_workspace(db, principal, project_id, workspace_id, write=True)
     await db.commit()
@@ -557,7 +448,7 @@ class Decision(BaseModel):
 
 
 @router.post("/critique", status_code=202, response_model=ApiResponse[dict[str, Any]])
-async def run_critique(
+async def start_critic_review(
     project_id: UUID,
     workspace_id: UUID,
     request: Request,
@@ -578,7 +469,7 @@ async def run_critique(
 
 
 @router.get("/critique", response_model=ApiResponse[dict[str, Any] | None])
-async def read_critique(
+async def read_critic_review(
     project_id: UUID,
     workspace_id: UUID,
     request: Request,
@@ -788,7 +679,7 @@ async def create_purpose_view(
     principal: Principal = Depends(require_active_csrf),
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[dict[str, Any]]:
-    """Layer 3: the columns and rows of the branch's clean version for one purpose, every row
+    """Layer 3: the columns and rows of the clean version for one purpose, every row
     filter with why. Rows are never chosen by the outcome, and a view that holds the outcome may
     not hold a forbidden column."""
     workspace = await _data_workspace(db, principal, project_id, workspace_id, write=True)
@@ -805,15 +696,14 @@ async def read_handoff(
     project_id: UUID,
     workspace_id: UUID,
     request: Request,
-    branch: str = "main",
     principal: Principal = Depends(require_active_principal),
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[dict[str, Any]]:
-    """The handoff document of the branch's clean version, valid against the versioned schema
+    """The handoff document of the clean version, valid against the versioned schema
     ``handoff/schema``: constraints, purpose views, readiness, verification, open questions."""
     workspace = await _data_workspace(db, principal, project_id, workspace_id, write=False)
     await db.commit()
-    return ok(await _run(request, workspace, principal, lambda r: service.handoff(r, branch)))
+    return ok(await _run(request, workspace, principal, service.handoff))
 
 
 @router.get("/handoff/schema", response_model=ApiResponse[dict[str, Any]])
@@ -999,7 +889,7 @@ class FindingCard(BaseModel):
 
 class ProposalCard(BaseModel):
     id: str
-    source: Literal["study_record", "working_revision"]
+    source: Literal["working_revision"]
     state: str
     what: dict[str, Any]
     tier: dict[str, Any]
@@ -1025,10 +915,10 @@ async def read_cards(
     principal: Principal = Depends(require_active_principal),
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[Cards]:
-    """A card for each finding (three levels of explanation) and for each proposed or applied
-    step, of the Study Record and of the latest Working Revision."""
+    """A card for each finding (three levels of explanation) and for each step of the latest
+    Working Revision."""
     workspace = await _data_workspace(db, principal, project_id, workspace_id, write=False)
-    revised = await dossier.revision_proposals(request.app.state, db, workspace)
+    removed = await dossier.removed_steps(db, workspace)
     await db.commit()
-    found = await _run(request, workspace, principal, dossier.core_cards)
-    return ok(Cards(**{**found, "proposals": [*found["proposals"], *revised]}))
+    found = await _run(request, workspace, principal, lambda r: dossier.core_cards(r, removed))
+    return ok(Cards(**found))

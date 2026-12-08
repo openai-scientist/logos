@@ -25,7 +25,7 @@ _LEGACY_RUN_STATUS: dict[str, tuple[str, str, str | None]] = {
 }
 #: ``in_fold``: a step that learns from the data, never in layer 2, handed on as "learn inside
 #: the fold" instead.
-StepState = Literal["proposed", "approved", "rejected", "superseded", "in_fold"]
+StepState = Literal["proposed", "approved", "rejected", "in_fold"]
 StepClass = Literal["format", "value", "rows", "outcome"]
 Method = Literal["none", "random", "tail_by_order", "by_time", "by_group"]
 
@@ -274,10 +274,12 @@ class ColumnMeaning(Stored):
 
 
 class Step(Stored):
-    """One cleaning step of layer 2: what it does (``kind``, ``columns``, ``params``), the findings
-    it answers (in ``findings`` and ``based_on``), why, and who reviewed it. A change of state is a
-    new version based on the one before; nothing is rewritten. ``derived_from``: the columns the
-    parameters were computed from. ``locality``: the result of the row-locality test."""
+    """One cleaning step of layer 2 as the Working Revision keeps it: what it does (``kind``,
+    ``columns``, ``params``), the findings it answers, why, and who reviewed it. The core never
+    stores a step: it computes a proposal or a review and the platform commits it to the next
+    revision. ``derived_from``: the columns the parameters were computed from. ``locality``: the
+    result of the row-locality test. ``learns``: set on a step handed on to the fold because it
+    learns from other rows of the data (or of the outcome, for a step on the outcome)."""
 
     kind: str
     step_class: StepClass
@@ -290,30 +292,20 @@ class Step(Stored):
     state: StepState = "proposed"
     reviewer: str | None = None
     review_reason: str | None = None
-    branch: str = "main"
-    replaces: str | None = None
     locality: dict[str, Any] = {}
     # the looks at the outcome a person or the agent saw when it was proposed, and the label of a
     # step proposed after one (its review needs a reason)
     looks: int = Field(0, ge=0)
     label: str | None = None
-
-
-class Branch(Stored):
-    """A second reasonable recipe for a finding, from the version ``based_on`` names."""
-
-    name: str
-    parent: str
-    finding: str | None = None
-    reason: str
-    author: str
+    learns: Literal["data", "outcome"] | None = None
+    learned_from: str | None = None
 
 
 class CleanVersion(Stored):
-    """Layer 2: layer 1 plus the approved steps of a branch. The identifier is the hash of layer
-    1's hash, the recipe and the suite version, so the same recipe on the same table is the same
-    version. ``number`` counts the clean versions of the data version when this one was made.
-    The steps rejected on the way are read from the record (``Cleaning.rejected``)."""
+    """Layer 2: layer 1 plus the approved steps of the Working Revision. The identifier is the
+    hash of layer 1's hash, the recipe and the suite version, so the same recipe on the same table
+    is the same version. ``number`` counts the clean versions of the data version when this one
+    was made. The steps rejected on the way are kept by the Working Revision."""
 
     dataset_version: str
     tier1_sha256: str
@@ -505,8 +497,6 @@ KINDS: dict[str, type[Stored]] = {
         Limitation,
         Document,
         ColumnMeaning,
-        Step,
-        Branch,
         CleanVersion,
         Coverage,
         Verification,

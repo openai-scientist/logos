@@ -17,7 +17,16 @@ from management.workspace.record import _sha256, record_content
 from tests.helpers.datasets import upload_dataset
 from tests.helpers.harness import Harness
 from tests.helpers.identity import login, mutation_headers
-from tests.integration.workspace.helpers import RAW_VALUE, records, study, workspace
+from tests.integration.workspace.helpers import (
+    RAW_VALUE,
+    add_step,
+    approve_step,
+    intake_of,
+    open_data,
+    records,
+    study,
+    workspace,
+)
 
 LABEL = re.compile(r"^Sạch v(\d+) theo bộ kiểm tra ([\d.]+), còn (\d+) giới hạn")
 
@@ -66,7 +75,8 @@ async def test_a_dataset_version_is_checked_sealed_cleaned_and_verified_on_the_r
             client, s.session, s.project["id"], content=table(), filename="bank.csv"
         )
         assert uploaded.status_code == 201, uploaded.text
-        version_id = uploaded.json()["data"]["latest_version"]["id"]
+        version_id = await intake_of(client, s, uploaded.json()["data"])
+        await open_data(client, s, ws, version_id, outcome="y")
 
         def keep(response):
             bodies.append(response.text)
@@ -102,20 +112,15 @@ async def test_a_dataset_version_is_checked_sealed_cleaned_and_verified_on_the_r
         found = keep(await client.get(f"{base}/findings")).json()["data"]
         end_code = next(f for f in found if f["kind"] == "end_code" and f["columns"] == ["pdays"])
         proposed = keep(
-            await client.post(
-                f"{base}/steps",
-                json={
-                    "kind": "to_missing",
-                    "columns": ["pdays"],
-                    "params": {"values": [999], "reason": "not_applicable"},
-                    "findings": [end_code["id"]],
-                    "reason": "999 is no number of days",
-                },
-                headers=s.headers,
+            await add_step(
+                harness, client, s, ws,
+                kind="to_missing", columns=["pdays"],
+                params={"values": [999], "reason": "not_applicable"},
+                findings=[end_code["id"]], reason="999 is no number of days",
             )
-        )
+        )  # fmt: skip
         assert proposed.status_code == 201, proposed.text
-        step = proposed.json()["data"]
+        step = proposed.json()["data"]["steps"][-1]
         seen = await _job(
             harness,
             client,
@@ -124,14 +129,12 @@ async def test_a_dataset_version_is_checked_sealed_cleaned_and_verified_on_the_r
         )
         assert seen["cells_changed"] > 0 and seen["locality"]["local"] is True
         approved = keep(
-            await client.post(
-                f"{base}/steps/{step['id']}/approve",
-                json={"reason": "the codebook says 999 is never contacted"},
-                headers=s.headers,
+            await approve_step(
+                harness, client, s, ws, step["id"], "the codebook says 999 is never contacted"
             )
         )
         assert approved.status_code == 200, approved.text
-        assert approved.json()["data"]["step"]["state"] == "approved"
+        assert approved.json()["data"]["steps"][-1]["state"] == "approved"
 
         verify = f"{base}/verify"
         result = await _job(
@@ -160,14 +163,15 @@ async def test_a_dataset_version_is_checked_sealed_cleaned_and_verified_on_the_r
     assert all(RAW_VALUE not in body for body in bodies)
     rows = await records(harness, ws["id"])
     kinds = {r.object_kind for r in rows if r.object_kind}
-    assert {"data.datasetversion", "data.seal", "data.finding", "data.step"} <= kinds
+    assert {"data.datasetversion", "data.seal", "data.finding", "recipe"} <= kinds
     assert {"data.cleanversion", "data.verification"} <= kinds
     assert any(r.kind == "seal.decided" for r in rows)
-    # the step keeps one object: proposed, then approved, with what it is based on
-    life = [r for r in rows if r.object_kind == "data.step"]
-    assert [r.status for r in life] == ["proposed", "approved"]
+    # the step lives in the Working Revision: proposed, then approved, with its findings
+    life = [r for r in rows if r.object_kind == "recipe" and r.kind == "object.committed"]
+    states = [[x["state"] for x in r.payload["data"]["steps"]] for r in life]
+    assert states == [[], ["proposed"], ["approved"]]
     assert len({r.object_id for r in life}) == 1
-    assert any(ref["kind"] == "data.finding" for ref in life[0].based_on)
+    assert life[-1].payload["data"]["steps"][0]["findings"] == [end_code["id"]]
     assert {"job.queued", "job.finished"} <= {r.kind for r in rows}
     assert all(RAW_VALUE not in str(r.payload) for r in rows)
     async with harness.factory() as db:
@@ -190,7 +194,8 @@ async def test_an_outsider_is_refused_and_a_step_on_the_outcome_is_refused_with_
         uploaded = await upload_dataset(
             client, s.session, s.project["id"], content=table(), filename="bank.csv"
         )
-        version_id = uploaded.json()["data"]["latest_version"]["id"]
+        version_id = await intake_of(client, s, uploaded.json()["data"])
+        await open_data(client, s, ws, version_id, outcome="y")
         await _job(
             harness,
             client,
@@ -201,17 +206,12 @@ async def test_an_outsider_is_refused_and_a_step_on_the_outcome_is_refused_with_
                 headers=s.headers,
             ),
         )
-        chosen = await client.post(
-            f"{base}/steps",
-            json={
-                "kind": "to_missing",
-                "columns": ["income"],
-                "params": {"values": [0], "reason": "not_applicable"},
-                "derived_from": ["y"],
-                "reason": "the incomes of those who said no",
-            },
-            headers=s.headers,
-        )
+        chosen = await add_step(
+            harness, client, s, ws,
+            kind="to_missing", columns=["income"],
+            params={"values": [0], "reason": "not_applicable"},
+            derived_from=["y"], reason="the incomes of those who said no",
+        )  # fmt: skip
         assert chosen.status_code == 422, chosen.text
         assert chosen.json()["error"]["code"] == "STEP_REFUSED"
 
@@ -299,7 +299,8 @@ async def _checked(harness, client, s) -> tuple[dict, str]:
     uploaded = await upload_dataset(
         client, s.session, s.project["id"], content=table(), filename="bank.csv"
     )
-    version_id = uploaded.json()["data"]["latest_version"]["id"]
+    version_id = await intake_of(client, s, uploaded.json()["data"])
+    await open_data(client, s, ws, version_id, outcome="y")
     await _job(
         harness,
         client,
@@ -322,18 +323,14 @@ async def test_a_step_the_agent_approves_names_the_person_who_said_yes(harness: 
         s = await study(harness, client)
         harness.app.state.workspace_toolkits = None  # the platform's own tools
         ws, base = await _checked(harness, client, s)
-        proposed = await client.post(
-            f"{base}/steps",
-            json={
-                "kind": "to_missing",
-                "columns": ["pdays"],
-                "params": {"values": [999], "reason": "not_applicable"},
-                "reason": "999 is no number of days",
-            },
-            headers=s.headers,
-        )
+        proposed = await add_step(
+            harness, client, s, ws,
+            kind="to_missing", columns=["pdays"],
+            params={"values": [999], "reason": "not_applicable"},
+            reason="999 is no number of days",
+        )  # fmt: skip
         assert proposed.status_code == 201, proposed.text
-        step_id = proposed.json()["data"]["id"]
+        step_id = proposed.json()["data"]["steps"][-1]["id"]
         s.model.extend(
             [
                 [function_call("data_approve_step", {"step_id": step_id}, call_id="a1")],
@@ -352,6 +349,75 @@ async def test_a_step_the_agent_approves_names_the_person_who_said_yes(harness: 
         steps = (await client.get(f"{base}/steps")).json()["data"]
     (approved,) = [x for x in steps if x["state"] == "approved"]
     assert approved["reviewer"] == s.session["user"]["id"]
+
+
+async def test_a_step_the_agent_approves_is_in_the_published_version(harness: Harness):
+    """One store of steps: approving through the agent's tool writes the Working Revision, and
+    the published version is built from exactly its steps."""
+    from agents.testing import assistant_message, function_call
+    from logos_data.intake import build_intake
+    from logos_data.rebuild import build_from_table
+
+    from tests.integration.workspace.helpers import (
+        agent_session,
+        latest_revision,
+        settle,
+        turn,
+    )
+
+    async with harness.client() as client:
+        s = await study(harness, client)
+        harness.app.state.workspace_toolkits = None  # the platform's own tools
+        ws, base = await _checked(harness, client, s)
+        s.model.extend([
+            [function_call("data_propose_step", {
+                "kind": "to_missing", "columns": ["pdays"],
+                "params_json": '{"values": [999], "reason": "not_applicable"}',
+                "reason": "999 is no number of days", "alternative": "flag_value",
+                "why_not": "the codebook says missing"}, call_id="p1")],
+            [assistant_message("đã đề xuất")],
+        ])  # fmt: skip
+        sess = await agent_session(client, s, ws["id"])
+        await turn(harness, client, s, ws["id"], sess["id"])
+        (step,) = (await client.get(f"{base}/steps")).json()["data"]
+        s.model.extend([
+            [function_call("data_approve_step", {"step_id": step["id"]}, call_id="a1")],
+            [assistant_message("đã duyệt")],
+        ])  # fmt: skip
+        await turn(harness, client, s, ws["id"], sess["id"])
+        decided = await client.post(
+            f"{s.base}/{ws['id']}/sessions/{sess['id']}/approvals",
+            json={"decisions": [{"call_id": "a1", "approve": True}]},
+            headers=s.headers,
+        )
+        assert decided.status_code == 202, decided.text
+        await settle(harness)
+        number = await latest_revision(harness, ws)
+        published = await client.post(f"{base}/revisions/{number}/publish", headers=s.headers)
+        assert published.status_code == 201, published.text
+    recipe = [{"kind": "to_missing", "step_class": step["step_class"], "columns": ["pdays"],
+               "params": {"values": [999], "reason": "not_applicable"}}]  # fmt: skip
+    intake = build_intake(table(), "bank.csv").table_bytes()
+    _, with_step = build_from_table(intake, recipe, "y")
+    _, without = build_from_table(intake, [], "y")
+    output = published.json()["data"]["output_sha256"]
+    assert output == with_step["output_sha256"] != without["output_sha256"]
+
+
+async def test_the_old_step_routes_are_gone(harness: Harness):
+    """Steps are proposed, approved and rejected only on a revision of the Working Revision."""
+    async with harness.client() as client:
+        s = await study(harness, client)
+        ws, base = await _checked(harness, client, s)
+        body = {"kind": "clip", "columns": ["age"], "params": {"upper": 70}, "reason": "r"}
+        added = await client.post(f"{base}/steps", json=body, headers=s.headers)
+        approved = await client.post(f"{base}/steps/x/approve", json={}, headers=s.headers)
+        rejected = await client.post(f"{base}/steps/x/reject", json={}, headers=s.headers)
+        branched = await client.post(
+            f"{base}/branches", json={"name": "exp", "reason": "r"}, headers=s.headers
+        )
+    assert added.status_code == 405  # GET /steps still lists the revision's steps
+    assert approved.status_code == rejected.status_code == branched.status_code == 404
 
 
 async def test_reading_the_coverage_card_writes_nothing_to_the_record(harness: Harness):

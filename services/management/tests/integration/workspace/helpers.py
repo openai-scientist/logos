@@ -255,3 +255,49 @@ async def open_stream(
         disconnected.set()
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
+
+
+# ---- the Working Revision: the only store of steps -------------------------------------------
+
+
+async def intake_of(client: AsyncClient, s, dataset: dict) -> str:
+    """The id of the intake version an upload made."""
+    answer = await client.get(
+        f"{PROJECTS}/{s.project['id']}/datasets/{dataset['id']}/versions", params={"kind": "intake"}
+    )
+    assert answer.status_code == 200, answer.text
+    (intake,) = answer.json()["data"]
+    return intake["id"]
+
+
+async def open_data(client, s, ws: dict, version_id: str, outcome=None, purpose="predict_or_test"):
+    """Open a data Workspace from a dataset version: revision 1 of its recipe, with no step."""
+    answer = await client.post(
+        f"{s.base}/{ws['id']}/data/open",
+        json={"version_id": version_id, "purpose": purpose, "outcome": outcome},
+        headers=s.headers,
+    )
+    assert answer.status_code == 201, answer.text
+    return answer.json()["data"]["revision"]
+
+
+async def latest_revision(harness: Harness, ws: dict) -> int:
+    rows = await records(harness, ws["id"])
+    return max(r.version for r in rows if r.object_kind == "recipe")
+
+
+async def add_step(harness, client, s, ws: dict, **step):
+    """Propose a step on the latest revision; the answer is the HTTP response."""
+    number = await latest_revision(harness, ws)
+    return await client.post(
+        f"{s.base}/{ws['id']}/data/revisions/{number}/steps", json=step, headers=s.headers
+    )
+
+
+async def approve_step(harness, client, s, ws: dict, step_id: str, reason=None):
+    number = await latest_revision(harness, ws)
+    return await client.post(
+        f"{s.base}/{ws['id']}/data/revisions/{number}/steps/{step_id}/approve",
+        json={"reason": reason},
+        headers=s.headers,
+    )

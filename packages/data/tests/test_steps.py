@@ -122,7 +122,7 @@ def test_recoding_the_outcome_itself_is_allowed_but_merging_its_classes_is_not(t
     assert step.step_class == "outcome"
     review = cleaning.approve(step.id, "binh")
     assert review.step.state == "approved"
-    assert cleaning.tier2(review.version)["y"].dropna().isin([0, 1]).all()
+    assert cleaning.tier2(cleaning.head())["y"].dropna().isin([0, 1]).all()
     with pytest.raises(OutcomeUsed, match="merges classes"):
         cleaning.propose("map_values", ["y"], {"mapping": {"1": 1, "0": 1}}, reason="r", by="a")
 
