@@ -5,6 +5,7 @@ per file opened from its intake for ``explore``, the platform's checks run on it
 named (the agent has no tool to run them), an agent session in auto mode, one turn each,
 followed on the stream until it is done; the simulated researcher decides what waits. The report
 is made of the Findings read back (rejected ones left out) and the questions about versions.
+With ``turn=False`` there is no session and no turn: what the checks alone find.
 
 ``BENCH_PLATFORM_TOKEN`` is the value of the session cookie of a signed-in user,
 ``BENCH_PLATFORM_ORIGIN`` an origin the platform allows (default: the URL's own),
@@ -235,7 +236,7 @@ async def _optional(platform: Platform, path: str) -> Any:
 
 
 async def _dataset(
-    platform: Platform, paths: dict[str, Path], dataset: str, seconds: float
+    platform: Platform, paths: dict[str, Path], dataset: str, seconds: float, turn: bool
 ) -> dict[str, Any]:
     await platform.sign_in()
     project = (
@@ -258,15 +259,16 @@ async def _dataset(
         )
         async with asyncio.timeout(seconds):
             await platform.checks(workspace, version)
-        opened = await platform.post(f"{workspace}/sessions", json={"mode": "auto"})
-        name, document = tables.document(files[file]) or ("none", "")
-        text = REQUEST.format(files=", ".join(files), file=file, name=name, document=document)[
-            :REQUEST_LIMIT
-        ]
-        async with asyncio.timeout(seconds):
-            asked += await platform.turn(
-                workspace, f"{workspace}/sessions/{opened['id']}", dataset, text
-            )
+        if turn:
+            opened = await platform.post(f"{workspace}/sessions", json={"mode": "auto"})
+            name, document = tables.document(files[file]) or ("none", "")
+            text = REQUEST.format(files=", ".join(files), file=file, name=name, document=document)[
+                :REQUEST_LIMIT
+            ]
+            async with asyncio.timeout(seconds):
+                asked += await platform.turn(
+                    workspace, f"{workspace}/sessions/{opened['id']}", dataset, text
+                )
         read = await platform.get(f"{workspace}/data/findings")
         findings += [_finding(file, f) for f in read if f.get("source") != "rejected"]
         handoff[file] = {
@@ -281,9 +283,12 @@ def run_dataset(
     connection: dict[str, str],
     transport: httpx.AsyncBaseTransport | None = None,
     meter: Meter | None = None,
+    turn: bool = True,
 ) -> dict[str, Any]:
     """The report of the platform on one dataset. ``transport`` replaces the network."""
     meter = meter or Meter()
+    if not turn:
+        meter.stated_usd = 0.0  # no model is called: nothing to price
     files = [tables.basename(name) for name in paths]
     dataset = mapping.dataset_of(files) or "unknown"
     url = connection["url"].rstrip("/")
@@ -299,7 +304,7 @@ def run_dataset(
             transport=transport,
             timeout=600,
         ) as client:
-            return await _dataset(Platform(client, meter), paths, dataset, timeout)
+            return await _dataset(Platform(client, meter), paths, dataset, timeout, turn)
 
     try:
         raw = asyncio.run(go())

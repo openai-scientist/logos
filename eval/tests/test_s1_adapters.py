@@ -3,6 +3,7 @@
 import ast
 import json
 from dataclasses import replace
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -201,6 +202,51 @@ def test_time_tokens_and_money_are_measured_on_the_stream(wine):
     assert run["usd"] == pytest.approx((1500 * 1 + 160 * 10) / 1e6)
     assert run["models"] == ["cx/model-1"]
     assert run["retries"] == 1
+
+
+def test_the_checks_arm_reads_the_findings_without_a_session_or_a_turn(wine, monkeypatch):
+    for price in ("BENCH_USD_PER_MTOK_INPUT", "BENCH_USD_PER_MTOK_OUTPUT"):
+        monkeypatch.delenv(price)
+    clock = Clock()
+    server = RecordedPlatform(clock)
+    transport = httpx.MockTransport(server)
+    monkeypatch.setattr(
+        api, "run_dataset", partial(api.run_dataset, transport=transport, meter=Meter(clock))
+    )
+    report = adapters.ADAPTERS["logos_checks"](wine, WINE, CONNECTION)
+    paths = [p for _, p in server.requests]
+    for called in ("/datasets", "/versions", "/data/open", "/data/checks", "/data/findings",
+                   "/data/handoff"):  # fmt: skip
+        assert any(p.endswith(called) for p in paths), called
+    assert not [p for p in paths if "/sessions" in p or "/turns" in p or p.endswith("/events")]
+    assert score(WINE, report)["must_find"]["found"] == 2
+    assert (report["run"]["turns"], report["run"]["usd"], report["run"]["errors"]) == ([], 0.0, 0)
+
+    answers = {"datasets": {"wine": WINE}}
+    stamp = {"tier": "MVP", "commit": "c", "scorer_sha256": "s", "answers_sha256": "a"}
+    rows = [
+        {**stamp, **row}
+        for name in ("library", "logos_checks")
+        for row in run_system(name, lambda *_: report, answers, Path("."))
+    ]
+    text = render(rows[1:], rows[:1])
+    for said in (
+        "system `logos_checks`",
+        "model: none (the platform's checks, no agent turn)",
+        "| wine | 2 of 2 | 1 of ",
+        "not below the baseline `library`",
+        "Cost over every run: $0 (no model)",
+        "failed: 0 of 1 dataset runs",
+    ):
+        assert said in text, said
+
+
+def test_the_checks_arm_needs_a_platform_and_no_prices(tmp_path, monkeypatch):
+    monkeypatch.delenv("BENCH_USD_PER_MTOK_INPUT")
+    with pytest.raises(key.BenchError, match="BENCH_PLATFORM_URL"):
+        adapters.prepare("logos_checks", {"datasets": {}}, tmp_path, {})
+    hashes = adapters.prepare("logos_checks", {"datasets": {}}, tmp_path, CONNECTION)
+    assert hashes == {"mapping_sha256": mapping.mapping_hash()}
 
 
 @pytest.mark.parametrize(
