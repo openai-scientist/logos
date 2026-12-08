@@ -84,9 +84,6 @@ NO_OUTCOME = "no_outcome"
 #: The limitation of an outcome declared after code ran on a table that held it.
 LATE_OUTCOME = "outcome_read_before_declared"
 LATE_LOOK = "late_outcome"
-#: The kind of limitation an exit condition not met at a move forward once became. They are
-#: derived now (``decisions.carried``): the old ones are left out of ``limitations``.
-PHASE_EXIT = "phase_exit_unmet"
 AGENT_CHECK_VERSION = "agent"
 
 
@@ -157,37 +154,14 @@ def seen_looks(record: StudyRecord) -> int:
     return sum(1 for k in record.items(Look) if k.check not in OUTCOME_CHECKS)  # type: ignore[attr-defined]
 
 
-def _outcome_state(record: StudyRecord, version_id: str) -> tuple[Constraint | None, list[str]]:
-    """The declaration of the data version's outcome that holds now (None while none is made)
-    and every column still protected as an outcome, the outcome first. In the order made: a
-    ``NO_OUTCOME`` holds and clears the protected columns; a declaration of a column holds when
-    no outcome holds, or when it is based on the one that holds and is not marked ``added`` (a
-    change); any other adds one more protected column. A column the outcome changed away from
-    stays protected: it may have been read as an outcome."""
-    holder: Constraint | None = None
-    primary: str | None = None
-    names: list[str] = []
-    for c in record.items(Constraint):
-        if version_id not in c.based_on or c.kind not in ("outcome", NO_OUTCOME):  # type: ignore[attr-defined]
-            continue
-        if c.kind == NO_OUTCOME:  # type: ignore[attr-defined]
-            holder, primary, names = c, None, []  # type: ignore[assignment]
-            continue
-        if not c.columns:  # type: ignore[attr-defined]
-            continue
-        column = c.columns[0]  # type: ignore[attr-defined]
-        added = isinstance(c.value, dict) and bool(c.value.get("added"))  # type: ignore[attr-defined]
-        if primary is None or (holder is not None and holder.id in c.based_on and not added):  # type: ignore[attr-defined]
-            holder, primary = c, column  # type: ignore[assignment]
-        names.append(column)
-    protected = list(dict.fromkeys([*([primary] if primary is not None else []), *names]))
-    return holder, protected
-
-
 def declared_outcomes(record: StudyRecord, version_id: str) -> list[str]:
-    """The columns protected as an outcome of the data version (``_outcome_state``), the
-    outcome that holds first."""
-    return _outcome_state(record, version_id)[1]
+    """The columns declared an outcome of the data version, the first declared first."""
+    names = [
+        c.columns[0]  # type: ignore[attr-defined]
+        for c in record.items(Constraint)
+        if c.kind == "outcome" and version_id in c.based_on and c.columns  # type: ignore[attr-defined]
+    ]
+    return list(dict.fromkeys(names))
 
 
 def describe(entry: dict[str, Any]) -> str:
@@ -226,100 +200,41 @@ class Cleaning:
     def frame(self) -> pd.DataFrame:
         return self.ingested.frame
 
-    def declarations(self) -> list[Constraint]:
-        """The declarations of this data version's outcome, in the order they were made: each a
-        constraint ``outcome`` (its column) or ``NO_OUTCOME``."""
-        return [
-            c  # type: ignore[misc]
-            for c in self.record.items(Constraint)
-            if c.kind in ("outcome", NO_OUTCOME) and self.version.id in c.based_on  # type: ignore[attr-defined]
-        ]
-
-    def declaration(self) -> Constraint | None:
-        """The declaration of the outcome that holds now, None while none is made: one more
-        protected outcome (``declare_outcome`` while another holds) does not replace it."""
-        return _outcome_state(self.record, self.version.id)[0]
-
     def _declared_outcome(self) -> str | None:
-        last = self.declaration()
-        return last.columns[0] if last is not None and last.kind == "outcome" else None
+        declared = declared_outcomes(self.record, self.version.id)
+        return declared[0] if declared else None
 
     @property
     def protected(self) -> list[str]:
-        """Every column protected as an outcome of this data version (``declared_outcomes``),
-        ``outcome`` first: none is read but through the gate, and no step sees one."""
+        """Every column declared an outcome of this data version, ``outcome`` first: none is read
+        but through the gate, and no step sees one."""
         names = [self.outcome, *declared_outcomes(self.record, self.version.id)]
         return [str(n) for n in dict.fromkeys(names) if n is not None and n in self.frame.columns]
 
     def declared(self) -> bool:
         """Whether this data version's outcome is declared, or declared to be none."""
-        return self.declaration() is not None
+        return self.outcome is not None or any(
+            c.kind == NO_OUTCOME and self.version.id in c.based_on  # type: ignore[attr-defined]
+            for c in self.record.items(Constraint)
+        )
 
-    def _declare(
-        self, kind: str, columns: list[str], by: str | None, provisional: bool
-    ) -> Constraint:
-        """A declaration after the ones before it: based on the last, so a declaration made
-        again after a change is a new object. ``by``: who declared; ``provisional``: the agent
-        applied it for the researcher, who has not confirmed it (``decisions``)."""
-        last = self.declaration()
-        value = None if by is None else {"by": by, "provisional": provisional}
-        return self._append(  # type: ignore[return-value]
-            Constraint(
-                kind=kind, columns=columns, value=value,
-                based_on=[self.version.id, *([last.id] if last is not None else [])],
-            )
-        )  # fmt: skip
-
-    def declare_no_outcome(self, by: str | None = None, provisional: bool = False) -> Constraint:
+    def declare_no_outcome(self) -> Constraint:
         """The data version has no outcome (yet): code may run on every column."""
         if self.outcome is not None:
             raise CleaningError(f"the outcome is already declared: {self.outcome}")
-        return self._declare(NO_OUTCOME, [], by, provisional)
+        return self._append(Constraint(kind=NO_OUTCOME, based_on=[self.version.id]))  # type: ignore[return-value]
 
-    def change_outcome(
-        self, column: str | None, by: str, provisional: bool = False
-    ) -> tuple[Constraint, list[Look]]:
-        """Change the outcome: to another column (``declare_outcome``: what ran before becomes a
-        late look at it; the column before stays protected) or to no outcome (``column`` None,
-        which clears every protected column)."""
-        if column is None:
-            self.outcome = None
-            return self._declare(NO_OUTCOME, [], by, provisional), []
-        if column not in self.frame.columns:
-            raise CleaningError(f"no column {column}")
-        if column != self.outcome:
-            self.outcome = None
-        return self.declare_outcome(column, by=by, provisional=provisional)
-
-    def declare_outcome(
-        self, column: str, *, by: str | None = None, provisional: bool = False
-    ) -> tuple[Constraint, list[Look]]:
+    def declare_outcome(self, column: str) -> tuple[Constraint, list[Look]]:
         """Declare ``column`` an outcome, as the check's declaration does: the outcome when none
-        holds, else one more protected column (the outcome is replaced only by
-        ``change_outcome``). Every run of code on this data version before it read a table that
-        held the column: each becomes a look at it (every row read), and a limitation lowers the
-        claim to exploration."""
+        is declared, else one more protected column. Every run of code on this data version
+        before it read a table that held the column: each becomes a look at it (every row read),
+        and a limitation lowers the claim to exploration."""
         if column not in self.frame.columns:
             raise CleaningError(f"no column {column}")
         known = self.protected
-        last = self.declaration()
-        if self.outcome is not None and self.outcome != column:
-            added = {"by": by, "provisional": provisional, "added": True}
-            constraint = self._append(
-                Constraint(
-                    kind="outcome", columns=[column], value=added,
-                    based_on=[self.version.id, *([last.id] if last is not None else [])],
-                )
-            )  # fmt: skip
-        elif (
-            by is None
-            and last is not None
-            and last.kind == "outcome"
-            and last.columns[:1] == [column]
-        ):
-            return last, []
-        else:
-            constraint = self._declare("outcome", [column], by, provisional)
+        constraint = self._append(
+            Constraint(kind="outcome", columns=[column], based_on=[self.version.id])
+        )
         if column in known:
             return constraint, []  # type: ignore[return-value]
         if self.outcome is None:
@@ -574,13 +489,10 @@ class Cleaning:
         )
 
     def limitations(self) -> list[Limitation]:
-        """The limitations of this data version. One of kind ``PHASE_EXIT`` (written by an older
-        change of phase) is left out: what a phase left open is derived from the items of work
-        as they are now (``decisions.carried``), never stored."""
         return [
             item  # type: ignore[misc]
             for item in self.record.items(Limitation)
-            if self.version.id in item.based_on and item.kind != PHASE_EXIT  # type: ignore[attr-defined]
+            if self.version.id in item.based_on
         ]
 
     def find_label_issues(self) -> LabelIssues:

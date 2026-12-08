@@ -22,13 +22,6 @@ NOTES = ("ask.", "claim.lowered", "input.", "seal.decided", "rule.", "critic.ans
 RESPONSES = {"clarify": "hỏi lại", "delegate": "giao cho hệ thống", "defer": "để sau"}
 
 
-def cause(text: Any) -> str:
-    """The cause of a refusal: its words up to the first ';', without the 'refused:' head, on one
-    line. Two refusals of one cause name the same thing the same way."""
-    words = " ".join(str(text or "").split()).removeprefix("refused:").strip()
-    return words.split(";", 1)[0].strip()[:120] or "khác"
-
-
 def _name(value: Any) -> str:
     """A kind or a tool name; anything that is not shaped like one is not repeated."""
     text = str(value or "")
@@ -104,11 +97,6 @@ class Monitor:
         self.retry_ms = 0.0
         self._after_held = False
         self._findings: set[str] = set()
-        self.model_calls = 0
-        self.refusals: dict[str, int] = {}  # cause -> count
-        self.interruptions: dict[str, int] = {}  # kind of card -> count
-        self.per_phase: dict[str, list[float]] = {}  # phase -> [seconds, usd]
-        self._phase: tuple[str, float, float] | None = None  # current, since, usd then
 
     def line(self, event: str, seconds: float | None = None) -> None:
         now = self.clock()
@@ -156,9 +144,6 @@ class Monitor:
             self._usage(payload)
         elif kind == "approval.requested":
             arguments = payload.get("arguments") or {}
-            tool = payload.get("tool")
-            card = "câu hỏi" if tool == "ask_researcher" else _name(tool)
-            self.interruptions[card] = self.interruptions.get(card, 0) + 1
             if payload.get("tool") == "ask_researcher":
                 options = len(arguments.get("options") or [])
                 self.line(
@@ -177,9 +162,6 @@ class Monitor:
             )
         elif kind == "turn.finished" and payload.get("status") == "failed":
             self.line(f"lỗi: lượt hỏng ({_name(payload.get('error'))})")
-        elif kind == "phase.ready":  # code offers the move to the next phase: a card
-            self.interruptions["phase.ready"] = self.interruptions.get("phase.ready", 0) + 1
-            self.line("thẻ chuyển pha")
         elif kind.startswith(NOTES):
             self.line(f"ghi: {_name(kind)}")
         return True
@@ -187,9 +169,6 @@ class Monitor:
     def _tool(self, kind: str, payload: dict[str, Any]) -> None:
         name, call = _name(payload.get("tool")), str(payload.get("call_id"))
         what = f"phản biện (model {payload.get('model')})" if name == CRITIQUE else f"tool {name}"
-        if kind == "tool.finished" and payload.get("status") == "refused":
-            found = cause(payload.get("refusal"))
-            self.refusals[found] = self.refusals.get(found, 0) + 1
         if kind == "tool.started":
             self._tools[call] = self.clock()
             title, why = _text(payload.get("title")), _text(payload.get("why"))
@@ -218,9 +197,7 @@ class Monitor:
         return None if since is None else self.clock() - since
 
     def _usage(self, payload: dict[str, Any]) -> None:
-        """The model calls of the turn, and what its held-back runs and the retries after them
-        cost."""
-        self.model_calls += int(payload.get("calls_started") or 0)
+        """What the turn's held-back runs and the retries after them cost."""
         retries = payload.get("retries") or {}
         self.runs_held += int(retries.get("withheld_runs") or 0)
         self.retries += int(retries.get("retries") or 0)
@@ -266,10 +243,6 @@ class Monitor:
     def phases(self, phases: list[dict[str, Any]]) -> None:
         """The nine steps: a line when one starts and when it is done."""
         words = {"in_progress": "bắt đầu", "done": "xong", "not_started": "mở lại"}
-        now = next((p.get("name", p["key"]) for p in phases if p.get("current")), None)
-        if now is not None and (self._phase is None or self._phase[0] != now):
-            self._close_phase()
-            self._phase = (now, self.clock(), self.meter.usd() or 0.0)
         for phase in phases:
             key, state = phase["key"], phase["state"]
             before = self._phases.get(key, "not_started")
@@ -279,29 +252,6 @@ class Monitor:
                 self.line(f"{phase.get('name', key)}: {words.get(state, state)}")
 
     # ---- the end --------------------------------------------------------------------------------
-
-    def _close_phase(self) -> None:
-        """Add the time and money since the current phase began to its total."""
-        if self._phase is None:
-            return
-        name, since, usd = self._phase
-        spent = self.per_phase.setdefault(name, [0.0, 0.0])
-        spent[0] += self.clock() - since
-        spent[1] += (self.meter.usd() or 0.0) - usd
-        self._phase = (name, self.clock(), self.meter.usd() or 0.0)
-
-    def counts(self) -> list[str]:
-        """The model calls, the refusals by cause, the interruptions of the researcher by kind and
-        the minutes and money of each phase, as lines of the final table."""
-        self._close_phase()
-        rows = [f"\nLời gọi model: {self.model_calls}"]
-        rows += ["| lời từ chối | số lần |", "| --- | --- |"]
-        rows += [f"| {c} | {n} |" for c, n in sorted(self.refusals.items(), key=lambda x: -x[1])]
-        rows += ["\n| lần ngắt người dùng | số lần |", "| --- | --- |"]
-        rows += [f"| {k} | {n} |" for k, n in sorted(self.interruptions.items())]
-        rows += ["\n| pha | phút | USD |", "| --- | --- | --- |"]
-        rows += [f"| {p} | {s / 60:.1f} | {u:.4f} |" for p, (s, u) in self.per_phase.items()]
-        return rows
 
     @property
     def passed(self) -> bool:
@@ -332,7 +282,6 @@ class Monitor:
                 )
                 or "-"
             ),
-            *self.counts(),
         ]
         text = "\n".join(rows)
         self.out(text)

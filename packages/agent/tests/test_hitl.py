@@ -98,33 +98,13 @@ async def test_the_plan_is_shown_and_a_step_is_done_when_its_tool_runs():
     assert rt.plan[0]["state"] == "done"
 
 
-async def test_guided_mode_makes_the_phase_list_the_plan_and_set_plan_optional():
-    # the spec phase-guide-1 (decision 9): the list of work of the phase replaces "call
-    # set_plan before any other tool"
+async def test_guided_mode_tells_the_agent_to_plan_first():
     model = ScriptedModel([[assistant_message("ok")]])
     await make(model, MemoryRecord(), mode=Mode.GUIDED).run("go")
-    told = str(model.last_call.system_instructions)
-    assert "list of work of the current phase is your plan" in told
-    assert "set_plan before" not in told and "Call set_plan only" in told
+    assert "call set_plan before any other tool" in str(model.last_call.system_instructions)
     together = ScriptedModel([[assistant_message("ok")]])
     await make(together, MemoryRecord(), mode=Mode.TOGETHER).run("go")
-    assert "list of work" not in str(together.last_call.system_instructions)
-
-
-async def test_set_plan_shows_on_the_stream_by_its_own_name_and_ran():
-    steps = [{"task": "count", "why": "size", "needs_decision": False, "tool": "count_rows"}]
-    model = ScriptedModel(
-        [[_call(PLAN, {"steps": steps}, "p")], [_call(PLAN, {"steps": []}, "q")],
-         [assistant_message("planned")]]
-    )  # fmt: skip
-    record = MemoryRecord()
-    await make(model, record, mode=Mode.TOGETHER).run("go")
-    started = {e["call_id"]: e for e in record.of_type("tool.started")}
-    finished = {e["call_id"]: e for e in record.of_type("tool.finished")}
-    assert started["p"]["title"] == "Lập kế hoạch" and started["p"]["tool"] == PLAN
-    assert finished["p"]["status"] == "ran" and "Lập kế hoạch" in finished["p"]["summary"]
-    assert "sandbox" not in finished["p"]["summary"]
-    assert finished["q"]["status"] == "refused"
+    assert "set_plan before" not in str(together.last_call.system_instructions)
 
 
 async def test_the_second_turn_gets_the_first_through_the_session():
@@ -213,20 +193,3 @@ async def test_a_provider_down_after_its_retries_interrupts_the_turn_and_it_goes
     rt.agent.model = ScriptedModel([[assistant_message("back")]])
     again = await rt.run("continue")
     assert again.status == "done" and again.output == "back"
-
-
-def test_an_option_filled_in_with_own_words_is_no_answer_without_them():
-    from logos_agent.runtime import response_of
-
-    asked = {
-        "options": [
-            {"label": "No idea", "consequence": "c", "recommended": True},
-            {"label": "I will state it", "consequence": "c", "recommended": False,
-             "own_words": True},
-        ]
-    }  # fmt: skip
-    assert response_of(asked, "I will state it") is None
-    assert response_of(asked, {"response": "choose", "text": "I will state it"}) is None
-    assert response_of(asked, "No idea") == {"response": "choose", "text": "No idea"}
-    words = response_of(asked, {"response": "answer", "text": "b rises with a"})
-    assert words == {"response": "answer", "text": "b rises with a"}

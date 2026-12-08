@@ -302,19 +302,6 @@ class StudySeal:
         async with study_reads(self.context.app_state, self.context.workspace_id) as db:
             return await study_sealed(db, self.context.study_id)
 
-    async def proposed(self) -> bool:
-        """A seal the agent proposed waits for the researcher's click."""
-        async with study_reads(self.context.app_state, self.context.workspace_id) as db:
-            found = await db.scalar(
-                select(StudyRecord.id)
-                .where(
-                    StudyRecord.workspace_id == self.context.workspace_id,
-                    StudyRecord.kind == "seal.proposed",
-                )
-                .limit(1)
-            )
-        return found is not None
-
 
 async def study_sealed(db, study_id: UUID) -> bool:
     found = await db.scalar(
@@ -367,7 +354,7 @@ def read_input_tool(context: WorkspaceContext) -> ToolSpec:
         async with study_reads(context.app_state, context.workspace_id) as db:
             version = await objects.latest_version(db, context.study_id, object_id)
             if version is None:
-                raise Refused(await _not_found(db, context.workspace_id, object_id))
+                raise Refused("no such object in this Study")
             first = await objects.creation(db, context.study_id, object_id, 1)
             if first.workspace_id != context.workspace_id:
                 pinned = [
@@ -386,36 +373,6 @@ def read_input_tool(context: WorkspaceContext) -> ToolSpec:
         return Result(data, refs=[objects.ref(row.object_kind, object_id, version)])
 
     return read_input
-
-
-async def _not_found(db, workspace_id: UUID, asked: str) -> str:
-    """Why ``read_input`` found nothing, so the agent need not guess an id: given the name of a
-    kind of object (``finding``, ``data.finding``, or its plural), the ids of every object of
-    that kind in the Workspace; given anything else, the kinds the Workspace holds. Names match
-    exactly, never by likeness."""
-    rows = await db.execute(
-        select(StudyRecord.object_kind, StudyRecord.object_id)
-        .where(
-            StudyRecord.workspace_id == workspace_id,
-            StudyRecord.object_id.is_not(None),
-            StudyRecord.object_kind.is_not(None),
-        )
-        .order_by(StudyRecord.seq.asc())
-    )
-    held: dict[str, list[str]] = {}
-    for kind, object_id in rows:
-        ids = held.setdefault(kind, [])
-        if object_id not in ids:
-            ids.append(object_id)
-    for kind, ids in held.items():
-        short = kind.rsplit(".", 1)[-1]
-        if asked in (kind, short, f"{kind}s", f"{short}s"):
-            return f"no object with id {asked!r}; {short} is a kind: its ids are " + ", ".join(ids)
-    kinds = ", ".join(sorted(k.rsplit(".", 1)[-1] for k in held)) or "none yet"
-    return (
-        f"no object with id {asked!r} in this Study; read_input takes an object's id. "
-        f"The kinds of object here: {kinds}; give one to list its ids"
-    )
 
 
 MEMORY_SESSIONS = "agent_memory_sessions"

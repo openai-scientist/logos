@@ -418,18 +418,6 @@ class Exploration:
             )
         return approved, constraint
 
-    def withdraw_feature(self, feature_id: str, reviewer: str, reason: str) -> Feature:
-        """Take back an approved feature (applied provisionally, or decided before): a new
-        version rejected, so its "learn inside the fold" is no longer handed on."""
-        if not reason.strip():
-            raise CleaningError("taking a feature back needs a reason")
-        feature = self.feature(feature_id)
-        if feature.state not in ("approved", "in_fold"):
-            raise CleaningError(f"this feature is {feature.state}, not approved")
-        return self._append(
-            _next(feature, state="rejected", reviewer=reviewer, review_reason=reason)
-        )
-
     def reject_feature(self, feature_id: str, reviewer: str, reason: str) -> Feature:
         if not reason.strip():
             raise CleaningError("a rejection needs a reason")

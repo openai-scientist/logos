@@ -46,10 +46,11 @@ def test_with_a_data_version_it_is_in_the_intake_and_each_phase_has_goal_and_exi
         assert [c["key"] for c in phase["exit"]] == [k for k, _ in handoff.EXITS[phase["key"]]]
         done = all(c["met"] for c in phase["exit"])
         assert (phase["state"] == "done") is done
-    # decision-rights-1: one exit condition per kind of item of the phase (``decisions``)
     understand = next(p for p in phases if p["key"] == "understand")
-    met = {c["key"]: c["met"] for c in understand["exit"]}
-    assert met["outcome"] is True and met["meaning"] is False
+    assert {c["key"]: c["met"] for c in understand["exit"]} == {
+        "columns_read": True,
+        "outcome_named": True,
+    }
 
 
 def test_moving_forward_records_the_summary_and_carries_unmet_conditions(bank):
@@ -65,14 +66,13 @@ def test_moving_forward_records_the_summary_and_carries_unmet_conditions(bank):
     assert limits == [] and done.open == []
     # moving on past a treatment with nothing proposed carries its conditions as limitations
     _, _, limits = handoff.change_phase(cleaning, "explore", by="ana", summary="Classified.")
-    # decision-rights-1: nothing stored; what is left open is derived from the items now
-    assert limits == []
-    carried = handoff.carried(cleaning)
-    assert carried and all(
-        x["kind"] == "decision_open" for x in carried if "still open" in x["text"]
-    )
-    assert not any(x.kind == handoff.PHASE_EXIT for x in cleaning.limitations())
-    assert list(cleaning.record.items(PhaseSummary))[-1].phase == "diagnose"
+    texts = [x.text for x in limits]
+    assert any("cleaning steps are proposed" in t for t in texts)
+    assert all(x.kind == handoff.PHASE_EXIT for x in limits)
+    assert {x.id for x in limits} <= {x.id for x in cleaning.limitations()}
+    assert list(cleaning.record.items(PhaseSummary))[-1].open == [
+        t.removesuffix(" (not met when the study moved to Khám phá)") for t in texts
+    ]
 
 
 def test_going_back_needs_a_reason_and_records_it(bank):
