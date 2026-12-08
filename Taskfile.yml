@@ -120,6 +120,11 @@ tasks:
     cmds:
       - uv run --package logos-eval python -m logos_eval.s1 {{.CLI_ARGS}}
 
+  bench:s2:
+    desc: "S2 bench (question stage) on the frozen answer key, run by hand, in no test tier: task bench:s2 -- run --system sheet | report --system sheet; needs task bench:s1 -- fetch; see eval/BENCHMARKS.md"
+    cmds:
+      - uv run --package logos-eval python -m logos_eval.s2 {{.CLI_ARGS}}
+
   bench:value:
     desc: "Value experiment of the Data workspace (three arms, locked modelling), in no test tier: task bench:value -- build-dev | build-official | estimate | run --arm NAME --set dev|official | report | stages; see eval/BENCHMARKS.md"
     cmds:

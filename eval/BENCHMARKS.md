@@ -25,7 +25,7 @@ mean the same thing here. A part is built together with the stage it measures.
 | Level | Parts | State |
 | --- | --- | --- |
 | S, one stage | S1 data understanding | built, MVP tier (`eval/s1/`, `task bench:s1`) |
-| | S2 question and literature | not built, built with the Question stage |
+| | S2 question and literature | key and `sheet` baseline built, MVP tier (`eval/s2/`, `task bench:s2`); `logos`, `question_checks`, `plain_agent` not built |
 | | S3 analysis design and execution | not built, built with the Analysis stage |
 | | S4 reporting | not built, built with the Writing stage |
 | X, across stages | X1 to X5 | not built, built with the stages they join |

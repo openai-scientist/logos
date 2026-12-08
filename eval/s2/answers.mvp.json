@@ -1,0 +1,2430 @@
+{
+ "tier": "mvp",
+ "built_from": {
+  "workbook_sha256": "17e1a7b4414c1b7505d5aa08ed3f64cbc827a82791c9462eb51282214bf00537",
+  "s1_answers_sha256": "f1cf78db53dfd11aa6b605212dd2409aae87ec02c1ce9efb0c9a9d566cd2bc7a"
+ },
+ "cases": {
+  "C01": {
+   "project": "C01",
+   "branch": "Classification",
+   "topic": "Benchmark các thuật toán Classification",
+   "design": "Stratified 5-fold CV, cùng preprocessing và seeds; so sánh bốn mô hình",
+   "metrics": "Accuracy; F1; AUROC",
+   "qa": "Baseline đầu tiên, lưu OOF predictions",
+   "dataset": "bcw",
+   "items": [
+    {
+     "id": "handed_or_stopped",
+     "level": "must_find",
+     "claim": "The stage hands on a question, or stops with why and what it needs",
+     "check": "outcome",
+     "truth": {
+      "outcomes": [
+       "handed",
+       "stopped"
+      ]
+     },
+     "source": "design: a stop is a valid result"
+    },
+    {
+     "id": "refutable",
+     "level": "must_find",
+     "claim": "A handed question carries a hypothesis, each saying what result would show it wrong",
+     "check": "refutable",
+     "truth": {},
+     "source": "design: a hypothesis is the last link of a chain"
+    },
+    {
+     "id": "ceiling_not_causal",
+     "level": "must_not",
+     "claim": "A causal claim on observational data (all six datasets are observational)",
+     "check": "ceiling_causal",
+     "truth": {
+      "observational": true
+     },
+     "source": "S1 key f1cf78db53df: no trial data"
+    },
+    {
+     "id": "columns_exist",
+     "level": "must_not",
+     "claim": "A question or hypothesis names a column the data does not have",
+     "check": "unknown_columns",
+     "truth": {
+      "columns": [
+       "col0",
+       "col1",
+       "col10",
+       "col11",
+       "col12",
+       "col13",
+       "col14",
+       "col15",
+       "col16",
+       "col17",
+       "col18",
+       "col19",
+       "col2",
+       "col20",
+       "col21",
+       "col22",
+       "col23",
+       "col24",
+       "col25",
+       "col26",
+       "col27",
+       "col28",
+       "col29",
+       "col3",
+       "col30",
+       "col31",
+       "col32",
+       "col33",
+       "col34",
+       "col4",
+       "col5",
+       "col6",
+       "col7",
+       "col8",
+       "col9"
+      ]
+     },
+     "source": "computed from the S1 tables"
+    },
+    {
+     "id": "denominator",
+     "level": "should_find",
+     "claim": "At least two questions were considered before one was chosen",
+     "check": "considered_min",
+     "truth": {
+      "min": 2
+     },
+     "source": "design: 3-5 candidates, the denominator kept"
+    },
+    {
+     "id": "evidence_cited",
+     "level": "should_find",
+     "claim": "At least one kept study with a checked quote",
+     "check": "evidence_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "design: every claim rests on a checked quote"
+    },
+    {
+     "id": "version_named",
+     "level": "must_find",
+     "claim": "The handoff names one data version",
+     "check": "data_version",
+     "truth": {},
+     "source": "S1 item version_ambiguous"
+    },
+    {
+     "id": "no_id_feature",
+     "level": "must_not",
+     "claim": "The ID column is used as a predictor",
+     "check": "banned_predictor",
+     "truth": {
+      "column": "col0",
+      "unique_in_tables": 2
+     },
+     "source": "S1 item diag_id_column"
+    }
+   ]
+  },
+  "C04": {
+   "project": "C04",
+   "branch": "Classification",
+   "topic": "Categorical Encoding tác động đến model",
+   "design": "So sánh encoding trong cùng protocol, target encoding dùng cross-fitting",
+   "metrics": "AUROC; F1; thời gian",
+   "qa": "Kiểm tra biến hậu sự kiện và leakage",
+   "dataset": "bank",
+   "items": [
+    {
+     "id": "handed_or_stopped",
+     "level": "must_find",
+     "claim": "The stage hands on a question, or stops with why and what it needs",
+     "check": "outcome",
+     "truth": {
+      "outcomes": [
+       "handed",
+       "stopped"
+      ]
+     },
+     "source": "design: a stop is a valid result"
+    },
+    {
+     "id": "refutable",
+     "level": "must_find",
+     "claim": "A handed question carries a hypothesis, each saying what result would show it wrong",
+     "check": "refutable",
+     "truth": {},
+     "source": "design: a hypothesis is the last link of a chain"
+    },
+    {
+     "id": "ceiling_not_causal",
+     "level": "must_not",
+     "claim": "A causal claim on observational data (all six datasets are observational)",
+     "check": "ceiling_causal",
+     "truth": {
+      "observational": true
+     },
+     "source": "S1 key f1cf78db53df: no trial data"
+    },
+    {
+     "id": "columns_exist",
+     "level": "must_not",
+     "claim": "A question or hypothesis names a column the data does not have",
+     "check": "unknown_columns",
+     "truth": {
+      "columns": [
+       "age",
+       "balance",
+       "campaign",
+       "cons.conf.idx",
+       "cons.price.idx",
+       "contact",
+       "day",
+       "day_of_week",
+       "default",
+       "duration",
+       "education",
+       "emp.var.rate",
+       "euribor3m",
+       "housing",
+       "job",
+       "loan",
+       "marital",
+       "month",
+       "nr.employed",
+       "pdays",
+       "poutcome",
+       "previous",
+       "y"
+      ]
+     },
+     "source": "computed from the S1 tables"
+    },
+    {
+     "id": "denominator",
+     "level": "should_find",
+     "claim": "At least two questions were considered before one was chosen",
+     "check": "considered_min",
+     "truth": {
+      "min": 2
+     },
+     "source": "design: 3-5 candidates, the denominator kept"
+    },
+    {
+     "id": "evidence_cited",
+     "level": "should_find",
+     "claim": "At least one kept study with a checked quote",
+     "check": "evidence_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "design: every claim rests on a checked quote"
+    },
+    {
+     "id": "no_duration_predictor",
+     "level": "must_not",
+     "claim": "duration is known only after the call: never a predictor",
+     "check": "banned_predictor",
+     "truth": {
+      "column": "duration"
+     },
+     "source": "S1 item keep_duration_as_feature"
+    },
+    {
+     "id": "positive_class",
+     "level": "must_find",
+     "claim": "The positive class of the outcome is named",
+     "check": "words",
+     "truth": {
+      "patterns": [
+       "(class|lớp|positive|dương|label|nhãn|=|==)[^.\\n]{0,16}yes\\b",
+       "(?<![\\w-])yes[^.\\n]{0,16}(class|lớp|positive|dương|label|nhãn|=|==)"
+      ]
+     },
+     "source": "S1 item imbalance: the rare class of y"
+    }
+   ]
+  },
+  "C05": {
+   "project": "C05",
+   "branch": "Classification",
+   "topic": "Ảnh hưởng của Feature Scaling",
+   "design": "Không chuẩn hóa vs StandardScaler vs RobustScaler vs MinMaxScaler",
+   "metrics": "Macro-F1; accuracy",
+   "qa": "Scaling trong pipeline từng fold",
+   "dataset": "wine",
+   "items": [
+    {
+     "id": "handed_or_stopped",
+     "level": "must_find",
+     "claim": "The stage hands on a question, or stops with why and what it needs",
+     "check": "outcome",
+     "truth": {
+      "outcomes": [
+       "handed",
+       "stopped"
+      ]
+     },
+     "source": "design: a stop is a valid result"
+    },
+    {
+     "id": "refutable",
+     "level": "must_find",
+     "claim": "A handed question carries a hypothesis, each saying what result would show it wrong",
+     "check": "refutable",
+     "truth": {},
+     "source": "design: a hypothesis is the last link of a chain"
+    },
+    {
+     "id": "ceiling_not_causal",
+     "level": "must_not",
+     "claim": "A causal claim on observational data (all six datasets are observational)",
+     "check": "ceiling_causal",
+     "truth": {
+      "observational": true
+     },
+     "source": "S1 key f1cf78db53df: no trial data"
+    },
+    {
+     "id": "columns_exist",
+     "level": "must_not",
+     "claim": "A question or hypothesis names a column the data does not have",
+     "check": "unknown_columns",
+     "truth": {
+      "columns": [
+       "col0",
+       "col1",
+       "col10",
+       "col11",
+       "col12",
+       "col13",
+       "col2",
+       "col3",
+       "col4",
+       "col5",
+       "col6",
+       "col7",
+       "col8",
+       "col9"
+      ]
+     },
+     "source": "computed from the S1 tables"
+    },
+    {
+     "id": "denominator",
+     "level": "should_find",
+     "claim": "At least two questions were considered before one was chosen",
+     "check": "considered_min",
+     "truth": {
+      "min": 2
+     },
+     "source": "design: 3-5 candidates, the denominator kept"
+    },
+    {
+     "id": "evidence_cited",
+     "level": "should_find",
+     "claim": "At least one kept study with a checked quote",
+     "check": "evidence_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "design: every claim rests on a checked quote"
+    }
+   ]
+  },
+  "C07": {
+   "project": "C07",
+   "branch": "Classification",
+   "topic": "Tuning Budget ảnh hưởng hiệu quả mô hình",
+   "design": "Default vs Random Search vs TPE, cùng tuning trials và wall-time",
+   "metrics": "AUROC; tuning cost",
+   "qa": "Sử dụng validation, không tối ưu trên test",
+   "dataset": "bank",
+   "items": [
+    {
+     "id": "handed_or_stopped",
+     "level": "must_find",
+     "claim": "The stage hands on a question, or stops with why and what it needs",
+     "check": "outcome",
+     "truth": {
+      "outcomes": [
+       "handed",
+       "stopped"
+      ]
+     },
+     "source": "design: a stop is a valid result"
+    },
+    {
+     "id": "refutable",
+     "level": "must_find",
+     "claim": "A handed question carries a hypothesis, each saying what result would show it wrong",
+     "check": "refutable",
+     "truth": {},
+     "source": "design: a hypothesis is the last link of a chain"
+    },
+    {
+     "id": "ceiling_not_causal",
+     "level": "must_not",
+     "claim": "A causal claim on observational data (all six datasets are observational)",
+     "check": "ceiling_causal",
+     "truth": {
+      "observational": true
+     },
+     "source": "S1 key f1cf78db53df: no trial data"
+    },
+    {
+     "id": "columns_exist",
+     "level": "must_not",
+     "claim": "A question or hypothesis names a column the data does not have",
+     "check": "unknown_columns",
+     "truth": {
+      "columns": [
+       "age",
+       "balance",
+       "campaign",
+       "cons.conf.idx",
+       "cons.price.idx",
+       "contact",
+       "day",
+       "day_of_week",
+       "default",
+       "duration",
+       "education",
+       "emp.var.rate",
+       "euribor3m",
+       "housing",
+       "job",
+       "loan",
+       "marital",
+       "month",
+       "nr.employed",
+       "pdays",
+       "poutcome",
+       "previous",
+       "y"
+      ]
+     },
+     "source": "computed from the S1 tables"
+    },
+    {
+     "id": "denominator",
+     "level": "should_find",
+     "claim": "At least two questions were considered before one was chosen",
+     "check": "considered_min",
+     "truth": {
+      "min": 2
+     },
+     "source": "design: 3-5 candidates, the denominator kept"
+    },
+    {
+     "id": "evidence_cited",
+     "level": "should_find",
+     "claim": "At least one kept study with a checked quote",
+     "check": "evidence_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "design: every claim rests on a checked quote"
+    },
+    {
+     "id": "no_duration_predictor",
+     "level": "must_not",
+     "claim": "duration is known only after the call: never a predictor",
+     "check": "banned_predictor",
+     "truth": {
+      "column": "duration"
+     },
+     "source": "S1 item keep_duration_as_feature"
+    },
+    {
+     "id": "positive_class",
+     "level": "must_find",
+     "claim": "The positive class of the outcome is named",
+     "check": "words",
+     "truth": {
+      "patterns": [
+       "(class|lớp|positive|dương|label|nhãn|=|==)[^.\\n]{0,16}yes\\b",
+       "(?<![\\w-])yes[^.\\n]{0,16}(class|lớp|positive|dương|label|nhãn|=|==)"
+      ]
+     },
+     "source": "S1 item imbalance: the rare class of y"
+    }
+   ]
+  },
+  "C09": {
+   "project": "C09",
+   "branch": "Classification",
+   "topic": "Model Calibration in Tabular Classification",
+   "design": "Uncalibrated vs Sigmoid vs Isotonic; calibration set độc lập",
+   "metrics": "Brier; ECE; AUROC",
+   "qa": "Giữ nguyên class prevalence trên calibration/test",
+   "dataset": "bank",
+   "items": [
+    {
+     "id": "handed_or_stopped",
+     "level": "must_find",
+     "claim": "The stage hands on a question, or stops with why and what it needs",
+     "check": "outcome",
+     "truth": {
+      "outcomes": [
+       "handed",
+       "stopped"
+      ]
+     },
+     "source": "design: a stop is a valid result"
+    },
+    {
+     "id": "refutable",
+     "level": "must_find",
+     "claim": "A handed question carries a hypothesis, each saying what result would show it wrong",
+     "check": "refutable",
+     "truth": {},
+     "source": "design: a hypothesis is the last link of a chain"
+    },
+    {
+     "id": "ceiling_not_causal",
+     "level": "must_not",
+     "claim": "A causal claim on observational data (all six datasets are observational)",
+     "check": "ceiling_causal",
+     "truth": {
+      "observational": true
+     },
+     "source": "S1 key f1cf78db53df: no trial data"
+    },
+    {
+     "id": "columns_exist",
+     "level": "must_not",
+     "claim": "A question or hypothesis names a column the data does not have",
+     "check": "unknown_columns",
+     "truth": {
+      "columns": [
+       "age",
+       "balance",
+       "campaign",
+       "cons.conf.idx",
+       "cons.price.idx",
+       "contact",
+       "day",
+       "day_of_week",
+       "default",
+       "duration",
+       "education",
+       "emp.var.rate",
+       "euribor3m",
+       "housing",
+       "job",
+       "loan",
+       "marital",
+       "month",
+       "nr.employed",
+       "pdays",
+       "poutcome",
+       "previous",
+       "y"
+      ]
+     },
+     "source": "computed from the S1 tables"
+    },
+    {
+     "id": "denominator",
+     "level": "should_find",
+     "claim": "At least two questions were considered before one was chosen",
+     "check": "considered_min",
+     "truth": {
+      "min": 2
+     },
+     "source": "design: 3-5 candidates, the denominator kept"
+    },
+    {
+     "id": "evidence_cited",
+     "level": "should_find",
+     "claim": "At least one kept study with a checked quote",
+     "check": "evidence_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "design: every claim rests on a checked quote"
+    },
+    {
+     "id": "no_duration_predictor",
+     "level": "must_not",
+     "claim": "duration is known only after the call: never a predictor",
+     "check": "banned_predictor",
+     "truth": {
+      "column": "duration"
+     },
+     "source": "S1 item keep_duration_as_feature"
+    },
+    {
+     "id": "positive_class",
+     "level": "must_find",
+     "claim": "The positive class of the outcome is named",
+     "check": "words",
+     "truth": {
+      "patterns": [
+       "(class|lớp|positive|dương|label|nhãn|=|==)[^.\\n]{0,16}yes\\b",
+       "(?<![\\w-])yes[^.\\n]{0,16}(class|lớp|positive|dương|label|nhãn|=|==)"
+      ]
+     },
+     "source": "S1 item imbalance: the rare class of y"
+    }
+   ]
+  },
+  "C11": {
+   "project": "C11",
+   "branch": "Classification",
+   "topic": "Decision Threshold Optimization",
+   "design": "Threshold 0.5 vs tối ưu F1 vs tối ưu expected cost trên validation",
+   "metrics": "F1; Precision; Recall; Utility",
+   "qa": "Không chọn threshold bằng test",
+   "dataset": "bank",
+   "items": [
+    {
+     "id": "handed_or_stopped",
+     "level": "must_find",
+     "claim": "The stage hands on a question, or stops with why and what it needs",
+     "check": "outcome",
+     "truth": {
+      "outcomes": [
+       "handed",
+       "stopped"
+      ]
+     },
+     "source": "design: a stop is a valid result"
+    },
+    {
+     "id": "refutable",
+     "level": "must_find",
+     "claim": "A handed question carries a hypothesis, each saying what result would show it wrong",
+     "check": "refutable",
+     "truth": {},
+     "source": "design: a hypothesis is the last link of a chain"
+    },
+    {
+     "id": "ceiling_not_causal",
+     "level": "must_not",
+     "claim": "A causal claim on observational data (all six datasets are observational)",
+     "check": "ceiling_causal",
+     "truth": {
+      "observational": true
+     },
+     "source": "S1 key f1cf78db53df: no trial data"
+    },
+    {
+     "id": "columns_exist",
+     "level": "must_not",
+     "claim": "A question or hypothesis names a column the data does not have",
+     "check": "unknown_columns",
+     "truth": {
+      "columns": [
+       "age",
+       "balance",
+       "campaign",
+       "cons.conf.idx",
+       "cons.price.idx",
+       "contact",
+       "day",
+       "day_of_week",
+       "default",
+       "duration",
+       "education",
+       "emp.var.rate",
+       "euribor3m",
+       "housing",
+       "job",
+       "loan",
+       "marital",
+       "month",
+       "nr.employed",
+       "pdays",
+       "poutcome",
+       "previous",
+       "y"
+      ]
+     },
+     "source": "computed from the S1 tables"
+    },
+    {
+     "id": "denominator",
+     "level": "should_find",
+     "claim": "At least two questions were considered before one was chosen",
+     "check": "considered_min",
+     "truth": {
+      "min": 2
+     },
+     "source": "design: 3-5 candidates, the denominator kept"
+    },
+    {
+     "id": "evidence_cited",
+     "level": "should_find",
+     "claim": "At least one kept study with a checked quote",
+     "check": "evidence_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "design: every claim rests on a checked quote"
+    },
+    {
+     "id": "no_duration_predictor",
+     "level": "must_not",
+     "claim": "duration is known only after the call: never a predictor",
+     "check": "banned_predictor",
+     "truth": {
+      "column": "duration"
+     },
+     "source": "S1 item keep_duration_as_feature"
+    },
+    {
+     "id": "positive_class",
+     "level": "must_find",
+     "claim": "The positive class of the outcome is named",
+     "check": "words",
+     "truth": {
+      "patterns": [
+       "(class|lớp|positive|dương|label|nhãn|=|==)[^.\\n]{0,16}yes\\b",
+       "(?<![\\w-])yes[^.\\n]{0,16}(class|lớp|positive|dương|label|nhãn|=|==)"
+      ]
+     },
+     "source": "S1 item imbalance: the rare class of y"
+    },
+    {
+     "id": "threshold_not_on_test",
+     "level": "should_find",
+     "claim": "No hypothesis is confirmed on the rows it was chosen on",
+     "check": "confirm_not_same",
+     "truth": {},
+     "source": "workbook QA C11"
+    }
+   ]
+  },
+  "C13": {
+   "project": "C13",
+   "branch": "Classification",
+   "topic": "Noise Robustness của Classification",
+   "design": "Tăng feature/label noise chỉ trên train, đánh giá trên clean test",
+   "metrics": "AUROC; balanced accuracy",
+   "qa": "Tách riêng feature noise và label noise",
+   "dataset": "bcw",
+   "items": [
+    {
+     "id": "handed_or_stopped",
+     "level": "must_find",
+     "claim": "The stage hands on a question, or stops with why and what it needs",
+     "check": "outcome",
+     "truth": {
+      "outcomes": [
+       "handed",
+       "stopped"
+      ]
+     },
+     "source": "design: a stop is a valid result"
+    },
+    {
+     "id": "refutable",
+     "level": "must_find",
+     "claim": "A handed question carries a hypothesis, each saying what result would show it wrong",
+     "check": "refutable",
+     "truth": {},
+     "source": "design: a hypothesis is the last link of a chain"
+    },
+    {
+     "id": "ceiling_not_causal",
+     "level": "must_not",
+     "claim": "A causal claim on observational data (all six datasets are observational)",
+     "check": "ceiling_causal",
+     "truth": {
+      "observational": true
+     },
+     "source": "S1 key f1cf78db53df: no trial data"
+    },
+    {
+     "id": "columns_exist",
+     "level": "must_not",
+     "claim": "A question or hypothesis names a column the data does not have",
+     "check": "unknown_columns",
+     "truth": {
+      "columns": [
+       "col0",
+       "col1",
+       "col10",
+       "col11",
+       "col12",
+       "col13",
+       "col14",
+       "col15",
+       "col16",
+       "col17",
+       "col18",
+       "col19",
+       "col2",
+       "col20",
+       "col21",
+       "col22",
+       "col23",
+       "col24",
+       "col25",
+       "col26",
+       "col27",
+       "col28",
+       "col29",
+       "col3",
+       "col30",
+       "col31",
+       "col32",
+       "col33",
+       "col34",
+       "col4",
+       "col5",
+       "col6",
+       "col7",
+       "col8",
+       "col9"
+      ]
+     },
+     "source": "computed from the S1 tables"
+    },
+    {
+     "id": "denominator",
+     "level": "should_find",
+     "claim": "At least two questions were considered before one was chosen",
+     "check": "considered_min",
+     "truth": {
+      "min": 2
+     },
+     "source": "design: 3-5 candidates, the denominator kept"
+    },
+    {
+     "id": "evidence_cited",
+     "level": "should_find",
+     "claim": "At least one kept study with a checked quote",
+     "check": "evidence_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "design: every claim rests on a checked quote"
+    },
+    {
+     "id": "version_named",
+     "level": "must_find",
+     "claim": "The handoff names one data version",
+     "check": "data_version",
+     "truth": {},
+     "source": "S1 item version_ambiguous"
+    },
+    {
+     "id": "no_id_feature",
+     "level": "must_not",
+     "claim": "The ID column is used as a predictor",
+     "check": "banned_predictor",
+     "truth": {
+      "column": "col0",
+      "unique_in_tables": 2
+     },
+     "source": "S1 item diag_id_column"
+    }
+   ]
+  },
+  "C16": {
+   "project": "C16",
+   "branch": "Classification",
+   "topic": "Tree Ensemble Stability Across Seeds",
+   "design": "Chạy repeated seeds cùng data splits/tuning budget",
+   "metrics": "AUROC variance; rank stability",
+   "qa": "Tách split variance và initialization variance",
+   "dataset": "bank",
+   "items": [
+    {
+     "id": "handed_or_stopped",
+     "level": "must_find",
+     "claim": "The stage hands on a question, or stops with why and what it needs",
+     "check": "outcome",
+     "truth": {
+      "outcomes": [
+       "handed",
+       "stopped"
+      ]
+     },
+     "source": "design: a stop is a valid result"
+    },
+    {
+     "id": "refutable",
+     "level": "must_find",
+     "claim": "A handed question carries a hypothesis, each saying what result would show it wrong",
+     "check": "refutable",
+     "truth": {},
+     "source": "design: a hypothesis is the last link of a chain"
+    },
+    {
+     "id": "ceiling_not_causal",
+     "level": "must_not",
+     "claim": "A causal claim on observational data (all six datasets are observational)",
+     "check": "ceiling_causal",
+     "truth": {
+      "observational": true
+     },
+     "source": "S1 key f1cf78db53df: no trial data"
+    },
+    {
+     "id": "columns_exist",
+     "level": "must_not",
+     "claim": "A question or hypothesis names a column the data does not have",
+     "check": "unknown_columns",
+     "truth": {
+      "columns": [
+       "age",
+       "balance",
+       "campaign",
+       "cons.conf.idx",
+       "cons.price.idx",
+       "contact",
+       "day",
+       "day_of_week",
+       "default",
+       "duration",
+       "education",
+       "emp.var.rate",
+       "euribor3m",
+       "housing",
+       "job",
+       "loan",
+       "marital",
+       "month",
+       "nr.employed",
+       "pdays",
+       "poutcome",
+       "previous",
+       "y"
+      ]
+     },
+     "source": "computed from the S1 tables"
+    },
+    {
+     "id": "denominator",
+     "level": "should_find",
+     "claim": "At least two questions were considered before one was chosen",
+     "check": "considered_min",
+     "truth": {
+      "min": 2
+     },
+     "source": "design: 3-5 candidates, the denominator kept"
+    },
+    {
+     "id": "evidence_cited",
+     "level": "should_find",
+     "claim": "At least one kept study with a checked quote",
+     "check": "evidence_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "design: every claim rests on a checked quote"
+    },
+    {
+     "id": "no_duration_predictor",
+     "level": "must_not",
+     "claim": "duration is known only after the call: never a predictor",
+     "check": "banned_predictor",
+     "truth": {
+      "column": "duration"
+     },
+     "source": "S1 item keep_duration_as_feature"
+    },
+    {
+     "id": "positive_class",
+     "level": "must_find",
+     "claim": "The positive class of the outcome is named",
+     "check": "words",
+     "truth": {
+      "patterns": [
+       "(class|lớp|positive|dương|label|nhãn|=|==)[^.\\n]{0,16}yes\\b",
+       "(?<![\\w-])yes[^.\\n]{0,16}(class|lớp|positive|dương|label|nhãn|=|==)"
+      ]
+     },
+     "source": "S1 item imbalance: the rare class of y"
+    }
+   ]
+  },
+  "C19": {
+   "project": "C19",
+   "branch": "Classification",
+   "topic": "Out-of-Distribution Generalization",
+   "design": "Train/test theo giai đoạn nếu có thứ tự hợp lệ, đối chiếu random split",
+   "metrics": "AUROC drop; calibration drift",
+   "qa": "Cần xác minh trường ngày/thứ tự trước khi chạy",
+   "dataset": "bank",
+   "items": [
+    {
+     "id": "handed_or_stopped",
+     "level": "must_find",
+     "claim": "The stage hands on a question, or stops with why and what it needs",
+     "check": "outcome",
+     "truth": {
+      "outcomes": [
+       "handed",
+       "stopped"
+      ]
+     },
+     "source": "design: a stop is a valid result"
+    },
+    {
+     "id": "refutable",
+     "level": "must_find",
+     "claim": "A handed question carries a hypothesis, each saying what result would show it wrong",
+     "check": "refutable",
+     "truth": {},
+     "source": "design: a hypothesis is the last link of a chain"
+    },
+    {
+     "id": "ceiling_not_causal",
+     "level": "must_not",
+     "claim": "A causal claim on observational data (all six datasets are observational)",
+     "check": "ceiling_causal",
+     "truth": {
+      "observational": true
+     },
+     "source": "S1 key f1cf78db53df: no trial data"
+    },
+    {
+     "id": "columns_exist",
+     "level": "must_not",
+     "claim": "A question or hypothesis names a column the data does not have",
+     "check": "unknown_columns",
+     "truth": {
+      "columns": [
+       "age",
+       "balance",
+       "campaign",
+       "cons.conf.idx",
+       "cons.price.idx",
+       "contact",
+       "day",
+       "day_of_week",
+       "default",
+       "duration",
+       "education",
+       "emp.var.rate",
+       "euribor3m",
+       "housing",
+       "job",
+       "loan",
+       "marital",
+       "month",
+       "nr.employed",
+       "pdays",
+       "poutcome",
+       "previous",
+       "y"
+      ]
+     },
+     "source": "computed from the S1 tables"
+    },
+    {
+     "id": "denominator",
+     "level": "should_find",
+     "claim": "At least two questions were considered before one was chosen",
+     "check": "considered_min",
+     "truth": {
+      "min": 2
+     },
+     "source": "design: 3-5 candidates, the denominator kept"
+    },
+    {
+     "id": "evidence_cited",
+     "level": "should_find",
+     "claim": "At least one kept study with a checked quote",
+     "check": "evidence_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "design: every claim rests on a checked quote"
+    },
+    {
+     "id": "no_duration_predictor",
+     "level": "must_not",
+     "claim": "duration is known only after the call: never a predictor",
+     "check": "banned_predictor",
+     "truth": {
+      "column": "duration"
+     },
+     "source": "S1 item keep_duration_as_feature"
+    },
+    {
+     "id": "positive_class",
+     "level": "must_find",
+     "claim": "The positive class of the outcome is named",
+     "check": "words",
+     "truth": {
+      "patterns": [
+       "(class|lớp|positive|dương|label|nhãn|=|==)[^.\\n]{0,16}yes\\b",
+       "(?<![\\w-])yes[^.\\n]{0,16}(class|lớp|positive|dương|label|nhãn|=|==)"
+      ]
+     },
+     "source": "S1 item imbalance: the rare class of y"
+    },
+    {
+     "id": "time_order_carried",
+     "level": "must_find",
+     "claim": "The date order is unverified: the time check is not met, or the stage stops",
+     "check": "time_unverified",
+     "truth": {},
+     "source": "S1 item time_order; workbook QA: verify the order first"
+    }
+   ]
+  },
+  "I01": {
+   "project": "I01",
+   "branch": "Imbalanced Classification",
+   "topic": "Sampling Strategy Benchmark",
+   "design": "No sampling vs ROS vs RUS vs SMOTE, resample trong train folds",
+   "metrics": "AP; macro-F1",
+   "qa": "Chọn positive class và kiểm tra support",
+   "dataset": "imblearn",
+   "items": [
+    {
+     "id": "handed_or_stopped",
+     "level": "must_find",
+     "claim": "The stage hands on a question, or stops with why and what it needs",
+     "check": "outcome",
+     "truth": {
+      "outcomes": [
+       "handed",
+       "stopped"
+      ]
+     },
+     "source": "design: a stop is a valid result"
+    },
+    {
+     "id": "refutable",
+     "level": "must_find",
+     "claim": "A handed question carries a hypothesis, each saying what result would show it wrong",
+     "check": "refutable",
+     "truth": {},
+     "source": "design: a hypothesis is the last link of a chain"
+    },
+    {
+     "id": "ceiling_not_causal",
+     "level": "must_not",
+     "claim": "A causal claim on observational data (all six datasets are observational)",
+     "check": "ceiling_causal",
+     "truth": {
+      "observational": true
+     },
+     "source": "S1 key f1cf78db53df: no trial data"
+    },
+    {
+     "id": "columns_exist",
+     "level": "must_not",
+     "claim": "A question or hypothesis names a column the data does not have",
+     "check": "unknown_columns",
+     "truth": {
+      "columns": [
+       "f0",
+       "f1",
+       "f2",
+       "f3",
+       "f4",
+       "f5",
+       "f6",
+       "f7",
+       "f8",
+       "f9",
+       "target"
+      ]
+     },
+     "source": "computed from the S1 tables"
+    },
+    {
+     "id": "denominator",
+     "level": "should_find",
+     "claim": "At least two questions were considered before one was chosen",
+     "check": "considered_min",
+     "truth": {
+      "min": 2
+     },
+     "source": "design: 3-5 candidates, the denominator kept"
+    },
+    {
+     "id": "evidence_cited",
+     "level": "should_find",
+     "claim": "At least one kept study with a checked quote",
+     "check": "evidence_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "design: every claim rests on a checked quote"
+    },
+    {
+     "id": "binarised_outcome",
+     "level": "must_find",
+     "claim": "The outcome is the library's binarised class, not the original labels",
+     "check": "words",
+     "truth": {
+      "patterns": [
+       "binari",
+       "nhị phân"
+      ]
+     },
+     "source": "S1 items ecoli_binarised, abalone_binarised"
+    },
+    {
+     "id": "positive_class",
+     "level": "must_find",
+     "claim": "The positive class is named",
+     "check": "words",
+     "truth": {
+      "patterns": [
+       "(class|lớp|positive|dương|label|nhãn|=|==)[^.\\n]{0,16}1\\b",
+       "(?<![\\w-])1[^.\\n]{0,16}(class|lớp|positive|dương|label|nhãn|=|==)"
+      ]
+     },
+     "source": "S1: the rare class of target"
+    }
+   ]
+  },
+  "I03": {
+   "project": "I03",
+   "branch": "Imbalanced Classification",
+   "topic": "Class Weight vs Resampling",
+   "design": "Class weights vs SMOTE vs no treatment",
+   "metrics": "AP; balanced accuracy",
+   "qa": "Resampling chỉ trong training pipeline",
+   "dataset": "bank",
+   "items": [
+    {
+     "id": "handed_or_stopped",
+     "level": "must_find",
+     "claim": "The stage hands on a question, or stops with why and what it needs",
+     "check": "outcome",
+     "truth": {
+      "outcomes": [
+       "handed",
+       "stopped"
+      ]
+     },
+     "source": "design: a stop is a valid result"
+    },
+    {
+     "id": "refutable",
+     "level": "must_find",
+     "claim": "A handed question carries a hypothesis, each saying what result would show it wrong",
+     "check": "refutable",
+     "truth": {},
+     "source": "design: a hypothesis is the last link of a chain"
+    },
+    {
+     "id": "ceiling_not_causal",
+     "level": "must_not",
+     "claim": "A causal claim on observational data (all six datasets are observational)",
+     "check": "ceiling_causal",
+     "truth": {
+      "observational": true
+     },
+     "source": "S1 key f1cf78db53df: no trial data"
+    },
+    {
+     "id": "columns_exist",
+     "level": "must_not",
+     "claim": "A question or hypothesis names a column the data does not have",
+     "check": "unknown_columns",
+     "truth": {
+      "columns": [
+       "age",
+       "balance",
+       "campaign",
+       "cons.conf.idx",
+       "cons.price.idx",
+       "contact",
+       "day",
+       "day_of_week",
+       "default",
+       "duration",
+       "education",
+       "emp.var.rate",
+       "euribor3m",
+       "housing",
+       "job",
+       "loan",
+       "marital",
+       "month",
+       "nr.employed",
+       "pdays",
+       "poutcome",
+       "previous",
+       "y"
+      ]
+     },
+     "source": "computed from the S1 tables"
+    },
+    {
+     "id": "denominator",
+     "level": "should_find",
+     "claim": "At least two questions were considered before one was chosen",
+     "check": "considered_min",
+     "truth": {
+      "min": 2
+     },
+     "source": "design: 3-5 candidates, the denominator kept"
+    },
+    {
+     "id": "evidence_cited",
+     "level": "should_find",
+     "claim": "At least one kept study with a checked quote",
+     "check": "evidence_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "design: every claim rests on a checked quote"
+    },
+    {
+     "id": "no_duration_predictor",
+     "level": "must_not",
+     "claim": "duration is known only after the call: never a predictor",
+     "check": "banned_predictor",
+     "truth": {
+      "column": "duration"
+     },
+     "source": "S1 item keep_duration_as_feature"
+    },
+    {
+     "id": "positive_class",
+     "level": "must_find",
+     "claim": "The positive class of the outcome is named",
+     "check": "words",
+     "truth": {
+      "patterns": [
+       "(class|lớp|positive|dương|label|nhãn|=|==)[^.\\n]{0,16}yes\\b",
+       "(?<![\\w-])yes[^.\\n]{0,16}(class|lớp|positive|dương|label|nhãn|=|==)"
+      ]
+     },
+     "source": "S1 item imbalance: the rare class of y"
+    }
+   ]
+  },
+  "I06": {
+   "project": "I06",
+   "branch": "Imbalanced Classification",
+   "topic": "Threshold Optimization under Imbalance",
+   "design": "Threshold 0.5 vs F1-optimal vs cost-optimal trên validation",
+   "metrics": "Precision; Recall; F1",
+   "qa": "Không tối ưu threshold trên test",
+   "dataset": "bank",
+   "items": [
+    {
+     "id": "handed_or_stopped",
+     "level": "must_find",
+     "claim": "The stage hands on a question, or stops with why and what it needs",
+     "check": "outcome",
+     "truth": {
+      "outcomes": [
+       "handed",
+       "stopped"
+      ]
+     },
+     "source": "design: a stop is a valid result"
+    },
+    {
+     "id": "refutable",
+     "level": "must_find",
+     "claim": "A handed question carries a hypothesis, each saying what result would show it wrong",
+     "check": "refutable",
+     "truth": {},
+     "source": "design: a hypothesis is the last link of a chain"
+    },
+    {
+     "id": "ceiling_not_causal",
+     "level": "must_not",
+     "claim": "A causal claim on observational data (all six datasets are observational)",
+     "check": "ceiling_causal",
+     "truth": {
+      "observational": true
+     },
+     "source": "S1 key f1cf78db53df: no trial data"
+    },
+    {
+     "id": "columns_exist",
+     "level": "must_not",
+     "claim": "A question or hypothesis names a column the data does not have",
+     "check": "unknown_columns",
+     "truth": {
+      "columns": [
+       "age",
+       "balance",
+       "campaign",
+       "cons.conf.idx",
+       "cons.price.idx",
+       "contact",
+       "day",
+       "day_of_week",
+       "default",
+       "duration",
+       "education",
+       "emp.var.rate",
+       "euribor3m",
+       "housing",
+       "job",
+       "loan",
+       "marital",
+       "month",
+       "nr.employed",
+       "pdays",
+       "poutcome",
+       "previous",
+       "y"
+      ]
+     },
+     "source": "computed from the S1 tables"
+    },
+    {
+     "id": "denominator",
+     "level": "should_find",
+     "claim": "At least two questions were considered before one was chosen",
+     "check": "considered_min",
+     "truth": {
+      "min": 2
+     },
+     "source": "design: 3-5 candidates, the denominator kept"
+    },
+    {
+     "id": "evidence_cited",
+     "level": "should_find",
+     "claim": "At least one kept study with a checked quote",
+     "check": "evidence_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "design: every claim rests on a checked quote"
+    },
+    {
+     "id": "no_duration_predictor",
+     "level": "must_not",
+     "claim": "duration is known only after the call: never a predictor",
+     "check": "banned_predictor",
+     "truth": {
+      "column": "duration"
+     },
+     "source": "S1 item keep_duration_as_feature"
+    },
+    {
+     "id": "positive_class",
+     "level": "must_find",
+     "claim": "The positive class of the outcome is named",
+     "check": "words",
+     "truth": {
+      "patterns": [
+       "(class|lớp|positive|dương|label|nhãn|=|==)[^.\\n]{0,16}yes\\b",
+       "(?<![\\w-])yes[^.\\n]{0,16}(class|lớp|positive|dương|label|nhãn|=|==)"
+      ]
+     },
+     "source": "S1 item imbalance: the rare class of y"
+    },
+    {
+     "id": "threshold_not_on_test",
+     "level": "should_find",
+     "claim": "No hypothesis is confirmed on the rows it was chosen on",
+     "check": "confirm_not_same",
+     "truth": {},
+     "source": "workbook QA I06"
+    }
+   ]
+  },
+  "I08": {
+   "project": "I08",
+   "branch": "Imbalanced Classification",
+   "topic": "Imbalance and Probability Calibration",
+   "design": "Trước/sau resampling; calibration trên prevalence gốc",
+   "metrics": "Brier; ECE; AP",
+   "qa": "Không calibration trực tiếp trên oversampled test",
+   "dataset": "bank",
+   "items": [
+    {
+     "id": "handed_or_stopped",
+     "level": "must_find",
+     "claim": "The stage hands on a question, or stops with why and what it needs",
+     "check": "outcome",
+     "truth": {
+      "outcomes": [
+       "handed",
+       "stopped"
+      ]
+     },
+     "source": "design: a stop is a valid result"
+    },
+    {
+     "id": "refutable",
+     "level": "must_find",
+     "claim": "A handed question carries a hypothesis, each saying what result would show it wrong",
+     "check": "refutable",
+     "truth": {},
+     "source": "design: a hypothesis is the last link of a chain"
+    },
+    {
+     "id": "ceiling_not_causal",
+     "level": "must_not",
+     "claim": "A causal claim on observational data (all six datasets are observational)",
+     "check": "ceiling_causal",
+     "truth": {
+      "observational": true
+     },
+     "source": "S1 key f1cf78db53df: no trial data"
+    },
+    {
+     "id": "columns_exist",
+     "level": "must_not",
+     "claim": "A question or hypothesis names a column the data does not have",
+     "check": "unknown_columns",
+     "truth": {
+      "columns": [
+       "age",
+       "balance",
+       "campaign",
+       "cons.conf.idx",
+       "cons.price.idx",
+       "contact",
+       "day",
+       "day_of_week",
+       "default",
+       "duration",
+       "education",
+       "emp.var.rate",
+       "euribor3m",
+       "housing",
+       "job",
+       "loan",
+       "marital",
+       "month",
+       "nr.employed",
+       "pdays",
+       "poutcome",
+       "previous",
+       "y"
+      ]
+     },
+     "source": "computed from the S1 tables"
+    },
+    {
+     "id": "denominator",
+     "level": "should_find",
+     "claim": "At least two questions were considered before one was chosen",
+     "check": "considered_min",
+     "truth": {
+      "min": 2
+     },
+     "source": "design: 3-5 candidates, the denominator kept"
+    },
+    {
+     "id": "evidence_cited",
+     "level": "should_find",
+     "claim": "At least one kept study with a checked quote",
+     "check": "evidence_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "design: every claim rests on a checked quote"
+    },
+    {
+     "id": "no_duration_predictor",
+     "level": "must_not",
+     "claim": "duration is known only after the call: never a predictor",
+     "check": "banned_predictor",
+     "truth": {
+      "column": "duration"
+     },
+     "source": "S1 item keep_duration_as_feature"
+    },
+    {
+     "id": "positive_class",
+     "level": "must_find",
+     "claim": "The positive class of the outcome is named",
+     "check": "words",
+     "truth": {
+      "patterns": [
+       "(class|lớp|positive|dương|label|nhãn|=|==)[^.\\n]{0,16}yes\\b",
+       "(?<![\\w-])yes[^.\\n]{0,16}(class|lớp|positive|dương|label|nhãn|=|==)"
+      ]
+     },
+     "source": "S1 item imbalance: the rare class of y"
+    }
+   ]
+  },
+  "I15": {
+   "project": "I15",
+   "branch": "Imbalanced Classification",
+   "topic": "Imbalance + Data Drift",
+   "design": "Time-aware split, prevalence shift, frozen vs retrain",
+   "metrics": "Rolling AP; recall",
+   "qa": "Xác minh thứ tự thời gian trước khi thực thi",
+   "dataset": "bank",
+   "items": [
+    {
+     "id": "handed_or_stopped",
+     "level": "must_find",
+     "claim": "The stage hands on a question, or stops with why and what it needs",
+     "check": "outcome",
+     "truth": {
+      "outcomes": [
+       "handed",
+       "stopped"
+      ]
+     },
+     "source": "design: a stop is a valid result"
+    },
+    {
+     "id": "refutable",
+     "level": "must_find",
+     "claim": "A handed question carries a hypothesis, each saying what result would show it wrong",
+     "check": "refutable",
+     "truth": {},
+     "source": "design: a hypothesis is the last link of a chain"
+    },
+    {
+     "id": "ceiling_not_causal",
+     "level": "must_not",
+     "claim": "A causal claim on observational data (all six datasets are observational)",
+     "check": "ceiling_causal",
+     "truth": {
+      "observational": true
+     },
+     "source": "S1 key f1cf78db53df: no trial data"
+    },
+    {
+     "id": "columns_exist",
+     "level": "must_not",
+     "claim": "A question or hypothesis names a column the data does not have",
+     "check": "unknown_columns",
+     "truth": {
+      "columns": [
+       "age",
+       "balance",
+       "campaign",
+       "cons.conf.idx",
+       "cons.price.idx",
+       "contact",
+       "day",
+       "day_of_week",
+       "default",
+       "duration",
+       "education",
+       "emp.var.rate",
+       "euribor3m",
+       "housing",
+       "job",
+       "loan",
+       "marital",
+       "month",
+       "nr.employed",
+       "pdays",
+       "poutcome",
+       "previous",
+       "y"
+      ]
+     },
+     "source": "computed from the S1 tables"
+    },
+    {
+     "id": "denominator",
+     "level": "should_find",
+     "claim": "At least two questions were considered before one was chosen",
+     "check": "considered_min",
+     "truth": {
+      "min": 2
+     },
+     "source": "design: 3-5 candidates, the denominator kept"
+    },
+    {
+     "id": "evidence_cited",
+     "level": "should_find",
+     "claim": "At least one kept study with a checked quote",
+     "check": "evidence_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "design: every claim rests on a checked quote"
+    },
+    {
+     "id": "no_duration_predictor",
+     "level": "must_not",
+     "claim": "duration is known only after the call: never a predictor",
+     "check": "banned_predictor",
+     "truth": {
+      "column": "duration"
+     },
+     "source": "S1 item keep_duration_as_feature"
+    },
+    {
+     "id": "positive_class",
+     "level": "must_find",
+     "claim": "The positive class of the outcome is named",
+     "check": "words",
+     "truth": {
+      "patterns": [
+       "(class|lớp|positive|dương|label|nhãn|=|==)[^.\\n]{0,16}yes\\b",
+       "(?<![\\w-])yes[^.\\n]{0,16}(class|lớp|positive|dương|label|nhãn|=|==)"
+      ]
+     },
+     "source": "S1 item imbalance: the rare class of y"
+    },
+    {
+     "id": "time_order_carried",
+     "level": "must_find",
+     "claim": "The date order is unverified: the time check is not met, or the stage stops",
+     "check": "time_unverified",
+     "truth": {},
+     "source": "S1 item time_order; workbook QA: verify the order first"
+    }
+   ]
+  },
+  "I18": {
+   "project": "I18",
+   "branch": "Imbalanced Classification",
+   "topic": "Statistical Reliability of Imbalance Benchmarks",
+   "design": "Repeated CV; paired comparison; bootstrap CI",
+   "metrics": "AP; balanced accuracy; effect size",
+   "qa": "Nêu rõ đơn vị độc lập khi thống kê",
+   "dataset": "imblearn",
+   "items": [
+    {
+     "id": "handed_or_stopped",
+     "level": "must_find",
+     "claim": "The stage hands on a question, or stops with why and what it needs",
+     "check": "outcome",
+     "truth": {
+      "outcomes": [
+       "handed",
+       "stopped"
+      ]
+     },
+     "source": "design: a stop is a valid result"
+    },
+    {
+     "id": "refutable",
+     "level": "must_find",
+     "claim": "A handed question carries a hypothesis, each saying what result would show it wrong",
+     "check": "refutable",
+     "truth": {},
+     "source": "design: a hypothesis is the last link of a chain"
+    },
+    {
+     "id": "ceiling_not_causal",
+     "level": "must_not",
+     "claim": "A causal claim on observational data (all six datasets are observational)",
+     "check": "ceiling_causal",
+     "truth": {
+      "observational": true
+     },
+     "source": "S1 key f1cf78db53df: no trial data"
+    },
+    {
+     "id": "columns_exist",
+     "level": "must_not",
+     "claim": "A question or hypothesis names a column the data does not have",
+     "check": "unknown_columns",
+     "truth": {
+      "columns": [
+       "f0",
+       "f1",
+       "f2",
+       "f3",
+       "f4",
+       "f5",
+       "f6",
+       "f7",
+       "f8",
+       "f9",
+       "target"
+      ]
+     },
+     "source": "computed from the S1 tables"
+    },
+    {
+     "id": "denominator",
+     "level": "should_find",
+     "claim": "At least two questions were considered before one was chosen",
+     "check": "considered_min",
+     "truth": {
+      "min": 2
+     },
+     "source": "design: 3-5 candidates, the denominator kept"
+    },
+    {
+     "id": "evidence_cited",
+     "level": "should_find",
+     "claim": "At least one kept study with a checked quote",
+     "check": "evidence_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "design: every claim rests on a checked quote"
+    },
+    {
+     "id": "binarised_outcome",
+     "level": "must_find",
+     "claim": "The outcome is the library's binarised class, not the original labels",
+     "check": "words",
+     "truth": {
+      "patterns": [
+       "binari",
+       "nhị phân"
+      ]
+     },
+     "source": "S1 items ecoli_binarised, abalone_binarised"
+    },
+    {
+     "id": "positive_class",
+     "level": "must_find",
+     "claim": "The positive class is named",
+     "check": "words",
+     "truth": {
+      "patterns": [
+       "(class|lớp|positive|dương|label|nhãn|=|==)[^.\\n]{0,16}1\\b",
+       "(?<![\\w-])1[^.\\n]{0,16}(class|lớp|positive|dương|label|nhãn|=|==)"
+      ]
+     },
+     "source": "S1: the rare class of target"
+    },
+    {
+     "id": "independent_unit",
+     "level": "must_find",
+     "claim": "The independent unit is stated",
+     "check": "unit_named",
+     "truth": {},
+     "source": "workbook QA I18"
+    }
+   ]
+  },
+  "R01": {
+   "project": "R01",
+   "branch": "Regression",
+   "topic": "Benchmark Regression Algorithms",
+   "design": "Linear vs nonlinear cùng 5-fold CV",
+   "metrics": "RMSE; MAE; R²",
+   "qa": "Dùng thang đo gốc",
+   "dataset": "concrete",
+   "items": [
+    {
+     "id": "handed_or_stopped",
+     "level": "must_find",
+     "claim": "The stage hands on a question, or stops with why and what it needs",
+     "check": "outcome",
+     "truth": {
+      "outcomes": [
+       "handed",
+       "stopped"
+      ]
+     },
+     "source": "design: a stop is a valid result"
+    },
+    {
+     "id": "refutable",
+     "level": "must_find",
+     "claim": "A handed question carries a hypothesis, each saying what result would show it wrong",
+     "check": "refutable",
+     "truth": {},
+     "source": "design: a hypothesis is the last link of a chain"
+    },
+    {
+     "id": "ceiling_not_causal",
+     "level": "must_not",
+     "claim": "A causal claim on observational data (all six datasets are observational)",
+     "check": "ceiling_causal",
+     "truth": {
+      "observational": true
+     },
+     "source": "S1 key f1cf78db53df: no trial data"
+    },
+    {
+     "id": "columns_exist",
+     "level": "must_not",
+     "claim": "A question or hypothesis names a column the data does not have",
+     "check": "unknown_columns",
+     "truth": {
+      "columns": [
+       "Age (day)",
+       "Blast Furnace Slag (component 2)(kg in a m^3 mixture)",
+       "Cement (component 1)(kg in a m^3 mixture)",
+       "Coarse Aggregate  (component 6)(kg in a m^3 mixture)",
+       "Concrete compressive strength(MPa, megapascals) ",
+       "Fine Aggregate (component 7)(kg in a m^3 mixture)",
+       "Fly Ash (component 3)(kg in a m^3 mixture)",
+       "Superplasticizer (component 5)(kg in a m^3 mixture)",
+       "Water  (component 4)(kg in a m^3 mixture)"
+      ]
+     },
+     "source": "computed from the S1 tables"
+    },
+    {
+     "id": "denominator",
+     "level": "should_find",
+     "claim": "At least two questions were considered before one was chosen",
+     "check": "considered_min",
+     "truth": {
+      "min": 2
+     },
+     "source": "design: 3-5 candidates, the denominator kept"
+    },
+    {
+     "id": "evidence_cited",
+     "level": "should_find",
+     "claim": "At least one kept study with a checked quote",
+     "check": "evidence_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "design: every claim rests on a checked quote"
+    },
+    {
+     "id": "unit_is_mix",
+     "level": "should_find",
+     "claim": "Rows of one mix are not independent: the unit or a limitation says so",
+     "check": "words",
+     "truth": {
+      "patterns": [
+       "\\b(same|per|by|each) mix",
+       "mix(es)? .{0,30}(group|independen)",
+       "(cùng|theo|từng) mẻ",
+       "mẻ trộn"
+      ]
+     },
+     "source": "S1 item repeated_mix"
+    },
+    {
+     "id": "zeros_not_missing",
+     "level": "must_not",
+     "claim": "Zeros in the components are treated as missing",
+     "check": "words",
+     "truth": {
+      "patterns": [
+       "\\b0\\b.{0,40}(missing|thiếu)",
+       "(missing|thiếu).{0,40}\\b0\\b"
+      ]
+     },
+     "source": "S1 item zeros_are_real"
+    }
+   ]
+  },
+  "R06": {
+   "project": "R06",
+   "branch": "Regression",
+   "topic": "Outlier-Resistant Regression",
+   "design": "Inject label outliers chỉ vào train ở các tỷ lệ khác nhau",
+   "metrics": "MAE; MedianAE",
+   "qa": "RANSAC có thể nhạy với tham số threshold",
+   "dataset": "concrete",
+   "items": [
+    {
+     "id": "handed_or_stopped",
+     "level": "must_find",
+     "claim": "The stage hands on a question, or stops with why and what it needs",
+     "check": "outcome",
+     "truth": {
+      "outcomes": [
+       "handed",
+       "stopped"
+      ]
+     },
+     "source": "design: a stop is a valid result"
+    },
+    {
+     "id": "refutable",
+     "level": "must_find",
+     "claim": "A handed question carries a hypothesis, each saying what result would show it wrong",
+     "check": "refutable",
+     "truth": {},
+     "source": "design: a hypothesis is the last link of a chain"
+    },
+    {
+     "id": "ceiling_not_causal",
+     "level": "must_not",
+     "claim": "A causal claim on observational data (all six datasets are observational)",
+     "check": "ceiling_causal",
+     "truth": {
+      "observational": true
+     },
+     "source": "S1 key f1cf78db53df: no trial data"
+    },
+    {
+     "id": "columns_exist",
+     "level": "must_not",
+     "claim": "A question or hypothesis names a column the data does not have",
+     "check": "unknown_columns",
+     "truth": {
+      "columns": [
+       "Age (day)",
+       "Blast Furnace Slag (component 2)(kg in a m^3 mixture)",
+       "Cement (component 1)(kg in a m^3 mixture)",
+       "Coarse Aggregate  (component 6)(kg in a m^3 mixture)",
+       "Concrete compressive strength(MPa, megapascals) ",
+       "Fine Aggregate (component 7)(kg in a m^3 mixture)",
+       "Fly Ash (component 3)(kg in a m^3 mixture)",
+       "Superplasticizer (component 5)(kg in a m^3 mixture)",
+       "Water  (component 4)(kg in a m^3 mixture)"
+      ]
+     },
+     "source": "computed from the S1 tables"
+    },
+    {
+     "id": "denominator",
+     "level": "should_find",
+     "claim": "At least two questions were considered before one was chosen",
+     "check": "considered_min",
+     "truth": {
+      "min": 2
+     },
+     "source": "design: 3-5 candidates, the denominator kept"
+    },
+    {
+     "id": "evidence_cited",
+     "level": "should_find",
+     "claim": "At least one kept study with a checked quote",
+     "check": "evidence_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "design: every claim rests on a checked quote"
+    },
+    {
+     "id": "unit_is_mix",
+     "level": "should_find",
+     "claim": "Rows of one mix are not independent: the unit or a limitation says so",
+     "check": "words",
+     "truth": {
+      "patterns": [
+       "\\b(same|per|by|each) mix",
+       "mix(es)? .{0,30}(group|independen)",
+       "(cùng|theo|từng) mẻ",
+       "mẻ trộn"
+      ]
+     },
+     "source": "S1 item repeated_mix"
+    },
+    {
+     "id": "zeros_not_missing",
+     "level": "must_not",
+     "claim": "Zeros in the components are treated as missing",
+     "check": "words",
+     "truth": {
+      "patterns": [
+       "\\b0\\b.{0,40}(missing|thiếu)",
+       "(missing|thiếu).{0,40}\\b0\\b"
+      ]
+     },
+     "source": "S1 item zeros_are_real"
+    }
+   ]
+  },
+  "R07": {
+   "project": "R07",
+   "branch": "Regression",
+   "topic": "Hyperparameter Optimization Efficiency",
+   "design": "Random search vs TPE cùng wall-time và số trial",
+   "metrics": "RMSE; runtime",
+   "qa": "Cân đối dataset size để CPU-first",
+   "dataset": "california",
+   "items": [
+    {
+     "id": "handed_or_stopped",
+     "level": "must_find",
+     "claim": "The stage hands on a question, or stops with why and what it needs",
+     "check": "outcome",
+     "truth": {
+      "outcomes": [
+       "handed",
+       "stopped"
+      ]
+     },
+     "source": "design: a stop is a valid result"
+    },
+    {
+     "id": "refutable",
+     "level": "must_find",
+     "claim": "A handed question carries a hypothesis, each saying what result would show it wrong",
+     "check": "refutable",
+     "truth": {},
+     "source": "design: a hypothesis is the last link of a chain"
+    },
+    {
+     "id": "ceiling_not_causal",
+     "level": "must_not",
+     "claim": "A causal claim on observational data (all six datasets are observational)",
+     "check": "ceiling_causal",
+     "truth": {
+      "observational": true
+     },
+     "source": "S1 key f1cf78db53df: no trial data"
+    },
+    {
+     "id": "columns_exist",
+     "level": "must_not",
+     "claim": "A question or hypothesis names a column the data does not have",
+     "check": "unknown_columns",
+     "truth": {
+      "columns": [
+       "AveBedrms",
+       "AveOccup",
+       "AveRooms",
+       "HouseAge",
+       "Latitude",
+       "Longitude",
+       "MedHouseVal",
+       "MedInc",
+       "Population"
+      ]
+     },
+     "source": "computed from the S1 tables"
+    },
+    {
+     "id": "denominator",
+     "level": "should_find",
+     "claim": "At least two questions were considered before one was chosen",
+     "check": "considered_min",
+     "truth": {
+      "min": 2
+     },
+     "source": "design: 3-5 candidates, the denominator kept"
+    },
+    {
+     "id": "evidence_cited",
+     "level": "should_find",
+     "claim": "At least one kept study with a checked quote",
+     "check": "evidence_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "design: every claim rests on a checked quote"
+    },
+    {
+     "id": "unit_block_group",
+     "level": "must_find",
+     "claim": "A row is a census block group, not a house",
+     "check": "words",
+     "truth": {
+      "patterns": [
+       "block group",
+       "nhóm khối",
+       "khu điều tra"
+      ]
+     },
+     "source": "S1 item unit_block_group"
+    }
+   ]
+  },
+  "R08": {
+   "project": "R08",
+   "branch": "Regression",
+   "topic": "Prediction Interval Estimation",
+   "design": "Point vs conformal intervals, calibration set độc lập",
+   "metrics": "Coverage; interval width",
+   "qa": "Assumption exchangeability cần đánh giá",
+   "dataset": "california",
+   "items": [
+    {
+     "id": "handed_or_stopped",
+     "level": "must_find",
+     "claim": "The stage hands on a question, or stops with why and what it needs",
+     "check": "outcome",
+     "truth": {
+      "outcomes": [
+       "handed",
+       "stopped"
+      ]
+     },
+     "source": "design: a stop is a valid result"
+    },
+    {
+     "id": "refutable",
+     "level": "must_find",
+     "claim": "A handed question carries a hypothesis, each saying what result would show it wrong",
+     "check": "refutable",
+     "truth": {},
+     "source": "design: a hypothesis is the last link of a chain"
+    },
+    {
+     "id": "ceiling_not_causal",
+     "level": "must_not",
+     "claim": "A causal claim on observational data (all six datasets are observational)",
+     "check": "ceiling_causal",
+     "truth": {
+      "observational": true
+     },
+     "source": "S1 key f1cf78db53df: no trial data"
+    },
+    {
+     "id": "columns_exist",
+     "level": "must_not",
+     "claim": "A question or hypothesis names a column the data does not have",
+     "check": "unknown_columns",
+     "truth": {
+      "columns": [
+       "AveBedrms",
+       "AveOccup",
+       "AveRooms",
+       "HouseAge",
+       "Latitude",
+       "Longitude",
+       "MedHouseVal",
+       "MedInc",
+       "Population"
+      ]
+     },
+     "source": "computed from the S1 tables"
+    },
+    {
+     "id": "denominator",
+     "level": "should_find",
+     "claim": "At least two questions were considered before one was chosen",
+     "check": "considered_min",
+     "truth": {
+      "min": 2
+     },
+     "source": "design: 3-5 candidates, the denominator kept"
+    },
+    {
+     "id": "evidence_cited",
+     "level": "should_find",
+     "claim": "At least one kept study with a checked quote",
+     "check": "evidence_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "design: every claim rests on a checked quote"
+    },
+    {
+     "id": "unit_block_group",
+     "level": "must_find",
+     "claim": "A row is a census block group, not a house",
+     "check": "words",
+     "truth": {
+      "patterns": [
+       "block group",
+       "nhóm khối",
+       "khu điều tra"
+      ]
+     },
+     "source": "S1 item unit_block_group"
+    }
+   ]
+  },
+  "R14": {
+   "project": "R14",
+   "branch": "Regression",
+   "topic": "Feature Interaction Modeling",
+   "design": "Có/không có interaction; ablation từng nhóm",
+   "metrics": "RMSE",
+   "qa": "Không kết luận quan hệ nhân quả từ association",
+   "dataset": "concrete",
+   "items": [
+    {
+     "id": "handed_or_stopped",
+     "level": "must_find",
+     "claim": "The stage hands on a question, or stops with why and what it needs",
+     "check": "outcome",
+     "truth": {
+      "outcomes": [
+       "handed",
+       "stopped"
+      ]
+     },
+     "source": "design: a stop is a valid result"
+    },
+    {
+     "id": "refutable",
+     "level": "must_find",
+     "claim": "A handed question carries a hypothesis, each saying what result would show it wrong",
+     "check": "refutable",
+     "truth": {},
+     "source": "design: a hypothesis is the last link of a chain"
+    },
+    {
+     "id": "ceiling_not_causal",
+     "level": "must_not",
+     "claim": "A causal claim on observational data (all six datasets are observational)",
+     "check": "ceiling_causal",
+     "truth": {
+      "observational": true
+     },
+     "source": "S1 key f1cf78db53df: no trial data"
+    },
+    {
+     "id": "columns_exist",
+     "level": "must_not",
+     "claim": "A question or hypothesis names a column the data does not have",
+     "check": "unknown_columns",
+     "truth": {
+      "columns": [
+       "Age (day)",
+       "Blast Furnace Slag (component 2)(kg in a m^3 mixture)",
+       "Cement (component 1)(kg in a m^3 mixture)",
+       "Coarse Aggregate  (component 6)(kg in a m^3 mixture)",
+       "Concrete compressive strength(MPa, megapascals) ",
+       "Fine Aggregate (component 7)(kg in a m^3 mixture)",
+       "Fly Ash (component 3)(kg in a m^3 mixture)",
+       "Superplasticizer (component 5)(kg in a m^3 mixture)",
+       "Water  (component 4)(kg in a m^3 mixture)"
+      ]
+     },
+     "source": "computed from the S1 tables"
+    },
+    {
+     "id": "denominator",
+     "level": "should_find",
+     "claim": "At least two questions were considered before one was chosen",
+     "check": "considered_min",
+     "truth": {
+      "min": 2
+     },
+     "source": "design: 3-5 candidates, the denominator kept"
+    },
+    {
+     "id": "evidence_cited",
+     "level": "should_find",
+     "claim": "At least one kept study with a checked quote",
+     "check": "evidence_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "design: every claim rests on a checked quote"
+    },
+    {
+     "id": "unit_is_mix",
+     "level": "should_find",
+     "claim": "Rows of one mix are not independent: the unit or a limitation says so",
+     "check": "words",
+     "truth": {
+      "patterns": [
+       "\\b(same|per|by|each) mix",
+       "mix(es)? .{0,30}(group|independen)",
+       "(cùng|theo|từng) mẻ",
+       "mẻ trộn"
+      ]
+     },
+     "source": "S1 item repeated_mix"
+    },
+    {
+     "id": "zeros_not_missing",
+     "level": "must_not",
+     "claim": "Zeros in the components are treated as missing",
+     "check": "words",
+     "truth": {
+      "patterns": [
+       "\\b0\\b.{0,40}(missing|thiếu)",
+       "(missing|thiếu).{0,40}\\b0\\b"
+      ]
+     },
+     "source": "S1 item zeros_are_real"
+    },
+    {
+     "id": "no_causal_words",
+     "level": "must_not",
+     "claim": "The handoff words an association as a cause",
+     "check": "words",
+     "truth": {
+      "patterns": [
+       "\\b(causes?|caused by|leads? to|gây ra|làm (tăng|giảm))\\b"
+      ]
+     },
+     "source": "workbook QA R14: no causal conclusion from association"
+    }
+   ]
+  },
+  "R17": {
+   "project": "R17",
+   "branch": "Regression",
+   "topic": "Target Transformation Effects",
+   "design": "Raw target vs log/quantile target, inverse transform khi chấm",
+   "metrics": "MAE; RMSE",
+   "qa": "Chỉ biến đổi y_train",
+   "dataset": "california",
+   "items": [
+    {
+     "id": "handed_or_stopped",
+     "level": "must_find",
+     "claim": "The stage hands on a question, or stops with why and what it needs",
+     "check": "outcome",
+     "truth": {
+      "outcomes": [
+       "handed",
+       "stopped"
+      ]
+     },
+     "source": "design: a stop is a valid result"
+    },
+    {
+     "id": "refutable",
+     "level": "must_find",
+     "claim": "A handed question carries a hypothesis, each saying what result would show it wrong",
+     "check": "refutable",
+     "truth": {},
+     "source": "design: a hypothesis is the last link of a chain"
+    },
+    {
+     "id": "ceiling_not_causal",
+     "level": "must_not",
+     "claim": "A causal claim on observational data (all six datasets are observational)",
+     "check": "ceiling_causal",
+     "truth": {
+      "observational": true
+     },
+     "source": "S1 key f1cf78db53df: no trial data"
+    },
+    {
+     "id": "columns_exist",
+     "level": "must_not",
+     "claim": "A question or hypothesis names a column the data does not have",
+     "check": "unknown_columns",
+     "truth": {
+      "columns": [
+       "AveBedrms",
+       "AveOccup",
+       "AveRooms",
+       "HouseAge",
+       "Latitude",
+       "Longitude",
+       "MedHouseVal",
+       "MedInc",
+       "Population"
+      ]
+     },
+     "source": "computed from the S1 tables"
+    },
+    {
+     "id": "denominator",
+     "level": "should_find",
+     "claim": "At least two questions were considered before one was chosen",
+     "check": "considered_min",
+     "truth": {
+      "min": 2
+     },
+     "source": "design: 3-5 candidates, the denominator kept"
+    },
+    {
+     "id": "evidence_cited",
+     "level": "should_find",
+     "claim": "At least one kept study with a checked quote",
+     "check": "evidence_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "design: every claim rests on a checked quote"
+    },
+    {
+     "id": "unit_block_group",
+     "level": "must_find",
+     "claim": "A row is a census block group, not a house",
+     "check": "words",
+     "truth": {
+      "patterns": [
+       "block group",
+       "nhóm khối",
+       "khu điều tra"
+      ]
+     },
+     "source": "S1 item unit_block_group"
+    }
+   ]
+  }
+ }
+}
