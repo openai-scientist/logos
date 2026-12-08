@@ -22,11 +22,14 @@ not a unit: it counts as order, not as a group.
 A column of role ``unit`` is read as an identifier and one of role ``time`` as a time, however
 they are written (a code ``P0001`` or a number, a date, a year or ``yyyymm``). The columns of
 role ``outcome`` or ``measure`` are no part of a configuration. With a unit declared, the rows of
-several units follow each other in the file, so a drift along the row order is not read."""
+several units follow each other in the file, so a drift along the row order is not read.
+
+Every other column declared an outcome is set aside the same way: it is in the list of columns,
+with only its empty cells counted, and in no frame of the view, so no check reads it."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 import pandas as pd
@@ -40,6 +43,7 @@ from logos_data.objects import Column, Finding, Method
 from logos_data.params import Params, screening_args, screening_table
 from logos_data.screening import structure
 from logos_data.seal import orderable
+from logos_data.steps import Outcomes, protected_of
 from logos_data.unit_icc import intraclass
 
 DATE_SHARE = 0.9  # share of a column's filled cells that read as dates in its format: a date column
@@ -85,6 +89,17 @@ class View:
     @property
     def categorical(self) -> list[str]:
         return self.of("binary", "categorical")
+
+    def without(self, columns: list[str]) -> View:
+        """The view with ``columns`` taken out of every frame and role."""
+        if not columns:
+            return self
+        return replace(
+            self,
+            raw=self.raw.drop(columns=columns),
+            typed=self.typed.drop(columns=columns),
+            roles={c: r for c, r in self.roles.items() if c not in columns},
+        )
 
 
 @dataclass
@@ -193,10 +208,25 @@ READ_AS = {"unit": "identifier", "time": "datetime"}
 
 def view_of(
     ingested: Ingested,
-    outcome: str | None,
+    outcome: Outcomes,
     max_levels: int,
     roles: dict[str, str] | None = None,
 ) -> View:
+    """The view the checks read. ``outcome``: the outcome, or every column declared one (the first
+    the outcome the checks read through the gate); the others are in no frame of the view."""
+    full = _full_view(ingested, outcome, max_levels, roles)
+    return full.without(protected_of(outcome)[1:])
+
+
+def _full_view(
+    ingested: Ingested,
+    outcome: Outcomes,
+    max_levels: int,
+    roles: dict[str, str] | None = None,
+) -> View:
+    """The view with every column, each outcome of role ``outcome`` and never typed."""
+    protected = protected_of(outcome)
+    outcome = protected[0] if protected else None
     roles_given = {str(k): v for k, v in (roles or {}).items() if k in ingested.frame.columns}
     readable = ingested.readable
     raw = readable.frame
@@ -207,7 +237,7 @@ def view_of(
         series = raw[name]
         if declared.get(name):
             series = series.mask(declared_mask(series, declared[name]))
-        if name == outcome:
+        if name in protected:
             roles[name] = "outcome"
             typed[name] = series
             continue
@@ -236,7 +266,7 @@ def columns_of(view: View, version_id: str) -> list[Column]:
     for name in view.raw.columns:
         cells = view.typed[name]
         missing = int(cells.isna().sum())
-        is_outcome = name == view.outcome
+        is_outcome = view.roles[name] == "outcome"
         out.append(
             Column(
                 name=str(name),
@@ -417,17 +447,21 @@ def recommend(view: View, findings: list[Finding], p: Params) -> Recommendation:
 
 def profile(
     ingested: Ingested,
-    outcome: str | None = None,
+    outcome: Outcomes = None,
     p: Params | None = None,
     roles: dict[str, str] | None = None,
 ) -> Profile:
-    """``roles``: the role of each column someone gave (``dictionary.roles_of``)."""
+    """``roles``: the role of each column someone gave (``dictionary.roles_of``). ``outcome``: the
+    outcome, or every column declared one, the outcome the checks follow first."""
     p = p or Params()
-    if outcome is not None and outcome not in ingested.frame.columns:
-        raise KeyError(f"no column {outcome}")
-    view = view_of(ingested, outcome, p.max_levels, roles)
+    protected = protected_of(outcome)
+    absent = [o for o in protected if o not in ingested.frame.columns]
+    if absent:
+        raise KeyError(f"no column {absent[0]}")
+    full = _full_view(ingested, protected, p.max_levels, roles)
+    view = full.without(protected[1:])
     based_on = [ingested.version.id]
-    columns = columns_of(view, ingested.version.id)
+    columns = columns_of(full, ingested.version.id)
     findings = [
         *_keys_and_units(view, based_on),
         *_drift(view, p, based_on),

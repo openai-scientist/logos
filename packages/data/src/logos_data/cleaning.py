@@ -9,6 +9,10 @@ learns no parameter from the data: a step that learns from other rows (a kind th
 learns, or one the row-locality test catches) never enters a recipe. It is kept ``in_fold`` and
 hands the design stage a binding constraint "learn inside the fold".
 
+Every column declared an outcome is protected (``protected``): sealed, read only through the gate
+and hidden from every step, as the outcome is. ``outcome`` is the first declared, the one the
+cleaning and the analysis follow.
+
 Cleaning is blind: a step records how many looks at the outcome a person or the agent saw when it
 was proposed (``seen_looks``); one proposed after a look is labelled so, and its review needs a
 reason.
@@ -150,6 +154,16 @@ def seen_looks(record: StudyRecord) -> int:
     return sum(1 for k in record.items(Look) if k.check not in OUTCOME_CHECKS)  # type: ignore[attr-defined]
 
 
+def declared_outcomes(record: StudyRecord, version_id: str) -> list[str]:
+    """The columns declared an outcome of the data version, the first declared first."""
+    names = [
+        c.columns[0]  # type: ignore[attr-defined]
+        for c in record.items(Constraint)
+        if c.kind == "outcome" and version_id in c.based_on and c.columns  # type: ignore[attr-defined]
+    ]
+    return list(dict.fromkeys(names))
+
+
 def describe(entry: dict[str, Any]) -> str:
     params = json.dumps(entry.get("params", {}), sort_keys=True, ensure_ascii=False)
     return f"{entry['kind']}({', '.join(entry['columns'])}; {params})"
@@ -187,10 +201,15 @@ class Cleaning:
         return self.ingested.frame
 
     def _declared_outcome(self) -> str | None:
-        for c in self.record.items(Constraint):
-            if c.kind == "outcome" and self.version.id in c.based_on:  # type: ignore[attr-defined]
-                return c.columns[0]  # type: ignore[attr-defined]
-        return None
+        declared = declared_outcomes(self.record, self.version.id)
+        return declared[0] if declared else None
+
+    @property
+    def protected(self) -> list[str]:
+        """Every column declared an outcome of this data version, ``outcome`` first: none is read
+        but through the gate, and no step sees one."""
+        names = [self.outcome, *declared_outcomes(self.record, self.version.id)]
+        return [str(n) for n in dict.fromkeys(names) if n is not None and n in self.frame.columns]
 
     def declared(self) -> bool:
         """Whether this data version's outcome is declared, or declared to be none."""
@@ -206,19 +225,20 @@ class Cleaning:
         return self._append(Constraint(kind=NO_OUTCOME, based_on=[self.version.id]))  # type: ignore[return-value]
 
     def declare_outcome(self, column: str) -> tuple[Constraint, list[Look]]:
-        """Declare ``column`` the outcome, as the check's declaration does. Every run of code on
-        this data version before it read a table that held the column: each becomes a look at
-        the outcome (every row read), and a limitation lowers the claim to exploration."""
+        """Declare ``column`` an outcome, as the check's declaration does: the outcome when none
+        is declared, else one more protected column. Every run of code on this data version
+        before it read a table that held the column: each becomes a look at it (every row read),
+        and a limitation lowers the claim to exploration."""
         if column not in self.frame.columns:
             raise CleaningError(f"no column {column}")
-        if self.outcome is not None and self.outcome != column:
-            raise CleaningError(f"the outcome is already declared: {self.outcome}")
+        known = self.protected
         constraint = self._append(
             Constraint(kind="outcome", columns=[column], based_on=[self.version.id])
         )
-        if self.outcome == column:
+        if column in known:
             return constraint, []  # type: ignore[return-value]
-        self.outcome = column
+        if self.outcome is None:
+            self.outcome = column
         seal = UNSEALED if self.seal is None else self.seal.id
         everything = np.arange(len(self.frame))
         looks: list[Look] = []
@@ -256,7 +276,8 @@ class Cleaning:
         return frame.loc[frame.index.isin(kept)]
 
     def tier2(self, version: CleanVersion) -> pd.DataFrame:
-        return apply_recipe(self.frame, version.recipe, version.outcome)
+        hidden = [o for o in [version.outcome, *self.protected] if o is not None]
+        return apply_recipe(self.frame, version.recipe, hidden)
 
     # ---- findings --------------------------------------------------------------------------
 
@@ -477,7 +498,7 @@ class Cleaning:
     def find_label_issues(self) -> LabelIssues:
         """Confident learning on the exploration rows (raises ``NotSealed`` before a seal); the
         finding, a signal, is recorded. No row is dropped."""
-        view = view_of(self.ingested, self.outcome, self.p.max_levels)
+        view = view_of(self.ingested, self.protected, self.p.max_levels)
         gate = SealGate(self.frame, self.seal, self.record)
         found = label_issues(view, gate, self.version, self.p)
         self._append(found.finding)
@@ -578,7 +599,7 @@ class Cleaning:
             same = v.recipe_sha256 == sha and v.tier1_sha256 == self.version.tier1_sha256  # type: ignore[attr-defined]
             if same and v.suite_version == SUITE_VERSION:  # type: ignore[attr-defined]
                 return v  # type: ignore[return-value]
-        clean = apply_recipe(self.frame, recipe, self.outcome)
+        clean = apply_recipe(self.frame, recipe, self.protected)
         version = CleanVersion(
             dataset_version=self.version.id,
             tier1_sha256=self.version.tier1_sha256,
@@ -624,12 +645,13 @@ class Cleaning:
         table, or is chosen by the outcome; with ``outcome_free_evidence`` (the agent's
         proposals), also when an object it cites as evidence read the outcome. A kind the
         catalogue knows learns is handed on to the fold at once."""
-        frame = apply_recipe(self.frame, self.recipe(), self.outcome)
+        protected = self.protected
+        frame = apply_recipe(self.frame, self.recipe(), protected)
         names = [str(c) for c in frame.columns]
         columns = list(columns or [])
         if kind == "drop_duplicates" and not columns:
-            columns = [c for c in names if c != self.outcome]
-        step_class, params = spec(kind, columns, params, names, self.outcome, derived_from)
+            columns = [c for c in names if c not in protected]
+        step_class, params = spec(kind, columns, params, names, protected, derived_from)
         answered = self._answered(findings or [], outcome_free_evidence)
         learns = CATALOGUE[kind].learns
         step = Step(
@@ -688,10 +710,10 @@ class Cleaning:
     def _code_run(self, code: str, recipe: list[dict[str, Any]]) -> tuple[pd.DataFrame, dict]:
         """Layer 2 of ``recipe`` with ``code`` applied (the outcome taken out) and the locality
         signal, from one run of the sandbox: the halves are drawn from the exploration rows."""
-        frame = apply_recipe(self.frame, recipe, self.outcome)
+        frame = apply_recipe(self.frame, recipe, self.protected)
         eligible = frame.index.get_indexer(self.exploration(frame).index)
         seed = self.seal.seed if self.seal is not None else 0
-        return code_locality(frame, code, self.outcome, seed=seed, eligible=eligible)
+        return code_locality(frame, code, self.protected, seed=seed, eligible=eligible)
 
     def propose_code(
         self,
@@ -709,9 +731,8 @@ class Cleaning:
             raise StepRefused("no_step_function", "the code defines no step(df) -> df")
         answered = self._answered(findings or [], outcome_free_evidence)
         recipe = self.recipe()
-        before = apply_recipe(self.frame, recipe, self.outcome)
-        if self.outcome is not None:
-            before = before.drop(columns=[self.outcome])
+        before = apply_recipe(self.frame, recipe, self.protected)
+        before = before.drop(columns=[o for o in self.protected if o in before.columns])
         after, signal = self._code_run(code, recipe)
         change = frame_change(before, after, None)
         columns = sorted(
@@ -756,9 +777,11 @@ class Cleaning:
     def _frames(self, step: Step) -> tuple[pd.DataFrame, pd.DataFrame]:
         """The exploration rows of layer 2 before and after ``step``."""
         recipe = self.recipe_before(step)
-        before = apply_recipe(self.frame, recipe, self.outcome)
+        before = apply_recipe(self.frame, recipe, self.protected)
         entry = {"kind": step.kind, "step_class": step.step_class, "columns": step.columns}
-        after = apply_recipe(self.frame, [*recipe, {**entry, "params": step.params}], self.outcome)
+        after = apply_recipe(
+            self.frame, [*recipe, {**entry, "params": step.params}], self.protected
+        )
         return self.exploration(before), self.exploration(after)
 
     def _signal(self, entry: dict[str, Any], before: pd.DataFrame) -> dict[str, Any]:
@@ -767,7 +790,7 @@ class Cleaning:
         if CATALOGUE[entry["kind"]].learns:
             return {"local": False, "reason": LEARNS_FROM_OTHER_ROWS, "known": "catalogue"}
         seed = self.seal.seed if self.seal is not None else 0
-        return locality(entry, before, self.outcome, seed=seed)
+        return locality(entry, before, self.protected, seed=seed)
 
     def preview(self, step_id: str) -> dict[str, Any]:
         """The measured effect of the step on the exploration rows (all rows with no seal)."""
@@ -792,7 +815,7 @@ class Cleaning:
                 after,
                 version=self.version,
                 readable=self.ingested.readable,
-                outcome=self.outcome,
+                outcome=self.protected,
                 columns=step.columns,
                 p=self.p,
             ),
@@ -808,7 +831,9 @@ class Cleaning:
             raise CleaningError(
                 f"this step was {AFTER_SEEING}: its review needs the reviewer's reason"
             )
-        before = self.exploration(apply_recipe(self.frame, self.recipe_before(step), self.outcome))
+        before = self.exploration(
+            apply_recipe(self.frame, self.recipe_before(step), self.protected)
+        )
         entry = {
             "kind": step.kind,
             "step_class": step.step_class,
@@ -824,7 +849,7 @@ class Cleaning:
                     step.columns,
                     step.params,
                     list(before.columns),
-                    self.outcome,
+                    self.protected,
                     step.derived_from,
                 )
                 local = self._signal(entry, before)
@@ -879,11 +904,11 @@ class Cleaning:
             "b": [in_b[s] for s in in_b if s not in in_a],
         }
         frame_a, frame_b = self.exploration(self.tier2(a)), self.exploration(self.tier2(b))
-        change = frame_change(frame_a, frame_b, self.outcome)
+        change = frame_change(frame_a, frame_b, self.protected)
         readable = self.ingested.readable
         found = finding_change(
-            findings_of(frame_a, self.version, readable, self.outcome, self.p),
-            findings_of(frame_b, self.version, readable, self.outcome, self.p),
+            findings_of(frame_a, self.version, readable, self.protected, self.p),
+            findings_of(frame_b, self.version, readable, self.protected, self.p),
         )
         why, who = [], []
         known = {s.id: s for s in self._steps}

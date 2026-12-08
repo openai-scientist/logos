@@ -139,15 +139,13 @@ def levels(frame, min_cell: int) -> list[str]:
 
 
 def features(record: WorkspaceRecord) -> dict[str, Any]:
-    """The table the sandbox starts with, without the outcome; empty with no data version. The
-    words a result may hold: the column names and the levels at least ``Params.min_cell`` rows
-    hold."""
+    """The table the sandbox starts with, without any column declared an outcome; empty with no
+    data version. The words a result may hold: the column names and the levels at least
+    ``Params.min_cell`` rows hold."""
     if not list(record.items(DatasetVersion)):
         return {"version": None, "files": {}, "columns": [], "declared": True}
     cleaning = service.cleaning(record)
-    frame = cleaning.frame
-    if cleaning.outcome is not None:
-        frame = frame.drop(columns=[cleaning.outcome])
+    frame = cleaning.frame.drop(columns=cleaning.protected)
     files = {FEATURES: _csv(frame)}
     tables = {name: _sha(data) for name, data in files.items()}
     made = [
@@ -230,7 +228,7 @@ class DataSandbox:
             if reads:
                 cleaning = service.cleaning(r)
                 gate = SealGate(cleaning.frame, cleaning.seal, r)
-                gate.exploration(RUN_LOOK, [cleaning.outcome], based_on=[made.id])
+                gate.exploration(RUN_LOOK, cleaning.protected, based_on=[made.id])
             return made
 
         made = await self._work(record)
@@ -288,8 +286,8 @@ class DataSandbox:
             title="Nạp phần khám phá có outcome vào sandbox",
         )
         async def data_load_outcome() -> Result:
-            """After the seal: add exploration.csv (the exploration rows, with the outcome) to
-            the sandbox. Each call is one look at the outcome, recorded."""
+            """After the seal: add exploration.csv (the exploration rows, with every outcome) to
+            the sandbox. Each call is one look at the outcomes, recorded."""
             if self.session is None:
                 raise Refused(UNAVAILABLE)
 
@@ -298,7 +296,7 @@ class DataSandbox:
                 if cleaning.outcome is None:
                     raise CleaningError("no outcome is declared for this data version")
                 gate = SealGate(cleaning.frame, cleaning.seal, record)
-                return _csv(gate.exploration("agent_sandbox", [cleaning.outcome]))
+                return _csv(gate.exploration("agent_sandbox", cleaning.protected))
 
             data = await self._work(read)
             await self.session.write(Path(EXPLORATION), io.BytesIO(data))

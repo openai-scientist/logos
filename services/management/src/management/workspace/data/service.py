@@ -194,7 +194,8 @@ def seal(
     version = latest(record)
     outcome = positive = None
     for c in record.items(Constraint):
-        if version.id in c.based_on and c.kind == "outcome":  # type: ignore[attr-defined]
+        # the first column declared an outcome is the one the seal keeps the classes of
+        if version.id in c.based_on and c.kind == "outcome" and outcome is None:  # type: ignore[attr-defined]
             outcome = c.columns[0]  # type: ignore[attr-defined]
         if version.id in c.based_on and c.kind == "positive_class":  # type: ignore[attr-defined]
             positive = c.value  # type: ignore[attr-defined]
@@ -698,7 +699,7 @@ def label_issues(record: WorkspaceRecord) -> dict[str, Any]:
 
 def _profiled(record: WorkspaceRecord) -> tuple[Cleaning, Profile]:
     work = cleaning(record)
-    return work, profile(work.ingested, work.outcome, work.p)
+    return work, profile(work.ingested, work.protected, work.p)
 
 
 def eda(record: WorkspaceRecord) -> dict[str, Any]:

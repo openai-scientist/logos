@@ -601,7 +601,9 @@ def agent_toolkit(context) -> list[ToolSpec]:
         the rows are split and checked, with or without an outcome: the profile and the checks
         run again, and what the old roles made goes stale. Ask them about the context in plain
         words if you need it, never "what is the role of this column"; they may correct your
-        choice. Role outcome declares the outcome, as the check's declaration does."""
+        choice. Role outcome declares an outcome, as the check's declaration does; a table may
+        have several (heating and cooling): the first is the one the cleaning follows, and each is
+        sealed and hidden from code alike."""
         evidence = await evidenced(evidence_json)
 
         def confirm(r) -> tuple[Any, int, list[str]]:

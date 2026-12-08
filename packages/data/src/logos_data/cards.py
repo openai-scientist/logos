@@ -14,7 +14,7 @@ import pandas as pd
 from logos_data import explain
 from logos_data.impact import frame_change, summary
 from logos_data.objects import ColumnMeaning, Finding
-from logos_data.steps import CATALOGUE
+from logos_data.steps import CATALOGUE, Outcomes, protected_of
 
 #: What each step of the catalogue can get wrong.
 RISKS: dict[str, str] = {
@@ -63,16 +63,19 @@ def finding_card(f: Finding, meanings: Sequence[ColumnMeaning] = ()) -> dict[str
 
 
 def measured(
-    before: pd.DataFrame, after: pd.DataFrame, columns: Sequence[str], outcome: str | None,
+    before: pd.DataFrame, after: pd.DataFrame, columns: Sequence[str], outcome: Outcomes,
     min_cell: int,
 ) -> dict[str, Any]:  # fmt: skip
-    """Rows, cells and the summaries of the touched columns before and after, outcome left out."""
-    left = before.drop(columns=[outcome], errors="ignore") if outcome else before
-    right = after.drop(columns=[outcome], errors="ignore") if outcome else after
+    """Rows, cells and the summaries of the touched columns before and after, every column of
+    ``outcome`` left out."""
+    protected = protected_of(outcome)
+    left = before.drop(columns=protected, errors="ignore")
+    right = after.drop(columns=protected, errors="ignore")
     change = frame_change(left, right, None)
     change.pop("outcome_touched")
     shown = dict.fromkeys([*columns, *change["columns_added"]])
-    shown.pop(outcome, None)
+    for name in protected:
+        shown.pop(name, None)
     return {
         **change,
         "distributions": {
@@ -97,7 +100,7 @@ def proposal_card(
     step: Mapping[str, Any],
     *,
     source: str,
-    outcome: str | None,
+    outcome: Outcomes,
     findings: Sequence[Finding] = (),
     others: Sequence[Mapping[str, Any]] = (),
     forbidden: Sequence[str] = (),
@@ -106,7 +109,10 @@ def proposal_card(
 ) -> dict[str, Any]:
     """``step``: id, kind, columns, params, step_class, state, reason and, when the record has
     them, the findings it answers. ``findings``: those findings. ``others``: the other steps the
-    record holds, from which the alternatives on the same columns or findings are taken."""
+    record holds, from which the alternatives on the same columns or findings are taken.
+    ``outcome``: the outcome, or every column declared one, the outcome followed first."""
+    protected = protected_of(outcome)
+    outcome = protected[0] if protected else None
     missing: dict[str, str] = {}
     numbers = {f.id: {"counts": f.counts, "statistics": f.statistics} for f in findings}
     if not numbers:
@@ -137,7 +143,7 @@ def proposal_card(
         kind = CATALOGUE.get(step["kind"])
         effect = {
             "outcome": outcome,
-            "touches_outcome": outcome in step["columns"],
+            "touches_outcome": any(o in step["columns"] for o in protected),
             "rows_removed": None if impact is None else impact["rows_dropped"],
             "forbidden_columns": [c for c in step["columns"] if c in forbidden],
             "learns_from_other_rows": bool(
