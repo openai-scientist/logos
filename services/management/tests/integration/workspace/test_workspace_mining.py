@@ -89,3 +89,25 @@ async def test_the_agent_mines_and_a_pattern_rests_on_the_run(harness: Harness):
         handoff = (await client.get(f"{w.base}/handoff")).json()["data"]
         (question,) = handoff["candidate_questions"]
         assert question["text"] == "Do the three groups differ in what they buy?"
+
+
+async def test_the_options_of_a_finding_reach_the_model_side_by_side(harness: Harness):
+    from tests.integration.workspace.test_workspace_documents import bank
+
+    async with harness.client() as client:
+        w = await checked(harness, client, bank())
+        found = (await client.get(f"{w.base}/findings")).json()["data"]
+        code = next(f for f in found if f["kind"] == "end_code" and f["columns"] == ["pdays"])
+        script(harness, w, [
+            [function_call("data_findings", {}, call_id="list")],
+            [function_call("data_treatment_options", {"finding_id": code["id"]}, call_id="opt")],
+            [assistant_message("weighed")],
+        ])  # fmt: skip
+        await turn(harness, client, w.s, w.ws["id"], w.session["id"])
+        listed = json.loads(sent(w.s.model, "list"))
+        assert listed["findings"][code["id"]]["label"] == "end_code"
+        options = json.loads(sent(w.s.model, "opt"))
+        assert set(options["options"]) == {"keep", "to_missing"}
+        assert options["change"]["keep"]["count"] == 0
+        made_missing = options["columns"]["to_missing"]["pdays"]["missing"]
+        assert made_missing == options["change"]["to_missing"]["missing"] > 0

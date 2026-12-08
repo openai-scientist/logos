@@ -35,7 +35,7 @@ def test_an_error_needs_a_step_and_a_proposed_step_waits_for_the_researcher(tmp_
     # a classification is a new version of the finding, with its own id
     code = cleaning.classify(found.id, "error", "the codebook says 999 is never contacted", "a")
     (need,) = [i for i in worklist.worklist(cleaning, "treat", []) if i.get("finding") == code.id]
-    assert need["tool"] == "data_propose_step"
+    assert need["tool"].startswith("data_treatment_options")
     step = {"id": "s1", "kind": "to_missing", "columns": ["pdays"], "findings": [code.id],
             "state": "proposed"}  # fmt: skip
     items = worklist.worklist(cleaning, "treat", [step])

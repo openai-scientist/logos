@@ -489,6 +489,48 @@ def data_toolkit(context) -> list[ToolSpec]:
         reads_outcome=False,
         changes_data=False,
         decision=False,
+        words=["options", "change", "columns", "step", "keep"],
+        title="So sánh cách xử lý {finding_id}",
+    )
+    async def data_treatment_options(finding_id: str) -> Result:
+        """The ways to treat one finding side by side, measured on the exploration rows before
+        anyone decides: keep it as it is, and the catalogue's standard treatment for its kind,
+        each with the rows and cells it changes and the finding's columns after it. Put them to
+        the researcher as the options of one question (ask_researcher), with your recommendation
+        and why; then propose the chosen one (data_propose_step with the step shown). A kind with
+        only "keep" needs a step you write (data_propose_code_step) or stays as it is."""
+        made = await run(lambda r: service.treatment_options(r, finding_id))
+        out: dict[str, Any] = {"options": {}, "change": {}, "columns": {}}
+        words: list[str] = []
+        for o in made:
+            name, change = o["option"], o["change"]
+            label = json.dumps(o["step"], ensure_ascii=False) if o["step"] else "keep"
+            words += [name, label, *o["columns"]]
+            out["options"][name] = {"n": change["rows_after"], "label": label}
+            out["change"][name] = {
+                "n": change["rows_after"],
+                "count": change["cells_changed"],
+                "missing": change["cells_to_missing"],
+                "statistic": change["rows_dropped"],
+            }
+            out["columns"][name] = {
+                c: {
+                    "n": v["n"],
+                    "missing": v["missing"],
+                    **(
+                        {"mean": v["mean"], "median": v["quantiles_0_25_50_75_100"][2]}
+                        if "mean" in v
+                        else {"distinct": v.get("distinct")}
+                    ),
+                }  # fmt: skip
+                for c, v in o["columns"].items()
+            }
+        return Result(out, refs=[ref("finding", finding_id)], words=words)
+
+    @tool(
+        reads_outcome=False,
+        changes_data=False,
+        decision=False,
         words=["combinations", "universes", "limitations"],
         title="Chạy multiverse làm sạch",
     )
@@ -525,4 +567,5 @@ def data_toolkit(context) -> list[ToolSpec]:
         data_add_pattern,
         data_correct,
         data_multiverse,
+        data_treatment_options,
     ]

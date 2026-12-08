@@ -1073,5 +1073,11 @@ def mine(
     return {"run": run.id, **found}
 
 
+def treatment_options(record: WorkspaceRecord, finding_id: str) -> list[dict[str, Any]]:
+    from logos_data.multiverse import treatment_options as options
+
+    return options(cleaning(record), core_id(finding_id))
+
+
 def multiverse(record: WorkspaceRecord) -> dict[str, Any]:
     return dump(run_multiverse(cleaning(record)))  # type: ignore[return-value]

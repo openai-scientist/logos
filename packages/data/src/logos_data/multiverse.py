@@ -1,9 +1,11 @@
 """The cleaning multiverse, at its smallest: the main numbers of a data version under every
 combination of the reasonable recipes it offers.
 
-The Working Revision keeps one recipe, so there is no choice yet and one universe: the approved
-steps. At most ``universe_cap`` universes are computed; more is a limitation. The cap
-and the shifts that make a limitation are the cleaning's own ``Params``.
+The choices are the ones the record leaves open (``_choices``): every approved step against
+leaving it out or taking a step rejected for the same finding instead, and every finding still
+unknown whose standard treatment code can write against keeping it as it is. With none, there is
+one universe: the approved steps. At most ``universe_cap`` universes are computed; more is a
+limitation. The cap and the shifts that make a limitation are the cleaning's own ``Params``.
 
 The numbers are the rows, the missing share and, for each column whose role is confirmed (every
 column but the outcome while none is), its missing share and its median, on the exploration rows
@@ -22,12 +24,96 @@ from logos_data.cleaning import Cleaning
 from logos_data.objects import Column, Multiverse
 from logos_data.params import Params
 from logos_data.rebuild import recipe_sha256
-from logos_data.steps import apply_recipe
+from logos_data.steps import CATALOGUE, apply_recipe
+
+#: kinds of finding whose standard treatment code can write out from the finding alone
+PROBLEMS = ("end_code", "missing_word", "exact_duplicates")
+
+
+def _entry(step: Any) -> dict[str, Any]:
+    return {
+        "step": step.id,
+        "kind": step.kind,
+        "step_class": step.step_class,
+        "columns": list(step.columns),
+        "params": dict(step.params),
+    }
+
+
+def _treatment(finding: Any) -> dict[str, Any] | None:
+    """The catalogue's step for a finding left unknown, written from the finding itself: a code
+    or a missing word made missing (its flag kept), exact duplicates dropped. None for others."""
+    stats, columns = finding.statistics or {}, list(finding.columns)
+    if finding.kind == "end_code" and "value" in stats:
+        values = [stats["value"]]
+    elif finding.kind == "missing_word" and stats.get("words"):
+        values = list(stats["words"])
+    elif finding.kind == "exact_duplicates" and columns:
+        return {"step": f"branch:{finding.id}", "kind": "drop_duplicates", "step_class": "rows",
+                "columns": columns, "params": {}}  # fmt: skip
+    else:
+        return None
+    return {"step": f"branch:{finding.id}", "kind": "to_missing", "step_class": "value",
+            "columns": columns[:1], "params": {"values": values, "reason": "unknown"}}  # fmt: skip
+
+
+def _learns(kind: str) -> bool:
+    entry = CATALOGUE.get(kind)
+    return bool(entry and entry.learns)
 
 
 def _choices(cleaning: Cleaning) -> list[dict[str, Any]]:
-    """The choices between reasonable recipes. The Working Revision keeps one recipe: none."""
-    return []
+    """The reasonable recipes the record leaves open, each a choice with named options, every
+    option a change of the approved recipe (``drop`` some steps, ``add`` others):
+
+    - each approved step that answers a finding: as approved, or without it; and each step
+      rejected for the same finding or the same columns, instead of it;
+    - each finding still unknown whose standard treatment code can write (a code or a missing
+      word made missing, exact duplicates dropped) and that no approved step answers: kept as
+      it is, or treated.
+
+    A step that learns from the data never enters a recipe, so it is no option here."""
+    steps = cleaning.steps()
+    approved = [s for s in steps if s.state == "approved"]
+    rejected = [s for s in steps if s.state == "rejected" and not _learns(s.kind)]
+    choices: list[dict[str, Any]] = []
+    for s in approved:
+        options: dict[str, dict[str, Any]] = {
+            "as approved": {"drop": [], "add": []},
+            "without it": {"drop": [s.id], "add": []},
+        }
+        for r in rejected:
+            if set(r.findings) & set(s.findings) or set(r.columns) == set(s.columns):
+                options[f"{r.kind} instead ({r.id})"] = {"drop": [s.id], "add": [_entry(r)]}
+        choices.append({"finding": (s.findings or [s.id])[0], "step": s.id, "options": options})
+    answered = {f for s in approved for f in s.findings}
+    for f in cleaning.findings():
+        if f.status != "unknown" or f.kind not in PROBLEMS or f.id in answered:
+            continue
+        if set(f.columns) & set(cleaning.protected):
+            continue
+        treated = _treatment(f)
+        if treated is not None:
+            choices.append(
+                {
+                    "finding": f.id,
+                    "step": None,
+                    "options": {
+                        "kept": {"drop": [], "add": []},
+                        treated["kind"]: {"drop": [], "add": [treated]},
+                    },
+                }
+            )
+    return choices
+
+
+def _recipe(base: list[dict[str, Any]], picked: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The approved recipe with each picked option applied: its steps dropped, its steps added
+    at the end, in the order of the choices."""
+    dropped = {d for option in picked for d in option["drop"]}
+    return [e for e in base if e["step"] not in dropped] + [
+        a for option in picked for a in option["add"]
+    ]
 
 
 def _columns(cleaning: Cleaning) -> tuple[list[str], bool]:
@@ -118,8 +204,11 @@ def multiverse(cleaning: Cleaning, cap: int | None = None) -> Multiverse:
     combinations = math.prod(len(c["options"]) for c in choices)
     columns, confirmed = _columns(cleaning)
     universes: list[dict[str, Any]] = []
+    base = cleaning.recipe()
     for picked in itertools.islice(itertools.product(*(c["options"] for c in choices)), cap):
-        recipe = cleaning.recipe()
+        recipe = _recipe(
+            base, [c["options"][name] for c, name in zip(choices, picked, strict=True)]
+        )
         frame = apply_recipe(cleaning.frame, recipe, cleaning.protected)
         frame = cleaning.exploration(frame)
         frame = frame.drop(columns=[o for o in cleaning.protected if o in frame.columns])
@@ -147,3 +236,41 @@ def multiverse(cleaning: Cleaning, cap: int | None = None) -> Multiverse:
         based_on=[cleaning.version.id],
     )
     return cleaning._append(made)  # type: ignore[return-value]
+
+
+# ---- the options of one finding, side by side --------------------------------------------------
+
+
+SHOWN_KEYS = ("kind", "columns", "params")
+
+
+def treatment_options(cleaning: Cleaning, finding_id: str) -> list[dict[str, Any]]:
+    """What can be done about one finding, measured before anyone decides: keeping it as it is,
+    and the standard treatment the catalogue offers for its kind (a code or a missing word made
+    missing, its flag kept so nothing is lost; exact duplicates dropped), each with its effect
+    on the exploration rows (rows and cells changed, the finding's columns before and after).
+    The outcome is never read. A kind with no standard treatment has only "keep": a step for it
+    is written as code (``data_propose_code_step``)."""
+    from logos_data.impact import frame_change, summary
+
+    finding = cleaning.finding(finding_id)
+    base = cleaning.exploration(
+        apply_recipe(cleaning.frame, cleaning.recipe(), cleaning.protected)
+    ).drop(columns=[o for o in cleaning.protected if o in cleaning.frame.columns])
+    columns = [c for c in finding.columns if c in base.columns]
+    treated = _treatment(finding)
+    steps: list[tuple[str, dict[str, Any] | None]] = [("keep", None)]
+    if treated is not None:
+        steps.append((treated["kind"], treated))
+    out = []
+    for name, step in steps:
+        after = base if step is None else apply_recipe(base, [step], cleaning.protected)
+        out.append(
+            {
+                "option": name,
+                "step": None if step is None else {k: step[k] for k in SHOWN_KEYS},
+                "change": frame_change(base, after, cleaning.protected),
+                "columns": {c: summary(after[c], cleaning.p.min_cell) for c in columns[:4]},
+            }
+        )
+    return out

@@ -222,10 +222,35 @@ def test_an_agent_cleaning_step_whose_evidence_read_the_outcome_is_refused(tmp_p
     assert clean.state == "proposed"
 
 
-def test_the_multiverse_with_no_branch_is_one_universe_and_no_limitation(tmp_path):
+def test_an_unknown_code_is_a_branch_and_the_numbers_it_moves_are_a_limitation(tmp_path):
+    """999 in pdays left unknown: kept, or made missing. The two universes disagree on the
+    median and the missing share of pdays, and that disagreement is the limitation."""
     record, version = checked_bank(tmp_path)
-    made = multiverse(Cleaning(record, version))
-    assert made.combinations == 1 and len(made.universes) == 1 and made.limitations == []
+    cleaning = Cleaning(record, version)
+    made = multiverse(cleaning)
+    (pdays,) = [c for c in made.choices if c["options"].get("to_missing", {}).get("add", [{}])[0]
+                .get("columns") == ["pdays"]]  # fmt: skip
+    assert set(pdays["options"]) == {"kept", "to_missing"}
+    assert made.combinations == len(made.universes) >= 2
+    moved = [x for x in made.limitations if x.get("column") == "pdays"]
+    assert moved, made.limitations
+
+
+def test_an_approved_step_is_weighed_against_leaving_it_out_and_its_rejected_rival(tmp_path):
+    record, version = checked_bank(tmp_path)
+    cleaning = Cleaning(record, version)
+    code = next(f for f in cleaning.findings() if f.kind == "end_code" and f.columns == ["pdays"])
+    code = cleaning.classify(code.id, "error", "the codebook says 999 is never contacted", "a")
+    kept = cleaning.propose("to_missing", ["pdays"], {"values": [999], "reason": "not_applicable"},
+                            findings=[code.id], reason="never contacted", by="agent:a")  # fmt: skip
+    rival = cleaning.propose("clip", ["pdays"], {"upper": 30}, findings=[code.id],
+                             reason="cap the code", by="agent:a")  # fmt: skip
+    cleaning.approve(kept.id, "ana", "the codebook")
+    cleaning.reject(rival.id, "ana", "a clip keeps a false number")
+    made = multiverse(cleaning)
+    (choice,) = [c for c in made.choices if c["step"] == kept.id]
+    assert set(choice["options"]) == {"as approved", "without it", f"clip instead ({rival.id})"}
+    assert {tuple(u["steps"]) for u in made.universes} >= {(kept.id,), (rival.id,), ()}
 
 
 def test_constraints_of_features_name_the_feature(tmp_path):

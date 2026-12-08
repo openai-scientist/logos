@@ -169,9 +169,9 @@ def _treat(cleaning: Cleaning, steps: list[dict[str, Any]]) -> list[dict[str, An
     unknown = [f for f in _problems(cleaning) if f.status == "unknown"]
     items = [
         _item(
-            f"error {f.kind} on {', '.join(f.columns[:4])} has no step: propose the step that "
-            "keeps the most information (Skill cleaning-decisions), with its preview",
-            "data_propose_step",
+            f"error {f.kind} on {', '.join(f.columns[:4])} has no step: weigh the options side "
+            "by side, ask the researcher, then propose the chosen one (Skill cleaning-decisions)",
+            "data_treatment_options, ask_researcher, data_propose_step",
             finding=f.id,
         )
         for f in errors
