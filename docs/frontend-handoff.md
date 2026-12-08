@@ -69,6 +69,33 @@ Errors: 503 `FORMULATOR_OFF` when the explorer is not configured, or no model is
 `NOT_SEALED` or `DATA_REFUSED` when the table cannot be read yet (for example the outcome is not
 declared). After the seal each ask is one look at the outcome in the study record.
 
+### Threads: keep the questions and ask follow-ups
+
+All under `.../data/threads`; read routes need project read access, mutations need write access and
+CSRF. A thread is one line of exploration; a step is one question and its answer. A step may have a
+`parent_step_id`: the question is then asked as a follow-up on that step's answer, and several steps
+may share one parent (branches). A step without a parent is asked of the Workspace's table.
+
+| Route | Answer |
+|---|---|
+| `GET /threads` | `[Thread]`, newest first |
+| `POST /threads` `{title?: string<=200}` | `Thread` (201); the title defaults to `Thread N` |
+| `GET /threads/{thread_id}` | `{thread: Thread, steps: [Step]}`, steps oldest first |
+| `PATCH /threads/{thread_id}` `{title}` | `Thread` |
+| `DELETE /threads/{thread_id}` | 204; its steps go with it |
+| `POST /threads/{thread_id}/ask` `{question: 1..4000, parent_step_id?: uuid}` | `Step` (201) |
+
+`Thread` = `{id, title, created_at, created_by, step_count, last_step_at | null}`.
+`Step` = `{id, thread_id, parent_step_id | null, question, status, message | null, code | null,
+rows (<=200), row_count | null, columns, chart | null, refined_goal | null, part, rows_read,
+with_outcome, label, df_version | null, created_at, created_by}`, with the meaning of the fields of
+`/ask` above. An explorer failure or timeout is still a stored step (HTTP 201) with `status`
+`error` and a short `message`; it cannot be followed up (409 `PARENT_NOT_ANSWERED`). A thread or step
+that is not in the Workspace of the path is 404. Each ask, a follow-up too, reads the table again
+under the seal's rules, so after the seal it is one more look at the outcome. Errors as for `/ask`
+(503 `FORMULATOR_OFF`, 409 `NOT_SEALED` / `DATA_REFUSED`). The model's key and Data Formulator's
+dialog (kept only to ask follow-ups) are never returned. `POST /ask` stays as it is, stateless.
+
 ## Frontend defects, not fixed here
 
 - It never calls the research package, report or export routes.

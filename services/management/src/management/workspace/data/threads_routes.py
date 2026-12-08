@@ -1,0 +1,156 @@
+"""The routes of the exploration threads of a data Workspace (see ``threads``): create, list,
+read, rename and delete a thread, and ask a question in it, new or as a follow-up on a step.
+The model's key and Data Formulator's dialog never leave. A person outside the project gets the
+same refusal as on the other routes of the project."""
+
+from __future__ import annotations
+
+from typing import Any
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, Request, Response
+from pydantic import BaseModel, Field
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from management.core.errors import APIError
+from management.core.responses import ApiResponse, ok
+from management.core.sessions import Principal, require_active_csrf, require_active_principal
+from management.db.session import get_db
+from management.workspace.data import formulator, threads
+from management.workspace.data.lifecycle import opening
+from management.workspace.data.routes import _data_workspace, _run
+
+#: Mounted under the Workspace router's ``/projects``.
+router = APIRouter(
+    prefix="/{project_id}/workspaces/{workspace_id}/data/threads",
+    tags=["workspace data threads"],
+)
+
+
+class ThreadCreate(BaseModel):
+    title: str | None = Field(default=None, max_length=200)
+
+
+class ThreadRename(BaseModel):
+    title: str = Field(min_length=1, max_length=200)
+
+
+class ThreadAsk(BaseModel):
+    question: str = Field(min_length=1, max_length=4000)
+    parent_step_id: UUID | None = None
+
+
+@router.get("", response_model=ApiResponse[list[dict[str, Any]]])
+async def list_threads(
+    project_id: UUID,
+    workspace_id: UUID,
+    principal: Principal = Depends(require_active_principal),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[list[dict[str, Any]]]:
+    """The threads of the Workspace, newest first."""
+    workspace = await _data_workspace(db, principal, project_id, workspace_id, write=False)
+    return ok(await threads.threads(db, workspace.id))
+
+
+@router.post("", status_code=201, response_model=ApiResponse[dict[str, Any]])
+async def create_thread(
+    project_id: UUID,
+    workspace_id: UUID,
+    body: ThreadCreate,
+    principal: Principal = Depends(require_active_csrf),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[dict[str, Any]]:
+    """A new thread; its title is "Thread N" when none is given."""
+    workspace = await _data_workspace(db, principal, project_id, workspace_id, write=True)
+    thread = await threads.create(db, workspace.id, body.title, principal.user.id)
+    await db.commit()
+    return ok(await threads.item_of(db, thread))
+
+
+@router.get("/{thread_id}", response_model=ApiResponse[dict[str, Any]])
+async def read_thread(
+    project_id: UUID,
+    workspace_id: UUID,
+    thread_id: UUID,
+    principal: Principal = Depends(require_active_principal),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[dict[str, Any]]:
+    """The thread and its steps, oldest first."""
+    workspace = await _data_workspace(db, principal, project_id, workspace_id, write=False)
+    thread = await threads.thread_of(db, workspace.id, thread_id)
+    return ok(
+        {
+            "thread": await threads.item_of(db, thread),
+            "steps": [threads.step_item(s) for s in await threads.steps(db, thread.id)],
+        }
+    )
+
+
+@router.patch("/{thread_id}", response_model=ApiResponse[dict[str, Any]])
+async def rename_thread(
+    project_id: UUID,
+    workspace_id: UUID,
+    thread_id: UUID,
+    body: ThreadRename,
+    principal: Principal = Depends(require_active_csrf),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[dict[str, Any]]:
+    workspace = await _data_workspace(db, principal, project_id, workspace_id, write=True)
+    thread = await threads.thread_of(db, workspace.id, thread_id)
+    title = body.title.strip()
+    if not title:
+        raise APIError(422, "VALIDATION_ERROR", "A title is required")
+    thread.title = title
+    await db.commit()
+    return ok(await threads.item_of(db, thread))
+
+
+@router.delete("/{thread_id}", status_code=204)
+async def delete_thread(
+    project_id: UUID,
+    workspace_id: UUID,
+    thread_id: UUID,
+    principal: Principal = Depends(require_active_csrf),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> Response:
+    """Remove the thread and its steps."""
+    workspace = await _data_workspace(db, principal, project_id, workspace_id, write=True)
+    thread = await threads.thread_of(db, workspace.id, thread_id)
+    await threads.delete_thread(db, thread)
+    await db.commit()
+    return Response(status_code=204)
+
+
+@router.post("/{thread_id}/ask", status_code=201, response_model=ApiResponse[dict[str, Any]])
+async def ask_in_thread(
+    project_id: UUID,
+    workspace_id: UUID,
+    thread_id: UUID,
+    body: ThreadAsk,
+    request: Request,
+    principal: Principal = Depends(require_active_csrf),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[dict[str, Any]]:
+    """Ask Data Formulator in the thread; with ``parent_step_id`` the question follows up on that
+    step's answer. The Workspace's table is read again under the seal's rules (a Look after the
+    seal). A failed or timed-out call is a stored step with status "error". 409 DATA_REFUSED or
+    NOT_SEALED when the table is not readable yet; 503 FORMULATOR_OFF."""
+    workspace = await _data_workspace(db, principal, project_id, workspace_id, write=True)
+    thread = await threads.thread_of(db, workspace.id, thread_id)
+    parent = None
+    if body.parent_step_id is not None:
+        parent = await threads.parent_of(db, thread, body.parent_step_id)
+    unsealed = await opening(db, workspace) is not None
+    await db.commit()
+    if not request.app.state.settings.explorer_url:
+        raise APIError(503, "FORMULATOR_OFF", "Data Formulator is not available on this server.")
+    model = await formulator.model(db, request.app.state)
+    read = await _run(
+        request, workspace, principal, lambda r: formulator.table(r, allow_unsealed=unsealed)
+    )
+    before = None if parent is None else (parent.dialog, parent.rows or [])
+    answer = await formulator.ask(request.app.state, model, read, body.question, before)
+    step = threads.keep(thread, answer, body.question, parent, principal.user.id)
+    db.add(step)
+    await db.commit()
+    return ok(threads.step_item(step))

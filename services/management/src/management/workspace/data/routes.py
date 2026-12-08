@@ -689,7 +689,9 @@ async def ask_formulator(
     read = await _run(
         request, workspace, principal, lambda r: formulator.table(r, allow_unsealed=unsealed)
     )
-    return ok(await formulator.ask(request.app.state, model, read, body.question))
+    answer = await formulator.ask(request.app.state, model, read, body.question)
+    answer.pop("dialog", None)  # Data Formulator's conversation never leaves the server
+    return ok(answer)
 
 
 # ---- phase 8: the handoff --------------------------------------------------------------------

@@ -112,9 +112,21 @@ async def model(db, app_state) -> Model:
     return Model(stage.base_url, str(key), stage.model)
 
 
-async def ask(app_state, model: Model, read: Table, question: str) -> dict[str, Any]:
-    """The explorer's answer to ``question`` over ``read``: status, code, rows, chart. A failed
-    or timed-out call is an answer with status "error", not an exception."""
+#: The rows of a parent's answer Data Formulator is shown as a sample in a follow-up.
+SAMPLE_ROWS = 10
+
+
+async def ask(
+    app_state,
+    model: Model,
+    read: Table,
+    question: str,
+    parent: tuple[list[dict[str, Any]], list[dict[str, Any]]] | None = None,
+) -> dict[str, Any]:
+    """The explorer's answer to ``question`` over ``read``: status, code, rows, chart and the
+    agent's ``dialog`` (to be kept server-side, never returned). A failed or timed-out call is an
+    answer with status "error", not an exception. ``parent`` is a follow-up: the parent answer's
+    dialog and its result rows (the explorer re-runs the parent's script over ``read``)."""
     settings = app_state.settings
     request = {
         "table": base64.b64encode(read.parquet).decode(),
@@ -124,6 +136,9 @@ async def ask(app_state, model: Model, read: Table, question: str) -> dict[str, 
         "lease": model.api_key,
         "model": model.model,
     }
+    if parent is not None:
+        request["dialog"] = parent[0]
+        request["data_sample"] = list(parent[1])[:SAMPLE_ROWS]
     answer: dict[str, Any] | None = None
     message = "Data Formulator could not be reached."
     try:
@@ -162,5 +177,6 @@ async def ask(app_state, model: Model, read: Table, question: str) -> dict[str, 
         "chart": answer.get("chart"),
         "refined_goal": answer.get("refined_goal"),
         "df_version": answer.get("df_version"),
+        "dialog": answer.get("dialog") or None,
         **shown,
     }

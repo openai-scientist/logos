@@ -29,6 +29,7 @@ from management.db.session import get_db
 from management.workspace import objects
 from management.workspace.data.lifecycle_routes import router as lifecycle_router
 from management.workspace.data.routes import router as data_router
+from management.workspace.data.threads_routes import router as threads_router
 from management.workspace.models import (
     AgentSession,
     StudyRecord,
@@ -49,6 +50,7 @@ logger = logging.getLogger("management.workspace")
 
 router = APIRouter(prefix="/projects", tags=["workspaces"])
 router.include_router(data_router)
+router.include_router(threads_router)
 router.include_router(lifecycle_router)
 
 KEEP_ALIVE_SECONDS = 15
