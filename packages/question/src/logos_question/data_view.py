@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 
 from logos_data.context import AGENT, context_of
 from logos_data.dictionary import confirmed_roles, roles_of
-from logos_data.objects import Column, DatasetVersion, Look, Pattern
+from logos_data.objects import Column, DatasetVersion, Look, Pattern, Seal, TimingAnswer
 from logos_data.record import StudyRecord
 from logos_question.objects import Decision
 
@@ -47,6 +47,13 @@ class DataView:
     #: The level the data stage's clean version reaches (exploration, analysis, confirmation),
     #: None while it has no clean version: the platform reads it from the data stage's handoff.
     readiness: str | None = None
+    #: The researcher's latest answer per column to "is it known before the outcome?".
+    known_before: dict[str, bool] = field(default_factory=dict)
+    #: The distinct values the data stage counted per column (none for the outcome before the seal).
+    distinct: dict[str, int] = field(default_factory=dict)
+    #: The rows of the data, and those set aside unseen for confirmation; None with no seal.
+    rows: int | None = None
+    confirmation_rows: int | None = None
 
     @property
     def domain_known(self) -> bool:
@@ -83,6 +90,18 @@ def read(record: StudyRecord, readiness: str | None = None) -> DataView:
     by_person = bool(context) and not context.by.startswith(AGENT)  # type: ignore[union-attr]
     if given:
         domain, by_person = given[-1].choice, True  # type: ignore[attr-defined]
+    columns = [
+        c
+        for c in record.items(Column)
+        if version is not None and version in c.based_on  # type: ignore[attr-defined]
+    ]
+    seals = list(record.items(Seal))
+    seal = seals[-1] if seals else None
+    confirm = (
+        seal.confirmation_rows  # type: ignore[attr-defined]
+        if seal is not None and seal.label == "confirmatory"  # type: ignore[attr-defined]
+        else (0 if seal is not None else None)
+    )
     return DataView(
         version=version,
         columns=names,
@@ -94,4 +113,11 @@ def read(record: StudyRecord, readiness: str | None = None) -> DataView:
         looks=tuple(record.items(Look)),  # type: ignore[arg-type]
         candidates=candidates,
         readiness=readiness,
+        known_before={
+            a.column: a.known_before  # type: ignore[attr-defined]
+            for a in record.items(TimingAnswer)
+        },
+        distinct={c.name: c.distinct for c in columns if c.distinct is not None},  # type: ignore[attr-defined]
+        rows=seal.rows if seal is not None else None,  # type: ignore[attr-defined]
+        confirmation_rows=confirm,
     )

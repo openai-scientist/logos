@@ -423,7 +423,7 @@ async def read_handoff(
     """The document the design stage would get now; refused until a person chose one main
     question that holds the hypotheses its family needs."""
     workspace = await _question_workspace(db, principal, project_id, workspace_id, write=False)
-    return ok(await _run(request, workspace, principal, lambda r, d: handoff.handoff(r, d.version)))
+    return ok(await _run(request, workspace, principal, lambda r, d: handoff.handoff(r, data=d)))
 
 
 @router.post("/handoff", status_code=201, response_model=Item)
@@ -439,7 +439,7 @@ async def make_handoff(
     workspace = await _question_workspace(db, principal, project_id, workspace_id, write=True)
 
     def work(record, data):
-        document = handoff.handoff(record, data.version)
+        document = handoff.handoff(record, data=data)
         digest = hashlib.sha256(
             json.dumps(document, sort_keys=True, ensure_ascii=False).encode()
         ).hexdigest()

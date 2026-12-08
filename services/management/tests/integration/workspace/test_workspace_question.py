@@ -216,7 +216,12 @@ async def test_an_effect_question_goes_through_every_phase_to_its_handoff(harnes
 
         critique = await post("/critique")
         assert critique["state"] == "not_independent"  # the critic is the assistant's model
-        assert {e["key"]: e["met"] for e in (await phase("check"))["exit"]}["critique"] is True
+        check = await phase("check")
+        assert {e["key"]: e["met"] for e in check["exit"]}["critique"] is True
+        # nobody said at the data stage whether pdays is known before the outcome
+        items = {i["key"]: i["met"] for i in check["feasibility"][question["id"]]}
+        assert items["time:pdays"] is None and items["columns"] is True
+        assert {e["key"]: e["met"] for e in check["exit"]}["feasible"] is False
 
         await post("/handoff", status=422)  # nobody chose yet
         chosen = await post(f"/questions/{question['id']}/choose", {"reason": "the goal"})
@@ -226,6 +231,12 @@ async def test_an_effect_question_goes_through_every_phase_to_its_handoff(harnes
         handed = await post("/handoff")
         assert handed["document"]["question"]["id"] == chosen["id"]
         assert len(handed["document"]["hypotheses"]) == 1
+        assert handed["document"]["question"]["feasibility"]
+        assert handed["document"]["hypotheses"][0]["confirm_on"] in (
+            "the same rows",
+            "unseen rows",
+            "new data or a replication",
+        )
         assert (await phase("handoff"))["state"] == "done"
 
         edited = await client.patch(

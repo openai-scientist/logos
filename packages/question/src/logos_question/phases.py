@@ -17,6 +17,7 @@ from logos_question.cards import current as current_cards
 from logos_question.cards import gap_problems
 from logos_question.data_view import DataView
 from logos_question.families import HYPOTHESES
+from logos_question.feasibility import feasibility, feasible
 from logos_question.objects import (
     Critique,
     Decision,
@@ -82,7 +83,11 @@ EXITS: dict[str, tuple[tuple[str, str], ...]] = {
     ),
     "hypotheses": (("standing", "every question holds the hypotheses its family allows"),),
     "check": (
-        ("feasible", "every candidate question can be answered on the data"),
+        (
+            "feasible",
+            "every candidate question can be answered on the data: its columns, their time "
+            "order, its groups and, for a hypothesis stated after looking, unseen rows",
+        ),
         ("critique", "the independent critique is done, or no independent model is set"),
     ),
     "handoff": (
@@ -196,6 +201,7 @@ def _rows(
         data is None or data.version is None or data.domain_known or _stopped(decisions, DOMAIN)
     )
     main = [q for q in questions if q.main and q.chosen_by]
+    checks = {q.id: feasibility(q, hypotheses, data) for q in questions}
     return {
         "frame": (
             {
@@ -238,12 +244,15 @@ def _rows(
         ),
         "check": (
             {
-                "feasible": bool(questions) and not unframed,
+                "feasible": bool(questions)
+                and not unframed
+                and all(feasible(items) for items in checks.values()),
                 "critique": critique in CRITIQUE_DONE,
             },
             critique is not None,
             {
                 "critique": critique,
+                "feasibility": checks,
                 "objections": []
                 if critique_of(record) is None
                 else [

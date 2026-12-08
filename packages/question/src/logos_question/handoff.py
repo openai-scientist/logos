@@ -21,6 +21,8 @@ from jsonschema import Draft202012Validator
 from pydantic import BaseModel, ConfigDict
 
 from logos_data.record import StudyRecord
+from logos_question.data_view import DataView
+from logos_question.feasibility import confirm_on, feasibility
 from logos_question.objects import Decision, Question
 from logos_question.phases import carried, current_hypotheses, latest
 from logos_question.rules import chain_problems, set_problems
@@ -56,6 +58,7 @@ class HandedQuestion(_Strict):
     rivals: list[str]
     measurement_validity: dict[str, str]
     chosen_by: str
+    feasibility: list[dict[str, Any]]
 
 
 class HandedHypothesis(_Strict):
@@ -71,6 +74,7 @@ class HandedHypothesis(_Strict):
     unit: str
     rival: bool
     rival_prediction: str
+    confirm_on: Literal["the same rows", "unseen rows", "new data or a replication"]
     columns: dict[str, list[str]]
     look: Literal["before", "after"]
     looked: list[str]
@@ -123,15 +127,24 @@ def schema_errors(document: dict[str, Any]) -> list[str]:
     return [e.message for e in _VALIDATOR.iter_errors(document)]
 
 
-def _fields(model: type[BaseModel], item: Any) -> dict[str, Any]:
+def _fields(model: type[BaseModel], item: Any, **given: Any) -> dict[str, Any]:
     def plain(value: Any) -> Any:
         return value.model_dump() if isinstance(value, BaseModel) else value
 
-    return {name: plain(getattr(item, name)) for name in model.model_fields}
+    return {
+        name: given[name] if name in given else plain(getattr(item, name))
+        for name in model.model_fields
+    }
 
 
-def handoff(record: StudyRecord, data_version: str | None = None) -> dict[str, Any]:
-    """The handoff document of ``record``; refused until exactly one main question is chosen."""
+def handoff(
+    record: StudyRecord, data_version: str | None = None, data: DataView | None = None
+) -> dict[str, Any]:
+    """The handoff document of ``record``; refused until exactly one main question is chosen.
+    With ``data``, the question carries its feasibility and each hypothesis where it may be
+    confirmed (a hypothesis stated after looking: only on unseen rows or new data)."""
+    if data is not None and data_version is None:
+        data_version = data.version
     questions: list[Question] = latest(list(record.items(Question)))  # type: ignore[arg-type]
     hypotheses = current_hypotheses(record)
     main = [q for q in questions if q.main and q.chosen_by]
@@ -154,8 +167,13 @@ def handoff(record: StudyRecord, data_version: str | None = None) -> dict[str, A
     ]
     document = Handoff(
         data_version=data_version,
-        question=HandedQuestion(**_fields(HandedQuestion, chosen)),
-        hypotheses=[HandedHypothesis(**_fields(HandedHypothesis, h)) for h in mine],
+        question=HandedQuestion(
+            **_fields(HandedQuestion, chosen, feasibility=feasibility(chosen, mine, data))
+        ),
+        hypotheses=[
+            HandedHypothesis(**_fields(HandedHypothesis, h, confirm_on=confirm_on(h, data)))
+            for h in mine
+        ],
         considered=considered,
         requests_back=requests,
         limitations=carried(record),
