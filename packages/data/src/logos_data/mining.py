@@ -42,6 +42,9 @@ class MiningParams(BaseModel):
     k_max: int = Field(6, ge=2)  # the most clusters tried
     sample: int = Field(2000, ge=200)  # rows the clustering fits on (seeded), for its cost
     nulls: int = Field(19, ge=5)  # shuffled tables per null comparison: p >= 1/(nulls+1)
+    # tables for the 95th percentile of parallel analysis: a percentile read from 19 draws sat
+    # too low and kept a noise component in 13 of 100 tables; an eigenvalue costs little
+    component_nulls: int = Field(199, ge=19)
     resamples: int = Field(20, ge=5)  # bootstrap fits for the stability of each cluster
     levels_max: int = Field(30, ge=2)  # most levels of a column a rule or a subgroup reads
     bins: int = Field(4, ge=2)  # quantile bins of a numeric column for rules and subgroups
@@ -199,7 +202,7 @@ def components(
     values, vectors = values[order], vectors[:, order]
     null = np.array(
         [np.sort(np.linalg.eigvalsh(np.corrcoef(_shuffled(x, rng), rowvar=False)))[::-1]
-         for _ in range(p.nulls)]
+         for _ in range(p.component_nulls)]
     )  # fmt: skip
     bar = np.percentile(null, 95, axis=0)
     retained = 0
