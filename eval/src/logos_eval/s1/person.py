@@ -12,6 +12,7 @@ import re
 import unicodedata
 from typing import Any
 
+from logos_eval.s1 import planted
 from logos_eval.s1.key import BenchError
 from logos_eval.s1.mapping import digest
 
@@ -79,6 +80,9 @@ SCRIPT: dict[str, tuple[tuple[str, str, str], ...]] = {
         (r"abalone|x5data", "README.rst", "UCI, target: 7"),
     ),
 }
+
+
+SCRIPT |= planted.scripts()
 
 
 def script_hash() -> str:

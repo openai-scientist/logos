@@ -22,16 +22,22 @@ def sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def load_answers(key_dir: Path = KEY_DIR) -> tuple[dict[str, Any], str]:
-    """(answers, their sha256), only when the file is the one ``FROZEN.md`` names."""
+def frozen_sha256(key_dir: Path) -> str:
+    """The sha256 ``FROZEN.md`` of ``key_dir`` names."""
     frozen = (key_dir / "FROZEN.md").read_text(encoding="utf-8")
     named = re.search(r"sha256 `([0-9a-f]{64})`", frozen)
     if not named:
         raise BenchError(f"{key_dir / 'FROZEN.md'} names no sha256")
+    return named[1]
+
+
+def load_answers(key_dir: Path = KEY_DIR) -> tuple[dict[str, Any], str]:
+    """(answers, their sha256), only when the file is the one ``FROZEN.md`` names."""
+    named = frozen_sha256(key_dir)
     path = key_dir / ANSWERS
     found = sha256(path)
-    if found != named[1]:
-        raise BenchError(f"{path} has sha256 {found}; FROZEN.md froze {named[1]}")
+    if found != named:
+        raise BenchError(f"{path} has sha256 {found}; FROZEN.md froze {named}")
     return json.loads(path.read_text(encoding="utf-8")), found
 
 
