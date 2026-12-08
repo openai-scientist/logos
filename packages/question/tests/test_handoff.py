@@ -65,3 +65,18 @@ def test_a_describe_question_is_handed_with_no_hypothesis():
 
 def test_a_document_that_breaks_the_schema_is_named():
     assert schema_errors({"schema_version": "1.0.0"}) != []
+
+
+def test_an_effect_question_is_not_handed_without_its_hypothesis():
+    from logos_question import data_view, proposals
+    from tests.test_rules import _record
+
+    record = _record()
+    data = data_view.read(record)
+    proposals.new_question(
+        record, data, text="Do work hours lower the GPA?", source="researcher", kind="effect",
+        family="effect", targets={"exposure": ["work_hours"], "outcome": ["gpa"]},
+        proposed_by="person:dat", main=True, chosen_by="person:dat",
+    )  # fmt: skip
+    with pytest.raises(HandoffRefused, match="1 to 3 hypotheses"):
+        handoff(record)

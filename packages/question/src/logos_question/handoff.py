@@ -22,6 +22,7 @@ from pydantic import BaseModel, ConfigDict
 from logos_data.record import StudyRecord
 from logos_question.objects import Decision, Hypothesis, Question
 from logos_question.phases import latest
+from logos_question.rules import set_problems
 
 HANDOFF_VERSION = "1.0.0"
 SCHEMA_ID = f"https://logos.local/schemas/question-handoff/{HANDOFF_VERSION}.json"
@@ -127,6 +128,8 @@ def handoff(record: StudyRecord, data_version: str | None = None) -> dict[str, A
         raise HandoffRefused("a person chooses exactly one main question before the handoff")
     chosen = main[0]
     mine = [h for h in hypotheses if h.question == chosen.id]
+    if problems := set_problems(chosen, hypotheses):
+        raise HandoffRefused("; ".join(problems))
     considered = [
         Considered(id=q.id, kind="question", text=q.text, kept=q is chosen) for q in questions
     ] + [

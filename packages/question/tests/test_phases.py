@@ -3,7 +3,15 @@ import pytest
 from logos_data.objects import PhaseEntered
 from logos_data.record import MemoryRecord
 from logos_question import data_view, phases
-from logos_question.objects import Decision, Gap, Hypothesis, Question, SourceCard
+from logos_question.objects import (
+    Critique,
+    Decision,
+    Gap,
+    Handed,
+    Hypothesis,
+    Question,
+    SourceCard,
+)
 
 
 def _states(record, data=None, **kw):
@@ -37,11 +45,35 @@ def test_nine_phases_start_at_frame():
 
 def test_frame_waits_for_the_goal_and_for_ethics_when_sensitive():
     record = MemoryRecord()
-    assert _exit(record, "frame") == {"goal": False, "domain": True, "ethics": True}
+    assert _exit(record, "frame") == {
+        "goal": False, "domain": True, "sensitive": False, "ethics": True
+    }  # fmt: skip
     record.append(Decision(stop="goal", subject="study", choice="decide a fund", by="person:dat"))
-    assert _exit(record, "frame", sensitive=True)["ethics"] is False
+    record.append(Decision(stop="sensitive", subject="study", choice="yes", by="person:dat"))
+    assert _exit(record, "frame")["ethics"] is False
     record.append(Decision(stop="ethics", subject="study", choice="answered", by="person:dat"))
-    assert _states(record, sensitive=True)["frame"] == "done"
+    assert _states(record)["frame"] == "done"
+
+
+def test_not_knowing_whether_the_study_is_sensitive_asks_the_ethics_checklist():
+    record = MemoryRecord()
+    record.append(Decision(stop="goal", subject="study", choice="learn", by="person:dat"))
+    record.append(
+        Decision(stop="sensitive", subject="study", choice="", known=False, by="person:dat")
+    )
+    assert _exit(record, "frame")["ethics"] is False
+    record.append(Decision(stop="sensitive", subject="study", choice="no", by="person:dat"))
+    assert _states(record)["frame"] == "done"
+
+
+def test_a_critique_is_stale_once_a_question_changes():
+    record = MemoryRecord()
+    record.append(_question("describe", {}, "describe"))
+    record.append(Critique(state="not_independent", reason="missing", on=phases.subjects(record)))
+    assert _exit(record, "check")["critique"] is True
+    record.append(_question("explore", {}, "explore"))
+    assert phases.critique_state(record) == "stale"
+    assert _exit(record, "check")["critique"] is False
 
 
 def test_a_describe_study_skips_theory_threats_and_hypotheses():
@@ -116,8 +148,10 @@ def test_literature_keeps_only_checked_quotes_and_gaps_need_a_person():
 
 def test_handoff_needs_one_chosen_main_question():
     record = MemoryRecord()
-    record.append(_question("describe", {}, "describe", main=True, chosen_by="person:dat"))
-    assert _exit(record, "handoff", handed=True) == {"chosen": True, "handed": True}
+    chosen = record.append(_question("describe", {}, "describe", main=True, chosen_by="person:dat"))
+    assert _exit(record, "handoff") == {"chosen": True, "handed": False}
+    record.append(Handed(question=chosen.id, document_sha256="a" * 64, by="person:dat"))
+    assert _exit(record, "handoff") == {"chosen": True, "handed": True}
 
 
 def test_an_uncertain_domain_holds_frame_until_a_person_decides():

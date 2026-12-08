@@ -13,6 +13,10 @@ from logos_data.context import AGENT, context_of
 from logos_data.dictionary import confirmed_roles, roles_of
 from logos_data.objects import Column, DatasetVersion, Look, Pattern
 from logos_data.record import StudyRecord
+from logos_question.objects import Decision
+
+#: The stop where the researcher gives the domain (``phases.DOMAIN``).
+DOMAIN = "domain"
 
 
 @dataclass(frozen=True)
@@ -40,6 +44,9 @@ class DataView:
     domain_by_person: bool
     looks: tuple[Look, ...] = ()
     candidates: tuple[CandidateQuestion, ...] = field(default=())
+    #: The level the data stage's clean version reaches (exploration, analysis, confirmation),
+    #: None while it has no clean version: the platform reads it from the data stage's handoff.
+    readiness: str | None = None
 
     @property
     def domain_known(self) -> bool:
@@ -50,8 +57,10 @@ class DataView:
         return [look.id for look in self.looks if columns & set(look.columns)]
 
 
-def read(record: StudyRecord) -> DataView:
-    """The data view of the latest data version of ``record``."""
+def read(record: StudyRecord, readiness: str | None = None) -> DataView:
+    """The data view of the latest data version of ``record``. A domain the researcher gave at
+    this stage's own stop (``Decision`` ``domain``, known) stands as a domain a person confirmed:
+    the data stage is not asked again."""
     versions = list(record.items(DatasetVersion))
     version = versions[-1].id if versions else None
     names = frozenset(
@@ -65,14 +74,24 @@ def read(record: StudyRecord) -> DataView:
         for p in record.items(Pattern)
         if p.question  # type: ignore[attr-defined]
     )
+    given = [
+        d
+        for d in record.items(Decision)
+        if d.stop == DOMAIN and d.known and d.choice.strip()  # type: ignore[attr-defined]
+    ]
+    domain = context.domain if context else None
+    by_person = bool(context) and not context.by.startswith(AGENT)  # type: ignore[union-attr]
+    if given:
+        domain, by_person = given[-1].choice, True  # type: ignore[attr-defined]
     return DataView(
         version=version,
         columns=names,
         roles=roles_of(record, version) if version else {},
         confirmed=confirmed_roles(record, version) if version else {},
-        domain=context.domain if context else None,
+        domain=domain,
         certainty=context.certainty if context else None,
-        domain_by_person=bool(context) and not context.by.startswith(AGENT),  # type: ignore[union-attr]
+        domain_by_person=by_person,
         looks=tuple(record.items(Look)),  # type: ignore[arg-type]
         candidates=candidates,
+        readiness=readiness,
     )

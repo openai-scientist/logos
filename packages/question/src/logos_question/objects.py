@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from logos_data.objects import KINDS, Stored
 from logos_question.families import Claim, Family
@@ -113,5 +113,45 @@ class QuestionPhaseEntered(Stored):
     number: int
 
 
-for _cls in (Question, Hypothesis, Decision, SourceCard, Gap, QuestionPhaseEntered):
+class Objection(BaseModel):
+    """One objection of the critique: what it is about (a question or a hypothesis id) and why."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    subject: str = Field(min_length=1)
+    text: str = Field(min_length=1)
+
+
+class Critique(Stored):
+    """The independent critique of the questions and hypotheses in ``on`` (their ids when it
+    ran): ``done`` by a model other than the assistant's, or ``not_independent`` (no critic model,
+    or the assistant's own) with its ``reason``. It changes nothing: the researcher decides on each
+    objection. Once a question or a hypothesis changes, ``on`` no longer matches and it is stale."""
+
+    state: Literal["done", "not_independent"]
+    model: str | None = None
+    reason: str = ""
+    on: list[str]
+    objections: list[Objection] = []
+    text: str = ""
+
+
+class Handed(Stored):
+    """The stage handed the chosen ``question`` to the design stage: the document's sha256."""
+
+    question: str = Field(min_length=1)
+    document_sha256: str = Field(min_length=64, max_length=64)
+    by: str = Field(min_length=1)
+
+
+for _cls in (
+    Question,
+    Hypothesis,
+    Decision,
+    SourceCard,
+    Gap,
+    QuestionPhaseEntered,
+    Critique,
+    Handed,
+):
     KINDS.setdefault(_cls.__name__, _cls)

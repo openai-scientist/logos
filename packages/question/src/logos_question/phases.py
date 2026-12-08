@@ -17,8 +17,10 @@ from logos_question.cards import gap_problems
 from logos_question.data_view import DataView
 from logos_question.families import HYPOTHESES
 from logos_question.objects import (
+    Critique,
     Decision,
     Gap,
+    Handed,
     Hypothesis,
     Question,
     QuestionPhaseEntered,
@@ -49,10 +51,15 @@ GOALS: dict[str, str] = {
 }
 #: The stops where a person decides, as ``Decision.stop`` reads them.
 GOAL, DOMAIN, ETHICS, GAP, THEORY, RIVALS = "goal", "domain", "ethics", "gap", "theory", "rivals"
+#: The stop where the researcher says whether the study touches sensitive data or a vulnerable
+#: group: ``choice`` "yes" or "no"; "Tôi không biết" (``known`` False) counts as yes, so the
+#: ethics checklist is asked rather than skipped.
+SENSITIVE = "sensitive"
 EXITS: dict[str, tuple[tuple[str, str], ...]] = {
     "frame": (
         ("goal", "the researcher said what the answer is for"),
         ("domain", "the domain is known, confirmed by a person, or there is no data"),
+        ("sensitive", "the researcher said whether the study touches sensitive data"),
         ("ethics", "the ethics checklist is answered, when the study touches sensitive data"),
     ),
     "question": (
@@ -105,11 +112,48 @@ def _stopped(decisions: list[Decision], stop: str) -> bool:
     return any(d.stop == stop for d in decisions)
 
 
+def sensitive_of(record: StudyRecord) -> bool | None:
+    """Whether the study touches sensitive data, as the researcher last said; None when not
+    asked yet. Not knowing counts as yes."""
+    said = [d for d in record.items(Decision) if d.stop == SENSITIVE]  # type: ignore[attr-defined]
+    if not said:
+        return None
+    last = said[-1]
+    return not last.known or last.choice.strip().lower() != "no"  # type: ignore[attr-defined]
+
+
+def critique_of(record: StudyRecord) -> Critique | None:
+    """The latest critique, None when none ran."""
+    found = list(record.items(Critique))
+    return found[-1] if found else None  # type: ignore[return-value]
+
+
+def subjects(record: StudyRecord) -> list[str]:
+    """The ids a critique reads: the latest questions and hypotheses."""
+    items = latest(list(record.items(Question))) + latest(list(record.items(Hypothesis)))
+    return sorted(i.id for i in items)  # type: ignore[attr-defined]
+
+
+def critique_state(record: StudyRecord) -> str | None:
+    """``done``, ``not_independent``, ``stale`` (a question or hypothesis changed since) or None."""
+    found = critique_of(record)
+    if found is None:
+        return None
+    return found.state if sorted(found.on) == subjects(record) else "stale"
+
+
+def handed_of(record: StudyRecord) -> Handed | None:
+    """The handoff of the current main question, None when it was not handed (or changed since)."""
+    main = [q for q in latest(list(record.items(Question))) if q.main and q.chosen_by]  # type: ignore[attr-defined]
+    found = [h for h in record.items(Handed) if main and h.question == main[0].id]  # type: ignore[attr-defined]
+    return found[-1] if found else None  # type: ignore[return-value]
+
+
 def _rows(
     record: StudyRecord,
     data: DataView | None,
     *,
-    sensitive: bool,
+    sensitive: bool | None,
     critique: str | None,
     handed: bool,
 ) -> dict[str, tuple[dict[str, bool], bool, dict[str, Any]]]:
@@ -137,10 +181,11 @@ def _rows(
             {
                 "goal": _stopped(decisions, GOAL),
                 "domain": domain,
+                "sensitive": sensitive is not None,
                 "ethics": not sensitive or _stopped(decisions, ETHICS),
             },
             True,
-            {"decisions": len(decisions)},
+            {"decisions": len(decisions), "sensitive": sensitive},
         ),
         "question": (
             {"candidates": bool(questions), "framed": bool(questions) and not unframed},
@@ -177,7 +222,15 @@ def _rows(
                 "critique": critique in CRITIQUE_DONE,
             },
             critique is not None,
-            {"critique": critique},
+            {
+                "critique": critique,
+                "objections": []
+                if critique_of(record) is None
+                else [
+                    o.model_dump()
+                    for o in critique_of(record).objections  # type: ignore[union-attr]
+                ],
+            },
         ),
         "handoff": (
             {"chosen": len(main) == 1, "handed": handed},
@@ -191,19 +244,18 @@ def _state(done: bool, started: bool) -> str:
     return "done" if done else ("in_progress" if started else "not_started")
 
 
-def progress(
-    record: StudyRecord,
-    data: DataView | None,
-    *,
-    sensitive: bool = False,
-    critique: str | None = None,
-    handed: bool = False,
-) -> list[dict[str, Any]]:
+def progress(record: StudyRecord, data: DataView | None) -> list[dict[str, Any]]:
     """The nine phases, each with its goal, its exit conditions, its state, whether it is the
-    current phase and the counts it rests on. ``sensitive``: the study touches sensitive columns
-    or a vulnerable group; ``critique``: the state of the independent critique; ``handed``: the
-    platform handed the chosen question to the design stage."""
-    rows = _rows(record, data, sensitive=sensitive, critique=critique, handed=handed)
+    current phase and the counts it rests on. Everything is read from the record: whether the
+    study is sensitive (the researcher's answer), the state of the independent critique, and
+    whether the chosen question was handed to the design stage."""
+    rows = _rows(
+        record,
+        data,
+        sensitive=sensitive_of(record),
+        critique=critique_state(record),
+        handed=handed_of(record) is not None,
+    )
     questions: list[Question] = latest(list(record.items(Question)))  # type: ignore[arg-type]
     need_hypotheses = any(HYPOTHESES[q.family][1] > 0 for q in questions)
     now = current_phase(record)

@@ -33,6 +33,8 @@ def ceiling(
 ) -> tuple[str, list[str]]:
     """The ceiling of a question of ``family`` and why it is not higher."""
     claim, why = CEILING[family], []
+    if readiness is None and data is not None:
+        readiness = data.readiness
     if family == "effect":
         if randomised or dag_reviewed:
             claim = "causal"
