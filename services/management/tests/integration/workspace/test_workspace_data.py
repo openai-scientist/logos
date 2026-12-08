@@ -12,7 +12,7 @@ from sqlalchemy import select
 
 from management.audit.chain import verify_chain
 from management.workspace.data.jobs import jobs_of
-from management.workspace.models import StudyRecord
+from management.workspace.models import AgentSession, StudyRecord
 from management.workspace.record import _sha256, record_content
 from tests.helpers.datasets import upload_dataset
 from tests.helpers.harness import Harness
@@ -402,6 +402,52 @@ async def test_a_step_the_agent_approves_is_in_the_published_version(harness: Ha
     _, without = build_from_table(intake, [], "y")
     output = published.json()["data"]["output_sha256"]
     assert output == with_step["output_sha256"] != without["output_sha256"]
+
+
+async def test_a_turn_never_ends_with_a_step_proposed_and_not_asked(harness: Harness):
+    """The agent proposes a step and answers without asking: the runtime tells it once to ask, and
+    the turn ends waiting for the researcher on that step."""
+    from agents.testing import ScriptedModel, assistant_message, function_call
+
+    from tests.integration.workspace.helpers import agent_session, turn
+
+    class Asks(ScriptedModel):
+        """Asks for the step the runtime names, when its script has run out."""
+
+        async def stream_response(self, system_instructions, input, *rest, **more):
+            if not self._steps:
+                named = re.search(r"data_approve_step\(step_id=([\w-]+)\)", str(input))
+                if named:
+                    ask = function_call("data_approve_step", {"step_id": named[1]}, call_id="a1")
+                    self.enqueue([ask])
+            async for event in super().stream_response(system_instructions, input, *rest, **more):
+                yield event
+
+    async with harness.client() as client:
+        s = await study(harness, client)
+        harness.app.state.workspace_toolkits = None  # the platform's own tools
+        model = Asks([
+            [function_call("data_propose_step", {
+                "kind": "to_missing", "columns": ["pdays"],
+                "params_json": '{"values": [999], "reason": "not_applicable"}',
+                "reason": "999 is no number of days", "alternative": "flag_value",
+                "why_not": "the codebook says missing"}, call_id="p1")],
+            [assistant_message("đã đề xuất")],
+        ])  # fmt: skip
+        harness.app.state.workspace_models = lambda role: model
+        ws, base = await _checked(harness, client, s)
+        sess = await agent_session(client, s, ws["id"])
+        await turn(harness, client, s, ws["id"], sess["id"])
+        (step,) = (await client.get(f"{base}/steps")).json()["data"]
+        rows = await records(harness, ws["id"])
+    async with harness.factory() as db:
+        waiting = (await db.get(AgentSession, UUID(sess["id"]))).status
+    asked = [r.payload for r in rows if r.kind == "approval.requested"]
+    assert [(a["tool"], a["arguments"]["step_id"]) for a in asked] == [
+        ("data_approve_step", step["id"])
+    ]
+    assert step["state"] == "proposed"  # the researcher decides, nothing applied it
+    assert waiting == "waiting_approval"
 
 
 async def test_the_old_step_routes_are_gone(harness: Harness):

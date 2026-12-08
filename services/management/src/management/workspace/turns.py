@@ -51,6 +51,7 @@ from management.workspace.data.agent import (
     CLAIM_LOWERED,
     agent_toolkit,
     blocked_of,
+    hanging_of,
     phase_of,
     skill_source,
 )
@@ -523,6 +524,7 @@ def build_runtime(
     tools = [read_input_tool(context), *(kit(context) if kit else [])]
     instructions = INSTRUCTIONS
     blocked = None
+    settle = None
     phase = None
     if workspace.kind == "data" and kit is DEFAULT_TOOLKITS["data"]:
         tools += agent_toolkit(context)
@@ -530,6 +532,7 @@ def build_runtime(
         if role != Role.CRITIC:
             actor = Actor("agent", user_id, f"{context.role}:{context.model}")
             phase = phase_of(app_state, workspace.id, actor)
+            settle = hanging_of(app_state, workspace.id, actor)
 
     holder: list[Runtime] = []
     if sandbox is not None:
@@ -556,6 +559,7 @@ def build_runtime(
         session=memory_of(app_state, session.id),
         plan=plan,
         blocked=blocked,
+        settle=settle,
         model_settings=settings_for(app_state, role),
         phase=phase,
     )

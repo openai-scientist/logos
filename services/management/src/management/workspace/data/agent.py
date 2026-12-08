@@ -1500,6 +1500,32 @@ async def phase_inputs(app_state, workspace_id: UUID) -> tuple[bool, str | None]
     return published, None if found is None else found["state"]
 
 
+def hanging_of(app_state, workspace_id: UUID, actor: Actor):
+    """What the model is told when it answered and a step or a feature it proposed has no
+    request for the researcher: to ask for each now. None when nothing is left proposed."""
+
+    async def hanging() -> str | None:
+        jobs = jobs_of(app_state)
+        steps = await jobs.run(app_state, workspace_id, service.steps, actor)
+        features = await jobs.run(app_state, workspace_id, service.features, actor)
+        asks = [
+            f"data_approve_step(step_id={x['id']})" for x in steps if x.get("state") == "proposed"
+        ] + [
+            f"data_approve_feature(feature_id={x['id']})"
+            for x in features
+            if x.get("state") == "proposed"
+        ]
+        if not asks:
+            return None
+        return (
+            "You proposed these and did not ask the researcher to decide them: "
+            + "; ".join(asks)
+            + ". Call each now, so the researcher chooses on a card; do not end the turn before."
+        )
+
+    return hanging
+
+
 def phase_of(app_state, workspace_id: UUID, actor: Actor):
     """The current phase for the agent's instructions (a ``PhaseNow``), read before each model
     call."""
