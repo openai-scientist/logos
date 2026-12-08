@@ -11,7 +11,8 @@ The adapter reads the table of the Workspace's current data version and follows 
 - after the seal (or a Workspace that goes without one): the outcome is read through the gate,
   which gives the exploration rows only and writes a ``Look`` to the study record.
 
-The model is the data agent's (``LOGOS_AGENT_*``); its key is never logged nor answered back.
+The model is the data agent's (``LOGOS_AGENT_*``) when it is set, else the Platform's stage model
+(the admin's model profile in the database); its key is never logged nor answered back.
 """
 
 from __future__ import annotations
@@ -26,8 +27,11 @@ import httpx
 from logos_agent.config import AgentConfig, ConfigError
 from logos_data.cleaning import CleaningError
 from logos_data.seal import SealGate
+from sqlalchemy import select
 
 from management.core.errors import APIError
+from management.infra.secret_box import SecretBoxError
+from management.research.models import CredentialVersion, ModelProfile
 from management.workspace.data import service
 from management.workspace.data.store import WorkspaceRecord
 
@@ -72,17 +76,43 @@ def table(record: WorkspaceRecord, *, allow_unsealed: bool) -> Table:
     return Table(buffer.getvalue(), len(frame), list(frame.columns), part, with_outcome)
 
 
-def model() -> AgentConfig:
-    """The data agent's model; 503 FORMULATOR_OFF when it is not configured."""
+@dataclass(frozen=True)
+class Model:
+    base_url: str
+    api_key: str
+    model: str
+
+
+async def model(db, app_state) -> Model:
+    """The data agent's model from the environment, else the stage model of the database; 503
+    FORMULATOR_OFF when neither is configured."""
     try:
-        return AgentConfig.from_env()
+        env = AgentConfig.from_env()
+        return Model(env.base_url, env.api_key, env.model)
     except ConfigError:
-        raise APIError(
-            503, "FORMULATOR_OFF", "Data Formulator has no model on this server."
-        ) from None
+        pass
+    stage = await db.scalar(
+        select(ModelProfile).where(ModelProfile.scope == "global", ModelProfile.role == "stage")
+    )
+    version = await db.scalar(
+        select(CredentialVersion)
+        .where(CredentialVersion.role == "stage")
+        .order_by(CredentialVersion.version.desc())
+        .limit(1)
+    )
+    box = getattr(app_state, "secret_box", None)
+    key = None
+    if stage is not None and version is not None and version.state != "revoked" and box:
+        try:
+            key = box.open(version.ciphertext).get("api_key")
+        except SecretBoxError:
+            key = None
+    if stage is None or not stage.base_url or not key:
+        raise APIError(503, "FORMULATOR_OFF", "Data Formulator has no model on this server.")
+    return Model(stage.base_url, str(key), stage.model)
 
 
-async def ask(app_state, model: AgentConfig, read: Table, question: str) -> dict[str, Any]:
+async def ask(app_state, model: Model, read: Table, question: str) -> dict[str, Any]:
     """The explorer's answer to ``question`` over ``read``: status, code, rows, chart. A failed
     or timed-out call is an answer with status "error", not an exception."""
     settings = app_state.settings

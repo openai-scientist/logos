@@ -685,7 +685,7 @@ async def ask_formulator(
     await db.commit()
     if not request.app.state.settings.explorer_url:
         raise APIError(503, "FORMULATOR_OFF", "Data Formulator is not available on this server.")
-    model = formulator.model()
+    model = await formulator.model(db, request.app.state)
     read = await _run(
         request, workspace, principal, lambda r: formulator.table(r, allow_unsealed=unsealed)
     )

@@ -119,3 +119,17 @@ async def test_off_without_an_explorer(harness: Harness):
         answer = await client.post(f"{base}/ask", json={"question": "q?"}, headers=s.headers)
     assert answer.status_code == 503
     assert answer.json()["error"]["code"] == "FORMULATOR_OFF"
+
+
+async def test_off_without_a_model_in_the_environment_or_the_database(
+    harness: Harness, monkeypatch
+):
+    for name in ("LOGOS_AGENT_BASE_URL", "LOGOS_AGENT_API_KEY", "LOGOS_AGENT_MODEL"):
+        monkeypatch.delenv(name, raising=False)
+    sent: list[dict] = []
+    _explorer(harness, sent)
+    async with harness.client() as client:
+        s, _ws, base = await _checked_and_sealed(harness, client)
+        answer = await client.post(f"{base}/ask", json={"question": "q?"}, headers=s.headers)
+    assert answer.status_code == 503
+    assert answer.json()["error"]["code"] == "FORMULATOR_OFF" and not sent

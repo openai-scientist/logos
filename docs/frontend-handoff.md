@@ -65,7 +65,7 @@ the phases: the answer is kept nowhere and enters no finding, pattern or handoff
 | `rows_read`, `with_outcome` | How many rows the explorer read, and whether the outcome column was in them. |
 | `label` | `khám phá` when the outcome was read; show it beside the answer. Else `null`. |
 
-Errors: 503 `FORMULATOR_OFF` when the explorer or the model is not configured on the server; 409
+Errors: 503 `FORMULATOR_OFF` when the explorer is not configured, or no model is (the data agent's `LOGOS_AGENT_*`, else the stage model saved by an admin); 409
 `NOT_SEALED` or `DATA_REFUSED` when the table cannot be read yet (for example the outcome is not
 declared). After the seal each ask is one look at the outcome in the study record.
 
