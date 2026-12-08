@@ -1,6 +1,6 @@
 """The data agent's sandbox: the SDK's ``SandboxAgent`` on Docker with the network off.
 
-The sandbox starts with ``features.csv``: the latest data version's readable table without the
+The sandbox starts with ``features.parquet``: the latest data version's readable table without the
 outcome column, so code there cannot read the outcome. ``data_load_outcome`` (``reads_outcome``:
 the runtime refuses it before the seal) adds ``exploration.csv``, the exploration rows with the
 outcome, read through the core's ``SealGate``, which records one ``Look``.
@@ -48,8 +48,10 @@ from logos_agent import (
 )
 from logos_agent import shell as shell_capability
 from logos_data.cleaning import CleaningError
+from logos_data.facts import FACTS
 from logos_data.objects import DatasetVersion, Run
 from logos_data.params import Params
+from logos_data.rebuild import table_bytes
 from logos_data.runs import add_run
 from logos_data.seal import SealGate
 
@@ -60,7 +62,7 @@ from management.workspace.data.store import Actor, WorkspaceRecord, object_id
 
 IMAGE_ENV = "LOGOS_DATA_SANDBOX_IMAGE"
 DEFAULT_IMAGE = "logos-data-sandbox:latest"
-FEATURES = "features.csv"
+FEATURES = "features.parquet"
 EXPLORATION = "exploration.csv"
 UNAVAILABLE = "sandbox_unavailable"
 NO_CODE = "no_code_investigation"
@@ -73,7 +75,7 @@ UNDECLARED = (
 RUN_LOOK = "agent_run"
 INSTRUCTIONS = (
     "Your evidence is code you write. Run python3 with pandas, scikit-learn, scipy, statsmodels, "
-    "ruptures or cleanlab through exec_command, in /workspace. features.csv holds the table "
+    "ruptures or cleanlab through exec_command, in /workspace. features.parquet holds the table "
     "without the outcome; after the seal, data_load_outcome adds exploration.csv (the "
     "exploration rows with the outcome). The sandbox has no network. Your code must print one "
     "JSON object on its last line: cells ({'n': rows, 'mean': ...}) and summary statistics "
@@ -138,6 +140,13 @@ def levels(frame, min_cell: int) -> list[str]:
     return sorted(out)
 
 
+def _features(frame: pd.DataFrame, protected: list[str]) -> tuple[bytes, list[str]]:
+    """The table without any column declared an outcome as parquet, and its levels a result may
+    name: written once per layer 1 and set of outcomes (``FACTS``)."""
+    frame = frame.drop(columns=protected)
+    return table_bytes(frame), levels(frame, Params().min_cell)
+
+
 def features(record: WorkspaceRecord) -> dict[str, Any]:
     """The table the sandbox starts with, without any column declared an outcome; empty with no
     data version. The words a result may hold: the column names and the levels at least
@@ -145,8 +154,12 @@ def features(record: WorkspaceRecord) -> dict[str, Any]:
     if not list(record.items(DatasetVersion)):
         return {"version": None, "files": {}, "columns": [], "declared": True}
     cleaning = service.cleaning(record)
-    frame = cleaning.frame.drop(columns=cleaning.protected)
-    files = {FEATURES: _csv(frame)}
+    table, words = FACTS.of(
+        "sandbox_features",
+        (cleaning.version.tier1_sha256, tuple(sorted(cleaning.protected)), Params().min_cell),
+        lambda: _features(cleaning.frame, list(cleaning.protected)),
+    )
+    files = {FEATURES: table}
     tables = {name: _sha(data) for name, data in files.items()}
     made = [
         run
@@ -159,10 +172,7 @@ def features(record: WorkspaceRecord) -> dict[str, Any]:
         "version": cleaning.version.id,
         "runs": made,
         "files": files,
-        "columns": [
-            *(str(c) for c in cleaning.frame.columns),
-            *levels(frame, Params().min_cell),
-        ],
+        "columns": [*(str(c) for c in cleaning.frame.columns), *words],
         "outcome": cleaning.outcome,
         "declared": cleaning.declared(),
     }

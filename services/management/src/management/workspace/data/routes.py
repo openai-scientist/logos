@@ -30,7 +30,7 @@ from management.workspace.data.agent import SKILL_UPGRADED, skill_entries, skill
 from management.workspace.data.jobs import KNOWN, job_state, jobs_of, refusal
 from management.workspace.data.lifecycle import opening, published_from_recipe
 from management.workspace.data.store import Actor
-from management.workspace.data.tables import TABLE_NAME, ParentUnreadable, parent_table
+from management.workspace.data.tables import TABLE_NAME, ParentUnreadable, cached_parent
 from management.workspace.models import Workspace
 from management.workspace.record import append_record, study_reads, study_writes
 
@@ -188,7 +188,7 @@ async def run_checks(
     store = request.app.state.file_store
     if version.kind != "raw":
         try:
-            data = await parent_table(db, store, version)
+            data = await cached_parent(request.app.state, db, version)
         except ParentUnreadable as error:
             raise APIError(409, "PARENT_UNREADABLE", str(error), reason=error.code) from error
         name = TABLE_NAME

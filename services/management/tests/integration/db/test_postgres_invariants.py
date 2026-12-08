@@ -248,3 +248,45 @@ async def test_the_database_refuses_to_change_audit_evidence(postgres_harness: H
     async with harness.factory() as db:
         report = await verify_chain(db, key=None)
     assert report.intact and report.redacted_rows == 1
+
+
+@pytest.mark.db
+@pytest.mark.asyncio
+async def test_the_study_record_is_only_added_to_and_leaves_with_its_project(
+    postgres_harness: Harness,
+) -> None:
+    from sqlalchemy import func
+
+    from management.projects.removal import delete_project_rows
+    from management.workspace.models import StudyRecord
+    from management.workspace.record import append_record, study_writes
+    from tests.integration.workspace.helpers import study, workspace
+
+    harness = postgres_harness
+    async with harness.client() as client:
+        s = await study(harness, client)
+        ws = await workspace(client, s)
+    workspace_id = UUID(ws["id"])
+    async with study_writes(harness.app.state, workspace_id) as db:
+        await append_record(
+            db, workspace_id, kind="note", payload={"summary": "kept"}, actor_kind="user",
+            actor_user_id=None,
+        )  # fmt: skip
+    mine = StudyRecord.workspace_id == workspace_id
+    for statement in (
+        update(StudyRecord).where(mine).values(kind="forged"),
+        update(StudyRecord).where(mine).values(payload={}),
+        delete(StudyRecord).where(mine),
+    ):
+        async with harness.factory() as db:
+            with pytest.raises(DBAPIError, match="only added to"):
+                await db.execute(statement)
+
+    count = select(func.count()).select_from(StudyRecord).where(mine)
+    async with harness.factory() as db:
+        assert await db.scalar(count) > 0
+        # the removal of the project takes its records with it, and only there may they go
+        await delete_project_rows(db, UUID(s.project["id"]))
+        await db.commit()
+    async with harness.factory() as db:
+        assert await db.scalar(count) == 0

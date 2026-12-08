@@ -40,12 +40,14 @@ from scipy import stats
 
 from logos_data import detectors, leads, structured_text
 from logos_data.cross_rules import cross_rule_candidates
+from logos_data.facts import FACTS
 from logos_data.fdr import benjamini_hochberg
 from logos_data.findings import CLEAR, NEEDS, from_found, make, no_role, skipped
+from logos_data.layers import frame_sha256
 from logos_data.masks import MISSING_WORDS, date_format
 from logos_data.numeric_anomalies import NINES, extreme_values, suspect_codes
 from logos_data.objects import DatasetVersion, Finding
-from logos_data.params import Params, screening_args, screening_table
+from logos_data.params import SUITE_VERSION, Params, screening_args, screening_table
 from logos_data.profile import SEVERAL_UNITS, Profile, View, declared_mask
 from logos_data.screening import cells, completeness, distribution, structure
 from logos_data.seal import NotSealed, SealGate, group_codes, rows_digest, seed_of
@@ -1027,24 +1029,36 @@ def _leakage(
 # ---- the suite ----------------------------------------------------------------------------------
 
 
-def run(
-    profile: Profile,
-    version: DatasetVersion,
-    gate: SealGate,
-    *,
-    positive: str | None = None,
-    p: Params | None = None,
-) -> list[Finding]:
-    """Every check of the suite over the table of ``version``, after its profile. The outcome
-    checks run only when the profile names an outcome; without a seal they are recorded as
-    skipped (``not_sealed``)."""
-    p = p or Params()
+def _table_key(profile: Profile, version: DatasetVersion, p: Params) -> tuple:
+    """What the checks that read no outcome depend on: the table read (its hash: a clean table
+    has its own), the data version the findings are based on, the checks' version, the
+    ``Params`` and the view the profile made of the table (its roles, its outcome kept out, its
+    units)."""
+    view = profile.view
+    return (
+        frame_sha256(view.raw),
+        version.id,
+        SUITE_VERSION,
+        p.model_dump_json(),
+        view.outcome,
+        tuple(sorted(view.roles.items())),
+        tuple(sorted(view.column_roles.items())),
+        tuple(profile.units),
+    )
+
+
+def table_checks(profile: Profile, version: DatasetVersion, p: Params) -> list[Finding]:
+    """The checks of the suite that read no outcome, computed once for the same table, checks'
+    version, ``Params`` and view (``FACTS``): MCD, isolation forest, change points and the rest
+    give the same findings each time."""
+    return list(FACTS.of("table_checks", _table_key(profile, version, p),
+                         lambda: _table_checks(profile, version, p)))  # fmt: skip
+
+
+def _table_checks(profile: Profile, version: DatasetVersion, p: Params) -> list[Finding]:
     view = profile.view
     based_on = [version.id]
-
-    groupings = list(profile.units)
-    found: list[Finding] = list(profile.findings)
-    found += _moved(view, groupings, p, based_on)
+    found: list[Finding] = _moved(view, list(profile.units), p, based_on)
     found += _guarded("end_codes", lambda: _end_codes(view, p, based_on))
     found += _guarded("extreme_values", lambda: _extremes(view, p, based_on))
     found += _guarded("cross_rules", lambda: _cross_rules(view, p, based_on))
@@ -1061,6 +1075,24 @@ def run(
     found += _guarded("change_points", lambda: _change_points(view, p, based_on))
     found += _guarded("careless", lambda: _careless(view, p, based_on))
     found += _structure(view, p, based_on)
+    return found
+
+
+def run(
+    profile: Profile,
+    version: DatasetVersion,
+    gate: SealGate,
+    *,
+    positive: str | None = None,
+    p: Params | None = None,
+) -> list[Finding]:
+    """Every check of the suite over the table of ``version``, after its profile. The outcome
+    checks run only when the profile names an outcome; without a seal they are recorded as
+    skipped (``not_sealed``)."""
+    p = p or Params()
+    view = profile.view
+    based_on = [version.id]
+    found: list[Finding] = [*profile.findings, *table_checks(profile, version, p)]
     if view.outcome is None:
         found += [skipped(c, [], NO_OUTCOME) for c in OUTCOME_CHECKS]
     else:

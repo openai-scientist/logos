@@ -38,9 +38,11 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import contextvars
+import dataclasses
 import hashlib
 import inspect
 import json
+import logging
 import re
 import time
 import uuid
@@ -70,7 +72,8 @@ from agents import (
 from agents.function_schema import function_schema
 from agents.run_config import CallModelData, ModelInputData
 from agents.run_error_handlers import RunErrorHandlerInput, RunErrorHandlerResult
-from agents.sandbox import SandboxAgent
+from agents.sandbox import SandboxAgent, SandboxRunConfig
+from agents.sandbox.runtime_session_manager import SandboxRuntimeSessionManager
 from agents.tool_context import ToolContext
 from agents.tracing import gen_trace_id
 from agents.usage import Usage
@@ -83,6 +86,8 @@ from .ports import Disclosure, Record, Refused, SealState, Withheld
 from .sandbox import SUCCEEDED, Sandbox
 from .skills import SkillSource, index_text, skill_tools
 from .tracing import local_tracing
+
+logger = logging.getLogger("logos_agent.runtime")
 
 REFUSED_UNSEALED = (
     "refused: this tool reads the outcome and the seal is not decided yet; "
@@ -463,6 +468,60 @@ class _Channel:
         self.queue.put_nowait(_END)
 
 
+class LiveSandboxes:
+    """The sandbox session of each turn of this process, by turn id. A turn's session starts at
+    its first run of the SDK and lives through every stop to wait for the researcher (the same
+    turn goes on from its saved state, on another ``Runtime``): it stops only when the turn
+    ends, fails or is cancelled. The SDK is given the live session (``SandboxRunConfig.session``),
+    so it neither starts a new one nor stops this one at the end of a run. ``started`` counts the
+    sessions made (tests)."""
+
+    def __init__(self) -> None:
+        self.held: dict[str, tuple[Any, Any]] = {}  # turn id -> (client, session)
+        self.started = 0
+
+    async def config(self, turn_id: str, sandbox: Sandbox) -> SandboxRunConfig:
+        """The run config of ``turn_id``: the live session of the turn, made the first time."""
+        config = sandbox.run_config
+        if config.session is not None or config.client is None:
+            return config  # a session given by the caller is the caller's to keep
+        held = self.held.get(turn_id)
+        if held is None:
+            # the manifest as the SDK makes it for a session of its own, its files written when
+            # the session starts
+            manifest = SandboxRuntimeSessionManager._process_manifest(
+                list(sandbox.capabilities), sandbox.manifest
+            )
+            session = await config.client.create(manifest=manifest, options=config.options)
+            held = self.held[turn_id] = (config.client, session)
+            self.started += 1
+            await session.start()
+        return dataclasses.replace(config, session=held[1])
+
+    async def close(self, turn_id: str) -> None:
+        """The turn ended: its session stops and is deleted, as the SDK would at the end of a
+        run that owned it."""
+        held = self.held.pop(turn_id, None)
+        if held is None:
+            return
+        client, session = held
+        for step in (
+            session.run_pre_stop_hooks,
+            session.stop,
+            session.shutdown,
+            lambda: client.delete(session),
+            session._aclose_dependencies,
+        ):
+            try:
+                await step()
+            except Exception as exc:  # the next step still runs: the container must go
+                logger.warning("sandbox close failed: %s", type(exc).__name__)
+
+
+#: The live sandboxes of this process.
+LIVE_SANDBOXES = LiveSandboxes()
+
+
 @dataclass
 class _Turn:
     id: str
@@ -693,6 +752,7 @@ class Runtime:
         blocked: Callable[[str], Any] | None = None,
         model_settings: ModelSettings | None = None,
         phase: Callable[[], Any] | None = None,
+        sandboxes: LiveSandboxes | None = None,
     ) -> None:
         self.record = record
         self.seal = seal
@@ -757,6 +817,8 @@ class Runtime:
                 name=name, instructions=instructions_now, tools=guarded, model=model, **settings
             )
             self._sandbox_config = None
+            self._sandbox = None
+            self.sandboxes = sandboxes if sandboxes is not None else LIVE_SANDBOXES
         else:
             self.agent = SandboxAgent(
                 name=name,
@@ -768,6 +830,8 @@ class Runtime:
                 **settings,
             )
             self._sandbox_config = sandbox.run_config
+        self._sandbox = sandbox
+        self.sandboxes = sandboxes if sandboxes is not None else LIVE_SANDBOXES
         self._hooks = _Ledger(self)
         self._traces = local_tracing()
         self._turn: _Turn | None = None
@@ -994,18 +1058,24 @@ class Runtime:
         start: str | RunState[Any],
         max_turns: int,
     ) -> None:
+        keep_sandbox = False
         try:
             await opening()
             # a turn cancelled before its run began never calls the model
             if not turn.cancelled:
                 turn.trace_id = gen_trace_id()
                 self._traces.keep(turn.trace_id)
+                sandbox = (
+                    None
+                    if self._sandbox is None
+                    else await self.sandboxes.config(turn.id, self._sandbox)
+                )
                 config = RunConfig(
                     workflow_name="logos turn",
                     trace_id=turn.trace_id,
                     group_id=turn.id,
                     trace_include_sensitive_data=False,  # a span never holds a tool's data
-                    sandbox=self._sandbox_config,
+                    sandbox=sandbox,
                     call_model_input_filter=self._deliver,
                 )
                 turn.result = Runner.run_streamed(
@@ -1029,9 +1099,13 @@ class Runtime:
                 if turn.result.run_loop_task is not None:
                     await asyncio.gather(turn.result.run_loop_task, return_exceptions=True)
             await self._close(turn)
+            # a turn that waits for the researcher goes on in the same sandbox
+            keep_sandbox = turn.outcome is not None and turn.outcome.state is not None
         except Exception as exc:  # the record itself failed: nothing more can be written
             turn.error = turn.error or exc
         finally:
+            if not keep_sandbox:
+                await self.sandboxes.close(turn.id)
             if turn.trace_id is not None:
                 self._traces.take(turn.trace_id)
             turn.channel.flush()

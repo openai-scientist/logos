@@ -179,7 +179,7 @@ async def test_code_runs_in_docker_without_network_or_outcome_and_no_row_leaves(
             image=image(), network_mode="none"
         )
 
-    head = "import pandas as pd, json; d = pd.read_csv('features.csv'); "
+    head = "import pandas as pd, json; d = pd.read_parquet('features.parquet'); "
     steps = [
         [function_call("exec_command", _py(
             head + "print(json.dumps({'age': {'n': len(d), 'mean': float(d.age.mean())}}))"),
@@ -235,7 +235,7 @@ async def test_code_runs_in_docker_without_network_or_outcome_and_no_row_leaves(
             ("succeeded", "withheld"),
             ("succeeded", "shown"),
         ]
-        assert all(r["image"] == image() and "features.csv" in r["tables"] for r in runs)
+        assert all(r["image"] == image() and "features.parquet" in r["tables"] for r in runs)
         assert runs[-1]["reads_outcome"] and "exploration.csv" in runs[-1]["tables"]
         shells = [r for r in rows_ if r.kind == "tool.finished"
                   and r.payload.get("tool") == "exec_command"]  # fmt: skip

@@ -11,6 +11,7 @@ prints the hashes as JSON."""
 
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import subprocess
@@ -21,7 +22,16 @@ from typing import Any
 
 import pandas as pd
 
-from logos_data.layers import TEXT_SUFFIXES, Ingested, Readable, frame_sha256, read_file, read_text
+from logos_data.facts import FACTS
+from logos_data.layers import (
+    TEXT_SUFFIXES,
+    Ingested,
+    Readable,
+    frame_sha256,
+    read_file,
+    read_text,
+    readable_of,
+)
 from logos_data.objects import DatasetVersion, digest
 from logos_data.record import StudyRecord
 from logos_data.steps import apply_recipe
@@ -53,15 +63,23 @@ def readable_from_bytes(data: bytes, file_name: str, header: bool | None = None)
 
 def tier1(record: StudyRecord, version: DatasetVersion) -> Ingested:
     """Layer 1 of ``version`` read again from its raw bytes, with the header it was read with;
-    refused when its hash differs."""
-    readable = readable_from_bytes(
-        record.raw(version.raw_sha256),
-        str(version.reader_options["file_name"]),
-        version.reader_options.get("header"),
-    )
-    if frame_sha256(readable.frame) != version.tier1_sha256:
-        raise RebuildError("layer 1 read again differs from the data version")
-    return Ingested(version, readable)
+    refused when its hash differs. Read and checked once per raw content and reader
+    (``FACTS``): the key is the hash of the bytes the record holds, not the one recorded."""
+    name = str(version.reader_options["file_name"])
+    header = version.reader_options.get("header")
+    data = record.raw(version.raw_sha256)
+    held = hashlib.sha256(data).hexdigest()
+
+    def read() -> Readable:
+        readable = readable_of(
+            held, Path(name).suffix, header, lambda: readable_from_bytes(data, name, header)
+        )
+        if frame_sha256(readable.frame) != version.tier1_sha256:
+            raise RebuildError("layer 1 read again differs from the data version")
+        return readable
+
+    key = (held, Path(name).suffix.lower(), header, version.tier1_sha256)
+    return Ingested(version, FACTS.of("tier1", key, read))
 
 
 def tier2(frame: pd.DataFrame, recipe: list[dict[str, Any]], outcome: str | None) -> pd.DataFrame:

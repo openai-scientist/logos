@@ -22,6 +22,7 @@ from sqlalchemy import (
     String,
     Text,
     Uuid,
+    event,
     text,
 )
 from sqlalchemy.orm import Mapped, mapped_column
@@ -170,3 +171,31 @@ class StudyRecord(Base):
     actor_label: Mapped[str | None] = mapped_column(String(120))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
     record_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+
+
+# The Study Record is only added to: a kept record of a Workspace (``data.store.Projections``)
+# rests on it. On Postgres a trigger refuses any UPDATE, and any DELETE except inside the removal
+# of a project (``SET LOCAL logos.study_removal = 'on'``, ``projects.removal``).
+REFUSE_CHANGE_SQL = """
+CREATE OR REPLACE FUNCTION study_records_refuse_change() RETURNS trigger AS $$
+BEGIN
+    IF TG_OP = 'DELETE' AND current_setting('logos.study_removal', true) = 'on' THEN
+        RETURN OLD;
+    END IF;
+    RAISE EXCEPTION 'the Study Record is only added to' USING ERRCODE = 'insufficient_privilege';
+END;
+$$ LANGUAGE plpgsql
+"""
+APPEND_ONLY_TRIGGER = (
+    "CREATE TRIGGER study_records_append_only BEFORE UPDATE OR DELETE ON study_records "
+    "FOR EACH ROW EXECUTE FUNCTION study_records_refuse_change()"
+)
+
+
+@event.listens_for(Base.metadata, "after_create")
+def _append_only(target, connection, tables=(), **_kw) -> None:
+    """Install the guard where tables are created without migrations (Postgres tests)."""
+    if connection.dialect.name != "postgresql" or "study_records" not in {t.name for t in tables}:
+        return
+    connection.exec_driver_sql(REFUSE_CHANGE_SQL)
+    connection.exec_driver_sql(APPEND_ONLY_TRIGGER)

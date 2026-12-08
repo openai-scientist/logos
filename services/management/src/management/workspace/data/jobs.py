@@ -38,6 +38,8 @@ from management.workspace.data.store import (
     WorkspaceRecord,
     flush,
     load,
+    projections_of,
+    written,
 )
 from management.workspace.data.tables import ParentUnreadable, cached_parent
 from management.workspace.models import StudyRecord, Workspace
@@ -100,49 +102,60 @@ class DataJobs:
         revision, before this returns. ``revision``: the revision the change starts from, refused
         when it is not the latest. A refusal of the core is raised as is."""
         async with self._lock(workspace_id):
-            async with study_reads(app_state, workspace_id) as db:
-                workspace = await db.get(Workspace, workspace_id)
-                latest = await lifecycle.latest_revision(db, workspace)
-                if revision is not None:
-                    lifecycle.ensure_latest(latest, revision)
-                record = await load(db, app_state, workspace)
-                if latest is not None:
-                    record.steps = [dict(s) for s in latest.steps]
-                    record.opened_from = str(latest.opened_from_version_id)
-                    record.outcome = latest.outcome
-                    record.purpose = latest.purpose
-                    if not any(
-                        v.source == f"{SOURCE_PREFIX}{record.opened_from}"
-                        for v in record.items(CoreVersion)
-                    ):
-                        try:
-                            record.parent_table = await cached_parent(
-                                app_state,
-                                db,
-                                await db.get(PlatformVersion, latest.opened_from_version_id),
-                            )
-                        except ParentUnreadable:
-                            record.parent_table = None
-            run_code = code.runner(app_state, asyncio.get_running_loop())
-            result = await asyncio.to_thread(_within, run_code, work, record)
-            output = None
-            changed = latest is not None and record.change is not None
-            if changed:
-                async with study_reads(app_state, workspace_id) as db:
-                    output = await lifecycle.revision_output(
-                        app_state, db, latest.opened_from_version_id, record.steps, latest.outcome
-                    )
-            async with study_writes(app_state, workspace_id) as db:
-                workspace = await db.get(Workspace, workspace_id)
-                await flush(db, workspace, record, actor)
-                if changed:
-                    made = lifecycle.Revision(
-                        **{**vars(latest), "steps": record.steps, "output_sha256": output}
-                    )
-                    await lifecycle.commit_revision(
-                        db, workspace, latest, made, actor, record.change
-                    )
+            try:
+                return await self._run(app_state, workspace_id, work, actor, revision)
+            except BaseException:
+                # nothing of the operation was written (its writes roll back together): the
+                # kept record goes back to what the Study Record holds
+                projections_of(app_state).rollback(workspace_id)
+                raise
+
+    async def _run(self, app_state, workspace_id, work, actor, revision) -> Any:
+        async with study_reads(app_state, workspace_id) as db:
+            workspace = await db.get(Workspace, workspace_id)
+            latest = await lifecycle.latest_revision(db, workspace)
+            if revision is not None:
+                lifecycle.ensure_latest(latest, revision)
+            record = await load(db, app_state, workspace)
+            if latest is not None:
+                record.steps = [dict(s) for s in latest.steps]
+                record.opened_from = str(latest.opened_from_version_id)
+                record.outcome = latest.outcome
+                record.purpose = latest.purpose
+                if not any(
+                    v.source == f"{SOURCE_PREFIX}{record.opened_from}"
+                    for v in record.items(CoreVersion)
+                ):
+                    try:
+                        record.parent_table = await cached_parent(
+                            app_state,
+                            db,
+                            await db.get(PlatformVersion, latest.opened_from_version_id),
+                        )
+                    except ParentUnreadable:
+                        record.parent_table = None
+        run_code = code.runner(app_state, asyncio.get_running_loop())
+        result = await asyncio.to_thread(_within, run_code, work, record)
+        output = None
+        changed = latest is not None and record.change is not None
+        if not changed and not record.new_lines():
+            # a read: nothing to write, so no write is opened
             return result
+        if changed:
+            async with study_reads(app_state, workspace_id) as db:
+                output = await lifecycle.revision_output(
+                    app_state, db, latest.opened_from_version_id, record.steps, latest.outcome
+                )
+        async with study_writes(app_state, workspace_id) as db:
+            workspace = await db.get(Workspace, workspace_id)
+            await flush(db, workspace, record, actor)
+            if changed:
+                made = lifecycle.Revision(
+                    **{**vars(latest), "steps": record.steps, "output_sha256": output}
+                )
+                await lifecycle.commit_revision(db, workspace, latest, made, actor, record.change)
+            await written(db, app_state, workspace_id, record)
+        return result
 
     async def submit(
         self, app_state, workspace_id: UUID, kind: str, work: Work, actor: Actor

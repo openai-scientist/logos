@@ -19,8 +19,9 @@ in ``payload.core`` and the object in ``payload.data``; neither holds a row of d
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
-from typing import Any
+from collections.abc import Callable, Hashable
+from dataclasses import dataclass, field
+from typing import Any, TypeVar
 from uuid import UUID
 
 from logos_data.explore import CLAIMS
@@ -37,7 +38,7 @@ from logos_data.objects import (
 )
 from logos_data.objects import DatasetVersion as CoreVersion
 from logos_data.record import MemoryRecord
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.datasets.models import DatasetVersion as PlatformVersion
@@ -55,6 +56,7 @@ SEAL_DECIDED = "seal.decided"
 PHASE_ENTERED = "phase.entered"
 PHASE_SUMMARY = "phase.summary"
 MARK = "~"
+T = TypeVar("T")
 
 
 @dataclass(frozen=True)
@@ -83,12 +85,14 @@ def parse(line: str) -> Stored:
 
 
 class WorkspaceRecord(MemoryRecord):
-    """The core's record of one data Workspace for one operation: what the Study Record held,
-    and what the operation appends (``new_lines``). ``steps``: the steps of the latest Working
+    """The core's record of one data Workspace: what the Study Record held, and what the
+    operation running on it appends (``new_lines``). ``steps``: the steps of the latest Working
     Revision (None when the Workspace was not opened from a dataset version) and
     ``opened_from`` its dataset version (``parent_table``: its table, when the core does not
     hold it yet); an operation that changes the steps sets ``change``, and the steps are
-    committed as the next revision."""
+    committed as the next revision. ``begin`` starts an operation on a record kept from the one
+    before (``Projections``); ``derived`` keeps what is computed from the record as it stands
+    (the ``Cleaning``, the progress), dropped once the record or the revision moves."""
 
     def __init__(
         self,
@@ -107,9 +111,103 @@ class WorkspaceRecord(MemoryRecord):
         self.purpose: str | None = None  # the Workspace's purpose, from its opening
         self.parent_table: bytes | None = None  # read when the core holds no layer 1 of it yet
         self.change: str | None = None
+        self._derived: dict[Hashable, tuple[Hashable, Any]] = {}
+
+    def begin(self) -> None:
+        """An operation starts: every line held is the Study Record's; the revision's fields
+        are set again by the caller."""
+        self.loaded = len(self.lines)
+        self.steps = None
+        self.opened_from = None
+        self.outcome = None
+        self.purpose = None
+        self.parent_table = None
+        self.change = None
 
     def new_lines(self) -> list[str]:
         return self.lines[self.loaded :]
+
+    def read(self, compute: Callable[[], T]) -> T:
+        """``compute()`` as a read: what it appends (a clean version named as it is computed)
+        leaves the record, so nothing of it is written."""
+        held = len(self.lines)
+        try:
+            return compute()
+        finally:
+            del self.lines[held:]
+            del self._items[held:]
+
+    def rollback(self) -> bool:
+        """The lines the operation appended taken out, and what was derived dropped; False
+        when the record no longer holds the lines it began with."""
+        self._derived.clear()
+        if len(self.lines) < self.loaded:
+            return False
+        del self.lines[self.loaded :]
+        del self._items[self.loaded :]
+        return True
+
+    def state_key(self) -> Hashable:
+        """What every derived value rests on: the lines held and the revision's fields."""
+        steps = None if self.steps is None else json.dumps(self.steps, sort_keys=True, default=str)
+        return (len(self.lines), steps, self.opened_from, self.outcome, self.purpose)
+
+    def derived(
+        self,
+        name: Hashable,
+        compute: Callable[[], T],
+        key: Hashable = None,
+        moves_with_lines: bool = True,
+    ) -> T:
+        """``compute()`` for the record as it stands (and ``key``), once. With
+        ``moves_with_lines`` False, ``key`` alone says what the value rests on."""
+        now = (self.state_key() if moves_with_lines else None, key)
+        held = self._derived.get(name)
+        if held is not None and held[0] == now:
+            return held[1]
+        made = compute()
+        self._derived[name] = (now, made)
+        return made
+
+
+@dataclass
+class Projection:
+    """A Workspace's core record kept between operations, as of its data record ``seq``: the
+    Study Record is append-only, so the record at a later ``seq`` is this one plus the lines
+    written after it. ``rows``: how many data records the Workspace held up to ``seq``."""
+
+    record: WorkspaceRecord
+    seq: int
+    rows: int
+
+
+@dataclass
+class Projections:
+    """The kept records of this process, by Workspace. ``built`` counts the records read from
+    the Study Record from the start; ``applied`` the lines added to a kept one."""
+
+    held: dict[UUID, Projection] = field(default_factory=dict)
+    built: int = 0
+    applied: int = 0
+
+    def drop(self, workspace_id: UUID) -> None:
+        self.held.pop(workspace_id, None)
+
+    def rollback(self, workspace_id: UUID) -> None:
+        """An operation failed before its lines were written: they leave the kept record, and
+        so does what was derived from them."""
+        held = self.held.get(workspace_id)
+        if held is None:
+            return
+        if not held.record.rollback():
+            self.drop(workspace_id)
+
+
+def projections_of(app_state) -> Projections:
+    found = getattr(app_state, "workspace_projections", None)
+    if found is None:
+        found = app_state.workspace_projections = Projections()
+    return found
 
 
 async def _bytes(file_store, key: str) -> bytes:
@@ -117,20 +215,30 @@ async def _bytes(file_store, key: str) -> bytes:
     return b"".join(chunks)
 
 
-async def load(db: AsyncSession, app_state, workspace: Workspace) -> WorkspaceRecord:
-    """The core record of ``workspace``; a parent's table comes from the cache by hash, so a
-    call does not build the Intake again from its raw file."""
-    file_store = app_state.file_store
-    rows = await db.scalars(
-        select(StudyRecord)
-        .where(
-            StudyRecord.workspace_id == workspace.id,
-            StudyRecord.object_kind.like(f"{KIND_PREFIX}%"),
-        )
-        .order_by(StudyRecord.seq.asc())
+def _data_rows(workspace_id: UUID):
+    return select(StudyRecord).where(
+        StudyRecord.workspace_id == workspace_id,
+        StudyRecord.object_kind.like(f"{KIND_PREFIX}%"),
     )
-    lines = [row.payload[CORE] for row in rows if CORE in (row.payload or {})]
-    raws: dict[str, bytes] = {}
+
+
+async def _tail(db: AsyncSession, workspace_id: UUID) -> tuple[int, int]:
+    """The last ``seq`` of the Workspace's data records, and how many there are."""
+    row = (
+        await db.execute(
+            select(func.max(StudyRecord.seq), func.count(StudyRecord.id)).where(
+                StudyRecord.workspace_id == workspace_id,
+                StudyRecord.object_kind.like(f"{KIND_PREFIX}%"),
+            )
+        )
+    ).one()
+    return int(row[0] or 0), int(row[1] or 0)
+
+
+async def _raws(db: AsyncSession, app_state, lines: list[str], raws: dict[str, bytes]) -> None:
+    """The raw bytes of the data versions ``lines`` name, added to ``raws``; a parent's table
+    comes from the cache by hash, so a call does not build the Intake again from its raw
+    file."""
     for line in lines:
         entry = json.loads(line)
         if entry["type"] != "DatasetVersion":
@@ -147,8 +255,56 @@ async def load(db: AsyncSession, app_state, workspace: Workspace) -> WorkspaceRe
             except ParentUnreadable:
                 continue
         elif platform is not None and platform.storage_key:
-            raws[item["raw_sha256"]] = await _bytes(file_store, platform.storage_key)
-    return WorkspaceRecord(lines, raws)
+            raws[item["raw_sha256"]] = await _bytes(app_state.file_store, platform.storage_key)
+
+
+def _core_lines(rows) -> list[str]:
+    return [row.payload[CORE] for row in rows if CORE in (row.payload or {})]
+
+
+async def load(db: AsyncSession, app_state, workspace: Workspace) -> WorkspaceRecord:
+    """The core record of ``workspace``, ready for an operation (``begin``). The record kept
+    from the operation before is used as it is when no data record was written since, or with
+    only the lines written since added; read from the start when it cannot be matched (a record
+    it does not know of up to its ``seq``, or none kept in this process)."""
+    projections = projections_of(app_state)
+    seq, rows = await _tail(db, workspace.id)
+    held = projections.held.get(workspace.id)
+    if held is not None and (held.seq, held.rows) != (seq, rows):
+        later = list(
+            await db.scalars(
+                _data_rows(workspace.id)
+                .where(StudyRecord.seq > held.seq)
+                .order_by(StudyRecord.seq.asc())
+            )
+        )
+        if held.seq <= seq and held.rows + len(later) == rows:
+            lines = _core_lines(later)
+            await _raws(db, app_state, lines, held.record.raws)
+            held.record.extend(lines)
+            held.seq, held.rows = seq, rows
+            projections.applied += len(lines)
+        else:
+            held = None
+    if held is None:
+        found = await db.scalars(_data_rows(workspace.id).order_by(StudyRecord.seq.asc()))
+        lines = _core_lines(found)
+        raws: dict[str, bytes] = {}
+        await _raws(db, app_state, lines, raws)
+        held = projections.held[workspace.id] = Projection(WorkspaceRecord(lines, raws), seq, rows)
+        projections.built += 1
+    held.record.begin()
+    return held.record
+
+
+async def written(db: AsyncSession, app_state, workspace_id: UUID, record: WorkspaceRecord) -> None:
+    """The operation's lines are written (``flush``): the kept record now stands at the
+    Workspace's last data record."""
+    held = projections_of(app_state).held.get(workspace_id)
+    if held is None or held.record is not record:
+        return
+    held.seq, held.rows = await _tail(db, workspace_id)
+    record.loaded = len(record.lines)
 
 
 #: Core objects whose later versions are the same Workspace object: its life (proposed, then
@@ -241,8 +397,8 @@ async def flush(
         return objects.ref(object_kind(item), object_id(life.root, workspace.id), life.version)
 
     versions: list[tuple[str, int]] = []
-    for line in record.lines[: record.loaded]:
-        item = parse(line)
+    held = list(record.items())
+    for item in held[: record.loaded]:
         lives[item.id] = _place(item, lives)[1]
         refs[item.id] = ref(item, lives[item.id])
         if isinstance(item, CoreVersion):
@@ -253,8 +409,7 @@ async def flush(
         "actor_user_id": actor.user_id,
         "actor_label": actor.label,
     }
-    for line in record.new_lines():
-        item = parse(line)
+    for line, item in zip(record.new_lines(), held[record.loaded :], strict=True):
         action, life, previous = _place(item, lives)
         lives[item.id] = life
         mine = refs[item.id] = ref(item, life)

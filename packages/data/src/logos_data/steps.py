@@ -449,21 +449,50 @@ def _text(value: Any) -> str:
     return unicodedata.normalize("NFC", str(value)).strip()
 
 
+_NUMBER = (int, float, np.integer, np.floating)
+
+
+def _missing(values: np.ndarray) -> np.ndarray:
+    """``cell_key(v) is None`` for each cell: None, ``pd.NA`` or a float NaN (``pd.isna`` finds
+    them and a few more, such as ``NaT``, which a cell key still names)."""
+    maybe = np.flatnonzero(pd.isna(values))
+    out = np.zeros(len(values), dtype=bool)
+    out[maybe] = [cell_key(values[i]) is None for i in maybe]
+    return out
+
+
+def _of_types(values: list[Any], *kinds: type) -> np.ndarray:
+    """Whether each cell is an instance of ``kinds``, decided once per Python type."""
+    types = list(map(type, values))
+    known = {t: issubclass(t, kinds) for t in set(types)}
+    return np.fromiter(map(known.__getitem__, types), dtype=bool, count=len(types))
+
+
+def _texts(values: np.ndarray) -> pd.Series:
+    """``_text`` of each cell."""
+    return pd.Series(values, dtype=object).map(str).str.normalize("NFC").str.strip()
+
+
 def same_cells(a: pd.Series, b: pd.Series) -> np.ndarray:
     """True for each pair of cells equal by meaning: both missing, numbers within a tolerance, or
     the same text once edge spaces are removed."""
     left, right = a.astype(object).tolist(), b.astype(object).tolist()
-    out = np.zeros(len(left), dtype=bool)
-    for i, (x, y) in enumerate(zip(left, right, strict=True)):
-        x_missing, y_missing = cell_key(x) is None, cell_key(y) is None
-        if x_missing or y_missing:
-            out[i] = x_missing and y_missing
-            continue
-        numeric = (int, float, np.integer, np.floating)
-        if isinstance(x, numeric) and isinstance(y, numeric) and not isinstance(x, bool):
-            out[i] = bool(np.isclose(float(x), float(y), rtol=RTOL, atol=ATOL))
-        else:
-            out[i] = _text(x) == _text(y)
+    if len(left) != len(right):
+        raise ValueError("the two columns differ in length")
+    x, y = np.array(left + [None], dtype=object)[:-1], np.array(right + [None], dtype=object)[:-1]
+    x_missing, y_missing = _missing(x), _missing(y)
+    out = x_missing & y_missing
+    present = ~(x_missing | y_missing)
+    numbers = present & _of_types(left, *_NUMBER) & _of_types(right, *_NUMBER)
+    numbers &= ~_of_types(left, bool)
+    if numbers.any():
+        out[numbers] = np.isclose(
+            x[numbers].astype(float), y[numbers].astype(float), rtol=RTOL, atol=ATOL
+        )
+    texts = present & ~numbers
+    if texts.any():
+        same = _texts(x[texts]).to_numpy() == _texts(y[texts]).to_numpy()
+        out[texts] = same.astype(bool)
     return out
 
 

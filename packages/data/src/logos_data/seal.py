@@ -31,6 +31,7 @@ import hashlib
 import numpy as np
 import pandas as pd
 
+from logos_data.facts import FACTS
 from logos_data.layers import frame_sha256, rows_sha256
 from logos_data.objects import DatasetVersion, Finding, Limitation, Look, Method, Seal
 from logos_data.record import StudyRecord
@@ -98,9 +99,15 @@ def _seals_content(seal: Seal, raw: str, tier1: str, rows: str) -> bool:
     )
 
 
+def version_rows_sha256(version: DatasetVersion, frame: pd.DataFrame) -> str:
+    """``rows_sha256`` of ``frame``, the layer 1 of ``version``: once per layer 1 (``FACTS``)."""
+    return FACTS.of("rows_sha256", version.tier1_sha256, lambda: rows_sha256(frame))
+
+
 def seal_of(record: StudyRecord, version: DatasetVersion, frame: pd.DataFrame) -> Seal | None:
-    """The seal first decided for this content: the same raw file, readable table or rows."""
-    rows = rows_sha256(frame)
+    """The seal first decided for this content: the same raw file, readable table or rows;
+    ``frame`` is the layer 1 of ``version``."""
+    rows = version_rows_sha256(version, frame)
     for s in record.items(Seal):
         if _seals_content(s, version.raw_sha256, version.tier1_sha256, rows):  # type: ignore[arg-type]
             return s  # type: ignore[return-value]
@@ -319,7 +326,7 @@ def decide(
         columns=columns,
         raw_sha256=version.raw_sha256,
         tier1_sha256=version.tier1_sha256,
-        rows_sha256=rows_sha256(frame),
+        rows_sha256=version_rows_sha256(version, frame),
         seed=seed,
         rows=len(frame),
         exploration_rows=int((~confirm).sum()),

@@ -66,7 +66,7 @@ from management.workspace.data import fetch, service
 from management.workspace.data.jobs import KNOWN, jobs_of
 from management.workspace.data.lifecycle import opening, published_from_recipe
 from management.workspace.data.store import Actor, core_id, object_id
-from management.workspace.data.tables import TABLE_NAME, parent_table
+from management.workspace.data.tables import TABLE_NAME, cached_parent
 from management.workspace.models import StudyRecord, Workspace
 from management.workspace.record import append_record, study_reads, study_writes
 
@@ -1505,4 +1505,4 @@ async def _take_in(
         )
         if intake is None:
             return version.id, data, filename
-        return intake.id, await parent_table(db, store, intake), TABLE_NAME
+        return intake.id, await cached_parent(state, db, intake), TABLE_NAME

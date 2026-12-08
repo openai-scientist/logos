@@ -2,14 +2,14 @@
 
 An intake's table is built again from its raw file; a published version's is its stored file.
 Each is checked against the recorded ``output_sha256``. A Workspace never writes them: it reads
-them, and keeps them only in a small cache by hash."""
+them, and keeps them only with the facts of the process, by hash."""
 
 from __future__ import annotations
 
-from collections import OrderedDict
 from dataclasses import dataclass, field
 
 from fastapi.concurrency import run_in_threadpool
+from logos_data.facts import FACTS, Facts
 from logos_data.layers import frame_sha256
 from logos_data.rebuild import table_from_bytes
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -20,26 +20,21 @@ from management.infra.file_store import FileStore
 
 #: The file name a table is handed to the data core under: its extension picks the reader.
 TABLE_NAME = "table.parquet"
-_CACHE_ENTRIES = 8
+TABLE_FACT = "dataset_table"
 
 
 @dataclass
 class TableCache:
-    """Tables by hash: a parent's table, or a revision's (its parent plus its steps)."""
+    """Tables by hash: a parent's table, or a revision's (its parent plus its steps), kept with
+    the data core's other facts of this process (``logos_data.facts.FACTS``)."""
 
-    entries: OrderedDict[str, bytes] = field(default_factory=OrderedDict)
+    facts: Facts = field(default_factory=lambda: FACTS)
 
     def get(self, key: str) -> bytes | None:
-        found = self.entries.get(key)
-        if found is not None:
-            self.entries.move_to_end(key)
-        return found
+        return self.facts.get(TABLE_FACT, key)
 
     def put(self, key: str, table: bytes) -> None:
-        self.entries[key] = table
-        self.entries.move_to_end(key)
-        while len(self.entries) > _CACHE_ENTRIES:
-            self.entries.popitem(last=False)
+        self.facts.put(TABLE_FACT, key, table)
 
 
 def cache_of(app_state) -> TableCache:
