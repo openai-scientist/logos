@@ -6,9 +6,10 @@ import argparse
 import sys
 from pathlib import Path
 
+from logos_eval.s1 import planted
 from logos_eval.s1.fetch import fetch
 from logos_eval.s1.key import CACHE, BenchError, file_problems, load_answers
-from logos_eval.s1.run import run, write_report
+from logos_eval.s1.run import TIERS, run, write_report
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -16,16 +17,22 @@ def main(argv: list[str] | None = None) -> int:
     commands = parser.add_subparsers(dest="command", required=True)
     for name in ("fetch", "run", "report"):
         command = commands.add_parser(name)
+        command.add_argument("--tier", choices=TIERS, default="mvp")
         if name != "report":
             command.add_argument("--raw", type=Path, default=CACHE / "raw")
         if name != "fetch":
-            command.add_argument("--out", type=Path, default=CACHE)
+            command.add_argument("--out", type=Path, help="default: a folder per tier")
         if name == "run":
             command.add_argument("--system", required=True)
             command.add_argument("--repeats", type=int, default=3, help="runs, for the spread")
     args = parser.parse_args(argv)
+    if args.command != "fetch" and args.out is None:  # a report never mixes two tiers
+        args.out = CACHE if args.tier == "mvp" else CACHE / args.tier
     try:
-        if args.command == "fetch":
+        if args.command == "fetch" and args.tier == "planted":
+            datasets, _ = planted.write(args.raw)
+            print(f"{len(datasets)} planted tables match the key, in {args.raw}")
+        elif args.command == "fetch":
             answers, _ = load_answers()
             if file_problems(answers, args.raw):
                 fetch(args.raw)
@@ -34,7 +41,7 @@ def main(argv: list[str] | None = None) -> int:
             files = sum(len(spec["files"]) for spec in answers["datasets"].values())
             print(f"{files} of {files} files match the key, in {args.raw}")
         elif args.command == "run":
-            text, complete = run(args.system, args.raw, args.out, args.repeats)
+            text, complete = run(args.system, args.raw, args.out, args.repeats, args.tier)
             print(text)
             return 0 if complete else 1
         else:

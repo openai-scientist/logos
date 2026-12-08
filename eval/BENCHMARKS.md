@@ -83,6 +83,31 @@ Rebuilding the key needs the fetched data:
     uv run --no-project --with pandas --with xlrd --with scikit-learn --with imbalanced-learn \
         python -I eval/s1/build_key.py .cache/bench/s1/raw out.json
 
+### Tier `planted`: errors whose truth is known
+
+An internal appendix: its numbers are not part of the published figures, which come from the 60
+research topics and public data.
+
+    task bench:s1 -- run --tier planted --system library    # 40 tables; also logos, plain_agent
+    task bench:s1 -- report --tier planted                  # results under .cache/bench/s1/planted
+
+`planted.py` makes 20 tables with planted errors with `value_bench/synth.py`, and a clean
+companion of each. The seeds and error shapes are drawn from the sha256 of those two files, and
+share no choice with the development set; anyone who reads the code can compute them. Key and
+sha256: `eval/s1/planted/FROZEN.md`. The files are not committed: `run` and
+`fetch --tier planted` generate them again and stop when they differ. After a change of either
+file, freeze with `uv run --package logos-eval python -m logos_eval.s1.planted`.
+
+`must_find`: a coded missing value, a foreign unit, broken numbers, misspelt labels (each with
+the rows that hold it), duplicated rows, and the post-event column. `must_not`: holding the code
+of "never contacted" to be missing. A companion has no error, no post-event column and no
+missing value: every finding on it is a false alarm.
+
+The documentation states the missing code, the unit and when the post-event column is measured,
+as official documentation does. The mapping takes the platform's own kinds
+(`mapping.PLANTED_RULES`), so the limit on the plain agent below holds here too. Only
+cross-sectional tables are made.
+
 What a system must report, and how each item is graded: the docstring of
 `eval/src/logos_eval/s1/score.py`. `fake` repeats the key and measures nothing.
 

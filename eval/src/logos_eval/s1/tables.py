@@ -9,6 +9,8 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from logos_eval.s1.mapping import PLANTED_TABLES
+
 #: file of the key -> its documentation, beside it
 DOCUMENTS = {
     "breast-cancer-wisconsin.data": "breast-cancer-wisconsin.names",
@@ -24,6 +26,7 @@ DOCUMENTS = {
     "x5data.npz": "README.rst",
     "clean_a.csv": "clean_a.names",
     "clean_b.csv": "clean_b.names",
+    **{f"{name}.csv": f"{name}.names" for name in PLANTED_TABLES},
 }
 CALIFORNIA = "cal_housing_py3.pkz"
 

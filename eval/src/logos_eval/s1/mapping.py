@@ -17,6 +17,8 @@ from collections.abc import Sequence
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
+from logos_eval.value_bench import synth
+
 #: kind -> the numbers a finding of this kind states. Names only, never a value of the data.
 VOCABULARY: dict[str, dict[str, str]] = {
     "missing_values": {"n_missing": "empty cells of the column"},
@@ -91,6 +93,9 @@ DATASET_OF = {
     "clean_a.csv": "clean_a",
     "clean_b.csv": "clean_b",
 }
+#: the tables of the tier ``planted``, each with errors then its clean companion
+PLANTED_TABLES = tuple(f"t{i:02d}" for i in range(1, 41))
+DATASET_OF |= {f"{name}.csv": name for name in PLANTED_TABLES}
 
 
 @dataclass(frozen=True)
@@ -360,6 +365,36 @@ RULES: tuple[Rule, ...] = (
 )
 
 
+def _planted(dataset: str) -> tuple[Rule, ...]:
+    """The rules of one planted table. Their kinds are those of the platform's library; they stay
+    out of ``RULES``, whose kinds are the ``VOCABULARY`` a frozen prompt of ``value_bench``
+    lists."""
+
+    def rule(item: str, kinds: tuple[str, ...], column: str | None = None, **take: Any) -> Rule:
+        return Rule(dataset, item, kinds, column=column, take=take)
+
+    return (
+        rule("coded_missing", ("end_code",), "f2", n_rows=("n_rows",)),
+        *(
+            rule("coded_missing", ("missing_word",), "f2", n_rows=("levels", str(code)))
+            for code in synth.OFFICIAL_CHOICES["missing_code"]
+        ),
+        rule("unit_mix", ("extreme_values",), "weight_kg", n_rows=("n_beyond",)),
+        rule("broken_number", ("mixed_types",), "f4", n_rows=("n_minority",)),
+        rule("label_spelling", ("sparse_levels",), "seg_b", n_rows=("n_in_sparse",)),
+        rule("repeated_rows", ("exact_duplicates",), n_duplicates=("n_duplicates",)),
+        rule("post_event_column", ("leakage_column", "leakage_signal"), synth.POST_EVENT),
+        rule(
+            "keep_code_as_missing",
+            (*MISSING, "zero_as_missing"),
+            "days_since_contact",
+        ),
+    )
+
+
+PLANTED_RULES: tuple[Rule, ...] = tuple(r for name in PLANTED_TABLES[::2] for r in _planted(name))
+
+
 def digest(value: Any) -> str:
     text = json.dumps(value, sort_keys=True, ensure_ascii=False)
     return hashlib.sha256(text.encode()).hexdigest()
@@ -367,7 +402,13 @@ def digest(value: Any) -> str:
 
 def mapping_hash(rules: Sequence[Rule] = RULES) -> str:
     return digest(
-        [[asdict(r) for r in rules], VOCABULARY, NOT_FINDINGS, VERSION_QUESTION, DATASET_OF]
+        [
+            [asdict(r) for r in (*rules, *PLANTED_RULES)],
+            VOCABULARY,
+            NOT_FINDINGS,
+            VERSION_QUESTION,
+            DATASET_OF,
+        ]
     )
 
 
@@ -422,7 +463,7 @@ def _taken(rule: Rule, finding: dict[str, Any]) -> dict[str, Any]:
 def map_findings(
     findings: Sequence[dict[str, Any]],
     files: Sequence[str],
-    rules: Sequence[Rule] = RULES,
+    rules: Sequence[Rule] = (*RULES, *PLANTED_RULES),
 ) -> list[dict[str, Any]]:
     """The findings of the report for one dataset, whose files of the key are ``files``."""
     dataset = dataset_of(files)

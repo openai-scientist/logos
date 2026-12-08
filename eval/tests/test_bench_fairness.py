@@ -9,7 +9,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from logos_eval.s1 import clean, key, mapping, person, tables
+from logos_eval.s1 import api, clean, key, mapping, person, plain, planted, tables
 from logos_eval.s1.adapters import fake
 from logos_eval.s1.run import render, run_system
 from logos_eval.s1.score import score
@@ -180,3 +180,19 @@ def test_no_instruction_gives_the_agent_an_answer_item():
             text = file.read_text(encoding="utf-8").lower()
             found += [f"{file.relative_to(ROOT)}: {s}" for s in ANSWER_SITUATIONS if s in text]
     assert found == []
+
+
+def test_what_a_system_gets_of_a_planted_table_names_no_error(tmp_path):
+    datasets, _ = planted.write(tmp_path)
+    words = {*synth.generate("t", 1, 600, "classification", 1).ledger["kind"], *mapping.VOCABULARY}
+    words |= {w for r in mapping.PLANTED_RULES for w in (r.item, *r.kinds)}
+    for name, spec in datasets.items():
+        paths = key.dataset_paths(spec, tmp_path)
+        files = {tables.basename(f): path for f, path in paths.items()}
+        documents = tables.documents(paths)
+        sent = [plain.instructions(), plain.task_text(name, files, documents), api.REQUEST]
+        sent += [*files, *documents, *documents.values()]
+        text = "\n".join(sent).lower()
+        # one-word names ("unit", "skipped") are English words a task may use
+        assert [w for w in words if "_" in w and w in text] == [], name
+        assert "benchmark" not in text and "planted" not in text and "synthetic" not in text, name

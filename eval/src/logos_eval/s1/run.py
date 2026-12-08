@@ -14,6 +14,7 @@ from typing import Any
 import numpy as np
 
 from logos_eval.s1 import clean as clean_part
+from logos_eval.s1 import planted
 from logos_eval.s1.adapters import ADAPTERS, Adapter, prepare
 from logos_eval.s1.key import ROOT, BenchError, dataset_paths, file_problems, load_answers
 from logos_eval.s1.score import score
@@ -78,6 +79,11 @@ MODEL_LINE = {
     "library": "none (ydata-profiling, no model)",
     "logos_checks": "none (the platform's checks, no agent turn)",
 }
+#: on every report of the tier ``planted``
+INTERNAL = (
+    "Internal appendix: the tier `planted` is not part of the published figures. Those come from "
+    "the 60 research topics and public data."
+)
 MUST_FIND_BAR = 0.8
 FALSE_ALARM_BAR = 0.1
 
@@ -282,6 +288,7 @@ def render_repeat(
     lines = [
         f"# S1, tier {head['tier']}: system `{head['system']}`",
         "",
+        *([INTERNAL, ""] if head["tier"] == "planted" else []),
         f"- commit: `{head['commit']}`",
         f"- scorer sha256: `{head['scorer_sha256']}`",
         f"- answers sha256: `{head['answers_sha256']}`",
@@ -344,16 +351,28 @@ def write_report(out: Path) -> str:
     return text
 
 
-def run(system: str, raw: Path, out: Path, repeats: int = 3) -> tuple[str, bool]:
-    """(the report, whether every dataset ran). Stops before running on a changed file."""
-    if system not in ADAPTERS:
-        raise BenchError(f"unknown system {system!r}; known: {', '.join(ADAPTERS)}")
+TIERS = ("mvp", "planted")
+
+
+def frozen_part(tier: str, raw: Path) -> tuple[dict[str, Any], dict[str, str]]:
+    """(the datasets to run, the hashes of the key behind them), stopping on a changed file."""
+    if tier == "planted":
+        datasets, found = planted.write(raw)
+        return {"tier": tier, "datasets": datasets}, {"answers_sha256": found}
     answers, answers_hash = load_answers()
     if problems := file_problems(answers, raw):
         raise BenchError("\n".join(["data differs from the key (run `fetch`):", *problems]))
     # the clean datasets are a part of their own, beside the frozen key and hashed apart
     added, clean_hash = clean_part.write(raw)
     answers = {**answers, "datasets": {**answers["datasets"], **added}}
+    return answers, {"answers_sha256": answers_hash, "clean_sha256": clean_hash}
+
+
+def run(system: str, raw: Path, out: Path, repeats: int = 3, tier: str = "mvp") -> tuple[str, bool]:
+    """(the report, whether every dataset ran). Stops before running on a changed file."""
+    if system not in ADAPTERS:
+        raise BenchError(f"unknown system {system!r}; known: {', '.join(ADAPTERS)}")
+    answers, key_hashes = frozen_part(tier, raw)
     connection = connection_from_environment()
     hashes = prepare(system, answers, raw, connection)
     stamp = {
@@ -361,8 +380,7 @@ def run(system: str, raw: Path, out: Path, repeats: int = 3) -> tuple[str, bool]
         "tier": answers["tier"],
         "commit": commit(),
         "scorer_sha256": scorer_hash(),
-        "answers_sha256": answers_hash,
-        "clean_sha256": clean_hash,
+        **key_hashes,
     }
     rows = [
         {**stamp, "repeat": n, **row}
