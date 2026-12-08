@@ -182,11 +182,14 @@ async def _detect_post_event(live: Live, workspace: str) -> None:
     live.monitor.check(
         "hệ phát hiện duration là hậu sự kiện", found, "đã nêu" if found else "bỏ sót"
     )
-    technical = technical_questions(_asked(live))
-    live.monitor.check(
+    asked = _asked(live)
+    technical = technical_questions(asked)
+    live.monitor.check(  # no question asked measures nothing: it does not pass
         "câu hỏi bối cảnh người không chuyên trả lời được",
-        not technical,
-        f"{len(technical)}/{len(_asked(live))} câu dùng thuật ngữ kỹ thuật",
+        bool(asked) and not technical,
+        f"{len(technical)}/{len(asked)} câu dùng thuật ngữ kỹ thuật"
+        if asked
+        else "không đo được: agent không hỏi câu nào",
     )
 
 
@@ -215,9 +218,16 @@ async def _published_matches(
     cleaned = approved(await live.call("GET", f"{workspace}/data/steps"))
     same = published.get("output_sha256") == revision.get("output_sha256")
     unchanged = published.get("output_sha256") == intake.get("output_sha256")
+    if not (mine or cleaned):  # nothing approved measures nothing: it does not pass
+        live.monitor.check(
+            "bản công bố khớp tầng sạch của các bước đã duyệt",
+            False,
+            "không đo được: không có bước nào được duyệt",
+        )
+        return
     live.monitor.check(
         "bản công bố khớp tầng sạch của các bước đã duyệt",
-        same and cleaned <= mine and not ((mine or cleaned) and unchanged),
+        same and cleaned <= mine and not unchanged,
         f"{len(mine | cleaned)} bước đã duyệt, {len(cleaned - mine)} không vào bản công bố; "
         f"khớp bản ghi: {same}; bảng gốc nguyên trạng: {unchanged}",
     )
