@@ -15,7 +15,6 @@ from logos_data.cleaning import Cleaning, CleaningError
 from logos_data.coverage import unchecked
 from logos_data.layers import frame_sha256
 from logos_data.objects import (
-    Branch,
     CleanVersion,
     Constraint,
     DatasetVersion,
@@ -139,9 +138,7 @@ def test_two_answers_to_999_are_two_versions_that_compare_in_four_answers(tmp_pa
         by="ana",
     )
     cleaning.approve(unknown.id, "binh")
-    branch = cleaning.branch(
-        "never_contacted", reason="999 may mean never contacted", by="ana", finding=nines
-    )
+    shared = cleaning.step_dicts()
     missing = cleaning.propose(
         "to_missing",
         ["pdays"],
@@ -150,23 +147,26 @@ def test_two_answers_to_999_are_two_versions_that_compare_in_four_answers(tmp_pa
         by="ana",
         findings=[nines],
     )
-    a = cleaning.approve(missing.id, "binh", "the codebook says unknown").version
-    flagged = cleaning.propose(
+    cleaning.approve(missing.id, "binh", "the codebook says unknown")
+    a = cleaning.head()
+    # the other answer: a revision with the shared step and the flag instead
+    other = Cleaning(record, version, steps=shared)
+    flagged = other.propose(
         "flag_value",
         ["pdays"],
         {"value": 999, "flag": "never_contacted"},
         reason="999 means the client was never contacted",
         by="ana",
         findings=[nines],
-        branch="never_contacted",
     )
-    b = cleaning.approve(flagged.id, "chi", "the bank's note says never contacted").version
+    other.approve(flagged.id, "chi", "the bank's note says never contacted")
+    b = other.head()
     assert a.id != b.id and a.recipe_sha256 != b.recipe_sha256
-    assert (a.branch, b.branch) == ("main", "never_contacted")
-    assert [e["kind"] for e in b.recipe] == ["to_missing", "flag_value"]  # inherited first
-    assert branch in list(record.items(Branch))
+    assert [e["kind"] for e in b.recipe] == ["to_missing", "flag_value"]  # shared first
 
-    answer = cleaning.compare(a.id, b.id)
+    # read where both answers are known (the Working Revision keeps the steps taken out)
+    both = Cleaning(record, version, steps=[*cleaning.step_dicts(), other.step_dicts()[-1]])
+    answer = both.compare(a.id, b.id)
     assert answer["steps"] == {
         "a": ['to_missing(pdays; {"reason": "not_applicable", "values": [999]})'],
         "b": ['flag_value(pdays; {"flag": "never_contacted", "value": 999})'],
@@ -190,50 +190,35 @@ def test_two_answers_to_999_are_two_versions_that_compare_in_four_answers(tmp_pa
     assert "never_contacted" in text[1] and "chi duyệt" in text[3] and "binh duyệt" in text[3]
 
 
-def test_every_act_is_in_the_study_record_based_on_what_it_came_from(tmp_path):
+def test_every_step_is_kept_by_the_working_revision_with_what_it_came_from(tmp_path):
     record, version = checked_bank(tmp_path)
     cleaning = Cleaning(record, version)
     _sample_steps(cleaning)
     cleaning.propose("fill_mean", ["pdays"], reason="r", by="ana")  # learns: in the fold
     no = cleaning.propose("clip", ["duration"], {"upper": 3000}, reason="r", by="ana")
     cleaning.reject(no.id, "binh", "no reason to cap")
-    cleaning.branch("other", reason="r", by="ana")
+    cleaning.propose("clip", ["campaign"], {"upper": 30}, reason="r", by="ana")  # waits
 
-    steps = list(record.items(Step))
+    # the core stores no step: the steps it computed go to the Working Revision
+    assert not any(isinstance(i, Step) for i in record.items())
+    steps = cleaning.steps()
     by_id = {s.id: s for s in steps}
-    assert all(version.id in s.based_on for s in steps)
+    assert len(by_id) == len(steps)  # a review changes the step in its place
     for s in steps:
         if s.state not in ("proposed", "in_fold"):
-            earlier = by_id[s.based_on[-1]]  # a review is based on the state before it
-            assert earlier.state == "proposed" and earlier.kind == s.kind
             assert s.reviewer == "binh"
     assert {s.state for s in steps} == {"proposed", "approved", "rejected", "in_fold"}
     assert any(s.state == "rejected" and s.review_reason == "no reason to cap" for s in steps)
-    for s in steps:
-        assert set(s.findings) <= set(s.based_on)
     (learn,) = [c for c in record.items(Constraint) if c.kind == "learn_in_fold"]
     assert by_id[learn.based_on[0]].kind == "fill_mean"
     versions = list(record.items(CleanVersion))
     head = cleaning.head()
-    assert {e["step"] for e in head.recipe} <= set(head.based_on)
     assert all(by_id[e["step"]].state == "approved" for e in head.recipe)
+    assert [e["step"] for e in head.recipe] == [s.id for s in steps if s.state == "approved"]
     assert all(v.dataset_version == version.id for v in versions)
-    (branch,) = record.items(Branch)
-    assert branch.parent in {v.id for v in versions} and branch.parent in branch.based_on
-
-
-def test_a_replaced_step_is_superseded_not_rewritten(tmp_path):
-    record, version = checked_bank(tmp_path)
-    cleaning = Cleaning(record, version)
-    first = cleaning.propose("clip", ["duration"], {"upper": 3000}, reason="r", by="ana")
-    first_approved = cleaning.approve(first.id, "binh").step
-    second = cleaning.propose(
-        "clip", ["duration"], {"upper": 4000}, reason="r2", by="ana", replaces=first.id
-    )
-    cleaning.approve(second.id, "binh")
-    assert cleaning.step(first.id).state == "superseded"
-    assert first_approved in list(record.items(Step))  # the approved state is still there
-    assert [e["params"] for e in cleaning.head().recipe] == [{"upper": 4000}]
+    # the steps as the Working Revision keeps them read back the same
+    again = Cleaning(record, version, steps=cleaning.step_dicts())
+    assert again.steps() == steps and again.head().id == head.id
 
 
 def test_findings_are_classified_or_rejected_with_evidence_and_stay_readable(tmp_path):
@@ -292,7 +277,7 @@ def test_verify_on_bank_gives_its_label_with_unknown_findings_and_unchecked_kind
     _sample_steps(cleaning)
     head = cleaning.head()
     fixed = {
-        f for e in head.recipe for s in record.items(Step) if s.id == e["step"] for f in s.findings
+        f for e in head.recipe for s in cleaning.steps() if s.id == e["step"] for f in s.findings
     }
     open_findings = [
         f

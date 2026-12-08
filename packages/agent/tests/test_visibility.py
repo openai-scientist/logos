@@ -234,31 +234,6 @@ async def test_a_spent_budget_pauses_the_turn_and_continue_runs_the_waiting_call
     assert "Đếm số dòng của a" not in json.dumps(of(resumed, "tool.started"))
 
 
-async def test_the_critic_and_the_assistant_spend_one_budget():
-    calls = {"n": 0}
-
-    def budget():
-        calls["n"] += 1
-        return calls["n"] > 2
-
-    assistant = ScriptedModel(
-        [
-            {"output": [function_call("critique", {"input": "look", "why": "Ask."},
-                                      call_id="k1")]},
-            {"output": [assistant_message("done")]},
-        ]
-    )  # fmt: skip
-    critic = ScriptedModel(
-        [_count("a", call_id="c1"), _count("b", call_id="c2"), _count("c", call_id="c3")]
-    )
-    critic.model = "critic-model"
-    rt = make(assistant, critic=critic, budget=budget)
-    events = await collect(rt.stream("review"))
-    refused = [e for e in of(events, "tool.finished") if e["status"] == "refused"]
-    assert [e["role"] for e in refused] == ["critic"]  # the critic hit the assistant's budget
-    assert calls["n"] >= 3
-
-
 async def test_the_same_call_twice_answers_with_the_first_result_and_runs_once():
     received.clear()
     model = ScriptedModel(

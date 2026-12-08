@@ -46,7 +46,7 @@ def _skills() -> StaticSkills:
     )
 
 
-def _runtime(model, skills, role=Role.ASSISTANT, critic=None):
+def _runtime(model, skills, role=Role.ASSISTANT):
     return Runtime(
         model=model,
         tools=[],
@@ -56,7 +56,6 @@ def _runtime(model, skills, role=Role.ASSISTANT, critic=None):
         disclosure=CellDisclosure(),
         mode=Mode.TOGETHER,
         role=role,
-        critic=critic,
         skills=skills,
     )
 
@@ -120,22 +119,15 @@ async def test_read_skill_gives_the_text_and_the_source_records_version_and_hash
     assert listed["our-codebook"] == f"Our own codes. (source: {PROJECT_LABEL})"
 
 
-async def test_the_critic_tool_cannot_read_a_project_skill():
+async def test_the_critic_cannot_read_a_project_skill():
     critic = ScriptedModel(
         [
             [function_call(READ_SKILL, {"name": "our-codebook"}, call_id="c")],
             [assistant_message("no")],
         ]
     )
-    model = ScriptedModel(
-        [
-            [function_call("critique", {"input": "check"}, call_id="k")],
-            [assistant_message("done")],
-        ]
-    )
-    critic.model = "critic-model"  # another model than the assistant's
     source = _skills()
-    rt = _runtime(model, source, critic=critic)
+    rt = _runtime(critic, source, role=Role.CRITIC)
     await rt.run("check it")
     refused = json.loads(_sent(critic, "c"))
     assert refused["error"] == "unknown_skill" and "our-codebook" not in refused["available"]

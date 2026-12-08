@@ -107,13 +107,13 @@ def data_toolkit(context) -> list[ToolSpec]:
             raise Refused("a proposal names one other reasonable step and why not that one")
         why = f"{reason} Phương án khác: {alternative}. Không chọn vì: {why_not}."
         who = proposer()
-        made = await run(
+        await run(
             lambda r: service.propose(
                 r, who, kind=kind, columns=columns, params=params, reason=why,
                 findings=findings or [], outcome_free_evidence=True,
             )
         )  # fmt: skip
-        return Result({"proposed": {"n": 1}}, refs=[ref("step", made["id"])])
+        return Result({"proposed": {"n": 1}})
 
     @tool(
         reads_outcome=False,
@@ -191,7 +191,6 @@ def data_toolkit(context) -> list[ToolSpec]:
         return Result(
             {"proposed": {"n": 1}, "rows": {"n": int(made["step_class"] == "rows")},
              "columns": {"n": len(made["columns"])}, "learns": {"n": learns}},
-            refs=[ref("step", made["id"])],
         )  # fmt: skip
 
     async def impact_of(step_id: str) -> dict[str, Any]:
@@ -224,7 +223,6 @@ def data_toolkit(context) -> list[ToolSpec]:
                 "findings_new": {"n": len(seen["findings"]["new"])},
                 "learns": {"n": int(seen["locality"].get("local") is False)},
             },
-            refs=[ref("step", step_id)],
         )
 
     @tool(
@@ -244,12 +242,13 @@ def data_toolkit(context) -> list[ToolSpec]:
         preview=impact_of,
     )
     async def data_approve_step(step_id: str, reason: str = "") -> Result:
-        """Approve a proposed step once the researcher agrees: a new clean version. A step
-        proposed after seeing the outcome needs the researcher's reason. A step that learns from
-        the data never enters the clean version: it is handed on to be fitted in each fold."""
+        """Approve a proposed step once the researcher agrees: the next Working Revision and a new
+        clean version. A step proposed after seeing the outcome needs the researcher's reason. A
+        step that learns from the data never enters the clean version: it is handed on to be
+        fitted in each fold."""
         done = await run(lambda r: service.approve(r, step_id, reviewer, reason or None))
         learns = int(done["step"]["locality"].get("local") is False)
-        refs = [ref("step", step_id)]
+        refs = []
         if done["version"]:
             refs.append(ref("cleanversion", done["version"]["id"]))
         return Result({"approved": {"n": 1}, "learns": {"n": learns}}, refs=refs)
@@ -264,19 +263,7 @@ def data_toolkit(context) -> list[ToolSpec]:
     async def data_reject_step(step_id: str, reason: str) -> Result:
         """Reject a proposed step, with why."""
         await run(lambda r: service.reject(r, step_id, reviewer, reason))
-        return Result({"rejected": {"n": 1}}, refs=[ref("step", step_id)])
-
-    @tool(
-        reads_outcome=False,
-        changes_data=False,
-        decision=True,
-        words=["branch"],
-        title="Tách nhánh {name}",
-    )
-    async def data_branch(name: str, reason: str, finding: str = "") -> Result:
-        """A second recipe when a finding has more than one reasonable answer."""
-        made = await run(lambda r: service.branch(r, name, reason, by, finding or None, "main"))
-        return Result({"branch": {"n": 1}}, refs=[ref("branch", made["id"])])
+        return Result({"rejected": {"n": 1}})
 
     @tool(
         reads_outcome=False,
@@ -505,7 +492,6 @@ def data_toolkit(context) -> list[ToolSpec]:
         data_preview_step,
         data_approve_step,
         data_reject_step,
-        data_branch,
         data_seal,
         data_label_issues,
         data_compare,

@@ -35,7 +35,6 @@ from sklearn.preprocessing import TargetEncoder
 
 from logos_data.cleaning import (
     LEARNS,
-    MAIN,
     Cleaning,
     CleaningError,
     _next,
@@ -275,7 +274,6 @@ class Exploration:
         *,
         reason: str,
         by: str,
-        branch: str = MAIN,
     ) -> Feature:
         """Record a proposed feature, its locality measured on the exploration rows. A feature
         that learns from the outcome reads it once, through the seal's gate."""
@@ -285,7 +283,7 @@ class Exploration:
                 "unknown_kind", f"no feature {kind}; one of {', '.join(CATALOGUE)}"
             )
         entry = CATALOGUE[kind]
-        head = self.cleaning.head(branch)
+        head = self.cleaning.head()
         frame = self.cleaning.tier2(head)
         outcome = self.cleaning.outcome
         taken = {str(c) for c in frame.columns} | {

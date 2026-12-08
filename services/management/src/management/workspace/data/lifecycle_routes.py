@@ -17,7 +17,7 @@ from fastapi import APIRouter, Depends, Request, Response
 from fastapi.concurrency import run_in_threadpool
 from logos_data import compare as compare_core
 from logos_data import notebook, review_pack
-from logos_data.objects import DatasetVersion as CoreVersion
+from logos_data.objects import Finding
 from logos_data.params import Params
 from pydantic import BaseModel, Field
 from sqlalchemy import select
@@ -33,7 +33,8 @@ from management.datasets.service import require_dataset_reader, version_item
 from management.db.session import get_db
 from management.workspace import objects
 from management.workspace.data import dossier, lifecycle, service
-from management.workspace.data.routes import _data_workspace, _run
+from management.workspace.data.jobs import KNOWN, jobs_of, refusal
+from management.workspace.data.routes import _data_workspace, _run, _user
 from management.workspace.models import AgentSession, Workspace
 from management.workspace.record import append_record, study_reads, study_writes
 
@@ -64,16 +65,26 @@ class StepItem(BaseModel):
     columns: list[str]
     params: dict[str, Any]
     derived_from: list[str]
+    findings: list[str] = Field(default_factory=list, description="The findings it answers.")
     reason: str
     proposed_by: str
-    state: Literal["proposed", "approved"]
+    state: Literal["proposed", "approved", "rejected", "in_fold"] = Field(
+        description=(
+            "`in_fold`: it learns from other rows, so it never enters the table and the design "
+            "stage fits it inside each fold."
+        )
+    )
     reviewer: str | None
     review_reason: str | None
     learns: Literal["data", "outcome"] | None = Field(
-        description="Set when the approved step learns from other rows of the data or outcome."
+        description="Set when the step learns from other rows of the data or outcome."
     )
     learned_from: str | None
     locality: dict[str, Any]
+    looks: int = Field(default=0, description="Looks at the outcome seen when it was proposed.")
+    label: str | None = Field(
+        default=None, description="Set when it was proposed after seeing the outcome."
+    )
 
 
 class RevisionItem(BaseModel):
@@ -106,12 +117,17 @@ class StepAdd(BaseModel):
     kind: str = Field(min_length=1, max_length=60)
     columns: list[str] = Field(default_factory=list)
     params: dict[str, Any] = Field(default_factory=dict)
+    findings: list[str] = Field(default_factory=list)
     derived_from: list[str] = Field(default_factory=list)
     reason: str = Field(min_length=1, max_length=4000)
 
 
 class StepApproval(BaseModel):
     reason: str | None = Field(default=None, max_length=4000)
+
+
+class StepRejection(BaseModel):
+    reason: str = Field(min_length=1, max_length=4000)
 
 
 class StepUndo(BaseModel):
@@ -202,41 +218,29 @@ async def _revision(db: AsyncSession, workspace: Workspace, number: int) -> life
     return found
 
 
-async def _latest(db: AsyncSession, workspace: Workspace, number: int) -> lifecycle.Revision:
-    """The revision a change starts from: it must be the latest."""
-    latest = await lifecycle.latest_revision(db, workspace)
-    if latest is None:
-        raise _not_opened()
-    if latest.number != number:
-        raise APIError(
-            409,
-            "REVISION_NOT_LATEST",
-            f"Revision {number} is not the latest ({latest.number}): read it again and retry",
-        )
-    return latest
-
-
-async def _next_revision(
+async def _changed(
     request: Request,
     db: AsyncSession,
-    workspace: Workspace,
-    previous: lifecycle.Revision,
-    steps: list[dict[str, Any]],
     principal: Principal,
-    change: str,
-) -> lifecycle.Revision:
-    """Commit the next revision of ``previous`` with ``steps``, unless another one came first."""
-    output = await lifecycle.revision_output(
-        request.app.state, db, previous.opened_from_version_id, steps, previous.outcome
-    )
+    project_id: UUID,
+    workspace_id: UUID,
+    number: int,
+    work,
+) -> RevisionItem:
+    """Run ``work`` (a change of the steps computed by the data core) from revision ``number``,
+    which must be the latest; the answer is the revision it committed."""
+    workspace = await _data_workspace(db, principal, project_id, workspace_id, write=True)
+    lifecycle.ensure_latest(await lifecycle.latest_revision(db, workspace), number)
     await db.commit()
-    async with study_writes(request.app.state) as writes:
-        workspace = await writes.get(Workspace, workspace.id)
-        latest = await _latest(writes, workspace, previous.number)
-        made = lifecycle.Revision(**{**vars(latest), "steps": steps, "output_sha256": output})
-        return await lifecycle.commit_revision(
-            writes, workspace, latest, made, principal.user.id, change
+    try:
+        await jobs_of(request.app.state).run(
+            request.app.state, workspace.id, work, _user(principal), revision=number
         )
+    except KNOWN as error:
+        raise refusal(error) from error
+    async with study_reads(request.app.state) as reads:
+        made = await lifecycle.latest_revision(reads, await reads.get(Workspace, workspace.id))
+    return _revision_item(made)
 
 
 @router.post(
@@ -290,7 +294,7 @@ async def open_workspace(
             workspace,
             None,
             first,
-            principal.user.id,
+            _user(principal),
             f"mở từ {version.kind} v{version.version_number}, mục đích {body.purpose}",
         )
     return ok(
@@ -321,16 +325,15 @@ async def add_step(
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[RevisionItem]:
     """A step of the catalogue, proposed. `number` is the latest revision; the answer is the
-    next one. A step chosen by the outcome is refused (422 `STEP_REFUSED`)."""
-    workspace = await _data_workspace(db, principal, project_id, workspace_id, write=True)
-    previous = await _latest(db, workspace, number)
-    steps = await lifecycle.step_added(
-        request.app.state, db, previous, previous.outcome, body.model_dump(), principal.user.id
-    )
-    made = await _next_revision(
-        request, db, workspace, previous, steps, principal, f"thêm bước {body.kind}"
-    )
-    return ok(_revision_item(made), "Step added")
+    next one. A step chosen by the outcome is refused (422 `STEP_REFUSED`). A kind that learns
+    from other rows is handed on to the fold at once (`in_fold`)."""
+    by = str(principal.user.id)
+    asked = body.model_dump()
+    made = await _changed(
+        request, db, principal, project_id, workspace_id, number,
+        lambda r: service.propose(r, by, **asked),
+    )  # fmt: skip
+    return ok(made, "Step added")
 
 
 @router.delete(
@@ -348,11 +351,11 @@ async def remove_step(
     principal: Principal = Depends(require_active_csrf),
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[RevisionItem]:
-    workspace = await _data_workspace(db, principal, project_id, workspace_id, write=True)
-    previous = await _latest(db, workspace, number)
-    steps = lifecycle.step_removed(previous, step_id)
-    made = await _next_revision(request, db, workspace, previous, steps, principal, "bỏ một bước")
-    return ok(_revision_item(made), "Step removed")
+    made = await _changed(
+        request, db, principal, project_id, workspace_id, number,
+        lambda r: service.remove(r, step_id),
+    )  # fmt: skip
+    return ok(made, "Step removed")
 
 
 @router.post(
@@ -375,16 +378,15 @@ async def undo_step(
     and without the later steps that depend on it (listed in `dependents`); no revision is
     deleted, and what was built on the revision before goes stale. The Study Record says who
     undid it, when and why."""
-    workspace = await _data_workspace(db, principal, project_id, workspace_id, write=True)
-    previous = await _latest(db, workspace, number)
-    steps, removed = lifecycle.step_undone(previous, step_id)
-    made = await _next_revision(
-        request, db, workspace, previous, steps, principal, f"hoàn tác bước {step_id}"
-    )
+    removed: list[str] = []
+    made = await _changed(
+        request, db, principal, project_id, workspace_id, number,
+        lambda r: removed.extend(service.undo(r, step_id)),
+    )  # fmt: skip
     async with study_writes(request.app.state) as writes:
         await append_record(
             writes,
-            workspace.id,
+            workspace_id,
             kind=lifecycle.UNDONE,
             payload={
                 "summary": f"Hoàn tác bước {step_id}"
@@ -394,18 +396,18 @@ async def undo_step(
                 "removed": removed,
                 "dependents": removed[1:],
                 "reason": body.reason,
-                "from_revision": previous.number,
+                "from_revision": number,
                 "revision": made.number,
             },
             actor_kind="user",
             actor_user_id=principal.user.id,
             refs=[
-                objects.ref(lifecycle.RECIPE, previous.object_id, previous.number),
+                objects.ref(lifecycle.RECIPE, made.object_id, number),
                 objects.ref(lifecycle.RECIPE, made.object_id, made.number),
             ],
         )
     return ok(
-        Undone(revision=_revision_item(made), removed=removed, dependents=removed[1:]),
+        Undone(revision=made, removed=removed, dependents=removed[1:]),
         "Step undone",
     )
 
@@ -438,17 +440,41 @@ async def approve_step(
     principal: Principal = Depends(require_active_csrf),
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[RevisionItem]:
-    """The row-locality test runs on the table the step applies to. A step that learns from
-    other rows is approved with that label (`learns`), which goes into the quality label."""
-    workspace = await _data_workspace(db, principal, project_id, workspace_id, write=True)
-    previous = await _latest(db, workspace, number)
-    steps = await lifecycle.step_approved(
-        request.app.state, db, previous, previous.outcome, step_id, body.reason, principal.user.id
-    )
-    made = await _next_revision(
-        request, db, workspace, previous, steps, principal, "duyệt một bước"
-    )
-    return ok(_revision_item(made), "Step approved")
+    """The row-locality test runs on the exploration rows of the table the step applies to. A
+    step that learns from other rows is handed on to the fold (`in_fold`, `learns`) and never
+    enters the table; one proposed after seeing the outcome needs the reviewer's reason."""
+    by = str(principal.user.id)
+    made = await _changed(
+        request, db, principal, project_id, workspace_id, number,
+        lambda r: service.approve(r, step_id, by, body.reason),
+    )  # fmt: skip
+    return ok(made, "Step approved")
+
+
+@router.post(
+    "/workspaces/{workspace_id}/data/revisions/{number}/steps/{step_id}/reject",
+    response_model=ApiResponse[RevisionItem],
+    summary="Reject a step, with why: the next revision",
+    responses=REFUSALS,
+)
+async def reject_step(
+    project_id: UUID,
+    workspace_id: UUID,
+    number: int,
+    step_id: str,
+    body: StepRejection,
+    request: Request,
+    principal: Principal = Depends(require_active_csrf),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[RevisionItem]:
+    """The step stays in the revision as `rejected`, with the reason; it never enters the
+    table."""
+    by = str(principal.user.id)
+    made = await _changed(
+        request, db, principal, project_id, workspace_id, number,
+        lambda r: service.reject(r, step_id, by, body.reason),
+    )  # fmt: skip
+    return ok(made, "Step rejected")
 
 
 async def _assessed(
@@ -474,7 +500,9 @@ async def _assessed(
         .order_by(DatasetVersion.version_number.desc())
         .limit(1)
     )
-    label = assessment.label(dataset, int(newest or 0) + 1, parent, len(revision.steps))
+    label = assessment.label(
+        dataset, int(newest or 0) + 1, parent, len(lifecycle.recipe_of(revision.steps))
+    )
     return workspace, revision, assessment, label
 
 
@@ -740,9 +768,14 @@ async def _handoff(
 ) -> tuple[dict[str, Any] | None, str | None]:
     items = await lifecycle.core_items(db, workspace.id)
     await db.commit()
-    if not any(isinstance(i, CoreVersion) for i in items):
+    # a step proposed before any check keeps the table's layer 1, not its findings
+    if not any(isinstance(i, Finding) for i in items):
         return None, "no checks have run yet"
-    return await _run(request, workspace, principal, lambda r: service.handoff(r, "main")), None
+    return await _run(request, workspace, principal, service.handoff), None
+
+
+def _applied(step: dict[str, Any]) -> bool:
+    return step["state"] == "approved"
 
 
 @router.get(
@@ -763,8 +796,9 @@ async def compare_revisions(
     workspace, first = await _read(db, principal, project_id, workspace_id, a)
     second = await _revision(db, workspace, b)
     frame = await dossier.parent_frame(request.app.state, db, first)
-    steps_a = await dossier.revision_steps(db, workspace, first)
-    steps_b = await dossier.revision_steps(db, workspace, second)
+    # the table of a revision is its parent plus its approved steps
+    steps_a = [s for s in await dossier.revision_steps(db, workspace, first) if _applied(s)]
+    steps_b = [s for s in await dossier.revision_steps(db, workspace, second) if _applied(s)]
     made = await run_in_threadpool(
         compare_core.compare,
         frame,

@@ -222,47 +222,10 @@ def test_an_agent_cleaning_step_whose_evidence_read_the_outcome_is_refused(tmp_p
     assert clean.state == "proposed"
 
 
-def test_the_multiverse_of_two_branches_for_999_reports_every_combination(tmp_path):
-    record, version = checked_bank(tmp_path)
-    cleaning = Cleaning(record, version)
-    nines = _finding(cleaning, "end_code", "pdays")
-    for name, kind, params in (
-        ("missing", "to_missing", {"values": [999], "reason": "not_applicable"}),
-        ("never", "flag_value", {"value": 999, "flag": "never_contacted"}),
-    ):
-        cleaning.branch(name, reason="999 has two readings", by="ana", finding=nines)
-        step = cleaning.propose(
-            kind, ["pdays"], params, reason=name, by="ana", findings=[nines], branch=name
-        )
-        cleaning.approve(step.id, "binh")
-    looks = record.count(Look)
-
-    made = multiverse(cleaning)
-    assert record.count(Look) == looks  # the outcome is never read
-    assert made.combinations == 3 and len(made.universes) == 3
-    assert [u["choice"][nines] for u in made.universes] == ["main", "missing", "never"]
-    medians = [u["numbers"]["columns"]["pdays"]["median"] for u in made.universes]
-    assert medians[0] == 999 and medians[1] < 999
-    moved = {(x["number"], x.get("column")) for x in made.limitations}
-    assert ("median", "pdays") in moved and ("missing_share", "pdays") in moved
-    assert "y" not in made.universes[0]["numbers"]["columns"]
-    assert any(isinstance(item, type(made)) for item in record.items())
-
-
 def test_the_multiverse_with_no_branch_is_one_universe_and_no_limitation(tmp_path):
     record, version = checked_bank(tmp_path)
     made = multiverse(Cleaning(record, version))
     assert made.combinations == 1 and len(made.universes) == 1 and made.limitations == []
-
-
-def test_more_combinations_than_the_cap_are_a_limitation(tmp_path):
-    record, version = checked_bank(tmp_path)
-    cleaning = Cleaning(record, version)
-    for i in range(3):
-        cleaning.branch(f"b{i}", reason="another reading", by="ana")
-    made = multiverse(cleaning, cap=4)
-    assert made.combinations == 8 and len(made.universes) == 4
-    assert {"kind": "multiverse_capped", "combinations": 8, "computed": 4} in made.limitations
 
 
 def test_constraints_of_features_name_the_feature(tmp_path):

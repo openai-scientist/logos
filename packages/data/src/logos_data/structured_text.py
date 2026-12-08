@@ -501,10 +501,10 @@ def propose(
     evidence: str,
     reason: str,
     by: str,
-    branch: str = "main",
 ) -> dict[str, Any]:
     """Records the agent's proposal on ``work`` (a ``Cleaning``) as a step ``structure_text``
-    waiting for a person, once it passed the check on the column of the branch's clean layer.
+    waiting for a person, once it passed the check on the column of the Working Revision's
+    approved steps.
     The items of a list are those of the exploration rows (``min_cell`` rows each), so the
     confirmation rows never choose them. Refused (``StructureRefused``) with no evidence, or when
     the check fails. Returns the step, the check's counts and the sentences of its card."""
@@ -517,7 +517,7 @@ def propose(
             "or the settled data context",
         )
     min_cell = work.p.min_cell
-    frame = apply_recipe(work.frame, work.head(branch).recipe, work.outcome)
+    frame = apply_recipe(work.frame, work.recipe(), work.outcome)
     if column not in frame.columns:
         raise StructureRefused("no_column", f"no column {column}")
     spec = dict(spec)
@@ -534,6 +534,5 @@ def propose(
         {"kind": kind, "spec": spec},
         reason=f"{reason} Evidence: {evidence}. " + " ".join(sentences),
         by=by,
-        branch=branch,
     )
     return {"step": step, "check": report, "explanation": sentences}

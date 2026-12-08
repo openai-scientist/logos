@@ -52,7 +52,6 @@ from management.workspace.data.agent import (
     blocked_of,
     skill_source,
 )
-from management.workspace.data.brief import brief, brief_text
 from management.workspace.data.sandbox import INSTRUCTIONS as SANDBOX_INSTRUCTIONS
 from management.workspace.data.sandbox import DataSandbox, data_sandbox
 from management.workspace.data.store import Actor
@@ -488,16 +487,10 @@ def build_runtime(
     kit = _kit(app_state, workspace)
     tools = [read_input_tool(context), *(kit(context) if kit else [])]
     instructions = INSTRUCTIONS
-    critic_brief = None
     blocked = None
     if workspace.kind == "data" and kit is DEFAULT_TOOLKITS["data"]:
         tools += agent_toolkit(context)
         blocked = blocked_of(app_state, workspace.id)
-
-        async def critic_brief() -> str:
-            """The critic's input comes from the Study Record, not from the assistant."""
-            actor = Actor("agent", user_id, f"{context.role}:{context.model}")
-            return brief_text(await brief(app_state, workspace.id, actor))
 
     holder: list[Runtime] = []
     if sandbox is not None:
@@ -516,8 +509,6 @@ def build_runtime(
         disclosure=CellDisclosure(),
         mode=Mode(session.mode),
         role=role,
-        critic=critic_for(app_state),
-        critic_brief=critic_brief,
         skills=skills,
         claim=claim_of(context),
         budget=budget_of(context),

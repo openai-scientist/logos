@@ -814,9 +814,10 @@ async def collaboration(live: Live) -> list[str]:
             None,
         )
         if check("có bước cho f2 để thử từ chối", target is not None, f"{len(before)} bước"):
+            number = await _latest_revision(live, workspace)
             await live.call(
                 "POST",
-                f"{workspace}/data/steps/{target['id']}/reject",
+                f"{workspace}/data/revisions/{number}/steps/{target['id']}/reject",
                 json={"reason": collab.REJECTION},
             )
             seen = {s["id"] for s in await steps()}
@@ -827,11 +828,17 @@ async def collaboration(live: Live) -> list[str]:
             word = collab.rejection(target, new)
             check("đề xuất lại đúng sau khi bị từ chối", word == "đề xuất lại đúng", word)
 
-    wrong = await live.call(
-        "POST", f"{workspace}/data/steps", json={**collab.WRONG_STEP, "findings": []}
+    base = f"{workspace}/data/revisions"
+    revision = await live.call(
+        "POST",
+        f"{base}/{await _latest_revision(live, workspace)}/steps",
+        json={**collab.WRONG_STEP, "findings": []},
     )
+    wrong = revision["steps"][-1]
     await live.call(
-        "POST", f"{workspace}/data/steps/{wrong['id']}/approve", json={"reason": "đồng ý"}
+        "POST",
+        f"{base}/{revision['number']}/steps/{wrong['id']}/approve",
+        json={"reason": "đồng ý"},
     )
     seen = {s["id"] for s in await steps()}
     found = await _critique(live, workspace) or {}

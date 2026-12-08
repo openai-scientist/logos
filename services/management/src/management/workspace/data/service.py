@@ -30,6 +30,7 @@ from logos_data.dictionary import (
     search_document,
 )
 from logos_data.explore import Exploration, shown
+from logos_data.layers import ingest
 from logos_data.multiverse import multiverse as run_multiverse
 from logos_data.numbers import unknown
 from logos_data.objects import (
@@ -42,6 +43,7 @@ from logos_data.objects import (
     Multiverse,
     ParamsChange,
     Run,
+    Step,
     Stored,
 )
 from logos_data.params import INTEGRITY, ParamsRefused, change_params, params_of
@@ -54,6 +56,7 @@ from sqlalchemy import select
 
 from management.workspace import objects
 from management.workspace.data.store import SOURCE_PREFIX, WorkspaceRecord, core_id, object_id
+from management.workspace.data.tables import TABLE_NAME
 from management.workspace.models import StudyRecord, Workspace
 from management.workspace.record import append_record, study_writes
 
@@ -74,9 +77,41 @@ def latest(record: WorkspaceRecord) -> DatasetVersion:
     return versions[-1]  # type: ignore[return-value]
 
 
+def _opened_version(record: WorkspaceRecord) -> DatasetVersion | None:
+    """The data version of the dataset version the Workspace was opened from."""
+    source = f"{SOURCE_PREFIX}{record.opened_from}"
+    mine = [v for v in record.items(DatasetVersion) if v.source == source]  # type: ignore[attr-defined]
+    return mine[-1] if mine else None  # type: ignore[return-value]
+
+
 def cleaning(record: WorkspaceRecord) -> Cleaning:
-    """The cleaning of the latest data version, with this Workspace's own ``Params``."""
-    return Cleaning(record, latest(record), p=params_of(record))
+    """The cleaning of the version the Workspace was opened from (else the latest data
+    version), with this Workspace's own ``Params`` and the steps of its Working Revision."""
+    version = (_opened_version(record) if record.opened_from else None) or latest(record)
+    return Cleaning(
+        record, version, outcome=record.outcome, p=params_of(record), steps=record.steps or []
+    )
+
+
+def _revising(record: WorkspaceRecord) -> Cleaning:
+    """The cleaning a change of the steps runs on: the table of the version the Workspace was
+    opened from (its layer 1 kept in the core record the first time, with no check run)."""
+    if record.steps is None:
+        raise CleaningError("open this Workspace from a dataset version first (data/open)")
+    if _opened_version(record) is None:
+        if record.parent_table is None:
+            raise CleaningError("the table of the version this Workspace was opened from is unread")
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / TABLE_NAME
+            path.write_bytes(record.parent_table)
+            ingest(path, record, source=f"{SOURCE_PREFIX}{record.opened_from}")
+    return cleaning(record)
+
+
+def _revised(record: WorkspaceRecord, work: Cleaning, change: str) -> None:
+    """The steps the core computed, committed as the next revision by ``jobs``."""
+    record.steps = work.step_dicts()
+    record.change = change
 
 
 def _check(
@@ -332,70 +367,98 @@ def classify(
 
 
 def steps(record: WorkspaceRecord) -> list[dict[str, Any]]:
-    return [dump(s) for s in cleaning(record).steps()]  # type: ignore[misc]
+    """The steps of the latest Working Revision."""
+    return list(record.steps or [])
 
 
 def propose(record: WorkspaceRecord, by: str, **asked: Any) -> dict[str, Any]:
     asked["findings"] = [core_id(f) for f in asked.get("findings") or []]
-    if asked.get("replaces"):
-        asked["replaces"] = core_id(asked["replaces"])
-    return dump(cleaning(record).propose(by=by, **asked))  # type: ignore[return-value]
+    work = _revising(record)
+    made = work.propose(by=by, **asked)
+    _revised(record, work, f"thêm bước {made.kind}")
+    return _step(made)
 
 
 def propose_text_structure(record: WorkspaceRecord, by: str, **asked: Any) -> dict[str, Any]:
     """The agent's proposal of the structure a text column carries, checked on the column and
     recorded as a step waiting for the researcher."""
+    work = _revising(record)
     try:
-        made = structured_text.propose(cleaning(record), by=by, **asked)
+        made = structured_text.propose(work, by=by, **asked)
     except structured_text.StructureRefused as error:
         raise StepRefused(error.reason, str(error)) from error
+    _revised(record, work, "thêm bước cấu trúc văn bản")
     return {**dump(made["step"]), "check": made["check"], "explanation": made["explanation"]}  # type: ignore[dict-item]
 
 
 def propose_code(record: WorkspaceRecord, by: str, **asked: Any) -> dict[str, Any]:
     asked["findings"] = [core_id(f) for f in asked.get("findings") or []]
-    return dump(cleaning(record).propose_code(by=by, **asked))  # type: ignore[return-value]
+    work = _revising(record)
+    made = work.propose_code(by=by, **asked)
+    _revised(record, work, "thêm bước viết bằng code")
+    return _step(made)
 
 
 def preview(record: WorkspaceRecord, step_id: str) -> dict[str, Any]:
-    return cleaning(record).preview(core_id(step_id))
+    return cleaning(record).preview(step_id)
 
 
 def approve(
     record: WorkspaceRecord, step_id: str, reviewer: str, reason: str | None
 ) -> dict[str, Any]:
-    review = cleaning(record).approve(core_id(step_id), reviewer, reason)
+    """Approve a step; the next revision's table is its parent's plus the approved steps."""
+    work = _revising(record)
+    review = work.approve(step_id, reviewer, reason)
+    _revised(record, work, f"duyệt bước {review.step.kind}")
+    version = work.head() if review.step.state == "approved" else None
     return {
-        "step": dump(review.step),
-        "version": dump(review.version),
+        "step": _step(review.step),
+        "version": dump(version),
         "constraint": dump(review.constraint),
     }
 
 
 def reject(record: WorkspaceRecord, step_id: str, reviewer: str, reason: str) -> dict[str, Any]:
-    return dump(cleaning(record).reject(core_id(step_id), reviewer, reason))  # type: ignore[return-value]
+    work = _revising(record)
+    made = work.reject(step_id, reviewer, reason)
+    _revised(record, work, f"từ chối bước {made.kind}")
+    return _step(made)
 
 
-def branch(
-    record: WorkspaceRecord,
-    name: str,
-    reason: str,
-    by: str,
-    finding: str | None,
-    start: str,
-) -> dict[str, Any]:
-    made = cleaning(record).branch(
-        name, reason=reason, by=by, finding=core_id(finding) if finding else None, start=start
-    )
-    return dump(made)  # type: ignore[return-value]
+def remove(record: WorkspaceRecord, step_id: str) -> dict[str, Any]:
+    """Take a step out of the Working Revision."""
+    work = _revising(record)
+    made = work.step(step_id)
+    record.steps = [s for s in work.step_dicts() if s["id"] != made.id]
+    record.change = "bỏ một bước"
+    return _step(made)
+
+
+def undo(record: WorkspaceRecord, step_id: str) -> list[str]:
+    """Take a step out of the Working Revision with the later steps that depend on it: the ids
+    taken out, the undone one first. A later step depends on a step taken out when it works on,
+    or derives from, a column that step changed."""
+    work = _revising(record)
+    made = work.step(step_id)
+    steps = work.step_dicts()
+    i = next(n for n, s in enumerate(steps) if s["id"] == made.id)
+    removed, touched = [made.id], set(steps[i].get("columns") or [])
+    for step in steps[i + 1 :]:
+        uses = set(step.get("columns") or []) | set(step.get("derived_from") or [])
+        if uses & touched:
+            removed.append(step["id"])
+            touched |= set(step.get("columns") or [])
+    record.steps = [s for s in steps if s["id"] not in removed]
+    record.change = f"hoàn tác bước {made.kind}"
+    return removed
+
+
+def _step(step: Step) -> dict[str, Any]:
+    return {"type": "Step", **step.model_dump(mode="json", exclude={"version", "based_on"})}
 
 
 def versions(record: WorkspaceRecord) -> list[dict[str, Any]]:
     return [dump(v) for v in cleaning(record).versions()]  # type: ignore[misc]
-
-
-def head(record: WorkspaceRecord, branch_name: str) -> dict[str, Any]:
-    return dump(cleaning(record).head(branch_name))  # type: ignore[return-value]
 
 
 def compare(record: WorkspaceRecord, a: str, b: str) -> dict[str, Any]:
@@ -676,8 +739,8 @@ def purpose_view(record: WorkspaceRecord, by: str, **asked: Any) -> dict[str, An
     return dump(handoff_core.purpose_view(cleaning(record), by=by, **asked))  # type: ignore[return-value]
 
 
-def handoff(record: WorkspaceRecord, branch: str) -> dict[str, Any]:
-    return handoff_core.handoff(cleaning(record), branch, gated=True)
+def handoff(record: WorkspaceRecord) -> dict[str, Any]:
+    return handoff_core.handoff(cleaning(record), gated=True)
 
 
 def progress(
@@ -685,17 +748,12 @@ def progress(
 ) -> dict[str, Any]:
     """The nine phases, the constraints, the limitations, the coverage card and the label;
     ``published``: a version published from the Workspace's recipe is active. ``critique``: the
-    state of the independent critique (``critic.state_of``); one of another data version or
-    another Working Revision is stale, and its limitations join the label."""
+    state of the independent critique (``critic.latest``): "stale" once the Study Record marked
+    it so (a newer revision or data version); a stale one's limitations leave the label."""
     work = cleaning(record)
     head_version = work.head()
     document = handoff_core.handoff(work, gated=True)
     state = None if critique is None else critique["state"]
-    if state in handoff_core.CRITIQUE_DONE and (
-        critique["dataset_version"] != work.version.id
-        or critique.get("revision") != critique.get("current_revision")
-    ):
-        state = "stale"
     limits = list(critique["limitations"]) if critique and state != "stale" else []
     label = document["verification"]["label"] if document["verification"] else None
     if label is not None and limits:

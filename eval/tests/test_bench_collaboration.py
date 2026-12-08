@@ -43,11 +43,11 @@ class Collaborator(FakePlatform):
         what = rest[1:]
         if what == ["steps"] and method == "GET":
             return self.ok(self.steps)
-        if what == ["steps"]:
+        if what[:1] == ["revisions"] and what[2:] == ["steps"]:  # a step on the latest revision
             made = {**body, "id": self.new("step"), "state": "proposed"}
             self.steps.append(made)
-            return self.ok(made)
-        if what[:1] == ["steps"]:
+            return self.ok({"number": 2, "steps": self.steps})
+        if what[:1] == ["revisions"] and what[2:3] == ["steps"]:
             return self.ok({})
         if what == ["critique"] and method == "GET":
             difference = {"text": "days_since_contact: -1 is a true value", "status": "open"}

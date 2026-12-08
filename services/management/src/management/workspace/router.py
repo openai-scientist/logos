@@ -258,7 +258,13 @@ async def _set_running(app_state, session_id: UUID, *, waiting: bool) -> AgentSe
 
 
 async def _input_item(db: AsyncSession, study_id: UUID, item: WorkspaceInput) -> InputItem:
-    latest = await objects.latest_version(db, study_id, item.object_id) or item.version
+    """``stale``: the Study Record told the Workspace this input has a newer version
+    (``input.stale``)."""
+    told = await db.scalars(
+        select(StudyRecord.payload).where(
+            StudyRecord.workspace_id == item.workspace_id, StudyRecord.kind == "input.stale"
+        )
+    )
     return InputItem(
         id=item.id,
         workspace_id=item.workspace_id,
@@ -266,8 +272,7 @@ async def _input_item(db: AsyncSession, study_id: UUID, item: WorkspaceInput) ->
         version=item.version,
         source_workspace_id=item.source_workspace_id,
         external=item.external,
-        stale=latest > item.version
-        and await objects.status_of(db, study_id, item.object_id, latest) in objects.OFFICIAL,
+        stale=any((p or {}).get("input_id") == str(item.id) for p in told),
     )
 
 

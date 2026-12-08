@@ -28,7 +28,7 @@ import pandas as pd
 from jsonschema import Draft202012Validator
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
-from logos_data.cleaning import LATE_OUTCOME, MAIN, Cleaning, CleaningError
+from logos_data.cleaning import LATE_OUTCOME, Cleaning, CleaningError
 from logos_data.eda import OUTCOME_LOOK
 from logos_data.explore import Exploration
 from logos_data.layers import frame_sha256
@@ -453,11 +453,10 @@ def purpose_view(
     reason: str,
     by: str,
     filters: list[dict[str, Any]] | None = None,
-    branch: str = MAIN,
 ) -> PurposeView:
-    """Layer 3 of the branch's clean version for ``purpose``."""
+    """Layer 3 of the clean version for ``purpose``."""
     filters = [dict(f) for f in filters or []]
-    version = cleaning.head(branch)
+    version = cleaning.head()
     clean = apply_recipe(cleaning.frame, version.recipe, cleaning.outcome)
     if not columns:
         raise HandoffError("a view needs at least one column")
@@ -639,30 +638,13 @@ def readiness(cleaning: Cleaning, version: CleanVersion) -> dict[str, Any]:
 # ---- the document -------------------------------------------------------------------------------
 
 
-def _line(cleaning: Cleaning, branch: str) -> set[str]:
-    """``branch`` and every branch it started from."""
-    names: set[str] = set()
-    while branch not in names:
-        names.add(branch)
-        b = cleaning._branch(branch) if branch != MAIN else None
-        if b is None:
-            break
-        branch = cleaning.clean_version(b.parent).branch
-    return names
-
-
-def constraints(
-    cleaning: Cleaning, version: CleanVersion | None = None, branch: str | None = None
-) -> list[dict[str, Any]]:
-    """Every constraint on the data version and on the steps of ``version``'s recipe (the head of
-    main by default), as the stages after this one read them. A forbidden column whose latest
-    answer changed, a step since replaced or a step of another branch is not handed on."""
+def constraints(cleaning: Cleaning, version: CleanVersion | None = None) -> list[dict[str, Any]]:
+    """Every constraint on the data version and on the steps of ``version``'s recipe (the head
+    by default), as the stages after this one read them. A forbidden column whose latest answer
+    changed, or a step no longer in the Working Revision, is not handed on."""
     given = answers(cleaning)
     version = version or cleaning.head()
-    # two branches with the same recipe share one clean version: the branch asked for decides
-    # which steps handed on to the fold are its own
-    line = _line(cleaning, branch or version.branch)
-    folded = {s.id for s in cleaning.steps() if s.state == "in_fold" and s.branch in line}
+    folded = {s.id for s in cleaning.steps() if s.state == "in_fold"}
     own = {cleaning.version.id, *(e["step"] for e in version.recipe), *folded}
     out: list[dict[str, Any]] = []
     seen: set[str] = set()
@@ -693,11 +675,11 @@ def constraints(
     return out
 
 
-def handoff(cleaning: Cleaning, branch: str = MAIN, *, gated: bool = False) -> dict[str, Any]:
-    """The handoff document of ``branch``'s clean version now, valid against ``SCHEMA``.
+def handoff(cleaning: Cleaning, *, gated: bool = False) -> dict[str, Any]:
+    """The handoff document of the clean version now, valid against ``SCHEMA``.
     ``gated``: until ``outcome_open``, the open questions are left out (their number is in the
     readiness)."""
-    version = cleaning.head(branch)
+    version = cleaning.head()
     dv = cleaning.version
     checked = _verification(cleaning, version)
     document = {
@@ -724,7 +706,7 @@ def handoff(cleaning: Cleaning, branch: str = MAIN, *, gated: bool = False) -> d
         },
         "outcome": cleaning.outcome,
         "positive_class": _positive(cleaning),
-        "constraints": constraints(cleaning, version, branch),
+        "constraints": constraints(cleaning, version),
         "views": [
             {
                 "id": v.id,

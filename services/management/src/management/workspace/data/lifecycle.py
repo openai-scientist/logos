@@ -10,7 +10,9 @@ recipes, never a byte of data.
   step.
 - **Revisions** are versions of one object of kind ``recipe`` in the Workspace's Study Record
   (``objects.create_object``): the version opened from, the purpose and outcome, the steps and
-  ``output_sha256`` once computed. Adding, removing or approving a step commits the next version;
+  ``output_sha256`` once computed. The revision is the only store of steps: proposed, approved,
+  rejected or handed on to the fold (the data core computes each change, ``jobs`` commits it).
+  Adding, removing, approving or rejecting a step commits the next version;
   the older one is superseded by the Study Record's own life and never changed. A revision's table
   is the parent's table plus its steps, kept only in a cache by hash.
 - **Seal by purpose**: a Workspace opened here may go without a seal. Its reads of the outcome
@@ -48,10 +50,9 @@ from logos_data.rebuild import (
     rebuild_table_elsewhere,
     recipe_sha256,
     table_bytes,
-    table_from_bytes,
 )
 from logos_data.seal import UNSEALED
-from logos_data.steps import StepRefused, apply_recipe, locality, spec
+from logos_data.steps import StepRefused
 from logos_data.verify import INFORMATIONAL
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -61,7 +62,7 @@ from management.core.errors import APIError
 from management.datasets.models import Dataset, DatasetVersion
 from management.infra.file_store import FileStore
 from management.workspace import objects
-from management.workspace.data.store import CORE, KIND_PREFIX, parse
+from management.workspace.data.store import CORE, KIND_PREFIX, Actor, parse
 from management.workspace.data.tables import (
     ParentUnreadable,
     cache_of,
@@ -79,7 +80,6 @@ STALE = "input.stale"
 WITHDRAWN = "input.withdrawn"
 PURPOSES = ("explore", "predict_or_test", "prepare_for_others")
 OPENABLE = ("intake", "published")
-LEARNS_FROM_OTHER_ROWS = "learns_from_other_rows"
 CLAIMS = {"exploratory": "khám phá", "confirmatory": "khẳng định"}
 SEAL_ADVICE = (
     "Dự đoán hoặc kiểm định cần một phần dữ liệu giữ riêng, quyết định trước mọi lần nhìn "
@@ -167,7 +167,7 @@ async def commit_revision(
     workspace: Workspace,
     previous: Revision | None,
     revision: Revision,
-    user_id: UUID,
+    actor: Actor,
     change: str,
 ) -> Revision:
     """Commit ``revision`` as the next version of the recipe object (the first when
@@ -178,8 +178,9 @@ async def commit_revision(
         object_kind=RECIPE,
         data=revision.data(),
         status="committed",
-        actor_kind="user",
-        actor_user_id=user_id,
+        actor_kind=actor.kind,
+        actor_user_id=actor.user_id,
+        actor_label=actor.label,
         object_id=None if previous is None else previous.object_id,
         based_on=[objects.ref("dataset_version", str(revision.opened_from_version_id), None)],
         summary=f"Revision {1 if previous is None else previous.number + 1}: {change}.",
@@ -291,6 +292,8 @@ async def line_root(db: AsyncSession, version: DatasetVersion) -> UUID:
 
 
 def recipe_of(steps: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The approved steps, in the revision's order: a step handed on to the fold, proposed or
+    rejected never enters the table."""
     return [
         {
             "kind": s["kind"],
@@ -299,6 +302,7 @@ def recipe_of(steps: list[dict[str, Any]]) -> list[dict[str, Any]]:
             "params": dict(s["params"]),
         }
         for s in steps
+        if s["state"] == "approved"
     ]
 
 
@@ -321,128 +325,19 @@ async def revision_output(
     return made["output_sha256"]
 
 
-def _refused(error: StepRefused) -> APIError:
-    return APIError(422, "STEP_REFUSED", str(error), reason=error.reason)
-
-
-async def step_added(
-    app_state,
-    db: AsyncSession,
-    previous: Revision,
-    outcome: str | None,
-    asked: dict[str, Any],
-    user_id: UUID,
-) -> list[dict[str, Any]]:
-    """The steps of the next revision: those of ``previous`` and the step asked for, checked
-    against the catalogue and the outcome rule on the table it applies to."""
-    parent = await db.get(DatasetVersion, previous.opened_from_version_id)
-    try:
-        before = apply_recipe(
-            table_from_bytes(await cached_parent(app_state, db, parent)),
-            recipe_of(previous.steps),
-            outcome,
+def ensure_latest(latest: Revision | None, number: int) -> Revision:
+    """The revision a change starts from: it must be the latest."""
+    if latest is None:
+        raise APIError(
+            409, "WORKSPACE_NOT_OPENED", "Open this Workspace from a dataset version first"
         )
-        step_class, params = spec(
-            asked["kind"],
-            asked["columns"],
-            asked["params"],
-            [str(c) for c in before.columns],
-            outcome,
-            asked["derived_from"],
+    if latest.number != number:
+        raise APIError(
+            409,
+            "REVISION_NOT_LATEST",
+            f"Revision {number} is not the latest ({latest.number}): read it again and retry",
         )
-        entry = {"kind": asked["kind"], "step_class": step_class, "columns": asked["columns"]}
-        apply_recipe(before, [{**entry, "params": params}], outcome)
-    except StepRefused as error:
-        raise _refused(error) from error
-    except ParentUnreadable as error:
-        raise APIError(409, "PARENT_UNREADABLE", str(error), reason=error.code) from error
-    step = {
-        "id": uuid4().hex[:12],
-        **entry,
-        "params": params,
-        "derived_from": list(asked["derived_from"]),
-        "reason": asked["reason"],
-        "proposed_by": str(user_id),
-        "state": "proposed",
-        "reviewer": None,
-        "review_reason": None,
-        "learns": None,
-        "learned_from": None,
-        "locality": {},
-    }
-    return [*previous.steps, step]
-
-
-def _position(steps: list[dict[str, Any]], step_id: str) -> int:
-    for i, s in enumerate(steps):
-        if s["id"] == step_id:
-            return i
-    raise APIError(404, "NOT_FOUND", "Step was not found in this revision")
-
-
-async def step_approved(
-    app_state,
-    db: AsyncSession,
-    previous: Revision,
-    outcome: str | None,
-    step_id: str,
-    reason: str | None,
-    user_id: UUID,
-) -> list[dict[str, Any]]:
-    """The steps of the next revision with ``step_id`` approved. The row-locality test is a
-    signal: a step that learns from other rows is approved and labelled as learning from the data
-    (or from the outcome, for a step on the outcome) with the part it learnt from."""
-    steps = [dict(s) for s in previous.steps]
-    i = _position(steps, step_id)
-    step = steps[i]
-    if step["state"] != "proposed":
-        raise APIError(409, "STEP_NOT_PROPOSED", f"This step is {step['state']}, not proposed")
-    parent = await db.get(DatasetVersion, previous.opened_from_version_id)
-    try:
-        before = apply_recipe(
-            table_from_bytes(await cached_parent(app_state, db, parent)),
-            recipe_of(steps[:i]),
-            outcome,
-        )
-        local = locality(recipe_of([step])[0], before, outcome, seed=0)
-    except StepRefused as error:
-        raise _refused(error) from error
-    except ParentUnreadable as error:
-        raise APIError(409, "PARENT_UNREADABLE", str(error), reason=error.code) from error
-    learns = None
-    if local["local"] is False and local.get("reason") == LEARNS_FROM_OTHER_ROWS:
-        learns = "outcome" if step["step_class"] == "outcome" else "data"
-    steps[i] = {
-        **step,
-        "state": "approved",
-        "reviewer": str(user_id),
-        "review_reason": reason,
-        "locality": local,
-        "learns": learns,
-        "learned_from": "all" if learns else None,
-    }
-    return steps
-
-
-def step_removed(previous: Revision, step_id: str) -> list[dict[str, Any]]:
-    steps = list(previous.steps)
-    del steps[_position(steps, step_id)]
-    return steps
-
-
-def step_undone(previous: Revision, step_id: str) -> tuple[list[dict[str, Any]], list[str]]:
-    """The steps of the next revision without ``step_id`` and the later steps that depend on it,
-    and the ids of the steps taken out (the undone one first). A later step depends on a step
-    taken out when it works on, or derives from, a column that step changed."""
-    steps = list(previous.steps)
-    i = _position(steps, step_id)
-    removed, touched = [steps[i]["id"]], set(steps[i].get("columns") or [])
-    for step in steps[i + 1 :]:
-        uses = set(step.get("columns") or []) | set(step.get("derived_from") or [])
-        if uses & touched:
-            removed.append(step["id"])
-            touched |= set(step.get("columns") or [])
-    return [s for s in steps if s["id"] not in removed], removed
+    return latest
 
 
 UNDONE = "step.undone"
@@ -477,7 +372,7 @@ class Assessment:
 
 def _integrity_of_steps(steps: list[dict[str, Any]], seal: Sealing) -> list[dict[str, Any]]:
     errors = []
-    waiting = [s["id"] for s in steps if s["state"] != "approved"]
+    waiting = [s["id"] for s in steps if s["state"] == "proposed"]
     if waiting:
         errors.append(
             {
@@ -486,7 +381,8 @@ def _integrity_of_steps(steps: list[dict[str, Any]], seal: Sealing) -> list[dict
                 "steps": waiting,
             }
         )
-    learning = [s["id"] for s in steps if s.get("learns")]
+    # a step handed on to the fold is fitted inside each fold: only one in the table leaks
+    learning = [s["id"] for s in steps if s.get("learns") and s["state"] == "approved"]
     if seal.held_out and learning:
         errors.append(
             {
@@ -763,7 +659,7 @@ async def publish(
                     parent.output_sha256 or "", recipe_sha256(recipe), SUITE_VERSION, env
                 ),
                 "environment": env,
-                "recipe": revision.steps,
+                "recipe": [s for s in revision.steps if s["state"] == "approved"],
                 "outcome": revision.outcome,
                 "purpose": revision.purpose,
                 "workspace_id": str(workspace.id),

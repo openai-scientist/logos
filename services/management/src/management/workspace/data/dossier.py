@@ -11,7 +11,6 @@ from fastapi.concurrency import run_in_threadpool
 from logos_data import cards, explain, handoff, notebook, review_pack
 from logos_data.cleaning import Cleaning, current
 from logos_data.objects import (
-    Branch,
     ColumnMeaning,
     Constraint,
     DatasetVersion,
@@ -19,7 +18,6 @@ from logos_data.objects import (
     Limitation,
     Look,
     Multiverse,
-    Step,
     Stored,
     TimingAnswer,
 )
@@ -143,33 +141,44 @@ def _measure(before, entry: dict, outcome: str | None, p: Params):
         return None, f"the table has no column {error.args[0]} now"
 
 
-def core_cards(record) -> dict[str, Any]:
-    """Finding and proposal cards of the Study Record's latest data version. A column's relation
-    to the outcome is shown only once the chart of the outcome was opened, as ``findings``."""
+def core_cards(record, removed: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+    """Finding cards of the Study Record's latest data version and proposal cards of the steps of
+    the Working Revision, each measured on the exploration rows of the table it applies to;
+    ``removed``: the steps taken out on the way, among the alternatives. A column's relation to
+    the outcome is shown only once the chart of the outcome was opened, as ``findings``."""
     if not list(record.items(DatasetVersion)):
-        return {"findings": [], "proposals": [], "missing": "no checks have run yet"}
+        # the steps of the Working Revision are still shown: unmeasured until the checks run
+        steps = record.steps or []
+        unmeasured = [
+            cards.proposal_card(
+                step,
+                source="working_revision",
+                outcome=record.outcome,
+                others=[*steps, *(removed or [])],
+                impact_missing="no checks have run yet",
+            )
+            for step in steps
+        ]
+        return {"findings": [], "proposals": unmeasured, "missing": "no checks have run yet"}
     work: Cleaning = service.cleaning(record)
     opened = handoff.outcome_open(work)
     findings = {f.id: f for f in work.findings() if opened or f.kind != "outcome_association"}
     meanings = [m for m in current(list(record.items(ColumnMeaning)))]
     forbidden = [c for x in forbidden_constraints(list(record.items())) for c in x.columns]
     steps = work.steps()
-    described = [s.model_dump(mode="json") for s in steps]
+    described = work.step_dicts()
     proposals = []
     for step, entry in zip(steps, described, strict=True):
-        recipe = work.recipe(step.branch)
-        ids = [e["step"] for e in recipe]
-        if step.id in ids:
-            recipe = recipe[: ids.index(step.id)]
+        recipe = work.recipe_before(step)
         before = work.exploration(apply_recipe(work.frame, recipe, work.outcome))
         impact, why_not = _measure(before, entry, work.outcome, work.p)
         proposals.append(
             cards.proposal_card(
                 entry,
-                source="study_record",
+                source="working_revision",
                 outcome=work.outcome,
                 findings=[findings[i] for i in step.findings if i in findings],
-                others=described,
+                others=[*described, *(removed or [])],
                 forbidden=forbidden,
                 impact=impact,
                 impact_missing=why_not,
@@ -178,17 +187,15 @@ def core_cards(record) -> dict[str, Any]:
     return {
         "findings": [cards.finding_card(f, meanings) for f in findings.values()],
         "proposals": proposals,
-        "missing": None,
+        # a step proposed before any check reads the table, not its findings
+        "missing": None if list(record.items(Finding)) else "no checks have run yet",
     }
 
 
-async def revision_proposals(
-    app_state, db: AsyncSession, workspace: Workspace
-) -> list[dict[str, Any]]:
-    """Proposal cards of the latest Working Revision; steps removed on the way are among the
-    alternatives."""
+async def removed_steps(db: AsyncSession, workspace: Workspace) -> list[dict[str, Any]]:
+    """The steps earlier revisions held that the latest one does not."""
     revision = await lifecycle.latest_revision(db, workspace)
-    if revision is None or not revision.steps:
+    if revision is None:
         return []
     now = {s["id"] for s in revision.steps}
     removed: dict[str, dict] = {}
@@ -197,33 +204,7 @@ async def revision_proposals(
             for step in row.payload["data"]["steps"]:
                 if step["id"] not in now:
                     removed[step["id"]] = {**step, "state": "removed"}
-    forbidden = [
-        c
-        for x in forbidden_constraints(await lifecycle.core_items(db, workspace.id))
-        for c in x.columns
-    ]
-    frame = await parent_frame(app_state, db, revision)
-    p = Params()
-
-    def build() -> list[dict[str, Any]]:
-        before, out = frame, []
-        for step in revision.steps:
-            impact, why_not = _measure(before, step, revision.outcome, p)
-            out.append(
-                cards.proposal_card(
-                    step,
-                    source="working_revision",
-                    outcome=revision.outcome,
-                    others=[*revision.steps, *removed.values()],
-                    forbidden=forbidden,
-                    impact=impact,
-                    impact_missing=why_not,
-                )
-            )
-            before = apply_step(before, step, revision.outcome)
-        return out
-
-    return await run_in_threadpool(build)
+    return list(removed.values())
 
 
 # ---- the study: origin, lineage, recipe and the records ---------------------------------------
@@ -308,10 +289,12 @@ def _row_meaning(items: list[Stored], workspace_id: UUID) -> notebook.RowMeaning
     return notebook.RowMeaning(" ".join(parts), refs)
 
 
-def _folds(items: list[Stored], workspace_id: UUID) -> list[dict[str, Any]]:
-    """The ``learn_in_fold`` constraints whose step, if they name one, is still as they saw it."""
-    steps = [i for i in items if isinstance(i, Step)]
-    replaced = {s.id for s in steps} - {s.id for s in current(steps)}
+def _folds(
+    items: list[Stored], workspace_id: UUID, steps: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """The ``learn_in_fold`` constraints whose step, if they name one, the revision still hands
+    on to the fold."""
+    folded = {s["id"] for s in steps if s["state"] == "in_fold"}
     return [
         {
             "columns": list(c.columns),
@@ -322,7 +305,7 @@ def _folds(items: list[Stored], workspace_id: UUID) -> list[dict[str, Any]]:
         for c in items
         if isinstance(c, Constraint)
         and c.kind == "learn_in_fold"
-        and not replaced & set(c.based_on)
+        and ("step" not in (c.value or {}) or folded & set(c.based_on))
     ]
 
 
@@ -359,7 +342,8 @@ async def study(
     )
     if output is None:
         raise _unreadable(ParentUnreadable("parent_unreadable", "the parent cannot be read"))
-    steps = await steps_with_people(db, revision.steps, _approval_times(rows, revision.object_id))
+    approved = [s for s in revision.steps if s["state"] == "approved"]
+    steps = await steps_with_people(db, approved, _approval_times(rows, revision.object_id))
     stages.append(notebook.Stage(f"revision {revision.number}", steps, output, recipe_ref))
     published = [
         v
@@ -379,7 +363,7 @@ async def study(
         outcome=revision.outcome,
         stages=stages,
         published=bool(published),
-        folds=_folds(items, workspace.id),
+        folds=_folds(items, workspace.id, revision.steps),
     )
     await run_in_threadpool(notebook.replay, data, made, min_cell=Params().min_cell)
 
@@ -433,7 +417,7 @@ async def study(
             if r.kind == "nudge.fast_approval"
         ],
         alternatives=[
-            {"ref": _core_ref(x, workspace.id)} for x in items if isinstance(x, Multiverse | Branch)
+            {"ref": _core_ref(x, workspace.id)} for x in items if isinstance(x, Multiverse)
         ]
         + [
             {"ref": {"kind": "recipe", "id": revision.object_id, "version": r.version}}

@@ -56,10 +56,11 @@ def test_a_value_step_is_local_rebuilds_in_the_sandbox_and_is_only_rebuildable(b
         review = cleaning.approve(step.id, "ana")
         assert review.step.state == "approved" and review.constraint is None
         assert len(sandbox.runs) == 1  # the approval and the new version read the kept run
-        result = verify(cleaning, review.version)
+        head = cleaning.head()
+        result = verify(cleaning, head)
         rebuild = next(c for c in result.conditions if c["name"] == "rebuild")
     assert rebuild["holds"] and rebuild["rebuilt_in"] == "sandbox"
-    assert rebuild["rebuilt_sha256"] == review.version.tier2_sha256
+    assert rebuild["rebuilt_sha256"] == head.tier2_sha256
     assert len(sandbox.runs) == 2  # verify ran the code again
     assert any(x.get("text") == CODE_LIMITATION_TEXT for x in result.limitations)
     assert "chỉ dựng lại được" in CODE_LIMITATION_TEXT

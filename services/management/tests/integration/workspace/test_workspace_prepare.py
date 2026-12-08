@@ -1,15 +1,13 @@
 """Data preparation in a data Workspace, through the agent's tools and the read routes: features
 are labelled by how they learn and show their runs and looks, one learnt from the outcome waits
 for the seal and looks once, a pattern needs its run, a cleaning step's evidence never read the
-outcome, the multiverse reports every combination, and the critic runs on its own model or the
-record says it did not. The model is scripted; no route, record or event holds a raw value."""
+outcome. The model is scripted; no route, record or event holds a raw value."""
 
 from uuid import UUID
 
 import pytest
-from agents.testing import ScriptedModel, assistant_message, function_call
+from agents.testing import assistant_message, function_call
 from logos_agent import Role
-from logos_agent.events import NOT_INDEPENDENT
 from logos_data.objects import Run
 
 from management.workspace.data import service
@@ -19,7 +17,11 @@ from tests.helpers.datasets import upload_dataset
 from tests.helpers.harness import Harness
 from tests.integration.workspace.helpers import (
     RAW_VALUE,
+    add_step,
     agent_session,
+    approve_step,
+    intake_of,
+    open_data,
     records,
     study,
     turn,
@@ -40,7 +42,8 @@ async def _prepared(harness, client, *, sealed=True, critic=False):
     uploaded = await upload_dataset(
         client, s.session, s.project["id"], content=table(), filename="bank.csv"
     )
-    version_id = uploaded.json()["data"]["latest_version"]["id"]
+    version_id = await intake_of(client, s, uploaded.json()["data"])
+    await open_data(client, s, ws, version_id, outcome="y")
     await _job(
         harness,
         client,
@@ -267,17 +270,15 @@ async def test_a_mean_fill_the_agent_proposes_learns_from_the_data_and_always_as
         s, ws, base = await _prepared(harness, client)
         found = (await client.get(f"{base}/findings")).json()["data"]
         nines = next(f for f in found if f["kind"] == "end_code" and f["columns"] == ["pdays"])
-        first = await client.post(
-            f"{base}/steps",
-            json={"kind": "to_missing", "columns": ["pdays"],
-                  "params": {"values": [999], "reason": "not_applicable"},
-                  "findings": [nines["id"]], "reason": "999 không là số ngày"},
-            headers=s.headers,
+        first = await add_step(
+            harness, client, s, ws, kind="to_missing", columns=["pdays"],
+            params={"values": [999], "reason": "not_applicable"},
+            findings=[nines["id"]], reason="999 không là số ngày",
         )  # fmt: skip
         assert first.status_code == 201, first.text
-        await client.post(
-            f"{base}/steps/{first.json()['data']['id']}/approve", json={}, headers=s.headers
-        )
+        step_id = first.json()["data"]["steps"][-1]["id"]
+        approved = await approve_step(harness, client, s, ws, step_id)
+        assert approved.status_code == 200, approved.text
         sess = await agent_session(client, s, ws["id"], mode=mode)
         await _say(
             harness,
@@ -350,92 +351,3 @@ async def test_in_auto_mode_evidence_that_read_the_outcome_is_refused_and_rows_s
     assert done["o1"]["status"] == "refused" and done["r1"]["status"] == "ran"
     assert any(r.kind == "approval.requested" and r.payload["call_id"] == "a1" for r in rows)
     assert "a1" not in done  # waits for the researcher even in auto mode
-
-
-async def test_the_multiverse_of_two_branches_for_999_reports_every_combination(
-    harness: Harness,
-):
-    async with harness.client() as client:
-        s, ws, base = await _prepared(harness, client, sealed=False)
-        found = (await client.get(f"{base}/findings")).json()["data"]
-        nines = next(f for f in found if f["kind"] == "end_code" and f["columns"] == ["pdays"])
-        for name, kind, params in (
-            ("missing", "to_missing", {"values": [999], "reason": "not_applicable"}),
-            ("never", "flag_value", {"value": 999, "flag": "never_contacted"}),
-        ):
-            made = await client.post(
-                f"{base}/branches",
-                json={"name": name, "reason": "999 có hai cách đọc", "finding": nines["id"]},
-                headers=s.headers,
-            )
-            assert made.status_code == 201, made.text
-            step = await client.post(
-                f"{base}/steps",
-                json={"kind": kind, "columns": ["pdays"], "params": params, "branch": name,
-                      "findings": [nines["id"]], "reason": name},
-                headers=s.headers,
-            )  # fmt: skip
-            assert step.status_code == 201, step.text
-            approved = await client.post(
-                f"{base}/steps/{step.json()['data']['id']}/approve", json={}, headers=s.headers
-            )
-            assert approved.status_code == 200, approved.text
-        sess = await agent_session(client, s, ws["id"])
-        await _say(harness, client, s, ws, sess, function_call("data_multiverse", {}, call_id="m1"))
-    rows = await records(harness, ws["id"])
-    assert _finished(rows)["m1"]["status"] == "ran"
-    (made,) = [r.payload["data"] for r in rows if r.object_kind == "data.multiverse"]
-    assert made["combinations"] == 3 and len(made["universes"]) == 3
-    moved = {(x["number"], x.get("column")) for x in made["limitations"]}
-    assert ("median", "pdays") in moved
-    assert not any(r.object_kind == "data.look" for r in rows)  # never sealed, never read
-
-
-async def test_the_critic_runs_on_another_model_and_its_events_say_so(harness: Harness):
-    async with harness.client() as client:
-        s, ws, _base = await _prepared(harness, client, critic=True)
-        critic = ScriptedModel(
-            [
-                [function_call("data_findings", {}, call_id="c1")],
-                [assistant_message("Cách đọc 999 có thể đổi kết luận.")],
-            ]
-        )
-        critic.model = "critic-model"
-        harness.app.state.workspace_models = lambda role: critic if role == Role.CRITIC else s.model
-        sess = await agent_session(client, s, ws["id"])
-        await _say(
-            harness,
-            client,
-            s,
-            ws,
-            sess,
-            function_call("critique", {"input": "xem lại 999"}, call_id="k1"),
-        )
-    rows = await records(harness, ws["id"])
-    mine = [r for r in rows if (r.payload or {}).get("role") == "critic"]
-    assert mine and {r.payload["model"] for r in mine} == {"critic-model"}
-    assert {r.payload["model"] for r in rows if r.kind == "turn.started"} != {"critic-model"}
-    assert any(r.kind == "critic.answered" for r in mine)
-    assert _finished(rows)["c1"]["status"] == "ran"
-    assert not any(r.kind == "rule.critic_unavailable" for r in rows)
-
-
-async def test_with_no_critic_model_the_critic_does_not_run_and_the_limitation_is_recorded(
-    harness: Harness,
-):
-    async with harness.client() as client:
-        s, ws, _base = await _prepared(harness, client)
-        sess = await agent_session(client, s, ws["id"])
-        await _say(
-            harness,
-            client,
-            s,
-            ws,
-            sess,
-            function_call("critique", {"input": "xem lại 999"}, call_id="k1"),
-        )
-    rows = await records(harness, ws["id"])
-    (unavailable,) = [r for r in rows if r.kind == "rule.critic_unavailable"]
-    assert unavailable.payload["limitation"] == NOT_INDEPENDENT
-    assert unavailable.payload["reason"] == "missing"
-    assert not any((r.payload or {}).get("role") == "critic" for r in rows)

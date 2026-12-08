@@ -181,7 +181,8 @@ async def _commit_steps(harness: Harness, ws: dict, steps: list[dict]) -> int:
         row = await db.get(Workspace, UUID(ws["id"]))
         latest = await lifecycle.latest_revision(db, row)
         made = lifecycle.Revision(**{**vars(latest), "steps": steps, "output_sha256": None})
-        return (await lifecycle.commit_revision(db, row, latest, made, None, "test")).number
+        actor = Actor("user", None, None)
+        return (await lifecycle.commit_revision(db, row, latest, made, actor, "test")).number
 
 
 async def _lineage(client, s, version: dict) -> dict:
@@ -317,9 +318,10 @@ async def test_each_change_of_a_step_is_a_new_revision_and_revisions_outlive_the
         four = removed.json()["data"]
         assert [two["number"], three["number"], four["number"]] == [2, 3, 4]
         assert two["object_id"] == three["object_id"] == four["object_id"]
-        # approving changes no cell: the table is the same; removing the step gives the parent's
-        assert two["output_sha256"] == three["output_sha256"] is not None
-        assert four["output_sha256"] != two["output_sha256"]
+        # only an approved step enters the table: proposed it changes no cell, approved it does,
+        # and removing it gives the parent's table again
+        assert two["output_sha256"] == four["output_sha256"] is not None
+        assert three["output_sha256"] != two["output_sha256"]
         stale = await client.post(
             f"{s.base}/{ws['id']}/data/revisions/2/steps",
             json={"kind": "clip", "columns": ["score"], "params": {"upper": 3}, "reason": "x"},
@@ -513,11 +515,15 @@ async def test_a_step_learning_from_the_sealed_held_out_part_refuses_the_publica
         assert state["claim_level"] == "confirmatory" and state["looks_before_seal"] == 0
         assert state["seal"]["late"] is False
         revision = await _step(client, s, ws, 1, kind="fill_mean", columns=["income"])
-        revision = await _approve(client, s, ws, revision)
-        assert revision["steps"][0]["learns"] == "data"
-        assert _blocked(await _publish(client, s, ws, revision["number"])) == {
-            "learns_from_holdout"
-        }
+        # a step that learns is handed on to the fold: it never enters the table
+        (fill,) = revision["steps"]
+        assert fill["state"] == "in_fold" and fill["learns"] == "data"
+        assert (await _preview(client, s, ws, revision["number"]))["integrity_errors"] == []
+        # one approved into the table, as an older revision could hold it, refuses publishing
+        number = await _commit_steps(
+            harness, ws, [{**fill, "state": "approved", "reviewer": "someone"}]
+        )
+        assert _blocked(await _publish(client, s, ws, number)) == {"learns_from_holdout"}
 
 
 async def test_a_read_of_the_outcome_with_no_look_refuses_the_publication(harness: Harness):
@@ -552,7 +558,7 @@ async def test_every_quality_limitation_goes_into_the_label_and_refuses_nothing(
         assert state["looks"] > 0 and state["seal"] is None
         assert state["claim_level"] == "exploratory"
         revision = await _step(client, s, ws, 1, kind="fill_mean", columns=["income"])
-        revision = await _approve(client, s, ws, revision)
+        assert revision["steps"][0]["state"] == "in_fold"  # learns: handed on to the fold
         # no step of the catalogue learns from the outcome; this one is written as if one had
         number = await _commit_steps(
             harness,
@@ -684,7 +690,7 @@ async def test_a_person_outside_the_project_is_refused_and_no_route_returns_a_ro
         ws = await _opened(client, s, intake["id"], "explore", "y")
         revision = await _step(client, s, ws, 1, kind="fill_mean", columns=["income"])
         bodies.append(str(revision))
-        revision = await _approve(client, s, ws, revision)
+        assert revision["steps"][0]["state"] == "in_fold"  # learns: handed on to the fold
         base = f"{s.base}/{ws['id']}/data"
         versions = f"{PROJECTS}/{s.project['id']}/datasets/{dataset['id']}/versions"
         for path in (

@@ -96,9 +96,9 @@ def test_a_mean_fill_never_enters_the_recipe_and_is_handed_on_as_a_binding_fold(
 
 def test_verify_fails_a_learning_step_in_the_recipe_even_when_a_person_approved_it(tmp_path):
     record, cleaning = _checked(tmp_path, _table())
-    head = cleaning.head()
-    # a learning step approved by a person, as an older record could hold it
+    # a learning step approved by a person, as an older revision could hold it
     step = Step(
+        id="olderstep01",
         kind="fill_mean",
         step_class="value",
         columns=["income"],
@@ -108,9 +108,8 @@ def test_verify_fails_a_learning_step_in_the_recipe_even_when_a_person_approved_
         reviewer="binh",
         review_reason="the design stage refits it",
         locality={"local": False, "reason": "learns_from_other_rows", "label": LEARNS},
-        based_on=[cleaning.version.id, head.id],
     )
-    record.append(step)
+    cleaning = Cleaning(record, cleaning.version, steps=[step.model_dump()])
     version = cleaning.head()
     assert [e["kind"] for e in version.recipe] == ["fill_mean"]
     result = verify(cleaning, version)
@@ -341,7 +340,8 @@ def test_to_missing_needs_a_reason_and_keeps_the_codes_in_a_flag_column(tmp_path
         "to_missing", ["pdays"], {"values": [999], "reason": "not_applicable"},
         reason="999 is no number of days", by="ana",
     )  # fmt: skip
-    version = cleaning.approve(step.id, "binh").version
+    cleaning.approve(step.id, "binh")
+    version = cleaning.head()
     clean = cleaning.tier2(version)
     flag = missing_flag("pdays", "not_applicable")
     raw = cleaning.frame["pdays"]
@@ -401,7 +401,8 @@ def test_a_finding_gone_with_dropped_rows_is_fixed_only_when_a_step_names_it(tmp
         f for f in cleaning.findings() if f.check == "exact_duplicates" and f.kind != "clear"
     )
     silent = cleaning.propose("drop_duplicates", reason="drop copies", by="ana")
-    version = cleaning.approve(silent.id, "binh").version
+    cleaning.approve(silent.id, "binh")
+    version = cleaning.head()
     result = verify(cleaning, version)
     findings = next(c for c in result.conditions if c["name"] == "findings")
     assert findings["fixed"] == 0  # gone from layer 2, but no step names it
@@ -420,7 +421,8 @@ def test_a_finding_gone_with_dropped_rows_is_fixed_only_when_a_step_names_it(tmp
     named = cleaning.propose(
         "drop_duplicates", reason="drop copies", by="ana", findings=[copies.id]
     )
-    version = cleaning.approve(named.id, "binh").version
+    cleaning.approve(named.id, "binh")
+    version = cleaning.head()
     findings = next(c for c in verify(cleaning, version).conditions if c["name"] == "findings")
     assert findings["fixed"] == 1
 
