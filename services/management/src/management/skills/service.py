@@ -390,13 +390,14 @@ async def seed(db: AsyncSession, directories: Iterable[Path]) -> list[SkillVersi
 
 def seed_directories(app_state: Any = None) -> list[Path]:
     """Where the repository's Skills are: ``app.state.skill_seeds`` when set, else the data
-    stage's."""
+    stage's and the question stage's."""
     chosen = getattr(app_state, "skill_seeds", None)
     if chosen is not None:
         return [Path(d) for d in chosen]
     from logos_data.findings import SKILLS
+    from logos_question import SKILLS as QUESTION_SKILLS
 
-    return [SKILLS]
+    return [SKILLS, QUESTION_SKILLS]
 
 
 async def seed_on_start(session_factory: Any, app_state: Any = None) -> None:

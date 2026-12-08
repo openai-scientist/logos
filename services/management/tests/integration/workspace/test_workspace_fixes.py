@@ -12,6 +12,7 @@ from logos_agent import tool
 
 from management.core.errors import APIError
 from management.workspace import objects
+from management.workspace.data.agent import ensure_seeded
 from management.workspace.models import AgentSession, Workspace, WorkspaceInput
 from management.workspace.record import append_record, study_reads, study_writes
 from management.workspace.turns import build_runtime, turns_of
@@ -93,6 +94,9 @@ async def test_two_turns_at_once_start_one_and_a_busy_session_starts_no_other(ha
         )
         ws = await workspace(client, s)
         sess = await agent_session(client, s, ws["id"])
+        # the Skills are seeded at start-up, which the harness does not run: seed them first,
+        # so the two turns race only for the session
+        await ensure_seeded(harness.app.state)
         url = f"{s.base}/{ws['id']}/sessions/{sess['id']}/turns"
         responses = await asyncio.gather(
             client.post(url, json={"text": "one"}, headers=s.headers),
