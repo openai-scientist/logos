@@ -12,10 +12,10 @@ from io import BytesIO
 import numpy as np
 import pandas as pd
 import pytest
-from logos_analysis.sandbox import Limits
 from logos_contract import JobLimits, JobRequest
 from logos_contract.artifacts import Transform
 from logos_contract.jobs import BundleAsk, BundleInput, BundleSplit
+from logos_exec.sandbox import Limits
 from logos_tables.split import CONFIRMATION, EXPLORATION, mask_digest, split_labels
 
 from logos_runner.bundle import _result, bundle

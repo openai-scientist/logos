@@ -235,11 +235,13 @@ async def _session(db: AsyncSession, workspace: Workspace, session_id: UUID) -> 
     return row
 
 
-async def _set_running(app_state, session_id: UUID, *, waiting: bool) -> AgentSession:
+async def _set_running(
+    app_state, workspace_id: UUID, session_id: UUID, *, waiting: bool
+) -> AgentSession:
     """Check the session's status and set it ``running`` in one transaction, its row locked (and
     the Study Record's lock held in this process): of two requests at once, one goes on and the
     other is refused. ``waiting``: the session must wait for a decision, else be idle."""
-    async with study_writes(app_state) as writes:
+    async with study_writes(app_state, workspace_id) as writes:
         row = await writes.scalar(
             select(AgentSession).where(AgentSession.id == session_id).with_for_update()
         )
@@ -372,7 +374,7 @@ async def pin_input(
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[InputItem]:
     await _writable(db, principal, project_id)
-    async with study_writes(request.app.state) as writes:
+    async with study_writes(request.app.state, workspace_id) as writes:
         workspace = await _workspace(writes, project_id, workspace_id)
         item = await objects.pin_input(
             writes,
@@ -399,7 +401,7 @@ async def unpin_input(
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[dict]:
     await _writable(db, principal, project_id)
-    async with study_writes(request.app.state) as writes:
+    async with study_writes(request.app.state, workspace_id) as writes:
         workspace = await _workspace(writes, project_id, workspace_id)
         await objects.unpin_input(writes, workspace, input_id, actor_user_id=principal.user.id)
     return ok({"id": str(input_id), "unpinned": True})
@@ -451,7 +453,7 @@ async def send_turn(
     session = await _session(db, workspace, session_id)
     await ensure_turn_allowed(request.app.state, db, project_id)
     runtime = await make_runtime(request.app.state, workspace, session, principal.user.id)
-    session = await _set_running(request.app.state, session.id, waiting=False)
+    session = await _set_running(request.app.state, workspace_id, session.id, waiting=False)
     turns_of(request.app.state).start(
         request.app.state,
         session.id,
@@ -528,7 +530,7 @@ async def decide_approvals(
     await ensure_turn_allowed(request.app.state, db, project_id)
     runtime = await make_runtime(request.app.state, workspace, session, principal.user.id)
     await _check_answers(runtime, session.run_state, decisions["answers"])
-    session = await _set_running(request.app.state, session.id, waiting=True)
+    session = await _set_running(request.app.state, workspace_id, session.id, waiting=True)
     turns_of(request.app.state).start(
         request.app.state,
         session.id,
@@ -665,7 +667,7 @@ async def create_request(
     """A request from this Workspace back to another: it appears in the target's stream with
     the target's preview of its impact."""
     await _writable(db, principal, project_id)
-    async with study_writes(request.app.state) as writes:
+    async with study_writes(request.app.state, workspace_id) as writes:
         source = await _workspace(writes, project_id, workspace_id)
         target = await _workspace(writes, project_id, body.target_workspace_id)
         row = await objects.create_request(
@@ -696,7 +698,7 @@ async def decide_request(
 ) -> ApiResponse[RecordItem]:
     """Approve or reject a request that came to this Workspace; a decided one stays decided."""
     await _writable(db, principal, project_id)
-    async with study_writes(request.app.state) as writes:
+    async with study_writes(request.app.state, workspace_id) as writes:
         target = await _workspace(writes, project_id, workspace_id)
         row = await objects.decide_request(
             writes, target, object_id, approve=body.approve, actor_user_id=principal.user.id
@@ -725,7 +727,7 @@ async def stream_events(
         except ValueError:
             pass
 
-    async with study_reads(request.app.state) as db:
+    async with study_reads(request.app.state, workspace_id) as db:
         principal = await get_principal_without_touch(request, db)
         await require_project_access(db, principal, project_id)
         await _workspace(db, project_id, workspace_id)
@@ -737,7 +739,7 @@ async def stream_events(
         async with hub.subscribe(workspace_id) as queue:
             while True:
                 try:
-                    async with study_reads(request.app.state) as db:
+                    async with study_reads(request.app.state, workspace_id) as db:
                         # access is checked on every turn: a member removed from the project
                         # receives nothing more from an open stream
                         principal = await get_principal_without_touch(request, db)

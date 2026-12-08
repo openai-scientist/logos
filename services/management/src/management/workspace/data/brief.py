@@ -62,7 +62,7 @@ def _core(record: WorkspaceRecord) -> dict[str, Any]:
 async def brief(app_state, workspace_id: UUID, actor: Actor) -> dict[str, Any]:
     """The brief as data: the same for the blind analysis and for the assistant's ``critique``."""
     core = await jobs_of(app_state).run(app_state, workspace_id, _core, actor)
-    async with study_reads(app_state) as db:
+    async with study_reads(app_state, workspace_id) as db:
         workspace = await db.get(Workspace, workspace_id)
         opened = await opening(db, workspace)
         rows = await db.scalars(

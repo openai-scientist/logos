@@ -8,8 +8,8 @@ import pandas as pd
 import pytest
 
 from logos_data.cleaning import LEARNS, Cleaning
-from logos_data.explore import Exploration, ExploreRefused
-from logos_data.objects import Constraint, Run, Step
+from logos_data.explore import Exploration
+from logos_data.objects import Constraint, NumberWarning, Run, Step
 from logos_data.steps import ROW_KEY, UNAVAILABLE, StepRefused, code_runner
 from logos_data.verify import CODE_LIMITATION_TEXT, verify
 from tests.bank_like import checked_bank
@@ -101,7 +101,7 @@ def test_without_a_sandbox_or_with_the_row_key_lost_the_step_is_refused(bank):
     assert record.count(Step) == 0
 
 
-def test_numbers_a_pattern_or_a_feature_writes_must_come_from_what_it_rests_on(bank):
+def test_numbers_a_pattern_or_a_feature_writes_that_it_rests_on_nothing_are_warned_about(bank):
     record, cleaning = bank
     explore = Exploration(cleaning)
     run = record.append(
@@ -109,14 +109,14 @@ def test_numbers_a_pattern_or_a_feature_writes_must_come_from_what_it_rests_on(b
             output={"cluster": {"n": 80, "mean": 61.5}}, sequence=record.count(Run),
             based_on=[cleaning.version.id])
     )  # fmt: skip
-    with pytest.raises(ExploreRefused) as strange:
-        explore.add_pattern(description="a cluster of 95 older clients", run=run.id,
-                            columns=["age"], size=95, by="agent")  # fmt: skip
-    assert strange.value.reason == "unknown_numbers"
+    strange = explore.add_pattern(description="a cluster of 95 older clients", run=run.id,
+                                  columns=["age"], size=95, by="agent")  # fmt: skip
     kept = explore.add_pattern(description="a cluster of 80 clients, mean age 61.5", run=run.id,
                                columns=["age"], size=80, by="agent")  # fmt: skip
     assert kept.run == run.id
-    with pytest.raises(ExploreRefused) as reason:
-        explore.propose_feature("ratio", "per_call", ["duration", "campaign"],
-                                reason="cuts error by 37%", by="agent")  # fmt: skip
-    assert reason.value.reason == "unknown_numbers"
+    feature = explore.propose_feature("ratio", "per_call", ["duration", "campaign"],
+                                      reason="cuts error by 37%", by="agent")  # fmt: skip
+    assert [(w.about, w.numbers) for w in record.items(NumberWarning)] == [
+        (strange.id, ["95"]),
+        (feature.id, ["37%"]),
+    ]

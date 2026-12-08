@@ -21,7 +21,6 @@ from typing import Any
 import pandas as pd
 from logos_analysis.frame import derive, prepare_part
 from logos_analysis.registry import NotComputedError
-from logos_analysis.sandbox import Control, Limits, Sandbox, SandboxError, Search
 from logos_contract import JobRequest, JobResult
 from logos_contract.disclosure import DEFAULT_MIN_CELL, Finding, small_cells, small_level
 from logos_contract.jobs import (
@@ -33,6 +32,7 @@ from logos_contract.jobs import (
     RefusalRule,
     input_columns,
 )
+from logos_exec.sandbox import Control, Limits, Sandbox, SandboxError, Search
 from logos_tables.masks import as_missing
 from logos_tables.ops import cleaned, stored
 from logos_tables.reading import read_dataset

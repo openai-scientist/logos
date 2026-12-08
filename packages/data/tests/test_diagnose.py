@@ -9,7 +9,7 @@ import pytest
 from logos_data.cleaning import Cleaning, CleaningError
 from logos_data.dictionary import UNSOURCED, add_document, label, meanings, propose_meaning
 from logos_data.numbers import unknown
-from logos_data.objects import Finding, Look, Run
+from logos_data.objects import Finding, Look, NumberWarning, Run
 from logos_data.quotes import quoted
 from logos_data.runs import add_run
 from tests.bank_like import checked_bank
@@ -74,28 +74,31 @@ def test_a_finding_of_the_agent_needs_evidence_on_its_own_data_version(bank):
     assert library.id in backed.based_on
 
 
-def test_numbers_no_evidence_gives_are_refused_and_the_same_text_from_a_run_passes(bank):
+def test_numbers_no_evidence_gives_are_warned_about_and_the_same_text_from_a_run_is_not(bank):
     record, cleaning = _work(bank)
     good = _run(record, cleaning.version.id, output={"share": 0.4137, "n": 1200})
-    with pytest.raises(CleaningError, match="numbers no evidence gives: 0.73"):
-        cleaning.add_finding(
-            name="x", kind="x", columns=["age"], evidence_id=good.id, reason="Share 0.73."
-        )
-    with pytest.raises(CleaningError, match="numbers no evidence gives"):
-        cleaning.add_finding(
-            name="x", kind="x", columns=["age"], evidence_id=good.id, statistics={"share": 0.73}
-        )
+
+    def warned():
+        return [(w.about, w.numbers) for w in record.items(NumberWarning)]
+
+    said = cleaning.add_finding(
+        name="x", kind="x", columns=["age"], evidence_id=good.id, reason="Share 0.73."
+    )
+    assert said.reason == "Share 0.73." and warned() == [(said.id, ["0.73"])]
+    stated = cleaning.add_finding(
+        name="y", kind="y", columns=["age"], evidence_id=good.id, statistics={"share": 0.73}
+    )
+    assert warned()[-1] == (stated.id, ["0.73"])
+    assert good.id in list(record.items(NumberWarning))[-1].based_on  # points to the run
     fine = cleaning.add_finding(
-        name="x", kind="x", columns=["age"], evidence_id=good.id, reason="Share 0.41 (41.4%)."
+        name="z", kind="z", columns=["age"], evidence_id=good.id, reason="Share 0.41 (41.4%)."
     )
-    assert fine.reason == "Share 0.41 (41.4%)."
+    assert fine.reason == "Share 0.41 (41.4%)." and len(warned()) == 2
     zeros = _library(cleaning)
-    with pytest.raises(CleaningError, match="numbers no evidence gives: 0.73"):
-        cleaning.reject_finding(zeros.id, good.id, "Only 0.73 agree.", "agent", check_numbers=True)
     rejected = cleaning.reject_finding(
-        zeros.id, good.id, "Only 0.41 agree.", "agent", check_numbers=True
+        zeros.id, good.id, "Only 0.73 agree.", "agent", check_numbers=True
     )
-    assert rejected.source == "rejected"
+    assert rejected.source == "rejected" and warned()[-1] == (rejected.id, ["0.73"])
 
 
 def test_a_rejection_is_kept_at_once_restored_with_both_opinions_and_backs_no_step(bank):
@@ -159,8 +162,11 @@ def test_quotes_pass_only_when_found_word_for_word_up_to_spaces_and_case(bank):
         quote="age of the client in years",
     )
     assert not bad.sourced and label(bad) == UNSOURCED
-    with pytest.raises(CleaningError, match="numbers neither"):
-        propose_meaning(cleaning, column="age", meaning="Age, 18 to 77", role="feature", by="agent")
+    ranged = propose_meaning(
+        cleaning, column="age", meaning="Age, 18 to 77", role="feature", by="agent"
+    )
+    warnings = {w.about: w.numbers for w in cleaning.record.items(NumberWarning)}
+    assert set(warnings[ranged.id]) <= {"18", "77"} and warnings[ranged.id]
     assert {m.column for m in meanings(cleaning)} == {"pdays", "age"}
 
 

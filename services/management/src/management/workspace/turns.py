@@ -116,7 +116,7 @@ def budget_of(context: "WorkspaceContext") -> Callable[[], Awaitable[bool]]:
 
     async def over() -> bool:
         spending = spending_of(context.app_state)
-        async with study_reads(context.app_state) as db:
+        async with study_reads(context.app_state, context.workspace_id) as db:
             try:
                 await spending.ensure_within_budget(db, context.study_id)
             except APIError:
@@ -134,7 +134,7 @@ async def continuation(
     process died): what it did (title and why of each call, how each ended), what it had
     started and not finished, and the runs it made (``Run``, reused by their hash). The agent
     has no memory of the turn: this summary, built from the Study Record, is all it gets."""
-    async with study_reads(app_state) as db:
+    async with study_reads(app_state, workspace_id) as db:
         rows = (
             await db.execute(
                 select(StudyRecord.kind, StudyRecord.payload)
@@ -249,7 +249,7 @@ class WorkspaceContext:
         object_id: str | None = None,
     ) -> dict[str, Any]:
         """A new object, or a new version, of this Workspace; returns its ref."""
-        async with study_writes(self.app_state) as db:
+        async with study_writes(self.app_state, self.workspace_id) as db:
             workspace = await db.get(Workspace, self.workspace_id)
             row = await objects.create_object(
                 db,
@@ -273,7 +273,7 @@ class StudyRecordPort:
         self.context = context
 
     async def append(self, event: Mapping[str, Any]) -> None:
-        async with study_writes(self.context.app_state) as db:
+        async with study_writes(self.context.app_state, self.context.workspace_id) as db:
             await append_record(
                 db,
                 self.context.workspace_id,
@@ -288,7 +288,7 @@ class StudyRecordPort:
                 await book_usage(db, self.context, event)
 
     async def lookup(self, object_id: str) -> dict[str, Any] | None:
-        async with study_reads(self.context.app_state) as db:
+        async with study_reads(self.context.app_state, self.context.workspace_id) as db:
             return await objects.lookup(db, self.context.study_id, object_id)
 
 
@@ -297,7 +297,7 @@ class StudySeal:
         self.context = context
 
     async def decided(self) -> bool:
-        async with study_reads(self.context.app_state) as db:
+        async with study_reads(self.context.app_state, self.context.workspace_id) as db:
             return await study_sealed(db, self.context.study_id)
 
 
@@ -316,7 +316,7 @@ def claim_of(context: WorkspaceContext) -> Callable[[], Any]:
     unpinned leaves the objects built on it); the agent never sets it."""
 
     async def claim() -> str:
-        async with study_reads(context.app_state) as db:
+        async with study_reads(context.app_state, context.workspace_id) as db:
             if not await study_sealed(db, context.study_id):
                 return "exploratory"
             lowered = await db.scalars(
@@ -349,7 +349,7 @@ def read_input_tool(context: WorkspaceContext) -> ToolSpec:
     )
     async def read_input(object_id: str) -> Result:
         """Read an object of this Workspace, or the pinned version of one of its inputs."""
-        async with study_reads(context.app_state) as db:
+        async with study_reads(context.app_state, context.workspace_id) as db:
             version = await objects.latest_version(db, context.study_id, object_id)
             if version is None:
                 raise Refused("no such object in this Study")
@@ -391,7 +391,7 @@ def memory_of(app_state, session_id: UUID) -> SQLAlchemySession:
 
 async def plan_of(app_state, workspace_id: UUID) -> list[dict[str, Any]]:
     """The plan the agent last showed in this Workspace, with each step's state."""
-    async with study_reads(app_state) as db:
+    async with study_reads(app_state, workspace_id) as db:
         payload = await db.scalar(
             select(StudyRecord.payload)
             .where(StudyRecord.workspace_id == workspace_id, StudyRecord.kind == PLAN_UPDATED)
@@ -582,7 +582,7 @@ class Turns:
         finally:
             outcome = runtime.outcome
             try:
-                async with study_writes(app_state) as db:
+                async with study_writes(app_state, workspace_id) as db:
                     session = await db.get(AgentSession, session_id)
                     if session is not None:
                         if outcome is not None:

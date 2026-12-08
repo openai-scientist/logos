@@ -24,7 +24,15 @@ from typing import Any
 from uuid import UUID
 
 from logos_data.explore import CLAIMS
-from logos_data.objects import KINDS, Feature, Multiverse, Pattern, Seal, Stored
+from logos_data.objects import (
+    KINDS,
+    Feature,
+    Multiverse,
+    NumberWarning,
+    Pattern,
+    Seal,
+    Stored,
+)
 from logos_data.objects import DatasetVersion as CoreVersion
 from logos_data.record import MemoryRecord
 from sqlalchemy import select
@@ -156,6 +164,8 @@ def _summary(item: Stored) -> str:
                 f"Mẫu hình trên {', '.join(item.columns)}: {CLAIMS[item.claim]}; "
                 f"{item.runs} lần chạy, {item.looks} lần nhìn outcome."
             )
+        case NumberWarning():
+            return f"Cảnh báo: số không có trong bằng chứng được trích: {', '.join(item.numbers)}."
         case Multiverse():
             return (
                 f"Multiverse làm sạch: {len(item.universes)}/{item.combinations} tổ hợp, "

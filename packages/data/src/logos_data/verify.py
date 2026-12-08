@@ -23,7 +23,8 @@ gives, for each step, the rows it dropped, the cells it changed and the columns 
 added, and the label gives the totals.
 
 The coverage card is no condition: every kind of error it does not check is a limitation. The
-label says "Sạch vN theo bộ kiểm tra X, còn K giới hạn", K being the unknown findings plus the
+label says "Sạch vN theo bộ kiểm tra X, còn K giới hạn", K being the unknown findings that touch
+the question (``coverage.columns_in_use``; the others are on the card under ``see_also``) plus the
 kinds of error not checked; or which conditions do not hold. Findings that relate a column to the
 outcome are hypotheses for phase 6, not problems of the data, and are no limitation."""
 
@@ -32,7 +33,7 @@ from __future__ import annotations
 from typing import Any
 
 from logos_data.cleaning import Cleaning, current
-from logos_data.coverage import unchecked
+from logos_data.coverage import INFORMATIONAL, unchecked
 from logos_data.findings import CLEAR, SKIPPED
 from logos_data.impact import findings_of, frame_change, signature
 from logos_data.layers import frame_sha256
@@ -52,15 +53,6 @@ CODE_LIMITATION = "code_step_rebuild_only"
 CODE_LIMITATION_TEXT = (
     "Bước do agent viết code chỉ dựng lại được: chạy lại trong sandbox ra cùng digest, "
     "không có bảo đảm nào khác như bước trong danh mục"
-)
-
-#: Kinds that describe the outcome or a relation with it: read in phase 6, never a limitation.
-INFORMATIONAL = (
-    "outcome_profile",
-    "noise_reference",
-    "outcome_association",
-    "leakage_signal",
-    "leakage_reference",
 )
 
 NAMES = {
@@ -259,7 +251,9 @@ def verify(cleaning: Cleaning, version: CleanVersion) -> Verification:
         conditions.append({"name": "rebuild", "holds": False, "error": str(error)})
     rerun, _new = _rerun(cleaning, version, found)
     conditions.append({"name": "rerun", **rerun})
-    card = cleaning.coverage()
+    card = cleaning.coverage(version=version, unknown=unknown)
+    aside = {e["id"] for e in card.see_also}
+    unknown = [f for f in unknown if f.id not in aside]
     gaps = unchecked(card)
     limitations = [
         {

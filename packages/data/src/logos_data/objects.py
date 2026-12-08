@@ -247,6 +247,15 @@ class Limitation(Stored):
     columns: list[str] = []
 
 
+class NumberWarning(Stored):
+    """A text the agent wrote states numbers that nothing it cites gives: the text is kept and
+    this says which. ``about``: the object that holds the text. ``based_on``: ``about`` and what
+    it cites (runs, findings, a document), where the right numbers are."""
+
+    about: str
+    numbers: list[str]
+
+
 class Document(Stored):
     """A source document of the column dictionary (a codebook, the official description, a file
     the researcher gave), kept by the sha256 of its text. ``file_sha256``: the hash of the file
@@ -357,11 +366,13 @@ def version_key(tier1_sha256: str, recipe_sha256: str, suite_version: str) -> st
 
 class Coverage(Stored):
     """The coverage card: for each kind of error of the catalogue, ``checked`` (by which checks),
-    ``not_applicable`` (why) or ``unchecked``."""
+    ``not_applicable`` (why) or ``unchecked``. ``see_also``: the unknown findings that touch no
+    column in use, listed instead of limiting the label."""
 
     target: str
     suite_version: str
     entries: list[dict[str, Any]]
+    see_also: list[dict[str, Any]] = []
 
 
 Certainty = Literal["settled", "uncertain"]
@@ -521,6 +532,7 @@ KINDS: dict[str, type[Stored]] = {
         Evidence,
         Run,
         Limitation,
+        NumberWarning,
         Document,
         DocumentExtract,
         ColumnMeaning,

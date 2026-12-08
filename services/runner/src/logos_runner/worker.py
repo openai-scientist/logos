@@ -16,10 +16,10 @@ from pathlib import Path
 from uuid import UUID
 
 import httpx
-from logos_analysis.sandbox import DockerSandbox, Sandbox
 from logos_contract import JobRequest, JobResult
 from logos_contract import paths as wire
 from logos_contract.paths import SERVICE_KEY_HEADER
+from logos_exec.sandbox import DockerSandbox, Sandbox
 from pydantic import ValidationError
 
 from logos_runner import __version__

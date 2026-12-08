@@ -561,7 +561,7 @@ async def mark_stale_after_params(
         "data.paramschange", object_id(change["id"], workspace_id), change.get("version", 1)
     )
     marks = {object_id(c, workspace_id) for c in computed}
-    async with study_writes(app_state) as db:
+    async with study_writes(app_state, workspace_id) as db:
         workspace = await db.get(Workspace, workspace_id)
         rows = await db.scalars(
             select(StudyRecord)
@@ -637,7 +637,7 @@ async def mark_stale_after_context(
     if replaced is None:
         return
     cause = objects.ref("data.datacontext", object_id(context["id"], workspace_id), 1)
-    async with study_writes(app_state) as db:
+    async with study_writes(app_state, workspace_id) as db:
         workspace = await db.get(Workspace, workspace_id)
         old = object_id(replaced, workspace_id)
         await objects._mark_stale(db, workspace.project_id, [(old, 1)], cause)

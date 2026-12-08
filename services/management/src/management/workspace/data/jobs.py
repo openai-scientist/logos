@@ -100,7 +100,7 @@ class DataJobs:
         revision, before this returns. ``revision``: the revision the change starts from, refused
         when it is not the latest. A refusal of the core is raised as is."""
         async with self._lock(workspace_id):
-            async with study_reads(app_state) as db:
+            async with study_reads(app_state, workspace_id) as db:
                 workspace = await db.get(Workspace, workspace_id)
                 latest = await lifecycle.latest_revision(db, workspace)
                 if revision is not None:
@@ -127,11 +127,11 @@ class DataJobs:
             output = None
             changed = latest is not None and record.change is not None
             if changed:
-                async with study_reads(app_state) as db:
+                async with study_reads(app_state, workspace_id) as db:
                     output = await lifecycle.revision_output(
                         app_state, db, latest.opened_from_version_id, record.steps, latest.outcome
                     )
-            async with study_writes(app_state) as db:
+            async with study_writes(app_state, workspace_id) as db:
                 workspace = await db.get(Workspace, workspace_id)
                 await flush(db, workspace, record, actor)
                 if changed:
@@ -147,7 +147,7 @@ class DataJobs:
         self, app_state, workspace_id: UUID, kind: str, work: Work, actor: Actor
     ) -> str:
         job_id = str(uuid4())
-        async with study_writes(app_state) as db:
+        async with study_writes(app_state, workspace_id) as db:
             await _job_record(db, workspace_id, QUEUED, job_id, kind, actor, {})
         task = asyncio.create_task(self._job(app_state, workspace_id, job_id, kind, work, actor))
         self.tasks[job_id] = task
@@ -163,7 +163,7 @@ class DataJobs:
         except Exception as error:  # the message may quote data: only its type is kept
             logger.warning("data job failed: %s", type(error).__name__)
             state, extra = FAILED, {"error": type(error).__name__}
-        async with study_writes(app_state) as db:
+        async with study_writes(app_state, workspace_id) as db:
             await _job_record(db, workspace_id, state, job_id, kind, actor, extra)
 
     async def settle(self) -> None:

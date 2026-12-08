@@ -292,13 +292,15 @@ async def test_each_difference_is_judged_by_the_replayed_evidence_of_both_sides(
         assert unrep["reason"] == "bằng chứng của bên phản biện không tái lập được"
         bare = judged["Trợ lý sai ở pdays."]
         assert bare["status"] == "rejected" and "thiếu bằng chứng của trợ lý" in bare["reason"]
-        assert judged["Có 12345 dòng lệch ở pdays."]["status"] == "rejected"
-        assert "12345" in judged["Có 12345 dòng lệch ở pdays."]["reason"]
+        # a number no evidence gives is flagged, not a reason to reject
+        flagged = judged["Có 12345 dòng lệch ở pdays."]
+        assert flagged["status"] != "rejected" and flagged["unsourced_numbers"] == ["12345"]
         assert judged["Mã 999 của pdays."]["status"] == "rejected"  # each side cites its own
-        # only the difference both sides reproduced is a limitation; the critic is not right by
+        # only the differences both sides reproduced are limitations; the critic is not right by
         # default and nothing it said was applied
-        assert len(progress["critique_limitations"]) == 1
+        assert len(progress["critique_limitations"]) == 2
         assert "Mã 999 của pdays cần xử lý khác." in progress["critique_limitations"][0]
+        assert "số không có trong bằng chứng: 12345" in progress["critique_limitations"][1]
 
         index = found["critique"]["disagreements"].index(opened)
         decided = await client.post(
@@ -313,7 +315,8 @@ async def test_each_difference_is_judged_by_the_replayed_evidence_of_both_sides(
             headers=s.headers,
         )
         assert again.status_code == 409
-        assert (await _progress(client, base))["critique_limitations"] == []
+        (left,) = (await _progress(client, base))["critique_limitations"]
+        assert "12345" in left  # the decided difference is gone, the other still waits
 
 
 async def _open_lifecycle(harness, client, *, sealed=True):

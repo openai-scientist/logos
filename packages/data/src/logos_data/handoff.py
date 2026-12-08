@@ -12,6 +12,8 @@
   level is the highest one every condition below it reaches, so the worst problem sets it. A
   limitation of some columns (an unknown the researcher could not answer about them) lowers only
   those columns, and the purpose views that hold them, to exploration (``scoped``).
+- **The label** counts the unknown findings that touch the views as they are now
+  (``coverage.columns_in_use``), also those made after the verification.
 - **The handoff document**: the data version, the clean version, the constraints, the views, the
   readiness, the verification, the open timing questions and the candidate questions the
   patterns raised (each with its source, generated after looking), valid against ``SCHEMA``
@@ -29,6 +31,7 @@ from jsonschema import Draft202012Validator
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 from logos_data.cleaning import LATE_OUTCOME, Cleaning, CleaningError
+from logos_data.coverage import touches
 from logos_data.eda import OUTCOME_LOOK
 from logos_data.explore import Exploration
 from logos_data.layers import frame_sha256
@@ -507,6 +510,28 @@ def _verification(cleaning: Cleaning, version: CleanVersion) -> Verification | N
     return found[-1] if found else None  # type: ignore[return-value]
 
 
+def _limits(cleaning: Cleaning, version: CleanVersion, checked: Verification) -> dict[str, Any]:
+    """The limitations and label of ``checked`` for the views of ``version`` now: an unknown
+    finding set aside then counts once a view holds its column, and the other way round."""
+    cards = {c.id: c for c in cleaning.record.items(Coverage)}
+    card = next((cards[i] for i in checked.based_on if i in cards), None)
+    findings = {f.id: f for f in cleaning.record.items(Finding)}
+    listed = [x for x in checked.limitations if x["kind"] == "finding"]
+    listed += [{"kind": "finding", **e} for e in (card.see_also if card else [])]  # type: ignore[attr-defined]
+    in_use = cleaning.columns_in_use(version)
+    kept = [
+        x
+        for x in listed
+        if "note" in x  # not checked again: a limitation whatever its columns
+        or touches(x["columns"], findings[x["id"]].reads_outcome, in_use)  # type: ignore[attr-defined]
+    ]
+    limitations = kept + [x for x in checked.limitations if x["kind"] != "finding"]
+    label = checked.label.replace(
+        f"còn {len(checked.limitations)} giới hạn", f"còn {len(limitations)} giới hạn"
+    )
+    return {"limitations": limitations, "label": label}
+
+
 def readiness(cleaning: Cleaning, version: CleanVersion) -> dict[str, Any]:
     """The levels the clean version reaches, each by its conditions."""
     checked = _verification(cleaning, version)
@@ -562,7 +587,9 @@ def readiness(cleaning: Cleaning, version: CleanVersion) -> dict[str, Any]:
                 {
                     "name": "verified_clean",
                     "holds": bool(checked and checked.clean),
-                    "why": checked.label if checked else "this clean version is not verified",
+                    "why": _limits(cleaning, version, checked)["label"]
+                    if checked
+                    else "this clean version is not verified",
                 },
                 {
                     "name": "outcome_checked",
@@ -726,8 +753,7 @@ def handoff(cleaning: Cleaning, *, gated: bool = False) -> dict[str, Any]:
         else {
             "id": checked.id,
             "clean": checked.clean,
-            "label": checked.label,
-            "limitations": checked.limitations,
+            **_limits(cleaning, version, checked),
         },
         "open_questions": [
             {"id": q["id"], "column": q["column"], "question": q["question"]}

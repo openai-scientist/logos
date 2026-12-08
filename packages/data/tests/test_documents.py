@@ -18,6 +18,7 @@ from logos_data.dictionary import (
     read_passage,
     search_document,
 )
+from logos_data.objects import NumberWarning
 from logos_data.params import Params
 from logos_data.record import MemoryRecord
 from tests.bank_like import checked_bank
@@ -147,11 +148,11 @@ def test_an_entry_needs_a_quote_of_the_document_and_a_meaning_is_then_sourced(ba
             record, cleaning, kind="code", content="Never contacted", columns=["pdays"],
             code="999", quote="days since the last contact", **asked,
         )  # fmt: skip
-    with pytest.raises(CleaningError, match="numbers"):
-        add_extract(
-            record, cleaning, kind="sampling", content="A random 10 percent", **asked,
-            quote="Attribute information.",
-        )  # fmt: skip
+    sampled, _ = add_extract(
+        record, cleaning, kind="sampling", content="A random 10 percent", **asked,
+        quote="Attribute information.",
+    )  # fmt: skip
+    assert [(w.about, w.numbers) for w in record.items(NumberWarning)] == [(sampled.id, ["10"])]
     code, _ = add_extract(
         record, cleaning, kind="code", content="999: not contacted before", columns=["pdays"],
         code="999", quote="999 means client was not previously contacted", **asked,

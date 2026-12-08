@@ -21,7 +21,7 @@ from typing import Any
 
 from logos_data.cleaning import CleaningError
 from logos_data.findings import READINGS
-from logos_data.numbers import unknown
+from logos_data.numbers import unknown, warn
 from logos_data.objects import Column, DataContext, Document
 from logos_data.quotes import quoted
 from logos_data.record import StudyRecord
@@ -109,9 +109,9 @@ def settle_context(
     reason: str | None = None,
 ) -> DataContext:
     """The agent settles the context, as a new version of the one before when there is one.
-    Refused without evidence, with an item that points to nothing, a quote not in its document,
-    or a number no evidence gives. ``uncertain`` when the evidence leaves it open (the researcher
-    could not say, no document): it is settled all the same."""
+    Refused without evidence, with an item that points to nothing or a quote not in its document;
+    a number no evidence gives is warned about. ``uncertain`` when the evidence leaves it open (the
+    researcher could not say, no document): it is settled all the same."""
     if not domain.strip():
         raise ContextRefused("a context needs its domain")
     if certainty not in CERTAINTIES:
@@ -123,8 +123,6 @@ def settle_context(
     sheet = _datasheet(datasheet)
     texts = [domain, *(a["reading"] for a in weighed), *(a["why_not"] for a in weighed)]
     strange = unknown(" ".join([*texts, *sheet.values()]), *sources)
-    if strange:
-        raise ContextRefused(f"numbers no evidence gives: {', '.join(strange)}")
     before = context_of(record)
     made = DataContext(
         domain=domain.strip(),
@@ -136,7 +134,9 @@ def settle_context(
         reason=(reason or "").strip() or None,
         based_on=[before.id] if before is not None else [],
     )
-    return record.append(made)  # type: ignore[return-value]
+    stored = record.append(made)
+    warn(record, stored, strange)
+    return stored  # type: ignore[return-value]
 
 
 def correct_context(
@@ -228,8 +228,8 @@ def add_range_check(
 ) -> Any:
     """What the agent's own code found outside a valid range of ``column`` (run in the sandbox;
     ``evidence`` its run ids), as a finding of the agent with the range, its source and the
-    readings of a value outside it. The data are not changed. Every number must be one of the
-    runs, the bounds included: the code prints the range it checked."""
+    readings of a value outside it. The data are not changed. A number no run gives, the bounds
+    included, is warned about: the code prints the range it checked."""
     if low is None and high is None:
         raise ContextRefused("a valid range has a lower bound, an upper bound or both")
     if low is not None and high is not None and low > high:

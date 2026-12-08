@@ -31,7 +31,8 @@ from dataclasses import dataclass, field
 from typing import Any, Protocol
 
 import httpx
-from logos_analysis.sandbox import (
+from logos_contract.paths import SERVICE_KEY_HEADER
+from logos_exec.sandbox import (
     DEFAULT_CPUS,
     DEFAULT_IMAGE,
     DEFAULT_MEMORY,
@@ -43,7 +44,6 @@ from logos_analysis.sandbox import (
     SandboxError,
     inputs,
 )
-from logos_contract.paths import SERVICE_KEY_HEADER
 
 RUN_PATH = "/run"
 TAR_TYPE = "application/x-tar"

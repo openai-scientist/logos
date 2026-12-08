@@ -1,9 +1,10 @@
-"""Every number in a text the agent writes must be a number of the objects the text rests on.
+"""Every number in a text the agent writes should be a number of the objects the text rests on.
 
 A number in the text matches a known number when it is that number rounded to the decimals the
 text writes (53.16 or 53,16 for 53.157), or the same as a percentage (12% or 12.0% for a share of
 0.12). Numbers inside a word (``x2``, ``age_65``) are names, not numbers. ``unknown`` lists the
-numbers of the text that match nothing: a non-empty list refuses the text."""
+numbers of the text that match nothing. They do not refuse the text: ``warn`` records them beside
+it (``NumberWarning``). Only a chart that draws such a number is refused."""
 
 from __future__ import annotations
 
@@ -11,6 +12,9 @@ import math
 import re
 from collections.abc import Iterable
 from typing import Any
+
+from logos_data.objects import NumberWarning, Stored
+from logos_data.record import StudyRecord
 
 NUMBER = re.compile(r"(?<![\w.,])[-+]?\d+(?:[.,]\d+)?(?:[eE][-+]?\d+)?%?(?![\w])")
 
@@ -78,3 +82,11 @@ def unknown(text: str | None, *sources: Any) -> list[str]:
     """The numbers written in ``text`` that no number of ``sources`` gives."""
     values = known(*sources)
     return [token for token in NUMBER.findall(text or "") if not _matches(token, values)]
+
+
+def warn(record: StudyRecord, about: Stored, strange: list[str]) -> None:
+    """Record the numbers of ``about``'s text that nothing it is based on gives."""
+    if strange:
+        record.append(
+            NumberWarning(about=about.id, numbers=strange, based_on=[about.id, *about.based_on])
+        )
