@@ -62,6 +62,12 @@ services:
       LOGOS_AGENT_API_KEY: ${LOGOS_AGENT_API_KEY:-}
       LOGOS_AGENT_MODEL: ${LOGOS_AGENT_MODEL:-}
       LOGOS_AGENT_CRITIC_MODEL: ${LOGOS_AGENT_CRITIC_MODEL:-}
+      # How hard each model thinks (none … max) and the API (chat or responses). Unset sends no
+      # effort and the model uses its own default: the review critic then wrote ~3,200 tokens per
+      # call, 58 s each, 17 minutes a pass (live of 2026-12-08). Medium for the critic by default.
+      LOGOS_AGENT_REASONING_EFFORT: ${LOGOS_AGENT_REASONING_EFFORT:-}
+      LOGOS_CRITIC_REASONING_EFFORT: ${LOGOS_CRITIC_REASONING_EFFORT:-medium}
+      LOGOS_AGENT_API: ${LOGOS_AGENT_API:-}
       PUBLIC_BASE_URL: http://management:8080
       APP_URL: http://localhost:3000
       DEFAULT_ADMIN_EMAIL: ${DEFAULT_ADMIN_EMAIL:-admin@example.com}
