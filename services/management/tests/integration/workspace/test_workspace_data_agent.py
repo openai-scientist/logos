@@ -386,7 +386,7 @@ async def test_a_framed_question_waits_and_delegating_it_writes_four_records(har
         w = await ready(harness, client, steps, mode="guided")
         await turn(harness, client, w.s, w.ws["id"], w.session["id"])
         assert json.loads(sent(w.s.model, "bad").removeprefix("refused: "))["code"] == (
-            "value_needs_recommendation"
+            "needs_options"
         )
         rows = await records(harness, w.ws["id"])
         (asked,) = [r.payload for r in rows if r.kind == "approval.requested"]
