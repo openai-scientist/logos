@@ -108,7 +108,7 @@ def test_every_seed_skill_names_the_phases_it_serves():
     seeds = {p.stem: parse_skill(p.read_text(encoding="utf-8")) for p in SKILLS.glob("*.md")}
     assert seeds and all(s.phases and set(s.phases) <= keys for s in seeds.values())
     assert seeds["dataset-context"].phases == ("understand",)
-    assert set(seeds["leakage-and-timing"].phases) == {"understand", "diagnose"}
+    assert set(seeds["leakage-and-timing"].phases) == {"understand", "diagnose", "treat", "explore"}
     assert set(seeds["codes-and-zeros"].phases) == {"survey", "diagnose"}
 
 

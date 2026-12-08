@@ -2,7 +2,7 @@
 name: leakage-and-timing
 when: Before a column joins the predictors or a feature is built; when a column is strongly associated with the outcome; when the question is about prediction.
 stages: data
-phases: [understand, diagnose]
+phases: [understand, diagnose, treat, explore]
 ---
 
 # When was each value known
@@ -28,6 +28,17 @@ predicts it perfectly and means nothing.
   the documents before the rest.
 - A file sorted by the outcome (`sorted_by_outcome`) makes row order a leak.
 - A column the documents call "final", "outcome", "result", "status at end" is a candidate.
+
+## Features built without a leak
+
+- From one row only (a ratio, a date part, a flag that a value was missing): it learns nothing
+  from other rows and can go into the view (`data_propose_feature`).
+- From other rows (a count of a level, a mean by group, a scaler, an encoder): fitted inside
+  each fold of the next stage; the handoff carries it as "learn in fold".
+- The mean of the outcome by level (`data_propose_outcome_feature`): after the seal, on the
+  exploration rows only, counted as a look.
+- An aggregate per unit (a patient's earlier visits) uses only rows dated before the row it
+  describes; "time since" needs the decision time, not the extraction date.
 
 ## How to write it
 

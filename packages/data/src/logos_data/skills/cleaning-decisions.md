@@ -38,8 +38,11 @@ refused from the clean version.
 
 ## Each proposal
 
+- Weigh the options first (`data_treatment_options`: keeping it, and the catalogue's treatment,
+  each measured), and put them to the researcher as one question with your recommendation.
 - Say which findings it answers, what it changes (cells, rows) from the preview
-  (`data_preview_step`), and one other reasonable step and why not that one.
+  (`data_preview_step`), and one other reasonable step and why not that one. A step the
+  researcher rejects stays as a branch: the multiverse weighs it against the one approved.
 - Ask the researcher to decide it (`data_approve_step` asks on a card); nothing changes data
   without that.
 - Dropping rows changes the population: say who is dropped and what the result then describes.
