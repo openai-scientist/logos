@@ -21,6 +21,8 @@ from management.workspace.data.jobs import KNOWN, jobs_of
 from management.workspace.data.store import Actor, core_id, object_id
 
 STATES = ("checked", "not_applicable", "unchecked")
+#: the most findings one read lists by id; the rest are counted (read again after classifying)
+FINDINGS_SHOWN = 80
 
 
 def data_toolkit(context) -> list[ToolSpec]:
@@ -53,15 +55,35 @@ def data_toolkit(context) -> list[ToolSpec]:
         title="Đọc các phát hiện của bộ kiểm tra",
     )
     async def data_findings() -> Result:
-        """Count the findings of the latest data version by check (those that read no outcome)."""
+        """The findings of the latest data version that read no outcome: counted by check, and
+        each by its id with its kind (``label``), first column, status (``level``: unknown,
+        error, signal, rejected) and rows, the unclassified first. Classify each with
+        data_classify_finding, reject a false alarm with data_reject_finding."""
         found = await run(service.findings)
         shown = [
             f for f in found if f["kind"] not in ("clear", "skipped") and not f["reads_outcome"]
         ]
         tally = Counter(f["check"] for f in shown if f["check"] in CHECKS)
+        listed = sorted(shown, key=lambda f: (f.get("status") != "unknown", f["kind"]))
+        each = {
+            f["id"]: {
+                "n": int((f.get("counts") or {}).get("n_rows") or 0),
+                "label": f["kind"],
+                "column": (f.get("columns") or [""])[0],
+                "level": f.get("status", "unknown"),
+            }
+            for f in listed[:FINDINGS_SHOWN]
+        }
+        words = [w for c in each.values() for w in (c["label"], c["column"], c["level"])]
         return Result(
-            {"by_check": {check: {"n": n} for check, n in sorted(tally.items())}},
+            {
+                "by_check": {check: {"n": n} for check, n in sorted(tally.items())},
+                "findings": each,
+                "listed": {"n": len(each)},
+                "total": {"n": len(shown)},
+            },
             refs=[ref("finding", f["id"]) for f in shown],
+            words=[*each, *words, "findings", "listed", "total"],
         )
 
     @tool(

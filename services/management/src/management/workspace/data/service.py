@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID
 
-from logos_data import charts, structured_text
+from logos_data import charts, structured_text, worklist
 from logos_data import eda as eda_core
 from logos_data import handoff as handoff_core
 from logos_data.cleaning import Cleaning, CleaningError
@@ -952,6 +952,11 @@ def _phase_now(record: WorkspaceRecord, published: bool, critique: str | None) -
     left = list(record.items(PhaseSummary))
     if left and left[-1].open:  # type: ignore[attr-defined]
         lines.append("Open from earlier phases: " + "; ".join(left[-1].open))  # type: ignore[attr-defined]
+    if any(record.items(DatasetVersion)):
+        # the work the record shows is left in this phase, so the agent reasons, not searches
+        work = worklist.worklist(cleaning(record), now["key"], steps(record))
+        if work:
+            lines.append("Work left in this phase (worked out by code):\n" + worklist.text(work))
     lines.append(PHASE_GUIDE)
     return {"key": now["key"], "text": "\n\n".join(lines)}
 

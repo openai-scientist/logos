@@ -637,6 +637,40 @@ def agent_toolkit(context) -> list[ToolSpec]:
         reads_outcome=False,
         changes_data=False,
         decision=False,
+        words=["classified", "status", "error", "signal", "unknown"],
+        title="Phân loại phát hiện {finding_id}: {status}",
+    )
+    async def data_classify_finding(
+        finding_id: str,
+        status: Literal["error", "signal", "unknown"],
+        reason: str,
+        evidence_json: str,
+    ) -> Result:
+        """Classify a finding of the checks yourself, from its evidence: error (the data is
+        wrong here and a step must answer it), signal (it is real: keep it), unknown (the evidence
+        leaves it open: it stays, goes into the multiverse and the limitations). Evidence as for
+        data_confirm_role: a finding id, column:<name>, a document's sha256 with a word-for-word
+        quote, a run id of yours, or answer:<call_id> of the researcher. The researcher may
+        correct it; you never need their confirmation for a technical classification."""
+        evidence = await evidenced(evidence_json)
+        if not reason.strip():
+            raise Refused("a classification needs its reason")
+        made = await run(
+            lambda r: service.classify(r, finding_id, status, reason, by)
+        )
+        await note(
+            "finding.classified", f"Agent phân loại {made['kind']}: {status}; bạn có thể sửa.",
+            finding=made["id"], status=status, evidence=evidence, reason=reason, by=by,
+        )  # fmt: skip
+        return Result(
+            {"classified": {"n": 1}, "status": {"n": 1, "label": status}},
+            refs=[ref("finding", made["id"])],
+        )
+
+    @tool(
+        reads_outcome=False,
+        changes_data=False,
+        decision=False,
         words=["settled"],
         title="Chốt vai trò {role} của cột {column}",
     )
@@ -1131,8 +1165,8 @@ def agent_toolkit(context) -> list[ToolSpec]:
         reads_outcome=False,
         changes_data=False,
         decision=False,
-        words=["rows", "run", "structure", "no structure", "clusters", "profiles", "stable", "unstable",
-               "retained", "components", "loadings", "tested", "found", "rules"],
+        words=["rows", "run", "structure", "no structure", "clusters", "profiles", "stable",
+               "unstable", "retained", "components", "loadings", "tested", "found", "rules"],
         title="Khai phá {method} trên {columns}",
     )  # fmt: skip
     async def data_mine(
@@ -1584,6 +1618,7 @@ def agent_toolkit(context) -> list[ToolSpec]:
         data_add_range_check,
         data_propose_params,
         data_propose_meaning,
+        data_classify_finding,
         data_confirm_role,
         data_declare_no_outcome,
         data_declare_one_row_per_case,
