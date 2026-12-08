@@ -143,6 +143,7 @@ def _check(
             # the Platform takes only CSV files whose first row names the columns
             header=True,
         )
+    classify_documented(record)
     rec = checked.profile.recommendation
     found = [f for f in checked.findings if f.kind not in ("clear", "skipped")]
     return {
@@ -222,6 +223,34 @@ def findings(record: WorkspaceRecord) -> list[dict[str, Any]]:
     return [
         _documented(record, f) for f in work.findings() if shown or f.kind != "outcome_association"
     ]
+
+
+#: Who classifies a finding a checked entry of a document explains.
+SYSTEM = "system"
+
+
+def classify_documented(record: WorkspaceRecord) -> list[str]:
+    """Classify as an error each finding still ``unknown`` that a ``code`` entry of a document
+    (its quote checked by code) explains exactly (``dictionary.explains``: the same column and
+    value), never by a column's name or a threshold. The reason names the entry and its quote;
+    the classifier is ``system``. A finding someone classified before (even back to unknown) is
+    theirs: it is left alone. The core ids of the findings classified."""
+    if not any(True for _ in record.items(DatasetVersion)):
+        return []
+    work = cleaning(record)
+    entries = [e for e in extracts(record) if e.kind == "code"]
+    done = []
+    for finding in work.findings():
+        if finding.status != "unknown" or finding.source == "rejected":
+            continue
+        if any(v.reason for v in work.history(finding.id)):
+            continue
+        said = next((e for e in entries if explains(e, finding)), None)
+        if said is None:
+            continue
+        why = f'the document entry {said.id} says what this value is: "{said.quote}"'
+        done.append(work.classify(finding.id, "error", why, SYSTEM).id)
+    return done
 
 
 def _documented(record: WorkspaceRecord, finding: Finding) -> dict[str, Any]:
@@ -310,6 +339,7 @@ def extract_from_document(record: WorkspaceRecord, by: str, **asked: Any) -> dic
     work = cleaning(record) if any(record.items(DatasetVersion)) else None
     made, meant = add_extract(record, work, by=by, **asked)
     explained = [] if work is None else [f.id for f in work.findings() if explains(made, f)]
+    classify_documented(record)
     return {
         "extract": dump(made),
         "meanings": [m.id for m in meant],
@@ -371,7 +401,9 @@ def rerun_after_roles(
     work = cleaning(record)
     if not force and roles_of(record, work.version.id) == before:
         return []
-    return recheck(work, allow_unsealed=record.opened_from is not None).stale
+    stale = recheck(work, allow_unsealed=record.opened_from is not None).stale
+    classify_documented(record)
+    return stale
 
 
 def one_row_per_case(record: WorkspaceRecord, by: str) -> dict[str, Any]:
@@ -426,8 +458,28 @@ def propose_code(record: WorkspaceRecord, by: str, **asked: Any) -> dict[str, An
     return _step(made)
 
 
+def waiting(work: Cleaning) -> str:
+    """The steps waiting for a decision, each its id, kind and columns: what a call that named
+    no step of the Working Revision could have meant."""
+    pending = [s for s in work.steps() if s.state == "proposed"]
+    if not pending:
+        return "no step waits for a decision"
+    shown = [f"{s.id} ({s.kind} on {', '.join(s.columns) or 'no column'})" for s in pending]
+    return "steps waiting for a decision: " + "; ".join(shown)
+
+
+def _known_step(work: Cleaning, step_id: str) -> str:
+    """The core id of ``step_id`` when the Working Revision holds it; else refused with the
+    steps waiting, so the caller need not guess an id."""
+    found = core_id(step_id)
+    if not any(s.id == found for s in work.steps()):
+        raise CleaningError(f"no step {step_id}; {waiting(work)}")
+    return found
+
+
 def preview(record: WorkspaceRecord, step_id: str) -> dict[str, Any]:
-    return cleaning(record).preview(step_id)
+    work = cleaning(record)
+    return work.preview(_known_step(work, step_id))
 
 
 def approve(
@@ -435,7 +487,7 @@ def approve(
 ) -> dict[str, Any]:
     """Approve a step; the next revision's table is its parent's plus the approved steps."""
     work = _revising(record)
-    review = work.approve(step_id, reviewer, reason)
+    review = work.approve(_known_step(work, step_id), reviewer, reason)
     _revised(record, work, f"duyệt bước {review.step.kind}")
     version = work.head() if review.step.state == "approved" else None
     return {
@@ -447,7 +499,7 @@ def approve(
 
 def reject(record: WorkspaceRecord, step_id: str, reviewer: str, reason: str) -> dict[str, Any]:
     work = _revising(record)
-    made = work.reject(step_id, reviewer, reason)
+    made = work.reject(_known_step(work, step_id), reviewer, reason)
     _revised(record, work, f"từ chối bước {made.kind}")
     return _step(made)
 
@@ -788,6 +840,13 @@ def handoff(record: WorkspaceRecord) -> dict[str, Any]:
     return handoff_core.handoff(cleaning(record), gated=True, purpose=_purpose(record))
 
 
+def handoff_to_publish(record: WorkspaceRecord) -> dict[str, Any]:
+    """The handoff document a published version keeps: of the version the Workspace was opened
+    from, its table read into the core first when it is not yet."""
+    work = _revising(record)
+    return handoff_core.handoff(work, gated=True, purpose=_purpose(record))
+
+
 def _purpose(record: WorkspaceRecord) -> str:
     """The Workspace's purpose, which sets the conditions of the readiness (predict or test when
     it was opened with none)."""
@@ -800,17 +859,25 @@ def _work_or_none(record: WorkspaceRecord) -> Cleaning | None:
 
 
 def phases(
-    record: WorkspaceRecord, published: bool = False, critique: str | None = None
+    record: WorkspaceRecord,
+    published: bool = False,
+    critique: str | None = None,
+    failed: dict[str, str] | None = None,
 ) -> list[dict[str, Any]]:
     """The nine phases (``handoff.progress``): a Workspace opened from a dataset version has
-    chosen its data even before the core read it."""
+    chosen its data even before the core read it. ``failed``: the work of entering a phase that
+    failed (phase -> why), an item of its list of work."""
     return handoff_core.progress(
-        _work_or_none(record), published, critique, chosen=record.opened_from is not None
-    )
+        _work_or_none(record), published, critique, chosen=record.opened_from is not None,
+        failed=failed,
+    )  # fmt: skip
 
 
 def progress(
-    record: WorkspaceRecord, published: bool = False, critique: dict[str, Any] | None = None
+    record: WorkspaceRecord,
+    published: bool = False,
+    critique: dict[str, Any] | None = None,
+    failed: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """The nine phases, the constraints, the limitations, the coverage card and the label;
     ``published``: a version published from the Workspace's recipe is active. ``critique``: the
@@ -821,7 +888,7 @@ def progress(
     work = _work_or_none(record)
     if work is None:
         return {
-            "phases": phases(record, published, state),
+            "phases": phases(record, published, state, failed),
             "critique": state,
             "critique_limitations": [],
             "constraints": [],
@@ -838,7 +905,7 @@ def progress(
     if label is not None and limits:
         label += "; " + "; ".join(limits)
     return {
-        "phases": phases(record, published, state),
+        "phases": phases(record, published, state, failed),
         "critique": state,
         "critique_limitations": limits,
         "constraints": document["constraints"],
@@ -884,20 +951,37 @@ def change_phase(
 
 
 PHASE_GUIDE = (
-    "Work on this phase. A tool of another phase still runs when the work needs it, but say "
-    "why. When the exit conditions hold, or the researcher wants to go on, propose the next "
-    "phase with `propose_phase_change` and a plain summary of what was done: the researcher "
-    "approves every change, and an exit condition not met becomes an open limitation carried "
-    "to the handoff. Going back to an earlier phase needs a reason. No phase changes by itself."
+    "Work on this phase through its list of work, in its order. Items of the agent are yours to "
+    "settle with evidence; items of the system are done by code (they need no call of yours); "
+    "items of the researcher are theirs: a step waiting is decided on its own approval card, "
+    "and you ask a question (ask_researcher, with the item's id) only for an item of the "
+    "researcher it names. What code can check or a document says is no question; a "
+    "contradiction in the data is a limitation or an item of yours. A tool of another phase "
+    "still runs when the work needs it, but say why. When the list is empty code offers the "
+    "researcher the move to the next phase; if they want to go on before, propose it with "
+    "`propose_phase_change` and a plain summary: the researcher approves every change, and an "
+    "exit condition not met becomes an open limitation carried to the handoff. Going back to "
+    "an earlier phase needs a reason. No phase changes by itself."
 )
+#: The kinds of item an agent's question may serve (``handoff.ASKED``), by who does them.
+ASKED = handoff_core.ASKED
+
+
+def todo_lines(items: list[dict[str, Any]]) -> list[str]:
+    """The list of work as the agent reads it: each item its id, who does it and what."""
+    return [f"- [{i['id']}] ({i['doer']}) {i['text']}" for i in items]
 
 
 def phase_now(
-    record: WorkspaceRecord, published: bool = False, critique: str | None = None
+    record: WorkspaceRecord,
+    published: bool = False,
+    critique: str | None = None,
+    failed: dict[str, str] | None = None,
 ) -> dict[str, Any]:
-    """The current phase for the agent's instructions: its ``key`` and a ``text`` with its
-    goal, its exit conditions met and not met, and what the phase before left open."""
-    rows = phases(record, published, critique)
+    """The current phase for the agent's instructions: its ``key``, its list of work
+    (``todo``) and a ``text`` with its goal, its exit conditions met and not met, its list of
+    work and what the phase before left open."""
+    rows = phases(record, published, critique, failed)
     (now,) = [p for p in rows if p["current"]]
     met = [c["text"] for c in now["exit"] if c["met"]]
     unmet = [c["text"] for c in now["exit"] if not c["met"]]
@@ -907,11 +991,49 @@ def phase_now(
         "Exit conditions met: " + ("; ".join(met) or "none"),
         "Exit conditions not met: " + ("; ".join(unmet) or "none"),
     ]
+    if now["todo"]:
+        lines.append("List of work (id, who, what):\n" + "\n".join(todo_lines(now["todo"])))
+    else:
+        lines.append(
+            "List of work: empty. Code offered the researcher the move to the next phase; tell "
+            "them in one plain sentence what this phase did."
+        )
     left = list(record.items(PhaseSummary))
     if left and left[-1].open:  # type: ignore[attr-defined]
         lines.append("Open from earlier phases: " + "; ".join(left[-1].open))  # type: ignore[attr-defined]
     lines.append(PHASE_GUIDE)
-    return {"key": now["key"], "text": "\n\n".join(lines)}
+    return {
+        "key": now["key"],
+        "todo": now["todo"],
+        "phases": rows,
+        "text": "\n\n".join(lines),
+    }
+
+
+def researcher_items(
+    record: WorkspaceRecord,
+    published: bool = False,
+    critique: str | None = None,
+) -> list[dict[str, Any]]:
+    """The researcher's items open in any phase, the current phase's first, each once."""
+    rows = phases(record, published, critique)
+    rows.sort(key=lambda p: not p["current"])
+    seen: dict[str, dict[str, Any]] = {}
+    for phase in rows:
+        for item in phase["todo"]:
+            if item["doer"] == "researcher" and item["id"] not in seen:
+                seen[item["id"]] = item
+    return list(seen.values())
+
+
+def enter_survey(record: WorkspaceRecord, allow_unsealed: bool) -> dict[str, Any]:
+    """The work of entering the survey: the checks, when none ran on this data version."""
+    work = cleaning(record)
+    if any(f.source == "library" for f in work.findings()):
+        return {"ran": False, "findings": len(work.findings())}
+    found = recheck(work, allow_unsealed=allow_unsealed)
+    classify_documented(record)
+    return {"ran": True, "findings": len(found.findings)}
 
 
 # ---- features, patterns and the multiverse ------------------------------------------------------

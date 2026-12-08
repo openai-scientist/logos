@@ -44,8 +44,11 @@ from tests.integration.workspace.helpers import (
 PUBLIC_IP = "93.184.216.34"
 
 
-def ask(question: str, labels: list[str], kind: str = "fact", **more) -> dict:
-    """The arguments of ``ask_researcher``: the first label recommended."""
+def ask(
+    question: str, labels: list[str], kind: str = "fact", items=("prediction",), **more
+) -> dict:
+    """The arguments of ``ask_researcher``: the first label recommended. ``items``: the open items
+    of the researcher it serves (phase-guide-1: a question serves one)."""
     return {
         "question": question,
         "kind": kind,
@@ -58,6 +61,7 @@ def ask(question: str, labels: list[str], kind: str = "fact", **more) -> dict:
         "safe_default": "the first one, flagged",
         "scope": [],
         "blocks": [],
+        "items": list(items),
         **more,
     }
 
@@ -525,7 +529,7 @@ async def test_two_versions_of_a_name_are_asked_before_one_is_taken_in(
 ):
     _openml(monkeypatch, [(61, 1), (62, 2)])
     data = csv_bytes(table())
-    question = ask("Which version of bank?", ["openml:61", "openml:62"])
+    question = ask("Which version of bank?", ["openml:61", "openml:62"], items=["data_version"])
     steps = [
         [function_call("data_intake", {"key": "openml:61"}, call_id="early")],
         [function_call("ask_researcher", question, call_id="which")],
@@ -567,7 +571,7 @@ async def test_a_package_of_two_tables_is_asked_before_one_is_taken_in(harness: 
                  "data_url": "https://archive.ics.uci.edu/static/public/222/bank.zip",
                  "variables": [{"name": "y", "role": "Target", "type": "Binary"}]},
     }  # fmt: skip
-    question = ask("Which table?", ["bank/bank.csv", "bank/bank-full.csv"])
+    question = ask("Which table?", ["bank/bank.csv", "bank/bank-full.csv"], items=["data_version"])
     steps = [
         [function_call("data_intake", {"key": "uci:222", "table": "bank/bank.csv"}, call_id="e")],
         [function_call("ask_researcher", question, call_id="which")],

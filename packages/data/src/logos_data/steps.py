@@ -34,7 +34,7 @@ from collections import OrderedDict
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 import numpy as np
@@ -263,23 +263,100 @@ class Kind:
     options: tuple[str, ...] = ()  # the parameters it may take besides
     on_outcome: bool = False  # may change the outcome's own type or codes
     learns: bool = False  # learns from the other rows, whatever the locality test says
+    when: str = ""  # when to use it, in one sentence (the agent's description of the tool)
+    shapes: Mapping[str, str] = field(default_factory=dict)  # each parameter's form or values
 
 
 CATALOGUE: dict[str, Kind] = {
-    "to_missing": Kind(_to_missing, "value", ("values", "reason")),
-    "flag_value": Kind(_flag_value, "value", ("value", "flag")),
-    "map_values": Kind(_map_values, "value", ("mapping",), on_outcome=True),
-    "cast": Kind(_cast, "format", ("to",), on_outcome=True),
-    "normalize_text": Kind(_normalize_text, "format", (), ("case",), on_outcome=True),
-    "convert_units": Kind(_convert_units, "value", ("factor",)),
-    "clip": Kind(_clip, "value", (), ("lower", "upper")),
-    "drop_duplicates": Kind(_drop_duplicates, "rows", ()),
+    "to_missing": Kind(
+        _to_missing, "value", ("values", "reason"),
+        when="a code that stands for a missing value becomes missing, with a flag beside it",
+        shapes={
+            "values": "a list of exactly one code",
+            "reason": "one of " + ", ".join(MISSING_REASONS),
+        },
+    ),
+    "flag_value": Kind(
+        _flag_value, "value", ("value", "flag"),
+        when="one value of one number column means something else than a number: a new column "
+        "flags it and the cell becomes missing",
+        shapes={"value": "the value", "flag": "the name of the new column"},
+    ),
+    "map_values": Kind(
+        _map_values, "value", ("mapping",), on_outcome=True,
+        when="cells are recoded one by one (spellings of one level, labels to codes)",
+        shapes={"mapping": "an object from a cell's text to its new value"},
+    ),
+    "cast": Kind(
+        _cast, "format", ("to",), on_outcome=True,
+        when="a column holds numbers or text of the wrong type",
+        shapes={"to": "one of int, float, text"},
+    ),
+    "normalize_text": Kind(
+        _normalize_text, "format", (), ("case",), on_outcome=True,
+        when="text differs only by spaces or case",
+        shapes={"case": "lower (optional)"},
+    ),
+    "convert_units": Kind(
+        _convert_units, "value", ("factor",),
+        when="numbers are in another unit (thousands, pounds)",
+        shapes={"factor": "the number each value is multiplied by"},
+    ),
+    "clip": Kind(
+        _clip, "value", (), ("lower", "upper"),
+        when="numbers outside fixed bounds a source gives are held at the bounds",
+        shapes={"lower": "a number (optional)", "upper": "a number (optional)"},
+    ),
+    "drop_duplicates": Kind(
+        _drop_duplicates, "rows", (),
+        when="rows that repeat an earlier row in the named columns are dropped",
+    ),
     # text with a structure read into new columns beside it (``structured_text``)
-    "structure_text": Kind(structured_text.apply, "format", ("kind", "spec")),
-    "fill_mean": Kind(_fill_mean, "value", (), learns=True),
-    "standardize": Kind(_standardize, "value", (), learns=True),
-    "frequency_encode": Kind(_frequency_encode, "value", (), learns=True),
-}
+    "structure_text": Kind(
+        structured_text.apply, "format", ("kind", "spec"),
+        when="a text column carries a structure; prefer data_propose_text_structure",
+        shapes={
+            "kind": "one of " + ", ".join(structured_text.KINDS),
+            "spec": "an object (see the Skill structured-text)",
+        },
+    ),
+    "fill_mean": Kind(
+        _fill_mean, "value", (), learns=True,
+        when="missing numbers are filled with the mean; it learns from the rows",
+    ),
+    "standardize": Kind(
+        _standardize, "value", (), learns=True,
+        when="numbers are put on one scale; it learns from the rows",
+    ),
+    "frequency_encode": Kind(
+        _frequency_encode, "value", (), learns=True,
+        when="each level is replaced by its share of the rows; it learns from the rows",
+    ),
+}  # fmt: skip
+
+#: Said with the catalogue: a column known only after the outcome is no cleaning step.
+NOT_A_STEP = (
+    "Dropping a column because it is known only after the outcome is no cleaning step: it is "
+    "the forbidden_column constraint the answer about its timing makes (data_settle_timing)."
+)
+
+
+def catalogue_text(catalogue: Mapping[str, Kind] | None = None) -> str:
+    """The catalogue as the agent reads it in a tool's description: each kind with when to use
+    it, the parameters it needs and may take, and the form or values of each."""
+    lines = []
+    for name, entry in (CATALOGUE if catalogue is None else catalogue).items():
+
+        def shown(param: str, entry: Kind = entry) -> str:
+            shape = entry.shapes.get(param)
+            return f"{param} ({shape})" if shape else param
+
+        needs = ", ".join(shown(p) for p in entry.params) or "nothing"
+        line = f"- {name}: {entry.when or 'no description'}. Needs: {needs}."
+        if entry.options:
+            line += " May take: " + ", ".join(shown(p) for p in entry.options) + "."
+        lines.append(line)
+    return "\n".join([*lines, NOT_A_STEP])
 
 
 # ---- what a step is -----------------------------------------------------------------------------

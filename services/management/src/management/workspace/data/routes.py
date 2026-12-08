@@ -26,7 +26,13 @@ from management.datasets.models import DatasetVersion as PlatformVersion
 from management.db.session import get_db
 from management.skills import service as skill_registry
 from management.workspace.data import critic, dossier, service
-from management.workspace.data.agent import SKILL_UPGRADED, skill_entries, skills_off
+from management.workspace.data.agent import (
+    SKILL_UPGRADED,
+    enter_phase,
+    entry_failures,
+    skill_entries,
+    skills_off,
+)
 from management.workspace.data.jobs import KNOWN, job_state, jobs_of, refusal
 from management.workspace.data.lifecycle import opening, published_from_recipe
 from management.workspace.data.store import Actor
@@ -767,10 +773,14 @@ async def read_progress(
     published = await published_from_recipe(db, workspace)
     await db.commit()
     critique = await critic.state_of(request.app.state, workspace)
+    failed = await entry_failures(request.app.state, workspace.id)
     return ok(
         await _run(
-            request, workspace, principal, lambda r: service.progress(r, published, critique)
-        )
+            request,
+            workspace,
+            principal,
+            lambda r: service.progress(r, published, critique, failed),
+        )  # fmt: skip
     )
 
 
@@ -792,22 +802,23 @@ async def change_phase(
     found = await critic.state_of(request.app.state, workspace)
     state = None if found is None else found["state"]
     by = _by(principal)
-    return ok(
-        await _run(
-            request,
-            workspace,
-            principal,
-            lambda r: service.change_phase(
-                r,
-                body.to,
-                by=by,
-                summary=body.summary,
-                reason=body.reason,
-                published=published,
-                critique=state,
-            ),
-        )  # fmt: skip
+    changed = await _run(
+        request,
+        workspace,
+        principal,
+        lambda r: service.change_phase(
+            r,
+            body.to,
+            by=by,
+            summary=body.summary,
+            reason=body.reason,
+            published=published,
+            critique=state,
+        ),
     )
+    # the deterministic work of the phase entered, by code (``agent.enter_phase``)
+    await enter_phase(request.app.state, workspace.id, principal.user.id, body.to)
+    return ok(changed)
 
 
 @router.get("/params", response_model=ApiResponse[dict[str, Any]])

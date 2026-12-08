@@ -600,6 +600,8 @@ async def publish_revision(
             details=[{"field": e["code"], "message": e["message"]} for e in assessment.errors],
             reason="integrity_errors",
         )
+    # the handoff document, fixed with the version: the stages after read it there
+    handed = await _run(request, workspace, principal, service.handoff_to_publish)
     async with study_writes(request.app.state, workspace.id) as writes:
         project, _ = await require_project_access(writes, principal, project_id, contribute=True)
         ensure_writable_project(project)
@@ -611,6 +613,7 @@ async def publish_revision(
             assessment,
             principal.user.id,
             getattr(request.state, "request_id", None),
+            handoff=handed,
         )
         if restatement:
             await append_record(

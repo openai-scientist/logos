@@ -98,7 +98,12 @@ the researcher is told and may change it later), ``fact`` (only the data's sourc
 ``context``: what you saw that leads to the question, with the ids of the records (findings,
 runs, documents). ``explanation``: why the researcher, not you, must decide. ``safe_default``:
 what applies when they hand the decision to the system. ``scope``: the columns the question is
-about. ``blocks``: the tools that must wait if they leave it for later.
+about. ``blocks``: the tools that must wait if they leave it for later. ``items``: the ids of the
+researcher's items of the list of work this question serves, all of one kind (the timing of
+several columns goes in one question, one line each); a question that serves no open item of the
+researcher is refused. A step waiting is decided on its own approval card, never by a question.
+An option the researcher fills in with their own words (``own_words``) is no answer until they
+write them.
 
 Ask for context, not technical classification: ask what the researcher knows in plain words and
 settle the technical class (the domain, a column's role, why values are missing, whether a value
@@ -352,14 +357,52 @@ async def answer_given(app_state, workspace_id: UUID, question: str) -> str | No
     return None
 
 
-def asks_for(app_state, workspace_id: UUID):
-    """The check of a question in this Workspace: ``question_problem``, then a question already
+async def open_items(app_state, workspace_id: UUID, actor: Actor) -> list[dict[str, Any]]:
+    """The researcher's items open in the list of work of any phase
+    (``service.researcher_items``)."""
+    published, critique = await phase_inputs(app_state, workspace_id)
+    return await jobs_of(app_state).run(
+        app_state, workspace_id,
+        lambda r: service.researcher_items(r, published, critique), actor,
+    )  # fmt: skip
+
+
+def item_problem(asked: list[str], open_: list[dict[str, Any]]) -> str | None:
+    """Why the items a question names are not ones a question may serve, or None: each an open
+    item of the researcher of a kind a question serves (``handoff.ASKED``), all of one kind."""
+    askable = [i for i in open_ if i["kind"] in service.ASKED]
+    by_id = {i["id"]: i for i in askable}
+    shown = [f"{i['id']} ({i['kind']}): {i['text']}" for i in askable]
+    carded = [i["id"] for i in open_ if i["kind"] not in service.ASKED]
+    if not asked or any(a not in by_id for a in asked):
+        return _refusal(
+            "no_researcher_item",
+            "a question serves an open item of the researcher, named by its id; what code can "
+            "check or a document says is no question, and a step waiting is decided on its own "
+            "approval card",
+            open_items=shown, on_cards=carded,
+        )  # fmt: skip
+    if len({by_id[a]["kind"] for a in asked}) > 1:
+        return _refusal(
+            "one_kind_per_question", "one question serves items of one kind", open_items=shown
+        )
+    return None
+
+
+def asks_for(app_state, workspace_id: UUID, actor: Actor | None = None):
+    """The check of a question in this Workspace: ``question_problem``, then the items it serves
+    (``item_problem``; a method the agent chose informs and serves none), then a question already
     answered here is refused with its answer."""
 
     async def check(arguments: dict[str, Any]) -> str | None:
         problem = question_problem(arguments)
         if problem is not None:
             return problem
+        if arguments.get("kind") != "method" and actor is not None:
+            asked = [str(i) for i in arguments.get("items") or []]
+            problem = item_problem(asked, await open_items(app_state, workspace_id, actor))
+            if problem is not None:
+                return problem
         given = await answer_given(app_state, workspace_id, str(arguments.get("question")))
         if given is not None:
             return _refusal(
@@ -801,7 +844,7 @@ def agent_toolkit(context) -> list[ToolSpec]:
         reads_outcome=False,
         changes_data=False,
         decision=False,
-        asks=asks_for(context.app_state, context.workspace_id),
+        asks=asks_for(context.app_state, context.workspace_id, actor),
         waits=waits,
         words=["response", "answer", "chosen", "clarify", "safe_default", "blocked", "next",
                "contradiction", "evidence", "method", "choose", "delegate", "defer", "quotes"],
@@ -816,11 +859,12 @@ def agent_toolkit(context) -> list[ToolSpec]:
         safe_default: str,
         scope: list[str],
         blocks: list[str],
+        items: list[str] | None = None,
     ) -> Result:
         arguments = {
             "question": question, "kind": kind, "context": context.model_dump(),
             "options": [o.model_dump() for o in options], "explanation": explanation,
-            "safe_default": safe_default,
+            "safe_default": safe_default, "items": list(items or []),
         }  # fmt: skip
         problem = question_problem(arguments)
         if problem:
@@ -840,9 +884,9 @@ def agent_toolkit(context) -> list[ToolSpec]:
             )  # fmt: skip
         given = answer_of()
         if given is None:  # it did not wait: the check of this Workspace refused it
-            problem = await asks_for(context_of_tool.app_state, context_of_tool.workspace_id)(
-                arguments
-            )
+            problem = await asks_for(
+                context_of_tool.app_state, context_of_tool.workspace_id, actor
+            )(arguments)
             raise Refused(problem or "the researcher gave no answer")
         response, text = given["response"], given.get("text")
         if response == "clarify":
@@ -1350,6 +1394,7 @@ def agent_toolkit(context) -> list[ToolSpec]:
                 critique=critique,
             )
         )  # fmt: skip
+        await enter_phase(context.app_state, context.workspace_id, context.user_id, to)
         return Result(
             {"entered": {"n": 1}, "limitations": {"n": len(made["limitations"])}, "phase": to},
             refs=[ref("phaseentered", made["entered"]["id"])],
@@ -1415,15 +1460,141 @@ async def phase_inputs(app_state, workspace_id: UUID) -> tuple[bool, str | None]
     return published, None if found is None else found["state"]
 
 
+#: The work code does on entering a phase, recorded as the system's; and the card that offers
+#: the move to the next phase once the list of work of the current one is empty.
+PHASE_WORK = "phase.work"
+PHASE_READY = "phase.ready"
+SYSTEM_LABEL = "system"
+
+
+async def _since_entered(app_state, workspace_id: UUID, kinds: tuple[str, ...]) -> list[Any]:
+    """The rows of ``kinds`` written since the last ``phase.entered``."""
+    async with study_reads(app_state, workspace_id) as db:
+        rows = list(
+            await db.scalars(
+                select(StudyRecord)
+                .where(
+                    StudyRecord.workspace_id == workspace_id,
+                    StudyRecord.kind.in_(("phase.entered", *kinds)),
+                )
+                .order_by(StudyRecord.seq.asc())
+            )
+        )
+    last = max((i for i, r in enumerate(rows) if r.kind == "phase.entered"), default=-1)
+    return [r for r in rows[last + 1 :] if r.kind in kinds]
+
+
+async def entry_failures(app_state, workspace_id: UUID) -> dict[str, str]:
+    """The work of entering the current phase that failed: phase -> why."""
+    rows = await _since_entered(app_state, workspace_id, (PHASE_WORK,))
+    failed: dict[str, str] = {}
+    for r in rows:
+        payload = r.payload or {}
+        if payload.get("ok") is False:
+            failed[str(payload.get("phase"))] = str(payload.get("reason"))
+        elif payload.get("ok") is True:
+            failed.pop(str(payload.get("phase")), None)
+    return failed
+
+
+async def _system_note(app_state, workspace_id: UUID, kind: str, summary: str, **more) -> None:
+    async with study_writes(app_state, workspace_id) as db:
+        await append_record(
+            db, workspace_id, kind=kind, payload={"summary": summary, **more},
+            actor_kind="system", actor_user_id=None, actor_label=SYSTEM_LABEL,
+        )  # fmt: skip
+
+
+async def enter_phase(app_state, workspace_id: UUID, user_id: UUID, phase: str) -> None:
+    """The deterministic work of entering ``phase``, done by code, each recorded as the system's
+    on the stream: the checks of the survey when none ran on this data version; the rebuild and
+    verification of the clean version, then the independent critique when none is current; the
+    handoff document. A failure does not undo the entry: it becomes an item of the phase's list
+    of work, with why."""
+    from management.workspace.data import critic  # it imports this module
+
+    actor = Actor("agent", user_id, SYSTEM_LABEL)
+    jobs = jobs_of(app_state)
+
+    async def run(work) -> Any:
+        return await jobs.run(app_state, workspace_id, work, actor)
+
+    async with study_reads(app_state, workspace_id) as db:
+        workspace = await db.get(Workspace, workspace_id)
+        unsealed = await opening(db, workspace) is not None
+    try:
+        if phase == "survey":
+            done = await run(lambda r: service.enter_survey(r, unsealed))
+            text = (
+                f"Hệ thống chạy bộ kiểm tra: {done['findings']} phát hiện."
+                if done["ran"] else "Bộ kiểm tra đã chạy trên bản dữ liệu này."
+            )  # fmt: skip
+        elif phase == "verify":
+            result = await run(lambda r: service.verify(r, None))
+            critic.critics_of(app_state).start(
+                app_state, workspace_id, user_id, only_if_needed=True
+            )
+            state = "sạch" if result["clean"] else "chưa sạch"
+            text = f"Hệ thống dựng lại và kiểm chứng phiên bản sạch: {state}; bắt đầu phản biện."
+        elif phase == "handoff":
+            document = await run(service.handoff)
+            text = f"Hệ thống tính tài liệu bàn giao: {len(document['constraints'])} ràng buộc."
+        else:
+            return
+    except Exception as error:  # noqa: BLE001 - a failure is an item, not a stop
+        reason = str(error) if isinstance(error, KNOWN) else type(error).__name__
+        await _system_note(
+            app_state, workspace_id, PHASE_WORK,
+            f"Việc hệ thống làm khi vào pha lỗi: {reason}", phase=phase, ok=False, reason=reason,
+        )  # fmt: skip
+        return
+    await _system_note(app_state, workspace_id, PHASE_WORK, text, phase=phase, ok=True)
+
+
+def _ready_summary(phase: dict[str, Any]) -> str:
+    """The summary of a phase done, from its counts in ``progress``."""
+    counts = {
+        k: v for k, v in phase.items()
+        if k not in ("phase", "key", "name", "goal", "state", "current", "exit", "todo")
+    }  # fmt: skip
+    shown = ", ".join(f"{k}: {v}" for k, v in counts.items())
+    return (
+        f"{phase['name']}: mọi điều kiện đã đạt ({shown})."
+        if shown
+        else (f"{phase['name']}: mọi điều kiện đã đạt.")
+    )
+
+
+async def offer_move(app_state, workspace_id: UUID, found: dict[str, Any]) -> None:
+    """Once the list of work of the current phase is empty, the card that offers the researcher
+    the move to the next phase, once per entry: its summary from the counts of ``progress``.
+    The researcher approves it (the phase route); nothing moves by itself."""
+    rows = found["phases"]
+    (now,) = [p for p in rows if p["current"]]
+    if found["todo"] or now["phase"] + 1 >= len(rows):
+        return
+    if await _since_entered(app_state, workspace_id, (PHASE_READY,)):
+        return
+    to = rows[now["phase"] + 1]
+    await _system_note(
+        app_state, workspace_id, PHASE_READY,
+        f"Pha {now['name']} xong; bạn có thể chuyển sang {to['name']}.",
+        phase=now["key"], to=to["key"], text=_ready_summary(now),
+    )  # fmt: skip
+
+
 def phase_of(app_state, workspace_id: UUID, actor: Actor):
     """The current phase for the agent's instructions (a ``PhaseNow``), read before each model
-    call."""
+    call; with its list of work empty, the card that offers the next phase."""
 
     async def now() -> PhaseNow:
         published, critique = await phase_inputs(app_state, workspace_id)
+        failed = await entry_failures(app_state, workspace_id)
         found = await jobs_of(app_state).run(
-            app_state, workspace_id, lambda r: service.phase_now(r, published, critique), actor
-        )
+            app_state, workspace_id,
+            lambda r: service.phase_now(r, published, critique, failed), actor,
+        )  # fmt: skip
+        await offer_move(app_state, workspace_id, found)
         return PhaseNow(found["key"], found["text"])
 
     return now

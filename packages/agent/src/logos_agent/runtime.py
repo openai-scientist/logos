@@ -106,10 +106,22 @@ PLAN_DESCRIPTION = (
     "researcher must decide it, and the tool that does it. Call it again when the plan changes."
 )
 GUIDED_PLAN = (
-    "The researcher works in guided mode: call set_plan before any other tool, and keep the plan "
-    "current."
+    "The researcher works in guided mode: the list of work of the current phase is your plan; "
+    "work through it in its order. Call set_plan only to show steps of your own beside it, and "
+    "keep that plan current."
 )
 SHELL_TITLE = "Chạy code trong sandbox"
+#: How much of a refusal's words the record keeps, so the refusals can be counted by cause.
+REFUSAL_CHARS = 300
+PLAN_TITLE = "Lập kế hoạch"
+
+
+def _sdk_title(name: str) -> str:
+    """The title of a tool the runtime does not declare with ``tool``: its own plan, else the
+    sandbox's shell."""
+    return PLAN_TITLE if name == PLAN else SHELL_TITLE
+
+
 #: The SDK's ``max_turns``, set in this one place. It is no limit of the product (how much a turn
 #: may spend is a measured budget, not a count of model calls): only a safety net against a loop
 #: that never ends, so it is far above any turn of real work. Reached, the turn ends
@@ -138,11 +150,23 @@ def caller_of() -> str | None:
 
 class Option(BaseModel):
     """One option of a question: its label, what follows if it is taken, and whether the agent
-    recommends it."""
+    recommends it. ``own_words``: the researcher fills it in ("I will state my prediction"):
+    taking it is an answer only with their words."""
 
     label: str
     consequence: str
     recommended: bool
+    own_words: bool = False
+
+
+def _own_words(arguments: Any) -> set[str]:
+    """The labels of the options the researcher fills in with their own words."""
+    given = arguments.get("options") if isinstance(arguments, Mapping) else None
+    return {
+        str(o.get("label")).strip()
+        for o in given or []
+        if isinstance(o, Mapping) and o.get("own_words")
+    }
 
 
 def option_labels(arguments: Any) -> list[str]:
@@ -166,6 +190,8 @@ def response_of(arguments: Any, given: Any) -> dict[str, Any] | None:
     kind = str(given["response"])
     text = str(given.get("text") or "").strip() or None
     if kind == "choose" and text not in option_labels(arguments):
+        return None
+    if kind == "choose" and text in _own_words(arguments):  # its words, not its label, answer
         return None
     if kind in ("answer", "clarify") and text is None:
         return None
@@ -578,12 +604,13 @@ class _Ledger(RunHooks[Any]):
         if turn.after_withheld:  # the run right after a held-back one is a retry
             turn.retry_calls.add(str(call_id))
             turn.after_withheld = False
+        title = _sdk_title(name)
         await turn.channel.emit(
             {
                 **self.runtime._base(turn, ev.TOOL_STARTED),
                 **call,
-                "summary": f"Bắt đầu: {SHELL_TITLE}.",
-                "title": SHELL_TITLE,
+                "summary": f"Bắt đầu: {title}.",
+                "title": title,
                 "why": why,
                 "labels": {"reads_outcome": False, "changes_data": None, "decision": False},
                 "phase": self.runtime._phase_key(),
@@ -602,11 +629,13 @@ class _Ledger(RunHooks[Any]):
             sent = json.loads(text)
             executed, output = sent["execution_status"], sent["output_status"]
         turn.shown |= _numbers(text)
-        if executed != SUCCEEDED:
+        if name == PLAN:  # the runtime's own plan: it ran, or it refused a plan with no step
+            status = "refused" if text.startswith("refused") else "ran"
+        elif executed != SUCCEEDED:
             status = "failed"
         else:
             status = "withheld" if output == "withheld" else "ran"
-        held = executed == SUCCEEDED and output in ("withheld", "partial")
+        held = name != PLAN and executed == SUCCEEDED and output in ("withheld", "partial")
         if held:
             turn.withheld_runs += 1
         turn.after_withheld = held
@@ -619,7 +648,9 @@ class _Ledger(RunHooks[Any]):
                 **self.runtime._base(turn, ev.TOOL_FINISHED),
                 "tool": name,
                 "call_id": call_id,
-                "summary": ev.tool_finished_text(SHELL_TITLE, status, duration, turn.cancelled),
+                "summary": ev.tool_finished_text(
+                    _sdk_title(name), status, duration, turn.cancelled
+                ),
                 "status": status,
                 "execution_status": executed,
                 "output_status": output,
@@ -1188,7 +1219,7 @@ class Runtime:
                 name = getattr(raw, "name", None) or ""
                 arguments, _ = ev.split_why(_parsed(getattr(raw, "arguments", None)))
                 spec = self.specs.get(name)
-                title = SHELL_TITLE if spec is None and name else None
+                title = _sdk_title(name) if spec is None and name else None
                 done.append(title or ev.title_of(spec.title if spec else None, name, arguments))
             calls = "; ".join(dict.fromkeys(done)) or "no tool call yet"
             text = (
@@ -1534,6 +1565,8 @@ class Runtime:
                 "refs": _refs(refs),
                 **(extra or {}),
             }
+            if status == "refused":  # the words of code, never of a row: counted by cause
+                event["refusal"] = text[:REFUSAL_CHARS]
             if discarded:
                 event["discarded"] = True
             await turn.channel.emit(event)
