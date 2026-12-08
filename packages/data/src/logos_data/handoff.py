@@ -37,7 +37,7 @@ import pandas as pd
 from jsonschema import Draft202012Validator
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
-from logos_data.cleaning import LATE_OUTCOME, Cleaning, CleaningError
+from logos_data.cleaning import KEPT_AS_IS, LATE_OUTCOME, Cleaning, CleaningError
 from logos_data.coverage import touches
 from logos_data.dictionary import confirmed_roles, one_row_per_case, role_meanings
 from logos_data.eda import OUTCOME_LOOK
@@ -64,7 +64,7 @@ from logos_data.seal import UNITS_SPLIT, UNSEALED
 from logos_data.steps import apply_recipe
 from logos_data.suite import strengths
 
-HANDOFF_VERSION = "1.2"  # 1.1: candidate_questions; 1.2: readiness.scoped
+HANDOFF_VERSION = "1.3"  # 1.1: candidate_questions; 1.2: readiness.scoped; 1.3: limitations
 SCHEMA_ID = f"https://logos.local/schemas/data-handoff/{HANDOFF_VERSION}.json"
 AFTER_OUTCOME = "known only after the outcome"
 #: Why another column declared an outcome is handed on as a forbidden predictor.
@@ -308,6 +308,17 @@ class CandidateQuestion(_Strict):
     looks: int = Field(ge=0)
 
 
+class HandedLimitation(_Strict):
+    """A limit the data version carries: what kind, what it says and the columns it limits (the
+    whole table when none): a criterion of a phase not met when the study moved on, a finding
+    kept as it is by decision, a check that could not run."""
+
+    id: str
+    kind: str
+    text: str
+    columns: list[str]
+
+
 class Handoff(_Strict):
     """The handoff document, version ``HANDOFF_VERSION``."""
 
@@ -328,6 +339,7 @@ class Handoff(_Strict):
     verification: HandedVerification | None
     open_questions: list[OpenQuestion]
     candidate_questions: list[CandidateQuestion]
+    limitations: list[HandedLimitation]
 
 
 #: The JSON Schema of the handoff document, generated from ``Handoff``.
@@ -942,6 +954,10 @@ def handoff(cleaning: Cleaning, *, gated: bool = False, purpose: str = PREDICT) 
             for v in views(cleaning, version)
         ],
         "readiness": readiness(cleaning, version, purpose),
+        "limitations": [
+            {"id": x.id, "kind": x.kind, "text": x.text, "columns": list(x.columns)}
+            for x in cleaning.limitations()
+        ],
         "verification": None
         if checked is None
         else {
@@ -1043,7 +1059,9 @@ def _rows(
 
     decided_steps = [s for s in steps if s.state in ("approved", "rejected")]
     answered = {f for s in decided_steps for f in s.findings}
-    treated = {c for s in decided_steps for c in s.columns}
+    treated = {c for s in decided_steps for c in s.columns} | {
+        c for x in cleaning.limitations() if x.kind == KEPT_AS_IS for c in x.columns
+    }
     errors = [f for f in problems if f.status == "error" and f.id not in answered]
     codes = [
         f for f in problems

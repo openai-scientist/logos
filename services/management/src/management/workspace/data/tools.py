@@ -291,6 +291,20 @@ def data_toolkit(context) -> list[ToolSpec]:
         reads_outcome=False,
         changes_data=False,
         decision=True,
+        words=["kept"],
+        title="Giữ nguyên {finding_id}",
+    )
+    async def data_keep_as_is(finding_id: str, reason: str) -> Result:
+        """Leave what a finding names as it is, once the researcher agrees, with why (a code
+        the analysis must read as a code, a rare value that is real). No step is made; the
+        columns carry a limitation to the handoff, so the next stage knows what they hold."""
+        made = await run(lambda r: service.keep_as_is(r, finding_id, reason, reviewer))
+        return Result({"kept": {"n": 1}}, refs=[ref("limitation", made["id"])])
+
+    @tool(
+        reads_outcome=False,
+        changes_data=False,
+        decision=True,
         words=["sealed", "exploration_rows", "confirmation_rows"],
         title="Niêm phong theo {method}",
     )
@@ -556,6 +570,7 @@ def data_toolkit(context) -> list[ToolSpec]:
         data_preview_step,
         data_approve_step,
         data_reject_step,
+        data_keep_as_is,
         data_seal,
         data_label_issues,
         data_compare,

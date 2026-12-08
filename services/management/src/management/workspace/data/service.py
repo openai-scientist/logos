@@ -1114,6 +1114,10 @@ def check_pattern(
     return {"run": run.id, "rows": min(len(table), settings.sample), "numbers": judged}
 
 
+def keep_as_is(record: WorkspaceRecord, finding_id: str, reason: str, by: str) -> dict[str, Any]:
+    return dump(cleaning(record).keep_as_is(core_id(finding_id), reason, by))  # type: ignore[return-value]
+
+
 def treatment_options(record: WorkspaceRecord, finding_id: str) -> list[dict[str, Any]]:
     from logos_data.multiverse import treatment_options as options
 

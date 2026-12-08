@@ -1642,7 +1642,7 @@ def agent_toolkit(context) -> list[ToolSpec]:
 
     # ---- the phases -------------------------------------------------------------------------
 
-    async def phase_preview(to: str) -> dict[str, Any]:
+    async def phase_preview(to: str) -> Result:
         """What the approval card shows: the phase left and entered, the direction, the counts
         of the phase left and the exit conditions not met."""
         published, critique = await phase_inputs(context.app_state, context.workspace_id)
@@ -1652,13 +1652,16 @@ def agent_toolkit(context) -> list[ToolSpec]:
             for k, v in plan["counts"].items()
             if isinstance(v, int) and not isinstance(v, bool)
         }
-        return {
-            "from": plan["from"],
-            "to": plan["to"],
-            "direction": "back" if plan["back"] else "forward",
-            "open": plan["open"],
-            **counts,
-        }
+        return Result(
+            {
+                "from": plan["from"],
+                "to": plan["to"],
+                "direction": "back" if plan["back"] else "forward",
+                "open": plan["open"],
+                **counts,
+            },
+            words=plan["open"],  # each the code's own words: a criterion, its state and why
+        )
 
     @tool(
         reads_outcome=False,

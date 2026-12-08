@@ -81,6 +81,8 @@ LEARNS_FROM_OTHER_ROWS = "learns_from_other_rows"
 AFTER_SEEING = "proposed after seeing the outcome"
 #: The declaration that a data version has no outcome (yet): code may then run on every column.
 NO_OUTCOME = "no_outcome"
+#: The kind of the limitation a decision to keep a finding's columns as they are writes.
+KEPT_AS_IS = "kept_as_is"
 #: The limitation of an outcome declared after code ran on a table that held it.
 LATE_OUTCOME = "outcome_read_before_declared"
 LATE_LOOK = "late_outcome"
@@ -487,6 +489,19 @@ class Cleaning:
                 kind=kind, text=text, columns=list(columns or []), based_on=[self.version.id]
             )
         )
+
+    def keep_as_is(self, finding_id: str, reason: str, by: str) -> Limitation:
+        """The decision to leave what a finding names as it is, with why (a code that the
+        analysis must read as a code, a rare value that is real): no step, and a limitation of
+        its columns that the handoff carries, so the next stage knows what it holds."""
+        if not reason.strip():
+            raise CleaningError("keeping a finding as it is needs the reason")
+        finding = self.finding(finding_id)
+        columns = [c for c in finding.columns[:1] if c in self.frame.columns]
+        return self.add_limitation(
+            KEPT_AS_IS, f"{finding.kind} on {', '.join(columns) or 'the table'} kept as it is "
+            f"({by}): {reason.strip()}", columns,
+        )  # fmt: skip
 
     def limitations(self) -> list[Limitation]:
         return [

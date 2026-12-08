@@ -18,7 +18,7 @@ from typing import Any
 import pandas as pd
 
 from logos_data import handoff
-from logos_data.cleaning import Cleaning
+from logos_data.cleaning import KEPT_AS_IS, Cleaning
 from logos_data.coverage import CATALOGUE
 from logos_data.dictionary import meanings, roles_of
 from logos_data.findings import CODE_KINDS, READINGS
@@ -164,6 +164,7 @@ def _diagnose(cleaning: Cleaning, steps: list[dict[str, Any]]) -> list[dict[str,
 
 def _treat(cleaning: Cleaning, steps: list[dict[str, Any]]) -> list[dict[str, Any]]:
     answered = {f for s in steps if s.get("state") != "rejected" for f in s.get("findings", [])}
+    kept = {c for x in cleaning.limitations() if x.kind == KEPT_AS_IS for c in x.columns}
     errors = [f for f in _problems(cleaning) if f.status == "error" and f.id not in answered]
     pending = [s for s in steps if s.get("state") == "proposed"]
     unknown = [f for f in _problems(cleaning) if f.status == "unknown"]
@@ -182,7 +183,10 @@ def _treat(cleaning: Cleaning, steps: list[dict[str, Any]]) -> list[dict[str, An
     coded = [
         f
         for f in _problems(cleaning)
-        if f.kind in CODE_KINDS and f.status in ("signal", "unknown") and f.id not in answered
+        if f.kind in CODE_KINDS
+        and f.status in ("signal", "unknown")
+        and f.id not in answered
+        and not set(f.columns[:1]) & kept
     ]
     items += _capped(
         [
@@ -190,7 +194,7 @@ def _treat(cleaning: Cleaning, steps: list[dict[str, Any]]) -> list[dict[str, An
                 f"{f.kind} on {', '.join(f.columns[:1])} ({f.status}) stays among the values: an "
                 "analysis reads it as one. Weigh re-encoding it (its flag keeps the meaning) "
                 "against keeping it, with the reason",
-                "data_treatment_options",
+                "data_treatment_options, then data_propose_step or data_keep_as_is",
                 finding=f.id,
             )
             for f in coded

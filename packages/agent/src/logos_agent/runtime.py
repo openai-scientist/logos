@@ -1495,6 +1495,9 @@ class Runtime:
             args, kwargs = schema.to_call_args(parsed)
             raw = await _settled(spec.preview(*args, **kwargs))
             allowed = spec.words | _strings(parsed.model_dump(mode="json"))
+            if isinstance(raw, Result):  # a preview may declare words of its own, as a tool does
+                allowed |= frozenset(raw.words)
+                raw = raw.data
             return self.disclosure.check(raw, allowed=allowed)
         except Exception:
             return None

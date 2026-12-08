@@ -390,6 +390,35 @@ async def classify_finding(
     )
 
 
+class KeepAsIs(BaseModel):
+    reason: str = Field(min_length=1, max_length=2000)
+
+
+@router.post("/findings/{finding_id}/keep", response_model=ApiResponse[dict[str, Any]])
+async def keep_finding_as_is(
+    project_id: UUID,
+    workspace_id: UUID,
+    finding_id: str,
+    body: KeepAsIs,
+    request: Request,
+    principal: Principal = Depends(require_active_csrf),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[dict[str, Any]]:
+    """The researcher's decision to leave what a finding names as it is, with why: no step,
+    and a limitation of its columns that the handoff carries."""
+    workspace = await _data_workspace(db, principal, project_id, workspace_id, write=True)
+    await db.commit()
+    by = _by(principal)
+    return ok(
+        await _run(
+            request,
+            workspace,
+            principal,
+            lambda r: service.keep_as_is(r, finding_id, body.reason, by),
+        )
+    )
+
+
 @router.get("/steps", response_model=ApiResponse[list[dict[str, Any]]])
 async def list_steps(
     project_id: UUID,

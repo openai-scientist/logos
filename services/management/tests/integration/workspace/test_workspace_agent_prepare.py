@@ -221,6 +221,16 @@ async def test_the_nine_phases_reach_the_handoff_in_every_mode(harness: Harness,
             )  # fmt: skip
             assert answer.status_code == 200, answer.text
         nines = next(f for f in found if f["kind"] == "end_code" and f["columns"] == ["pdays"])
+        # a code among the values needs a decision: pdays gets a step, any other is kept with why
+        latest = (await client.get(f"{base}/findings")).json()["data"]
+        for f in latest:
+            codes = ("end_code", "missing_word", "zero_at_end")
+            if f["kind"] in codes and f["columns"] != ["pdays"] and f["status"] != "rejected":
+                kept = await client.post(
+                    f"{base}/findings/{f['id']}/keep",
+                    json={"reason": "đọc như một mã trong phân tích"}, headers=s.headers,
+                )  # fmt: skip
+                assert kept.status_code == 200, kept.text
         await _say(harness, client, s, ws, sess, function_call("data_propose_step", {
             "kind": "to_missing", "columns": ["pdays"],
             "params_json": '{"values": [999], "reason": "not_applicable"}',
@@ -259,5 +269,15 @@ async def test_the_nine_phases_reach_the_handoff_in_every_mode(harness: Harness,
     assert len(states) == 9
     assert [q["text"] for q in handoff["candidate_questions"]] == ["Vì sao một nửa ở một nhóm?"]
     assert handoff["verification"] is not None
-    assert states["explore"] == states["treat"] == "done", states
+    treat = next(p for p in progress["phases"] if p["key"] == "treat")
+    assert states["treat"] == "done", [(c["why"], c["evidence"]) for c in treat["exit"]]
+    assert any(x["kind"] == "kept_as_is" for x in handoff["limitations"]), handoff["limitations"]
+    # the pattern rests on a run that was neither checked against chance nor corrected: the
+    # exploration is explored and looked at, and stays open on that one criterion
+    explore = next(p for p in progress["phases"] if p["key"] == "explore")
+    criteria = {c["key"]: c["state"] for c in explore["exit"]}
+    assert criteria == {
+        "explored": "pass", "outcome_looked": "pass", "patterns_checked": "unknown"
+    }, explore["exit"]  # fmt: skip
+    assert explore["decision"] == "open"
     assert RAW_VALUE not in _text(rows) + json.dumps(handoff) + json.dumps(progress)
