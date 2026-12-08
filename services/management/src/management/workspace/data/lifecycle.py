@@ -707,13 +707,17 @@ async def publish(
             },
         )
         root = await line_root(db, version)
+        # locked before any Workspace is told, the order a withdrawal takes: neither waits for the
+        # other in a circle, and one withdrawn meanwhile is no longer "active" here
         older = await db.scalars(
-            select(DatasetVersion).where(
+            select(DatasetVersion)
+            .where(
                 DatasetVersion.dataset_id == dataset.id,
                 DatasetVersion.kind == "published",
                 DatasetVersion.status == "active",
                 DatasetVersion.id != version.id,
             )
+            .with_for_update()
         )
         for old in list(older):
             if await line_root(db, old) != root:
