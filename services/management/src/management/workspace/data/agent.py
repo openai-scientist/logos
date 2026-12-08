@@ -651,7 +651,8 @@ def agent_toolkit(context) -> list[ToolSpec]:
     )
     async def data_classify_finding(items: list[ClassifyItem]) -> Result:
         """Classify findings of the checks yourself, many in one call, each from its evidence:
-        error (the data is wrong here and a step must answer it), signal (it is real: keep it),
+        error (the data is wrong here, or right but in a form an analysis would misread, such as
+        a code among numbers: a step must answer it), signal (it is real and usable as it is),
         unknown (the evidence leaves it open: it stays, goes into the multiverse and the
         limitations). Evidence as for data_confirm_role: a finding id, column:<name>, a
         document's sha256 with a word-for-word quote, a run id of yours, or answer:<call_id> of

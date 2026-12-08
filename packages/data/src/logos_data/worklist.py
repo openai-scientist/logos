@@ -23,6 +23,9 @@ from logos_data.coverage import CATALOGUE
 from logos_data.dictionary import meanings, roles_of
 from logos_data.findings import READINGS
 
+#: kinds of finding that are a code among a column's values (a number or a word standing for
+#: "not asked", "not known"): real information, but not a value of the measure
+CODE_KINDS = ("end_code", "missing_word", "zero_at_end")
 #: the most items of one kind written into the instructions; the rest are counted
 SHOWN = 12
 #: findings that are no problem to classify: a skip, a clear check, a reference table
@@ -177,6 +180,26 @@ def _treat(cleaning: Cleaning, steps: list[dict[str, Any]]) -> list[dict[str, An
         for f in errors
     ]
     items = _capped(items, "errors")
+    # a code kept as real information still sits among the values: read as a number, 999 days
+    # since a contact is wrong whether or not 999 is an error of the data
+    coded = [
+        f
+        for f in _problems(cleaning)
+        if f.kind in CODE_KINDS and f.status in ("signal", "unknown") and f.id not in answered
+    ]
+    items += _capped(
+        [
+            _item(
+                f"{f.kind} on {', '.join(f.columns[:1])} ({f.status}) stays among the values: an "
+                "analysis reads it as one. Weigh re-encoding it (its flag keeps the meaning) "
+                "against keeping it, with the reason",
+                "data_treatment_options",
+                finding=f.id,
+            )
+            for f in coded
+        ],
+        "codes",
+    )
     for s in pending:
         items.append(
             _item(

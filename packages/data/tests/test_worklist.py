@@ -63,3 +63,17 @@ def test_with_no_outcome_the_aim_is_asked_with_options_not_forced(tmp_path):
     assert not [i for i in worklist.worklist(cleaning, "understand", []) if "aim" in i["text"]]
     explore = worklist.worklist(cleaning, "explore", [])
     assert not [i for i in explore if "subgroups" in str(i["tool"])]
+
+
+def test_a_code_kept_as_a_signal_still_asks_how_it_is_represented(tmp_path):
+    """999 classified as real information ("not contacted") is no error of the data, yet left
+    among the numbers an analysis reads it as 999 days: the treatment asks to weigh it."""
+    cleaning = _fresh(tmp_path)
+    found = next(f for f in cleaning.findings() if f.kind == "end_code")
+    code = cleaning.classify(found.id, "signal", "documented: never contacted", "a")
+    (ask,) = [i for i in worklist.worklist(cleaning, "treat", []) if i.get("finding") == code.id]
+    assert ask["tool"] == "data_treatment_options" and "stays among the values" in ask["text"]
+    step = {"id": "s1", "kind": "to_missing", "columns": ["pdays"], "findings": [code.id],
+            "state": "approved"}  # fmt: skip
+    left = worklist.worklist(cleaning, "treat", [step])
+    assert not [i for i in left if i.get("finding") == code.id]
