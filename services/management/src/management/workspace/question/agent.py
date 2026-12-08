@@ -13,21 +13,34 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID
 
-from logos_agent import Refused, Result, ToolSpec, tool
-from logos_question import cards, data_view, phases, rules
-from logos_question.families import HYPOTHESES
+from logos_agent import Option, Refused, Result, ToolSpec, answer_of, tool
+from logos_question import cards, data_view, phases, proposals
 from logos_question.literature.models import LiteraturePort, Paper
 from logos_question.literature.search import build_literature
-from logos_question.objects import Gap, Hypothesis, Question
+from logos_question.objects import Decision, Gap
 
 from management.workspace import objects
+from management.workspace.data.agent import Context, asks_for, waits
 from management.workspace.data.store import Actor, object_id
 from management.workspace.models import Workspace
 from management.workspace.question import store
-from management.workspace.record import study_writes
+from management.workspace.record import study_reads, study_writes
+
+#: The stops the agent may ask the researcher at (``phases``).
+STOPS = frozenset(
+    {
+        phases.GOAL,
+        phases.DOMAIN,
+        phases.SENSITIVE,
+        phases.ETHICS,
+        phases.GAP,
+        phases.THEORY,
+        phases.RIVALS,
+    }
+)
 
 
 @dataclass(frozen=True)
@@ -72,12 +85,16 @@ def question_toolkit(context) -> list[ToolSpec]:
     by = f"agent:{context.role}"
 
     async def run(work) -> tuple[Any, list[dict[str, Any]]]:
-        """Run ``work`` on the record; a refusal of the core goes back to the agent."""
-        async with study_writes(context.app_state, context.workspace_id) as db:
+        """Run ``work(record, data)`` on the record, with the data stage's readiness; a refusal of
+        the core goes back to the agent."""
+        async with study_reads(context.app_state, context.workspace_id) as db:
             workspace = await db.get(Workspace, context.workspace_id)
+            data_ws = await store.data_workspace(db, workspace)
+        readiness = await store.readiness_of(context.app_state, data_ws, actor)
+        async with study_writes(context.app_state, context.workspace_id) as db:
             record = await store.load(db, workspace)
             try:
-                result = work(record)
+                result = work(record, data_view.read(record, readiness))
             except ValueError as error:
                 raise Refused(str(error)) from error
             refs = await store.flush(db, workspace, record, actor)
@@ -94,10 +111,10 @@ def question_toolkit(context) -> list[ToolSpec]:
         is not confirmed, ask the researcher before proposing anything but a describe, explore or
         structure question."""
 
-        def work(record):
-            data = data_view.read(record)
+        def work(record, data):
             return {
                 "version": data.version,
+                "readiness": data.readiness,
                 "columns": sorted(data.columns),
                 "roles": data.roles,
                 "confirmed": data.confirmed,
@@ -157,7 +174,7 @@ def question_toolkit(context) -> list[ToolSpec]:
         if paper is None:
             raise Refused(f"no paper {paper_id} in this Workspace's searches: search first")
         made = cards.card(paper, included=included, reason=reason, by=by, quote=quote)
-        _, refs = await run(lambda r: r.append(made))
+        _, refs = await run(lambda r, _d: r.append(made))
         return Result(
             {"card": made.id, "included": made.included, "quote_checked": made.quote_checked},
             refs=refs or [ref(made)],
@@ -170,7 +187,7 @@ def question_toolkit(context) -> list[ToolSpec]:
         measurement or new. ``sources``: the ids of the cards it rests on, each kept with a
         checked quote; a ``new`` gap cites the cards screened in the search that found nothing."""
 
-        def work(record):
+        def work(record, _data):
             gap = Gap(kind=kind, text=text, proposed_by=by, based_on=list(sources))
             if problems := cards.gap_problems(gap, record):
                 raise ValueError("; ".join(problems))
@@ -197,10 +214,10 @@ def question_toolkit(context) -> list[ToolSpec]:
         tells you why. Propose, never choose: the researcher picks the main question."""
         targets = _json(targets_json, "targets_json")
 
-        def work(record):
-            data = data_view.read(record)
-            claim, reasons = rules.ceiling(family, data)
-            question = Question(
+        def work(record, data):
+            return proposals.new_question(
+                record,
+                data,
                 text=text,
                 source="agent",
                 why_it_matters=why_it_matters,
@@ -210,13 +227,8 @@ def question_toolkit(context) -> list[ToolSpec]:
                 population=population,
                 targets=targets,
                 done_when=done_when,
-                ceiling=claim,
-                ceiling_reasons=reasons,
                 proposed_by=by,
             )
-            if problems := rules.question_problems(question, data):
-                raise ValueError("; ".join(problems))
-            return record.append(question)
 
         made, refs = await run(work)
         return Result(
@@ -242,35 +254,20 @@ def question_toolkit(context) -> list[ToolSpec]:
         whether it is stated before or after its columns were looked at."""
         columns = _json(columns_json, "columns_json")
 
-        def work(record):
-            data = data_view.read(record)
-            known = {q.id for q in phases.latest(list(record.items(Question)))}
-            if question_id not in known:
-                raise ValueError(f"no question {question_id}")
-            if bad := cards.uncited(record, list(grounds or [])):
-                raise ValueError(f"grounds are not kept cards with a checked quote: {bad}")
-            look, looked = rules.look_of(columns, data)
-            hypothesis = Hypothesis(
-                question=question_id,
+        def work(record, data):
+            return proposals.new_hypothesis(
+                record,
+                data,
+                question_id=question_id,
                 form=form,
                 reasoning=list(reasoning or []),
                 statement=statement,
                 refuted_if=refuted_if,
                 rival=rival,
                 columns=columns,
-                look=look,
-                looked=looked,
                 grounds=list(grounds or []),
                 proposed_by=by,
             )
-            question = next(
-                q for q in phases.latest(list(record.items(Question))) if q.id == question_id
-            )
-            mine = phases.latest(list(record.items(Hypothesis)))
-            limit = HYPOTHESES[question.family][1]
-            if sum(h.question == question_id for h in mine) >= limit:
-                raise ValueError(f"a {question.family} question holds at most {limit} hypotheses")
-            return record.append(hypothesis)
 
         made, refs = await run(work)
         return Result(
@@ -279,7 +276,89 @@ def question_toolkit(context) -> list[ToolSpec]:
             words=[made.id, made.look],
         )
 
+    @tool(reads_outcome=False, changes_data=False, decision=False, title="Nêu đe dọa và đối thủ")
+    async def question_name_threats(
+        question_id: str, threats: list[str], rivals: list[str] | None = None
+    ) -> Result:
+        """For a compare, associate or effect question: what else could explain its answer
+        (confounders, selection, reverse direction, measurement) and the rival theories. Then ask
+        the researcher to review them (stop ``rivals``)."""
+        made, refs = await run(
+            lambda r, d: proposals.name_threats(
+                r, d, question_id, list(threats), list(rivals or [])
+            )
+        )
+        return Result(
+            {"question": made.id, "threats": made.threats, "rivals": made.rivals},
+            refs=refs or [ref(made)],
+            words=[made.id, *made.threats, *made.rivals],
+        )
+
+    @tool(
+        reads_outcome=False,
+        changes_data=False,
+        decision=False,
+        asks=asks_for(context.app_state, context.workspace_id),
+        waits=waits,
+        words=["response", "answer", "stop", "decision", "next"],
+        title="Hỏi bạn",
+    )
+    async def ask_researcher(
+        stop: str,
+        subject: str,
+        question: str,
+        kind: Literal["self_answerable", "method", "fact", "value"],
+        context: Context,
+        options: list[Option],
+        explanation: str,
+        safe_default: str,
+    ) -> Result:
+        """Ask the researcher at a stop of the stage, in plain words for someone new to research:
+        ``stop`` is goal (what the answer is for), domain (what the data is about, when it is not
+        confirmed), sensitive ("yes" or "no": sensitive data or a vulnerable group), ethics, gap
+        (which gap is worth the study), theory or rivals. Give options with their consequences,
+        one recommended, and a safe default. The researcher may answer "Tôi không biết" or leave
+        it to the system: that is kept as not known, never as an answer you invent."""
+        if stop not in STOPS:
+            raise Refused(f"stop is one of {sorted(STOPS)}")
+        given = answer_of()
+        if given is None:
+            problem = await asks_for(context_of_tool.app_state, context_of_tool.workspace_id)(
+                {"question": question, "kind": kind, "context": context.model_dump(),
+                 "options": [o.model_dump() for o in options], "explanation": explanation,
+                 "safe_default": safe_default}
+            )  # fmt: skip
+            raise Refused(problem or "the researcher gave no answer")
+        response, answer = given["response"], str(given.get("text") or "")
+        if response in ("clarify", "defer"):
+            later = (
+                "answer the researcher's question in plain words, then ask again"
+                if response == "clarify"
+                else "go on with other work; ask again later"
+            )
+            return Result({"response": response, "answer": answer, "next": later},
+                          words=[answer, later])  # fmt: skip
+        known = response in ("choose", "answer") and bool(answer.strip())
+        decision = Decision(
+            stop=stop,
+            subject=subject,
+            choice=answer if known else safe_default,
+            reason=question,
+            known=known,
+            by=str(context_of_tool.user_id),
+        )
+        made, refs = await run(lambda r, _d: r.append(decision))
+        return Result(
+            {"response": response, "answer": made.choice, "known": known, "decision": made.id},
+            refs=refs or [ref(made)],
+            words=[made.choice, made.id, stop],
+        )
+
+    context_of_tool = context
+
     return [
+        ask_researcher,
+        question_name_threats,
         question_read_data,
         question_search_literature,
         question_add_source,

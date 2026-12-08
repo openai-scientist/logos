@@ -4,7 +4,8 @@ code sets the ceiling, refuses an ungrounded gap; the person's choice keeps the 
 
 import json
 
-from agents.testing import assistant_message, function_call
+from agents.testing import ScriptedModel, assistant_message, function_call
+from logos_agent import Role
 from logos_question.cards import card
 from logos_question.literature.models import Paper, SearchReport
 from logos_question.objects import Question
@@ -13,6 +14,7 @@ from tests.helpers.harness import Harness
 from tests.integration.workspace.helpers import (
     agent_session,
     records,
+    settle,
     study,
     turn,
     workspace,
@@ -82,6 +84,14 @@ async def test_the_agent_screens_grounds_a_gap_and_proposes_a_question(harness: 
                    json.dumps(r.payload, ensure_ascii=False)]  # fmt: skip
         assert refused
 
+        full = await client.post(
+            f"{s.base}/{ws['id']}/question/sources/{source.payload['data']['id']}/text",
+            json={"text": "In our sample the effect was small.", "quote": "the effect was small"},
+            headers=s.headers,
+        )
+        assert full.status_code == 201, full.text
+        assert full.json()["data"]["quote_checked"] and full.json()["data"]["version"] == 2
+
         chosen = await client.post(
             f"{s.base}/{ws['id']}/question/questions/{question['id']}/choose",
             json={"reason": "the goal"},
@@ -89,3 +99,85 @@ async def test_the_agent_screens_grounds_a_gap_and_proposes_a_question(harness: 
         )
         assert chosen.status_code == 201, chosen.text
         assert chosen.json()["data"]["source"] == "proposal_kept"
+
+
+async def test_an_independent_critic_objects_and_changes_nothing(harness: Harness):
+    async with harness.client() as client:
+        s = await study(harness, client)
+        ws = await workspace(client, s, kind="question", name="Câu hỏi")
+        base = f"{s.base}/{ws['id']}/question"
+        proposed = await client.post(
+            f"{base}/questions",
+            json={"text": "How many clients subscribe?", "kind": "describe", "family": "describe"},
+            headers=s.headers,
+        )
+        question = proposed.json()["data"]
+        critic = ScriptedModel(
+            [
+                [call("question_critic_read", "k1")],
+                [call("question_critic_object", "k2", subject="question-unknown", text="x")],
+                [call("question_critic_object", "k3", subject=question["id"],
+                      text="No population is named: clients of which campaign?")],
+                [assistant_message("one objection")],
+            ]
+        )  # fmt: skip
+        critic.model = "critic-model"
+        assistant = s.model
+        harness.app.state.workspace_models = lambda role: (
+            critic if role == Role.CRITIC else assistant
+        )
+        done = await client.post(f"{base}/critique", headers=s.headers)
+        assert done.status_code == 201, done.text
+        critique = done.json()["data"]
+        assert critique["state"] == "done" and critique["model"] == "critic-model"
+        assert critique["objections"] == [
+            {
+                "subject": question["id"],
+                "text": "No population is named: clients of which campaign?",
+            }
+        ]
+        progress = (await client.get(f"{base}/progress")).json()["data"]["phases"]
+        check = next(p for p in progress if p["key"] == "check")
+        assert check["critique"] == "done" and len(check["objections"]) == 1
+    kinds = [r.object_kind for r in await records(harness, ws["id"]) if r.object_kind]
+    assert kinds.count("question.question") == 1  # the critic changed nothing
+
+
+async def test_the_agent_asks_the_domain_and_the_answer_is_a_decision(harness: Harness):
+    asked = {
+        "stop": "domain",
+        "subject": "data",
+        "question": "What is this data about?",
+        "kind": "fact",
+        "context": {"seen": "the data stage left the domain uncertain", "refs": []},
+        "options": [
+            {
+                "label": "a bank's campaign",
+                "consequence": "questions about calls",
+                "recommended": True,
+            },
+            {"label": "something else", "consequence": "tell me", "recommended": False},
+        ],
+        "explanation": "only you know what the data is about",
+        "safe_default": "describe and explore only",
+    }
+    steps = [[function_call("ask_researcher", asked, call_id="q")], [assistant_message("thanks")]]
+    async with harness.client() as client:
+        s = await study(harness, client, steps=steps)
+        harness.app.state.workspace_toolkits = None
+        ws = await workspace(client, s, kind="question", name="Câu hỏi")
+        sess = await agent_session(client, s, ws["id"])
+        await turn(harness, client, s, ws["id"], sess["id"])
+        decided = await client.post(
+            f"{s.base}/{ws['id']}/sessions/{sess['id']}/approvals",
+            json={"decisions": [{"call_id": "q", "approve": True, "response": "answer",
+                                 "answer": "a bank's phone campaign"}]},
+            headers=s.headers,
+        )  # fmt: skip
+        assert decided.status_code == 202, decided.text
+        await settle(harness)
+    rows = await records(harness, ws["id"])
+    decisions = [r.payload["data"] for r in rows if r.object_kind == "question.decision"]
+    assert decisions == [
+        {**decisions[0], "stop": "domain", "choice": "a bank's phone campaign", "known": True}
+    ]
