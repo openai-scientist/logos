@@ -38,6 +38,12 @@ def schema_file(schema_id: str) -> str:
     return schema_id.replace("/", ".") + ".json"
 
 
+def replay_command(data_name: str) -> str:
+    """The command that replays the locked estimates with the second computation."""
+    flags = " ".join(f"--{flag} {schema_file(schema)}" for flag, schema in _OBJECTS)
+    return f"python -I -m logos_recompute.core --csv {data_name} {flags} --out {REPORT_FILE}"
+
+
 def replication_code(
     programs_sha: str, primary_source: Mapping[str, Any] | None
 ) -> list[dict[str, Any]]:
@@ -45,8 +51,7 @@ def replication_code(
     the researcher's own, which the package does not hold, so its name and digest are stated."""
     data_name = str((primary_source or {}).get("filename") or "<the primary data file>")
     data_sha = (primary_source or {}).get("sha256")
-    flags = " ".join(f"--{flag} {schema_file(schema)}" for flag, schema in _OBJECTS)
-    command = f"python -I -m logos_recompute.core --csv {data_name} {flags} --out {REPORT_FILE}"
+    command = replay_command(data_name)
     code_bytes = Path(recompute_core.__file__).read_bytes()
     return [
         {

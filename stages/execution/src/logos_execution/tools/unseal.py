@@ -8,7 +8,7 @@ from logos_contract.actions import CATALOGUE
 from logos_contract.envelope import UnsealRequest
 from logos_engine import AskOption, EnvelopeRefused, Tool, observe
 from logos_engine.context import RunContext
-from logos_engine.harness import Workspace
+from logos_engine.harness import Actor, Workspace
 from logos_engine.narrate import add as add_sentences
 from logos_engine.narrate import narrate
 from pydantic import BaseModel
@@ -17,17 +17,22 @@ from logos_execution import judging, programs, search
 from logos_execution.names import ENGINE_KEY
 from logos_execution.report_words import say
 from logos_execution.tools.common import refuse
-from logos_execution.workspace import lock_of, mapping, plan_of, sealed
+from logos_execution.workspace import all_rows_chosen, lock_of, mapping, plan_of, put, sealed
 
 UNSEAL = CATALOGUE["execution.unseal"]
 _SHOWN = 3  # problems named in one reason
 UNSEALED = f"{ENGINE_KEY}.unsealed"
+#: The workspace object that holds what the researcher typed when they did not open the results.
+UNSEAL_DECLINED = "unseal_declined"
 add_sentences(
     {
-        "en": {UNSEALED: "The results are opened now; {sealed} confirmatory results were sealed."},
+        "en": {
+            UNSEALED: "The results are opened now. Released: {posted} in all, of which "
+            "{sealed} confirmatory and {other} supporting checks."
+        },
         "vi": {
-            UNSEALED: "Đã mở niêm phong kết quả; trước đó có {sealed} kết quả xác nhận bị "
-            "niêm phong."
+            UNSEALED: "Đã mở niêm phong kết quả. Đã mở: {posted} kết quả, trong đó "
+            "{sealed} kết quả xác nhận và {other} kiểm tra bổ trợ."
         },
     }
 )
@@ -97,9 +102,11 @@ def _researcher_approval(
     else ``("", why not)``. An answer the agent or a default gave never opens the results, and
     the stored answer of a question is the same after a stop, so a rerun asks nothing twice."""
     lang = ws.ctx.language
+    # a plan locked as exploratory holds no confirmatory result: the question does not call it one
+    asked = "unseal_ask_exploratory" if all_rows_chosen(ws) else "unseal_ask"
     answer = ctx.ask(
         say(
-            "unseal_ask",
+            asked,
             lang,
             lock=lock_id,
             n=len(entry_ids),
@@ -117,11 +124,14 @@ def _researcher_approval(
                 description=say("unseal_not_now_does", lang),
             ),
         ],
-        NOT_NOW,
+        # the plan is locked and every program committed: opening is the next step. Only the
+        # researcher's own answer opens it (below), so the recommendation never opens anything.
+        APPROVE,
         say("unseal_why", lang),
         header=HEADER,
         action=UNSEAL.name,
         yours=True,
+        data={"lock_id": lock_id, "entry_ids": sorted(entry_ids)},  # what the approval covers
         counted=False,  # code asks, not the agent: it spends none of the agent's questions
     )
     if answer.by != "researcher":
@@ -130,9 +140,12 @@ def _researcher_approval(
             "stay sealed and the run ends with the unseal open, so do not call it again"
         )
     if answer.option_id != APPROVE or not answer.gate_id:
+        words = " ".join(answer.text.split())
+        put(ws, UNSEAL_DECLINED, words, Actor.user, answer=answer)
+        said = f' They said: "{words}".' if words else ""
         return "", (
             "the researcher did not open the results now; they stay sealed, so do not call "
-            "request_unseal again and finish with the unseal open"
+            f"request_unseal again and finish with the unseal open.{said}"
         )
     return answer.gate_id, ""
 
@@ -170,15 +183,21 @@ def _unseal(ctx: RunContext, ws: Workspace) -> dict[str, Any]:
             # the search was refused: it stops, and the unseal is asked once more with the
             # programs and exactly the held entries the refusal names as left out
             search.drop(ctx, ws, f"the Platform refused the unseal ({refused.code})")
+            # a changed set is a new question: the approval covers what was shown, no more
+            entry_ids = sorted({*programs.receipts(ws), *left_out})
+            gate_id, declined = _researcher_approval(ctx, ws, lock.id, entry_ids)
+            if declined:
+                return refuse(declined)
             request = request.model_copy(
-                update={"entry_ids": sorted({*programs.receipts(ws), *left_out})}
+                update={"entry_ids": entry_ids, "approval_gate_id": gate_id}
             )
             try:
                 released = ctx.unseal_blocking(request)
             except EnvelopeRefused as again:
                 return refuse(f"the Platform refused the unseal ({again.code}): {again.message}")
         judging.store_results(ws, released)
-        posted = {e for e in request.entry_ids if not search.is_search_entry(e)}
+        # every entry the Platform released, the search's too; a commit holds no result
+        posted = {e.entry_id for e in released.entries if e.kind != "commit"}
         sealed_count = sum(
             s.envelope_kind == programs.CONFIRMATORY and s.entry_id in posted
             for s in programs.slots(plan_of(ws))
@@ -194,8 +213,10 @@ def _unseal(ctx: RunContext, ws: Workspace) -> dict[str, Any]:
             narrate(
                 ctx,
                 UNSEALED,
-                f"results opened after {sealed_count} confirmatory results were sealed",
+                f"results opened: {len(posted)} in all, {sealed_count} confirmatory",
+                posted=len(posted),
                 sealed=sealed_count,
+                other=len(posted) - sealed_count,
             ),
             check=False,
         )

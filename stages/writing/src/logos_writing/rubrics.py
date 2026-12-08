@@ -706,7 +706,8 @@ CHECKLIST: tuple[Item, ...] = (
     Item("C05", "Multiplicity is stated (corrected or not)", "method", "methodology", True),
     Item(
         "C06",
-        "Dependence between units (same course, same cohort) is stated and checked for robustness",
+        "Dependence between units (the same cluster, site or period) is stated and checked for "
+        "robustness",
         "method",
         "experimental-design",
         True,

@@ -76,6 +76,35 @@ def _field_of(anchor: str) -> str:
     return anchor.partition(".")[2] or anchor
 
 
+def emit_findings(ctx: RunContext, round_no: int, findings: Sequence[HarnessFinding]) -> None:
+    """One ``<engine>.review.finding`` event for each finding of a round that its reviewer did not
+    reject, so the researcher reads what the review found while it runs and at the next question,
+    not only when the stage hands off. ``subject`` is the record the finding bears on (``H2`` of
+    ``direction:H2#1``), empty when it names none."""
+    for f in findings:
+        if f.verification is Verification.rejected:
+            continue
+        subject = (f.record_id or "").partition(":")[2].partition("#")[0]
+        ctx.emit(
+            f"{ctx.engine_key}.review.finding",
+            {
+                "round": round_no,
+                "anchor": f.anchor,
+                "field": _field_of(f.anchor),
+                "subject": subject,
+                "record_id": f.record_id,
+                "severity": f.severity.value,
+                "category": f.category,
+                "verification": f.verification.value if f.verification else None,
+                "issue": f.failure_scenario or f.evidence,
+                "evidence": f.evidence,
+                "suggestion": f.fix or None,
+            },
+            summary=f"{f.severity.value.capitalize()} · {f.category}: "
+            f"{(f.failure_scenario or f.evidence)[:200]}",
+        )
+
+
 def _touches(anchor: str, changed: set[str]) -> bool:
     name = _field_of(anchor)
     return name in changed or name.split(".")[0] in changed
@@ -286,6 +315,8 @@ async def _rounds(
         seen_facts |= {f.computed_fact for f in found if f.computed_fact is not None}
         blocking = list(pending)
         ms = round((time.monotonic() - round_started) * 1000)
+        incomplete = bool(ws.get(REVIEWERS_FAILED))
+        emit_findings(ctx, round_no, found)
         ctx.emit(
             f"{ctx.engine_key}.review",
             {
@@ -293,15 +324,22 @@ async def _rounds(
                 "round": round_no,
                 "findings": len(found),
                 "blocking": len(blocking),
+                "review_complete": not incomplete,
                 "ms": ms,
             },
-            summary=narrate(
-                ctx,
-                "review.blocking" if blocking else "review.clean",
-                f"Review round {round_no} of {obj_name}: {len(blocking)} blocking",
-                round=round_no,
-                findings=len(found),
-                blocking=len(blocking),
+            summary=(
+                narrate(
+                    ctx, "review.incomplete", "The independent review did not receive every answer."
+                )
+                if incomplete
+                else narrate(
+                    ctx,
+                    "review.blocking" if blocking else "review.clean",
+                    f"Review round {round_no} of {obj_name}: {len(blocking)} blocking",
+                    round=round_no,
+                    findings=len(found),
+                    blocking=len(blocking),
+                )
             ),
         )
         if not blocking:
@@ -336,13 +374,20 @@ def reviewed_record(ws: Workspace, obj_name: str) -> dict[str, Any] | None:
     return record if record and _same_version(ws, obj_name, record) else None
 
 
-def wire_findings(review: dict[str, Any], *, can_fix: bool) -> list[Finding]:
+def wire_findings(
+    review: dict[str, Any],
+    *,
+    can_fix: bool,
+    changed: Callable[[str, str], bool] = lambda anchor, evidence: False,
+) -> list[Finding]:
     """The findings of a stage review as the wire carries them. Every known risk is blocking and
     open; no other finding is blocking, so the Platform's blocking findings are the stage's known
     risks, each once. A blocking finding that was repaired is not listed. A blocking finding that
     no reviewer confirmed keeps the reviewer's words but is listed as major. A rejected finding
     is not listed. ``can_fix`` is False when the stage has no repair for a finding: the finding
-    then needs evidence or a tool, not a revision."""
+    then needs evidence or a tool, not a revision. ``changed(anchor, evidence)`` says that the
+    stage's agent answered the challenge the finding made by changing the record: that finding is
+    listed as closed, one it kept or left unanswered stays open."""
     known = [HarnessFinding.model_validate(r) for r in review.get("known_risks", [])]
     risk_keys = {(f.anchor, f.evidence) for f in known}
     others = []
@@ -377,6 +422,7 @@ def wire_findings(review: dict[str, Any], *, can_fix: bool) -> list[Finding]:
                 issue=f"{f.failure_scenario or f.evidence} (evidence: {f.evidence})",
                 suggestion=f.fix or None,
                 author="reviewer",
+                open=not changed(f.anchor, f.evidence),
             )
         )
     return wire
@@ -421,6 +467,30 @@ def short_text(text: str, limit: int) -> str:
     head = line[: limit - 3]
     end = max(head.rfind(mark) for mark in (". ", "? ", "! "))
     return head[: end + 1] if end > 0 else head.rsplit(" ", 1)[0].rstrip(",;:") + "..."
+
+
+def review_failure_lines(host: Any, failed: dict[str, str]) -> list[str]:
+    return [
+        narrate(
+            host,
+            "review.failed_reviewer",
+            f"Independent review incomplete ({name}). {why}",
+            reviewer=name,
+            reason=why,
+        )
+        for name, why in failed.items()
+    ]
+
+
+def review_not_done(ws: Workspace, review: dict[str, Any] | None = None) -> str | None:
+    """Why the stage's independent review did not run to its end, or None when it did: a reviewer
+    that gave no answer (with its reason) and the limit that stopped it. Read from the records, so
+    a hand-off, a question and a consultation all say the same thing."""
+    stopped = (review or {}).get("stopped") or ws.review_stop_reason()
+    parts = [f"{name}: {why}" for name, why in dict(ws.get(REVIEWERS_FAILED) or {}).items()]
+    if stopped:
+        parts.append(str(stopped))
+    return "; ".join(parts) or None
 
 
 def review_words(record: dict[str, Any], failed: dict[str, str]) -> str:
@@ -570,6 +640,8 @@ async def review_before(
     if not outcome.stopped:
         blocking = sum(1 for f in confirmed if _is_blocking(f))
         ms = round((time.monotonic() - round_started) * 1000)
+        incomplete = bool(ws.get(REVIEWERS_FAILED))
+        emit_findings(ctx, round_no, new)
         ctx.emit(
             f"{ctx.engine_key}.review",
             {
@@ -577,15 +649,22 @@ async def review_before(
                 "round": round_no,
                 "findings": len(new),
                 "blocking": blocking,
+                "review_complete": not incomplete,
                 "ms": ms,
             },
-            summary=narrate(
-                ctx,
-                "review.blocking" if blocking else "review.clean",
-                f"Review round {round_no} of {obj_name}: {blocking} blocking",
-                round=round_no,
-                findings=len(new),
-                blocking=blocking,
+            summary=(
+                narrate(
+                    ctx, "review.incomplete", "The independent review did not receive every answer."
+                )
+                if incomplete
+                else narrate(
+                    ctx,
+                    "review.blocking" if blocking else "review.clean",
+                    f"Review round {round_no} of {obj_name}: {blocking} blocking",
+                    round=round_no,
+                    findings=len(new),
+                    blocking=blocking,
+                )
             ),
         )
     return review_words(record, dict(ws.get(REVIEWERS_FAILED) or {}))

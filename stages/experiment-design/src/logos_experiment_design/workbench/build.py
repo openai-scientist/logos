@@ -253,7 +253,7 @@ def _rival_limits(ws: Workspace, h: dict[str, Any], adjusted: list[str]) -> None
                 "rival_adjusted" if inside else "rival_not_adjusted",
                 hid=hid,
                 statement=rival["statement"],
-                kind=rival["kind"],
+                kind=str(rival["kind"]).replace("_", " "),
                 columns=", ".join(inside or columns),
             ),
         )
@@ -415,7 +415,9 @@ def _summary_words(ws: Workspace, hid: str, option: dict[str, Any], outcome: str
     if option["family"] not in state.NEEDS_EVENT or event is None:
         return families.measure_words(option["effect_measure"])
     words = f"the log odds ratio that {outcome} is {event}"
-    others = [x for x in (ws.get(state.EVENT_OPTIONS) or {}).get(hid) or [] if x != event]
+    others = against_of(ws, hid) or [
+        x for x in (ws.get(state.EVENT_OPTIONS) or {}).get(hid) or [] if x != event
+    ]
     if len(others) > 1:
         return f"{words}, against all its other labels together ({', '.join(others)})"
     return f"{words}, against {others[0]}" if others else words
@@ -449,6 +451,12 @@ def _protocol(h: dict[str, Any], contrast: Any, covs: list[str]) -> dict[str, st
     }
 
 
+def against_of(ws: Workspace, hid: str) -> list[str]:
+    """The labels the event of ``hid`` is compared with when the hypothesis compares it with some
+    of the other labels only; empty: all the others together."""
+    return list((ws.get(state.AGAINST) or {}).get(hid) or [])
+
+
 def against_rest_column(outcome: str, event: str) -> str:
     """The name of the column a binarize transform writes: the named label of ``outcome`` as "1",
     every other label as "0"."""
@@ -462,13 +470,15 @@ def _choice(
     contrast: Any,
     covs: list[str],
     event: str | None = None,
-    per_step: bool = False,
+    per_step: dict[str, Any] | None = None,
     words: bool = False,
     rest: bool = False,
+    against: list[str] | None = None,
 ) -> dict[str, Any]:
     """The choice of the program; ``per_step`` reads an ordered exposure as a number, ``words``
     says the outcome's levels are labels, not numbers, and ``rest`` that the outcome has more than
-    two labels, so a family of an event reads the named one against all the others."""
+    two labels, so a family of an event reads the named one against all the others, or against
+    the labels ``against`` names, leaving the rows of any other label out."""
     family = option["family"]
     choice: dict[str, Any] = {
         "family": family,
@@ -477,7 +487,13 @@ def _choice(
     if family in state.NEEDS_EVENT and event is not None and rest:
         into = against_rest_column(outcome, event)
         choice["transforms"] = [
-            {"kind": "binarize", "variables": [outcome], "levels": [event], "into": into}
+            {
+                "kind": "binarize",
+                "variables": [outcome],
+                "levels": [event],
+                "into": into,
+                **({"against": list(against)} if against else {}),
+            }
         ]
         choice["outcome"] = into
         choice["event_level"] = "1"
@@ -489,7 +505,7 @@ def _choice(
         ]
         choice["outcome"] = f"{outcome}_score"
     if per_step:
-        choice["transforms"] = [*choice.get("transforms", []), programs.per_step(exposure)]
+        choice["transforms"] = [*choice.get("transforms", []), per_step]
     if isinstance(contrast, list):
         choice["reference_level"] = contrast[0]
         if family in {f.value for f in families.TWO_LEVEL_EXPOSURE}:
@@ -513,16 +529,33 @@ def _program(
     exposure, outcome = ends
     if rows is not None and len(rows["filter"].get("levels") or []) == 1:
         covs = [c for c in covs if c != rows["filter"]["variable"]]
-    per_step = contrast == PER_UNIT and ordered_form(ws, exposure, option["family"])
+    per_step = (
+        programs.per_step(ws, exposure)
+        if contrast == PER_UNIT and ordered_form(ws, exposure, option["family"])
+        else None
+    )
 
     def choice() -> dict[str, Any]:
         # an outcome of whole-number levels is read as numbers as it stands; only word labels
         # would need a recode, which the researcher decides
         words = bool(word_labels(ws, outcome))
         rest = wb_families.against_rest(ws, hid)
-        made = _choice(option, exposure, outcome, contrast, covs, event, per_step, words, rest)
+        made = _choice(
+            option,
+            exposure,
+            outcome,
+            contrast,
+            covs,
+            event,
+            per_step,
+            words,
+            rest,
+            against_of(ws, hid),
+        )
         if (made_from := derived.choice_of(ws, hid)) is not None:
             made["transforms"] = [derived.transform_of(made_from), *made.get("transforms", [])]
+            if (floor := derived.floor_filter(made_from)) is not None:
+                made["population"] = [*made.get("population", []), floor]
         if rows is not None:
             made["population"] = [*made.get("population", []), rows["filter"]]
         return made
@@ -544,6 +577,20 @@ def program_problems(ws: Workspace, hid: str, row: dict[str, Any]) -> tuple[list
     found = [*found, *constant_covariate_problems(hid, row)]
     required = [p for p in found if choices.requirement(p)]
     return [p for p in found if p not in required], required
+
+
+def adjustment_problem(ws: Workspace, hid: str, family: str, columns: list[str]) -> str | None:
+    if not columns or family in families.ADJUSTING:
+        return None
+    alternatives = [
+        option["family"]
+        for option in (ws.get(state.MENU) or {}).get(hid, [])
+        if option["adjusts_for_covariates"]
+    ]
+    message = f"{family} does not estimate a contrast adjusted for {', '.join(columns)}."
+    if alternatives:
+        message += " Use change_family to choose a suitable model: " + ", ".join(alternatives)
+    return message
 
 
 def _dag(
@@ -613,15 +660,24 @@ def _rule(ctx: RunContext, ws: Workspace, h: dict[str, Any], option: dict[str, A
     when the researcher stated one, at the question or as a record of their own words. The design
     does not invent a margin: without one the rule still lets the result be judged on its
     direction, and the plan names the gap."""
+    from logos_experiment_design import sesoi_points  # noqa: PLC0415
     from logos_experiment_design.tools import margin  # noqa: PLC0415
+    from logos_experiment_design.tools.decision import _release_spread  # noqa: PLC0415
 
     hid = h["id"]
+    # the points of the range and the power at each stay in the plan whether or not the researcher
+    # gave a margin: a result is read at each of them. The points rest on the released spread, which
+    # an earlier margin question made only in the run that asked it: a build releases it itself.
+    _release_spread(ctx, ws, hid)
+    points = sesoi_points.sesoi_range(ws, hid)
     # the margin is read from the researcher's record; a build writes nothing of it
     statement = margin.read(ws, hid, ctx) or {}
     stated = statement.get("sesoi")
     has_margin = isinstance(stated, int | float) and stated > 0
+    curve = sesoi_points.power_curve(ws, hid, points, float(stated) if has_margin else None)
     margin_state = ledger.margin_state(ws, hid)
     source = None
+    by_agent = has_margin and statement.get("by") == "agent"
     if has_margin:
         source = _margin_source(ws, hid)
         state.drop_gaps(ws, "sesoi_not_set", hid)
@@ -637,9 +693,21 @@ def _rule(ctx: RunContext, ws: Workspace, h: dict[str, Any], option: dict[str, A
     direction = h.get("prediction") if h.get("prediction") in DIRECTIONS else "!= 0"
     rule = {
         "sesoi": float(stated) if has_margin else None,
-        "sesoi_source_kind": "researcher" if has_margin else "not_stated",
+        "sesoi_source_kind": (
+            "agent" if by_agent else "researcher" if has_margin else "not_stated"
+        ),
+        # who set the number and why, for the lock question and the result: the agent's proposal
+        # stands until the researcher answers, and is never a record in their name
+        **(
+            {"sesoi_set_by": statement["by"], "sesoi_reason": statement["reason"]}
+            if has_margin
+            else {}
+        ),
         "sesoi_state": margin_state,
         "sesoi_source": source,
+        **({"sesoi_range": points} if points else {}),
+        **({"power_curve": curve} if curve else {}),
+        **({"sesoi_range_gap": gap} if (gap := sesoi_points.share_gap(ws, hid)) else {}),
         # where the researcher gave the margin when it is an earlier answer used again
         **(
             {"sesoi_carried": statement["carried"]}
@@ -655,6 +723,23 @@ def _rule(ctx: RunContext, ws: Workspace, h: dict[str, Any], option: dict[str, A
     put(ws, "decision_rules", {**mapping(ws, "decision_rules"), hid: rule}, Actor.code)
 
 
+def refresh_power(ws: Workspace, hid: str) -> None:
+    """Refresh the rule's power after a change to its release or Holm cutoff."""
+    from logos_experiment_design import sesoi_points  # noqa: PLC0415
+
+    rule = mapping(ws, "decision_rules").get(hid)
+    if not rule:
+        return
+    curve = sesoi_points.power_curve(ws, hid, rule.get("sesoi_range") or [], rule.get("sesoi"))
+    if curve:
+        put(
+            ws,
+            "decision_rules",
+            {**mapping(ws, "decision_rules"), hid: {**rule, "power_curve": curve}},
+            Actor.code,
+        )
+
+
 def _margin_source(ws: Workspace, hid: str) -> str:
     """Where the margin comes from, in words: the researcher's value, and what code made of it
     when they stated it in another unit than the one the test reads (the share is of the rows
@@ -667,6 +752,8 @@ def _margin_source(ws: Workspace, hid: str) -> str:
         if statement.get("carried")
         else ""
     )
+    if statement.get("by") == "agent":
+        return f"the agent proposed it: {statement.get('reason') or 'no reason given'}"
     if said := margin_said(ws, hid):
         return f"the researcher stated {said}{again}"
     return f"the value the researcher stated{again}"
@@ -697,7 +784,9 @@ def _light_diagnosis(ctx: RunContext, ws: Workspace, hid: str) -> tuple[Any, Any
     program = main_program(ws, hid)
     assert program is not None
     args = releases.relations_args(ws, program.model_dump(mode="json"))
-    if reason := releases.release_missing(ctx, ws, [args]):
+    reason = releases.release_missing(ctx, ws, [args])
+    refresh_power(ws, hid)
+    if reason:
         state.add_gap(ws, "diagnosis_not_done", hid, say("twin_not_built", hid=hid, reason=reason))
         return None
     release = releases.find_release(ws, args)
@@ -1010,7 +1099,7 @@ def _exploration_estimate(
         "card": card.model_dump(mode="json"),
         "split": {
             k: split[k]
-            for k in ("seed_sha256", "fractions", "unit_column", "outcomes")
+            for k in ("seed_sha256", "fractions", "unit_column", "outcomes", "copy_rule")
             if k in split
         },
         "seed": ctx.settings.golden_seed,

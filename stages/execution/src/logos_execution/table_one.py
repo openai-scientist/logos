@@ -18,9 +18,9 @@ from logos_engine import RunContext
 from logos_engine.harness import Workspace
 from logos_tables.firewall import WITHHELD, screened_call
 
-from logos_execution import names, programs
+from logos_execution import programs
 from logos_execution.data.subgroups import unit_column
-from logos_execution.data.tables import part_rows
+from logos_execution.data.tables import locked_rows
 from logos_execution.workspace import (
     DataUnavailable,
     card_for,
@@ -90,7 +90,6 @@ def describe_exposure_groups(ctx: RunContext, ws: Workspace) -> None:
     except DataUnavailable as error:
         put(ws, "table_one", {"ran": False, "gaps": [str(error)], "hypotheses": {}})
         return
-    keep = part_rows(data.labels, names.CONFIRMATION)
     found: dict[str, Any] = {}
     gaps: list[str] = []
     for slot in (s for s in programs.slots(plan) if s.kind == programs.MAIN):
@@ -103,6 +102,7 @@ def describe_exposure_groups(ctx: RunContext, ws: Workspace) -> None:
         if len(program.exposure) != 1:
             gaps.append(f"{hid}: the exposure has more than one column")
             continue
+        keep = locked_rows(data.labels, program)
         analysis = prepare(
             program, card, data.primary, programs.seed_of(ws, slot), keep, unit_column(data.primary)
         )

@@ -14,7 +14,7 @@ from logos_contract.artifacts import (
 )
 from logos_tables.split import exploration_mask, make_split, mask_sha256
 
-from logos_analysis.frame import SplitMismatch, build_analysis, rebuild_split
+from logos_analysis.frame import SplitMismatch, _apply, _Columns, build_analysis, rebuild_split
 from logos_analysis.program import estimate_program
 from logos_analysis.registry import NotComputedError
 from tests.helpers import N_ROWS, experiment, make_card, survey
@@ -631,7 +631,7 @@ def test_a_split_of_a_table_with_copies_is_rebuilt_from_the_table_and_the_digest
         }
     )
     again = base.iloc[:45].copy()
-    again["row_id"] = np.arange(5000, 5045)  # the same record entered again under a new number
+    # an exact duplicate: the row id repeats too
     table = pd.concat([base, again], ignore_index=True)
     made = make_split("ab" * 32, len(table), ProfileOptions(), None, table)
     recorded = card.model_copy(update={"n_rows": len(table), "split": made})
@@ -691,3 +691,32 @@ def test_a_main_program_and_its_fork_read_the_same_complete_cases(frame, card):
     # a column the card does not describe takes no row out
     unknown = main.model_copy(update={"complete_on": ["nowhere"]})
     assert build_analysis(frame, card, unknown, keep_all(), 1).frame.index.equals(alone.index)
+
+
+def test_reverse_uses_the_declared_scale_the_same_for_every_part(card):
+    from logos_contract.artifacts import ValueLabel
+
+    from logos_analysis.frame import card_bounds
+
+    age = next(v for v in card.variables if v.name == "age")
+    scale = [ValueLabel(value=str(code)) for code in range(1, 6)]
+    declared = age.model_copy(update={"values": scale, "values_source": "codebook"})
+    assert card_bounds(declared) == (1.0, 5.0)
+    # a declared missing code is no end of the scale
+    with_missing = [*scale, ValueLabel(value="-99", missing=True)]
+    labelled = age.model_copy(update={"values": with_missing, "values_source": "researcher"})
+    assert card_bounds(labelled) == (1.0, 5.0)
+    # a file's labels list only the codes the rows hold: no declared scale
+    assert card_bounds(labelled.model_copy(update={"values_source": "file"})) is None
+    reverse = Transform(kind="reverse", variables=["age"], into="flipped")
+    observed = age.model_copy(update={"values_source": None})  # positive control: no declared scale
+    assert card_bounds(observed) is None
+    for part in ([2.0, 3.0, 3.0], [1.0, 5.0, 3.0]):  # the extremes of the cells differ
+        assert _reversed(part, reverse, declared) == [6.0 - x for x in part]
+    assert _reversed([2.0, 3.0, 3.0], reverse, observed) == [3.0, 2.0, 2.0]  # 2 + 3 - x
+
+
+def _reversed(values, step, variable):
+    columns = _Columns({"age": pd.Series(values)}, {})
+    _apply(step, columns, {"age": variable})
+    return list(columns.series["flipped"])

@@ -67,6 +67,12 @@ def test_a_hypothesis_with_no_inquiry_keeps_the_hash_it_had_without_the_field():
     asked = HypothesisSet.model_validate(_data_set(inquiry=_INQUIRY))
     assert asked.hypotheses[0].inquiry.rivals[0].kind == "confounder"  # positive control
     assert content_hash(plain) != content_hash(asked)
+    # a rival's prediction is kept when stated and left out, with the hash intact, when empty
+    said = "the unadjusted slope is near 0 and the slope within age bands is positive"
+    rivals = [{**_INQUIRY["rivals"][0], "prediction": said}, _INQUIRY["rivals"][1]]
+    predicted = HypothesisSet.model_validate(_data_set(inquiry={**_INQUIRY, "rivals": rivals}))
+    first, second = predicted.model_dump(mode="json")["hypotheses"][0]["inquiry"]["rivals"]
+    assert first["prediction"] == said and "prediction" not in second
 
 
 def _snapshot(order="ab"):

@@ -275,10 +275,11 @@ TRIPOD_AI = _items(
 )
 
 
-def standards_for(spec: Any) -> tuple[str, ...]:
+def standards_for(spec: Any, design: list[str] = ()) -> tuple[str, ...]:
     """Which checklists a study answers, from its record's specification: REFORMS when it
     evaluates machine-learning models, TRIPOD+AI when its claim is a prediction, STROBE when it
-    is observational and its claim is not a prediction. None when no rule names one."""
+    is observational and its claim is not a prediction; and each standard the Writing Bank ties
+    to the study's design (``design``, by name). None when nothing names one."""
     methods = set(spec.classification.methods)
     out = []
     if methods & ML_METHODS:
@@ -287,6 +288,12 @@ def standards_for(spec: Any) -> tuple[str, ...]:
         out.append("TRIPOD+AI")
     if "observational_evaluation" in methods and spec.claim_kind != "predictive":
         out.append("STROBE")
+    known = {"STROBE", "TRIPOD+AI", "REFORMS"}
+    for name in design:
+        # the bank's name of a standard this module states item by item is the same checklist
+        same = next((k for k in known if k.lower() in name.lower()), None)
+        if (same or name) not in out:
+            out.append(same or name)
     return tuple(out)
 
 
@@ -319,8 +326,13 @@ class Context:
         )
 
     def find(self, pattern: str, sections: tuple[str, ...] = ()) -> str | None:
-        """The first sentence whose text matches, in these sections (any when empty)."""
+        """The first sentence whose text matches, in these sections (any when empty). A
+        paragraph of the record printed in prose holds every fact of the sentences code wrote
+        for it (the stage keeps the prose only then), so it reports what those sentences say,
+        in whatever words the prose says it (v142: "we fitted one-hot encoding … on its training
+        part" reported the preprocessing a search for "fitted on" missed)."""
         rx = re.compile(pattern, re.I)
+        facts = getattr(self.frame, "record_facts", {}) or {}
         for s in self.sections:
             if sections and s.section_id not in sections:
                 continue
@@ -329,6 +341,8 @@ class Context:
                     shown = self.words(x.text)
                     if rx.search(shown) and not PLACEHOLDER.fullmatch(x.text.strip()):
                         return f"{p.paragraph_id}.s{n}"
+                if p.paragraph_id in facts and rx.search(self.words(facts[p.paragraph_id])):
+                    return p.paragraph_id
         return None
 
     def placeholder(self, pattern: str) -> str | None:
@@ -370,6 +384,21 @@ def _found(
     if held:
         return "placeholder", held, "the authors complete it", False
     return "missing", "", note, True
+
+
+def _objective(c: Context) -> tuple[State, str, str, bool]:
+    """The study's objective is reported where a sentence of the Introduction or the Methods
+    carries the objective statement, whatever word it says it with ("we set out to", "the
+    aim"); else where the word itself stands."""
+    for s in c.sections:
+        if s.section_id not in ("introduction", "methods"):
+            continue
+        for p in s.paragraphs:
+            for n, x in enumerate(p.sentences, start=1):
+                kinds = {getattr(c.frame.statements.get(i), "type", "") for i in x.statements}
+                if "objective" in kinds:
+                    return "reported", f"{p.paragraph_id}.s{n}", "", True
+    return _found(c, r"\bobjective\b", ("methods", "introduction"))
 
 
 def _section(c: Context, section_id: str, what: str) -> tuple[State, str, str, bool]:
@@ -437,10 +466,87 @@ def _whole(c: Context, item: Item) -> tuple[State, str, str, bool]:
     )
 
 
+#: Words too common to tell that a sentence speaks of the record's population, outcome or inputs.
+_COMMON = frozenset(
+    [
+        "with",
+        "from",
+        "that",
+        "this",
+        "made",
+        "than",
+        "into",
+        "each",
+        "have",
+        "their",
+        "there",
+        "what",
+        "when",
+        "which",
+        "other",
+        "made",
+        "while",
+        "about",
+        "after",
+        "before",
+        "above",
+        "below",
+        "between",
+        "under",
+        "over",
+        "only",
+        "also",
+        "more",
+        "most",
+        "less",
+        "such",
+        "same",
+    ]
+)
+
+
+def _named(*texts: str | None) -> str:
+    """The record's own words for a thing (its population, outcome, inputs), as alternatives of a
+    pattern: the checklist finds the item by how this record names it, whatever the topic."""
+    words = {
+        w.lower()
+        for t in texts
+        if t
+        for w in re.findall(r"[A-Za-z][A-Za-z-]{3,}", t)
+        if w.lower() not in _COMMON
+    }
+    return "|".join(sorted(map(re.escape, words)))
+
+
+def _either(generic: str, named: str) -> str:
+    return rf"\b({generic}{'|' + named if named else ''})\w*\b"
+
+
+def _population_words(c: Context) -> str:
+    spec = c.pkg.protocol.specification
+    return _named(spec.population, *(u.name for u in spec.units))
+
+
+def _outcome_words(c: Context) -> str:
+    spec = c.pkg.protocol.specification
+    outcome = getattr(spec, "outcome", None)
+    return _named(
+        getattr(outcome, "definition", None),
+        *(getattr(outcome, "source_columns", None) or []),
+        *(k for d in c.pkg.provenance.data for k in (d.classes or {})),
+    )
+
+
+def _input_words(c: Context) -> str:
+    return _named(*(g.name for g in c.pkg.protocol.specification.inputs))
+
+
 RESOLVERS: dict[str, Callable[[Context, Item], tuple[State, str, str, bool]]] = {
     "whole": _whole,
     "population": lambda c, i: _found(
-        c, r"\b(population|students|entered|cohort)\b", ("data", "methods", "introduction")
+        c,
+        _either(r"population|entered|eligib|includ", _population_words(c)),
+        ("data", "methods", "introduction"),
     ),
     "intro": lambda c, i: _section(c, "introduction", "the argument for it"),
     "data_section": lambda c, i: _section(c, "data", "the argument for it"),
@@ -460,7 +566,7 @@ RESOLVERS: dict[str, Callable[[Context, Item], tuple[State, str, str, bool]]] = 
     "environment": lambda c, i: _found(
         c, r"\b(environment|lockfile|runtime|python|pinned)\b", ("code_availability", "methods")
     ),
-    "outcome": lambda c, i: _found(c, r"\b(outcome|dropout|graduate|class)\w*\b", ("data",)),
+    "outcome": lambda c, i: _found(c, _either(r"outcome|class", _outcome_words(c)), ("data",)),
     "sample": lambda c, i: _found(c, r"\b(rows|records|left)\b", ("data",)),
     "missing": lambda c, i: _held(
         _found(c, r"\bmissing\b", ("data", "methods"), gap=r"missing"),
@@ -497,7 +603,9 @@ RESOLVERS: dict[str, Callable[[Context, Item], tuple[State, str, str, bool]]] = 
         else ("missing", "", "the robustness check is not reported", True)
     ),
     "inputs": lambda c, i: _found(
-        c, r"\b(known at|group|input|enrolment|semester)\b", ("methods", "data")
+        c,
+        _either(r"known at|group|input|predictor|covariate|adjust", _input_words(c)),
+        ("methods", "data"),
     ),
     "metrics": lambda c, i: _found(c, r"\bmetric\b", ("methods",)),
     "uncertainty": lambda c, i: _found(c, r"\b(interval|bootstrap|resampl)\w*\b", ("methods",)),
@@ -517,8 +625,8 @@ RESOLVERS: dict[str, Callable[[Context, Item], tuple[State, str, str, bool]]] = 
     ),
     "external_text": lambda c, i: _found(
         c,
-        r"\b(one institution|external|other institutions|"
-        r"single)\b",
+        r"\b(one (?:institution|site|setting|source|centre|center)|single|external|"
+        r"other (?:institutions|sites|settings|sources|populations))\b",
         ("limitations", "discussion"),
     ),
     "conditions": lambda c, i: (
@@ -538,7 +646,7 @@ RESOLVERS: dict[str, Callable[[Context, Item], tuple[State, str, str, bool]]] = 
     ),
     "intended_use": lambda c, i: _found(
         c,
-        r"\b(intended|support|tutor|decision|users?)\b",
+        r"\b(intended|support|decision|users?)\b",
         ("introduction", "discussion", "methods"),
     ),
     "fairness": lambda c, i: _held(
@@ -549,7 +657,7 @@ RESOLVERS: dict[str, Callable[[Context, Item], tuple[State, str, str, bool]]] = 
         ),
         False,
     ),
-    "objective": lambda c, i: _found(c, r"\bobjective\b", ("methods", "introduction")),
+    "objective": lambda c, i: _objective(c),
     "dates": lambda c, i: _found(c, r"\b(19|20)\d\d\b", ("data",), gap=r"date"),
     "imbalance": lambda c, i: _found(
         c, r"\b(imbalance|base rate|rate of|class)\b", ("methods", "data", "results")
@@ -592,7 +700,7 @@ def checklist(paper: Paper, frame: Frame, matter: list[WrittenSection]) -> list[
     c = Context(paper, frame, matter)
     items = [
         i
-        for standard in standards_for(c.pkg.protocol.specification)
+        for standard in standards_for(c.pkg.protocol.specification, frame.design_standards)
         for i in (
             REFORMS
             if standard == "REFORMS"

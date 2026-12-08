@@ -37,7 +37,7 @@ from logos_tables.ops import (
 from logos_tables.recipe import RecipeError
 from logos_tables.relations import TOO_FEW_ROWS, TOO_FEW_VALUES, UNKNOWN_COLUMN, Rows, _part_rows
 from logos_tables.scramble import SCRAMBLE_IMPOSSIBLE, scrambled_for
-from logos_tables.split import split_digests, split_labels
+from logos_tables.split import LEGACY_COPY_RULE, split_digests, split_labels
 from logos_tables.tiers import (
     COUNTS_EVERY_ROW,
     OUTCOME_BEFORE_UNSEAL,
@@ -58,6 +58,7 @@ _LEVEL_OPS = (
     "balance",
     "positivity",
     "missing_by",
+    "spread",
 )
 #: What a cloud answer says in place of an answer the firewall stopped. It names no cell.
 WITHHELD = "the answer was withheld because it broke a rule of the output firewall"
@@ -135,8 +136,8 @@ TABLE_WORDS = frozenset(
         "missing_pattern", "co_missing", "little_mcar", "missing_model", "pattern_share",
         "jaccard", "little_d2", "missing_auc", "n_pattern", "n_patterns", "n_both", "n_either",
         "not_estimable", "no_missing_pattern", "too_few_columns", "too_many_columns",
-        "no_predictors", "no_earlier_measure", "too_few_core_columns", "too_few_units",
-        "too_few_rows_per_unit", "read_clear",
+        "no_predictors", "no_earlier_measure", "no_outcome_named", "too_few_core_columns",
+        "too_few_units", "too_few_rows_per_unit", "read_clear",
         "gated_missing", "gated_share", "n_closed", "break_off", "stopped_share", "n_stopped",
         "blank_kinds", "n_not_asked", "n_left_blank", "completers", "completers_effect",
         "n_filled",
@@ -465,6 +466,7 @@ def split_mismatches(frame: pd.DataFrame, ask: TableAsk) -> list[bool]:
                     None if unit is None else frame[unit],
                     frame,
                     list(spec.get("outcomes") or []),
+                    str(spec.get("copy_rule") or LEGACY_COPY_RULE),
                 )
             except (KeyError, TypeError, ValueError, ZeroDivisionError):
                 drawn[key] = True
@@ -727,6 +729,14 @@ def screened_call(frame: pd.DataFrame, op: str, args: dict[str, Any]) -> dict[st
     ``args`` or ``DEFAULT_MIN_CELL``, whichever is larger. An answer that breaks a rule is
     replaced by an error answer that names no cell; a clean answer comes back unchanged."""
     return _screened(frame, op, args, (_UNLISTED.get(op) or OPS[op])(frame, args))
+
+
+def screen_answer(
+    frame: pd.DataFrame, op: str, args: dict[str, Any], answer: dict[str, Any]
+) -> dict[str, Any]:
+    """``answer`` of ``op``, which a caller computed over ``frame`` itself, under the rules of
+    ``screened_call``: the answer, or ``WITHHELD`` when it names a cell or level the rules keep."""
+    return _screened(frame, op, args, answer)
 
 
 def _screened(

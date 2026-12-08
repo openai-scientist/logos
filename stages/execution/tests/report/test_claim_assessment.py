@@ -13,7 +13,8 @@ from logos_contract.runs import Inputs
 
 from logos_execution import judging
 from logos_execution.report.assessment import assess, execution_status, with_layers
-from logos_execution.report.judge import judge
+from logos_execution.report.evidence import evidence_of
+from logos_execution.report.judge import forks_crossing_zero, judge
 from logos_execution.report.records import WIRE_VERDICT, evidence_records
 from tests.report import support as s
 
@@ -463,25 +464,84 @@ def test_a_main_result_with_an_estimate_and_no_second_computation_counts_as_comp
     assert _second_path_gaps(mains(None)) == []
 
 
-def test_a_flag_never_changes_the_verdict(monkeypatch):
+def test_a_robustness_flag_lowers_the_claim_only_when_no_sensitivity_evidence_carries_it(
+    monkeypatch,
+):
     raw = s.plan_json()
     fork_id = raw["robustness"]["H1"]["forks"][0]["program"]["experiment_id"]
     results = mains(None)
-    results["H1-main"]["diagnostics"] = [{"check": "vif_above_10", "bad": True}]
     results[fork_id] = s.result(fork_id, "H1", s.INCONCLUSIVE, kind="fork")
     plan = AnalysisPlan.model_validate(raw)
     verdicts, _ = assessed(monkeypatch, plan, results)
     main = verdicts["H1-main"]
-    # the flags are raised, so the test can see an effect if they had one
-    assert {"not_robust", "bad_diagnostic"} <= set(main["flags"])
     alone = next(v for v in judge(plan, results) if v["experiment_id"] == "H1-main")
+    assert "not_robust" in main["flags"]
+    # the verdict is the judge's own; the claim is the layer that is lowered
     assert (main["verdict"], main["row"], main["statement"]) == (
         alone["verdict"],
         alone["row"],
         alone["statement"],
     )
-    assert main["assessment"]["value"] == "supported"
-    assert {"not_robust", "bad_diagnostic"} <= set(main["assessment"]["codes"])
+    assert main["verdict"] == "supported"
+    assert main["identification"]["status"] != "robust"
+    assert main["assessment"]["value"] == "exploratory"
+    assert "not_robust" in main["assessment"]["codes"]
+    # positive control: a robust identification carries the claim, the flag stays a code
+    robust = {"status": "robust", "reason": "robust: strong"}
+    held = assess(COMPUTED, "supported", flags=["not_robust"], identification=robust)
+    assert (held["value"], held["codes"]) == ("supported", ["not_robust"])
+    fragile = {"status": "fragile", "reason": "fragile: weak"}
+    lowered = assess(COMPUTED, "supported", flags=["not_robust"], identification=fragile)
+    assert (lowered["value"], lowered["codes"]) == ("exploratory", ["not_robust"])
+
+
+@pytest.mark.parametrize(
+    ("check", "verdict", "flagged"),
+    [
+        ("not_converged", "inconclusive", True),  # a bad check the estimate does not allow for
+        ("vif_above_10", "supported", True),  # a warning: the interval already carries the cost
+        ("heteroscedasticity", "supported", False),  # allowed for by the robust standard errors
+    ],
+)
+def test_a_bad_diagnostic_the_estimate_does_not_allow_for_makes_the_rule_unread(
+    monkeypatch, check, verdict, flagged
+):
+    results = mains(None)
+    results["H1-main"]["diagnostics"] = [{"check": check, "bad": True}]
+    plan = AnalysisPlan.model_validate(s.plan_json())
+    verdicts, _ = assessed(monkeypatch, plan, results)
+    main = verdicts["H1-main"]
+    assert main["verdict"] == verdict
+    assert ("bad_diagnostic" in main["flags"]) is flagged
+    assert (check in main["reason"]) is (verdict == "inconclusive")
+    assert (main["assessment"]["value"] == "inconclusive") is (verdict == "inconclusive")
+    # the evidence state agrees: only a model that cannot be trusted is "diagnostics failed"
+    state = evidence_of(main, results["H1-main"])["state"]
+    assert (state == "diagnostics_failed") is (verdict == "inconclusive")
+
+
+def test_a_fork_whose_interval_holds_zero_lowers_the_claim():
+    raw = s.plan_json()
+    fork_id = raw["robustness"]["H1"]["forks"][0]["program"]["experiment_id"]
+    plan = AnalysisPlan.model_validate(raw)
+    results = mains(None)
+    results[fork_id] = s.result(fork_id, "H1", s.INCONCLUSIVE, kind="fork")
+    crossing = forks_crossing_zero(plan, "H1", results)
+    assert len(crossing) == 1
+    found = assess(COMPUTED, "supported", crossing=crossing)
+    assert (found["value"], found["codes"]) == ("exploratory", ["not_robust"])
+    # positive control: a fork that places the effect where the main result does lowers nothing
+    results[fork_id] = s.result(fork_id, "H1", s.SUPPORTED, kind="fork")
+    assert forks_crossing_zero(plan, "H1", results) == []
+    assert assess(COMPUTED, "supported", crossing=[])["value"] == "supported"
+
+
+@pytest.mark.parametrize("flag", ["negative_control_associated", "adjustment_flips"])
+def test_a_flag_on_one_hypothesis_lowers_its_claim_with_its_own_code(flag):
+    found = assess(COMPUTED, "supported", flags=[flag])
+    assert (found["value"], found["codes"]) == ("exploratory", [flag])
+    # positive control: a verdict that is not supported has no claim to lower
+    assert assess(COMPUTED, "contradicted", flags=[flag])["value"] == "unsupported"
 
 
 def test_every_verdict_has_its_run_status_and_only_the_main_ones_an_assessment(monkeypatch):

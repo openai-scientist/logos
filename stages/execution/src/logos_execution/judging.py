@@ -11,6 +11,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 from logos_analysis.finding import computation_state
+from logos_analysis.planned_power import planned_power
 from logos_analysis.program import prepare
 from logos_analysis.registry import Analysis
 from logos_analysis.sensitivity import confounding_block
@@ -21,7 +22,7 @@ from logos_engine import RunContext
 from logos_engine.decisions import of_workspace
 from logos_engine.harness import Actor, Workspace
 
-from logos_execution import branches, handoff, names, programs, rivals, search
+from logos_execution import branches, handoff, programs, rivals, search
 from logos_execution.data.controls import control_problem
 from logos_execution.data.missingness import (
     incomplete_rows_notes,
@@ -29,7 +30,7 @@ from logos_execution.data.missingness import (
     unseen_level_reasons,
 )
 from logos_execution.data.results import program_result
-from logos_execution.data.tables import part_rows
+from logos_execution.data.tables import locked_rows
 from logos_execution.data.validation import validation_program
 from logos_execution.figure_sets import describe_figure_sets
 from logos_execution.report.assessment import (
@@ -65,6 +66,7 @@ from logos_execution.report.judge import (
     adjustment_comparisons,
     adjustment_flip_note,
     adjustment_move_note,
+    bad_diagnostics,
     depends_on_adjustment,
     flags,
     fork_verdict,
@@ -254,7 +256,7 @@ def exposure_contrasts(ctx: RunContext, ws: Workspace) -> dict[str, Contrast | N
             card,
             data.primary,
             programs.seed_of(ws, slot),
-            part_rows(data.labels, names.CONFIRMATION),
+            locked_rows(data.labels, program),
         )
         if not isinstance(analysis, str):
             found[hypothesis["id"]] = _contrast(analysis)
@@ -426,6 +428,12 @@ def judge_results(
     for verdict in verdicts:
         if verdict["hypothesis_id"] in realised:
             verdict["realised_power"] = realised[verdict["hypothesis_id"]]
+    held = {h["id"]: h for h in plan.hypotheses}
+    for verdict in verdicts:
+        # the power the plan computed at the smallest effect of interest and its type M error: a
+        # fact beside the verdict, which it never changes
+        if found := planned_power(held.get(verdict["hypothesis_id"]) or {}):
+            verdict["planned_power"] = found
     for verdict in verdicts:
         # one decision over the table's step, the flags, the failed requirements and the premises
         # the claim turns on: the rule the claim assessment applies (``judge_claim``)
@@ -489,6 +497,7 @@ def judge_results(
         result = results.get(verdict["experiment_id"]) or {}
         rule = hypothesis.get("decision_rule") or {}
         margin = _margin_estimate(result, rule)
+        checks = ", ".join(bad_diagnostics(result))
         weaknesses = (
             [
                 *_weaknesses(plan, verdict, margin, rule["sesoi"] if margin else None, forks),
@@ -532,6 +541,11 @@ def judge_results(
                 )
                 if verdict.get(key)
             }
+            | (
+                {"bad_diagnostic": f"a model diagnostic is bad: {checks}"}
+                if "bad_diagnostic" in (verdict.get("flags") or [])
+                else {}
+            )
             or None,
             weaknesses=weaknesses,
             claim_codes=limiting_codes(

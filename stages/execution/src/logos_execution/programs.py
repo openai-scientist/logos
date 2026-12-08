@@ -30,12 +30,13 @@ from logos_execution.data.results import (
     program_result,
     same_rows_body,
 )
-from logos_execution.data.tables import part_rows
+from logos_execution.data.tables import locked_rows
 from logos_execution.second_path import second_path
 from logos_execution.workspace import (
     DataUnavailable,
     base_seed,
     card_for,
+    card_for_program,
     held,
     limits_of,
     listing,
@@ -227,10 +228,8 @@ def resolve(ctx: RunContext, ws: Workspace, slot: Slot) -> tuple[IndexedExperime
         if why := main_again(plan, mapping(ws, "dry_runs"), slot):
             raise NotDerived(why)
         program = IndexedExperiment.model_validate(slot.program)
-        card = card_for(ctx, ws, slot.hypothesis_id, [])
         try:
-            # a comparison fork may adjust for columns the hypothesis's own release left out
-            return program, card_for(ctx, ws, slot.hypothesis_id, list(program.covariates))
+            return program, card_for_program(ctx, ws, slot.hypothesis_id, program)
         except DataUnavailable as error:
             raise NotDerived(f"{slot.entry_id} was not derived: {error}") from None
     if slot.kind != NEGATIVE_CONTROL:
@@ -264,7 +263,7 @@ def sensitivity(
             program,
             card,
             found.primary,
-            part_rows(found.labels, names.CONFIRMATION),
+            locked_rows(found.labels, program),
             seed_of(ws, slot),
             share_at=limits.missing_data_sensitivity_at,
             imputations=limits.sensitivity_imputations,
@@ -302,7 +301,7 @@ def freedman_lane(
             program,
             card,
             found.primary,
-            part_rows(found.labels, names.CONFIRMATION),
+            locked_rows(found.labels, program),
             seed_of(ws, slot),
             limits_of(ws).freedman_lane_k,
         )
@@ -337,7 +336,7 @@ def data_doubt(
             program,
             card,
             found.primary,
-            part_rows(found.labels, names.CONFIRMATION),
+            locked_rows(found.labels, program),
             seed_of(ws, slot),
             limits_of(ws),
             branches.separation_rows(plan_of(ws)),
@@ -385,7 +384,7 @@ def compute(ctx: RunContext, ws: Workspace, slot: Slot) -> dict[str, Any]:
         program,
         card,
         found.primary,
-        part_rows(found.labels, names.CONFIRMATION),
+        locked_rows(found.labels, program),
         seed_of(ws, slot),
         limits_of(ws).permutation_k,
         kind=slot.kind,
@@ -404,7 +403,7 @@ def compute(ctx: RunContext, ws: Workspace, slot: Slot) -> dict[str, Any]:
                 program,
                 card,
                 found.primary,
-                part_rows(found.labels, names.CONFIRMATION),
+                locked_rows(found.labels, program),
                 seed_of(ws, slot),
                 result,
                 branches.separation_rows(plan_of(ws)),
@@ -473,7 +472,7 @@ def compute_amended(
         merged,
         card,
         found.primary,
-        part_rows(found.labels, names.CONFIRMATION),
+        locked_rows(found.labels, program),
         seed_of(ws, slot),
         limits_of(ws).permutation_k,
         kind=MAIN,

@@ -59,14 +59,31 @@ def untested(ws: Workspace, hid: str) -> dict[str, dict[str, str]]:
     return dict((ws.get(UNTESTED) or {}).get(hid) or {})
 
 
+#: Who judged, in a test that holds the reason the table cannot tell a rival from its hypothesis,
+#: when it was the hypothesis stage and not this stage's agent.
+BY_HYPOTHESIS = "hypothesis"
+
+
+def hypothesis_judgement(rival: dict[str, Any]) -> dict[str, Any] | None:
+    """The reason the hypothesis stage gave that the table cannot tell ``rival`` (one it named)
+    from the hypothesis, as a test marked as that stage's; None when it judged the rival
+    distinguishable or gave no reason."""
+    note = str(rival.get("distinguishing_note") or "").strip()
+    if rival.get("distinguishable") is False and note:
+        return {"none": note, "by": BY_HYPOTHESIS}
+    return None
+
+
 def test_of(
     rival: dict[str, Any],
     forks: Sequence[dict[str, Any]],
     said_untested: dict[str, dict[str, str]],
+    named: bool = False,
 ) -> dict[str, Any] | None:
     """What the plan holds to tell ``rival`` from its hypothesis: the fork the agent designed for
     it, with what each explanation predicts, or the agent's reason that the table cannot tell
-    them apart; None when the plan holds neither."""
+    them apart; with neither, the hypothesis stage's own reason when ``named`` (the hypothesis
+    stage named the rival) and it judged the table cannot tell. None when the plan holds none."""
     key = key_of(rival.get("statement", ""))
     for fork in forks:
         for made in fork.get("rivals") or [fork.get("rival") or {}]:
@@ -84,7 +101,7 @@ def test_of(
             }
     if (said := said_untested.get(key)) is not None:
         return {"none": said["reason"]}
-    return None
+    return hypothesis_judgement(rival) if named else None
 
 
 def has_test(ws: Workspace, hid: str, statement: str) -> bool:
@@ -100,10 +117,13 @@ def has_test(ws: Workspace, hid: str, statement: str) -> bool:
 
 def gap_closed(ws: Workspace, gap: dict[str, Any]) -> bool:
     """Whether a gap of a rival (field ``<hid>.rival<n>``, the n-th rival the hypothesis stage
-    named) is closed because that rival has a test or a reason."""
+    named) is closed because that rival has a test or a reason, the hypothesis stage's included."""
     hid, _, number = str(gap["field"]).partition(".rival")
     h = hypothesis_of(ws, hid)
     rivals = ((h or {}).get("inquiry") or {}).get("rivals") or []
     if not number.isdigit() or not 0 < int(number) <= len(rivals):
         return False
-    return has_test(ws, hid, str(rivals[int(number) - 1].get("statement", "")))
+    rival = rivals[int(number) - 1]
+    return hypothesis_judgement(rival) is not None or has_test(
+        ws, hid, str(rival.get("statement", ""))
+    )

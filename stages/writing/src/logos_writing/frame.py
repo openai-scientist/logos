@@ -483,9 +483,30 @@ def present_and_partial(fields: list[dict]) -> tuple[int, int]:
 
 
 # ---------- the profile, from the package ----------
-_RANKING = re.compile(r"recall_at|precision_at|auroc|auc|ndcg|top_?k|lift", re.I)
-_CLASSIFY = re.compile(r"accuracy|f1|precision|recall|brier|log_?loss|kappa|sensitivity", re.I)
-_REGRESS = re.compile(r"rmse|mae|mse|r2|r_squared|mape|deviance", re.I)
+#: The kind of measure and of task each family of the bank's metric entries is. An entry that
+#: supports an inferential claim (a coefficient of a model) is an estimate, whatever its family.
+FAMILY_KIND = {
+    "ranking_retrieval": ("ranking", "classification"),
+    "classification": ("classification", "classification"),
+    "calibration_uncertainty": ("classification", "classification"),
+    "regression": ("regression", "regression"),
+}
+
+
+def metric_kind(metric, entries: list[dict]) -> tuple[str, str, str]:
+    """The kind of measure and of task of a protocol metric, read from the bank entry its name
+    matches, with why; an estimate when no entry matches."""
+    from logos_writing.comparability import metric_ref
+
+    ref = metric_ref(metric.name, entries)
+    entry = next((e for e in entries if e.get("id") == ref.entry_id), None)
+    if entry is None:
+        return "estimate", "estimation", f"no metric entry of the bank names {metric.name}"
+    family = entry.get("family", "")
+    kind, task = FAMILY_KIND.get(family, ("estimate", "estimation"))
+    if entry.get("maxClaim") == "inferential":
+        kind, task = "estimate", "estimation"
+    return kind, task, f"the bank's entry {entry['id']} ({family}) is {metric.name}"
 
 
 @dataclass
@@ -508,20 +529,15 @@ def spans_years(population: str) -> bool:
     return bool(m) and m[1] != m[2]
 
 
-def derive_profile(pkg: ExperimentResultPackage, cite_only: int) -> Derived:
+def derive_profile(
+    pkg: ExperimentResultPackage, cite_only: int, metrics: list[dict] = ()
+) -> Derived:
     """Every profile fact the package states. ``time`` is left out: whether the data carry an
     order in time is a judgement on the data, made at the data report with its reason."""
     spec = pkg.protocol.specification
     primary = next((m for m in spec.metrics if m.primary), spec.metrics[0])
     mid = primary.metric_id
-    if _RANKING.search(mid):
-        metric, task = "ranking", "classification"
-    elif _REGRESS.search(mid):
-        metric, task = "regression", "regression"
-    elif _CLASSIFY.search(mid):
-        metric, task = "classification", "classification"
-    else:
-        metric, task = "estimate", "estimation"
+    metric, task, kind_why = metric_kind(primary, list(metrics))
     methods = set(spec.classification.methods)
     design = "experiment" if methods & {"controlled_experiment", "online_ab"} else "observational"
     nested = next((u.nested_in for u in spec.units if u.nested_in), None)
@@ -563,8 +579,8 @@ def derive_profile(pkg: ExperimentResultPackage, cite_only: int) -> Derived:
         "cite_only": cite_only,
     }
     why = {
-        "task": f"the primary metric is {mid}",
-        "metric": f"the primary metric is {mid}",
+        "task": f"the primary metric is {mid}: {kind_why}",
+        "metric": f"the primary metric is {mid}: {kind_why}",
         "claim": "the protocol's claim kind",
         "design": f"the protocol's methods are {', '.join(sorted(methods)) or 'none'}",
         "groups": f"units are nested in {nested}" if nested else "no unit is nested",

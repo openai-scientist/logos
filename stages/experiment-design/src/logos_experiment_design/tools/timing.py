@@ -77,6 +77,7 @@ from logos_experiment_design.timing import (
     impact_of,
     open_orders,
     order_key,
+    p_values,
     planned_set,
     ranked_columns,
     unconfirmed_columns,
@@ -140,7 +141,7 @@ SHOWN = 12
 #: The words read from a researcher's typed reply, by column: ``[word, quote]``.
 TYPED = "timing_typed_reply"
 #: The sentence that asks the order of each exposure and its outcome.
-ORDER_SENTENCE = "Did each exposure come before its outcome?"
+ORDER_SENTENCE = "Was each outcome recorded before or after its exposure?"
 
 
 class TimingArgs(BaseModel):
@@ -694,8 +695,9 @@ def _line(
 
 
 def _under_bar_lines(ws: Workspace) -> list[dict[str, Any]]:
-    """One line per hypothesis for the columns code kept as labelled without asking, because the
-    screen found no relation with the exposure (or could not test the column)."""
+    """One line per hypothesis for the columns code kept as labelled without asking, because no
+    agent judgment or premise ties them to both ends (the screen's measured relation with the
+    exposure is shown as evidence), or because the column could not be tested."""
     lines = []
     for hid in adjusting_ids(ws):
         impact, untested = impact_of(ws, hid), untested_columns(ws, hid)
@@ -733,14 +735,21 @@ def _under_bar_lines(ws: Workspace) -> list[dict[str, Any]]:
                 | {"names": list(unscreened)}
             )
         if names:
+            seen = p_values(ws, hid)
+            measured = "; ".join(f"{n} p = {seen[n]:.3g}" for n in names if n in seen)
             lines.append(
                 _line(
                     "under_bar",
                     _listed(names),
                     [hid],
                     f"{kept}: {_listed(names)}.",
-                    "No relation with the exposure was found, so the timing cannot change what "
-                    "the plan adjusts for in a way that matters.",
+                    "No judgment of the columns' role and no premise ties them to both the "
+                    "exposure and the outcome, so their timing was not asked."
+                    + (
+                        f" The screen measured their relation with the exposure: {measured}."
+                        if measured
+                        else ""
+                    ),
                 )
                 | {"names": list(names)}
             )

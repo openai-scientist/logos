@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 from logos_contract.artifacts.experiment_result import ExperimentResultPackage, FigureData
 
 from logos_writing import figures as pf
-from logos_writing.evidence import VERDICT_WORDS, Evidence, part_words
+from logos_writing.evidence import VERDICT_WORDS, Evidence, level_words, part_words
 from logos_writing.style import PROPER
 from logos_writing.tokens import MINUS
 
@@ -55,6 +55,9 @@ def main_table(evidence: Evidence) -> Table | None:
     # computed on the confirmation rows, the search's own estimates are in the methods
     searched = bool((pkg.model_extra or {}).get("research_tree"))
     rows = []
+    # The table's level is the one most of its intervals have.
+    levels = [c.ci_level for c in comparisons if c.ci_level]
+    level = max(set(levels), key=levels.count) if levels else None
     for c in comparisons:
         a = analyses.get(c.analysis_id)
         hyp = ", ".join(a.hypothesis_ids) if a and a.hypothesis_ids else ""
@@ -66,6 +69,9 @@ def main_table(evidence: Evidence) -> Table | None:
             ]
         )
         interval = f"[{_num(c.ci_low)}, {_num(c.ci_high)}]" if c.ci_low is not None else ""
+        if interval and c.ci_level and c.ci_level != level:
+            # An interval at another level than the table's says so in its own cell.
+            interval += f" ({level_words(c.ci_level)})"
         rows.append(
             [
                 c.comparison_id,
@@ -78,8 +84,7 @@ def main_table(evidence: Evidence) -> Table | None:
                 *([f"confirmation, round {pkg.version}"] if searched else []),
             ]
         )
-    level = next((c.ci_level for c in comparisons if c.ci_level), None)
-    width = f"{level:.0%}" if level else ""
+    width = level_words(level) if level else ""
     metric = next(
         (m for m in pkg.protocol.specification.metrics if m.primary),
         pkg.protocol.specification.metrics[0],
@@ -87,7 +92,12 @@ def main_table(evidence: Evidence) -> Table | None:
     return Table(
         "tab:main",
         f"Comparisons in {_lowered(metric.name)}. "
-        + caption_conditions(pkg, metric, level)
+        + caption_conditions(pkg, metric, level, any(r[3] == "exploratory" for r in rows))
+        + (
+            " An interval at another level gives it after the interval."
+            if len(set(levels)) > 1
+            else ""
+        )
         + " Verdicts follow the decision rule of the protocol."
         + abbreviations_note(rows, pkg),
         [
@@ -122,21 +132,29 @@ def _lowered(text: str) -> str:
 ROLE_ORDER = ("baseline", "control", "proposed", "ablation", "sensitivity")
 
 
-def caption_conditions(pkg, metric, level: float | None) -> str:
+def caption_conditions(pkg, metric, level: float | None, explored: bool = False) -> str:
     """What a reader needs to read the numbers apart from the text: the sign, the direction of
-    the metric, what an interval is and what each value is taken over."""
+    the metric, what an interval is and what each value is taken over. The design's splits are
+    what the planned analyses are taken over; an exploratory row may be taken over other records
+    (without some students, over folds of entry groups), so with one in the table the splits are
+    said of the other rows only, which its Kind column marks."""
     splits = pkg.design.randomization.splits
     methods = {a.interval for a in pkg.analyses() if a.interval}
     over = (
-        f" Each value is taken over {len(splits)} splits of {splits[0].n_test} "
-        f"{part_words(splits[0])[1]} records."
+        (
+            f" Rows not marked exploratory are each taken over {len(splits)} splits of "
+            f"{splits[0].n_test} {part_words(splits[0])[1]} records."
+            if explored
+            else f" Each value is taken over {len(splits)} splits of "
+            f"{splits[0].n_test} {part_words(splits[0])[1]} records."
+        )
         if splits and len({s.n_test for s in splits}) == 1
         else ""
     )
     interval = (
         f" Intervals are {next(iter(methods))[:1].lower() + next(iter(methods))[1:]}s."
         if len(methods) == 1
-        else (f" Intervals are {level:.0%} intervals." if level else "")
+        else (f" Intervals are {level_words(level)} intervals." if level else "")
     )
     return (
         f"Estimates are target minus control; {metric.direction} {_lowered(metric.name)} is "
@@ -234,6 +252,10 @@ def tables(evidence: Evidence) -> dict[str, Table]:
     return {t.key: t for t in out}
 
 
+#: The supplementary table that holds the results by group (``verbalize.SUPPLEMENTARY``).
+BY_GROUP = "S2"
+
+
 def suffixed(key: str) -> tuple[str, ...]:
     return (f"{key}.ci", f"{key}.lo", f"{key}.hi", f"{key}.n")
 
@@ -259,6 +281,17 @@ def shown(evidence: Evidence) -> dict[str, set[str]]:
                 if any(m in d.descriptive_id for m in metrics)
             }
         out[e.key] = keys
+    # The supplementary table of results by group, named in the text by its number: it shows
+    # every result by group the record counts (v142 pointed its shares at Table 2).
+    by_group = {
+        k
+        for d in pkg.results.descriptives
+        if d.analysis_id and d.n is not None
+        for k in (d.descriptive_id, *suffixed(d.descriptive_id))
+        if k in evidence.ledger
+    }
+    if by_group:
+        out[f"Supplementary Table {BY_GROUP}"] = by_group
     return out
 
 
@@ -270,7 +303,7 @@ def figure_caption(figure: FigureData, pkg: ExperimentResultPackage) -> str:
     metric = next(
         (m for m in pkg.protocol.specification.metrics if m.name.lower() in axis.lower()), None
     )
-    kept = [r for r in figure.rows if r.get(figure.y.field) is not None]
+    kept = [r for r in figure.rows if _number(r.get(figure.y.field)) is not None]
     if figure.chart == "interval":
         parts.append("Points are estimates and bars their intervals.")
         if any(r.get("margin") is not None for r in figure.rows):
@@ -382,7 +415,13 @@ def draw(figure: FigureData, fmt: str = "pdf") -> bytes:
     x, y, group = figure.x.field, figure.y.field, figure.group
     fig, ax = plt.subplots(figsize=(6.0, max(3.4, 0.45 * len(rows) + 1.4)))
     if figure.chart == "interval":
-        # one row per analysis, named by its label; the horizontal axis is the estimate
+        # one row per analysis, named by its label; the horizontal axis is the estimate. A row
+        # with no computed estimate or interval (not computed, hidden) has nothing to draw.
+        rows = [
+            r
+            for r in rows
+            if all(_number(r.get(k)) is not None for k in ("estimate", "ci_low", "ci_high"))
+        ]
         labels = [str(r.get(x, "")) for r in rows]
         est = [float(r["estimate"]) for r in rows]
         lo = [float(r["ci_low"]) for r in rows]
@@ -411,6 +450,7 @@ def draw(figure: FigureData, fmt: str = "pdf") -> bytes:
         ax.set_xlabel(_axis(figure.y.label, figure.y.unit))
     elif figure.chart == "table" and rows and y in rows[0]:
         # the rows left after each step, one block of steps for each program
+        rows = [r for r in rows if _number(r.get(y)) is not None]
         several = bool(group) and len({r.get(group) for r in rows}) > 1
         names = [f"{r.get(group)}: {r.get(x)}" if several else str(r.get(x)) for r in rows]
         counts = [float(r[y]) for r in rows]
@@ -424,12 +464,12 @@ def draw(figure: FigureData, fmt: str = "pdf") -> bytes:
     elif figure.chart in ("bar", "line", "scatter", "box"):
         series: dict[str, list[tuple[object, float]]] = defaultdict(list)
         for r in rows:
-            if r.get(y) is None:
+            if _number(r.get(y)) is None:
                 continue
             series[str(r.get(group)) if group else ""].append((r.get(x), float(r[y])))  # type: ignore[arg-type]
         cats = list(dict.fromkeys(str(r.get(x)) for r in rows))
         index = {c: i for i, c in enumerate(cats)}
-        kept = [r for r in rows if r.get(y) is not None]
+        kept = [r for r in rows if _number(r.get(y)) is not None]
         spread = _spread(kept, y) if figure.chart == "bar" and not group else None
         if spread is not None:
             # a mean with its spread, and how many records each group holds
@@ -492,14 +532,27 @@ def _spread(rows: list[dict], y: str) -> list[tuple[float, float]] | None:
     interval when they carry one, else one standard deviation; None when a row has neither."""
     out: list[tuple[float, float]] = []
     for r in rows:
-        point = float(r[y])
-        if r.get("ci_low") is not None and r.get("ci_high") is not None:
-            out.append((point - float(r["ci_low"]), float(r["ci_high"]) - point))
-        elif r.get("sd") is not None:
-            out.append((float(r["sd"]), float(r["sd"])))
+        point = _number(r.get(y))
+        low, high, sd = (_number(r.get(k)) for k in ("ci_low", "ci_high", "sd"))
+        if point is None:
+            return None
+        if low is not None and high is not None:
+            out.append((point - low, high - point))
+        elif sd is not None:
+            out.append((sd, sd))
         else:
             return None
     return out or None
+
+
+def _number(value: object) -> float | None:
+    """A cell as a number, or None when it is not one (a label, a missing value)."""
+    if isinstance(value, bool) or value is None:
+        return None
+    try:
+        return float(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return None
 
 
 def _metadata(fmt: str) -> dict[str, None]:

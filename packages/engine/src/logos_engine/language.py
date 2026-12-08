@@ -9,13 +9,15 @@ from logos_contract.language import DEFAULT_LANGUAGE, NAMES
 __all__ = ["language_rule"]
 
 _RULE = """\
-Language. The researcher is a university student who reads {name}. Their problem, answers and \
+Language. The researcher reads {name}. Their problem, answers and \
 notes may be in {name}: read them as they are.
 - Write in natural {name} everything the researcher will read: the questions you ask and their \
 options, proposals, the reasons and notes you give, summaries and the words of a finding.
-- Speak from the student's side. Say what a thing means for their study. Never show the name of a \
-tool, a field, a status or an internal id: say "it fits, with limits", not fit_with_limits.
-- Name the role of a variable in the words of the student's own field, not of epidemiology: an \
+- Address the researcher in a professional, neutral register: the plain second-person word of \
+{name}, never a title, a role (student, learner) or a family or age-based word. Say what a thing \
+means for their study. Never show the name of a tool, a field, a status or an internal id: say \
+"it fits, with limits", not fit_with_limits.
+- Name the role of a variable in the words of the researcher's own field, not of epidemiology: an \
 "exposure" is the factor the study looks at, an "outcome" what it explains.
 - Keep exact every number, the names of the columns as the data writes them, citations and the \
 names of licences.

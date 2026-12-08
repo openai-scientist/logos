@@ -211,6 +211,17 @@ class RunStore:
     def step_dir(self, step_key: str) -> Path:
         return self.path / "steps" / f"{self.step_keys.index(step_key) + 1:02d}-{step_key}"
 
+    def agent_state_path(self, step_key: str, name: str) -> Path:
+        safe = re.sub(r"[^A-Za-z0-9_.~-]", "_", name)
+        return self.step_dir(step_key) / f"agent-{safe}.json"
+
+    def load_step_state(self, step_key: str, name: str) -> dict[str, Any] | None:
+        try:
+            state = json.loads(self.agent_state_path(step_key, name).read_bytes())
+        except (OSError, ValueError):
+            return None
+        return state if isinstance(state, dict) else None
+
     def write_output(self, step_key: str, name: str, value: OutputValue) -> str:
         if not OUTPUT_NAME.match(name) or ".." in name or name == "manifest.json":
             raise ValueError(f"unsafe output name {name!r}")

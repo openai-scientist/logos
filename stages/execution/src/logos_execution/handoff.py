@@ -329,6 +329,7 @@ def build_bundle(ws: Workspace) -> EvidenceBundle:
         candidates=found,
         post_hoc=post_hoc,
         claim_acceptances=listing(ws, "claim_acceptances"),
+        claim_rejections=listing(ws, "claim_rejections"),
     )
     if (written := ws.get("interpretation")) is not None:
         # the reading the result package carries, checked against the same shape
@@ -358,6 +359,7 @@ def build_bundle(ws: Workspace) -> EvidenceBundle:
         reviews=review_notes(ws.get(REVIEW), plan.open_gaps),
         records=records,
         question=(case.get("problem") or {}).get("text") or None,
+        question_by=(case.get("problem") or {}).get("source"),
     )
     verdicts, step = settled_steps(bundle.verdicts, findings, plan.hypotheses)
     records = step_records(ws, records, findings)
@@ -586,7 +588,9 @@ def with_choice(wire: dict[str, Any], ws: Workspace) -> dict[str, Any]:
             "suggestion": "refine",
             "action": "send_back",
             "target_stage_key": "experiment_design",
-            "rule": "researcher_chose_findings",
+            "rule": "agent_proposed_findings"
+            if choice.get("by") == "agent"
+            else "researcher_chose_findings",
             "record_ids": [],
         }
         wire["chosen_findings"] = chosen
@@ -601,4 +605,4 @@ def build_results_md(ws: Workspace) -> str:
 
 def build_finding_md(ws: Workspace) -> str | None:
     """The finding of each hypothesis as one page a researcher reads (``report.finding_md``)."""
-    return finding_markdown(build_bundle(ws).model_dump(mode="json"), ws.ctx.language)
+    return finding_markdown(build_bundle(ws).model_dump(mode="json"), ws.ctx.language, plan_of(ws))

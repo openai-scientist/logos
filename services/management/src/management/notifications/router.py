@@ -22,6 +22,7 @@ from management.core.sessions import (
     require_origin,
 )
 from management.core.urls import api_prefix, avatar_url
+from management.datasets.models import Dataset
 from management.db.session import get_db
 from management.identity.models import User
 from management.notifications.notification_stream import notifications_changed
@@ -49,6 +50,11 @@ NotificationKind = Literal[
     "approval_requested",
     # A release of a project was shared with the recipient, who may not be a member.
     "release_shared",
+    # A dataset a Researcher added waits for a Project Manager (sent to the managers), and the
+    # manager's decision (sent to the uploader, with `note`).
+    "dataset_pending_approval",
+    "dataset_approved",
+    "dataset_rejected",
 ]
 NOT_FOUND = {404: {"model": ErrorResponse, "description": "The notification is not yours"}}
 KEEP_ALIVE_SECONDS = 15
@@ -62,6 +68,9 @@ class NotificationItem(BaseModel):
     project_id: str
     project_name: str
     run_id: str | None
+    dataset_id: str | None
+    dataset_name: str | None
+    note: str | None = Field(description="A Project Manager's note on a dataset decision.")
     actor_user_id: str | None
     actor_display_name: str | None
     actor_avatar_url: str | None
@@ -112,6 +121,7 @@ def _item(
     project_name: str,
     actor_name: str | None,
     actor_avatar_key: str | None,
+    dataset_name: str | None,
     prefix: str,
 ) -> NotificationItem:
     return NotificationItem(
@@ -120,6 +130,9 @@ def _item(
         project_id=str(notification.project_id),
         project_name=project_name,
         run_id=str(notification.run_id) if notification.run_id else None,
+        dataset_id=str(notification.dataset_id) if notification.dataset_id else None,
+        dataset_name=dataset_name,
+        note=notification.note,
         actor_user_id=str(notification.actor_user_id) if notification.actor_user_id else None,
         actor_display_name=actor_name,
         actor_avatar_url=avatar_url(prefix, notification.actor_user_id, actor_avatar_key),
@@ -131,9 +144,12 @@ def _item(
 def _with_names(*filters):
     actor = aliased(User)
     return (
-        select(Notification, Project.name, actor.display_name, actor.avatar_storage_key)
+        select(
+            Notification, Project.name, actor.display_name, actor.avatar_storage_key, Dataset.name
+        )
         .join(Project, Project.id == Notification.project_id)
         .outerjoin(actor, actor.id == Notification.actor_user_id)
+        .outerjoin(Dataset, Dataset.id == Notification.dataset_id)
         .where(*filters)
     )
 

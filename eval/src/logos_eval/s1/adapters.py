@@ -9,7 +9,8 @@ back into a report. ``dataset_paths`` maps the file names of one dataset of the 
 tokens and money of the run under ``run``. The adapter turns the system's words into item ids
 (``mapping``, one table for every system), so a change here is a change of the scorer.
 
-``logos`` is the platform (``api``), ``plain_agent`` the same model with only a code interpreter
+``logos`` is the platform (``api``), ``logos_checks`` the same without an agent turn (a control
+arm of the platform, not a baseline), ``plain_agent`` the same model with only a code interpreter
 (``plain``), ``library`` the plain library baseline: the alerts of ydata-profiling. ``fake`` is no
 system."""
 
@@ -81,6 +82,12 @@ def logos(
     return api.run_dataset(dataset_paths, connection)
 
 
+def logos_checks(
+    dataset_paths: dict[str, Path], answers: dict[str, Any], connection: dict[str, str]
+) -> dict[str, Any]:
+    return api.run_dataset(dataset_paths, connection, turn=False)
+
+
 def plain_agent(
     dataset_paths: dict[str, Path], answers: dict[str, Any], connection: dict[str, str]
 ) -> dict[str, Any]:
@@ -91,6 +98,7 @@ ADAPTERS: dict[str, Adapter] = {
     "fake": fake,
     "library": library,
     "logos": logos,
+    "logos_checks": logos_checks,
     "plain_agent": plain_agent,
 }
 
@@ -101,6 +109,9 @@ def prepare(
     """Refuse a run that cannot be honest, before it spends anything, and return the hashes of
     what the run depends on beside the scorer and the key."""
     hashes = {"mapping_sha256": mapping.mapping_hash()}
+    platform = system in ("logos", "logos_checks")
+    if platform and not {"url", "token"} <= connection.keys():
+        raise BenchError("set BENCH_PLATFORM_URL and BENCH_PLATFORM_TOKEN")
     if system not in ("logos", "plain_agent"):
         return hashes
     meter.prices()
@@ -109,10 +120,7 @@ def prepare(
         name = mapping.dataset_of([tables.basename(f) for f in paths]) or "unknown"
         person.verify(name, tables.documents(paths))
     hashes["script_sha256"] = person.script_hash()
-    if system == "logos":
-        if not {"url", "token"} <= connection.keys():
-            raise BenchError("set BENCH_PLATFORM_URL and BENCH_PLATFORM_TOKEN")
-    else:
+    if system == "plain_agent":
         if missing := [name for name in plain.SETTINGS if not os.environ.get(name)]:
             raise BenchError(f"set {', '.join(missing)}")
         hashes["prompt_sha256"] = plain.prompt_hash()

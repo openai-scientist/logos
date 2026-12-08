@@ -76,6 +76,7 @@ BASELINE = "library"
 MODEL_LINE = {
     "fake": "none (fake adapter: tests the scorer, not a bench result)",
     "library": "none (ydata-profiling, no model)",
+    "logos_checks": "none (the platform's checks, no agent turn)",
 }
 MUST_FIND_BAR = 0.8
 FALSE_ALARM_BAR = 0.1

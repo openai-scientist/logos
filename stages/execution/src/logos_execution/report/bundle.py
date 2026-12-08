@@ -7,6 +7,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from logos_analysis.registry.contract import version_of
+from logos_analysis.verdict import direction_of
 from logos_contract.handoff import (
     AnalysisPlan,
     ClaimAcceptance,
@@ -17,6 +18,8 @@ from logos_contract.handoff import (
     NextStepKind,
     content_hash,
 )
+
+from logos_execution.report.judge import metric_mismatch
 
 
 def _next_step(primary: Mapping[str, Any] | None) -> tuple[NextStepKind | None, str | None]:
@@ -158,14 +161,31 @@ def method_version_deviations(plan: AnalysisPlan) -> list[dict[str, Any]]:
 def _control_gaps(
     plan: AnalysisPlan, results: Mapping[str, Mapping[str, Any]]
 ) -> list[dict[str, Any]]:
-    """One gap for each negative control the plan names that has no estimate: the control was not
+    """One gap for each hypothesis whose plan names no negative control or one with no column, and
+    for each control the plan names that has no estimate: the control was not
     derived (no result), or its program was not computed. The grade does not read it: a result
     without a control is graded as one the plan never gave a control."""
     found = []
     for hypothesis in plan.hypotheses:
         hid = hypothesis["id"]
-        named = ((plan.robustness.get(hid) or {}).get("negative_control") or {}).get("variable")
+        planned = (plan.robustness.get(hid) or {}).get("negative_control")
+        named = (planned or {}).get("variable")
         if not named:
+            found.append(
+                {
+                    "kind": "negative_control_gap",
+                    "hypothesis_id": hid,
+                    "experiment_id": f"{hid}-negative-control",
+                    "variable": None,
+                    "reason": (
+                        "the plan names a negative control with no column"
+                        if planned
+                        else "the plan names no negative control"
+                    )
+                    + ", so nothing tested whether this association could come from a source "
+                    "other than the exposure",
+                }
+            )
             continue
         control = next(
             (
@@ -190,6 +210,54 @@ def _control_gaps(
                 "reason": why,
             }
         )
+    return found
+
+
+def _margin_sensitivity(
+    plan: AnalysisPlan, results: Mapping[str, Mapping[str, Any]]
+) -> list[dict[str, Any]]:
+    """For each hypothesis whose locked rule holds a range of smallest effects of interest, whether
+    the confirmatory interval's bound on the predicted side clears each locked point. Only the
+    points the plan holds are read, and the verdict is not changed by them."""
+    found = []
+    for hypothesis in plan.hypotheses:
+        rule = hypothesis.get("decision_rule") or {}
+        points = [p for p in rule.get("sesoi_range") or [] if isinstance(p, Mapping)]
+        estimate = (results.get(hypothesis["program"]["experiment_id"]) or {}).get("estimate")
+        if not points or not estimate or metric_mismatch(estimate, rule):
+            continue
+        direction = direction_of(rule)
+        low, high = estimate["ci_low"], estimate["ci_high"]
+        rows = []
+        for point in points:
+            value = point.get("value")
+            if not isinstance(value, int | float):
+                continue
+            if direction == ">0":
+                clears, bound = low > value, low
+            elif direction == "<0":
+                clears, bound = high < -value, high
+            else:
+                clears, bound = (low > value or high < -value), (low if low > 0 else high)
+            rows.append(
+                {
+                    "id": point.get("id"),
+                    "value": value,
+                    "kind": point.get("kind"),
+                    "source": point.get("source"),
+                    "bound": bound,
+                    "clears": clears,
+                }
+            )
+        if rows:
+            found.append(
+                {
+                    "kind": "margin_sensitivity",
+                    "hypothesis_id": hypothesis["id"],
+                    "direction": direction or None,
+                    "points": rows,
+                }
+            )
     return found
 
 
@@ -351,6 +419,7 @@ def build_bundle(
     post_hoc: Sequence[Mapping[str, Any]] = (),
     screen: Mapping[str, Any] | None = None,
     claim_acceptances: Sequence[Mapping[str, Any]] = (),
+    claim_rejections: Sequence[Mapping[str, Any]] = (),
 ) -> EvidenceBundle:
     """Fill every field of the bundle.
 
@@ -398,6 +467,7 @@ def build_bundle(
         robustness=[
             *_robustness(verdicts, results, main_ids, evalues, dry_runs, post_hoc),
             *_control_gaps(plan, results),
+            *_margin_sensitivity(plan, results),
             *_second_path_gaps(results),
             *_plan_gaps(plan),
         ],
@@ -410,4 +480,5 @@ def build_bundle(
         envelope_log=[dict(entry) for entry in envelope_log],
         next_step=next_step,
         claim_acceptances=[ClaimAcceptance(**a) for a in claim_acceptances],
+        claim_rejections=[ClaimAcceptance(**a) for a in claim_rejections],
     )

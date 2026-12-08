@@ -660,7 +660,12 @@ def diagnose(
         **({} if repeated is None else {"repeated_units": repeated}),
         "fit_seconds": fit_seconds,
         "big_n": big_n,
-        "golden": golden(program, card, golden_frame, golden_seed),
+        # a reader of the plan (the review, the PI) must not take this estimate for one on the data
+        "golden": {
+            **golden(program, card, golden_frame, golden_seed),
+            "drawn_on": "a synthetic twin in which the outcome has no relation with any column: "
+            "a reproducibility digest of the program, not a result on any rows of the data",
+        },
         "seconds": time.monotonic() - started,
         "stopped_by_time_cap": capped,
     }

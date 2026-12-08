@@ -35,6 +35,12 @@ class Researcher:
         pass
 
     def ask(self, question, options, recommended, why, **kwargs) -> Answer:
+        # The engine's own bound on a question's options (``RunContext.ask_async``).
+        ids = [o.id for o in options]
+        if not 2 <= len(ids) <= 3 or len(set(ids)) != len(ids) or "other" in ids:
+            raise ValueError(f"options out of the engine's bound: {ids}")
+        if recommended not in ids:
+            raise ValueError("recommended must be the id of one of the options")
         self.asked.append(question)
         return answered(
             self, option_id=options[0].id, label=options[0].label, text="", by="researcher"
@@ -84,3 +90,15 @@ def test_a_number_the_agent_writes_must_be_in_a_record_it_names(question, eviden
     assert bool(ctx.asked) is asked
     assert ("error" in result) is (not asked)
     assert bool(ws.get(AGENT_QUESTIONS)) is asked
+
+
+def test_an_open_question_reaches_the_researcher_with_two_answers():
+    ctx = Researcher()
+    ws = Workspace(ctx)  # type: ignore[arg-type]
+    ws.put("profile", {"rows": 649}, Actor.code)
+    tool = question_tool(["toy_tool"], {ACTION.name: ACTION}, ACTION.name).tool
+    args = {**_args("Do the 649 rows all describe adults?", ["profile"]), "options": []}
+    args["recommended"] = ""
+    with bound_workspace(ws):
+        result = tool.run(ctx, tool.args(**args))
+    assert "error" not in result and len(ctx.asked) == 1

@@ -6,6 +6,9 @@ from logos_contract import (
     HYPOTHESIS_HYPOTHESES,
     STAGE_STORY,
 )
+from logos_contract.artifacts.writing_bank import (  # noqa: F401
+    PLATFORM_WRITING_BANK_FRAME as BANK_FRAME,
+)
 from logos_contract.handoff import (
     HANDOFF_SCHEMAS,
     AnalysisPlan,

@@ -18,6 +18,8 @@ from logos_tables.profiling import is_id_name
 from logos_tables.quality import copy_classes
 
 EXPLORATION, CONFIRMATION, RESERVE = 0, 1, 2
+COPY_RULE = "identity"  # rows draw together only as exact duplicates; stored in every new split
+LEGACY_COPY_RULE = "pattern"  # a split that names no rule was drawn with a shared pattern
 PART_NAMES = {EXPLORATION: "exploration", CONFIRMATION: "confirmation", RESERVE: "reserve"}
 
 
@@ -67,31 +69,35 @@ def unit_numbers(units: pd.Series) -> tuple[np.ndarray, int]:
     return numbers, count
 
 
-def copy_skip(
-    frame: pd.DataFrame, units: pd.Series | None, outcomes: Sequence[str] = ()
+_last_classes: tuple[weakref.ref[pd.DataFrame], tuple[str, ...], np.ndarray | None] | None = None
+
+
+def _legacy_skip(
+    frame: pd.DataFrame, units: pd.Series | None, outcomes: Sequence[str]
 ) -> list[str]:
-    """The columns that take no part in telling a copy from another row: row identifiers, the
-    unit column (a copy entered under a fresh unit is still a copy) and the outcomes (the split
-    must not depend on an outcome's values)."""
+    """The columns the legacy rule left out of telling a copy: row identifiers, the unit column
+    and the outcomes."""
     skip = [str(c) for c in frame.columns if is_id_name(str(c))]
     if units is not None and units.name is not None:
         skip.append(str(units.name))
     return [*skip, *outcomes]
 
 
-_last_classes: tuple[weakref.ref[pd.DataFrame], tuple[str, ...], np.ndarray | None] | None = None
-
-
-def _classes_of(frame: pd.DataFrame, skip: list[str]) -> np.ndarray | None:
-    """``copy_classes`` of ``frame``, kept for the last table asked, so that the several split
-    calls on one table check its copies once. A table is not changed between split calls."""
+def _classes_of(
+    frame: pd.DataFrame, outcomes: Sequence[str], units: pd.Series | None, copy_rule: str
+) -> np.ndarray | None:
+    """The copy classes of ``frame`` under ``copy_rule`` (the split must not depend on an
+    outcome's values, so the outcomes are left out), kept for the last table asked, so that the
+    several split calls on one table check its copies once. A table is not changed between split
+    calls. The legacy rule exists only to rebuild a split stored before the identity rule."""
     global _last_classes
-    key = tuple(skip)
+    legacy = copy_rule == LEGACY_COPY_RULE
+    key = tuple(_legacy_skip(frame, units, outcomes) if legacy else outcomes)
     last = _last_classes
-    if last is not None and last[0]() is frame and last[1] == key:
+    if last is not None and last[0]() is frame and last[1] == (copy_rule, *key):
         return last[2]
-    classes = copy_classes(frame, skip)
-    _last_classes = (weakref.ref(frame), key, classes)
+    classes = copy_classes(frame, key, keep_unique=not legacy)
+    _last_classes = (weakref.ref(frame), (copy_rule, *key), classes)
     return classes
 
 
@@ -100,11 +106,14 @@ def draw_numbers(
     units: pd.Series | None = None,
     frame: pd.DataFrame | None = None,
     outcomes: Sequence[str] = (),
+    copy_rule: str = COPY_RULE,
 ) -> tuple[np.ndarray, int]:
     """The draw of each row as a number and the count of numbers. A row is its own draw, and the
     rows of a unit share one (``unit_numbers``). With ``frame`` (the table, to tell copies) rows
-    that repeat each other above chance in every column but ``outcomes`` also share a draw, and so
-    do the units they sit in. A table with no unit and no copy numbers its rows in order."""
+    that are exact duplicates of each other in every column but ``outcomes`` (the row id and the
+    unit column included) also share a draw, and so do the units they sit in. A shared pattern of
+    covariates under distinct ids is not a copy. A table with no unit and no copy numbers its rows
+    in order. ``copy_rule`` is the rule the split was stored with."""
     if units is not None and len(units) != n_rows:
         raise ValueError("the unit column and the table differ in length")
     if frame is not None and len(frame) != n_rows:
@@ -112,7 +121,7 @@ def draw_numbers(
     numbers, count = unit_numbers(units) if units is not None else (np.arange(n_rows), n_rows)
     if frame is None:
         return numbers, count
-    classes = _classes_of(frame, copy_skip(frame, units, outcomes))
+    classes = _classes_of(frame, outcomes, units, copy_rule)
     if classes is None:
         return numbers, count
     lowest = pd.Series(numbers).groupby(classes).transform("min").to_numpy()
@@ -142,7 +151,7 @@ def exploration_mask(
         raise ValueError("a split by unit needs the unit column of every row")
     if split.method != "by_unit":
         units = None
-    numbers, count = draw_numbers(n_rows, units, frame)
+    numbers, count = draw_numbers(n_rows, units, frame, (), split.copy_rule or LEGACY_COPY_RULE)
     return (np.random.default_rng(split.seed).random(count) < split.exploration_fraction)[numbers]
 
 
@@ -164,6 +173,7 @@ def make_split(
     draft = Split(
         method="random_rows" if unit is None else "by_unit",
         unit_column=None if unit is None else str(unit.name),
+        copy_rule=COPY_RULE,
         seed=split_seed(sha256),
         exploration_fraction=options.exploration_fraction,
         n_exploration=0,
@@ -207,6 +217,7 @@ def split_labels(
     units: pd.Series | None = None,
     frame: pd.DataFrame | None = None,
     outcomes: Sequence[str] = (),
+    copy_rule: str = COPY_RULE,
 ) -> np.ndarray:
     """A part label per row. With no ``outcomes``, the exploration rows are those of
     ``exploration_mask``. With ``units`` (the unit column of every row) each unit is drawn once and
@@ -215,8 +226,13 @@ def split_labels(
     seed = split_seed(seed_sha256)
     if units is None and frame is None:
         return _part_draw(n_rows, seed, fractions)
-    numbers, count = draw_numbers(n_rows, units, frame, outcomes)
+    numbers, count = draw_numbers(n_rows, units, frame, outcomes, copy_rule)
     return _part_draw(count, seed, fractions)[numbers]
+
+
+def split_copy_rule(split: Mapping[str, Any]) -> str:
+    """The rule that drew a stored split: the one it names, the legacy rule when it names none."""
+    return str(split.get("copy_rule") or LEGACY_COPY_RULE)
 
 
 def snapshot_unit(split: Mapping[str, Any]) -> str | None:
@@ -238,6 +254,7 @@ def snapshot_labels(frame: pd.DataFrame, split: Mapping[str, Any], sha256: str) 
         frame[unit] if unit else None,
         frame,
         split.get("outcomes") or [],
+        split_copy_rule(split),
     )
 
 
@@ -246,6 +263,7 @@ def parts_shared(
     units: pd.Series | None = None,
     frame: pd.DataFrame | None = None,
     outcomes: Sequence[str] = (),
+    copy_rule: str = COPY_RULE,
 ) -> dict[str, int]:
     """How many units and how many sets of copies have rows in more than one part of ``labels``.
     Both are 0 for a split made by ``split_labels`` with the same ``units``, ``frame`` and
@@ -256,7 +274,7 @@ def parts_shared(
         numbers, _ = unit_numbers(units)
         crossing["units"] = int((parts.groupby(numbers).nunique() > 1).sum())
     if frame is not None:
-        classes = _classes_of(frame, copy_skip(frame, units, outcomes))
+        classes = _classes_of(frame, outcomes, units, copy_rule)
         if classes is not None:
             crossing["copies"] = int((parts.groupby(classes).nunique() > 1).sum())
     return crossing

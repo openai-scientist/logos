@@ -248,7 +248,10 @@ def _decisions(objects: Mapping[str, Any], open_seal: bool = False) -> list[dict
                     ),
                 }
             )
-    for item in as_list(bundle.get("claim_acceptances")):
+    for item in [
+        *as_list(bundle.get("claim_rejections")),
+        *as_list(bundle.get("claim_acceptances")),
+    ]:
         found.append(
             {
                 "kind": "claim_acceptance",

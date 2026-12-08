@@ -7,8 +7,8 @@ code may stand for the exposure) had no way to reach them: the agent could only 
 ask_researcher it writes the decision, the options and what each changes, and why only the
 researcher can answer. Code adds what the released rows show (labels and counts from a release,
 never a number the agent typed), checks the question against the frame of every question, puts it
-through the gate and the permission policy, and counts it against the questions an agent may ask
-in a step. The answer is recorded as the researcher's, or as not theirs when nobody answered; the
+through the gate and the permission policy. The answer is recorded as the researcher's, or as
+not theirs when nobody answered; the
 agent acts on it with its tools, and the lock question shows the question and the answer.
 
 keep_design records "considered, kept, because": the part of a hypothesis's design the agent
@@ -33,7 +33,6 @@ from logos_engine.harness import (
 )
 from logos_engine.harness.permissions import policy_for
 from logos_engine.harness.tool_rules import ToolRule, accepted, describe, observation, violations
-from logos_engine.spec import EngineBaseSettings
 from pydantic import BaseModel, Field
 
 from logos_experiment_design.tools.common import ask_researcher, refuse, unknown_hypothesis
@@ -43,8 +42,6 @@ from logos_experiment_design.workspace import number_free, put, shown_levels
 OWN_QUESTIONS = "own_questions"
 #: The parts of a design the agent weighed and kept as code built them: a list of dicts.
 CONSIDERED = "considered_kept"
-#: The questions an agent may ask in a step when the settings give none: the engine's default.
-ASK_LIMIT = EngineBaseSettings.model_fields["ask_limit"].default
 #: The tool puts the question itself, through the frame and the gate, so the action passes the
 #: pipeline without a question of its own: a second one would ask the same thing twice.
 ASK_RESEARCHER = ActionType(name="experiment_design.ask_researcher", group=ActionGroup.read_compute)
@@ -69,7 +66,11 @@ class OwnQuestionArgs(BaseModel):
         min_length=20,
         description="Why only the researcher can answer it and no tool or object of the plan can.",
     )
-    options: list[OwnOption] = Field(description="Two or three answers; the run adds one to type.")
+    options: list[OwnOption] = Field(
+        min_length=2,
+        max_length=3,
+        description="Two or three answers; the run adds one to type.",
+    )
     recommended: str = Field(description="The id of the option you would pick; it is shown first.")
     released: list[str] = Field(
         default_factory=list,
@@ -83,7 +84,6 @@ class OwnQuestionArgs(BaseModel):
 class _Asked:
     ws: Workspace
     args: OwnQuestionArgs
-    limit: int
 
 
 def _words(args: OwnQuestionArgs) -> list[str]:
@@ -106,13 +106,6 @@ def _released(subject: _Asked) -> str | None:
     return f"no release shows the levels of {', '.join(missing)}" if missing else None
 
 
-def _room(subject: _Asked) -> str | None:
-    put_already = len(subject.ws.get(OWN_QUESTIONS) or [])
-    if put_already >= subject.limit:
-        return f"the questions of your own this stage allows are spent ({put_already} put)"
-    return None
-
-
 def _known(subject: Any) -> str | None:
     hid = subject.args.hypothesis_id
     return unknown_hypothesis(subject.ws, hid) if hid else None
@@ -131,13 +124,7 @@ RELEASED = ToolRule(
     _released,
     "call show_levels with the column first",
 )
-ROOM = ToolRule(
-    "The stage has a question of your own left (the setting ask_limit).",
-    _room,
-    "decide with your tools, record what you weighed with keep_design, and say in the lock "
-    "explanation what the researcher should decide",
-)
-ASK_RULES = [KNOWN, NO_DIGIT, RELEASED, ROOM]
+ASK_RULES = [KNOWN, NO_DIGIT, RELEASED]
 
 
 def _shown(ws: Workspace, columns: list[str]) -> list[str]:
@@ -190,8 +177,7 @@ def _record(ws: Workspace, entry: dict[str, Any], answer: Any | None) -> None:
 
 def _ask(ctx: RunContext, args: OwnQuestionArgs) -> dict[str, Any]:
     ws = current_workspace()
-    limit = int(getattr(ctx.settings, "ask_limit", ASK_LIMIT))
-    if found := violations(ASK_RULES, _Asked(ws, args, limit)):
+    if found := violations(ASK_RULES, _Asked(ws, args)):
         return observation(found)
     entry: dict[str, Any] = {
         "header": args.header.strip(),
@@ -209,7 +195,7 @@ def _ask(ctx: RunContext, args: OwnQuestionArgs) -> dict[str, Any]:
         )
     key = f"{OWN_QUESTIONS}:{len(ws.get(OWN_QUESTIONS) or []) + 1}"
     try:
-        said = ask_researcher(ctx, key, lambda ws: own_ask(ws, args), counted=True)
+        said = ask_researcher(ctx, key, lambda ws: own_ask(ws, args), agent_written=True)
     except QuestionRefused as exc:
         return refuse(str(exc))
     by_researcher = said.by == "researcher"
@@ -302,7 +288,7 @@ def own_question_lines(ws: Workspace) -> list[str]:
             typed = f" ({e['answer']['text']})" if e["answer"]["text"] else ""
             said = f"you answered: {e['answer']['label']}{typed}"
         elif e["status"] == "researcher_away":
-            said = "not asked, because you were away; the agent decided"
+            said = "unanswered because you were away"
         else:
             said = f"nobody answered; the run applied the agent's suggestion {e['answer']['label']}"
         lines.append(f"{about}{e['header']}: {e['decision']} {said[0].upper()}{said[1:]}.")
@@ -330,7 +316,7 @@ def own_question_tools() -> list[HarnessTool]:
                     "what each changes, the one you would pick, and why only the researcher can "
                     "answer; name the columns whose released counts they should see. Code checks "
                     "the question, adds those counts and asks it; the answer comes back and the "
-                    "lock question shows both. A stage has few such questions: ask what changes "
+                    "lock question shows both. Ask what changes "
                     "the design.",
                     ASK_RULES,
                 ),

@@ -28,7 +28,7 @@ async def test_an_auto_run_from_a_snapshot_reads_each_locked_claim_against_the_m
     try:
         files = await _published(h, await _create_with_frame(h, "pt.neurips.empirical"))
         read = json.loads(files["BankClaims.json"][1])
-        assert read["release"] == "2026.11.11" and read["discipline"] == "computer-science"
+        assert read["release"] == "2026.11.13" and read["discipline"] == "computer-science"
         assert [d["design"] for d in read["designs"]] == ["rd.benchmark-evaluation"]
         by = {c["statement_id"]: c for c in read["claims"]}
         assert read["open"] == [], read["open"]
@@ -48,7 +48,7 @@ async def test_an_auto_run_from_a_snapshot_reads_each_locked_claim_against_the_m
             assert {m["decided_by"] for m in proposed} <= {"agent"}
         assert "stage:bank_claims" in script.calls
         view = files["ClaimsToLock.md"][1].decode()
-        assert "## Writing Bank: claim strength (release 2026.11.11" in view
+        assert "## Writing Bank: claim strength (release 2026.11.13" in view
         assert "Advice:" in view
         # The plan's convergence checks: nothing blocks this run's plan, and what logos's
         # decisions settle is told with why (Q-B16, Q-B18).
@@ -156,7 +156,7 @@ async def test_each_sentence_the_model_wrote_carries_its_bank_trace(tmp_path):
     try:
         files = await _published(h, await _create_with_frame(h, "pt.nature.empirical"))
         trace = json.loads(files["BankTrace.json"][1])
-        assert trace["release"] == "2026.11.11" and trace["bank_commit"]
+        assert trace["release"] == "2026.11.13" and trace["bank_commit"]
         assert trace["paper_rules"] and trace["section_rules"]
         model = [t for t in trace["sentences"] if t["source"] == "model"]
         assert model and trace["untraced"] == []
@@ -166,9 +166,54 @@ async def test_each_sentence_the_model_wrote_carries_its_bank_trace(tmp_path):
         assert carried and all(c["claim_type"]["value"] for c in carried)
         # Each section's writer was given its bank steps, and the paper's rules once.
         tasks = [t for t in script.tasks if t["kind"] == "section"]
-        assert tasks and all(t["bank"]["release"] == "2026.11.11" for t in tasks)
+        assert tasks and all(t["bank"]["release"] == "2026.11.13" for t in tasks)
         assert all(t["bank_paper"]["rules"] for t in tasks)
         fronts = [t for t in script.tasks if t["kind"] == "front"]
         assert fronts and all(t["bank_front"]["abstract"] for t in fronts)
+    finally:
+        await h.stop()
+
+
+async def test_the_plan_chooses_the_venues_steps_and_the_trace_keeps_every_step(tmp_path):
+    script = Script()
+    h = await _start(tmp_path, script)
+    try:
+        files = await _published(h, await _create_with_frame(h, "pt.ieee-access.empirical"))
+        trace = json.loads(files["BankTrace.json"][1])
+        # Each planner was given the venue's steps of its section, with what the genre expects.
+        plans = [t for t in script.tasks if t["kind"] == "contracts" and t.get("venue_steps")]
+        assert plans and all(v["expectation"] for t in plans for v in t["venue_steps"])
+        # Every step that is not obligatory has a choice and a reason, kept with the trace.
+        assert trace["step_plan"]
+        for sid, choices in trace["step_plan"].items():
+            asked = next(t for t in plans if t["section"]["section_id"] == sid)["venue_steps"]
+            open_steps = {v["step"] for v in asked if v["expectation"] != "obligatory"}
+            assert {c["step"] for c in choices} == open_steps
+            assert all(c["reason"] for c in choices)
+        # The sentences code writes do the steps of their move.
+        record = [t for t in trace["sentences"] if t["source"] == "record"]
+        assert record and all(t["steps"] for t in record if t["section"] == "methods")
+        # The abstract is written along the venue's moves, one step per sentence.
+        fronts = [t for t in script.tasks if t["kind"] == "front"]
+        assert fronts and all(t["abstract_moves"] for t in fronts)
+        assert trace["abstract"] and all(a["step"] for a in trace["abstract"])
+    finally:
+        await h.stop()
+
+
+async def test_a_threat_that_applies_with_no_check_is_a_limitation_and_the_critics_read_it(
+    tmp_path,
+):
+    script = Script(threats_apply=("vt.confounding",))
+    h = await _start(tmp_path, script)
+    try:
+        files = await _published(h, await _create_with_frame(h, "pt.ieee-access.empirical"))
+        reads = [t for t in script.tasks if t["kind"] == "threat_read"]
+        assert reads and any(x["id"] == "vt.confounding" for x in reads[0]["threats"])
+        registry = json.loads(files["StatementRegistry.json"][1])["statements"]
+        assert "LIM-threat-confounding" in {s["statement_id"] for s in registry}
+        critics = [t for t in script.tasks if t.get("threats") and t["kind"] != "threat_read"]
+        given = [x for t in critics for x in t["threats"] if x.get("threat") == "vt.confounding"]
+        assert given and given[0]["applies"] == "yes"
     finally:
         await h.stop()

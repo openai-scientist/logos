@@ -7,6 +7,7 @@ failed check of the sentences is retried once, then kept as a finding."""
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 from typing import Any
@@ -21,9 +22,18 @@ from logos_engine.harness import Actor, HarnessTool, Workspace, current_workspac
 from logos_engine.harness.actions import MAX_REFUSALS
 from logos_engine.harness.checkpoint import render
 from logos_engine.harness.permissions import policy_for
+from logos_engine.harness.questions import owed
 from pydantic import BaseModel, Field
 
-from logos_hypothesis import earlier, gaps, hypotheses, ledger, snapshot_view, time_order
+from logos_hypothesis import (
+    earlier,
+    gaps,
+    hypotheses,
+    ledger,
+    live_events,
+    snapshot_view,
+    time_order,
+)
 from logos_hypothesis.checkpoints import CHECKPOINTS
 from logos_hypothesis.evidence.models import Protocol
 from logos_hypothesis.framing import RULE, frame, nonce_for
@@ -42,10 +52,7 @@ _OPTIONS = [
 _ASKED = AskOption(id=QUESTION, label="Work on every gap my question asks about")
 #: Offered, and recommended, when the agent proposed the gaps.
 _PROPOSED = AskOption(id=PROPOSAL, label="Work on the gaps the agent proposes")
-_WHY = (
-    "The gaps are ranked by code. The hypotheses are proposed only for the gaps you choose; the "
-    "run never waits for a choice."
-)
+_WHY = "The gaps are ranked by code. The hypotheses are proposed only for the gaps you choose."
 #: The most gaps the question lists; the rest are counted.
 _SHOWN = 12
 #: The most cards and records the model reads for one gap, and the most column names.
@@ -79,13 +86,15 @@ _REASON_CHARS = 400
 class ProposeArgs(BaseModel):
     ids: list[str] = Field(
         default_factory=list,
-        description="The ids of the gaps you propose, from the ranked gaps. May be "
+        description="The ids of the gaps you propose, from the ranked gaps of the object "
+        "gap_candidates (its ranked list, G1 first). May be "
         "empty only when every gap is kept whatever you say (the student's own claim).",
     )
     reason: str = Field(
         "",
         description="Why these gaps, in plain sentences with no number: what each would add that "
-        "the others would not, and what the table can answer.",
+        f"the others would not, and what the table can answer. At most {_REASON_CHARS} "
+        "characters: a longer reason is sent back.",
     )
 
 
@@ -300,6 +309,16 @@ async def _decide(
         # and the researcher can still name it with the ids
         options = [_PROPOSED, *(o for o in options if not (asked and o.id == TOP))]
         recommended, default = PROPOSAL, list(proposal[0])
+    if owed(ctx) and ws is not None:
+        # nothing here is a fact only the researcher knows or one of their own decisions: the
+        # agent's proposal stands as the agent's, with its reason, and they can change it in the
+        # note at the end of the stage or by naming the gaps they want
+        ws.note_decided(
+            f"Gaps chosen: {', '.join(default)}"
+            + (f", because {proposal[1]}" if proposal and proposal[1] else "")
+            + ". To change them, name the gaps you want in your note."
+        )
+        return default, False, "code"
     if policy_for(ctx.request).presence is Presence.away:
         ctx.assume(
             "Which gaps does the researcher choose?",
@@ -359,7 +378,9 @@ def _typed_ids(text: str, ranked: list[dict[str, Any]]) -> list[str]:
 def _task(ws: Workspace, gap: dict[str, Any], nonce: str) -> dict[str, Any]:
     protocol = Protocol.model_validate(ws.get("protocol"))
     titles = {r["record_id"]: r["title"] for r in ws.get("records") or []}
-    members = [c for c in ws.get("cards") or [] if c["card_id"] in gap["card_ids"]]
+    pair_cards = set(gap["card_ids"])
+    concept_only = set(gap.get("concept_only_card_ids") or [])
+    members = [c for c in ws.get("cards") or [] if c["card_id"] in (pair_cards | concept_only)]
     concepts = [
         *(c for c in protocol.exposures if c.key == gap["exposure"]),
         *(c for c in protocol.outcomes if c.key == gap["outcome"]),
@@ -378,6 +399,7 @@ def _task(ws: Workspace, gap: dict[str, Any], nonce: str) -> dict[str, Any]:
         "cards": [
             {
                 "card_id": c["card_id"],
+                "placement": "column_pair" if c["card_id"] in pair_cards else "concept_pair",
                 "title": frame(titles.get(c["record_id"], ""), nonce),
                 "effects": [
                     {k: e.get(k) for k in ("exposure", "outcome", "direction", "value", "measure")}
@@ -413,7 +435,7 @@ def _task(ws: Workspace, gap: dict[str, Any], nonce: str) -> dict[str, Any]:
 async def _explain(ctx: RunContext, ws: Workspace, gap: dict[str, Any]) -> dict[str, Any]:
     """The six sentences of one gap and the findings of their checks: four from code, two from one
     model call. A check that still fails after one retry stays as a finding."""
-    card_ids = list(gap["card_ids"])
+    card_ids = [*gap["card_ids"], *(gap.get("concept_only_card_ids") or [])]
     built = gaps.built_sentences(gap)
 
     def sentence_problems(answer: _Anatomy) -> list[str]:
@@ -475,6 +497,7 @@ async def _choose(ctx: RunContext, args: ProposeArgs) -> dict[str, Any]:
     ws = current_workspace()
     found = gaps.candidates(ws, _student_cell(ws), _student_columns(ws))
     ws.put(gaps.CANDIDATES, found, Actor.code)
+    live_events.emit_gaps(ctx, ws, found)
     ranked = found["ranked"]
     chosen = ws.get(gaps.SELECTED)
     on_map = {(c["exposure"], c["outcome"]) for c in found["ranked"]}
@@ -506,11 +529,12 @@ async def _choose(ctx: RunContext, args: ProposeArgs) -> dict[str, Any]:
         )
         with under_answer(given[-1].ref("gaps") if theirs else ""):
             ledger.record_gaps(ws, chosen)
-    for gap in ranked:
-        explained = {a["gap_id"] for a in ws.get(gaps.ANATOMY) or []}
-        if gap["id"] in chosen["ids"] and gap["id"] not in explained:
-            record = await _explain(ctx, ws, gap)
-            ws.put(gaps.ANATOMY, [*(ws.get(gaps.ANATOMY) or []), record], Actor.agent)
+    # the explanations of the chosen gaps do not depend on one another: one model call each, side
+    # by side, stored in the order of the ranking
+    explained = {a["gap_id"] for a in ws.get(gaps.ANATOMY) or []}
+    todo = [g for g in ranked if g["id"] in chosen["ids"] and g["id"] not in explained]
+    for record in await asyncio.gather(*(_explain(ctx, ws, gap) for gap in todo)):
+        ws.put(gaps.ANATOMY, [*(ws.get(gaps.ANATOMY) or []), record], Actor.agent)
     return {"ids": chosen["ids"], "confirmed": chosen["confirmed"]}
 
 
@@ -568,12 +592,12 @@ def gap_tools() -> list[HarnessTool]:
         HarnessTool(
             Tool(
                 TOOL,
-                "Propose the gaps to work on, with the reason: ids from the ranked gaps and a "
-                "plain reason with no number. The "
+                "Propose the gaps to work on, with the reason: ids from the ranked gaps (the "
+                "object gap_candidates) and a plain reason with no number. The "
                 "researcher is asked and may keep your proposal, change it or send other ids; "
                 "when they do not answer, your proposal stands. Then each chosen gap is "
-                "explained in six sentences. The gap of the student's own claim is always "
-                "included.",
+                "explained in six sentences (the object gap_anatomy). The gap of the student's "
+                "own claim is always included.",
                 ProposeArgs,
                 _propose,
                 mutates=True,

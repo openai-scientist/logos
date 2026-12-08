@@ -21,6 +21,7 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
+from logos_contract.disclosure import zero_count_shown
 from pydantic import BaseModel, Field
 
 from logos_tables.harmonise import is_numeric, numbers_of
@@ -48,6 +49,9 @@ class _Blind(BaseModel):
 
 class _Columns(_Blind):
     columns: list[str]
+    # a univariate count names no outcome when the question maps none (a gap): the rows are those
+    # of the run's split, whose mask the caller may pin by its digest
+    outcomes: list[str] = []
 
 
 class _Sparsity(_Columns):
@@ -58,6 +62,7 @@ class _Arms(_Blind):
     exposure: str
     covariates: list[str] = []
     max_levels: int = Field(20, ge=2)  # most levels of a categorical exposure or covariate
+    outcomes: list[str] = []  # none while the question maps no outcome
 
 
 class _MissingBy(_Blind):
@@ -65,6 +70,7 @@ class _MissingBy(_Blind):
     columns: list[str]  # read only through their empty cells, so they may be outcomes
     by: list[str] = []  # covariates whose levels (or thirds, for numbers) group the rows
     max_levels: int = Field(20, ge=2)
+    outcomes: list[str] = []  # none while the question maps no outcome
 
 
 class _Reliability(_Blind):
@@ -149,7 +155,14 @@ def marginals(frame: pd.DataFrame, args: dict[str, Any]) -> Answer:
                 shown = {**number_statistics(numbers), "p1": low, "p99": high}
                 stats = {k: None if v is None else _signed(v) for k, v in shown.items()}
             whole = bool(len(numbers)) and bool((numbers == np.round(numbers)).all())
-            entry |= {"kind": "numeric", "statistics": stats, "integer": whole}
+            zeros = zero_count_shown(int((numbers == 0).sum()), len(numbers), a.min_cell)
+            entry |= {
+                "kind": "numeric",
+                "statistics": stats,
+                "integer": whole,
+                "n_zero": zeros,
+                "distinct": int(numbers.nunique()),
+            }
         else:
             counts = _texts(filled).value_counts()
             shown = {str(k): int(n) for k, n in counts.items() if n >= a.min_cell}

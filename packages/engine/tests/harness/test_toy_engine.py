@@ -1,8 +1,15 @@
 import json
 from dataclasses import replace
 
-from logos_engine import BudgetExhausted, StageCapReached
+import pytest
+from logos_contract.actions import ActionGroup, ActionType
+
+from logos_engine import BudgetExhausted, StageCapReached, Tool
 from logos_engine.harness import (
+    CheckResult,
+    ContractItem,
+    ContractOutcome,
+    HarnessTool,
     Reviewer,
     no_fix,
     object_guard,
@@ -11,13 +18,16 @@ from logos_engine.harness import (
 from logos_engine.testing import EngineHarness, FakeLLMFactory, tool_reply
 
 from .toy_engine import (
+    FINISH,
     GOOD_REPLIES,
     PINNED_REPLIES,
+    SELECT_SET,
     STUBBORN_REPLIES,
     TOY,
     TOY_REVIEW_LEFT_OPEN,
     TOY_WITH_PINNED,
     TOY_WITH_REVIEW,
+    SelectArgs,
     _verify,
     published,
     review_complete,
@@ -82,6 +92,9 @@ async def test_a_reviewer_with_no_answer_is_a_gap_not_a_clean_review(tmp_path):
         await h.wait_delivered(run)
         gaps, body = published(h)
         complete = review_complete(h)
+        (review,) = h.platform.of_type("review.completed")
+        assert review.payload["passed"] is False
+        assert review.payload["error"]
     assert body == {"greeting": "Hello world"}
     [gap] = gaps
     assert gap.startswith("review by the Skeptic not done: ") and "scripted" not in gap
@@ -127,7 +140,74 @@ async def _fix_that_stops(ctx, ws, findings):
     raise StageCapReached("the stage token cap")
 
 
-async def test_a_stage_cap_reached_in_the_work_step_still_writes_the_handoff_and_a_gap(tmp_path):
+def _reserved_work():
+    batch = ActionType(name="toy.review_batch", group=ActionGroup.read_compute)
+
+    def review_batch(ctx, _args):
+        ctx.llm().complete("screen a batch")
+        return {"screened": 1}
+
+    choice = replace(TOY.contract[0], reserve=lambda _ctx: (0, 2_000))
+    return replace(
+        TOY_WITH_PINNED,
+        contract=[
+            ContractItem("screen", "screen", lambda _ws: CheckResult(False), outcome="review"),
+            ContractItem("map", "map", lambda _ws: CheckResult(False), outcome="review"),
+            choice,
+            ContractItem("claims", "selection", lambda ws: CheckResult(bool(ws.get("selection")))),
+        ],
+        tools=[
+            *TOY_WITH_PINNED.tools,
+            HarnessTool(
+                Tool("review_batch", "Screen a batch.", SelectArgs, review_batch), batch.name
+            ),
+        ],
+        actions={
+            **TOY_WITH_PINNED.actions,
+            batch.name: batch,
+            SELECT_SET.name: SELECT_SET.model_copy(update={"group": ActionGroup.read_compute}),
+        },
+        outcomes=[
+            ContractOutcome(
+                "review",
+                "screen the records",
+                budget_share=0.8,
+                reserve=lambda _ctx: (0, 5_000),
+                withheld=("set_greeting", "select_set"),
+            ),
+        ],
+        build_handoff=lambda ws: {
+            "choice": ws.get("greeting"),
+            "claims": ws.get("selection"),
+        },
+    )
+
+
+@pytest.mark.parametrize("reserved", [False, True], ids=["stage-cap", "task-reserve"])
+async def test_a_budget_limit_in_the_work_step_still_writes_the_handoff(tmp_path, reserved):
+    if reserved:
+        replies = [
+            tool_reply(("review_batch", {})),
+            tool_reply(("set_greeting", {"text": "Hello world"}), usage=(1200, 5)),
+            tool_reply(FINISH),
+            tool_reply(("select_set", {"ids": ["H1"]}), usage=(1200, 5)),
+            tool_reply(FINISH),
+        ]
+        factory = FakeLLMFactory(tokens=(4980, 5), tool_replies={"stage": replies})
+        async with EngineHarness(
+            to_engine_spec(_reserved_work()),
+            tmp_path,
+            client_factory=factory,
+            token_cap=10_000,
+            settings={"item_budget_share": 0.4},
+        ) as h:
+            run = await h.create(mode="light")
+            await h.wait_phase(run, "published")
+            await h.wait_delivered(run)
+            _, body = published(h)
+        assert body == {"choice": {"text": "Hello world"}, "claims": {"ids": ["H1"]}}
+        return
+
     replies = [
         tool_reply(("set_greeting", {"text": "Hi"})),
         tool_reply(("finish", {"note": "done"}), usage=(400, 50)),
@@ -187,3 +267,22 @@ async def test_a_known_risk_is_published_as_one_open_blocking_finding(tmp_path):
     assert finding["kind"] == "fix"
     assert "a reader sees no sign the greeting was chosen" in finding["issue"]
     assert report["reviewed_artifact_id"]
+
+
+@pytest.mark.parametrize("failed_writes", [0, 40], ids=["small", "large"])
+async def test_a_task_runs_as_many_turns_as_its_work_needs_and_ends_when_the_agent_does(
+    tmp_path, failed_writes
+):
+    # no turn cap and no share of the budget is set for a task: the large problem needs forty
+    # turns more than the small one (more than any cap the stage used to carry), and both publish
+    replies = [tool_reply(("set_greeting", {"text": f"try {n}"})) for n in range(failed_writes)]
+    replies += [tool_reply(("set_greeting", {"text": "Hello world"})), tool_reply(FINISH)]
+    factory = FakeLLMFactory(tokens=(100, 10), tool_replies={"stage": replies})
+    async with EngineHarness(to_engine_spec(TOY), tmp_path, client_factory=factory) as h:
+        run = await h.create(mode="light")
+        await h.wait_phase(run, "published")
+        await h.wait_delivered(run)
+        gaps, body = published(h)
+        turns = [t for t in h.platform.types() if t.endswith("agent.turn")]
+    assert gaps == [] and body == {"greeting": "Hello world"}
+    assert len(turns) == failed_writes + 2

@@ -455,7 +455,8 @@ def test_a_dropped_result_is_said_again_by_code():
     # Said in words, as code writes the result in the Results, never as a table's label.
     assert core.origin == "code" and core.text == (
         "The mean gain in recall at 20% flagged of GB-ES1 over GB-E was {{A1}} "
-        "(95% interval {{A1.ci}}); H1 was {{H1.verdict}}."
+        "(95% interval {{A1.ci}}); H1 was {{H1.verdict}}; the whole interval lies beyond the "
+        "smallest effect of interest, 0.05."
     )
     assert FRAME.trusted(core)
     assert FRAME.text_problems("results-1.s2", core.text) == []
@@ -2006,3 +2007,93 @@ def test_a_sentence_code_puts_in_is_checked_and_goes_when_it_does_not_follow():
     item.check = "entailed"
     kept = with_inserted_checked(after, [item], Report())
     assert kept.sections[0].paragraphs[0].sentences[-1].check == "entailed"
+
+
+def test_a_paragraph_a_revision_left_with_a_sentence_that_does_not_follow_goes_back():
+    """v141: a revision put a false sentence at the head of the Introduction; the final check
+    found it did not follow, and it was printed, because dropping it left the paragraph with no
+    point. The paragraph goes back to its checked words from before the review."""
+    from collections import Counter
+
+    from logos_writing.paper import DraftParagraph, Paper, Sentence, WrittenSection
+    from logos_writing.verify import Report, back_to_checked
+
+    def paper(first: str, check: str) -> Paper:
+        return Paper(
+            title="",
+            abstract="",
+            keywords=[],
+            sections=[
+                WrittenSection(
+                    section_id="introduction",
+                    heading="Introduction",
+                    paragraphs=[
+                        DraftParagraph(
+                            paragraph_id="introduction-1",
+                            sentences=[
+                                Sentence(text=first, role="topic", check=check),
+                                Sentence(text="Prior studies add later records.", check="entailed"),
+                            ],
+                        )
+                    ],
+                )
+            ],
+        )
+
+    before = paper("The team decides whether to add first-semester results.", "entailed")
+    revised = paper("The team uses admission grades to choose students.", "pending")
+    report = Report()
+    report.checks = {"introduction-1.s1": {"check": "failed", "why": ["insufficient evidence"]}}
+
+    def none(p: Paper) -> Counter:
+        return Counter()
+
+    back, undone = back_to_checked(revised, before, report, none)
+    assert back.paragraph("introduction-1").sentences[0].text.startswith("The team decides")
+    assert undone and "reads as it did before the review" in undone[0]
+    # A sentence that failed as it was written has no checked words to go back to.
+    assert back_to_checked(before, before, report, none) == (before, [])
+    # Nor does the paragraph go back to words that had not passed either.
+    unchecked = paper("The team decides whether to add first-semester results.", "failed")
+    assert back_to_checked(revised, unchecked, report, none) == (revised, [])
+
+
+def test_the_paper_s_own_supplementary_tables_are_a_premise_of_a_sentence_that_points_to_one():
+    """v141: the sentence the Limitations must hold, naming the table of the limits set aside,
+    failed the check every time: nothing told the verifier what that table holds."""
+    from logos_writing.paper import Paper
+    from logos_writing.verify import record
+
+    shared = record(Paper(title="", abstract="", keywords=[], sections=[]), FRAME)
+    assert "Supplementary Table S2 gives the results by group" in shared["R:supplementary"]
+
+
+def test_a_sentence_is_judged_as_the_kind_of_sentence_it_is():
+    from types import SimpleNamespace
+
+    from logos_writing.verify import PASS_A, PASS_B, sentence_kind
+
+    frame = SimpleNamespace(
+        statements={
+            "LIM1": SimpleNamespace(type="limitation"),
+            "IMP1": SimpleNamespace(type="implication"),
+            "F1": SimpleNamespace(type="finding"),
+            "EXP1": SimpleNamespace(type="warrant"),
+            "BG1": SimpleNamespace(type="background"),
+            "CMP1": SimpleNamespace(type="comparison"),
+        }
+    )
+    # A sentence that bounds a claim is a limitation whatever else it carries.
+    assert sentence_kind(["F1", "LIM1"], "evidence", "x", frame) == "limitation"
+    assert sentence_kind(["IMP1"], "point", "x", frame) == "implication"
+    assert sentence_kind(["EXP1"], "point", "x", frame) == "interpretation"
+    assert sentence_kind(["CMP1", "F1"], "comparison", "x", frame) == "comparison with prior work"
+    assert sentence_kind(["BG1"], "topic", "Studies report it [@a2020].", frame) == "prior work"
+    assert sentence_kind(["BG1"], "topic", "Tutoring teams contact students.", frame) == "context"
+    assert sentence_kind([], "further_research", "x", frame) == "future work"
+    # A sentence with no statement is judged as any sentence: code grants no kind.
+    assert sentence_kind([], "transition", "We turn to the subgroups.", frame) == ""
+    assert sentence_kind([], "evidence", "It was {{A1}}.", frame) == ""
+    # Both passes are told how each kind follows.
+    for prompt in (PASS_A, PASS_B):
+        assert 'A sentence given with a "kind"' in prompt and "- a limitation says" in prompt

@@ -2,9 +2,11 @@
 agent that answers the challenges before the question cannot overrule the researcher (S4)."""
 
 import asyncio
+import json
 from dataclasses import replace
 
 import pytest
+from logos_contract import REVIEW_FINDINGS
 from logos_contract.handoff_decisions import (
     COVARIATE_ROLE,
     Challenge,
@@ -14,17 +16,19 @@ from logos_contract.handoff_decisions import (
 )
 from pydantic import BaseModel
 
-from logos_engine import Tool, decisions
+from logos_engine import Tool, decisions, research_ledger
 from logos_engine.answering import OptionSets
 from logos_engine.challenges import AnswerArgs, answer_challenges, answer_tool
 from logos_engine.context import Answer
 from logos_engine.harness import (
+    REVIEWERS_FAILED,
     Actor,
     Reviewer,
     Workspace,
     no_fix,
     to_engine_spec,
 )
+from logos_engine.harness.spec import ASK_REVIEW_SHOWN, challenge_block
 from logos_engine.testing import EngineHarness, tool_reply
 from logos_engine.testing.backoff import Backoff
 
@@ -192,5 +196,31 @@ async def test_a_reviewer_that_fails_is_a_gap_and_the_question_still_goes_out(tm
         await h.wait_phase(run_id, "published")
         await h.wait_delivered(run_id)
         gaps, body = published(h)
+        # the review that did not run is published as such, never as no review or a clean one
+        (report,) = (
+            json.loads(c)
+            for m, c in h.platform.artifacts.values()
+            if m.schema_id == REVIEW_FINDINGS
+        )
+        (done,) = h.platform.of_type("review.completed")
+    assert report["findings"] == [] and "RuntimeError: model down" in report["incomplete"]
+    assert done.payload["passed"] is False and done.payload["artifact_id"] is not None
     assert gaps == ["review by wording not done: RuntimeError: model down"]
     assert body == {"greeting": "Hello world"} and log == ["review"]
+
+
+def test_a_review_that_did_not_run_is_a_limit_the_next_stage_reads(tmp_path):
+    ws = Workspace(ToyCtx([]))
+    assert not [e for e in research_ledger.entries(ws) if e.id.startswith("review_not_done")]
+    ws.put(REVIEWERS_FAILED, {"wording": "ProviderUnavailable: timed out"}, Actor.code)
+    (held,) = [e for e in research_ledger.entries(ws) if e.id.startswith("review_not_done")]
+    assert held.kind == "limit" and "ProviderUnavailable: timed out" in held.value
+
+
+def test_a_challenge_still_standing_is_never_cut_from_the_question():
+    opening = (True, "Points the review raised:")
+    open_ones = [(False, f"- open {n}") for n in range(5)]
+    settled = [(True, f"- settled {n}") for n in range(5)]
+    shown = challenge_block([opening, *settled[:3], *open_ones, *settled[3:]], "en").split("\n")
+    assert [line for line in shown if line.startswith("- open")] == [x for _, x in open_ones]
+    assert len([line for line in shown if line.startswith("- settled")]) == ASK_REVIEW_SHOWN

@@ -21,7 +21,7 @@ from logos_contract.handoff_dataset import Timeline
 from logos_engine.harness import Actor, Workspace, current_workspace, object_guard
 
 from logos_experiment_design.chosen import method_of
-from logos_experiment_design.ledger import records
+from logos_experiment_design.ledger import records, sync_all
 from logos_experiment_design.plan import assemble
 from logos_experiment_design.tools.lock import LOCK_PLAN
 from logos_experiment_design.workspace import (
@@ -29,6 +29,7 @@ from logos_experiment_design.workspace import (
     chosen_of,
     hypotheses_of,
     mapping,
+    put,
     row_mode_of,
     timeline_of,
 )
@@ -37,6 +38,8 @@ OBJECT = "plan"
 #: The most characters of the plan the reviewer is shown; the parts it judges come first.
 MAX_CHARS = 60_000
 DUTY = (
+    "For a chosen node's own code, cite its node-specific analysis record and check which "
+    "quantity the code returns. "
     "Check that each estimand matches its hypothesis statement (population, exposure contrast, "
     "outcome, summary measure); that the adjustment set of the causal diagram fits the "
     "confounders the plan states and adjusts for no collider or mediator; that the time zero of "
@@ -55,7 +58,12 @@ DUTY = (
     "condition, not a result: read the condition of a row before you call its verdict a defect, "
     "and do not ask that a confirmatory rule be fitted to the exploration estimate. A smallest "
     "effect of interest that the plan does not set limits what the plan can say about the size "
-    "of an effect: report it as major, not blocking, unless the plan claims a meaningful size."
+    "of an effect: report it as major, not blocking, unless the plan claims a meaningful size. "
+    "Read earlier_facts: for each estimate that surprises (a sign or a size that changes between "
+    "the designs tried on the exploration rows, or that a lead or a rival's prediction did not "
+    "foresee), ask whether the plan explains it (an adjustment set, a fork, a rival test, a "
+    "limit) and name the one that does not; such a finding stays open for the researcher and "
+    "never blocks the lock."
 )
 _ORDER = (
     "hypotheses",
@@ -75,9 +83,57 @@ def reviewed(ws: Workspace) -> dict[str, Any]:
     return {
         "round": _round(ws),
         "hypotheses": shown.pop("hypotheses"),
+        "earlier_facts": _earlier_facts(ws),
         "time_zero": _time_zero(ws),
         **shown,
     }
+
+
+def _earlier_facts(ws: Workspace) -> dict[str, Any]:
+    """For each hypothesis, what the earlier stages and the exploration rows already showed, as
+    code states it: the dataset stage's leads on either end, the falsification and the rivals'
+    predictions of the hypothesis stage, and the estimate under each design tried on the
+    exploration rows with whether its sign differs from the main one. The reviewer asks whether
+    each number that surprises is explained by the plan. Nothing here is a verdict."""
+    leads = mapping(ws, "snapshot").get("leads") or []
+    answers = mapping(ws, "first_answers")
+    tried = mapping(ws, "tried_designs")
+    found: dict[str, Any] = {}
+    for h in hypotheses_of(ws):
+        ends = {*(h.get("exposure") or []), *(h.get("outcome") or [])}
+        main = answers.get(h["id"]) or {}
+        estimates = [
+            {"covariates": t.get("covariates"), "estimate": t.get("estimate"), "by": t.get("by")}
+            for t in tried.get(h["id"]) or []
+            if t.get("estimate") is not None
+        ]
+        base = main.get("estimate")
+        found[h["id"]] = {
+            "leads": [
+                {
+                    k: lead.get(k)
+                    for k in ("column", "target", "kind", "label", "n", "p_value")
+                    if k in lead
+                }
+                for lead in leads
+                if lead.get("column") in ends or lead.get("target") in ends
+            ],
+            "falsification": h.get("falsification"),
+            "rival_predictions": [
+                {"statement": r.get("statement"), "prediction": r.get("prediction")}
+                for r in (h.get("inquiry") or {}).get("rivals") or []
+                if r.get("prediction")
+            ],
+            "main_estimate": base,
+            "tried_estimates": [
+                {
+                    **e,
+                    "sign_differs_from_main": base is not None and e["estimate"] * base < 0,
+                }
+                for e in estimates
+            ],
+        }
+    return found
 
 
 def _round(ws: Workspace) -> dict[str, Any]:
@@ -138,9 +194,11 @@ def snapshot_guard(action: ActionType, args: dict[str, Any]) -> str | None:
     the reviewers can judge it before the lock question. It never refuses."""
     if action.name == LOCK_PLAN:
         ws = current_workspace()
+        if ws.get("lock") is None:
+            sync_all(ws)
         plan = reviewed(ws)
         if ws.get(OBJECT) != plan:
-            ws.put(OBJECT, plan, Actor.code)
+            put(ws, OBJECT, plan, Actor.code)
     return None
 
 
@@ -166,4 +224,9 @@ METHODOLOGIST = object_guard(
     max_chars=MAX_CHARS,
     records=readable,
     addresses=records,
+    # The provider's front cuts a call that answers nothing for about two minutes; an unbounded
+    # effort on a long plan ran past it on every turn and the review never finished. A bounded
+    # effort keeps each turn inside that limit, and a transient failure gets one retry.
+    call_options={"reasoning_effort": "medium", "max_attempts": 2, "deadline_sec": 300},
+    outage_as_gap=True,
 )

@@ -68,6 +68,7 @@ class HypothesisVariables(ContractModel):
     outcome: list[str]
     exposure: list[str]
     covariates: list[str] = Field(default_factory=list)
+    stratifiers: list[str] = Field(default_factory=list, exclude_if=lambda value: not value)
 
 
 class Falsify(ContractModel):
@@ -114,6 +115,9 @@ class Hypothesis(_Open):
     variables: HypothesisVariables | None = None
     falsify: Falsify
     evidence_refs: list[str] = Field(default_factory=list)  # EvidenceCard.card_id values
+    #: The cards among ``evidence_refs`` whose theory the hypothesis was drawn from, before any
+    #: result. Left out when empty.
+    theory_refs: list[str] = Field(default_factory=list, exclude_if=lambda value: not value)
     quantities: list[Quantity] = Field(default_factory=list)
     claim_type: Literal["association", "causal", "prediction"] = "association"
     confounders: list[str] = Field(default_factory=list)  # variables of the card
@@ -194,6 +198,9 @@ class EvidenceCard(_Open):
     findings: str | None = None
     limitations: str | None = None
     abstract: str | None = None  # the paper's abstract, the source every quote is checked against
+    #: The theory or mechanism the paper says it rests on, in its own words (in ``quotes``
+    #: under "theory"). Left out when the paper names none.
+    theory: str | None = Field(default=None, exclude_if=lambda value: value is None)
     quotes: dict[str, list[str]] = Field(default_factory=dict)  # the abstract's words per field
     hypothesis_ids: list[str] = Field(default_factory=list)  # Hypothesis.id values citing it
 

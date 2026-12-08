@@ -23,7 +23,7 @@ from logos_engine.harness import Actor, HarnessTool, Workspace, current_workspac
 from pydantic import BaseModel, Field
 
 from logos_hypothesis.evidence.concept import CONCEPT_MATCH
-from logos_hypothesis.evidence.evidence_map import refuted_effects
+from logos_hypothesis.evidence.evidence_map import refuted_effects, set_aside_cards
 
 SYNTHESISE = ActionType(name="hypothesis.synthesise_effects", group=ActionGroup.content_judgment)
 #: The workspace object: one entry per cell the agent decided on.
@@ -94,9 +94,11 @@ def _effects_of(
     """The effects of the pair that the map places (not refuted by a check), by card id and
     position."""
     refuted = refuted_effects(ws.get("quote_support"), ws.get(CONCEPT_MATCH))
+    aside = set_aside_cards(ws)
     return {
         (card["card_id"], n): effect
         for card in ws.get("cards") or []
+        if card["card_id"] not in aside
         for n, effect in enumerate(card.get("effects") or [], start=1)
         if (effect["exposure"], effect["outcome"]) == (exposure, outcome)
         and (card["card_id"], n) not in refuted

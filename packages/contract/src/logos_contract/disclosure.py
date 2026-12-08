@@ -31,7 +31,9 @@ DEFAULT_MIN_CELL = 5
 #: A numeric column with more distinct values than this is a measurement, and has no levels.
 MAX_LEVELS = 20
 #: Keys whose integer value is a number of table rows.
-COUNT_KEYS = frozenset({"count", "n", "n_used", "n_rows", "n_valid", "n_missing", "support"})
+COUNT_KEYS = frozenset(
+    {"count", "n", "n_used", "n_rows", "n_valid", "n_missing", "n_zero", "n_zero_of", "support"}
+)
 #: A key with one of these endings holds a frequency table: its values are counts of the levels
 #: it is keyed by. A bare ``counts`` is too generic (tallies of nodes or studies use it), so it is
 #: a frequency table only where a column is named in the enclosing mapping.
@@ -65,6 +67,35 @@ def is_small(value: Any, min_cell: int) -> bool:
     """Whether ``value`` is a count between 1 and ``min_cell - 1``: the one test of a small cell,
     which every suppression of a count in the workspace asks."""
     return is_count(value) and 0 < value < min_cell
+
+
+def zero_count_shown(n_zero: Any, n_of: Any, min_cell: int) -> int | None:
+    """``n_zero`` zero cells among ``n_of`` rows as a reader may see it: None when the count, or
+    what is left of the rows it is counted among, is between 1 and ``min_cell - 1``, or when
+    either is no count; the one the rows left would give back is as small as the count itself."""
+    if not is_count(n_zero) or not is_count(n_of) or n_zero > n_of:
+        return None
+    return None if is_small(n_zero, min_cell) or is_small(n_of - n_zero, min_cell) else n_zero
+
+
+def binary_ones_small(
+    mean: Any, low: Any, high: Any, n: Any, min_cell: int, distinct: Any = None
+) -> bool:
+    """Whether the mean of a two-valued column over ``n`` cells names a count between 1 and
+    ``min_cell - 1``: the cells at the high value are ``(mean - low) / (high - low) * n``, and the
+    others are what is left. With ``distinct`` the column must hold two values; without it only a
+    column that runs from 0 to 1 is taken for one, and another with the same extremes is hidden
+    by the same test, which only withholds a mean."""
+    if not all(isinstance(x, int | float) and not isinstance(x, bool) for x in (mean, low, high)):
+        return False
+    if not is_count(n) or high <= low:
+        return False
+    if distinct is None and (low != 0 or high != 1):
+        return False
+    if distinct is not None and distinct != 2:
+        return False
+    ones = round((mean - low) / (high - low) * n)
+    return is_small(ones, min_cell) or is_small(n - ones, min_cell)
 
 
 def _is_matrix(value: Any) -> bool:
@@ -139,13 +170,19 @@ def small_cells(obj: Any, min_cell: int) -> list[Finding]:
 
 
 def small_level(
-    column: str, counts: Mapping[Any, int], min_cell: int, *, numeric: bool = False
+    column: str,
+    counts: Mapping[Any, int],
+    min_cell: int,
+    *,
+    numeric: bool = False,
+    measured: bool = False,
 ) -> Finding | None:
     """A finding when a level of a categorical ``column`` has fewer than ``min_cell`` rows, else
     None. ``counts`` maps each level to its number of rows. A column whose every value is a
     number and that has more than ``MAX_LEVELS`` distinct values is a measurement (``numeric``):
-    it has no levels to count."""
-    if numeric and len(counts) > MAX_LEVELS:
+    it has no levels to count. So is a numeric column the dataset recorded as a measurement
+    (``measured``), whatever its count of distinct values."""
+    if numeric and (measured or len(counts) > MAX_LEVELS):
         return None
     for level, n in counts.items():
         if n < min_cell:

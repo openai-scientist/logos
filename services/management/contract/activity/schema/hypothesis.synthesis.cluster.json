@@ -10,6 +10,31 @@
           "title": "Card Ids",
           "type": "array"
         },
+        "cell": {
+          "default": "",
+          "title": "Cell",
+          "type": "string"
+        },
+        "certainty": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Certainty"
+        },
+        "certainty_reasons": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Certainty Reasons",
+          "type": "array"
+        },
         "claim": {
           "default": "",
           "title": "Claim",
@@ -18,6 +43,14 @@
         "id": {
           "title": "Id",
           "type": "string"
+        },
+        "lifted": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/Lifted"
+          },
+          "title": "Lifted",
+          "type": "array"
         },
         "title": {
           "title": "Title",
@@ -30,6 +63,25 @@
         "card_ids"
       ],
       "title": "Cluster",
+      "type": "object"
+    },
+    "Lifted": {
+      "additionalProperties": true,
+      "properties": {
+        "note": {
+          "default": "",
+          "title": "Note",
+          "type": "string"
+        },
+        "reason": {
+          "title": "Reason",
+          "type": "string"
+        }
+      },
+      "required": [
+        "reason"
+      ],
+      "title": "Lifted",
       "type": "object"
     }
   },

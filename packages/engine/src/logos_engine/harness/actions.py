@@ -14,7 +14,7 @@ from pydantic import BaseModel, Field
 
 from ..answering import current_answer_ref
 from ..ask_text import split_background
-from ..context import OTHER_OPTION, Answer, AnswerLog, AskOption
+from ..context import OTHER_OPTION, Answer, AnswerLog, AskOption, RunInterrupted
 from ..narrate import narrate
 from ..quotes import QUOTED_ABOVE, quoted_once
 from .checkpoint import (
@@ -334,6 +334,7 @@ class ActionPipeline:
         answer: Answer | None = None,
         options: Sequence[AskOption] | None = None,
         data: dict[str, Any] | None = None,
+        preserve_prompt: bool = False,
     ) -> Outcome:
         """Guards first: a refusal is logged and ``run`` is not called. Then by level: ``auto``
         runs; ``do_then_review`` runs and adds a review item; ``must_ask`` asks the present
@@ -352,6 +353,9 @@ class ActionPipeline:
         request = getattr(self._ctx, "request", None)
         owed = request is not None and owed_request(request)
         level = effective_level(action, self._policy, self._stage_key, hint, owed)
+        required = action.name in getattr(self._ctx, "researcher_decisions", ())
+        if required:
+            level = Level.must_ask
         note = floor_note(action, self._policy, owed)
         proposal = text or describe(action, args)
         for guard in self._guards:
@@ -383,7 +387,7 @@ class ActionPipeline:
                 return self._finish(
                     action, level, args, actor, Outcome.refused, returned, proposal=proposal
                 )
-            if self._policy.presence is Presence.away or later:
+            if not required and (self._policy.presence is Presence.away or later):
                 item = self._add_item(InboxKind.question, action, args, blocks, text, notes)
                 if on_queued is not None:
                     on_queued(item)
@@ -404,7 +408,7 @@ class ActionPipeline:
                 question = self._question(
                     action, args, text, asking=True, notes=notes, options=shown
                 )
-                if header and self._reword is not None:
+                if header and self._reword is not None and not preserve_prompt:
                     worded, shown = await self._reword(question, shown, header)
                     if worded != question:
                         self._reworded[action.name] = question
@@ -430,8 +434,14 @@ class ActionPipeline:
                     **({"header": header} if header else {}),
                     **({"data": data} if data else {}),
                     **({"yours": True} if self._yours(action) else {}),
+                    **({"preserve_prompt": True} if preserve_prompt else {}),
                     action=action.name,
                 )
+            except RunInterrupted as exc:
+                # stopped while waiting for the answer: the action has not run (only an approval
+                # runs it), so the call that asked may run again on resume
+                exc.before_effect = True  # type: ignore[attr-defined]
+                raise
             finally:
                 _pipeline_asking.reset(asking)
             if answer.option_id != APPROVE or answer.by != "researcher":

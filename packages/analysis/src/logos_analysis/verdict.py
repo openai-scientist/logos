@@ -274,8 +274,6 @@ EXPLORATORY, EXPLORATORY_ALL = "exploratory", "exploratory_all"
 #: The code of a supported verdict held at ``exploratory`` because the confirmation part cannot
 #: carry it (``weak_confirmation``).
 WEAK_CONFIRMATION = "weak_confirmation"
-#: The confirmation power under which a confirmation part cannot carry a claim.
-POWER_FLOOR = 0.5
 #: The reason ``weak_confirmation`` gives for confirmation rows an earlier run already unsealed.
 WEAK_UNSEALED = "The confirmation rows were already unsealed by an earlier run"
 
@@ -292,22 +290,19 @@ def weak_confirmation(hypothesis: Mapping[str, Any], unsealed: bool = False) -> 
     """Why the confirmation part of ``hypothesis`` (its item of the plan) cannot carry a supported
     or effect claim, or None: the researcher used every row with no confirmation part, looked at
     the data before the lock (``prior_knowledge`` recorded), an earlier run already unsealed the
-    confirmation rows (``unsealed``, from ``unsealed_before``), or the measured confirmation power
-    (``split_choice.power``) is under ``POWER_FLOOR``. The finding's claim kind and the
-    assessment's value both read this one rule."""
+    confirmation rows (``unsealed``, from ``unsealed_before``). The power of the design is no
+    reason here: ``planned_power`` states it beside the claim and the agent reads it. The
+    finding's claim kind and the assessment's value both read this one rule."""
     prior = hypothesis.get("prior_knowledge")
     choice = hypothesis.get("split_choice")
     prior = prior if isinstance(prior, Mapping) else {}
     choice = choice if isinstance(choice, Mapping) else {}
-    power = choice.get("power")
     if choice.get("kind") == "exploratory_all":
         return "The researcher used every row with no confirmation part"
     if prior.get("status") == "recorded":
         return "The researcher looked at this data before the lock"
     if unsealed:
         return WEAK_UNSEALED
-    if isinstance(power, int | float) and not isinstance(power, bool) and power < POWER_FLOOR:
-        return f"The confirmation part has a power of {power:.2f}, under {POWER_FLOOR}"
     return None
 
 
@@ -404,6 +399,7 @@ def judge_claim(
     diagram: bool = True,
     all_rows: bool = False,
     weak: str | None = None,
+    lowered: Sequence[tuple[str, str]] = (),
 ) -> dict[str, Any]:
     """The claim a main verdict allows, and the step that would settle it: the one rule that the
     experiment design stage applies to the projected exploration estimates of each candidate
@@ -436,9 +432,13 @@ def judge_claim(
     every row with no confirmation part: a ``supported`` verdict is then the claim ``exploratory``
     (code ``exploratory_all``), consistent with the hypothesis and not confirmed; every other
     verdict keeps its own value. ``weak`` is ``weak_confirmation``'s reason (the researcher looked
-    at the data before the lock, or the confirmation power is under ``POWER_FLOOR``): a
-    ``supported`` verdict is then also the claim ``exploratory`` (code ``weak_confirmation``). The
-    statistical verdict is never changed.
+    at the data before the lock, or an earlier run unsealed the confirmation rows): a
+    ``supported`` verdict is then also the claim ``exploratory`` (code ``weak_confirmation``).
+    ``lowered`` holds the ``(code, reason)`` of each warning on this hypothesis that lowers its
+    claim (a robustness fork that the sensitivity evidence does not carry, a negative control
+    associated with the exposure, a comparison set that places the effect elsewhere): a
+    ``supported`` verdict is then also the claim ``exploratory`` with those codes first, unless a
+    weak confirmation already says so. The statistical verdict is never changed.
 
     Before row 4, the lead: every locked answer whose set is given is held against the orders
     the records state (``misfits``). When a computed comparison contradicts fewer of them than
@@ -641,8 +641,8 @@ def judge_claim(
             value = EXPLORATORY
             codes.insert(0, EXPLORATORY_ALL)
             parts[0] = (
-                "exploratory: consistent with the hypothesis on all rows, not confirmed; no part "
-                "was held back to test it"
+                "exploratory: consistent with the hypothesis on the rows analysed, not confirmed; "
+                "no part was held back to test it"
                 + (f": {words}" if (words := place_words(estimate, sesoi)) else "")
             )
         elif weak:
@@ -652,10 +652,19 @@ def judge_claim(
                 f"exploratory: consistent with the hypothesis, not confirmed; {weak[:1].lower()}"
                 f"{weak[1:]}" + (f": {words}" if (words := place_words(estimate, sesoi)) else "")
             )
+        elif lowered:
+            value = EXPLORATORY
+            first = list(dict.fromkeys(code for code, _ in lowered))
+            codes[:] = [*first, *(c for c in codes if c not in first)]
+            parts[0] = (
+                "exploratory: consistent with the hypothesis, not confirmed; "
+                + "; ".join(why for _, why in lowered)
+                + (f": {words}" if (words := place_words(estimate, sesoi)) else "")
+            )
         if not margin:
             codes.append(NO_MARGIN)
             parts.append(SIZE_NOT_ASSESSED)
-            if not (all_rows or weak) and (words := place_words(estimate, None)):
+            if not (all_rows or weak or lowered) and (words := place_words(estimate, None)):
                 parts.append(words)
     elif verdict == "trivial":
         codes = ["trivial"]

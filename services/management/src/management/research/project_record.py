@@ -64,6 +64,7 @@ from management.research.project_views import (
     EXPOSURE_SCREEN,
     SETTLED_KINDS,
     SUBGROUP_SCAN,
+    EarlierTry,
     is_code_added_set,
     is_standing_covariate,
     settled_premises,
@@ -445,18 +446,24 @@ _QUESTION_CHARS = 200
 
 
 #: Gate payload keys that describe the question, not the answer: a retry compares without them.
-QUESTION_KEYS = ("question", "topic", "gate_action")
+QUESTION_KEYS = ("question", "topic", "gate_action", "shown_lock_id", "shown_entry_ids")
 #: The topic of the question that asks, column by column, what the exposure could have changed.
 TIMING_TOPIC = "timing"
 #: The topic of a smallest effect that matters the researcher stated.
 MARGIN_TOPIC = "margin"
 
 
-def gate_question(gate: dict[str, Any] | None) -> dict[str, str]:
+def gate_question(gate: dict[str, Any] | None) -> dict[str, Any]:
     """The decision a gate asks, to be kept with the answer: the first line of its prompt without
     the frame label (``question``), its header in lower case (``topic``) and the name the engine
-    gave to what it decides (``gate_action``); each is left out when the gate has none."""
-    found: dict[str, str] = {}
+    gave to what it decides (``gate_action``); each is left out when the gate has none. A gate that
+    names the lock and the result ids it opens (``data``) keeps them as ``shown_lock_id`` and
+    ``shown_entry_ids``: what the researcher was shown when they approved."""
+    found: dict[str, Any] = {}
+    data = (gate or {}).get("data")
+    if isinstance(data, dict) and isinstance(data.get("entry_ids"), list):
+        found["shown_entry_ids"] = sorted(str(x) for x in data["entry_ids"])
+        found["shown_lock_id"] = str(data.get("lock_id", ""))
     if isinstance((action := (gate or {}).get("action")), str) and action:
         found["gate_action"] = action
     header = (gate or {}).get("header")
@@ -652,14 +659,17 @@ async def record_request(db, run: ResearchRun, stage: StageRun, request: Project
     return added
 
 
-async def settle_request(db, run: ResearchRun, request: ProjectRecord, state: str) -> bool:
-    """A request in a new state (answered, declined, superseded): a record that replaces it."""
+async def settle_request(
+    db, run: ResearchRun, request: ProjectRecord, state: str, **settled: Any
+) -> bool:
+    """A request in a new state (answered, declined, superseded): a record that replaces it.
+    ``settled`` is what the stage that settled it adds to the record (its scope and reason)."""
     added = await _add(
         db,
         _record(
             run,
             "request",
-            {**request.payload, "request_state": state},
+            {**request.payload, **settled, "request_state": state},
             stage_run_id=request.stage_run_id,
             snapshot_sha256=request.snapshot_sha256,
             source=request.source,
@@ -670,6 +680,38 @@ async def settle_request(db, run: ResearchRun, request: ProjectRecord, state: st
     if added:
         await db.flush()
     return added
+
+
+async def settle_request_of_stage(db, run: ResearchRun, stage: StageRun, settlement: Any) -> bool:
+    """The open request ``settlement`` names, replaced by a record in the state the stage gave
+    with its reason, as the agent's. Only the scope the request was raised to may settle it, and
+    only while no later record has replaced it."""
+    try:
+        request_id = UUID(settlement.request_id)
+    except ValueError:
+        return False
+    request = await db.get(ProjectRecord, request_id)
+    if (
+        request is None
+        or request.kind != "request"
+        or request.project_id != run.project_id
+        or (request.payload or {}).get("to") != stage.stage_key
+        or (request.payload or {}).get("request_state") != "open"
+    ):
+        return False
+    replaced = await db.scalar(
+        select(ProjectRecord.id).where(ProjectRecord.supersedes == request.id)
+    )
+    if replaced is not None:
+        return False
+    return await settle_request(
+        db,
+        run,
+        request,
+        settlement.state,
+        settled_by=stage.stage_key,
+        settled_reason=settlement.reason,
+    )
 
 
 async def _kept(db, run: ResearchRun, topic: str, column: str) -> bool:
@@ -975,6 +1017,63 @@ async def record_premises(db, app_state, run: ResearchRun, stage: StageRun) -> N
                     exposure=exposure,
                     raw=raw,
                 )
+
+
+def _sent_back_words(decision: StageDecision | None) -> str | None:
+    """The note and the findings of a send-back, in the words they were sent with."""
+    if decision is None or decision.action != "send_back":
+        return None
+    payload = decision.payload or {}
+    found = [
+        f"{f.get('severity') or 'finding'}: {f['issue']}"
+        for f in payload.get("findings") or []
+        if isinstance(f, dict) and f.get("issue")
+    ]
+    words = [str(payload["note"]).strip()] if payload.get("note") else []
+    return "\n".join([*words, *found]) or None
+
+
+#: The stages whose redo reads its own earlier ledger entries, each with the schema of the object
+#: it publishes that carries the ``ledger``: the design stage's plan, the hypothesis stage's set.
+LEDGER_OBJECTS = {
+    PLAN_ENGINE_KEY: PLAN_SCHEMA,
+    HYPOTHESIS_HYPOTHESES.split(".")[0]: HANDOFF_SCHEMAS[HypothesisSet],
+}
+
+
+async def earlier_tries(db, app_state, run: ResearchRun, stage_key: str) -> list[EarlierTry]:
+    """The earlier tries of ``stage_key`` in this run that published the object of their stage
+    that carries the research ledger (``LEDGER_OBJECTS``) and were replaced (superseded, failed or
+    stopped): each with the ledger of that object, read from the stored artifact, and the
+    send-back that started the next try."""
+    rows = (
+        await db.scalars(
+            select(StageRun).where(
+                StageRun.research_run_id == run.id,
+                StageRun.stage_key == stage_key,
+                StageRun.engine_key.in_(tuple(LEDGER_OBJECTS)),
+                StageRun.status.in_(("SUPERSEDED", "FAILED", "STOPPED")),
+            )
+        )
+    ).all()
+    found = []
+    for row in rows:
+        try:
+            raw = json.loads(
+                await _body(app_state, await _latest(db, row, LEDGER_OBJECTS[row.engine_key]))
+                or b"{}"
+            )
+        except (OSError, ValueError):
+            continue
+        ledger = raw.get("ledger") if isinstance(raw, dict) else None
+        if not isinstance(ledger, list) or not ledger:
+            continue
+        origin = await db.scalar(
+            select(StageRun.origin_decision_id).where(StageRun.prior_stage_run_id == row.id)
+        )
+        sent = await db.get(StageDecision, origin) if origin is not None else None
+        found.append(EarlierTry(row.iteration, ledger, _sent_back_words(sent), row.engine_key))
+    return found
 
 
 def exposures_of(raw: dict[str, Any], decision: Decision) -> list[list[str]]:

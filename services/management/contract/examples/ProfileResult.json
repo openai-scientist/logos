@@ -31,6 +31,7 @@
     "warnings": []
   },
   "split": {
+    "copy_rule": null,
     "exploration_fraction": 0.3,
     "mask_sha256": null,
     "method": "random_rows",
@@ -64,9 +65,12 @@
         "n_distinct": null,
         "n_missing": 0,
         "n_valid": 120,
+        "n_zero": null,
+        "n_zero_of": null,
         "p25": null,
         "p75": null,
-        "sd": null
+        "sd": null,
+        "statistics_scope": null
       },
       "type": "numeric",
       "values": [],

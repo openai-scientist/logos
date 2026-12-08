@@ -68,7 +68,7 @@ def _filled(estimate: dict[str, Any] | None, field: str) -> str | None:
     return None
 
 
-def _fill(ws: Workspace, text: str) -> tuple[str, list[str]]:
+def fill_marks(ws: Workspace, text: str) -> tuple[str, list[str]]:
     """``text`` with each mark replaced by its number, and the marks that name no number."""
     plan, results = plan_of(ws), handoff.all_results(ws)
     unresolved: list[str] = []
@@ -107,8 +107,8 @@ def record_finding_tool(ws: Workspace) -> Tool[Any]:
     def run(ctx: RunContext, args: FindingArgs) -> dict[str, Any]:
         if reason := _refused(ws, args):
             return refuse(reason)
-        sentence, bad = _fill(ws, args.sentence)
-        limits, bad_limits = _fill(ws, args.limits)
+        sentence, bad = fill_marks(ws, args.sentence)
+        limits, bad_limits = fill_marks(ws, args.limits)
         if unresolved := [*bad, *bad_limits]:
             return refuse(
                 f"{', '.join(unresolved)} names no number of a result: use {{{{ref:H1.estimate}}}} "

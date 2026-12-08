@@ -40,6 +40,7 @@ DERIVE_KINDS = (
     "binarize",
     "collapse",
     "reverse",
+    "at_least",
 )
 #: Why a confirm bundle gave no result, the only account of it before the unseal.
 ConfirmFailure = Literal[
@@ -233,6 +234,7 @@ class BundleSplit(ContractModel):
     fractions: dict[str, float]
     unit_column: str | None = None
     outcomes: list[str] = []
+    copy_rule: str | None = None  # the rule that drew the split; absent: the legacy rule
 
 
 class BundleControl(ContractModel):
@@ -303,6 +305,10 @@ class BundleAsk(ContractModel):
     # The smallest number of rows a level of the exposure, or an estimate's own support, may have
     # for the result to leave the runner.
     min_cell: int = Field(DEFAULT_MIN_CELL, ge=1)
+    # The columns the dataset recorded as a measurement (a scale or a count), set
+    # by the stage from the dataset's dictionary, never from the code. Such a column has no levels
+    # to count, however few distinct values it has.
+    measured: list[str] = []
 
     @model_validator(mode="after")
     def _purpose_has_its_inputs(self) -> "BundleAsk":
@@ -479,8 +485,9 @@ BundleErrorType = Literal[
 
 
 class BundleEstimate(ContractModel):
-    """The estimate a bundle returned, with its 95 % and 1 - 2*alpha intervals. It carries no
-    p-value, so an answer on the exploration rows cannot be read as a test."""
+    """The estimate a bundle returned, with its 95 % and 1 - 2*alpha intervals and, when its
+    analyze returned one, the p-value of the bundle's own test. An answer on the exploration rows
+    is exploratory whatever its p-value."""
 
     model_config = ConfigDict(allow_inf_nan=False)
 
@@ -490,6 +497,7 @@ class BundleEstimate(ContractModel):
     ci90_low: float
     ci90_high: float
     n_used: int = Field(ge=0)
+    p_value: float | None = Field(default=None, ge=0, le=1, exclude_if=lambda value: value is None)
 
 
 #: The hooks a search bundle must define; a bundle that lacks one names it in its failure.

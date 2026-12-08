@@ -132,7 +132,8 @@ NOTICE_KINDS = (
     "'run_awaiting_review', 'run_finished', 'added_to_project', "
     "'run_commented', 'project_invited', 'invite_accepted', 'invite_declined', "
     "'member_role_changed', 'removed_from_project', 'integration_failed', "
-    "'budget_warning', 'budget_exceeded', 'approval_requested', 'release_shared'"
+    "'budget_warning', 'budget_exceeded', 'approval_requested', 'release_shared', "
+    "'dataset_pending_approval', 'dataset_approved', 'dataset_rejected'"
 )
 
 
@@ -165,6 +166,11 @@ class Notification(Base):
         DateTime(timezone=True), default=lambda: datetime.now(UTC)
     )
     read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Dataset notices name the dataset; a decision may carry the manager's note.
+    dataset_id: Mapped[UUID | None] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("datasets.id", ondelete="CASCADE")
+    )
+    note: Mapped[str | None] = mapped_column(Text)
 
 
 class NotificationEmail(Base):
@@ -211,7 +217,9 @@ class ProjectFile(Base):
 
     __tablename__ = "project_files"
     __table_args__ = (
-        CheckConstraint("kind IN ('pdf', 'csv', 'excel', 'text')", name="ck_project_files_kind"),
+        CheckConstraint(
+            "kind IN ('pdf', 'docx', 'csv', 'excel', 'text')", name="ck_project_files_kind"
+        ),
         Index("ix_project_files_project_created", "project_id", "created_at"),
     )
 

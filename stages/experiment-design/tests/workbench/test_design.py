@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 from logos_analysis.verdict import verdict_at_alpha
-from logos_contract.handoff_decisions import EXPOSURE_FORM
+from logos_contract.handoff_decisions import EXPOSURE_FORM, in_force
 from logos_engine.decisions import researcher_answer
 from logos_engine.harness import bound_workspace
 
@@ -108,6 +108,48 @@ def test_an_ordered_exposure_of_several_levels_is_read_per_step_over_every_row(t
     assert form is not None and form.value["contrast"] == "per unit"
 
 
+def test_an_ordered_text_exposure_pins_its_scores_in_the_main_and_fork(tmp_path):
+    body = world.set_dict()
+    h2 = body["hypotheses"][1]
+    h2["exposure"] = ["OrgSize"]
+    h2["variables"] = [
+        "OrgSize",
+        *[v for v in h2["variables"] if v not in ("RemoteWork", "OrgSize")],
+    ]
+    h2["covariates"] = [v for v in h2["covariates"] if v != "OrgSize"]
+    h2["stratifiers"] = ["WorkExp"]
+    snapshot = _snapshot(measures={"OrgSize": "ordinal"})
+    scores = {"Small": 1.0, "Medium": 2.0, "Large": 4.0}
+    row = next(v for v in snapshot["dictionary"] if v["column"] == "OrgSize")
+    row["order_coding"] = {
+        "status": "assumed",
+        "labels": [{"label": label, "value": score} for label, score in scores.items()],
+    }
+    pick = {hid: "linear_regression" for hid in ("H1", "H2", "H3")}
+    ctx, ws, _ = _built(tmp_path, snapshot=snapshot, hypothesis_set=body, pick=pick)
+    assert ws.get("estimands")["H2"]["exposure"]["contrast"] == "per unit"
+    forked = world.call(
+        ctx,
+        ws,
+        "set_fork",
+        hypothesis_id="H2",
+        name="experienced workers",
+        family="linear_regression",
+        population=[{"variable": "WorkExp", "min": 10}],
+        change="Use workers with more experience.",
+        reason="Experience could change how company size relates to compensation.",
+    )
+    assert forked.get("ok"), forked
+    with bound_workspace(ws):
+        plan = assemble(ws)
+    planned = next(h for h in plan.hypotheses if h["id"] == "H2")
+    assert planned["stratifiers"] == ["WorkExp"]
+    assert planned["program"]["transforms"][-1]["scores"] == scores
+    fork = next(f for f in plan.robustness["H2"]["forks"] if f["name"] == "experienced workers")
+    assert fork["program"]["transforms"][-1]["scores"] == scores
+    assert ws.get(state.FIRST_ANSWERS)["H2"]["n_used"] > 0
+
+
 def test_the_first_answer_is_labelled_exploration_and_has_no_p_value(tmp_path):
     _, ws, _ = _built(tmp_path)
     answers = ws.get(state.FIRST_ANSWERS)
@@ -173,6 +215,26 @@ def test_a_plan_whose_adjustment_changed_carries_the_foreseen_claim_of_its_new_d
     release = next(r["args"] for r in diagnosis["releases"] if r["id"] == release_id)
     assert set(fitted["complete_on"]) <= {c["name"] for c in release["columns"]}
     assert set(release["rows"]["parts"]) == {"exploration", "reserve"}
+
+
+def test_a_hypothesis_with_no_diagnosis_keeps_the_runs_confirmation_rows_in_the_plan(tmp_path):
+    from logos_experiment_design.report.render import render_sap
+    from logos_experiment_design.workspace import part_rows
+
+    _, ws, _ = _built(tmp_path)
+    with bound_workspace(ws):
+        plan = assemble(ws)
+        n = part_rows(ws, "confirmation", complete=True)
+    hid = plan.hypotheses[0]["id"]
+    diagnosed = plan.design_diagnosis
+    undiagnosed = plan.model_copy(update={"design_diagnosis": {**diagnosed, "hypotheses": {}}})
+
+    def cells(p):
+        row = next(r for r in render_sap(p).splitlines() if r.startswith(f"| {hid} |"))
+        return [c.strip() for c in row.strip("|").split("|")]
+
+    assert n and diagnosed["split"]["n_confirmation"] == n
+    assert cells(undiagnosed)[3] == str(n)
 
 
 def test_confirmation_projection_keeps_the_complete_case_fraction(tmp_path):
@@ -600,3 +662,78 @@ def test_only_a_missing_answer_with_a_number_is_a_code_read_as_missing():
         ]
     }
     assert _missing_code_answers(body) == [{"column": "bmi", "codes": [0.0]}]
+
+
+def test_a_covariate_the_hypothesis_states_starts_the_set_or_is_held_out_with_a_reason(tmp_path):
+    from logos_experiment_design import covariates
+    from logos_experiment_design.workspace import hypothesis_of, variables_of
+
+    body = world.set_dict()
+    for sub in ("a", "b"):
+        (tmp_path / sub).mkdir()
+    _, plain = world.world(tmp_path / "a", snapshot=_snapshot(), hypothesis_set=body, chosen=())
+    h2 = hypothesis_of(plain, "H2")
+    ends = h2["exposure"][0]
+    # a column code's own default leaves out: stated, it still starts the set
+    extra = next(
+        c
+        for c in variables_of(plain)
+        if c not in covariates.default_of(plain, "H2")
+        and covariates.held_out_reason(plain, h2, c) is None
+        and c not in covariates.stated_of(plain, h2)
+    )
+    body["hypotheses"][1]["covariates"] = [extra, ends]
+    _, ws = world.world(tmp_path / "b", snapshot=_snapshot(), hypothesis_set=body, chosen=())
+    record = covariates.record_of(ws, "H2")
+    held = {item["column"]: item["why"] for item in record["held_out"]}
+    assert record["stated"] == [extra, ends]
+    assert extra in record["chosen"] and extra not in held
+    assert held[ends] == "it is the exposure or the outcome of this hypothesis"
+    assert ends not in record["chosen"]
+    assert any(ends in line for line in covariates.limitation_texts(ws, "H2"))
+
+
+def test_the_agent_orders_a_text_exposure_the_card_gives_no_order_for(tmp_path):
+    body = world.set_dict()
+    h2 = body["hypotheses"][1]
+    h2["exposure"] = ["OrgSize"]
+    h2["variables"] = [
+        "OrgSize",
+        *[v for v in h2["variables"] if v not in ("RemoteWork", "OrgSize")],
+    ]
+    h2["covariates"] = [v for v in h2["covariates"] if v != "OrgSize"]
+    snapshot = _snapshot(measures={"OrgSize": "ordinal"})
+    pick = {hid: "linear_regression" for hid in ("H1", "H2", "H3")}
+    ctx, ws, _ = _built(tmp_path, snapshot=snapshot, hypothesis_set=body, pick=pick)
+    scale = ["Small", "Medium", "Large"]
+    refused = world.call(
+        ctx,
+        ws,
+        "set_comparison",
+        hypothesis_id="H2",
+        form="per_step",
+        order=["Small", "Large"],
+        reason="company size runs from small to large",
+    )
+    assert refused.get("ok") is not True, refused
+    done = world.call(
+        ctx,
+        ws,
+        "set_comparison",
+        hypothesis_id="H2",
+        form="per_step",
+        order=scale,
+        reason="company size runs from small to large",
+    )
+    assert done.get("ok"), done
+    transform = ws.get("programs")["H2"]["transforms"][-1]
+    assert transform["scores"] == {"Small": 1.0, "Medium": 2.0, "Large": 3.0}
+    with bound_workspace(ws):
+        plan = assemble(ws)
+    shown = next(h for h in plan.hypotheses if h["id"] == "H2")
+    assert shown["program"]["transforms"][-1]["scores"] == transform["scores"]
+    with bound_workspace(ws):
+        ledger.sync(ws, "H2")
+        record = in_force(ledger.records(ws), EXPOSURE_FORM, "H2")
+    assert "Small < Medium < Large" in record.reason
+    assert record.by == "agent"

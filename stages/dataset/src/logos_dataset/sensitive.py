@@ -5,6 +5,9 @@ nobody answered stays, and the run records that it assumed so."""
 from __future__ import annotations
 
 import re
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import Any
 
 from logos_contract.artifacts import SensitiveMark, Variable
@@ -77,13 +80,28 @@ def standing_marks(ws: Workspace) -> list[SensitiveMark]:
     ]
 
 
+#: True while a card is built only to be shown: a view records nothing in the run.
+_SHOWING: ContextVar[bool] = ContextVar("sensitive_showing", default=False)
+
+
+@contextmanager
+def showing() -> Iterator[None]:
+    """Build a card to show it, without recording the assumptions of its unanswered marks."""
+    token = _SHOWING.set(True)
+    try:
+        yield
+    finally:
+        _SHOWING.reset(token)
+
+
 def marks_of(ws: Workspace) -> list[SensitiveMark]:
     """The marks that stand, for the card. Each unanswered mark is recorded as an assumption, so
-    the card shows it as the default and not as confirmed."""
+    the card shows it as the default and not as confirmed; a card built only to be shown
+    (``showing``) records none."""
     answers = answers_of(ws)
     marks = standing_marks(ws)
     for mark in marks:
-        if mark.column not in answers:
+        if mark.column not in answers and not _SHOWING.get():
             ws.ctx.assume(
                 f"Does {mark.column} hold a sensitive attribute ({mark.kind.replace('_', ' ')})?",
                 ["yes", "no"],

@@ -274,7 +274,7 @@
       "type": "object"
     },
     "BundleEstimate": {
-      "description": "The estimate a bundle returned, with its 95 % and 1 - 2*alpha intervals. It carries no\np-value, so an answer on the exploration rows cannot be read as a test.",
+      "description": "The estimate a bundle returned, with its 95 % and 1 - 2*alpha intervals and, when its\nanalyze returned one, the p-value of the bundle's own test. An answer on the exploration rows\nis exploratory whatever its p-value.",
       "properties": {
         "ci90_high": {
           "title": "Ci90 High",
@@ -296,6 +296,20 @@
           "minimum": 0,
           "title": "N Used",
           "type": "integer"
+        },
+        "p_value": {
+          "anyOf": [
+            {
+              "maximum": 1,
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "P Value"
         },
         "value": {
           "title": "Value",
@@ -843,6 +857,22 @@
     "Split": {
       "description": "Rows split once, before anyone looks at relations between variables. A split by unit draws\nonce per unit of ``unit_column``, so no unit has rows in two parts.",
       "properties": {
+        "copy_rule": {
+          "anyOf": [
+            {
+              "enum": [
+                "identity",
+                "pattern"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Copy Rule"
+        },
         "exploration_fraction": {
           "exclusiveMaximum": 1,
           "minimum": 0,
@@ -878,6 +908,12 @@
         "n_exploration": {
           "minimum": 0,
           "title": "N Exploration",
+          "type": "integer"
+        },
+        "n_reserve": {
+          "default": 0,
+          "minimum": 0,
+          "title": "N Reserve",
           "type": "integer"
         },
         "seed": {
@@ -994,6 +1030,32 @@
           ],
           "title": "N Valid"
         },
+        "n_zero": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "N Zero"
+        },
+        "n_zero_of": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "N Zero Of"
+        },
         "p25": {
           "anyOf": [
             {
@@ -1029,6 +1091,18 @@
           ],
           "default": null,
           "title": "Sd"
+        },
+        "statistics_scope": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Statistics Scope"
         }
       },
       "required": [

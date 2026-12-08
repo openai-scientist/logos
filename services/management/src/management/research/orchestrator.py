@@ -42,9 +42,11 @@ from logos_contract.artifacts import (
     BLIND_END_ACCEPTED_PARAM,
     PRIOR_CONFIRMATIONS_PARAM,
     REQUEST_RAISED,
+    REQUEST_SETTLED,
     InfoTier,
     KeptAnswer,
     ProjectRequest,
+    RequestSettlement,
     Signal,
     SignalKind,
     SignalRefs,
@@ -61,6 +63,7 @@ from management.authority.service import digest_of, lock_needs_review
 from management.authority.service import record_decision as record_authority
 from management.core.errors import APIError
 from management.core.roles import ProjectRole
+from management.datasets.approval_state import ensure_dataset_approved
 from management.datasets.dataset_ingest import dataset_download_path
 from management.datasets.governance import versions_allowed
 from management.datasets.models import Dataset, DatasetVersion
@@ -79,6 +82,9 @@ from management.research.case import (
     add_snapshot_reference,
     connection_provenance,
     explores_dataset,
+    load,
+    pin_problem,
+    pinned_question,
     problem_from_brief,
     public_provenance,
     restate_problem,
@@ -134,10 +140,8 @@ from management.research.pi.findings import ReviewUnreadable, latest_review
 from management.research.pi.guidance import build_guidance, open_requests, with_guidance
 from management.research.pi.obligations import carry_forward
 from management.research.pi.service import (
-    add_note,
     emit_attention,
     flush_consultations,
-    info_attention,
     pi_active,
     request_consultation,
     run_active,
@@ -164,6 +168,7 @@ from management.research.project_record import (
     record_premises,
     record_request,
     record_stage_tests,
+    settle_request_of_stage,
 )
 from management.research.reviews import validate_gate_action
 from management.research.seal import (
@@ -283,6 +288,9 @@ async def start_research_run(
     if not pipeline:
         raise APIError(422, "PIPELINE_NOT_FOUND", "Unknown pipeline")
     ensure_writable_project(project)
+    for version in (dataset_version, validation_version):
+        if version is not None:
+            await ensure_dataset_approved(db, version.dataset_id)
     await lock_project_scope(db, project.id)
     if await db.scalar(
         select(ResearchRun.id).where(ResearchRun.project_id == project.id, active_run_filter())
@@ -397,8 +405,11 @@ async def _settle_from_accepted_dataset(db, app_state, run, first_key) -> None:
         .limit(1)
     )
     if accepted is not None:
+        own = load(run).problem
         problem = (
-            await problem_from_brief(db, app_state, accepted) if explores_dataset(run) else None
+            await problem_from_brief(db, app_state, accepted)
+            if explores_dataset(run) and (own is None or own.source == "dataset_proposed")
+            else None
         )
         settle(run, problem=problem)
 
@@ -1127,6 +1138,14 @@ async def apply_engine_event(db, stage_run, event, app_state=None) -> str | None
                 )
         except Exception:
             logger.exception("request of stage run %s failed", stage_run.id)
+    elif event.type == f"{stage_run.engine_key}.{REQUEST_SETTLED}":
+        try:  # the stage a request was raised to dealt with it: the open request is replaced
+            async with db.begin_nested():
+                await settle_request_of_stage(
+                    db, run, stage_run, RequestSettlement.model_validate(event.payload)
+                )
+        except Exception:
+            logger.exception("request settlement of stage run %s failed", stage_run.id)
     elif event.type == f"{stage_run.engine_key}.{ANSWER_KEPT}":
         try:  # the project record: what the researcher's answer settled, kept as it is given
             async with db.begin_nested():
@@ -1182,7 +1201,7 @@ async def apply_engine_event(db, stage_run, event, app_state=None) -> str | None
         # said so now, not when someone tries to accept it
         missing = await missing_next_input(db, app_state, run, stage_run)
         if missing is not None:
-            await _end_on_missing_input(db, run, stage_run, missing)
+            await _wait_on_missing_input(db, run, stage_run, missing)
             await db.flush()
             return after_commit
     if (
@@ -1212,8 +1231,8 @@ async def apply_engine_event(db, stage_run, event, app_state=None) -> str | None
                 )
         elif changed and stage_run.status == "FAILED":
             await _failed_stage_asks(db, app_state, run, stage_run)
-    elif run.interaction_mode != "auto" and (
-        event.type == "run.gate_opened" or (changed and stage_run.status in {"COMPLETED", "FAILED"})
+    elif opened_gate is not None or (
+        run.interaction_mode != "auto" and changed and stage_run.status in {"COMPLETED", "FAILED"}
     ):
         await _attention(db, run, stage_run)
     await db.flush()
@@ -1427,6 +1446,10 @@ async def _with_run_seal(db, app_state, run, stage, inputs: Inputs) -> Inputs:
     return with_seal(inputs, to_contract(seal))
 
 
+#: The stage that forms and pins the question of a run that began without one.
+HYPOTHESIS_STAGE_KEY = "hypothesis"
+
+
 async def accept_stage(
     db,
     app_state,
@@ -1482,23 +1505,46 @@ async def accept_stage(
         # a plan that gave up its confirmation part is refused before anything changes when a
         # confirmation row was read
         await seal_confirmatory(db, app_state, run, stage_run)
-    # Accepting the dataset stage settles the case. When the researcher is exploring, the brief's
-    # chosen question is the problem: read it before anything changes, so a missing one leaves the
-    # stage completed. Otherwise the researcher's problem stands. A dataset stage redone after the
-    # case settled changes the problem only through a disclosed amendment.
+    # A legacy brief can supply a case problem. An open case takes the question of its accepted
+    # hypothesis set. Read both artifacts before changing the run.
     first_stage = (
         run.dataset_version_id is not None and stage_run.stage_key == pipeline[0].stage_key
     )
-    from_brief = first_stage and explores_dataset(run)
+    exploring = explores_dataset(run)
+    own = load(run).problem
+    from_brief = first_stage and exploring and (own is None or own.source == "dataset_proposed")
+    from_set = stage_run.stage_key == HYPOTHESIS_STAGE_KEY and (
+        exploring or run.dataset_version_id is not None
+    )
     settling = first_stage and run.research_case["status"] == "draft"
     redone = from_brief and not settling
     problem = await problem_from_brief(db, app_state, stage_run) if from_brief else None
+    question, ignored = (
+        await pinned_question(db, app_state, stage_run) if from_set else (None, None)
+    )
+    approval = None
+    if question and question.refines and question.approval_gate_id:
+        approval = await db.scalar(
+            select(StageDecision).where(
+                StageDecision.stage_run_id == stage_run.id,
+                StageDecision.gate_id == question.approval_gate_id,
+                StageDecision.actor == "user",
+                StageDecision.decided_by_user_id.is_not(None),
+                StageDecision.status == "applied",
+            )
+        )
+        if (
+            approval
+            and approval.action != "approve"
+            and (approval.action != "answer_gate" or approval.payload.get("option_id") != "approve")
+        ):
+            approval = None
     card = await data_card(db, stage_run) if first_stage else None
     transition(stage_run, "accept")
     await close_on_accept(db, run, stage_run, reason)
     if settling:
         settle(run, problem=problem)
-    elif redone and (amendment := restate_problem(run, problem)) is not None:
+    elif redone and problem is not None and (amendment := restate_problem(run, problem)):
         append_run_event(
             db,
             run,
@@ -1507,6 +1553,34 @@ async def accept_stage(
             {"version": amendment.version, "fields": amendment.fields, "reason": amendment.reason},
             actor="system",
         )
+    if from_set:
+        amendment = pin_problem(run, question, approved_refinement=approval is not None)
+        if question is not None and amendment is not None:
+            append_run_event(
+                db,
+                run,
+                stage_run,
+                "case.problem_pinned",
+                {
+                    "proposed_by": question.proposed_by,
+                    "refs": question.refs,
+                    "version": amendment.version,
+                    "decided_by": str(approval.decided_by_user_id)
+                    if approval
+                    else (str(user_id) if user_id else actor),
+                    **({"approval_gate_id": approval.gate_id} if approval else {}),
+                },
+                actor="system",
+            )
+        elif load(run).problem is None:  # nothing was pinned: the run answers the goal as stated
+            append_run_event(
+                db,
+                run,
+                stage_run,
+                "case.problem_open",
+                {"goal": load(run).intent.text, **({"ignored": ignored} if ignored else {})},
+                actor="system",
+            )
     if card is not None:
         version = await db.get(DatasetVersion, run.dataset_version_id)
         set_dataset(
@@ -1768,7 +1842,10 @@ async def _with_frame(db, app_state, run, stage, inputs: Inputs) -> tuple[Inputs
         return inputs, False
     frame = await run_frame(db, run.id)
     if frame is None:
-        return inputs, frame_required(app_state.settings, getattr(app_state, "writing_bank", None))
+        missing = stage.stage_key == "writing" and frame_required(
+            app_state.settings, getattr(app_state, "writing_bank", None)
+        )
+        return inputs, missing
     ref = artifact_ref(app_state, stage.engine, frame, primary=False)
     return inputs.model_copy(update={"artifacts": [*inputs.artifacts, ref]}), False
 
@@ -1870,6 +1947,11 @@ async def begin_after_charter(db, app_state, run, waiting=None) -> None:
     await start_stage(db, app_state, run, config, inputs=inputs, pending_row=waiting)
 
 
+def _stage_words(stage_key: str | None) -> str:
+    """A stage key as the researcher reads it in a sentence: experiment design, not the key."""
+    return (stage_key or "").replace("_", " ")
+
+
 @dataclass(frozen=True)
 class MissingInput:
     """What the next stage lacks: the schemas, and the sentence that tells the user what to do."""
@@ -1883,9 +1965,6 @@ class MissingInput:
     #: The stage a send-back goes to when another stage makes what is missing (an explore round
     #: whose chosen findings the design stage locks before a confirm round), else None.
     target: str | None = None
-    #: An explore round whose researcher chose findings: the researcher locks and confirms them
-    #: next, so even an automatic run stops here and asks.
-    explore_round: bool = False
 
     def error(self) -> APIError:
         return APIError(
@@ -2013,6 +2092,24 @@ async def _next_stage_inputs(
     if parse_schema_id(artifact.schema_id) not in takes and not any(
         parse_schema_id(schema) in takes for schema in others
     ):
+        # an explore round hands the next stage nothing yet when findings await confirmation, and
+        # the stage goes back to the one that locks them, as it does when it ends the pipeline
+        back = set(pipeline[index].loop_back_to)
+        design = next(
+            (c.stage_key for c in reversed(pipeline[:index]) if c.stage_key in back), None
+        )
+        chosen = (await _chosen_findings(db, app_state, stage_run) if design else None) or []
+        if chosen:
+            return [], MissingInput(
+                (PLATFORM_EXPERIMENT_RESULT,),
+                f"The {_stage_words(stage_run.stage_key)} stage explored and selected "
+                f"{len(chosen)} finding(s) to confirm; the {_stage_words(next_config.stage_key)} "
+                "stage starts from the result of the round that tests them. Send this stage back "
+                f"to {_stage_words(design)}: it locks them with you, then the next round tests "
+                "them on the sealed rows.",
+                None,
+                design,
+            )
         raise APIError(
             409,
             "SCHEMA_MISMATCH",
@@ -2153,17 +2250,16 @@ async def _unhanded_result(
         return None
     chosen = (await _chosen_findings(db, app_state, stage_run) if design else None) or []
     if chosen:
-        # an explore round: the researcher chose findings to confirm, and the package comes from
+        # an explore round: findings await confirmation, and the package comes from
         # the round that tests them after the design stage locks them
         return MissingInput(
             (PLATFORM_EXPERIMENT_RESULT,),
-            f"The {stage_run.stage_key} stage explored and the researcher chose "
+            f"The {_stage_words(stage_run.stage_key)} stage explored and selected "
             f"{len(chosen)} finding(s) to confirm; the result package comes from the round that "
-            f"tests them. Send this stage back to {design}: it locks them with you, then the "
-            "next round tests them on the sealed rows.",
+            f"tests them. Send this stage back to {_stage_words(design)}: it locks them with you, "
+            "then the next round tests them on the sealed rows.",
             None,
             design,
-            explore_round=True,
         )
     cause = _handoff_cause(artifact)
     repair, _ = _repair_offer(caps.revises, await revise_already_failed(db, stage_run))
@@ -2177,11 +2273,8 @@ async def _unhanded_result(
     )
 
 
-async def _end_on_missing_input(db, run, stage_run, missing: MissingInput) -> None:
-    """A completed stage the next one cannot start from: nobody can accept it, so the PI is not
-    asked. The primary artifact carries a stage_gap signal. A researcher is told what is missing;
-    an automatic run ends here as completed with the gap recorded, except after an explore round
-    with chosen findings: locking and confirming them is the researcher's, so it asks too."""
+async def _wait_on_missing_input(db, run, stage_run, missing: MissingInput) -> None:
+    """Keep a handoff that lacks required input available for researcher review or repair."""
     artifact = await db.get(RunArtifact, UUID(stage_run.config_snapshot["published_artifact_id"]))
     signal = Signal(
         kind=SignalKind.stage_gap,
@@ -2205,35 +2298,8 @@ async def _end_on_missing_input(db, run, stage_run, missing: MissingInput) -> No
     if missing.target:
         words["target_stage_key"] = missing.target
     reason = {"kind": "stage_outcome", "reason": "next_stage_input_missing"}
-    if run.interaction_mode != "auto" or missing.explore_round:
-        await emit_attention(db, run, stage_run, reason | words)
-        return
-    append_run_event(
-        db,
-        run,
-        stage_run,
-        "decision.recorded",
-        {
-            "action": "end",
-            "policy": "missing_next_stage_input",
-            "missing": list(missing.schemas),
-            "gap": missing.message,
-        },
-        actor="system",
-    )
-    add_note(db, run, "observation", missing.message, "pi", stage_key=stage_run.stage_key)
-    info_attention(db, run, stage_run, reason | words)
-    before = run.status
-    run.status, run.finished_at = "completed", datetime.now(UTC)
-    record_audit(
-        db,
-        actor_user_id=None,
-        action="run.status_changed",
-        resource_type="run",
-        resource_id=run.id,
-        project_id=run.project_id,
-        details={"before": before, "after": "completed"},
-    )
+    await sync_run_status(db, run, stage=stage_run)
+    await emit_attention(db, run, stage_run, reason | words)
 
 
 async def _read_from_this_stage(app_state, engine, next_caps) -> list[str]:
@@ -2947,8 +3013,8 @@ async def rerun_stage(
 ):
     """Start a FAILED or STOPPED stage again in the same iteration with the same inputs, or with
     `inputs` when the caller read them again. With `start_after` the new row waits for the sweep
-    (see `start_stage`). With `fresh` the engine starts from step 1 instead of keeping the
-    finished steps. `max_heals` is the automatic-rerun bound the decision records."""
+    (see `start_stage`). `fresh` starts from step 1. `max_heals` is the automatic-rerun bound
+    the decision records."""
     if stage_run.status not in {"FAILED", "STOPPED"}:
         raise APIError(409, "STAGE_STATE_CONFLICT", "Stage has not failed or stopped")
     run = await db.get(ResearchRun, stage_run.research_run_id)
@@ -2973,8 +3039,6 @@ async def rerun_stage(
     lost = (stage_run.failure or {}).get("code") == FAILURE_ENGINE_RUN_LOST
     if fresh:
         inputs = inputs.model_copy(update={"prior_engine_run_id": None})
-    elif inputs.revision:
-        pass  # a revision starts again from the run it revises, which holds the accepted artifact
     elif reuses and stage_run.engine_run_id and not lost:
         inputs = inputs.model_copy(update={"prior_engine_run_id": stage_run.engine_run_id})
     decision = StageDecision(

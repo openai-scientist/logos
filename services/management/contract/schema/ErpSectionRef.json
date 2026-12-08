@@ -1,0 +1,36 @@
+{
+  "$id": "urn:research-contract:ErpSectionRef",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "A section of the package by its version, without its content.",
+  "properties": {
+    "built_from": {
+      "additionalProperties": {
+        "type": "string"
+      },
+      "title": "Built From",
+      "type": "object"
+    },
+    "key": {
+      "minLength": 1,
+      "title": "Key",
+      "type": "string"
+    },
+    "sha256": {
+      "pattern": "^[0-9a-f]{64}$",
+      "title": "Sha256",
+      "type": "string"
+    },
+    "stage": {
+      "minLength": 1,
+      "title": "Stage",
+      "type": "string"
+    }
+  },
+  "required": [
+    "key",
+    "stage",
+    "sha256"
+  ],
+  "title": "ErpSectionRef",
+  "type": "object"
+}

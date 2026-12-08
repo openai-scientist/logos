@@ -7,6 +7,7 @@ from pydantic import ConfigDict, Field, model_validator
 
 from .base import ContractModel
 from .envelope import as_sent
+from .erp import ErpSection
 from .handoff_dataset import (
     Confirmation,
     DataLimit,
@@ -15,8 +16,9 @@ from .handoff_dataset import (
     PairFitness,
     SensitivityRequest,
     Timeline,
+    WorkingOutcome,
 )
-from .handoff_decisions import Decision, LedgerEntry
+from .handoff_decisions import Decision, EarlierJudgement, LedgerEntry
 from .handoff_finding import ResearchFinding
 from .tree import ResearchTree
 
@@ -154,6 +156,38 @@ _RETIRED_SNAPSHOT_FIELDS = frozenset(
 )
 
 
+class QuestionReading(ContractModel):
+    """The Dataset agent's reading of the brief for profiling the table."""
+
+    question: str = ""
+    input_kind: Literal["goal", "question", "claim"] | None = None
+    reason: str = ""
+
+
+class DatasetReviewStatus(ContractModel):
+    """An incomplete independent review of the dataset and the reasons it could not finish."""
+
+    review_complete: Literal[False]
+    gaps: dict[str, str] = Field(min_length=1)
+
+
+class ResearcherAnswer(ContractModel):
+    """One question a stage put to the researcher at a gate and what they answered, carried whole
+    to the later stages: the question as the gate showed it, the labels of its options, the id of
+    the option they chose (an "unknown" answer is an answer) and the words they typed. A later
+    stage asks the same thing again only on a contradiction it states; ``gate_id`` is where the
+    answer was given."""
+
+    stage: str = Field(min_length=1)
+    #: The action the question was put for, when it was put for one.
+    action: str = Field(default="", exclude_if=lambda value: not value)
+    gate_id: str = Field(default="", exclude_if=lambda value: not value)
+    asked: str = Field(min_length=1)
+    options: list[str] = Field(default_factory=list, exclude_if=lambda value: not value)
+    chosen: str = Field(default="", exclude_if=lambda value: not value)
+    typed: str = Field(default="", exclude_if=lambda value: not value)
+
+
 class DatasetSnapshot(HandoffObject):
     # A snapshot saved before its retired fields went keeps them in its dump, so the hash its lock
     # pinned still holds; any other unknown field is refused.
@@ -162,6 +196,9 @@ class DatasetSnapshot(HandoffObject):
     dictionary: list[dict[str, Any]] = Field(default_factory=list)
     cleaning_recipe: dict[str, Any] = Field(default_factory=dict)
     question_map: list[dict[str, Any]] = Field(default_factory=list)
+    question_reading: QuestionReading | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     split: dict[str, Any] = Field(default_factory=dict)
     source_roles: dict[str, str] = Field(default_factory=dict)
     data_checks: list[dict[str, Any]] = Field(default_factory=list)
@@ -190,6 +227,14 @@ class DatasetSnapshot(HandoffObject):
     #: The exploratory relations handed to the hypothesis stage; left out when empty for the same
     #: reason.
     leads: list[Lead] = Field(default_factory=list, exclude_if=lambda value: not value)
+    #: The sections of the experiment result package the dataset stage owns, as it published
+    #: them; left out when empty, for the same reason.
+    erp_sections: list[ErpSection] = Field(default_factory=list, exclude_if=lambda value: not value)
+    #: The outcome an open case explored, when it named one; left out when none, for the same
+    #: reason.
+    working_outcome: WorkingOutcome | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     #: What the researcher said of where the data came from, part by part, with the reading
     #: "not stated by the researcher" for each part they left out, and the limits that follow.
     #: Left out when empty, for the same reason.
@@ -206,6 +251,10 @@ class DatasetSnapshot(HandoffObject):
     fitness_verdict: dict[str, Any] = Field(
         default_factory=dict, exclude_if=lambda value: not value
     )
+    #: Present when the independent Dataset review could not be completed.
+    dataset_review: DatasetReviewStatus | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     #: Marked columns whose mark nobody confirmed or denied: code's mark stands as an assumption.
     #: Left out when empty, for the same reason.
     sensitive_assumed: list[str] = Field(default_factory=list, exclude_if=lambda value: not value)
@@ -218,6 +267,14 @@ class DatasetSnapshot(HandoffObject):
     #: The research ledger the next stage starts from (``LedgerEntry``). Left out when empty, for
     #: the same reason.
     ledger: list[LedgerEntry] = Field(default_factory=list, exclude_if=lambda value: not value)
+    #: Every answer the researcher gave at a gate of the stage, the "unknown" ones too, so a later
+    #: stage does not put the same question again. Left out when empty, for the same reason.
+    researcher_answers: list[ResearcherAnswer] = Field(
+        default_factory=list, exclude_if=lambda value: not value
+    )
+    #: The whole list of points the researcher was shown at the end of the stage, one line each,
+    #: not the few the gate had room for. Left out when empty, for the same reason.
+    review_points: list[str] = Field(default_factory=list, exclude_if=lambda value: not value)
 
     @model_validator(mode="after")
     def _known_fields(self) -> Self:
@@ -319,6 +376,10 @@ class Rival(ContractModel):
     #: What the rival rests on besides cards: ids of a dataset finding, lead or timeline entry.
     #: Left out when none, so a stored rival keeps its hash.
     grounds: list[str] = Field(default_factory=list, exclude_if=lambda value: not value)
+    #: What the table would show if this rival were true and the hypothesis were not, in the
+    #: agent's words (for example "the unadjusted slope is near 0 and the slope within age bands is
+    #: positive"). Left out when none, so a stored rival keeps its hash.
+    prediction: str = Field("", exclude_if=lambda value: not value)
     #: Who put the rival forward when it is not the hypothesis stage's own list: ``agent``,
     #: ``code`` or ``researcher``. Left out when the hypothesis stage named it.
     by: Literal["agent", "code", "researcher"] | None = Field(
@@ -391,6 +452,8 @@ class PriorSupportFacts(ContractModel):
     #: Whether the studies' directions disagree (more than one of positive, negative, null).
     directions_disagree: bool = False
     card_ids: list[str] = Field(default_factory=list)
+    #: Indirect cards the concept check placed beside the cell; counted in no ``studies``.
+    related_card_ids: list[str] = Field(default_factory=list, exclude_if=lambda ids: not ids)
 
 
 class PriorSupport(ContractModel):
@@ -433,6 +496,7 @@ class HypothesisEntry(ContractModel):
     exposure: list[str] = Field(default_factory=list)
     outcome: list[str] = Field(default_factory=list)
     covariates: list[str] = Field(default_factory=list)
+    stratifiers: list[str] = Field(default_factory=list, exclude_if=lambda value: not value)
     prediction: Literal["> 0", "< 0", "!= 0", "≈ 0"] | None = None
     constructs: list[str] = Field(default_factory=list)
     confounders: list[dict[str, Any]] = Field(default_factory=list)
@@ -542,8 +606,63 @@ class ResearchIdea(ContractModel):
     would_change: IdeaChange | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
+class ResearchQuestion(ContractModel):
+    """The question the hypothesis stage proposes for its set."""
+
+    model_config = ConfigDict(extra="forbid", populate_by_name=True, frozen=True)
+    text: str = Field(min_length=1)
+    #: Who proposed it: the agent, or the researcher whose words it states.
+    proposed_by: Literal["agent", "researcher"]
+    #: What it comes from: a stored lead ID, ``gap:<id>`` or ``card:<id>``.
+    refs: list[str] = Field(default_factory=list)
+    #: The case problem shown alongside the proposal when it reframes existing words.
+    refines: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    reason: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    #: The engine inserts this from a researcher's approval of this version of the set.
+    approval_gate_id: str | None = Field(default=None, exclude_if=lambda value: value is None)
+
+
+class CandidateDisposition(ContractModel):
+    """What the stage did with one candidate of its pool: a pair of the exploration scan, a rival,
+    a cell of the evidence map or a column that may modify an effect."""
+
+    model_config = ConfigDict(extra="forbid", populate_by_name=True, frozen=True)
+    candidate_id: str = Field(min_length=1)
+    action: Literal["propose", "merge", "leave", "need_data"]
+    reason: str = Field(min_length=1)
+    #: The hypothesis that stands on the candidate, for ``propose``.
+    hypothesis_id: str = ""
+    #: The candidate or hypothesis it repeats, for ``merge``.
+    merged_with: str = ""
+    #: The data it would take, for ``need_data``.
+    needs: str = ""
+
+
+class OriginReadiness(ContractModel):
+    """Whether a hypothesis of one origin stands. ``kind`` is ``literature`` or ``data`` for the
+    origin of a hypothesis, or ``question`` for the pinned question of an open case."""
+
+    model_config = ConfigDict(extra="forbid", populate_by_name=True, frozen=True)
+    kind: Literal["literature", "data", "question"]
+    state: Literal["green", "red", "not_applicable"]
+    #: The hypotheses that stand on it, when green.
+    hypotheses: list[str] = Field(default_factory=list)
+    #: What was looked at and why it went no further, when red or not applicable.
+    reason: str = ""
+    #: How many candidates of the origin the pool held and how many got a disposition.
+    candidates: int | None = Field(default=None, exclude_if=lambda value: value is None)
+    with_disposition: int | None = Field(default=None, exclude_if=lambda value: value is None)
+
+
 class HypothesisSet(HandoffObject):
     hypotheses: list[HypothesisEntry]
+    #: An incomplete independent review carried from the dataset snapshot.
+    dataset_review: DatasetReviewStatus | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    #: The question the stage formed or refined and the sources for it. Sets without a proposal
+    #: keep their hash.
+    question: ResearchQuestion | None = Field(default=None, exclude_if=lambda value: value is None)
     #: Studies worth doing next, written by the agent from the gaps the set did not take, the
     #: rivals the table cannot tell apart and the conflicts of the literature. Left out when
     #: empty, so a set saved without it keeps its hash.
@@ -561,6 +680,20 @@ class HypothesisSet(HandoffObject):
     decisions: list[Decision] = Field(default_factory=list, exclude_if=lambda value: not value)
     #: The research ledger so far (``LedgerEntry``). Left out when empty, for the same reason.
     ledger: list[LedgerEntry] = Field(default_factory=list, exclude_if=lambda value: not value)
+    #: What the stage did with each candidate it considered. Left out when empty, so a set saved
+    #: without it keeps its hash.
+    candidate_dispositions: list[CandidateDisposition] = Field(
+        default_factory=list, exclude_if=lambda value: not value
+    )
+    #: One row for each origin of hypothesis the stage reports on (``literature`` and ``data``) and,
+    #: in an open case, one for the pinned question. A red row is a limit of the set, not a
+    #: failure. Left out when empty, for the same reason.
+    origin_readiness: list[OriginReadiness] = Field(
+        default_factory=list, exclude_if=lambda value: not value
+    )
+    #: The section of the experiment result package the hypothesis stage owns, as it published
+    #: it. Left out when empty, so a set saved without it keeps its hash.
+    erp_sections: list[ErpSection] = Field(default_factory=list, exclude_if=lambda value: not value)
     #: The cards the set cites (``evidence_trail``, ``prior_effect_range``, ``sesoi_suggestion``
     #: and the ``card:`` refs of ``decisions``), copied from the literature base under the same
     #: ids: title, year, design, population and each effect as the card states it with its quote.
@@ -644,12 +777,28 @@ class AnalysisPlan(HandoffObject):
     open_gaps: list[dict[str, Any]] = Field(
         default_factory=list, exclude_if=lambda value: not value
     )
+    #: The study's design among the Writing Bank's designs, ``{design, reason, release}``, chosen
+    #: before the lock when the run's frame reached the stage. Left out when unset, so a plan
+    #: without it keeps its hash.
+    design: dict[str, Any] | None = Field(default=None, exclude_if=lambda value: value is None)
+    #: Each threat to validity of that design read against the plan, by threat id:
+    #: ``{applies, ground, fork}``, ``fork`` the plan's fork that checks it or None. Left out when
+    #: empty.
+    threat_readings: dict[str, dict[str, Any]] = Field(
+        default_factory=dict, exclude_if=lambda value: not value
+    )
     #: Every decision so far: those of the hypothesis set with their present status, then the
     #: design's own (the adjustment set, the exposure form, the rows kept, the family, the margin,
     #: each premise about column order). Left out when empty, so a plan without it keeps its hash.
     decisions: list[Decision] = Field(default_factory=list, exclude_if=lambda value: not value)
     #: The research ledger so far (``LedgerEntry``). Left out when empty, for the same reason.
     ledger: list[LedgerEntry] = Field(default_factory=list, exclude_if=lambda value: not value)
+    #: A redo's account of each judgement an earlier try of this stage made (a fork, a rival
+    #: judgement): kept, revised or not kept. Left out when empty, so a plan without it keeps its
+    #: hash.
+    earlier_judgements: list[EarlierJudgement] = Field(
+        default_factory=list, exclude_if=lambda value: not value
+    )
     #: ``confirm``: the plan is for a confirmatory test on the confirmation rows, and the seal is
     #: written when it is accepted. ``explore``: the plan is for a search on the exploration rows
     #: only; no seal is written. Left out when ``confirm``, so a plan without it keeps its hash.
@@ -697,6 +846,9 @@ class Lock(HandoffObject):
     #: who gave it. Left out when empty, so a lock saved without it keeps the hash it had.
     teach_back: str = Field(default="", exclude_if=lambda value: not value)
     teach_back_by: str = Field(default="", exclude_if=lambda value: not value)
+    #: The sections of the experiment result package the design stage owns, as locked. Left out
+    #: when empty, so a lock saved without them keeps the hash it had.
+    erp_sections: list[ErpSection] = Field(default_factory=list, exclude_if=lambda value: not value)
 
 
 class LaneCandidate(ContractModel):
@@ -742,6 +894,11 @@ class EvidenceBundle(HandoffObject):
     #: The final claims the researcher accepted, one per main hypothesis at most. Left out when
     #: empty, so a bundle saved without them keeps the hash it had before the field existed.
     claim_acceptances: list[ClaimAcceptance] = Field(
+        default_factory=list, exclude_if=lambda value: not value
+    )
+    #: The final claims the researcher rejected, with their words; ``accepted`` is false in each.
+    #: Left out when empty, for the same reason.
+    claim_rejections: list[ClaimAcceptance] = Field(
         default_factory=list, exclude_if=lambda value: not value
     )
     #: A model's reading of each main result after the unseal, checked by code, in the shape of

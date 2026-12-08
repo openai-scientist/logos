@@ -95,7 +95,13 @@ _DONE_KINDS = {
 }
 Resume = Literal["auto", "finished", "never"]
 _SUSPENDING = (RunInterrupted, ProviderUnavailable, BudgetExhausted, StageCapReached)
-_REQUEST_OPTIONS = ("response_format", "temperature", "max_tokens")  # they change the request
+_REQUEST_OPTIONS = (
+    "response_format",
+    "temperature",
+    "max_tokens",
+    "max_output_tokens",
+    "reasoning_effort",
+)
 
 
 # -- the LLM protocol -------------------------------------------------------------------------
@@ -174,8 +180,10 @@ class AgentLimits:
     #: progress.
     max_turns: int | None = 12
     max_tokens: int = 150_000
-    max_calls_per_turn: int = 8
-    max_result_chars: int = 12_000
+    #: An optional operational limit; tokens, context and time already bound the default run.
+    max_calls_per_turn: int | None = None
+    #: None when the tool itself paginates its records, including batched reads.
+    max_result_chars: int | None = 12_000
     #: Provider attempts of the whole task, retries included (None: only each call's own retry
     #: limit). A call is sent with no more attempts than are left.
     max_attempts: int | None = None
@@ -322,6 +330,10 @@ class AgentResult[T: BaseModel]:
     error: BaseException | None = field(default=None, repr=False)
     #: The tokens the task charged, those of its compactions included.
     tokens: int = 0
+    #: On the replay of a run that stopped at a limit: each answer its check rejected, with the
+    #: problems it was given then. The check is not run again, so a caller that kept the best of
+    #: the rejected answers live (it saw them in its check) finds the same one from these.
+    rejected: list[tuple[T, list[str]]] = field(default_factory=list)
 
 
 class AgentObserver:
@@ -676,7 +688,7 @@ def charge(
         )
         return outcome.usage.input_tokens + outcome.usage.output_tokens
     cap = _cap(llm)
-    usage.add(role, 0, cap, to=budget)
+    usage.add(role, 0, cap, to=budget, measured=False)
     _emit_quietly(
         host,
         f"{host.engine_key}.agent.usage_assumed",
@@ -914,9 +926,20 @@ class _Fold:
             calls = [ToolCall(f"answer-{record['turn']}", self.finish_name, reply.content)]
         s.open = _Turn(record["turn"], reply, calls, over, record.get("projected_prompt"))
         if not calls and not over:
-            s.messages.append(
-                {"role": "user", "content": _PLAIN_TEXT.format(tool=self.finish_name)}
-            )
+            if reply.finish_reason == "length":
+                self._reject([_CUT])
+                s.messages.append({"role": "user", "content": _rejected_text([_CUT])})
+            else:
+                s.messages.append(
+                    {"role": "user", "content": _PLAIN_TEXT.format(tool=self.finish_name)}
+                )
+
+    def _reject(self, problems: list[str]) -> None:
+        s = self.s
+        s.rejections += 1
+        s.same_rejections = s.same_rejections + 1 if problems == s.last_problems else 1
+        s.last_problems = problems
+        s.trace.rejections.append(problems)
 
     def _compact(self, record: dict[str, Any]) -> None:
         self.close_turn()
@@ -941,6 +964,11 @@ class _Fold:
     def _tool_begin(self, record: dict[str, Any]) -> None:
         self.s.begun.add((record["turn"], record["index"]))
 
+    def _tool_unbegin(self, record: dict[str, Any]) -> None:
+        # the call stopped while it still waited for the researcher: it changed nothing, so a
+        # resume runs it again and asks once more
+        self.s.begun.discard((record["turn"], record["index"]))
+
     def _tool(self, record: dict[str, Any]) -> None:
         s = self.s
         turn = s.open
@@ -960,10 +988,7 @@ class _Fold:
                 s.accepted = record.get("output")
                 return  # an accepted answer ends the agent: no tool message
             problems = list(record.get("problems") or [])
-            s.rejections += 1
-            s.same_rejections = s.same_rejections + 1 if problems == s.last_problems else 1
-            s.last_problems = problems
-            s.trace.rejections.append(problems)
+            self._reject(problems)
             if self.text_answer:  # no tool call to answer: the problems go back as a user turn
                 s.messages.append({"role": "user", "content": record["content"]})
                 return
@@ -1016,6 +1041,7 @@ class _Agent[T: BaseModel]:
         kind: Literal["agent", "call"] = "agent",
         frame_results: bool = False,
         time_limit_s: float | None = None,
+        stage_token_end: int | None = None,
         clock: Callable[[], float] | None = None,
         parallel_reads: bool = False,
         compaction: Compaction | None = None,
@@ -1023,6 +1049,7 @@ class _Agent[T: BaseModel]:
         self.host, self.name, self.role, self.kind = host, name, role, kind
         self.compaction = compaction
         self.time_limit_s = time_limit_s
+        self.stage_token_end = stage_token_end
         self.clock = clock or time.monotonic
         self.parallel_reads = parallel_reads
         #: Calls of the open turn that read, started at once: (turn, index) to their task.
@@ -1083,7 +1110,7 @@ class _Agent[T: BaseModel]:
         self.key = claim(base) if callable(claim) else base
         logs = host.agent_logs() if callable(getattr(host, "agent_logs", None)) else None
         self.logs: AgentLogStore = logs if logs is not None else MemoryLogStore()
-        sent_cap = self.options.get("max_tokens")
+        sent_cap = self.options.get("max_output_tokens", self.options.get("max_tokens"))
         self.reply_cap = sent_cap if isinstance(sent_cap, int) else _cap(self.llm)
         self.can_choose = _accepts(self.llm.complete, "tool_choice")
         self.restore = restore
@@ -1093,6 +1120,7 @@ class _Agent[T: BaseModel]:
         self.deferred: RunInterrupted | None = None
         self.output: T | None = None  # the answer accepted live
         self.resumed = self.replayed = False
+        self.rejected: list[tuple[T, list[str]]] = []  # logged rejected answers, on a replay
         self.started = time.monotonic()
         self.stopped: Stopped = "turns"
         self.reason = ""
@@ -1141,6 +1169,7 @@ class _Agent[T: BaseModel]:
         limits = [r["limits"] for r in segment if r["op"] in ("invoke_agent", "resume")]
         if end["op"] == "done" and limits[-1] == asdict(self.limits):
             self.stopped, self.reason = end["stopped"], end.get("reason", "")
+            self.rejected = self._logged_rejections(segment)
             return "stopped"
         return "continue"  # a suspended run, or a stopped one given new limits
 
@@ -1282,6 +1311,11 @@ class _Agent[T: BaseModel]:
             narrate(self.host, "agent.compact", f"{self.name}: earlier turns folded", turn=turn),
         )
 
+    def _tokens_left(self, budget: TokenBudget) -> int:
+        if self.stage_token_end is None:
+            return budget.remaining
+        return min(budget.remaining, self.stage_token_end - self.host.budget.used)
+
     async def _call_model(self, budget: TokenBudget) -> None:
         s = self.state
         turn = s.turn + 1
@@ -1294,7 +1328,7 @@ class _Agent[T: BaseModel]:
             used=0,
             messages=messages,
             reply_cap=self.reply_cap,
-            budget=budget.remaining,
+            budget=self._tokens_left(budget),
             turn=turn,
             max_turns=self.limits.max_turns,
             prompt=self._projected(messages),
@@ -1396,7 +1430,7 @@ class _Agent[T: BaseModel]:
         started = time.monotonic()
         tool = self.by_name.get(call.name)
         cause, error, where = "", "", ""
-        if index >= self.limits.max_calls_per_turn:
+        if self.limits.max_calls_per_turn is not None and index >= self.limits.max_calls_per_turn:
             result, ok = (
                 {"error": f"at most {self.limits.max_calls_per_turn} calls per turn"},
                 False,
@@ -1407,6 +1441,8 @@ class _Agent[T: BaseModel]:
             cause = "undetermined"
         else:
             try:
+                if call.name == self.finish_name and turn.reply.finish_reason == "length":
+                    raise _CutReply(_CUT)
                 try:
                     if self.finish.from_text is not None:  # the text-answer mode
                         args = self.finish.from_text(str(call.arguments))
@@ -1451,6 +1487,12 @@ class _Agent[T: BaseModel]:
                                 result, observed.values = await started_read
                             else:
                                 result = await _run_tool(self.host, tool, args)
+                        except RunInterrupted as exc:
+                            if tool.mutates and getattr(exc, "before_effect", False):
+                                self._write(
+                                    {"op": "tool_unbegin", "turn": turn.number, "index": index}
+                                )
+                            raise
                         finally:
                             _current.reset(token)
                             if call.name == ASK_USER_TOOL:  # what a resume restores
@@ -1506,7 +1548,13 @@ class _Agent[T: BaseModel]:
             summary=_short(result),
             observed=observed.values,
             chars=len(text),
-            content=self._shown(call, ok, rules.cap_result(text, self.limits.max_result_chars)),
+            content=self._shown(
+                call,
+                ok,
+                text
+                if self.limits.max_result_chars is None
+                else rules.cap_result(text, self.limits.max_result_chars),
+            ),
             latency_ms=round((time.monotonic() - started) * 1000),
         )
         self._write(record)
@@ -1537,10 +1585,18 @@ class _Agent[T: BaseModel]:
                     else {}
                 ),
             },
+            # a stage words what each of its tools did ("agent.tool.<tool>"); a tool it does not
+            # word reads as the plain sentence of any finished action
             narrate(
                 self.host,
-                "agent.tool" if ok else "agent.tool.failed",
-                f"{self.name}: {call.name}" + ("" if ok else " (failed)"),
+                f"agent.tool.{call.name}",
+                narrate(self.host, "agent.tool", f"{self.name}: {call.name}"),
+            )
+            if ok
+            else narrate(
+                self.host,
+                "agent.tool.failed",
+                f"{self.name}: {call.name} (failed)",
                 cause=cause_of(self.host, cause or "undetermined"),
             ),
         )
@@ -1563,7 +1619,10 @@ class _Agent[T: BaseModel]:
             or not tool.read_only
             or call.name == self.finish_name
             or self.text_answer
-            or index >= self.limits.max_calls_per_turn
+            or (
+                self.limits.max_calls_per_turn is not None
+                and index >= self.limits.max_calls_per_turn
+            )
         ):
             return None
         try:
@@ -1664,6 +1723,30 @@ class _Agent[T: BaseModel]:
             return True
         return False
 
+    def _logged_rejections(self, segment: list[dict[str, Any]]) -> list[tuple[T, list[str]]]:
+        """The answers of ``segment`` its check rejected, each with its logged problems. Only an
+        answer of the schema reached the check, so one that does not parse is left out, as live."""
+        asked = {  # a call id is unique within its turn only
+            (r.get("turn"), c.get("id")): c.get("arguments")
+            for r in segment
+            if r["op"] == "chat"
+            for c in (r.get("reply") or {}).get("tool_calls") or []
+            if c.get("name") == self.finish_name
+        }
+        adapter = TypeAdapter(self.finish.schema)
+        found: list[tuple[T, list[str]]] = []
+        for r in segment:
+            if r["op"] != "tool" or r.get("tool") != self.finish_name or r.get("accepted"):
+                continue
+            try:
+                args = asked.get((r.get("turn"), r.get("call_id")))
+                args = json.loads(args) if isinstance(args, str) else args
+                output = adapter.validate_python(args)
+            except (TypeError, ValueError):
+                continue
+            found.append((output, list(r.get("problems") or [])))
+        return found
+
     def _logged_output(self) -> T:
         """The logged accepted answer. Its check is not run again: a check may keep state or
         write events, and it accepted this answer when the answer was given."""
@@ -1740,7 +1823,7 @@ class _Agent[T: BaseModel]:
                 self.stopped = "turns"
                 self.reason = f"{s.attempts} provider attempts used; the task allows {allowed}"
                 return None
-            if budget.exhausted:  # a resumed task that spent its cap makes no new call
+            if self._tokens_left(budget) <= 0:
                 if budget.parent is not None:
                     budget.parent.ensure_open()  # the stage or run budget: pause or end the stage
                 self.stopped = "tokens"
@@ -1825,6 +1908,7 @@ class _Agent[T: BaseModel]:
             self._metrics(),
             self.error,
             self.state.tokens,
+            list(self.rejected),
         )
 
 
@@ -1857,6 +1941,7 @@ async def run_agent[T: BaseModel](
     restore: Callable[[Trace], None] | None = None,
     frame_results: bool = False,
     time_limit_s: float | None = None,
+    stage_token_end: int | None = None,
     clock: Callable[[], float] | None = None,
     parallel_reads: bool = False,
     compaction: Compaction | None = None,
@@ -1867,7 +1952,8 @@ async def run_agent[T: BaseModel](
 
     ``ctx`` is the host (``RunContext``, or ``host.StandaloneHost``). ``finish_name`` names the
     terminal tool. The agent's token budget is a child of ``ctx.budget`` capped at
-    ``limits.max_tokens`` that counts what the logged run already spent.
+    ``limits.max_tokens`` that counts what the logged run already spent. ``stage_token_end``
+    also ends the task at that total stage spend, including model calls made by tools.
     ``limits.max_turns`` counts every turn of the task, resumed turns included. After
     ``max_rejections`` rejected finish calls the loop stops with ``stopped="rejected"``; three
     identical rejections in a row, or three turns of only repeated calls, stop it with
@@ -1915,6 +2001,7 @@ async def run_agent[T: BaseModel](
         restore=restore,
         frame_results=frame_results,
         time_limit_s=time_limit_s,
+        stage_token_end=stage_token_end,
         clock=clock,
         parallel_reads=parallel_reads,
         compaction=compaction,

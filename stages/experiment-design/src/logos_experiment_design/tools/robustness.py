@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 from logos_engine.harness import Workspace
@@ -27,8 +28,19 @@ from logos_experiment_design.workspace import (
 
 
 def _plain(program: dict[str, Any]) -> dict[str, Any]:
-    """The program without the fields that name it."""
-    return {k: v for k, v in program.items() if k not in ("experiment_id", "plan_section", "role")}
+    """The program without the fields that name it, and with the lists whose order changes no
+    number (the covariates, the row filters and the levels each keeps) in one order, so two
+    programs that compute the same compare equal."""
+    plain = {k: v for k, v in program.items() if k not in ("experiment_id", "plan_section", "role")}
+    if "covariates" in plain:
+        plain["covariates"] = sorted(plain["covariates"] or [])
+    if "population" in plain:
+        kept = [
+            {**f, "levels": sorted(f["levels"])} if f.get("levels") else f
+            for f in plain["population"] or []
+        ]
+        plain["population"] = sorted(kept, key=lambda f: json.dumps(f, sort_keys=True, default=str))
+    return plain
 
 
 def _exposure_levels(program: dict[str, Any]) -> set[str] | None:

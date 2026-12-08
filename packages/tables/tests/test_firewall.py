@@ -12,6 +12,7 @@ from logos_tables.firewall import (
     answer_screened,
     check_answer,
     names_of,
+    screen_answer,
     screened,
     screened_call,
 )
@@ -70,6 +71,18 @@ def test_a_level_under_min_cell_is_not_a_label(frame):
     ask = _ask(TableCall(op="missingness", args={"min_cell": 5}))
     assert "Rare" not in names_of(rare, ask).levels
     assert "Remote" in names_of(rare, ask).levels
+
+
+def test_a_spread_answer_names_the_levels_that_hold_min_cell_rows_and_no_other(frame):
+    """The variance of each level of a covariate reads out by its label. A label that holds
+    ``min_cell`` rows passes; a rarer one is stopped, so the pass is the rule and not a blanket."""
+    rare = frame.assign(setting=["Rare"] * 3 + ["Remote"] * 37)
+
+    def spread(label: str) -> dict:
+        return {"by_level": {"setting": {label: 1.2}}}
+
+    assert screen_answer(rare, "spread", {"min_cell": 5}, spread("Remote")) == spread("Remote")
+    assert screen_answer(rare, "spread", {"min_cell": 5}, spread("Rare")) == {"error": WITHHELD}
 
 
 def test_a_direct_call_passes_unchanged_and_stops_a_cell(frame, monkeypatch):

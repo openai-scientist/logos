@@ -1,17 +1,14 @@
 """The question to the researcher about who the question is about, and what is stored from the
-answer. The tool ``ask_population`` asks it from the agent loop and the prelude asks it before any
-map exists; both put the same question and store the same answer."""
+answer. The tool ``ask_population`` asks it from the agent loop once the question is mapped: before
+the map, code cannot tell the columns that carry the answer from the ones that say who it is about,
+so a label of the outcome would be offered as the population."""
 
 from __future__ import annotations
 
 from typing import Any
 
-from logos_contract.actions import Presence
-from logos_engine.answering import under_answer
 from logos_engine.context import AskOption, RunContext
-from logos_engine.harness import Actor
 from logos_engine.harness.checkpoint import frame
-from logos_engine.harness.permissions import policy_for
 
 from logos_dataset import framing, population
 from logos_dataset.checkpoints import CHECKPOINTS, HEADERS
@@ -146,30 +143,3 @@ def chosen(
         # the researcher's answer this record stands on, for each later write of it
         **({"answer_ref": answer.ref("population")} if by == "researcher" else {}),
     }
-
-
-def ask_before_the_map(ctx: RunContext, ws: Any, offered: list[dict[str, Any]]) -> None:
-    """Put the question to the researcher from a worker thread, before any map exists, and store the
-    answer: the map takes it when it is stored. A run that stops while the question is open asks
-    it again and gets the stored answer, never a second gate. A researcher who is away is not
-    asked: the first option stands, by code."""
-    away = policy_for(ctx.request).presence is Presence.away
-    answer = (
-        None
-        if away
-        else ctx.ask(
-            *ask_args(ws, offered, ctx.language),
-            counted=False,
-            header=CHECKPOINTS[ACTION].in_language(ctx.language).header,
-            action=ACTION,
-        )
-    )
-    record = chosen(ctx, ws, offered, answer)
-    theirs = record["by"] == "researcher"
-    with under_answer(record.get("answer_ref", "")):  # the records the write makes cite it
-        ws.put(
-            population.ANSWER,
-            record,
-            Actor.user if theirs else Actor.code,
-            **({"answer_ref": record["answer_ref"]} if theirs else {}),
-        )

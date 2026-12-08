@@ -11,7 +11,7 @@ from typing import Any, Literal
 from pydantic import Field, model_validator
 
 from logos_contract.base import PROJECT_VIEWS, ContractModel
-from logos_contract.handoff_decisions import Decision
+from logos_contract.handoff_decisions import Decision, LedgerEntry
 
 __all__ = [
     "ANSWER_KEPT",
@@ -30,6 +30,8 @@ __all__ = [
     "ProjectRequest",
     "ProjectViews",
     "REQUEST_RAISED",
+    "REQUEST_SETTLED",
+    "RequestSettlement",
     "RivalView",
     "SettledPremise",
     "TriedCount",
@@ -86,6 +88,21 @@ class ProjectRequest(ContractModel):
     kind: RequestKind
     reasons: list[str] = Field(min_length=1)
     evidence_refs: list[str] = Field(default_factory=list)
+
+
+#: The last part of the activity event ``<engine_key>.request_settled`` a stage sends when it has
+#: dealt with a request raised to it, or declines it (``RequestSettlement``).
+REQUEST_SETTLED = "request_settled"
+
+
+class RequestSettlement(ContractModel):
+    """What the stage a request was raised to did with it: ``answered`` (it acted on the request or
+    answers it) or ``declined``, always with its reason. The Platform replaces the open request
+    with a record in that state; it schedules nothing from it."""
+
+    request_id: str
+    state: Literal["answered", "declined"]
+    reason: str = Field(min_length=12)
 
 
 class ProjectRecordView(ContractModel):
@@ -308,6 +325,13 @@ class ProjectViews(ContractModel):
     #: The premises the same researcher settled on this run's dataset file in other runs of the
     #: project, the newest per kind and subject; empty while the run has no file.
     premises: list[SettledPremise] = Field(default_factory=list, exclude_if=lambda value: not value)
+    #: The ledger entries the agent of the viewing stage wrote in earlier tries of the same stage
+    #: in this run (its forks and rival judgements), each with its ``iteration`` and the
+    #: ``sent_back`` finding that ended that try. Never an entry that rests on a confirmatory
+    #: result. A stage reads them as context: it keeps, revises or drops each.
+    earlier_entries: list[LedgerEntry] = Field(
+        default_factory=list, exclude_if=lambda value: not value
+    )
     #: The open requests addressed to the viewing scope (or to every scope that reads them).
     requests: list[ProjectRecordView] = Field(
         default_factory=list, exclude_if=lambda value: not value

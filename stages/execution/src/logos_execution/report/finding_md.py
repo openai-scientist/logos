@@ -200,13 +200,9 @@ def _reading(finding: ResearchFinding, facts: Mapping[str, Any], lang: str) -> l
     lines = []
     if answer := (reading.get("answer") or {}).get("text"):
         lines.append(f"- {_filled(answer, facts, lang)}")
-    if size := (reading.get("size") or {}).get("text"):
-        lines.append(f"- {_filled(size, facts, lang)}")
     for item in reading.get("explanations") or []:
         if item.get("statement"):
             lines.append(f"- {item['statement']}")
-    if change := (reading.get("would_change") or {}).get("text"):
-        lines.append(_t("f_would_change", lang, text=_filled(change, facts, lang)))
     return lines
 
 
@@ -262,10 +258,122 @@ def _place(answer: Any, sesoi: float | None, lang: str) -> str:
     return _t("f_reaches", lang, parts=_t("f_and", lang).join(parts))
 
 
+def _first_sentence(text: str) -> str:
+    """The claim of a hypothesis statement: its first sentence, the rest being its commentary."""
+    text = " ".join(str(text or "").split())
+    found = re.match(r"^(.+?[.?!])(\s|$)", text)
+    return (found.group(1) if found else text).rstrip(".")
+
+
+def _result(bundle: Mapping[str, Any], experiment_id: Any) -> Mapping[str, Any]:
+    return next(
+        (
+            r
+            for r in bundle.get("confirmatory_results") or []
+            if r.get("experiment_id") == experiment_id
+        ),
+        {},
+    )
+
+
+def _odds(contrast: Mapping[str, Any]) -> Mapping[str, Any] | None:
+    found = contrast.get("odds_ratio")
+    return found if isinstance(found, Mapping) and found.get("value") is not None else None
+
+
+def _size_lines(result: Mapping[str, Any], lang: str) -> list[str]:
+    """The answer on scales easier to read than one unit, as the bundle computed them: the
+    estimate across the interquartile range (an odds ratio for a log odds ratio) and the average
+    change in probability. Nothing is computed here."""
+    lines = []
+    scale = result.get("practical_scale") or {}
+    for contrast in (scale.get("contrasts") or [])[:1]:
+        odds = _odds(contrast)
+        shown = odds or contrast
+        lines.append(
+            _t(
+                "f_size_odds" if odds else "f_size_line",
+                lang,
+                label=contrast.get("label"),
+                value=_n(shown.get("value"), lang),
+                low=_n(shown.get("ci_low"), lang),
+                high=_n(shown.get("ci_high"), lang),
+            )
+        )
+    effect = result.get("marginal_effect") or {}
+    if effect.get("value") is not None:
+        lines.append(
+            _t(
+                "f_size_probability",
+                lang,
+                value=_n(effect.get("value"), lang),
+                low=_n(effect.get("ci_low"), lang),
+                high=_n(effect.get("ci_high"), lang),
+            )
+        )
+    return lines
+
+
+def _claim_ground(line: str) -> str:
+    """The ground of a "question kind" line of ``decided_by``, without its kind and its who."""
+    ground = line.partition(": ")[2]
+    ground = ground.split("based on: ", 1)[-1]
+    return ground.strip().rstrip(".")
+
+
+def _limit_texts(finding: ResearchFinding, lang: str) -> list[str]:
+    texts = [
+        _limit(limit.text, lang).strip().rstrip(".")
+        for limit in finding.limits
+        if not limit.changes_claim
+    ]
+    return [t[:1].upper() + t[1:] for t in texts if t]
+
+
+def _role(item: Mapping[str, Any], lang: str) -> str:
+    return _t("f_role_primary", lang) if item.get("role") == "primary" else ""
+
+
+def _key_line(
+    bundle: Mapping[str, Any], finding: ResearchFinding, item: Mapping[str, Any], lang: str
+) -> str:
+    verdict = _verdict(bundle, finding.hypothesis_id)
+    answer = next((a for a in finding.answers if a.selected), finding.answers[0])
+    scaled = _program_margin(bundle, verdict.get("experiment_id"))
+    claim_key = f"assess_{finding.claim}"
+    size = ""
+    result = _result(bundle, answer.experiment_id)
+    for contrast in ((result.get("practical_scale") or {}).get("contrasts") or [])[:1]:
+        if odds := _odds(contrast):
+            size = _t(
+                "f_key_size",
+                lang,
+                value=_n(odds.get("value"), lang),
+                label=contrast.get("label"),
+                low=_n(odds.get("ci_low"), lang),
+                high=_n(odds.get("ci_high"), lang),
+            )
+    return _t(
+        "f_key_line",
+        lang,
+        hid=finding.hypothesis_id,
+        role=_role(item, lang),
+        assessment=_t(claim_key, lang) if claim_key in TEMPLATES else finding.claim,
+        place=_place(answer, scaled, lang) or _t("f_no_interval", lang),
+        size=size,
+    )
+
+
 def _section(
-    bundle: Mapping[str, Any], records: Sequence[Decision], finding: ResearchFinding, lang: str
+    bundle: Mapping[str, Any],
+    records: Sequence[Decision],
+    finding: ResearchFinding,
+    lang: str,
+    item: Mapping[str, Any] | None = None,
+    shared: frozenset[str] = frozenset(),
 ) -> list[str]:
     hid = finding.hypothesis_id
+    item = item or {}
     exposure, outcome = _pair(records, finding)
     verdict = _verdict(bundle, hid)
     answer = next((a for a in finding.answers if a.selected), finding.answers[0])
@@ -275,42 +383,55 @@ def _section(
     # program's, which the design converted from the researcher's words (a share in points is
     # not a log odds ratio)
     scaled = _program_margin(bundle, verdict.get("experiment_id"))
-    lines = [f"## {hid}: {finding.question}", ""]
+    statement = _first_sentence(item.get("statement") or "") or finding.question
+    lines = [
+        _t("f_section_head", lang, hid=hid, role=_role(item, lang), statement=statement),
+        "",
+    ]
 
-    # the answer, with its number
+    # the answer, with its number, on the scale of the estimate and on easier ones
     rows = _t("f_from_rows", lang, rows=answer.rows) if answer.rows else ""
-    place = _place(answer, scaled if scaled is not None else sesoi, lang)
-    margin_words = (
-        _t(
-            "f_margin",
-            lang,
-            sesoi=_n(sesoi, lang),
-            who=_t(f"f_who_{margin.by}", lang) if f"f_who_{margin.by}" in TEMPLATES else "",
-        )
-        if margin is not None and sesoi is not None
-        else ""
-    )
-    if margin_words and scaled is not None and scaled != sesoi:
-        margin_words = margin_words.rstrip(".") + _t(
-            "f_margin_scaled", lang, scaled=_n(scaled, lang)
-        )
-    verdict_key, claim_key = f"place_{answer.verdict}", f"assess_{finding.claim}"
+    claim_key = f"assess_{finding.claim}"
     lines += [
+        _t("f_answer_head", lang),
         _t(
-            "f_answer",
+            "f_answer_line",
             lang,
-            verdict=_t(verdict_key, lang) if verdict_key in TEMPLATES else answer.verdict,
             assessment=_t(claim_key, lang) if claim_key in TEMPLATES else finding.claim,
+            place=_place(answer, scaled if scaled is not None else sesoi, lang)
+            or _t("f_no_interval", lang),
             estimate=_n(answer.estimate, lang),
             unit=answer.unit,
             low=_n(answer.ci_low, lang),
             high=_n(answer.ci_high, lang),
             rows=rows,
-            place=place or _t("f_no_interval", lang),
-            margin=margin_words,
         ),
-        "",
+        *_size_lines(_result(bundle, answer.experiment_id), lang),
     ]
+    if margin is not None and (scaled is not None or sesoi is not None):
+        who = f"f_who_{margin.by}"
+        lines.append(
+            _t(
+                "f_margin_line",
+                lang,
+                scaled=_n(scaled if scaled is not None else sesoi, lang),
+                who=_t(who, lang) if who in TEMPLATES else _t("f_who_none", lang),
+            )
+        )
+    lines.append("")
+
+    # how sure: the grade and the second computation
+    grade = (bundle.get("grade") or {}).get(hid) or {}
+    sure = []
+    if f"f_grade_{grade.get('grade')}" in TEMPLATES:
+        sure.append(_t(f"f_grade_{grade['grade']}", lang))
+    provenance = finding.provenance
+    compared = getattr(provenance, "fields_compared", None)
+    matched = getattr(provenance, "fields_matched", None)
+    if compared:
+        sure.append(_t("f_fields_matched", lang, matched=matched, compared=compared))
+    if sure:
+        lines += [_t("f_sure_head", lang), *sure, ""]
 
     # what it shows and does not show
     named = list(dict.fromkeys(str(c.value) for c in unmeasured_causes(records, exposure, outcome)))
@@ -323,17 +444,22 @@ def _section(
             rival = _t("f_cause_unmeasured", lang, named=", ".join(named))
         shown_open.append(rival.split(": to explain", 1)[0])
     lines.append(_t("f_shows_head", lang))
-    if finding.claim_kind and finding.decided_by:
+    if finding.claim_kind:
+        kinds = [d for d in finding.decided_by if d.startswith("question kind ")]
+        ground = _claim_ground(kinds[0]) if kinds else ""
         lines.append(
             _t(
-                "f_claim_is",
+                "f_claim_line",
                 lang,
                 kind=_kind("f_claim_kind_", finding.claim_kind, lang, CLAIM_KIND_WORDS),
-                decided="; ".join(_decided_words(d, lang) for d in finding.decided_by),
-            )
+                ground=_t("f_claim_ground", lang, ground=ground) if ground else "",
+            ).rstrip()
         )
+        for line in finding.decided_by:
+            if not line.startswith("question kind "):
+                lines.append(f"- {_decided_words(line, lang)}.")
     for rival in shown_open:
-        lines.append(_t("f_left_open", lang, rival=rival))
+        lines.append(_t("f_left_open", lang, rival=rival.rstrip(".")))
     if settled is not None:
         lines.append(
             _t(
@@ -344,11 +470,11 @@ def _section(
                 ground=_ground(settled, lang),
             )
         )
-    for limit in finding.limits:
-        if limit.changes_claim:
-            continue
-        lines.append(_t("f_limit", lang, text=_limit(limit.text, lang)))
     lines.append("")
+
+    own = [t for t in dict.fromkeys(_limit_texts(finding, lang)) if t not in shared]
+    if own:
+        lines += [_t("f_own_limits_head", lang), *(_t("f_limit", lang, text=t) for t in own), ""]
 
     # what was assumed and who decided it
     lines.append(_t("f_rests_head", lang))
@@ -363,30 +489,43 @@ def _section(
                 kind=premise.kind.replace("_", " "),
                 subject=premise.subject.replace("->", " đến " if lang == "vi" else " to "),
             )
-        lines.append(
-            f"- {label}: {_value(premise.value, lang)} ({_credit(records, premise, lang)})."
-        )
+        value = _value(premise.value, lang)
+        if premise.kind == "margin" and scaled is not None:
+            value = _n(scaled, lang)
+        lines.append(f"- {label}: {value} ({_credit(records, premise, lang)}).")
     lines.append("")
 
     # what the researcher said after the results
     taught = [
-        c.get("teach_back")
-        for c in bundle.get("claim_acceptances") or []
+        c
+        for c in [
+            *(bundle.get("claim_rejections") or []),
+            *(bundle.get("claim_acceptances") or []),
+        ]
         if c.get("hypothesis_id") == hid and c.get("teach_back")
     ]
     if taught:
         lines.append(_t("f_said_head", lang))
-        for words in taught:
-            lines.append(_t("f_said_line", lang, words=words))
+        for act in taught:
+            key = "f_said_line" if act.get("accepted") else "f_rejected_line"
+            lines.append(_t(key, lang, words=" ".join(act["teach_back"].split())))
         lines.append("")
 
-    # what would change the conclusion, and what to do next
-    lines.append(_t("f_next_head", lang))
-    if finding.settles is not None:
-        lines.append(f"- {_coded(finding.settles.why or finding.settles.kind)}")
-    lines.append("")
-
+    # what would change the conclusion, and what to do next: code's ground first, then the
+    # model's reading, named as such
     facts = {f["key"]: f["value"] for f in (bundle.get("interpretation") or {}).get("facts") or []}
+    reading = finding.reading or {}
+    nexts = []
+    if finding.settles is not None:
+        nexts.append(f"- {_coded(finding.settles.why or finding.settles.kind)}")
+    change = reading.get("would_change") or {}
+    if change.get("text"):
+        nexts.append(_t("f_next_change", lang, text=_filled(change["text"], facts, lang)))
+    if change.get("next_study"):
+        nexts.append(_t("f_next_study", lang, text=change["next_study"]))
+    if nexts:
+        lines += [_t("f_next_head", lang), *nexts, ""]
+
     if said := _reading(finding, facts, lang):
         lines.append(_t("f_model_reading", lang))
         lines += said
@@ -396,8 +535,13 @@ def _section(
 
 def _node_entry(node: Mapping[str, Any], lang: str, reason: bool = False) -> str:
     line = str(node.get("line") or node.get("node_id"))
-    if reason and node.get("reason_code"):
-        line += f" ({str(node['reason_code']).replace('_', ' ')})"
+    code = str(node.get("reason_code") or "")
+    if reason and code.startswith("fixed_by:"):
+        line += _t("f_tree_fixed", lang, node=code.split(":", 1)[1])
+    elif reason and code == "not_fixed":
+        line += _t("f_tree_not_fixed", lang)
+    elif reason and code:
+        line += f" ({code.replace('_', ' ')})"
     return f"- {line}"
 
 
@@ -441,17 +585,51 @@ def _tree_section(tree: Mapping[str, Any], lang: str) -> list[str]:
     return lines
 
 
-def finding_markdown(bundle: Mapping[str, Any], language: str = "en") -> str | None:
+def finding_markdown(
+    bundle: Mapping[str, Any], language: str = "en", plan: Any = None
+) -> str | None:
     """The page of every finding of ``bundle`` (an ``EvidenceBundle`` as JSON) in ``language``,
-    then the research tree when the bundle carries one; None when the bundle holds neither."""
+    then the research tree when the bundle carries one; None when the bundle holds neither.
+
+    The page follows a plain-language summary: key messages first, then one section per
+    hypothesis in the order of the plan's family (the primary first), each with the answer and
+    its interval on the estimate's scale and on easier ones, how sure it is, what it does not
+    show, the limits that bear on it alone and what it rests on. A limit every finding shares is
+    said once, at the end. ``plan`` (an ``AnalysisPlan`` or its JSON), when given, names each
+    hypothesis by its statement and orders the sections."""
     findings = [ResearchFinding.model_validate(f) for f in bundle.get("findings") or []]
     tree = bundle.get("research_tree")
     if not findings and not tree:
         return None
+    hypotheses = list(getattr(plan, "hypotheses", None) or (plan or {}).get("hypotheses") or [])
+    family = getattr(plan, "family_structure", None) or (plan or {}).get("family_structure") or {}
+    items = {str(h.get("id")): h for h in hypotheses if isinstance(h, Mapping)}
+    order = [*(family.get("order") or []), *items]
+    rank = {hid: i for i, hid in reversed(list(enumerate(order)))}
+    findings.sort(key=lambda f: rank.get(f.hypothesis_id, len(rank)))
     records = _records(bundle)
+    texts = [set(_limit_texts(f, language)) for f in findings]
+    shared = frozenset(set.intersection(*texts)) if len(texts) > 1 else frozenset()
     lines = [_t("f_title", language), ""]
+    if findings:
+        # the confirmation rows "set aside before any result was seen" hold only for a finding
+        # that is not exploratory: rows an earlier run opened, or every row, are not fresh
+        fresh = not any(f.claim == "exploratory" for f in findings)
+        intro = "f_intro" if fresh else "f_intro_exploratory"
+        lines += [_t(intro, language), "", _t("f_key_head", language), ""]
+        lines += [
+            _key_line(bundle, f, items.get(f.hypothesis_id) or {}, language) for f in findings
+        ]
+        lines.append("")
     for finding in findings:
-        lines += _section(bundle, records, finding, language)
+        lines += _section(
+            bundle, records, finding, language, items.get(finding.hypothesis_id), shared
+        )
+    if shared:
+        lines += [_t("f_shared_head", language), "", _t("f_shared_intro", language), ""]
+        ordered = [t for t in _limit_texts(findings[0], language) if t in shared]
+        lines += [_t("f_shared_line", language, text=t) for t in dict.fromkeys(ordered)]
+        lines.append("")
     if tree:
         lines += _tree_section(tree, language)
     return "\n".join(lines).rstrip() + "\n"

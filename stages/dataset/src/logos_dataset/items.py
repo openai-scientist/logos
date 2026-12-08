@@ -47,6 +47,8 @@ from logos_dataset.workspace import (
     TIME_AXES,
     anomalies_of,
     dictionary_of,
+    explored_columns,
+    findings_of,
     is_exploring,
     limits_of,
     outcome_column,
@@ -332,7 +334,11 @@ def check_cleaning_recipe(ws: Workspace) -> CheckResult:
         )
         or ""
     )
-    return _red([p for p in problems if p])
+    red = _red([p for p in problems if p])
+    found = len(findings_of(ws))
+    if red.ok and not steps and found:
+        return CheckResult(True, empty=f"0 recipe steps written; {found} findings were recorded")
+    return red
 
 
 def recipe_gap(ws: Workspace) -> str:
@@ -373,6 +379,10 @@ def _on_question_variable(anomaly: dict[str, Any], roles: dict[str, str]) -> boo
 
 
 def check_question_map(ws: Workspace) -> CheckResult:
+    if is_exploring(ws):
+        if not (ws.get("outcome") or {}).get("column"):
+            return CheckResult(False, "declare the working outcome with define_outcome")
+        return CheckResult(True)
     rows = question_rows(ws)
     if not rows:
         return CheckResult(False, "the question map is empty: map the question with map_question")
@@ -395,9 +405,6 @@ def check_question_map(ws: Workspace) -> CheckResult:
     else:
         if outcome["column"] not in {r.get("column") for r in rows if r.get("kind") == "outcome"}:
             problems.append(f"the outcome {outcome['column']} is not an outcome column of the map")
-        proposed = {q["id"] for q in (ws.get("questions") or {}).get("questions", [])}
-        if is_exploring(ws) and outcome.get("question_id") not in proposed:
-            problems.append("no proposed question is chosen")
     if population.pending(ws):
         problems.append(
             "the researcher has not been asked who the question is about: call ask_population"
@@ -429,11 +436,15 @@ def question_map_draft(ws: Workspace) -> str:
     if is_exploring(ws):
         return ""
     if not question_rows(ws):
-        requirements = (ws.get(MAP_DRAFT) or {}).get("requirements")
+        held = ws.get(MAP_DRAFT) or {}
+        requirements = held.get("requirements")
         question = str((ws.get("intent") or {}).get("objective") or "").strip()
         if not requirements or not question:
             return ""
         draft = {"question": question, "requirements": requirements}
+        if reading := held.get("reading"):
+            draft.update(reading)
+            draft["question"] = reading.get("question") or question
         return "map_question " + json.dumps(draft, ensure_ascii=False)
     column = _mapped_outcome(ws)
     if (
@@ -448,7 +459,7 @@ def question_map_draft(ws: Workspace) -> str:
 def check_split(ws: Workspace) -> CheckResult:
     """The split is current, has its mask digest and keeps every unit and every set of copied rows
     in one part. A runner that counts no overlap leaves it unchecked."""
-    if not question_rows(ws):
+    if not question_rows(ws) and not is_exploring(ws):
         return CheckResult(True, "waits for the question map", not_applicable=True)
     split = ws.get("split")
     stale = "the split is out of date: map_question or define_outcome decides it again"
@@ -485,9 +496,9 @@ def _reads_no_row(ws: Workspace, entry: dict[str, Any]) -> bool:
 
 
 def _unexamined(ws: Workspace, entries: list[dict[str, Any]]) -> list[str | None]:
-    """Numeric question columns without a two-sided range, unless a "no bound" entry with a reason
-    says why. A question variable (exposure or outcome) can have no "no bound" entry."""
+    """Which numeric columns still need a range or an explicit limitation."""
     numeric = numeric_columns(ws)
+    open_case = is_exploring(ws) and not question_columns(ws)
     rows = [
         r
         for r in dictionary_of(ws)
@@ -498,7 +509,7 @@ def _unexamined(ws: Workspace, entries: list[dict[str, Any]]) -> list[str | None
         (w["kind"], frozenset(w["columns"]))
         for w in ws.get("check_waivers") or []
         if str(w.get("reason", "")).strip()
-        and not (w["kind"] == "no_bound" and roles.get(w["columns"][0]) in ("exposure", "outcome"))
+        and (open_case or roles.get(w["columns"][0]) not in ("exposure", "outcome"))
     }
     bounded = {
         e["columns"][0]
@@ -506,15 +517,19 @@ def _unexamined(ws: Workspace, entries: list[dict[str, Any]]) -> list[str | None
         if e["kind"] == "range"
         and not _reads_no_row(ws, e)
         and e.get("source_mark")
-        and e["params"].get("min") is not None
-        and e["params"].get("max") is not None
+        and (
+            any(e["params"].get(b) is not None for b in ("min", "max"))
+            if open_case
+            else all(e["params"].get(b) is not None for b in ("min", "max"))
+        )
     }
     no_bound = [
         r["column"]
         for r in rows
         if r["column"] not in bounded and ("no_bound", frozenset([r["column"]])) not in waived
     ]
-    return [_named("no range check with min and max (or record_no_rule no_bound) for", no_bound)]
+    rule = "a justified range check" if open_case else "a range check with min and max"
+    return [_named(f"needs {rule} or record_no_rule no_bound for", no_bound)]
 
 
 def check_data_checks(ws: Workspace) -> CheckResult:
@@ -558,8 +573,18 @@ def check_data_checks(ws: Workspace) -> CheckResult:
     # a rule the table suggested, which nobody stated, covers nothing: the agent writes a check
     stated = [e for e in entries if e.get("origin") != CODE_ORIGIN]
     covered = {c for e in stated if not _reads_no_row(ws, e) for c in e["columns"]}
-    uncovered = [c for c in question_columns(ws) if c not in covered]
-    problems.append(_named("no data check covers these question columns", uncovered))
+    if is_exploring(ws) and not question_columns(ws):
+        numeric = numeric_columns(ws)
+        covered.update(
+            w["columns"][0]
+            for w in ws.get("check_waivers") or []
+            if w["kind"] == "no_bound"
+            and str(w.get("reason", "")).strip()
+            and w["columns"][0] in numeric
+        )
+    uncovered = [c for c in explored_columns(ws) if c not in covered]
+    what = "question" if question_columns(ws) else "explored"
+    problems.append(_named(f"no data check covers these {what} columns", uncovered))
     outcome = outcome_column(ws)
     if outcome and (ws.get("leakage") or {}).get("outcome") != outcome:
         problems.append("leakage flags are not computed for the outcome: call define_outcome")
@@ -587,6 +612,13 @@ def _attribute_problems(ws: Workspace) -> list[str]:
 
 
 def check_fitness(ws: Workspace) -> CheckResult:
+    if is_exploring(ws) and not question_rows(ws):
+        return CheckResult(
+            True,
+            "fit is judged against a question; an open case has none yet, so the question "
+            "stages judge it",
+            not_applicable=True,
+        )
     computed = verdict(ws)
     if computed is None:
         missing = [
@@ -654,7 +686,7 @@ def check_harmonisation(ws: Workspace) -> CheckResult:
     problems = [
         _named(
             "no pair or recorded absence in the validation source for",
-            [c for c in question_columns(ws) if c not in answered],
+            [c for c in explored_columns(ws) if c not in answered],
         ),
         _named(
             f"the overlap of levels is below {floor} for",

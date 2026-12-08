@@ -33,6 +33,7 @@ from .loop import (
     HarnessTool,
     bound_tools,
     bound_workspace,
+    calling_actor,
     current_tools,
     current_workspace,
     work,
@@ -56,13 +57,21 @@ from .review import (
     Reviewer,
     ReviewOutcome,
     Verification,
+    review_failure_lines,
     review_loop,
     short_text,
 )
 from .rules import HarnessRule
 from .signals import add_signal, open_signals, signals_of, withdraw_signals
 from .spec import HarnessSettings, HarnessSpec, to_engine_spec
-from .story import StoryBuilder, story_decisions
+from .story import (
+    VISUALS_HELP,
+    StoryBuilder,
+    VisualChoice,
+    analysis_name,
+    keep_visuals,
+    story_decisions,
+)
 
 __all__ = [
     "PROJECT_TOOL_NAMES",
@@ -94,7 +103,11 @@ __all__ = [
     "ReviewOutcome",
     "Reviewer",
     "StoryBuilder",
+    "VISUALS_HELP",
     "Verification",
+    "VisualChoice",
+    "analysis_name",
+    "keep_visuals",
     "Workspace",
     "add_signal",
     "ask_or_decide",
@@ -109,6 +122,7 @@ __all__ = [
     "call",
     "call_blocking",
     "current_tools",
+    "calling_actor",
     "current_workspace",
     "effective_level",
     "floor_note",
@@ -130,6 +144,7 @@ __all__ = [
     "project_tools",
     "prose_numbers",
     "references_resolve",
+    "review_failure_lines",
     "review_loop",
     "short_text",
     "system_of",

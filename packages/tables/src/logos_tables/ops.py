@@ -71,7 +71,13 @@ from logos_tables.relations import (
     relations,
 )
 from logos_tables.screening import screening
-from logos_tables.split import PART_NAMES, mask_digest, parts_shared, split_labels
+from logos_tables.split import (
+    LEGACY_COPY_RULE,
+    PART_NAMES,
+    mask_digest,
+    parts_shared,
+    split_labels,
+)
 from logos_tables.unit_icc import unit_icc
 
 Answer = dict[str, Any]
@@ -167,6 +173,7 @@ class _SplitBy(BaseModel):
     fractions: dict[str, float]
     unit_column: str | None = None  # the split draws once per unit of this column; absent: per row
     outcomes: list[str] = []  # their values take no part in telling which rows are copies
+    copy_rule: str | None = None  # the rule that drew the split; absent: the legacy rule
 
 
 class _Within(BaseModel):
@@ -518,8 +525,15 @@ def _complete(frame: pd.DataFrame, args: dict[str, Any]) -> Answer:
             return {"error": UNKNOWN_COLUMN}
         units = None if unit is None else frame[unit]
         outcomes = a.split.outcomes
+        rule = a.split.copy_rule or LEGACY_COPY_RULE
         labels = split_labels(
-            len(frame), a.split.seed_sha256, a.split.fractions, units, frame, outcomes
+            len(frame),
+            a.split.seed_sha256,
+            a.split.fractions,
+            units,
+            frame,
+            outcomes,
+            rule,
         )
         answer["parts"] = {
             name: int((labels == code).sum())
@@ -527,7 +541,7 @@ def _complete(frame: pd.DataFrame, args: dict[str, Any]) -> Answer:
             if name in a.split.fractions
         }
         answer["mask_digest"] = mask_digest(labels)
-        answer["overlap"] = parts_shared(labels, units, frame, outcomes)
+        answer["overlap"] = parts_shared(labels, units, frame, outcomes, rule)
     return answer
 
 

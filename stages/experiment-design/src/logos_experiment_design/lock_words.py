@@ -46,10 +46,10 @@ TEMPLATES: dict[str, tuple[str, str]] = {
         "Khóa kế hoạch này như một kế hoạch khám phá",
     ),
     "option_exploratory_does": (
-        "Every row is used and no result is a confirmatory claim; the confirmation rows stay "
-        "spent. You are asked to lock it next.",
-        "Mọi dòng đều được dùng và không kết quả nào là kết luận xác nhận; phần xác nhận vẫn "
-        "coi như đã dùng. Bạn sẽ được hỏi khóa ngay sau đó.",
+        "No result is a confirmatory claim; the confirmation rows stay spent. You are asked to "
+        "lock it next, and the lock says which rows the tests read.",
+        "Không kết quả nào là kết luận xác nhận; phần xác nhận vẫn coi như đã dùng. Bạn sẽ được "
+        "hỏi khóa ngay sau đó, và câu hỏi khóa nói các phép kiểm đọc những dòng nào.",
     ),
     "lock_note": (
         "Locking records the plan before any result. It does not make the plan correct: a flaw in "
@@ -192,18 +192,31 @@ TEMPLATES: dict[str, tuple[str, str]] = {
         "Reserve rows: {n}, kept apart; no recorded lock has opened them.",
         "Phần dự trữ: {n} dòng, để riêng; chưa có lần khóa nào được ghi nhận đã mở chúng.",
     ),
+    "partition_reserve_read": (
+        "Reserve rows: {n}, read too: a plan on every row uses them, so no unseen rows are left "
+        "for a later confirmation on this file.",
+        "Phần dự trữ: {n} dòng, cũng được đọc: một kế hoạch trên mọi dòng dùng cả chúng, nên tệp "
+        "này không còn dòng nào chưa xem cho một lần xác nhận sau.",
+    ),
     "split_all_rows": (
         "no confirmation part, by your choice: every row is used, and every result is exploratory",
         "không có phần xác nhận, theo lựa chọn của bạn: mọi dòng đều được dùng, và mọi kết quả đều "
         "là khám phá",
+    ),
+    "split_all_rows_confirmation": (
+        "no confirmatory claim, by your choice: the tests read the confirmation part, which an "
+        "earlier run already opened, so every result is exploratory",
+        "không có kết luận xác nhận, theo lựa chọn của bạn: các phép kiểm đọc phần xác nhận, phần "
+        "mà một lần chạy trước đã mở, nên mọi kết quả đều là khám phá",
     ),
     "split_none": (
         "no split: all rows are used for the confirmatory test",
         "không chia: mọi dòng được dùng cho phép kiểm xác nhận",
     ),
     "split_counted": (
-        "; the counts are of the rows with every question column filled",
-        "; số đếm là của các dòng có đủ mọi cột của câu hỏi",
+        "; the counts are the rows drawn into each part, and some rows of the file miss a cell of "
+        "the question",
+        "; số đếm là các dòng được rút vào từng phần, và một số dòng của tệp thiếu ô của câu hỏi",
     ),
     "you_decide": (
         "You decide: lock this test, and type one sentence in your own words that says what it "

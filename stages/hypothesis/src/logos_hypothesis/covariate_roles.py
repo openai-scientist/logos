@@ -6,8 +6,9 @@ causes in force. One question lists every third column whose role is not the res
 conflicts first (two readings that disagree, a role the parts leave open, a role that a rival of
 another kind contradicts), each with what the records say of it and the sources they rest on. The
 researcher confirms the roles as they stand, or types their own words, which are read and recorded
-through the stage's statement frame. Only a researcher's answer writes a record: an away
-researcher or an auto run records nothing. The question is asked once."""
+through the stage's statement frame. Only a researcher's answer writes a record in their name: with
+an away researcher, an auto run or no answer the roles stay the agent's proposals, as the agent's
+records. The question is asked once."""
 
 from __future__ import annotations
 
@@ -22,6 +23,7 @@ from logos_engine.answering import OptionSets
 from logos_engine.context import Answer, AskOption, RunContext
 from logos_engine.harness import Actor, HarnessTool, Workspace, current_workspace
 from logos_engine.harness.permissions import policy_for
+from logos_engine.harness.questions import owed
 from pydantic import BaseModel
 
 from logos_hypothesis import ledger, roles
@@ -173,8 +175,8 @@ async def _ask(ctx: RunContext, args: _NoArgs) -> dict[str, Any]:
     options = [
         AskOption(
             id=LEAVE,
-            label="Leave them: record nothing",
-            description="the roles stay proposals; the design adjusts only for what you confirmed",
+            label="Leave them as the agent's proposals",
+            description="nothing is recorded in your name; the roles stay the agent's proposals",
         ),
         AskOption(
             id=CONFIRM,
@@ -183,6 +185,19 @@ async def _ask(ctx: RunContext, args: _NoArgs) -> dict[str, Any]:
             sets=[OptionSets(kind=COVARIATE_ROLE)],
         ),
     ]
+    if owed(ctx):
+        # a role is a reading of the parts the agent proposes and a second reading checks; what
+        # only the researcher can settle (when a column was recorded) is asked where it is used,
+        # so the roles stay proposals and each conflict stays an open limit, and the stage review
+        # says so
+        ws.put(ASKED, {"rows": [r["subject"] for r in found], "by": "code"}, Actor.code)
+        open_ = [r["column"] for r in found if r["conflict"]]
+        ws.note_decided(
+            f"Column roles: {len(found)} stay the agent's proposals, none confirmed as yours"
+            + (f"; open conflicts: {', '.join(dict.fromkeys(open_))}" if open_ else "")
+            + ". To set one, say what the column is in your note."
+        )
+        return {"asked": True, "recorded": False}
     if policy_for(ctx.request).presence is Presence.away:
         ctx.assume(
             "What is each third column to the exposure and the outcome?",

@@ -29,35 +29,36 @@ from pydantic import BaseModel, Field
 
 from logos_writing import style
 from logos_writing.cards import NOT_REPORTED, CardAtom
+from logos_writing.comparability import (
+    COMPARED,
+    Classed,
+    Comparability,
+    SameData,
+    classify,
+    metric_ref,
+    same_data,
+)
 from logos_writing.tokens import TOKEN, cite_keys
 
 SYNTHESIS_PLAN = "SynthesisPlan.json"
-#: The fixed families of the measures of tabular models, each with its measures and the names
-#: each goes by: a measure a text names is known by its protocol name or by these.
-MEASURE_FAMILIES: dict[str, tuple[tuple[str, ...], ...]] = {
-    "discrimination": (
-        (
-            "AUROC",
-            "AUC",
-            "ROC-AUC",
-            "AUC-ROC",
-            "ROC AUC",
-            "area under the ROC curve",
-            "area under the receiver operating characteristic curve",
-        ),
-    ),
-    "calibration": (("Brier",), ("ECE", "expected calibration error")),
-    "error": (
-        ("MAE", "mean absolute error"),
-        ("RMSE", "root mean squared error", "root mean square error"),
-    ),
-}
-#: How a text names a family of measures without naming one of them.
-FAMILY_WORDS = {
-    "discrimination": re.compile(r"\bdiscriminat\w*", re.I),
-    "calibration": re.compile(r"\bcalibrat\w*", re.I),
-    "error": re.compile(r"\berrors?\b", re.I),
-}
+
+
+def aspect_words(aspect: str) -> re.Pattern[str]:
+    """The words a text uses for an aspect of predictive performance the bank names
+    ("calibration": calibrated, calibrating; "error": errors)."""
+    if aspect.endswith("ion"):
+        return re.compile(rf"\b{re.escape(aspect[:-3])}\w*", re.I)
+    return re.compile(rf"\b{re.escape(aspect)}s?\b", re.I)
+
+
+def aspects_of(entries: list[dict]) -> dict[str, set[str]]:
+    """Each aspect of predictive performance the bank's metric entries name (``aspects``), with
+    the ids of the entries that report it."""
+    out: dict[str, set[str]] = {}
+    for e in entries:
+        for a in e.get("aspects") or []:
+            out.setdefault(a, set()).add(e["id"])
+    return out
 
 
 def _says(term: str, text: str) -> bool:
@@ -65,26 +66,22 @@ def _says(term: str, text: str) -> bool:
     return bool(re.search(rf"(?<![\w-]){re.escape(term)}(?![\w-])", text, re.I))
 
 
-def metric_names(metric) -> list[str]:
+def _entry(metric, entries: list[dict]) -> dict | None:
+    """The bank metric entry a protocol metric is, by its name."""
+    ref = metric_ref(metric.name, entries)
+    return next((e for e in entries if e["id"] == ref.entry_id), None)
+
+
+def metric_names(metric, entries: list[dict] = ()) -> list[str]:
     """The names a protocol metric goes by: its name, its name without the operating point it is
-    taken at ("recall" of "recall at 20% flagged"), its id in words, and the other names of the
-    fixed measure it is."""
+    taken at ("recall" of "recall at 20% flagged"), its id in words, and the name and other names
+    of the bank entry it is."""
     head = re.split(r"\s+(?:at|@)\s+|\s*\(", metric.name, maxsplit=1)[0].strip()
     names = [metric.name, head, metric.metric_id.replace("_", " ")]
-    for members in MEASURE_FAMILIES.values():
-        for measure in members:
-            if any(_says(m, n) for m in measure for n in names[:1] + names[2:]):
-                names += list(measure)
+    entry = _entry(metric, list(entries))
+    if entry is not None:
+        names += [entry.get("name") or "", *(entry.get("aliases") or [])]
     return list(dict.fromkeys(n for n in names if n))
-
-
-def family_of(metric) -> str | None:
-    """The fixed family a protocol metric belongs to, if any."""
-    names = [metric.name, metric.metric_id.replace("_", " ")]
-    for family, members in MEASURE_FAMILIES.items():
-        if any(_says(m, n) for measure in members for m in measure for n in names):
-            return family
-    return None
 
 
 def tested_metrics(pkg) -> list:
@@ -99,25 +96,26 @@ def tested_metrics(pkg) -> list:
     return [m for m in spec.metrics if m.metric_id in used]
 
 
-def untested_measures(text: str, pkg) -> list[str]:
+def untested_measures(text: str, pkg, metrics: list[dict] = ()) -> list[str]:
     """The measures a text names that no confirmatory analysis of a tested hypothesis reports:
-    a protocol metric by its name, a measure of the fixed families, or a family itself
-    (discrimination, calibration, error) none of whose measures the study tested."""
+    a metric of the protocol, by its name or by the names of the bank entry it is
+    (``metrics``: the bank's metric entries of the run's frame), or an aspect of predictive
+    performance the bank's entries name none of whose measures the study tested."""
     spec = pkg.protocol.specification
+    entries = [m for m in metrics if isinstance(m.get("id"), str)]
     tested = tested_metrics(pkg)
-    allowed = {n.lower() for m in tested for n in metric_names(m)}
-    families = {f for m in tested if (f := family_of(m))}
+    allowed = {n.lower() for m in tested for n in metric_names(m, entries)}
+    tested_ids = {e["id"] for m in tested if (e := _entry(m, entries)) is not None}
     out: list[str] = []
     for m in spec.metrics:
-        if m not in tested and _says(m.name, text):
-            out.append(m.name)
-    for family, members in MEASURE_FAMILIES.items():
-        for measure in members:
-            named = [n for n in measure if _says(n, text)]
-            if named and not {n.lower() for n in measure} & allowed:
-                out.append(named[0])
-        if FAMILY_WORDS[family].search(text) and family not in families:
-            out.append(family)
+        if m in tested:
+            continue
+        named = [n for n in metric_names(m, entries) if n.lower() not in allowed and _says(n, text)]
+        if named:
+            out.append(named[0])
+    for aspect, ids in aspects_of(entries).items():
+        if aspect_words(aspect).search(text) and not ids & tested_ids:
+            out.append(aspect)
     return list(dict.fromkeys(out))
 
 
@@ -141,16 +139,39 @@ def locked_comparisons(statements: dict, card_keys: dict[str, str]) -> dict[tupl
     return out
 
 
-def names_metric(text: str, metric) -> bool:
-    """Whether a sentence reports a result on this metric, by any name it goes by."""
-    return any(_says(n, text) for n in metric_names(metric))
-
-
-def comparable_results(atoms: list[CardAtom], statements: dict, pkg) -> list[dict]:
+def comparable_results(
+    atoms: list[CardAtom], statements: dict, pkg, metrics: list[dict] | None = None
+) -> list[dict]:
     """The prior results a comparison may set beside this study's findings: each quoted finding
-    of a card whose source's own sentence reports a result on the metric of a finding's
-    analysis. Sharing the population or the outcome alone never makes two results comparable:
-    they agree or differ only on the same measure."""
+    of a card whose source's own sentence reports a result on a measure the bank's metric entries
+    class as comparable with the metric of a finding's analysis, in size or in direction
+    (``comparability``, with its ``reason``). Sharing the population or the outcome alone never
+    makes two results comparable: they agree or differ only on the same measure.
+
+    ``metrics``: the bank's metric entries of the run's frame. Without them no pair is given: the
+    words two sentences share never show that two results are on the same measure (a frame made
+    before the bank's metrics were taken lacks them; the intake says so, and the researcher
+    confirms the frame again to compare with prior studies)."""
+    if not metrics:
+        return []
+    return _classed_results(atoms, statements, pkg, metrics)
+
+
+def _source_refs(atom: CardAtom, atoms: list[CardAtom], metrics: list[dict]):
+    """The source's side of a finding: the measure its own sentence names, or failing that the
+    measure the card's quoted metrics atoms name."""
+    ref = metric_ref(atom.quote, metrics)
+    if ref.entry_id is not None:
+        return ref
+    for other in atoms:
+        if other.card_id == atom.card_id and other.kind == "metrics" and other.quoted:
+            found = metric_ref(other.quote, metrics)
+            if found.entry_id is not None:
+                return found
+    return ref
+
+
+def _classed_results(atoms: list[CardAtom], statements: dict, pkg, metrics: list[dict]):
     spec = pkg.protocol.specification
     metric_of = {
         a.analysis_id: next((m for m in spec.metrics if m.metric_id == a.metric_id), None)
@@ -160,12 +181,14 @@ def comparable_results(atoms: list[CardAtom], statements: dict, pkg) -> list[dic
     for s in statements.values():
         if s.type != "finding" or s.status == "blocked":
             continue
-        metrics = [m for a in s.analysis_ids if (m := metric_of.get(a)) is not None]
+        mine = [m for a in s.analysis_ids if (m := metric_of.get(a)) is not None]
         for atom in atoms:
             if atom.kind != "finding" or not atom.quoted:
                 continue
-            for m in metrics:
-                if names_metric(atom.quote, m):
+            theirs = _source_refs(atom, atoms, metrics)
+            for m in mine:
+                classed = classify(metric_ref(m.name, metrics), theirs, metrics)
+                if classed.comparability in COMPARED:
                     out.append(
                         {
                             "finding": s.statement_id,
@@ -174,6 +197,8 @@ def comparable_results(atoms: list[CardAtom], statements: dict, pkg) -> list[dic
                             "card_id": atom.card_id,
                             "atom_id": atom.atom_id,
                             "source_found": atom.quote,
+                            "comparability": classed.comparability,
+                            "reason": classed.reason,
                         }
                     )
                     break
@@ -295,6 +320,17 @@ class Comparison(BaseModel):
     #: The locked comparison statement (CMP<n>) the entry carries, set by code; "" when the
     #: argument locked none for this card and hypothesis.
     statement_id: str = ""
+    #: How the card's result stands to this study's on the metric, set by code from the bank's
+    #: metric entries (``comparability.classify``); None in a plan made before code classed it.
+    comparability: Comparability | None = None
+    #: Why, in words, from the names and limits the bank gives each metric.
+    comparability_reason: str = ""
+    #: Whether the card's source analysed this study's data set, set by code from the source's own
+    #: sentences about its data: two analyses of one data set are not independent evidence.
+    same_data: SameData = "unclear"
+    #: The two measures in the paper's words when they differ ("that study reports recall for the
+    #: dropout class, this study recall at 20% flagged"), set by code; "" when they are one.
+    metric_words: str = ""
 
     @property
     def comparable(self) -> bool:
@@ -310,10 +346,19 @@ class Comparison(BaseModel):
             self.finding != NOT_REPORTED
             and self.direction != NOT_REPORTED
             and bool(self.statement_id)
-            and any(
-                a.attribute == "metric" and a.same and a.atom_id != NOT_REPORTED
-                for a in self.attributes
-            )
+            and self.on_one_measure
+        )
+
+    @property
+    def on_one_measure(self) -> bool:
+        """The two results are on a measure code classed as comparable (in size or in direction);
+        a plan made before code classed it falls back to the metric the plan records as the
+        same."""
+        if self.comparability is not None:
+            return self.comparability in COMPARED
+        return any(
+            a.attribute == "metric" and a.same and a.atom_id != NOT_REPORTED
+            for a in self.attributes
         )
 
 
@@ -408,16 +453,127 @@ def plan_problems(
                     f"its result is not compared: give the direction {NOT_REPORTED} and say what "
                     "the source studied and found"
                 )
-            elif not any(
-                a.attribute == "metric" and a.same and a.atom_id != NOT_REPORTED
-                for a in c.attributes
-            ):
+            elif not c.on_one_measure:
+                why = f" ({c.comparability_reason})" if c.comparability_reason else ""
                 problems.append(
-                    f"{where}: the locked comparison {locked[(c.card_id, c.hypothesis_id)]} is "
-                    "on the same metric: record the metric as the same, with the card's atom that "
-                    "states it"
+                    f"{where}: the card's result is on another measure than this study's{why}, "
+                    f"so it is not compared: give the direction {NOT_REPORTED} and say what the "
+                    "source studied and found"
                 )
     return problems
+
+
+def annotate(plan: SynthesisPlan, atoms: list[CardAtom], pkg, metrics: list[dict]) -> SynthesisPlan:
+    """The plan with what code decides of each comparison: how the card's result stands to this
+    study's on the metric, and whether the card's source analysed this study's data set. The
+    plan's metric and dataset attributes follow them, so no sentence code words from the plan
+    says two studies share a measure or a data set that the bank's entries or the source's own
+    sentences do not show."""
+    spec = pkg.protocol.specification
+    by_hypothesis: dict[str, list] = {}
+    for a in pkg.analyses():
+        if a.analysis_class != "confirmatory":
+            continue
+        m = next((x for x in spec.metrics if x.metric_id == a.metric_id), None)
+        for h in a.hypothesis_ids:
+            if m is not None:
+                by_hypothesis.setdefault(h, []).append(m)
+    quoted = {a.atom_id: a for a in atoms if a.quoted}
+    out = []
+    for c in plan.comparisons:
+        card = [a for a in atoms if a.card_id == c.card_id and a.quoted]
+        update: dict = {}
+        mine = by_hypothesis.get(c.hypothesis_id) or []
+        found = quoted.get(c.finding)
+        if mine and card:
+            source = (
+                _source_refs(found, atoms, metrics)
+                if found is not None
+                else next(
+                    (
+                        r
+                        for a in card
+                        if a.kind == "metrics" and (r := metric_ref(a.quote, metrics)).entry_id
+                    ),
+                    metric_ref("", metrics),
+                )
+            )
+            classed = (
+                classify(metric_ref(mine[0].name, metrics), source, metrics)
+                if metrics
+                else Classed(
+                    "unclear",
+                    "the run's frame holds no metric entries of the bank, so code cannot tell "
+                    "whether the two results are on one measure",
+                )
+            )
+            update["comparability"] = classed.comparability
+            update["comparability_reason"] = classed.reason
+            if classed.comparability != "size" and source.entry_id is not None:
+                update["metric_words"] = _metric_words(source, mine[0].name, metrics)
+        else:
+            # Without this study's tested metric or a sentence of the source, code cannot tell
+            # whether the two are on one measure, so they are not compared: the model's own
+            # record of the metric never decides it.
+            update["comparability"] = "unclear"
+            update["comparability_reason"] = (
+                "the source gives no sentence of its own on its result"
+                if mine
+                else f"{c.hypothesis_id} has no tested metric"
+            )
+        data_atoms = [a for a in card if a.kind == "data"]
+        seen = same_data([a.quote for a in data_atoms], pkg.provenance.data)
+        update["same_data"] = seen
+        attributes = list(c.attributes)
+        if "comparability" in update:
+            metric_atom = next((a for a in card if a.kind == "metrics"), found)
+            attributes = _set_attribute(
+                attributes, "metric", update["comparability"] == "size", metric_atom
+            )
+        if seen != "unclear":
+            attributes = _set_attribute(
+                attributes, "dataset", seen == "same", data_atoms[0] if data_atoms else None
+            )
+        update["attributes"] = attributes
+        out.append(c.model_copy(update=update))
+    return SynthesisPlan(comparisons=out)
+
+
+#: How the two measures of a comparison are worded ("that study reports recall, this study
+#: recall at 20% flagged"): the sentence that bounds the comparison takes the two names from it.
+THAT_STUDY_REPORTS, THIS_STUDY = "that study reports ", ", this study "
+
+
+def _metric_words(source, study_metric: str, metrics: list[dict]) -> str:
+    """The two measures as a sentence of the paper names them: the source's by the bank's name of
+    its entry, with the point and the scope its own words give; this study's by its protocol
+    name."""
+    entry = next((m for m in metrics if m.get("id") == source.entry_id), {})
+    name = (entry.get("name") or "").strip()
+    if not name:
+        return ""
+    theirs = name[:1].lower() + name[1:] if not name[:2].isupper() else name
+    if source.point:
+        theirs += f" at {source.point}"
+    if source.scope:
+        theirs += (
+            f" for the {source.scope} class"
+            if source.scope not in ("macro", "micro", "weighted")
+            else f" ({source.scope})"
+        )
+    mine = study_metric.strip()
+    mine = mine[:1].lower() + mine[1:] if not mine[:2].isupper() else mine
+    return f"{THAT_STUDY_REPORTS}{theirs}{THIS_STUDY}{mine}"
+
+
+def _set_attribute(attributes: list, name: str, same: bool, atom) -> list:
+    """``attributes`` with ``name`` recorded as code found it, resting on ``atom``."""
+    atom_id = atom.atom_id if atom is not None else NOT_REPORTED
+    kept = [a for a in attributes if a.attribute != name]
+    old = next((a for a in attributes if a.attribute == name), None)
+    if old is not None and old.atom_id != NOT_REPORTED and atom is None:
+        atom_id = old.atom_id
+    return [*kept, Attribute(attribute=name, atom_id=atom_id, same=same)]
 
 
 def claims_by_hypothesis(statements: dict) -> dict[str, list[str]]:

@@ -101,6 +101,19 @@
       "default": null,
       "title": "Parent Id"
     },
+    "quantity": {
+      "anyOf": [
+        {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Quantity"
+    },
     "reason_code": {
       "anyOf": [
         {

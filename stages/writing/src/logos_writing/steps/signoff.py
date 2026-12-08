@@ -21,11 +21,13 @@ from logos_writing.decisions import entries as decision_entries
 from logos_writing.decisions import undecided as undecided_issues
 from logos_writing.desk import STATE as DESK
 from logos_writing.desk import held_back
+from logos_writing.document import document_problems
 from logos_writing.evidence import source_conflicts
 from logos_writing.exhibits import appendix_figures, render_exhibit, tables
 from logos_writing.feedback import Feedback
+from logos_writing.free import with_rulings
 from logos_writing.gates import GateResult, Signature, evaluate, look_alikes, open_blockers
-from logos_writing.package import reporting
+from logos_writing.package import reporting, supplement
 from logos_writing.paper import (
     DraftParagraph,
     Frame,
@@ -37,9 +39,11 @@ from logos_writing.paper import (
 )
 from logos_writing.readiness import Readiness, assess, open_issues, sheet
 from logos_writing.render import bibtex, cited_keys, latex, markdown
+from logos_writing.steps.bank_writing import declarations_asked
 from logos_writing.steps.common import (
     ARGUMENT_PLAN,
     DISCLOSURE,
+    FROZEN,
     ISSUES,
     MANUSCRIPT_TREE,
     OPEN_ISSUES,
@@ -56,22 +60,27 @@ from logos_writing.steps.common import (
     conflicts_of,
     frame_of,
     glossary,
-    headings,
     latest_paper,
     package_of,
     planned_paragraphs,
+    prior_keys,
+    prior_rows,
+    prior_summary,
     profile_of,
+    record_sections,
     skeletons_of,
     stage_event,
+    threat_checklist,
     tree_of,
 )
 from logos_writing.steps.draft import appendix_of, figure_titles
 from logos_writing.steps.guard import faults_of
+from logos_writing.steps.revision import rulings_of
 from logos_writing.structure import definition_problems, structure_problems
 from logos_writing.style import stems
 from logos_writing.tokens import render_value, token_keys
-from logos_writing.verbalize import code_sections
-from logos_writing.verify import name_every_exhibit, verify_paper
+from logos_writing.verbalize import what_made
+from logos_writing.verify import back_to_checked, name_every_exhibit, verify_paper
 
 TO_COMPLETE = "[[To be completed by the authors: {}]]"
 
@@ -106,10 +115,13 @@ def ai_statement(ctx: RunContext, approvals: list[dict]) -> str:
             "No person reviewed the claims before drafting: the run was automatic, and the "
             "system took its recommended answer at each decision."
         )
+    # What the signature approves is the wording, not that the draft is ready to submit: a draft
+    # signed with items still open for the authors says so on its first page, and the statement
+    # never calls a text final that the paper calls a draft.
     if sign is not None and sign.get("actor") == "user" and sign.get("action") == "approve":
-        signed = f"The authors approved the final text on {_day(sign)}."
+        signed = f"The authors approved the wording of the text on {_day(sign)}."
     else:
-        signed = "The authors have not yet approved the final text."
+        signed = "The authors have not yet approved the wording of the text."
     return (
         f"The manuscript was drafted by an AI writing system: a language model "
         f"({models.stage.model}) wrote the text from the study's experiment result package and "
@@ -131,37 +143,96 @@ def body_placeholders(paper: Paper) -> list[str]:
     )
 
 
-def back_matter(pkg, ai: str) -> tuple[list[WrittenSection], list[str]]:
-    """The statements after the body, and the placeholders the authors must fill."""
+def _and(items: list[str]) -> str:
+    return items[0] if len(items) == 1 else ", ".join(items[:-1]) + " and " + items[-1]
+
+
+#: The declarations only the authors can give: heading, the name it is listed under, and the
+#: bank's declaration type, whose step says what the declaration states.
+AUTHORS_DECLARE = (
+    ("Funding", "funding", "dc.funding"),
+    ("Competing interests", "competing interests", "dc.competing-interests"),
+    ("Author contributions", "author contributions", "dc.author-contributions"),
+)
+
+
+#: What only the authors know, as the request's parameters may carry it: each entry is the
+#: authors' own statement, printed as they gave it.
+AUTHORS_DECLARED = "authors_declared"
+BYLINE, ETHICS = "byline", "ethics"
+
+
+def declared_of(ctx: RunContext) -> dict[str, str]:
+    """What the authors declared with the request (who they are, their funding, competing
+    interests, contributions, ethics approval), each in their own words; empty without any. The
+    system never writes these: what is not given stays a placeholder."""
+    given = getattr(ctx, "params", None) or {}
+    raw = given.get(AUTHORS_DECLARED) if isinstance(given, dict) else None
+    if not isinstance(raw, dict):
+        return {}
+    return {
+        str(k).strip().lower(): " ".join(v.split())
+        for k, v in raw.items()
+        if isinstance(v, str) and v.strip()
+    }
+
+
+def back_matter(
+    pkg, ai: str, asked: dict[str, str] | None = None, declared: dict[str, str] | None = None
+) -> tuple[list[WrittenSection], list[str]]:
+    """The statements after the body, and the placeholders the authors must fill. ``asked``:
+    what the writing guide says each declaration states, by declaration type, so that a
+    placeholder tells the authors what to give and not only its name. ``declared``: what the
+    authors stated themselves (``declared_of``), printed in their words in place of a
+    placeholder."""
+    declared = declared or {}
+
+    def to_give(name: str, kind: str) -> str:
+        if declared.get(name):
+            return declared[name]
+        states = (asked or {}).get(kind, "").strip().rstrip(".")
+        return TO_COMPLETE.format(f"{name} ({states[0].lower()}{states[1:]})" if states else name)
+
     data = "; ".join(
         f"{d.name} ({d.version}), {d.license}, cited as {d.citation}" for d in pkg.provenance.data
     )
-    code = "; ".join(f"{c.entrypoint} (run as `{c.command}`)" for c in pkg.provenance.code)
-    envs = "; ".join(f"{e.runtime} with {e.lockfile}" for e in pkg.provenance.environments)
+    code = "; ".join(
+        f"`{c.command}`" + (f" ({made})" if (made := what_made(c)) else f" ({c.entrypoint})")
+        for c in pkg.provenance.code
+    )
+    # A lockfile or a runtime several environments share is named once.
+    locks = list(dict.fromkeys(e.lockfile for e in pkg.provenance.environments))
+    runtimes = list(dict.fromkeys(e.runtime for e in pkg.provenance.environments))
+    envs = f"{_and(locks)}, run under {_and(runtimes)}"
     pinned = [f"the data {d.name} ({d.sha256[:12]}…)" for d in pkg.provenance.data]
-    pinned += [f"the code {c.entrypoint} ({c.sha256[:12]}…)" for c in pkg.provenance.code]
-    pinned += [f"the lockfile ({e.lockfile_sha256[:12]}…)" for e in pkg.provenance.environments]
+    pinned += [f"the code of `{c.command}` ({c.sha256[:12]}…)" for c in pkg.provenance.code]
+    pinned += [
+        f"the lockfile ({digest[:12]}…)"
+        for digest in dict.fromkeys(e.lockfile_sha256 for e in pkg.provenance.environments)
+    ]
     checksums = (
         "SHA-256 checksums identify " + "; ".join(pinned) + "; the full checksums are listed in "
         "the package's provenance record."
     )
     personal = any(d.personal_data for d in pkg.provenance.data)
-    placeholders = ["funding", "competing interests", "author contributions"]
-    if personal:
+    placeholders = [name for _, name, _ in AUTHORS_DECLARE if not declared.get(name)]
+    if personal and not declared.get(ETHICS):
         placeholders.append("ethics approval or exemption for the personal data")
     declarations = [
-        _para("decl-1", f"Funding: {TO_COMPLETE.format('funding')}"),
-        _para("decl-2", f"Competing interests: {TO_COMPLETE.format('competing interests')}"),
-        _para("decl-3", f"Author contributions: {TO_COMPLETE.format('author contributions')}"),
+        _para(f"decl-{n}", f"{heading}: {to_give(name, kind)}")
+        for n, (heading, name, kind) in enumerate(AUTHORS_DECLARE, start=1)
     ]
     if personal:
         declarations.append(
             _para(
                 "decl-4",
                 "Ethics: the data contain personal information. "
-                + TO_COMPLETE.format(
-                    "ethics approval or exemption, and whether the people the data describe were "
-                    "informed that their records could be used to rank risk"
+                + (
+                    declared.get(ETHICS)
+                    or TO_COMPLETE.format(
+                        "ethics approval or exemption, and whether the people the data describe "
+                        "were informed that their records could be used to rank risk"
+                    )
                 ),
             )
         )
@@ -177,7 +248,7 @@ def back_matter(pkg, ai: str) -> tuple[list[WrittenSection], list[str]]:
             paragraphs=[
                 _para(
                     "code-1",
-                    f"The analysis is reproduced by {code}; the environment is pinned in {envs}. "
+                    f"The analysis is reproduced by {code}. The packages are pinned in {envs}. "
                     f"{checksums}",
                 )
             ],
@@ -299,6 +370,7 @@ def paper_gates(
     desk_state: dict | None = None,
     decided: list[dict] = (),
     approvers: tuple[int, int] = (1, 1),
+    document: list[str] | None = None,
 ) -> list[GateResult]:
     """The shared gates of a paper, with everything the run knows of it; the editor reads the
     same list before the reviewers do. ``decided``: the researcher's decisions on the review's
@@ -314,7 +386,7 @@ def paper_gates(
         placeholders=[*placeholders, *contract_needs(ctx), *reporting.authors_items(rows)],
         blockers=open_blockers(None, issues),
         signature=signature,
-        core=code_sections(frame.evidence, frame.sources, headings(frame.profile)),
+        core=record_sections(ctx, frame.evidence, frame.sources, frame.profile),
         verifier=verifier,
         skeletons=skeletons_of(ctx, frame),
         conflicts=[c["why"] for c in source_conflicts(frame.evidence.pkg)]
@@ -334,6 +406,7 @@ def paper_gates(
         editor=held_back(desk_state),
         reporting=reporting.faults(rows),
         approvers=approvers,
+        document=document,
         undecided=[
             f"{i['comment_id']} ({i['severity']}, {i.get('decision_class', 'other')})"
             for i in undecided_issues(issues, list(decided))
@@ -354,6 +427,7 @@ def check(
     desk_state: dict | None = None,
     decided: list[dict] = (),
     approvers: tuple[int, int] = (1, 1),
+    document: list[str] | None = None,
 ) -> tuple[Readiness, list[dict], dict]:
     """The gates, the readiness, the sentence sheet and ``verification.json`` of a paper."""
     sources = all_sources(ctx)
@@ -368,6 +442,7 @@ def check(
         desk_state,
         decided,
         approvers,
+        document,
     )
     rows = sheet(paper, (verifier or {}).get("checks"))
     readiness = assess(gates, rows, (verifier or {}).get("fallback_rate"))
@@ -415,14 +490,23 @@ def check(
     return readiness, rows, verification
 
 
-def render_files(
+def _figure_paths(frame: Frame, pkg) -> dict[str, str]:
+    return {
+        key: f"figures/{key.split(':', 1)[1]}.pdf"
+        for key in [*figure_titles(frame), *(e.key for e in appendix_figures(pkg))]
+    }
+
+
+def printed_texts(
     ctx: RunContext, frame: Frame, pkg, paper: Paper, banner: str | None
-) -> tuple[str, dict[str, bytes], Compiled]:
-    """The Markdown, the files of the package and the compiled PDF, each opening with
-    ``banner`` when the paper is a draft."""
+) -> tuple[str, str, str, str]:
+    """What the paper prints, without building it: the Markdown, the supplementary material,
+    the LaTeX source with the supplement and without it."""
     titles = figure_titles(frame)
     tabs = tables(frame.evidence)
     appendix = appendix_of(frame)
+    # A study the supplementary comparison names is listed in the references too.
+    listed = prior_keys(ctx, frame)
     md = markdown(
         paper,
         frame.ledger,
@@ -433,36 +517,122 @@ def render_files(
         banner=banner,
         polish=frame.polish,
         appendix=appendix,
+        listed=listed,
     )
+    paths = _figure_paths(frame, pkg)
+
+    def source(supplement: str | None) -> str:
+        return latex(
+            paper,
+            frame.ledger,
+            tabs,
+            titles,
+            paths,
+            profile_of(ctx),
+            banner=banner,
+            polish=frame.polish,
+            sources=frame.sources,
+            appendix=appendix,
+            supplement=supplement,
+            listed=listed,
+        )
+
+    supplied = supplement.supplementary(
+        frame.evidence, prior_rows(ctx, frame), frame.aside, prior_summary(ctx, frame)
+    )
+    return md, supplied, source(supplied), source(None)
+
+
+def supplement_tables(ctx: RunContext, frame: Frame) -> list[dict[str, str]]:
+    """The tables of the paper's supplementary material, each by the name the text points to
+    it by and what it holds, as the paper will print them."""
+    supplied = supplement.supplementary(
+        frame.evidence, prior_rows(ctx, frame), frame.aside, prior_summary(ctx, frame)
+    )
+    return [
+        {"name": m[1], "holds": m[2]}
+        for m in re.finditer(r"^## (Supplementary Table S\d+): (.+)$", supplied, re.M)
+    ]
+
+
+def render_files(
+    ctx: RunContext, frame: Frame, pkg, paper: Paper, banner: str | None
+) -> tuple[str, dict[str, bytes], Compiled]:
+    """The Markdown, the files of the package and the compiled PDF, each opening with
+    ``banner`` when the paper is a draft."""
+    md, _, whole_tex, plain_tex = printed_texts(ctx, frame, pkg, paper, banner)
     files: dict[str, bytes] = {}
-    paths: dict[str, str] = {}
-    for key in [*titles, *(e.key for e in appendix_figures(pkg))]:
+    for key, path in _figure_paths(frame, pkg).items():
         ctx.checkpoint()
         fid = key.split(":", 1)[1]
-        paths[key] = f"figures/{fid}.pdf"
-        files[paths[key]] = render_exhibit(pkg, key, "pdf", frame.language)
+        files[path] = render_exhibit(pkg, key, "pdf", frame.language)
         files[f"figures/{fid}.png"] = render_exhibit(pkg, key, "png", frame.language)
-    files["paper.tex"] = latex(
-        paper,
-        frame.ledger,
-        tabs,
-        titles,
-        paths,
-        profile_of(ctx),
-        banner=banner,
-        polish=frame.polish,
-        sources=frame.sources,
-        appendix=appendix,
+    files["references.bib"] = bibtex(
+        frame.sources, list(dict.fromkeys([*cited_keys(paper), *prior_keys(ctx, frame)]))
     ).encode()
-    files["references.bib"] = bibtex(frame.sources, cited_keys(paper)).encode()
-    compiled = compile_pdf(
-        {k: v for k, v in files.items() if not k.endswith(".png")},
-        timeout=ctx.settings.compile_timeout,
-    )
+
+    def compiled_from(tex: bytes) -> Compiled:
+        return compile_pdf(
+            {**{k: v for k, v in files.items() if not k.endswith(".png")}, "paper.tex": tex},
+            timeout=ctx.settings.compile_timeout,
+        )
+
+    # The supplementary tables the text names are set after the references, so the one file a
+    # reader is handed holds them. Should that source not compile, the paper is compiled without
+    # them, as the package still holds them in a file of their own.
+    whole = whole_tex.encode()
+    compiled = compiled_from(whole)
+    files["paper.tex"] = whole
+    if compiled.pdf is None:
+        plain = plain_tex.encode()
+        again = compiled_from(plain)
+        if again.pdf is not None:
+            compiled, files["paper.tex"] = again, plain
     files["paper.md"] = md.encode()
     if compiled.pdf is not None:
         files["paper.pdf"] = compiled.pdf
     return md, files, compiled
+
+
+#: The claims read back on the paper as it is signed.
+FINAL_DELTA = "FinalGraphDelta.json"
+
+
+def lost_in_revision(delta: dict, paper: Paper, before: Paper) -> dict[str, list[str]]:
+    """The paragraphs the revision changed whose read-back finds a locked claim without its
+    qualifier or a claim no locked statement makes, with what was found; a paragraph the
+    revision left as the review received it is not the revision's to undo."""
+    out: dict[str, list[str]] = {}
+    for kind in ("missing_caveat", "new"):
+        for c in delta.get(kind, []):
+            pid = str(c.get("sentence_id", "")).rsplit(".s", 1)[0]
+            now, then = paper.paragraph(pid), before.paragraph(pid)
+            if now is None or then is None or now.text == then.text:
+                continue
+            what = (
+                f"states {c.get('match')} without its qualifier"
+                if kind == "missing_caveat"
+                else f"claims “{c.get('claim')}”, which no locked claim says"
+            )
+            out.setdefault(pid, []).append(f"{c.get('sentence_id')} {what}")
+    return out
+
+
+def read_back_final(
+    ctx: RunContext, frame, paper: Paper, before: Paper
+) -> tuple[Paper, dict, list[str]]:
+    """The paper's claims read back as it is signed, and each paragraph the revision changed so
+    that it lost a qualifier or gained a claim put back to the words the review received."""
+    from logos_writing.steps.readback import read_back
+
+    if not ctx.exists("evaluate", FROZEN):
+        return paper, {}, []
+    delta, _, _, _ = read_back(ctx, frame, paper, "readback-final")
+    undone = []
+    for pid, why in lost_in_revision(delta, paper, before).items():
+        paper = paper.replace_paragraph(before.paragraph(pid))
+        undone.append(f"{pid}: the revision was undone: {'; '.join(why)}")
+    return paper, delta, undone
 
 
 def run(ctx: RunContext, feedback: Feedback) -> StepResult:
@@ -471,21 +641,51 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
     # A paper the editor held back skips review and revision: it reaches sign-off as it was.
     paper = latest_paper(ctx, "revision", "review")
     ai = ai_statement(ctx, feedback.load(ctx, "approvals") or [])
-    matter, placeholders = back_matter(pkg, ai)
+    matter, placeholders = back_matter(pkg, ai, declarations_asked(ctx), declared_of(ctx))
     paper = paper.model_copy(
-        update={"back_matter": matter, "sections": name_every_exhibit(paper.sections, frame)}
+        update={
+            "back_matter": matter,
+            "byline": declared_of(ctx).get(BYLINE, ""),
+            "sections": name_every_exhibit(paper.sections, frame),
+        }
     )
     placeholders = body_placeholders(paper) + placeholders
+    # A sentence the checker refused, kept for the researcher, stands on the researcher's ruling
+    # in those words: recorded as ruled, never as passed.
+    paper = with_rulings(paper, rulings_of(ctx, feedback), frame)
+    faults = faults_of(ctx, frame)
+    case = brief(frame.evidence, case_of(ctx))["case"]
     paper, report = verify_paper(
-        ctx,
-        frame,
-        unify_scales(paper, frame),
-        ask,
-        case=brief(frame.evidence, case_of(ctx))["case"],
-        faults=faults_of(ctx, frame),
+        ctx, frame, unify_scales(paper, frame), ask, case=case, faults=faults
     )
+    # A paragraph a revision left with a sentence that does not follow goes back to its checked
+    # words, and the paper as it then stands is checked again.
+    undone: list[str] = []
+    received = [x for x in ("journal_fit", "readback") if ctx.exists(x, PAPER_JSON)]
+    if received:  # the paper as the review received it
+        paper, undone = back_to_checked(paper, latest_paper(ctx, *received), report, faults)
+        if undone:
+            paper, report = verify_paper(
+                ctx, frame, unify_scales(paper, frame), ask, case=case, faults=faults
+            )
+    # The claims read back once more on the paper as it is signed: a paragraph the revision
+    # changed so that it drops a locked claim's qualifier or makes a claim no locked statement
+    # makes goes back to the words the review received (v142's caveats were read back only
+    # before the review).
+    final_delta: dict = {}
+    if received:
+        before = latest_paper(ctx, *received)
+        paper, final_delta, reverted = read_back_final(ctx, frame, paper, before)
+        undone += reverted
+        if reverted:
+            paper, report = verify_paper(
+                ctx, frame, unify_scales(paper, frame), ask, case=case, faults=faults
+            )
     paper = unify_scales(paper, frame)  # a rewrite of the verifier keeps its marks, not their scale
     verifier = report.as_json()
+    # The printed document read whole, one part against another, before it is handed over.
+    md, supplied, tex, _ = printed_texts(ctx, frame, pkg, paper, None)
+    document = document_problems(frame, md, supplied, tex)
     readiness, rows, verification = check(
         ctx,
         frame,
@@ -496,6 +696,7 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
         feedback.load(ctx, STATE),
         feedback.load(ctx, DESK),
         decision_entries(feedback, ctx),
+        document=document,
     )
     md, _, compiled = render_files(ctx, frame, pkg, paper, readiness.banner)
     outputs: dict = {
@@ -503,11 +704,14 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
         VERIFICATION: verification,
         DISCLOSURE: disclosure_of(ai, matter),
         PAPER_JSON: paper.model_dump(mode="json"),
-        OPEN_ISSUES: open_issues(readiness, frame.candidates, conflicts_of(ctx)),
+        OPEN_ISSUES: open_issues(
+            readiness, frame.candidates, conflicts_of(ctx), threats=threat_checklist(ctx)
+        ),
         SHEET: {"rows": rows},
         VERIFIER: verifier,
+        **({FINAL_DELTA: final_delta} if final_delta else {}),
     }
-    gaps = [f"final check: {p}" for p in verification["problems"]]
+    gaps = [f"final check: {p}" for p in verification["problems"]] + undone
     gaps.append("declarations to complete before submission: " + ", ".join(placeholders))
     if compiled.pdf is not None:
         outputs[PDF] = compiled.pdf

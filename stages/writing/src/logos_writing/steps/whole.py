@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import re
 from collections import Counter
+from collections.abc import Callable
 from typing import Literal
 
 from logos_engine import RunContext
@@ -35,15 +36,19 @@ from logos_writing.paper import (
     said_elsewhere,
 )
 from logos_writing.prompts import WHOLE_READ
+from logos_writing.revision import rebound, reconcile
 from logos_writing.steps.common import (
     ask,
     brief,
     case_of,
     ledger_lines,
+    out_of_time,
+    side_by_side,
     statements_brief,
 )
 from logos_writing.steps.guard import faults_of
 from logos_writing.steps.readback import contracts_of, rewrite
+from logos_writing.steps.reader import edit_for_reader
 from logos_writing.synthesis import brief as synthesis_brief
 from logos_writing.tokens import cite_keys, render, token_keys
 from logos_writing.verify import verify_paper
@@ -431,6 +436,18 @@ def mend(
         )
         placed = paper.replace_paragraph(written)
         why = left[0] if left else broken(paper, placed, pid, contracts, frame, faults)
+        if why is not None and frame.synthesis is not None:
+            # A rewrite refused only for parting with the plan is read against the source: when
+            # the source's own sentence shows the plan wrong, the plan gives way and the rewrite
+            # is read again against it (the record stands above the plan).
+            before = frame.synthesis
+            revision = reconcile(ask, ctx, frame, why, pid, round_no)
+            if revision is not None:
+                frame.plan_revisions.append(revision.as_json())
+                entry["plan_revision"] = revision.as_json()
+                paper = rebound(paper, before, frame.synthesis, frame.card_keys)
+                placed = rebound(placed, before, frame.synthesis, frame.card_keys)
+                why = broken(paper, placed, pid, contracts, frame, faults)
         if why is None:
             paper = placed
             record.append({**entry, "done": "rewritten"})
@@ -599,35 +616,56 @@ def said_twice(
             if (i.sentence_id, sentences[i.sentence_id].text) not in tried
         ]
 
-    for n in range(1, TWICE_MENDS + 1):
+    mends = 0
+    while mends < TWICE_MENDS:
         issues = untried()
         if not issues:
             break
-        issue, tid = issues[0]
-        sentences = dict(paper.sentences())
-        sid = issue.sentence_id
-        text = sentences[sid].text
-        tried.add((sid, text))
-        pid, index = sid.rsplit(".s", 1)[0], int(sid.rsplit(".s", 1)[1]) - 1
-        para = paper.paragraph(pid)
-        contract = contracts.get(pid)
-        entry = {"sentence_id": sid, "text": text, "why": issue.why}
-        if para is not None and can_cut(para, index, frame):
-            cut = para.model_copy(
-                update={"sentences": [x for i, x in enumerate(para.sentences) if i != index]}
-            )
-            shrunk = without_cut(contract, para, {index})
-            new = _counted(paragraph_problems(cut, shrunk, frame)) - _counted(
-                paragraph_problems(para, contract, frame)
-            )
-            placed = paper.replace_paragraph(cut)
-            if not new and broken(paper, placed, pid, contracts, frame, faults, shrunk) is None:
-                paper = placed
-                done.append({**entry, "done": "cut"})
+        # The repeats of one round are in paragraphs no other repeat of the round touches, as
+        # its own or as the paragraph of the earlier sentence: their rewrites read the same paper
+        # and run at once (v144: seven paragraphs mended one after another, twenty minutes), and
+        # each is placed and held to the paper's rules on the paper as it then stands.
+        batch: list[tuple[craft.Issue, str]] = []
+        involved: set[str] = set()
+        for issue, tid in issues:
+            near = {issue.sentence_id.rsplit(".s", 1)[0]}
+            if tid:
+                near.add(tid.rsplit(".s", 1)[0])
+            if near & involved:
                 continue
-        if rewrite_ok and para is not None and asked[pid] < TWICE_REWRITES:
+            involved |= near
+            batch.append((issue, tid))
+            if mends + len(batch) >= TWICE_MENDS:
+                break
+        writes: list[tuple[dict, str, Callable[[], tuple]]] = []
+        for issue, tid in batch:
+            mends += 1
+            n = mends
+            sentences = dict(paper.sentences())
+            sid = issue.sentence_id
+            text = sentences[sid].text
+            tried.add((sid, text))
+            pid, index = sid.rsplit(".s", 1)[0], int(sid.rsplit(".s", 1)[1]) - 1
+            para = paper.paragraph(pid)
+            contract = contracts.get(pid)
+            entry = {"sentence_id": sid, "text": text, "why": issue.why}
+            if para is not None and can_cut(para, index, frame):
+                cut = para.model_copy(
+                    update={"sentences": [x for i, x in enumerate(para.sentences) if i != index]}
+                )
+                shrunk = without_cut(contract, para, {index})
+                new = _counted(paragraph_problems(cut, shrunk, frame)) - _counted(
+                    paragraph_problems(para, contract, frame)
+                )
+                placed = paper.replace_paragraph(cut)
+                if not new and broken(paper, placed, pid, contracts, frame, faults, shrunk) is None:
+                    paper = placed
+                    done.append({**entry, "done": "cut"})
+                    continue
+            if not (rewrite_ok and para is not None and asked[pid] < TWICE_REWRITES):
+                done.append({**entry, "done": "kept"})
+                continue
             asked[pid] += 1
-            ctx.checkpoint()
             earlier = (
                 f" The earlier sentence, {tid}: “{_reads(sentences[tid].text, frame)}”."
                 if tid
@@ -643,19 +681,32 @@ def said_twice(
                 if tid and tid.rsplit(".s", 1)[0] != pid
                 else MERGE
             )
-            written, left = rewrite(
-                ctx,
-                para,
-                contract,
-                [f"{sid}: “{_reads(text, frame)}”: it {issue.why}.{earlier} {what}"],
-                frame,
-                f"twice-{n}-{pid}",
-                extra=_extra(frame),
-                paper=paper,
-                guard=lambda p, paper=paper, pid=pid: broken(
-                    paper, paper.replace_paragraph(p), pid, contracts, frame, faults
-                ),
+            told = [f"{sid}: “{_reads(text, frame)}”: it {issue.why}.{earlier} {what}"]
+            writes.append(
+                (
+                    entry,
+                    pid,
+                    lambda para=para, contract=contract, told=told, n=n, pid=pid, at=paper: rewrite(
+                        ctx,
+                        para,
+                        contract,
+                        told,
+                        frame,
+                        f"twice-{n}-{pid}",
+                        extra=_extra(frame),
+                        paper=at,
+                        guard=lambda p, at=at, pid=pid: broken(
+                            at, at.replace_paragraph(p), pid, contracts, frame, faults
+                        ),
+                    ),
+                )
             )
+        if not writes:
+            continue
+        ctx.checkpoint()
+        for (entry, pid, _), (written, left) in zip(
+            writes, side_by_side(ctx, [job for _, _, job in writes]), strict=True
+        ):
             placed = paper.replace_paragraph(written)
             why = left[0] if left else broken(paper, placed, pid, contracts, frame, faults)
             if why is None:
@@ -663,8 +714,8 @@ def said_twice(
                 done.append({**entry, "done": "rewritten"})
                 continue
             entry["left"] = why
-        done.append({**entry, "done": "kept"})
-    else:
+            done.append({**entry, "done": "kept"})
+    if mends >= TWICE_MENDS and untried():
         # The reading stopped at its limit: what it did not reach is open, never silent.
         sentences = dict(paper.sentences())
         done += [
@@ -691,6 +742,8 @@ def settle(ctx: RunContext, frame: Frame, paper: Paper) -> tuple[Paper, dict, li
     rounds: list[list[dict]] = []
     gaps: list[str] = []
     for n in range(1, WHOLE_ROUNDS + 1):
+        if n > 1 and out_of_time(ctx):
+            break  # the paper was read once; it is not read again past the stage's time
         ctx.checkpoint()
         current = paper
         read, left = ask(
@@ -739,6 +792,9 @@ def settle(ctx: RunContext, frame: Frame, paper: Paper) -> tuple[Paper, dict, li
                 for f in r["findings"]
             ]
             break
+    # The paragraphs are edited once for their reader, before the text is read for what it says
+    # twice and by the verifier, so an edit is read like any sentence a model wrote.
+    paper, edited = edit_for_reader(ctx, frame, paper, faults)
     # What the text says twice is said once before the verifier reads it, so a rewrite made for
     # it is read like any other.
     paper, twice, _ = said_twice(ctx, frame, paper, faults)
@@ -777,6 +833,7 @@ def settle(ctx: RunContext, frame: Frame, paper: Paper) -> tuple[Paper, dict, li
         paper,
         {
             "rounds": rounds,
+            "reader_edit": edited,
             "said_twice": twice,
             "verifier": {
                 "sentences": report.model_sentences,
@@ -838,7 +895,7 @@ def final_gate(ctx: RunContext, frame: Frame, paper: Paper, faults: Faults, repo
     record: list[dict] = []
     for n in range(1, FINAL_ROUNDS + 1):
         fixable = {pid: ps for pid, ps in located(paper, faults, report).items() if pid}
-        if not fixable:
+        if not fixable or out_of_time(ctx):
             break
         changed = False
         for pid, notes in fixable.items():

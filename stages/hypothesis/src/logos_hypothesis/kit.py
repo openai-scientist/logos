@@ -10,6 +10,7 @@ from typing import Any
 from logos_contract.case import ResearchCase
 from logos_contract.runs import GUIDANCE_MAX_CHARS, GUIDANCE_MAX_LINES
 from logos_engine import RunContext, StepError
+from logos_engine.harness import load_views
 
 from logos_hypothesis.dataset_inputs import INVALID_PARAMS, DatasetContext, read_dataset
 from logos_hypothesis.literature.models import LiteraturePort
@@ -90,8 +91,6 @@ def read_job(ctx: RunContext) -> Job:
         case = ResearchCase.from_params(params)
     except ValueError as exc:
         raise _invalid(str(exc)) from None
-    if case.problem is None:  # a settled case always has one; the type says it may not
-        raise _invalid("inputs.params.case has no problem")
     dataset = read_dataset(ctx)
     # The problem of the case is the topic, with or without a dataset; the card supplies the
     # variables, and the brief (when there is one) the chosen question.
@@ -106,10 +105,19 @@ def read_job(ctx: RunContext) -> Job:
         f"Open request {r.request_id} from {r.source_stage_key}, in full: {r.text.strip()}"
         for r in ctx.request.inputs.open_requests
     ]
+    views = load_views(ctx)
+    notes += [
+        f"Open request {r.record_id} from {r.from_scope} ({r.request_kind}): "
+        f"{' '.join(r.reasons)} Act on it or decline it, and close it with "
+        "project_request_settle and your reason."
+        for r in (views.requests if views is not None else [])
+        if r.to == "hypothesis"
+    ]
     notes += [
         f"Feedback from a later stage: {f.note.strip()}"
         for f in ctx.request.inputs.feedback
         if f.note and f.note.strip()
     ]
-    topic = case.problem.text.strip()
+    # An open case has no question yet: the goal is the topic, and the stage forms the question.
+    topic = (case.problem.text if case.problem is not None else case.intent.text).strip()
     return Job(topic, tuple(domains), tuple(notes), dataset)

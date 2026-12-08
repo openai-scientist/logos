@@ -1,5 +1,5 @@
 """The workbench agent designs and asks: the lock states its own task, everything open is said at
-once, the agent may put a question of its own to the researcher within a small budget, and it may
+once, the agent may put a question of its own to the researcher, and it may
 record an alternative it weighed and kept."""
 
 from __future__ import annotations
@@ -72,3 +72,18 @@ def test_an_answer_nobody_gave_is_not_recorded_as_the_researchers(tmp_path):
     with bound_workspace(ws):
         words = workbench_question_words(ws, "")
     assert "Nobody answered; the run applied the agent's suggestion Remote workers only." in words
+
+
+def test_the_plan_keeps_each_distinct_question_the_researcher_answers(tmp_path):
+    ctx, ws = _ready(tmp_path)
+    decisions = [
+        WHO,
+        "Which workers changed their setting over the observation period?",
+        "Which teams were eligible under the recruitment rules?",
+        "Which shifts were covered when participants were recruited?",
+    ]
+    for decision in decisions:
+        world.call(ctx, ws, "ask_researcher", **_question(decision=decision))
+    assert [(q["decision"], q["by"]) for q in ws.get(OWN_QUESTIONS)] == [
+        (decision, "researcher") for decision in decisions
+    ]

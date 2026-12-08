@@ -55,8 +55,9 @@ def finding(entry: Mapping[str, Any]) -> str:
     test = entry["test"]
     if test == "not_testable":
         kept = " The E-value of the main estimate stands beside it." if entry.get("evalue") else ""
+        stage = "hypothesis" if entry.get("by") == "hypothesis" else "design"
         return (
-            "the design stage judged that the table cannot tell it from the hypothesis: "
+            f"the {stage} stage judged that the table cannot tell it from the hypothesis: "
             f"{entry['reason']}.{kept}"
         )
     if test == "gap":

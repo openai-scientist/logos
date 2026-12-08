@@ -37,6 +37,9 @@ AGENT_SAYS = "The agent says:"
 #: The workspace object that keeps what the agent changed from a note when the review closed with
 #: no second question; the research ledger carries each line to the next stage's first screen.
 AGENT_CHANGES = "agent_changes"
+#: The workspace object that keeps every point the review question showed, whole, one line each:
+#: the stage hands the list to the next one.
+STAGE_REVIEW_POINTS = "stage_review_points"
 #: The ids of the carried lines the first screen of this stage already showed.
 AGENT_CHANGES_SHOWN = "agent_changes_shown"
 #: The workspace object that keeps the decided lines of this stage a gate already showed, so a
@@ -201,33 +204,10 @@ def pass_words(entries: Sequence[DecisionEntry], checkpoints: Mapping[str, Check
     )
 
 
-def _open_item(text: str, width: int) -> str:
-    """An open item in at most ``width`` characters. A note or a missing part behind a prefix is
-    shown whole or not at all: when the item is too long, only the plain sentence before the
-    prefix stays."""
-    line = " ".join(text.split())
-    if len(line) <= width:
-        return line
-    for prefix in (" What the agent reported: ", " What is missing: "):
-        head, found, _ = line.partition(prefix)
-        if found:
-            return short_text(head, width)
-    return short_text(line, width)
-
-
-#: The question stays near this many characters: the lists shrink, step by step, until it fits.
-_QUESTION_BUDGET = 1000
-#: (actions listed, problems listed, characters of one problem or open item).
-_SHRINKS = ((5, 3, 170), (4, 2, 150), (3, 2, 120), (2, 1, 100), (1, 1, 80))
-#: The most things the question tells the student; the rest is in the stage report.
-POINTS_MAX = 3
 #: The one-line verdict that opens the question, and the line that points to the report.
 VERDICT_READY = "This stage is ready to accept."
 VERDICT_OPEN = "{n} thing{s} to know before you accept this stage:"
 MORE_IN_REPORT = "- and {n} more in the stage report"
-_POINT_CHARS = 170
-#: With the agent's account first, each limit is shorter so the prompt still fits the gate.
-_OWN_POINT_CHARS = 110
 #: The room the gate keeps for a decision mark and the line that points to the report.
 _ACCOUNT_TAIL = 40
 #: The shortest account the gate still has room for, whatever code's limits take.
@@ -236,21 +216,17 @@ _ACCOUNT_FLOOR = 200
 
 def own_limits(unmet: Sequence[str], risks: Sequence[str]) -> str:
     """Code's limits that follow the agent's account at the gate: what is not finished and the
-    problems the review left open, at most ``POINTS_MAX`` of them and then a count (S6)."""
+    problems the review left open, each kept whole (S6)."""
     limits = [
-        *(f"Not finished: {_open_item(u, _OWN_POINT_CHARS)}" for u in unmet),
-        *(f"Open problem: {short_text(r, _OWN_POINT_CHARS)}" for r in risks),
+        *(f"Not finished: {u}" for u in unmet),
+        *(f"Open problem: {r}" for r in risks),
     ]
-    body = "\n".join(f"- {p}" for p in limits[:POINTS_MAX])
-    if len(limits) > POINTS_MAX:
-        body += "\n" + MORE_IN_REPORT.format(n=len(limits) - POINTS_MAX)
-    return body
+    return "\n".join(f"- {p}" for p in limits)
 
 
 def account_room(unmet: Sequence[str], risks: Sequence[str]) -> int:
-    """The characters the agent's account may take. The gate shows ``ASK_MAX_CHARS`` and cuts the
-    end, and code's limits follow the account, so the account gets what they leave: that is the
-    one bound, and it is the gate's, not a length chosen for the account."""
+    """Room for a brief opening account; the grounded points below it stay whole even when
+    they exceed the ordinary question's display budget."""
     limits = own_limits(unmet, risks)
     return max(_ACCOUNT_FLOOR, ASK_MAX_CHARS - _ACCOUNT_TAIL - len(limits) - 1)
 
@@ -261,6 +237,25 @@ def _account(reply: str) -> str:
     rule that refused a call (written for the agent), stays whole in the background."""
     _, found, said = reply.partition(f"\n{AGENT_SAYS} ")
     return said.strip() if found and said.strip() else reply
+
+
+def review_points(
+    risks: Sequence[str],
+    unmet: Sequence[str] = (),
+    summary: Sequence[str] = (),
+    reply: str = "",
+    asked: Sequence[str] = (),
+    decided: Sequence[str] = (),
+) -> list[str]:
+    """The points of the question, one line each, in the order the researcher reads them."""
+    return [
+        *([f"{REPLY_LABEL} {_account(reply)}"] if reply else []),
+        *asked,
+        *(f"Not finished: {u}" for u in unmet),
+        *decided,
+        *summary,
+        *(f"Open problem: {r}" for r in risks),
+    ]
 
 
 def question_words(
@@ -276,7 +271,7 @@ def question_words(
     decided: Sequence[str] = (),
     own: str = "",
 ) -> str:
-    """The question the student reads: a one-line verdict and at most ``POINTS_MAX`` things they
+    """The question the researcher reads: a one-line verdict and every thing they
     should know or still owe, in this order: the agent's answer to their note, their requests
     with their state, what is not finished, what the agent decided in place of a question and
     has not shown before (``decided``), what the stage's own code decided (``summary``), and the
@@ -285,29 +280,14 @@ def question_words(
     the record and the stage report keep it, and the options say what each choice does.
 
     With ``own`` (the agent's account of its work, in the run's language) it opens the question
-    in place of the verdict and the points; code's limits follow it: what is not finished and the
-    problems the review left open, at most ``POINTS_MAX`` of them and then a count (S6)."""
-    if own:
-        body = "\n".join(x for x in (own.strip(), own_limits(unmet, risks)) if x)
-        full = _full_words(lines, risks, rounds, last, unmet, summary, reads, reply, asked, decided)
-        return with_background(body, full)
-    points = [
-        *([f"{REPLY_LABEL} {short_text(_account(reply), _POINT_CHARS)}"] if reply else []),
-        *asked,
-        *(f"Not finished: {_open_item(u, _POINT_CHARS)}" for u in unmet),
-        *decided,
-        *(short_text(s, _POINT_CHARS) for s in summary),
-        *(f"Open problem: {short_text(r, _POINT_CHARS)}" for r in risks),
-    ]
-    shown, more = points[:POINTS_MAX], len(points) - POINTS_MAX
+    in place of the verdict; every grounded point still follows it."""
+    points = review_points(risks, unmet, summary, reply, asked, decided)
     head = (
         VERDICT_OPEN.format(n=len(points), s="" if len(points) == 1 else "s")
         if points
         else VERDICT_READY
     )
-    body = "\n".join([head, *(f"- {p.removeprefix('- ')}" for p in shown)])
-    if more > 0:
-        body += "\n" + MORE_IN_REPORT.format(n=more)
+    body = "\n".join([own.strip() or head, *(f"- {p.removeprefix('- ')}" for p in points)])
     full = _full_words(lines, risks, rounds, last, unmet, summary, reads, reply, asked, decided)
     return with_background(body, full)
 
@@ -324,30 +304,10 @@ def _full_words(
     asked: Sequence[str] = (),
     decided: Sequence[str] = (),
 ) -> str:
-    """The whole question, trimmed to about ``_QUESTION_BUDGET`` characters, for the record. What
-    is cut shows as a count; the full findings stay in the review record. ``asked`` is each
-    request of the researcher with its state; it is never cut. ``decided`` is what the agent took
-    in place of a question: it opens the question and is never cut."""
-    for shown_lines, shown_risks, width in _SHRINKS:
-        shown_summary = shown_risks + 1
-        text = _question(
-            lines[:shown_lines],
-            len(lines) - shown_lines,
-            [short_text(r, width) for r in risks[:shown_risks]],
-            len(risks) - shown_risks,
-            [_open_item(u, width) for u in unmet],
-            rounds,
-            last,
-            [short_text(s, width) for s in summary[:shown_summary]],
-            len(summary) - shown_summary,
-            reads,
-            short_text(reply, width * 2) if reply else "",
-            asked,
-            decided,
-        )
-        if len(text) <= _QUESTION_BUDGET + sum(len(a) for a in (*asked, *decided)):
-            return text
-    return text
+    """The complete review context for the record and follow-up answers."""
+    return _question(
+        lines, 0, risks, 0, unmet, rounds, last, summary, 0, reads, reply, asked, decided
+    )
 
 
 def _document_names(files: Sequence[str]) -> str:
@@ -431,6 +391,17 @@ def _unmet(journal: Journal, review: StageReview) -> dict[str, str]:
     }
 
 
+def _named(note: str, unmet: Mapping[str, str]) -> list[str]:
+    """The unmet items the note names: by the item's key, or by the label its line opens with."""
+    found = []
+    for key, line in unmet.items():
+        names = (key, key.replace("_", " "), line.partition(" is not finished.")[0])
+        patterns = [rf"(?<!\w){re.escape(n)}(?!\w)" for n in names if n]
+        if any(re.search(p, note, re.IGNORECASE) for p in patterns):
+            found.append(key)
+    return found
+
+
 RECOMMENDED_MARK = " (recommended)"
 
 
@@ -486,7 +457,7 @@ async def ask_stage_review(
     policy_chosen: bool = False,
     summary: Callable[[Workspace], list[str]] | None = None,
     on_accepted: Callable[[Workspace], None] | None = None,
-    on_note: Callable[[Workspace, str], None] | None = None,
+    on_note: Callable[[Workspace, str, Answer], None] | None = None,
     header: str = "",
     reads: Sequence[str] = (),
     once: bool = False,
@@ -532,7 +503,7 @@ async def ask_stage_review(
     state.stage_review = review
     forced = False  # the one extra round after an accept over an open request
     from_note: list[str] = []  # the ids of the requests the last note made
-    # set when a revision ran out of budget with requests open: the question comes again once,
+    # set when a revision ended with requests open: the question comes again once,
     # so the researcher reads what was done and what was not before the stage goes on
     asked_again = reasked = False
     revised_note = ""  # the note the last revision acted on
@@ -636,6 +607,16 @@ async def ask_stage_review(
                 ]
             )
             own = await account(facts, account_room(list(unmet.values()), risks))
+        # the whole list the question holds, kept for the next stage: the gate shows a few
+        shown_points = review_points(
+            risks, list(unmet.values()), decided, review.reply, asked_lines, fresh
+        )
+        held_points = list(ws.get(STAGE_REVIEW_POINTS) or [])
+        ws.put(
+            STAGE_REVIEW_POINTS,
+            [*held_points, *(p for p in shown_points if p not in held_points)],
+            Actor.code,
+        )
         answer = await ctx.ask_async(
             question_words(
                 did,
@@ -659,6 +640,7 @@ async def ask_stage_review(
                 else "The agent did this work on its own, and this is where you can answer it."
             ),
             counted=False,
+            preserve_prompt=True,
             **({"header": header} if header else {}),
         )
         if answer.by != "researcher":
@@ -668,7 +650,9 @@ async def ask_stage_review(
             break
         left_asked = False
         note = _note_of(answer)
-        for key in unmet:
+        # an accept leaves every item as a gap; a note answers only the items it names, and the
+        # others stay open for the next question
+        for key in unmet if note is None else _named(note, unmet):
             review.item_answers[key] = "left as a gap" if note is None else f"note: {note}"
         if note is None and requests.open_of(ws) and (last or forced):
             # an accept is never soft: no revision is left for what is still open, so each request
@@ -709,7 +693,7 @@ async def ask_stage_review(
         journal.save()
         if on_note is not None and note not in (_OPEN_REQUESTS, _NO_NOTE):
             # the researcher's own words, read by code before the agent revises
-            await asyncio.to_thread(on_note, ws, note)
+            await asyncio.to_thread(on_note, ws, note, answer)
             journal.save()
         if last:
             # a note at the last round has no revision: its requests are closed as not done

@@ -9,7 +9,7 @@ from typing import Any, Literal
 from logos_analysis import rival_contrast
 from logos_contract.actions import ActionGroup, ActionType
 from logos_contract.artifacts import AnalysisFamily, RowFilter
-from logos_contract.handoff_decisions import ROWS_KEPT
+from logos_contract.handoff_decisions import FORK, RIVAL_JUDGEMENT, ROWS_KEPT, rival_subject
 from logos_engine import Tool
 from logos_engine.context import RunContext
 from logos_engine.harness import Actor, HarnessTool, current_workspace
@@ -40,6 +40,7 @@ SET_NEGATIVE_CONTROL = ActionType(
     name="experiment_design.set_negative_control", group=ActionGroup.object_drafting
 )
 SET_FORK = ActionType(name="experiment_design.set_fork", group=ActionGroup.object_drafting)
+SET_FORKS = ActionType(name="experiment_design.set_forks", group=ActionGroup.object_drafting)
 
 _REASON = (
     "in one plain sentence the researcher reads in the lock question. Never a reason about the "
@@ -160,6 +161,7 @@ def _control(ctx: RunContext, args: ControlArgs) -> dict[str, Any]:
     reason = args.reason.strip()
     chosen = {"variable": args.column, "reason": reason} if args.column else {"none_reason": reason}
     _put(ws, state.CONTROL, hid, chosen)
+    ledger.settle_objection(ws, ledger.NEGATIVE_CONTROL, hid)
     choices.apply_robustness(ws, hid)
     return accepted(
         hypothesis_id=hid,
@@ -221,6 +223,12 @@ class ForkArgs(BaseModel):
         "them, when this design is the test that tells it from the hypothesis. Then say what each "
         "explanation predicts the design will show.",
     )
+    predicts: str = Field(
+        "",
+        description="What this design is expected to show if the main answer is sound, and what "
+        "a different answer would mean for the question, in one or two plain sentences. Not "
+        "required, but a design with no stated expectation reads as a fishing comparison.",
+    )
     predicts_hypothesis: str = Field(
         "", description="With rival: what the hypothesis predicts this design will show."
     )
@@ -250,6 +258,36 @@ class ForkArgs(BaseModel):
     )
 
 
+def _judge_rival(ws: Any, hid: str, words: str, value: dict[str, Any], reason: str) -> None:
+    """Record the agent's judgement of how a rival is told from its hypothesis, so a later try of
+    the stage reads it in the research ledger."""
+    ledger.write(
+        ws,
+        kind=RIVAL_JUDGEMENT,
+        subject=rival_subject(hid, words),
+        value=value,
+        by="agent",
+        reason=reason.strip(),
+    )
+
+
+def _record_fork(ws: Any, hid: str, name: str, value: dict[str, Any], reason: str) -> None:
+    """Record the agent's fork (or its removal) in the stage's records, for the same reason."""
+    # the researcher's when they approved the call or objected to this fork by its id, with their
+    # words as the reason
+    who = ledger.decider(ws, FORK, f"{hid}:{name}")
+    ledger.write(
+        ws,
+        kind=FORK,
+        subject=f"{hid}:{name}",
+        value=value,
+        by=who["by"],
+        reason=(who["words"] or reason).strip(),
+        evidence_refs=who["refs"],
+    )
+    ledger.settle_objection(ws, FORK, f"{hid}:{name}")
+
+
 def _rival_untested(ws: Any, args: ForkArgs) -> dict[str, Any]:
     """Record, or take away, the agent's reason that no design tells a rival from its hypothesis."""
     hid = args.hypothesis_id
@@ -258,7 +296,8 @@ def _rival_untested(ws: Any, args: ForkArgs) -> dict[str, Any]:
         return refuse(_unknown_rival(ws, hid))
     held = rival_tests.untested(ws, hid)
     if args.remove:
-        held.pop(rival_tests.key_of(words), None)
+        if held.pop(rival_tests.key_of(words), None) is not None:
+            _judge_rival(ws, hid, words, {"removed": True}, args.no_test_reason)
     else:
         if len(args.no_test_reason.strip()) < 20:
             return refuse("give the reason in a plain sentence")
@@ -266,6 +305,13 @@ def _rival_untested(ws: Any, args: ForkArgs) -> dict[str, Any]:
             "statement": words,
             "reason": args.no_test_reason.strip(),
         }
+        _judge_rival(
+            ws,
+            hid,
+            words,
+            {"statement": words, "test": {"none": args.no_test_reason.strip()}},
+            args.no_test_reason,
+        )
     _put(ws, rival_tests.UNTESTED, hid, held or None)
     return accepted(
         hypothesis_id=hid,
@@ -313,7 +359,10 @@ def _fork(ctx: RunContext, args: ForkArgs) -> dict[str, Any]:
         return refuse("name the design")
     held = choices.fork_choices(ws, hid)
     if args.remove:
-        held.pop(args.name, None)
+        if (gone := held.pop(args.name, None)) is not None:
+            _record_fork(ws, hid, args.name, {"removed": True}, args.reason)
+            if said := (gone.get("rival") or {}).get("statement"):
+                _judge_rival(ws, hid, said, {"removed": True}, args.reason)
     else:
         overrides: dict[str, Any] = {}
         if args.family is not None:
@@ -350,10 +399,31 @@ def _fork(ctx: RunContext, args: ForkArgs) -> dict[str, Any]:
             "change": args.change.strip(),
             "reason": args.reason.strip(),
             "overrides": overrides,
+            **({"predicts": args.predicts.strip()} if args.predicts.strip() else {}),
             **({"rival": tells} if tells else {}),
             **({"purpose": purpose} if purpose else {}),
         }
+        _record_fork(
+            ws,
+            hid,
+            args.name,
+            {
+                "name": args.name,
+                "change": args.change.strip(),
+                "overrides": overrides,
+                **({"predicts": args.predicts.strip()} if args.predicts.strip() else {}),
+                **({"rival": tells["statement"]} if tells else {}),
+            },
+            args.reason,
+        )
         if tells:
+            _judge_rival(
+                ws,
+                hid,
+                tells["statement"],
+                {"statement": tells["statement"], "test": {"fork": args.name}},
+                args.reason,
+            )
             untested = rival_tests.untested(ws, hid)
             if untested.pop(rival_tests.key_of(tells["statement"]), None) is not None:
                 _put(ws, rival_tests.UNTESTED, hid, untested or None)
@@ -377,6 +447,28 @@ def _fork(ctx: RunContext, args: ForkArgs) -> dict[str, Any]:
         gaps=_gaps(ws, hid),
         note="the lock question lists the comparison and your reason. The main fit also "
         "requires observed values for columns in main_complete_on to compare on shared rows",
+    )
+
+
+class ForksArgs(BaseModel):
+    forks: list[ForkArgs] = Field(
+        min_length=1,
+        description="Every design to add, change or remove, each with its own hypothesis_id and "
+        "the fields set_fork takes, across one or several hypotheses.",
+    )
+
+
+def _forks(ctx: RunContext, args: ForksArgs) -> dict[str, Any]:
+    """Each fork as ``_fork`` takes it, in order, with a result of its own: a fork that is
+    refused changes nothing and leaves the others in the batch."""
+    results = []
+    for item in args.forks:
+        done = _fork(ctx, item)
+        results.append({"hypothesis_id": item.hypothesis_id, "name": item.name, **done})
+    return accepted(
+        results=results,
+        applied=[r["name"] or r["hypothesis_id"] for r in results if "error" not in r],
+        not_applied=[r["name"] or r["hypothesis_id"] for r in results if "error" in r],
     )
 
 
@@ -442,5 +534,22 @@ def design_choice_tools() -> list[HarnessTool]:
                 mutates=True,
             ),
             SET_FORK.name,
+        ),
+        HarnessTool(
+            Tool(
+                "set_forks",
+                (
+                    "set_fork for several designs in one call, across one or several hypotheses: "
+                    "each entry takes the arguments of set_fork and gets a result of its own, so "
+                    "a design that is refused changes nothing and leaves the others. Prefer it "
+                    "when you plan more than one design. The designs code lists are suggestions; "
+                    "yours are not limited to them."
+                ),
+                ForksArgs,
+                _forks,
+                memo=False,
+                mutates=True,
+            ),
+            SET_FORKS.name,
         ),
     ]

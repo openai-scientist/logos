@@ -9,7 +9,7 @@ from typing import Any
 
 import pandas as pd
 from logos_analysis.program import golden, outcome_sources
-from logos_analysis.twin import draw_twin, synthetic_outcomes, twin_card
+from logos_analysis.twin import draw_twin, release_kind, synthetic_outcomes, twin_card
 from logos_contract import AnalysisPlan, DatasetSnapshot
 from logos_contract.artifacts import DataCard, IndexedExperiment
 from logos_tables.firewall import screened_call
@@ -131,7 +131,7 @@ def extend_card(
         "columns": [
             {
                 "name": column,
-                "kind": "numeric" if row.get("type") == "numeric" else "categorical",
+                "kind": release_kind(row),
                 "levels": [],
                 "missing": list(row.get("missing_values") or []),
             }

@@ -41,7 +41,10 @@ def outcome_sources(program: IndexedExperiment | dict) -> list[str]:
         if not transform.get("into"):
             continue
         made = Transform(
-            kind=transform["kind"], variables=transform["variables"], into=transform["into"]
+            kind=transform["kind"],
+            variables=transform["variables"],
+            into=transform["into"],
+            cut=transform.get("cut"),
         )
         for name, read in writes(made):
             origin[name] = [source for column in read for source in origin.get(column, [column])]

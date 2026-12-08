@@ -41,7 +41,13 @@ from management.datasets.dataset_ingest import (
     store_file,
 )
 from management.datasets.models import Dataset, DatasetVersion
-from management.datasets.schemas import DatasetItem, DatasetVersionItem, ImportVersion
+from management.datasets.schemas import (
+    ApprovalPerson,
+    DatasetApproval,
+    DatasetItem,
+    DatasetVersionItem,
+    ImportVersion,
+)
 from management.datasets.table_inspection import (
     DATA_TYPES,
     ZipMemberTooLarge,
@@ -49,6 +55,7 @@ from management.datasets.table_inspection import (
     inspect_by_extension,
     inspect_zip,
 )
+from management.identity.models import User
 from management.infra.file_store import (
     FileStore,
     safe_filename,
@@ -107,7 +114,32 @@ def version_item(version: DatasetVersion) -> DatasetVersionItem:
     return _version_item(version)
 
 
-def _dataset_item(dataset: Dataset, latest: DatasetVersion | None) -> DatasetItem:
+async def decider_names(db: AsyncSession, datasets: list[Dataset]) -> dict[UUID, str]:
+    """Display names of the people who decided these datasets' approval."""
+    ids = {d.approval_decided_by_user_id for d in datasets if d.approval_decided_by_user_id}
+    if not ids:
+        return {}
+    rows = await db.execute(select(User.id, User.display_name, User.email).where(User.id.in_(ids)))
+    return {uid: name or email for uid, name, email in rows.all()}
+
+
+def _approval(dataset: Dataset, names: dict[UUID, str]) -> DatasetApproval:
+    decider = dataset.approval_decided_by_user_id
+    return DatasetApproval(
+        status=dataset.approval_status,
+        decided_by=(
+            ApprovalPerson(user_id=str(decider), display_name=names.get(decider, "Former member"))
+            if decider
+            else None
+        ),
+        decided_at=dataset.approval_decided_at,
+        note=dataset.approval_note,
+    )
+
+
+def _dataset_item(
+    dataset: Dataset, latest: DatasetVersion | None, names: dict[UUID, str]
+) -> DatasetItem:
     return DatasetItem(
         id=str(dataset.id),
         project_id=str(dataset.project_id),
@@ -116,6 +148,7 @@ def _dataset_item(dataset: Dataset, latest: DatasetVersion | None) -> DatasetIte
         created_by_user_id=str(dataset.created_by_user_id),
         created_at=dataset.created_at,
         updated_at=dataset.updated_at,
+        approval=_approval(dataset, names),
         latest_version=_version_item(latest) if latest else None,
     )
 

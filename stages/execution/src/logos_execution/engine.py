@@ -9,10 +9,10 @@ asked, and computes every program on the confirmation part. Each result goes to 
 envelope; the workspace keeps only its receipt, so the Engineer never sees a confirmatory
 estimate before the unseal (S2).
 
-The session is one ``run_agent`` with no limit on its turns: it ends by the stage's tokens, its
-seconds of active time or the agent's own ``finish``. The Engineer picks the method, the order,
-when to ask for the unseal and when to stop; the tools of ``tools/`` compute, store and keep the
-rules. The researcher's decisions are asked by their tools: ``request_unseal``, ``accept_claim``
+The session is one ``run_agent`` with no task-specific turn or time cap. It uses the run's budget
+and ends at the agent's own ``finish`` or a technical stop. The Engineer picks the method, the
+order, when to ask for the unseal and when to stop. The tools compute, store and keep the rules.
+The researcher's decisions are asked by their tools: ``request_unseal``, ``accept_claim``
 and, in an explore round, ``choose_findings``. A tool that computes names its computation in the
 trace.
 
@@ -23,7 +23,7 @@ keeps the work and a rerun continues it.
 
 A plan with ``row_mode`` "explore" is another round: no lock check, no envelope post, no unseal.
 The Engineer analyses on the exploration rows (``analyze``, ``explore.py``, ``tree.py``) and ends
-with ``choose_findings``: it proposes 0 to 2 findings to confirm with its reasons, and the
+with ``choose_findings``: it proposes the findings to confirm, or none, with its reasons, and the
 researcher approves or changes the proposal.
 """
 
@@ -43,6 +43,7 @@ from logos_engine import (
     RunContext,
     Step,
     StepResult,
+    carried,
     run_agent,
 )
 from logos_engine.agent_trace import trace_of
@@ -54,16 +55,32 @@ from logos_engine.harness.journal import Journal
 from logos_engine.harness.spec import HarnessSettings
 from pydantic import BaseModel, Field
 
-from logos_execution import assembly, explore, judging, names, programs, search, tree
+from logos_execution import (
+    assembly,
+    explore,
+    investigation,
+    investigators,
+    judging,
+    live_events,
+    names,
+    programs,
+    search,
+    tree,
+)
 from logos_execution.assembly import SessionEnd
 from logos_execution.prelude import PRELUDE
 from logos_execution.settings import ExecutionSettings
 from logos_execution.tools import session_tools
+from logos_execution.tools.acceptance import ACCEPT_CLAIM
+from logos_execution.tools.ask import ask_context
 from logos_execution.tools.choose import KEY as CHOICE_KEY
 from logos_execution.tools.common import words_refusal
-from logos_execution.workspace import plan_of, sealed
+from logos_execution.tools.unseal import UNSEAL
+from logos_execution.workspace import plan_of, put, sealed
 
 ENGINE_KEY = names.ENGINE_KEY
+#: The workspace object that holds what each hypothesis's investigator wrote (a parallel round).
+NOTES = "investigator_notes"
 SESSION = "investigate"
 AGENT = "engineer"
 
@@ -109,18 +126,46 @@ What you can do:
   mark that code fills. accept_claim proposes that the researcher accepts a final claim: they
   approve with one sentence of their own, and you never write it or accept for them.
 - ask_researcher puts a question of your own when a wrong guess would change the study.
-  project_brief, project_records and project_request reach the project's earlier work. note keeps
+  project_brief, project_records and project_request reach the project's earlier work; an
+  "open_question" entry of "research_ledger" whose subject starts with "project_request:" is a
+  request another stage raised to this one: act on it or decline it, and close it with
+  project_request_settle (its request_id is the entry id after "project_request:") and your reason.
+  note keeps
   what you must not lose in a long session.
 
-In an explore round work from the plan, snapshot and tree. Lock checks and confirmation receipts
-belong to the confirm round. Use analyze with the fork name to run a planned comparison when it
-can distinguish explanations. Read the tree between calls and end with choose_findings, once,
-with your proposal of 0 to 2 findings and your reasons. Their reply is the choice, never your
-proposal. Before you choose, look at what the choice rests on. When it rests on a fact only the
-researcher knows (the plan's decisions show which records come from a source or the researcher and
-which are only proposed), such as when a column was recorded that moves the estimate, put that
-question with ask_researcher first and weigh the answer; do not propose stopping for a question
-you never put.
+In an explore round identify the result that matters to the research question and investigate why
+it changes across analyses. Work from the investigation view; the
+planned forks are a starting point. The tree's "contrasts" give the range of each hypothesis's
+estimates, the nodes whose sign is not the planned one, and the covariates each node keeps, drops
+or adds. When the sign or the size moves between nodes, ask which covariate does it and why, and
+test that reading: analyze with your own code stratifies by a categorical column or refits with
+one covariate at a time, and describe shows the estimate per level of a column, the difference
+between levels with its interval, or the shape of a distribution on the exploration rows; diagnose
+reads the leverage, residuals, influence, spread and functional form of a hypothesis's program.
+Every result names the quantity it returns: for your own code say in estimand what your analyze
+returns (the term or contrast, its reference group, its population), and code records the
+expression it returns beside your words. The object "investigation" lists, for each hypothesis, the
+results so far with their quantities, the checks computed, the plan's comparisons and rivals with
+what each predicts and whether a node ran it, and the limits of the table. An estimate that moves
+with one covariate is a finding for the researcher in its own right; say what moves it and how sure
+that reading is. Lock checks and confirmation receipts belong to the confirm round. Use analyze
+with the fork name to run a planned comparison when it can distinguish explanations. For an
+association or effect estimate, compare models targeting the same quantity and eligible rows.
+Justify the adjustment using timing, overlap and the explanations each variable could represent.
+Held-out error measures prediction. A variable influenced by exposure or outcome may improve that
+score and still bias the estimate. When timing cannot be established, say which conclusions it
+limits and what observation would distinguish them. End with choose_findings once, opening with
+the most informative result and its supporting nodes, then the findings you propose to confirm,
+or none, and your reasons. Their reply takes precedence when they answer. In auto your choice is
+recorded as yours. The researcher decides whether to lock it. Before you choose, look at what the
+choice rests on. When it rests on a fact only the researcher knows (the plan's decisions show
+which records come from a source or the researcher and which are only proposed), such as when a
+column was recorded that moves the estimate, put that question with ask_researcher first and weigh
+the answer; do not propose stopping for a question you never put. A question the researcher already
+answered at an earlier step (the task lists them, "unknown" included) is not put again: ask only
+when you find a contradiction that was not there when they answered, and say which; when they said
+"unknown", go on with the conservative reading and say so. In note of finish, say what you
+checked and why you stop.
 
 Write every sentence for the researcher in the run language, with a number only as a {{ref:...}}
 mark. When a tool refuses with a reason, act on that reason. Finish with reason "done" when the
@@ -138,8 +183,9 @@ class Ended(BaseModel):
     note: str = Field(
         "",
         max_length=800,
-        description="What is left open or why you cannot go on, in the language of the run; a "
-        "number only as a {{ref:...}} mark. Required unless the reason is done.",
+        description="What you checked and why you stop (done), what is left open (open) or why "
+        "you cannot go on (cannot), in the language of the run; a number only as a {{ref:...}} "
+        "mark. Required unless the reason is done.",
     )
 
 
@@ -190,19 +236,53 @@ def _prelude(ctx: RunContext, ws: Workspace) -> None:
         step(ctx, ws)
 
 
-def _task(ctx: RunContext, ws: Workspace) -> str:
+def _task(ctx: RunContext, ws: Workspace, notes: dict[str, str] | None = None) -> str:
     language = NAMES.get(ctx.language, ctx.language)
     instructions = (
-        'This is an explore round. Read "plan" with key "hypotheses" and with key "robustness" '
-        "for the planned comparisons, then investigate on the exploration rows."
+        "This is an explore round. Start from the facts below, then follow the evidence on the "
+        "exploration rows. Read investigation for the full record of a result or rival when "
+        "needed, and plan for the details of a comparison you are considering."
         if tree.explore_round(ws)
         else 'This is a confirm round. Read "plan", "lock_check" and "envelope", then investigate.'
     )
     ids = ", ".join(h["id"] for h in plan_of(ws).hypotheses)
-    return f"The language of the run is {language}. The plan names {ids}. {instructions}"
+    head = ""
+    if tree.explore_round(ws):
+        try:
+            head = "\n\n" + investigation.task_head(ws)
+        except Exception:  # noqa: BLE001 - facts that cannot be read leave the task without them
+            head = ""
+    heard = ""
+    if notes:
+        lines = "\n".join(f"- {hid}: {note}" for hid, note in notes.items())
+        heard = (
+            "\n\nAn investigator of each hypothesis has already run its planned program and "
+            "comparisons and followed the evidence on the exploration rows; the tree holds every "
+            "analysis. Their notes:\n" + lines + "\nYou consolidate: compare what crosses "
+            "hypotheses, follow up what the notes leave open, ask the researcher once and propose "
+            "the findings."
+        )
+    earlier = carried.block(ws.get("snapshot") or {}, ctx.language)
+    earlier = f"\n\n{earlier.rstrip()}" if earlier else ""
+    said = f"The language of the run is {language}. The plan names {ids}."
+    return f"{said} {instructions}{earlier}{head}{heard}"
 
 
-async def _investigate(ctx: RunContext, ws: Workspace, clock: StageClock) -> tuple[SessionEnd, Any]:
+async def _investigators(ctx: RunContext, ws: Workspace, clock: StageClock) -> dict[str, str]:
+    """The notes of the hypotheses' investigators. They are kept in the workspace, so a rerun hands
+    the Engineer the task it had."""
+    kept = ws.get(NOTES)
+    if kept is not None:
+        return dict(kept)
+    ids = investigators.wanted(ctx, ws)
+    notes = await investigators.investigate(ctx, ws, clock, SYSTEM_PROMPT, ids) if ids else {}
+    put(ws, NOTES, notes)
+    return notes
+
+
+async def _investigate(
+    ctx: RunContext, ws: Workspace, clock: StageClock, notes: dict[str, str]
+) -> tuple[SessionEnd, Any]:
     """The session of the agent and how it ended; a pause or a provider outage propagates."""
     window = ctx.settings.context_window_tokens
     try:
@@ -212,12 +292,11 @@ async def _investigate(ctx: RunContext, ws: Workspace, clock: StageClock) -> tup
             key=AGENT,
             role="stage",
             system=SYSTEM_PROMPT,
-            task=_task(ctx, ws),
+            task=_task(ctx, ws, notes),
             frame_results=True,
             tools=session_tools(ws),
             finish=Finish(Ended, finish_problems(ws)),
             limits=AgentLimits(max_turns=None, max_tokens=max(1, ctx.budget.remaining)),
-            time_limit_s=ctx.settings.session_max_seconds,
             clock=clock.active_s,
             parallel_reads=ctx.settings.concurrency > 1,
             compaction=(
@@ -244,6 +323,7 @@ async def run_session(ctx: RunContext) -> StepResult:
     journal = Journal.open(ctx, None)
     ctx.bind_answer_log(answer_logger(ctx, journal, policy_for(ctx.request), ctx.step_key))
     ws = Workspace(ctx, journal)
+    ctx.bind_ask_context(lambda: ask_context(ws))
     state = journal.state
     clock = StageClock(ctx, state.active_s)
     if not state.prelude_done:
@@ -253,13 +333,16 @@ async def run_session(ctx: RunContext) -> StepResult:
         journal.save()
     # a run cut after the unseal and before the judging finishes the judging here
     await asyncio.to_thread(judging.finish_derivation, ctx, ws)
-    end, result = await _investigate(ctx, ws, clock)
+    notes = await _investigators(ctx, ws, clock)
+    end, result = await _investigate(ctx, ws, clock, notes)
     state.active_s = clock.active_s()
     journal.save()
     await asyncio.to_thread(judging.finish_derivation, ctx, ws)
     if explore_open(ws):
         explore.end_tree(ws, f"the session ended: {end.reason}")
-    trace = trace_of(ctx, AGENT)
+    elif tree.explore_round(ws) and end.reason == assembly.DONE:
+        explore.state_stop(ws, end.note)
+    trace = investigators.merged_trace(ctx, trace_of(ctx, AGENT), list(notes))
     if trace is not None:
         ctx.write(names.TRACE_FILE, trace.model_dump(mode="json"))
     return await asyncio.to_thread(assembly.assemble, ctx, ws, end)
@@ -272,7 +355,11 @@ def explore_open(ws: Workspace) -> bool:
 
 
 class _Settings(ExecutionSettings, HarnessSettings):
-    """The settings of a run: the stage's own and those every engine takes."""
+    """The settings of a run: the stage's own and those every engine takes. ``concurrency`` is how
+    many hypotheses an explore round investigates at once (1: the Engineer alone). The sandbox
+    holds two jobs and the model client eight calls, so three keeps both below their limit."""
+
+    concurrency: int = Field(3, ge=1, le=8)
 
 
 def build_spec() -> EngineSpec:
@@ -299,6 +386,8 @@ def build_spec() -> EngineSpec:
             programs.PROGRESS,
             search.DROPPED,
             explore.NODE_ADDED,
+            live_events.LIVE_VIEW,
         ],
         settings_model=_Settings,
+        researcher_decisions=frozenset({UNSEAL.name, ACCEPT_CLAIM}),
     )

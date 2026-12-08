@@ -123,7 +123,7 @@ class RerunIn(BaseModel):
 
     reason: str | None = Field(default=None, max_length=2000)
     fresh: bool = Field(
-        default=False, description="Start from step 1 instead of keeping the finished steps."
+        default=False, description="Start from step 1 instead of reusing the prior run's work."
     )
 
 

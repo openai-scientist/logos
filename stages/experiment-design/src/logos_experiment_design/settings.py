@@ -12,7 +12,7 @@ class ExperimentDesignSettings(BaseModel):
     # the task of the lock states one design objective in place of the judge-and-improve list
     outcome_tasks: bool = False
     alpha: float = Field(0.05, gt=0, lt=1)  # level of every test of the plan
-    min_power: float = Field(0.8, gt=0, lt=1)  # below it a hypothesis is labelled exploratory
+    min_power: float = Field(0.8, gt=0, lt=1)  # the power the plan aims for; it sets no label
     power_reps: int = Field(200, ge=1)  # fresh twins run to measure power, bias and coverage
     fpr_low: float = Field(0.02, ge=0, lt=1)  # lowest false-positive rate the diagnosis accepts
     fpr_high: float = Field(0.08, gt=0, le=1)  # highest false-positive rate the diagnosis accepts
@@ -22,6 +22,7 @@ class ExperimentDesignSettings(BaseModel):
     bias_tolerance: float = Field(0.1, ge=0)  # largest mean bias, as a share of the planted effect
     big_factor: int = Field(10, ge=1)  # rows of the big twin that finds the planted strength
     max_rows: int = Field(200_000, ge=1)  # most rows of the big twin
+    # a technical limit on the compute of one diagnosis (a simulation), not on the model budget
     diagnosis_seconds: float = Field(600, gt=0)  # time cap of the diagnosis of one hypothesis
     golden_seed: int = 20251027  # seed of the twin whose program output is fixed as golden output
     twin_tv_max: float = Field(
@@ -31,10 +32,7 @@ class ExperimentDesignSettings(BaseModel):
     twin_sd_max: float = Field(
         0.25, gt=0
     )  # largest relative gap of a twin column's spread from the release; above it: exploratory
-    power_mcse_factor: float = Field(
-        2.0, ge=0
-    )  # Monte Carlo errors by which power must clear min_power for the label confirmatory, and by
-    # which a bias must pass bias_tolerance to count against the plan
+    power_mcse_factor: float = Field(2.0, ge=0)  # kept for stored limits; no label reads it now
     tail_ratio_limit: float = Field(
         6.0, gt=0
     )  # 1st-to-99th percentile range over the interquartile range above which a plan records a

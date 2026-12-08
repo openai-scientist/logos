@@ -10,13 +10,14 @@ a limit the plan states, not a defect to remove."""
 from __future__ import annotations
 
 from logos_contract.handoff_decisions import MARGIN
+from logos_engine import carried
 from logos_engine.decisions import researcher_answer
 from logos_engine.harness import Workspace
 
 from logos_experiment_design import ledger
-from logos_experiment_design.workbench import choices
+from logos_experiment_design.workbench import choices, context, facts
 from logos_experiment_design.workbench import state as workbench
-from logos_experiment_design.workspace import exploring
+from logos_experiment_design.workspace import chosen_of, exploring, mapping
 
 #: The most gap lines a task shows; the object "workbench_gaps" holds them all.
 _SHOWN = 12
@@ -30,11 +31,12 @@ Weigh, for each hypothesis, and act where it helps this question:
 - what the design adjusts for and why, and what stays unadjusted;
 - what could explain the relation instead: a negative control, a comparison design of your own;
 - what would show the design is wrong;
-- the form of the exposure: a level code read as a number is one slope per level.
+- the form of the exposure: a level code read as a number is one slope per level;
+- the smallest effect that matters: propose it for every hypothesis with set_margin.
 An open gap is a limit the plan states, not a defect to remove: act on the ones worth it and say \
 why you leave the others. When a part stays as code built it after you weighed another, record \
 that with keep_design. When a decision is the researcher's and no tool of yours asks it, put your \
-own question with ask_researcher; a stage has few of them. If your tools cannot finish, call \
+own question with ask_researcher. If your tools cannot finish, call \
 cannot_repair with the reason, then finish."""
 
 
@@ -46,7 +48,9 @@ def still_open(ws: Workspace) -> dict[str, str]:
     gave no first answer is named."""
     found = _open(ws)
     if exploring(ws):
-        return {k: v for k, v in found.items() if k.startswith("first answer")}
+        return {
+            k: v for k, v in found.items() if k.startswith(("first answer", "margin", "timing"))
+        }
     return found
 
 
@@ -61,10 +65,13 @@ def _open(ws: Workspace) -> dict[str, str]:
     for gap in workbench.gaps_of(ws):
         # a margin the researcher said they do not know is an answer: it is not asked again
         if gap["kind"] == "sesoi_not_set" and not researcher_answer(held, MARGIN, gap["field"]):
-            found[f"margin {gap['field']}"] = (
-                f"nobody asked the smallest effect that matters for {gap['field']}, so its result "
-                "will say a direction only and no power is measured (ask_margin asks)"
-            )
+            hid = gap["field"]
+            if hid in (ws.get(workbench.PENDING_MARGINS) or []):
+                found[f"margin {hid}"] = f"the threshold question for {hid} has no answer yet"
+            else:
+                found[f"margin {hid}"] = (
+                    f"no smallest effect that matters is set for {hid} (set_margin proposes it)"
+                )
         if gap["kind"] == "population_not_filtered" and (
             unmet := choices.not_filtered(ws, gap["field"])
         ):
@@ -104,6 +111,15 @@ def open_lines(ws: Workspace) -> list[str]:
     the design, which the plan states as a limit."""
     lines = [f"- can still be put right: {text}" for _, text in sorted(still_open(ws).items())]
     gaps = [f"- {workbench.gap_line(g)}" for g in workbench.gaps_of(ws)]
+    if chosen_of(ws):
+        # the chosen findings set the designs: a gap whose repair is a new design would be a fork
+        # made after the exploration estimates, so it stays a limit the plan states
+        if gaps:
+            lines.append(
+                f"- {len(gaps)} gaps of the design, which the plan states as limits (the object "
+                "'workbench_gaps' lists them); none is a design to add in this round"
+            )
+        return lines
     lines += gaps[:_SHOWN]
     if len(gaps) > _SHOWN:
         lines.append(f"- and {len(gaps) - _SHOWN} more gaps in the object 'workbench_gaps'")
@@ -112,17 +128,17 @@ def open_lines(ws: Workspace) -> list[str]:
 
 EXPLORE_TASK = """\
 This is the first experiment brief: the researcher approves a direction, and nothing is confirmed. \
-Code built a complete first design for every hypothesis; the programs read the exploration rows \
-only. Judge the design as a methodologist would and improve it where it helps this question, with \
-your tools. Timing, the smallest effect, the comparison, forecasts and the prior look can wait: \
-they stay gaps the plan states, and the next round asks them before a test is locked, so a \
-question put now costs the researcher a second answer. Ask one now only when its answer changes \
-what this round computes or what its results would mean: when a program or a comparison design \
-adjusts for a column, or leaves it out, only because nobody established when it was recorded, the \
-answer decides whether the round's findings are worth confirming, so ask it now with \
-confirm_timing; the answer is the researcher's record and later rounds reuse it. Then call \
-lock_plan: it asks one short question, the direction to try. \
-If your tools cannot finish, call cannot_repair with the reason, then finish."""
+Use the facts above to choose an analysis that estimates the quantity in the question and \
+distinguishes the main rival explanations. The initial programs are proposals. When adjustment \
+changes the answer, compare the candidate causes on the same eligible rows where possible. \
+Use timing and measurement to distinguish common causes from consequences, and carry material \
+uncertainties about support or coding into the design. Explain what would settle an open rival.
+
+Use the records to propose a grounded direction. Propose the smallest effect that matters of \
+every hypothesis yourself with set_margin, before any estimate is shared; ask the researcher only \
+a fact you cannot know that would change the analysis. Explain the design and its strongest limit \
+before asking the researcher to lock. If the design is ready, you can finish and code puts the \
+lock question. If it cannot be built, call cannot_repair with the reason, then finish."""
 
 
 DESIGN_TASK = """\
@@ -143,8 +159,39 @@ saying what you decided and why. If your tools cannot finish, call cannot_repair
 then finish."""
 
 
+CONFIRM_TASK = """\
+This is the confirmation round. The researcher chose findings from the directions tried on the \
+exploration rows, and the plan holds each one as its confirmatory test, with the method its node \
+ran. That choice sets the designs: do not redesign a test or add a direction, because a design \
+made after seeing the exploration estimates is a forking path. The work is short. Settle what \
+can still be put right below, each with the tool its line names. A hypothesis with no smallest \
+effect that matters gets one from set_margin, proposed from the scale of the outcome, the \
+convention of the field or the literature, never from an estimate; the researcher reads and \
+changes it at the lock. Then call lock_plan with two or three plain sentences: which tests run \
+on the sealed confirmation rows, and the strongest limit of each. Reading the objects again does \
+not move the plan: once nothing below can be put right, call lock_plan. The researcher locks, \
+and lock_plan only asks them. If your tools cannot finish, call cannot_repair with the reason, \
+then finish."""
+
+
 def lock_task(ws: Workspace) -> str:
-    """The task of the lock: what to judge, then what is open now."""
+    """The task of the lock: what to judge, then what is open now. The confirmation round's
+    designs are set by the findings the researcher chose, so its task is to check and lock them,
+    not the judge-and-improve list of a design still being built."""
     lines = open_lines(ws)
-    task = EXPLORE_TASK if exploring(ws) else DESIGN_TASK if ws.get("design_outcome_task") else TASK
-    return task + "\nWhat is open now:\n" + ("\n".join(lines) if lines else "- nothing") + "\n"
+    if exploring(ws):
+        task = EXPLORE_TASK
+    elif chosen_of(ws):
+        task = CONFIRM_TASK
+    else:
+        task = DESIGN_TASK if ws.get("design_outcome_task") else TASK
+    open_now = "\n".join(lines) if lines else "- nothing"
+    return (
+        carried.block(mapping(ws, "snapshot"), ws.ctx.language)
+        + facts.head(ws)
+        + context.head(ws)
+        + task
+        + "\nWhat is open now:\n"
+        + open_now
+        + "\n"
+    )

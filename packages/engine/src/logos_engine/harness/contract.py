@@ -142,6 +142,8 @@ class Workspace:
             value = _as_reloaded(value)
             versions.append(value)
             version = len(versions)
+            if self._journal is not None:
+                self._journal.record_version(name, value)
             self._put_log.append(name)
             if actor is Actor.user and name not in self._user_puts:
                 self._user_puts.append(name)
@@ -211,6 +213,11 @@ class Workspace:
         """A copy of the stage's decision log, oldest first; empty without a journal."""
         return list(self._journal.state.entries) if self._journal is not None else []
 
+    def review_stop_reason(self) -> str | None:
+        """Why the stage's independent review stopped, including before hand-off."""
+        review = self._journal.state.review if self._journal is not None else None
+        return (review or {}).get("stopped")
+
     def take_user_put(self, name: str) -> bool:
         """True once after a user put on ``name``."""
         if name in self._user_puts:
@@ -229,6 +236,10 @@ class CheckResult:
     ok: bool
     reason: str = ""
     not_applicable: bool = False
+    #: One sentence, written by code with its count (``0 records``, ``no column named``), saying
+    #: that a met row (green, or not applicable over a gap) holds nothing. The row stays met;
+    #: the loop shows the fact, opens one task to fill it and states it as a limit.
+    empty: str = ""
 
 
 class ItemState(StrEnum):
@@ -312,6 +323,10 @@ class ContractItem:
     #: so when its repair ends unmet it is left as a stated limit and the items that need it go on.
     #: An item with a boundary must be met, and goes to the researcher when it cannot be.
     boundary: str = ""
+    #: Active seconds and tokens this item leaves for the work that follows, as an outcome's
+    #: ``reserve`` does, so an item that runs between two outcomes cannot spend what the later one
+    #: was kept.
+    reserve: Callable[[Any], tuple[float, int]] | None = None
 
     @property
     def plain_label(self) -> str:
@@ -337,6 +352,16 @@ class ContractOutcome:
     budget_share: float | None = None
     #: The most turns of one task of this outcome. ``None``: the setting ``outcome_max_turns``.
     turns: int | None = None
+    #: The share of the stage's time limit after which the tasks of this outcome end, so the
+    #: outcomes that follow keep the rest of it. ``None``: only the limit of the stage and of one
+    #: task apply.
+    ends_at: float | None = None
+    #: Active seconds and tokens this outcome leaves for the work that follows.
+    reserve: Callable[[Any], tuple[float, int]] | None = None
+    #: The names of the stage's tools the task of this outcome is not offered. Each tool offered
+    #: costs its schema in every turn of the task, so a task leaves out the tools of work that
+    #: belongs to another outcome. ``()``: it is offered them all.
+    withheld: tuple[str, ...] = ()
 
 
 class ItemStatus(BaseModel):
@@ -344,6 +369,8 @@ class ItemStatus(BaseModel):
     state: ItemState
     reason: str = ""
     spent_tokens: int = 0
+    #: What ``CheckResult.empty`` said of a met row; empty when the row holds something.
+    empty: str = ""
 
 
 def evaluate(
@@ -373,7 +400,11 @@ def evaluate(
         else:
             state = ItemState.green if checked.ok else ItemState.red
         result[item.key] = ItemStatus(
-            key=item.key, state=state, reason=checked.reason, spent_tokens=spent
+            key=item.key,
+            state=state,
+            reason=checked.reason,
+            spent_tokens=spent,
+            empty=checked.empty if state is not ItemState.red else "",
         )
     return result
 

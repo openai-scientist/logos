@@ -398,6 +398,16 @@ async def _check_approval(db, stage: StageRun, body: UnsealRequest) -> None:
             "The results are opened only after the researcher approves it. Ask the researcher, "
             "then send the unseal with the gate they answered.",
         )
+    # the approval covers the lock and the results the researcher was shown, no others
+    if decision.payload.get("shown_lock_id") != body.lock_id or decision.payload.get(
+        "shown_entry_ids"
+    ) != sorted(set(body.entry_ids)):
+        raise APIError(
+            409,
+            "UNSEAL_NOT_APPROVED",
+            "The researcher approved a different set of results than this unseal opens. Ask "
+            "again with the lock and the results to be released, then send the new gate.",
+        )
 
 
 async def unseal(
@@ -408,7 +418,6 @@ async def unseal(
     done = await _unsealed(db, run, body.lock_id)
     if done is not None:
         return _released(done, rows)
-    await _check_approval(db, stage, body)
     held = {row.entry_id for row in rows}
     asked = set(body.entry_ids)
     if absent := sorted(asked - held):
@@ -437,6 +446,7 @@ async def unseal(
             "The envelope has no confirmatory result. Post the confirmatory results, "
             "then ask again.",
         )
+    await _check_approval(db, stage, body)
     last = max(_utc(row.received_at) for row in confirmatory)
     now = datetime.now(UTC)
     if now <= last:

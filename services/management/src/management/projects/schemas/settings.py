@@ -77,7 +77,8 @@ class RunsSettings(_Section):
     starters: Literal["researchers", "managers"] = "researchers"
     concurrent: Count = "2"
     rounds: Count = "3"
-    stage_limit: Literal["30", "60", "120", "none"] = "120"
+    # the run budget is the ceiling of a run; a stage time limit is the researcher's own choice
+    stage_limit: Literal["30", "60", "120", "none"] = "none"
     retry: bool = True
     pause_on_failure: bool = True
 
@@ -131,6 +132,9 @@ class ReviewSettings(_Section):
 class DataSettings(_Section):
     pinning: Literal["latest", "pinned"] = "latest"
     same_name: Literal["version", "copy"] = "version"
+    # `manager`: what a member who is not a Project Manager adds waits for a manager's approval
+    # before a run may use it. A project that never saved this setting uses `none`.
+    approval: Literal["none", "manager"] = "none"
     # Every file type the Platform reads, so a project that never saved this keeps accepting them.
     types: Annotated[list[FileType], Field(min_length=1), AfterValidator(_unique)] = [
         "CSV",

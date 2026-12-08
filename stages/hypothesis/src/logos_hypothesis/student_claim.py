@@ -34,13 +34,15 @@ from pydantic import BaseModel, Field
 
 from logos_hypothesis import earlier, ledger
 from logos_hypothesis.checkpoints import CHECKPOINTS
-from logos_hypothesis.evidence.models import Protocol
+from logos_hypothesis.evidence.evidence_map import _card_direction, _planned_on_good_side
+from logos_hypothesis.evidence.models import Appraisal, Card, Effect, Protocol
 from logos_hypothesis.falsification import falsification, sesoi_suggestion
 from logos_hypothesis.hypotheses import (
     PROPOSED,
     STUDENT,
     _column_risks,
     _hypotheses,
+    falling_is_good,
     known_gaps,
     researcher_claim,
     student_ids,
@@ -50,6 +52,7 @@ from logos_hypothesis.snapshot_view import dictionary as dictionary_rows
 
 STATE_CLAIM = CATALOGUE["hypothesis.state_claim"]
 RECORD_CLAIM = ActionType(name="hypothesis.record_claim", group=ActionGroup.read_compute)
+ATTACH_EVIDENCE = ActionType(name="hypothesis.attach_evidence", group=ActionGroup.content_judgment)
 #: The workspace object that holds the answer: ``status`` is stated, skipped or refused.
 KEY = "student_claim"
 STATE, SKIP = "state", "skip"
@@ -57,9 +60,15 @@ _OPTIONS = [
     AskOption(id=STATE, label="State a claim"),
     AskOption(id=SKIP, label="Skip: let the review propose the claims"),
 ]
+#: In light mode the run waits for this answer, so the words say what the answer fixes, not that
+#: nothing waits.
 _WHY = (
-    "A claim stated before the review is fixed in advance. You may skip it; the run never waits "
-    "for a claim."
+    "A claim stated before the review is fixed in advance and tested as stated. You may skip it "
+    "and let the review propose the claims."
+)
+#: The proposal offers no skip: approving, a direction or the researcher's own words.
+_PROPOSED_WHY = (
+    "A hypothesis you approve now is fixed in advance, before the review, and tested as stated."
 )
 #: The three parts of the question in the student's words: the topic, the question and why it
 #: matters. The answer is free text, so code checks only that each part is there.
@@ -279,14 +288,14 @@ class ClaimDraft(BaseModel):
 _DRAFT = CallSpec(
     "draft_claim",
     (),
-    "the claim is asked as before: the student types its parts",
+    "the claim is asked as before: the researcher types its parts",
     timeout_s=45,
 )
 _DRAFT_PROSE = """\
-You read what a university student said they want to study and the columns of their data, and \
+You read what a researcher said they want to study and the columns of their data, and \
 propose the one hypothesis they most likely mean, in {name}, in their own words. Use only columns \
-of the dictionary. The pair the student already confirmed at the data step, when the task gives \
-one, is the pair. The student confirms or changes it next: do not decide for them, and write no \
+of the dictionary. Use the pair the researcher already confirmed at the data step, if provided. \
+The researcher confirms or changes the claim next. Do not decide for them, and write no \
 result or number of your own."""
 
 #: The inputs of a run that hold the student's goal in their words.
@@ -377,11 +386,15 @@ def _other_directions(direction: str) -> list[str]:
 def proposal_ask(draft: ClaimDraft) -> tuple[str, list[AskOption]]:
     """The question that proposes the claim in the student's words, and its options: yes, then the
     other directions. A typed answer is another hypothesis of the student's own."""
+    flip = {"> 0": "< 0", "< 0": "> 0"}.get(draft.direction)
     others = [
         (
             d,
             _DIRECTION_LABELS[d],
+            # the opposite only of a proposal with a direction; beside "goes with", one direction
             f"Tests the opposite: {DIRECTION_WORDS[d]}."
+            if d == flip
+            else f"Tests one direction: {DIRECTION_WORDS[d]}."
             if d in ("> 0", "< 0")
             else f"Tests {DIRECTION_WORDS[d]}.",
         )
@@ -525,7 +538,7 @@ def ask_claim(ctx: RunContext, ws: Workspace) -> None:
     if policy_for(ctx.request).presence is Presence.away:
         # nobody is there to answer: go on with no claim and record that it was assumed
         ctx.assume(
-            "Does the student state a claim before the review?",
+            "Does the researcher state a claim before the review?",
             [o.label for o in _OPTIONS],
             _OPTIONS[1].label,
             "the researcher is away",
@@ -543,7 +556,7 @@ def ask_claim(ctx: RunContext, ws: Workspace) -> None:
                 asked,
                 options,
                 options[0].id,
-                _WHY,
+                _PROPOSED_WHY,
                 counted=False,
                 yours=True,
                 header=PROPOSED_HEADER,
@@ -585,8 +598,8 @@ async def ask_claim_again(ctx: RunContext, ws: Workspace, before: str) -> None:
             answer = await ctx.ask_async(
                 f"{before}\n{asked}" if before else asked,
                 options,
-                STATE,
-                _WHY,
+                options[0].id,
+                _PROPOSED_WHY,
                 counted=False,
                 yours=True,
                 header=PROPOSED_HEADER,
@@ -628,29 +641,22 @@ def _cell_keys(ws: Workspace, protocol: Protocol | None, exposure: str, outcome:
     return None
 
 
-#: What the trail of a student's hypothesis calls the cards of its cell: they are the evidence the
-#: map holds on the pair the student chose, not a study of the student's own direction.
-ON_THIS_GAP = "evidence on this gap"
-
-
-def _cell_cards(ws: Workspace, keys: tuple[str, str]) -> list[str]:
-    """The cards of the map cell of ``keys``."""
-    cells = (ws.get("evidence_map") or {}).get("cells") or []
-    cell = next((c for c in cells if (c["exposure"], c["outcome"]) == keys), None)
-    return list((cell or {}).get("card_ids") or [])
+#: The label of the first step of the trail of a researcher's hypothesis: the decision is the
+#: source, and no card is cited until the agent attaches one in its role.
+DECISION = "the researcher's decision"
 
 
 def student_hypothesis(ws: Workspace, claim: dict[str, Any]) -> dict[str, Any]:
-    """The first hypothesis from the student's claim. Code writes every field. It cites the cards of
-    the map cell that holds the student's pair, labelled as evidence on that gap, and names no
-    confounder, since nothing in the literature backs the claim itself yet: a check on its cards
-    that fails stays a known gap."""
+    """The first hypothesis from the student's claim. Code writes every field. Its only source is
+    the decision of the researcher, with the direction they chose: it cites no card, because the
+    cards of its map cell may point either way, and ``attach_evidence`` is how the agent adds each
+    one in its role. It names no confounder, since nothing in the literature backs the claim
+    itself yet."""
     exposure, outcome, direction = claim["exposure"], claim["outcome"], claim["direction"]
     claim_type = claim.get("claim_type") or "association"
     raw = ws.get("protocol")
     protocol = Protocol.model_validate(raw) if raw else None
     exposure_key, outcome_key = _cell_keys(ws, protocol, exposure, outcome) or (exposure, outcome)
-    cards = _cell_cards(ws, (exposure_key, outcome_key))
     proposed = claim.get("proposed_by") == "agent"
     who = "Stated by the student"
     if proposed:
@@ -669,7 +675,7 @@ def student_hypothesis(ws: Workspace, claim: dict[str, Any]) -> dict[str, Any]:
         "claim_type": claim_type,
         "exposure": exposure_key,
         "outcome": outcome_key,
-        "card_ids": cards,
+        "card_ids": [],
         "variables": {"exposure": [exposure], "outcome": [outcome], "covariates": []},
         "draft_estimand": {
             "population": protocol.peco.population if protocol else "",
@@ -691,8 +697,12 @@ def student_hypothesis(ws: Workspace, claim: dict[str, Any]) -> dict[str, Any]:
         "evidence_trail": [
             {
                 "cell": {"exposure": exposure_key, "outcome": outcome_key},
-                "card_ids": cards,
-                "label": ON_THIS_GAP,
+                "card_ids": [],
+                "label": DECISION,
+                "source": "proposed by the review, approved by the researcher"
+                if proposed
+                else "stated by the researcher",
+                "direction": direction,
             }
         ],
         "prior_art": None,
@@ -830,6 +840,104 @@ def _statement(ctx: RunContext, args: StatementArgs) -> dict[str, Any]:
     return {"id": h["id"], "statement": written["statement"]}
 
 
+ATTACH_TOOL = "attach_evidence"
+
+
+class CardRole(BaseModel):
+    card_id: str
+    role: Literal["support", "contrast", "mechanism"] = Field(
+        description="support: the card's result points the way the claim says. contrast: it "
+        "points the other way, shows no change or differs in design or population, and the "
+        "claim has to answer it. mechanism: it explains how the exposure could act, whatever "
+        "its direction."
+    )
+    reason: str = Field(
+        min_length=10,
+        description="One sentence on why the card has this role for this claim, naming what in "
+        "its design, measure or population drives it.",
+    )
+
+
+class AttachArgs(BaseModel):
+    hypothesis_id: str = Field(
+        description="The id of the hypothesis that holds the student's claim."
+    )
+    cards: list[CardRole] = Field(min_length=1)
+
+
+def _card_facts(
+    ws: Workspace, h: dict[str, Any], card: Card, planned: tuple[str, ...] | None
+) -> dict[str, Any]:
+    """What code reads from a stored card and its appraisal for the claim's pair: the design, the
+    measure and the direction of the effects, read on the good side of the outcome."""
+    pair = [e for e in card.effects if (e.exposure, e.outcome) == (h["exposure"], h["outcome"])]
+    columns = h["variables"]["exposure"]
+    own: list[Effect] = [e for e in pair if e.exposure_column in columns] or pair
+    appraisal = next(
+        (
+            Appraisal.model_validate(a)
+            for a in ws.get("appraisals") or []
+            if a["card_id"] == card.card_id
+        ),
+        None,
+    )
+    direction = _card_direction(own)
+    return {
+        "design": appraisal.design.value if appraisal else (card.design.value or None),
+        "measure": ", ".join(dict.fromkeys(e.measure for e in own)) or None,
+        "direction": direction,
+        "points_the_claims_way": None
+        if planned is None or direction not in ("positive", "negative", "null")
+        else direction in planned,
+    }
+
+
+def _attach(ctx: RunContext, args: AttachArgs) -> dict[str, Any]:
+    """Add stored evidence cards to the researcher's hypothesis, each in its role. Code
+    reads the design, the measure and the direction from the card; the agent gives the role and
+    the reason. The researcher's direction and words stay as they are."""
+    ws = current_workspace()
+    found = [h for h in _hypotheses(ws) if h["id"] == args.hypothesis_id]
+    if not found or not researcher_claim(found[0]):
+        return {"error": f"{args.hypothesis_id} is not the researcher's claim"}
+    h = found[0]
+    stored = {c["card_id"]: Card.model_validate(c) for c in ws.get("cards") or []}
+    if gone := [c.card_id for c in args.cards if c.card_id not in stored]:
+        return {"error": f"these cards are not stored: {gone}"}
+    planned = _planned_on_good_side(h["prediction"], falling_is_good(ws, h))
+    steps: list[dict[str, Any]] = []
+    for given in dict.fromkeys(c.card_id for c in args.cards):
+        role = next(c for c in args.cards if c.card_id == given)
+        facts = _card_facts(ws, h, stored[given], planned)
+        if role.role == "support" and facts["points_the_claims_way"] is False:
+            return {
+                "error": f"{given} reads {facts['direction']} and the claim expects "
+                f"{h['prediction']}, so it is not support: attach it as contrast"
+            }
+        steps.append({"card_id": given, "role": role.role, "reason": role.reason.strip(), **facts})
+    ids = list(dict.fromkeys([*h["card_ids"], *(s["card_id"] for s in steps)]))
+    written = {
+        **h,
+        "card_ids": ids,
+        "evidence_trail": [
+            *h["evidence_trail"],
+            {
+                "cell": {"exposure": h["exposure"], "outcome": h["outcome"]},
+                "card_ids": [s["card_id"] for s in steps],
+                "label": "evidence attached by the agent, each card in its role",
+                "cards": steps,
+            },
+        ],
+    }
+    with ws.exclusive():
+        ws.put(
+            "hypotheses",
+            [written if x["id"] == h["id"] else x for x in _hypotheses(ws)],
+            Actor.code,
+        )
+    return {"id": h["id"], "attached": steps}
+
+
 def student_tools() -> list[HarnessTool]:
     return [
         HarnessTool(
@@ -866,5 +974,20 @@ def student_tools() -> list[HarnessTool]:
                 mutates=True,
             ),
             RECORD_CLAIM.name,
+        ),
+        HarnessTool(
+            Tool(
+                ATTACH_TOOL,
+                "Attach cards of the map cell to the researcher's hypothesis, each in its role: "
+                "support, contrast or mechanism, with a reason. Code reads the design, the "
+                "measure and the direction from the card. A card whose direction is opposite to "
+                "the claim's is attached as contrast, never as support. The researcher's "
+                "direction and words do not change; the cards inform the claim, they do not "
+                "overrule it.",
+                AttachArgs,
+                _attach,
+                mutates=True,
+            ),
+            ATTACH_EVIDENCE.name,
         ),
     ]

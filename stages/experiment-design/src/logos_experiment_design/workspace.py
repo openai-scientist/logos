@@ -18,14 +18,16 @@ from typing import Any
 from logos_contract import Inputs, PriorUnseal, SplitKind
 from logos_contract.handoff_dataset import Finding, SensitivityRequest, Timeline
 from logos_contract.handoff_decisions import (
+    CHOSEN_EXPLORATION_ONLY,
     PRIOR_LOOK,
     PRIOR_LOOK_SUBJECT,
     in_force,
     settled_order,
 )
-from logos_engine.decisions import of_workspace
+from logos_engine.decisions import of_workspace, researcher_answer
 from logos_engine.harness import Actor, CheckResult, Workspace, prose_numbers
 
+from logos_experiment_design import live_events
 from logos_experiment_design.settings import ExperimentDesignSettings
 
 #: The workspace object that holds the researcher's reply to the timing question.
@@ -75,6 +77,7 @@ LIMIT_FIELDS = (
 def put(ws: Workspace, name: str, value: Any, actor: Actor = Actor.agent, **given: Any) -> None:
     """``Workspace.put``; ``given`` is the answer a write as the researcher rests on."""
     ws.put(name, json.loads(json.dumps(value, default=str)), actor, **given)
+    live_events.after_put(ws, name)
 
 
 def digest(value: Any) -> str:
@@ -247,8 +250,6 @@ def split_of(ws: Workspace) -> dict[str, Any]:
 #: the way the stage has always worked.
 ROUND = "round"
 EXPLORE, CONFIRM = "explore", "confirm"
-#: The most findings one confirmation plan carries.
-MAX_CHOSEN = 2
 
 
 def chosen_findings(request: Any) -> list[dict[str, Any]]:
@@ -283,8 +284,7 @@ def exploration_rows(ws: Workspace) -> int | None:
     counts = [int(a["n_rows"]) for a in (ws.get("first_answers") or {}).values() if a.get("n_rows")]
     if counts:
         return max(counts)
-    size = (split_of(ws).get("sizes") or {}).get("exploration")
-    return int(size) if size else None
+    return part_rows(ws, "exploration") or None
 
 
 SPLIT_CHOICE = "split_choice"
@@ -295,6 +295,20 @@ def split_choice_of(ws: Workspace) -> dict[str, Any]:
     """The researcher's answer about the split (``{kind, option, power, reason}``); empty until
     they answered. Only a researcher's recorded reply counts."""
     return dict(ws.get(SPLIT_CHOICE) or {})
+
+
+def part_rows(ws: Workspace, name: str, *, complete: bool = False) -> int | None:
+    """The rows the split drew into ``name``, as the dataset stage counted them, else the planned
+    share. ``complete`` asks for the rows a test can use: when some rows of the file miss a cell
+    of the question, the drawn count would overstate them, so the planned share of the complete
+    rows is the count. None when neither is known."""
+    split = split_of(ws)
+    drawn, planned = (split.get("parts") or {}).get(name), (split.get("sizes") or {}).get(name)
+    incomplete = split.get("n_rows") is not None and split.get("n_rows") != split.get("n_complete")
+    if complete and incomplete and planned:
+        return int(planned)
+    found = drawn if drawn is not None else planned
+    return None if found is None else int(found)
 
 
 def split_kind(ws: Workspace) -> str:
@@ -384,19 +398,36 @@ def seen_limits(ws: Workspace, hid: str) -> list[str]:
 
 
 def label_limits_of(ws: Workspace, hid: str, entry: dict[str, Any]) -> list[str]:
-    """Every limit that keeps the label exploratory: those the diagnosis recorded (power within
-    its Monte Carlo error of min_power, a twin whose spread falls short of the release) and those
-    of a result that may be seen."""
+    """Every limit that keeps the label exploratory: those the diagnosis recorded (a twin whose
+    spread falls short of the release) and those of a result that may be seen."""
     return [*(entry.get("label_limits") or []), *seen_limits(ws, hid)]
+
+
+def whole_hypothesis(ws: Workspace, hid: str) -> str:
+    """The value of the researcher's record that keeps the whole hypothesis ``hid`` exploratory,
+    beside the code digests the same record kind holds for the own code of a chosen finding. It
+    names the claim, so a record carried into a later run never reaches another claim that holds
+    the same id there."""
+    return f"hypothesis:{(hypothesis_of(ws, hid) or {}).get('claim_key') or hid}"
+
+
+def kept_exploratory(ws: Workspace, hid: str) -> bool:
+    """Whether the researcher typed 'exploration <hid>: <reason>' at the lock: the hypothesis stays
+    in the plan and runs, but its test is labelled exploratory, whatever a chosen finding of it or
+    the diagnosis would allow. Only the researcher's record counts (S4)."""
+    found = researcher_answer(of_workspace(ws), CHOSEN_EXPLORATION_ONLY, hid)
+    return found is not None and found.value == whole_hypothesis(ws, hid)
 
 
 def intent_ceiling(ws: Workspace, hid: str) -> str | None:
     """What the student said the analysis of ``hid`` is for, when that is less than a test
     (``exploratory`` or ``descriptive``): the label cannot be stronger than it. A stated
-    ``confirmatory`` intent, or none, sets no ceiling and never raises a label power lowered.
+    ``confirmatory`` intent, or none, sets no ceiling and never raises a label a limit lowered.
     A confirmation round that tests a finding the researcher chose for ``hid`` sets none either:
     its rows are untouched and the plan is locked first; the answer stays a limit
     (``chosen.intent_limit``)."""
+    if kept_exploratory(ws, hid):
+        return "exploratory"
     if not exploring(ws) and any(c.get("hypothesis_id") == hid for c in chosen_of(ws)):
         return None
     intent = (hypothesis_of(ws, hid) or {}).get("intent")
@@ -495,6 +526,7 @@ READABLE = (
     "workbench_gaps", "derived_choices", "population_choices", "negative_control_choices",
     "fork_choices",
     "rival_untested",
+    "bank_design", "design_choice", "threat_readings", "study_question",
 )  # fmt: skip
 
 
@@ -510,4 +542,16 @@ def _open_gaps(ws: Workspace, _value: Any) -> Any:
     return gaps_of(ws)
 
 
-AGENT_VIEWS = {**dict.fromkeys(READABLE, _as_stored), "workbench_gaps": _open_gaps}
+def _without_sections(ws: Workspace, value: Any) -> Any:
+    """The snapshot or the lock as a model reads it: without the package sections it carries,
+    which repeat what the rest of the object says."""
+    if not isinstance(value, dict):
+        return value
+    return {k: v for k, v in value.items() if k != "erp_sections"}
+
+
+AGENT_VIEWS = {
+    **dict.fromkeys(READABLE, _as_stored),
+    "snapshot": _without_sections,
+    "workbench_gaps": _open_gaps,
+}

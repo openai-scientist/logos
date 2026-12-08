@@ -188,6 +188,7 @@ class Runner:
             inputs=inputs,
             history=history,
             max_loops=dict(spec.max_loops),
+            researcher_decisions=spec.researcher_decisions,
         )
         self.ctx.bind_presenter(
             presenter_for(

@@ -2,7 +2,16 @@
 
 import pytest
 from logos_contract.artifacts import PRIOR_CONFIRMATIONS_PARAM
-from logos_contract.handoff_decisions import COLUMN_TIME, COLUMN_UNIT, TimeReading, in_force
+from logos_contract.handoff_decisions import (
+    COLUMN_TIME,
+    COLUMN_UNIT,
+    RELATIVE_TIME,
+    TimeReading,
+    in_force,
+)
+from logos_engine.context import Answer
+from logos_engine.decisions import researcher_answer
+from logos_engine.harness import requests
 from logos_engine.testing.gate import answered
 
 from logos_dataset import confirmations, documents, ledger
@@ -15,6 +24,80 @@ COVARIATE = "WorkExp was recorded at intake, before any exposure could act."
 AFTER = "JobSat was asked in the closing survey, after the work setting."
 NO_NAME = "Everything here was asked at intake, before any exposure could act."
 SCALE = "JobSat: job satisfaction, 1 to 5"
+
+
+@pytest.mark.parametrize("by", ["researcher", "agent", "away"])
+def test_open_timing_keeps_a_reference_and_only_a_researcher_answer_is_confirmed(tmp_path, by):
+    ctx, ws = prepared(tmp_path, kind="explore_dataset", away=by == "away")
+    ctx.ask = lambda *args, **kwargs: Answer(
+        option_id="other", label="Other", text="WorkExp: before", by=by
+    )
+    read = call(ctx, ws, "confirm_timing", reference="RemoteWork", columns=["WorkExp", "JobSat"])
+    assert read["ok"]
+    snapshot = build_snapshot(ws)
+    (timing,) = snapshot.timeline.measurement_timing
+    assert timing.reference == "RemoteWork"
+    assert timing.asked is (by == "researcher")
+    assert timing.columns["JobSat"].status == "unknown"
+    claim = timing.columns["WorkExp"]
+    assert (claim.source, claim.status, claim.value) == (
+        ("researcher", "confirmed", "before") if by == "researcher" else ("code", "unknown", None)
+    )
+    assert not snapshot.question_map and snapshot.timeline.columns["WorkExp"].status == "unknown"
+
+
+def test_one_timing_answer_carries_several_comparisons_into_the_snapshot(tmp_path):
+    ctx, ws = prepared(tmp_path, kind="explore_dataset")
+    ctx.ask = lambda *args, **kwargs: Answer(
+        option_id="other",
+        label="Other",
+        text="WorkExp @ RemoteWork: before\nJobSat @ WorkExp: after",
+        by="researcher",
+    )
+    found = call(
+        ctx,
+        ws,
+        "confirm_timing",
+        comparisons=[
+            {"reference": "RemoteWork", "columns": ["WorkExp", "JobSat"]},
+            {"reference": "WorkExp", "columns": ["JobSat"]},
+        ],
+    )
+    assert found.get("ok")
+    timeline = build_snapshot(ws).timeline
+    first, second = timeline.measurement_timing
+    assert first.answer_ref == second.answer_ref
+    assert timeline.precedes("WorkExp", "RemoteWork")
+    assert timeline.precedes("WorkExp", "JobSat")
+    assert timeline.relative_time("JobSat", "RemoteWork") is None
+
+
+def test_a_chain_of_typed_orders_is_the_researchers_and_orders_the_two_ends(tmp_path):
+    ctx, ws = prepared(tmp_path, kind="explore_dataset")
+    ctx.ask = lambda *args, **kwargs: Answer(
+        option_id="other",
+        label="Other",
+        text="WorkExp: before\nJobSat: after",
+        by="researcher",
+        gate_id="ask_user-1",
+    )
+    assert call(
+        ctx,
+        ws,
+        "confirm_timing",
+        reference="RemoteWork",
+        columns=["WorkExp", "JobSat"],
+    )["ok"]
+    snapshot = build_snapshot(ws)
+    assert snapshot.timeline.precedes("WorkExp", "JobSat")
+    assert not snapshot.timeline.precedes("JobSat", "WorkExp")
+    told = {
+        (d.subject, d.value, d.by, d.status) for d in ledger.held(ws) if d.kind == RELATIVE_TIME
+    }
+    assert told == {
+        ("WorkExp@RemoteWork", "before", "researcher", "confirmed"),
+        ("JobSat@RemoteWork", "after", "researcher", "confirmed"),
+    }
 
 
 def _top(ws):
@@ -180,12 +263,15 @@ def _dated(ctx, ws):
     one_row(ctx, ws, column="JobSat", time_axis="after", time_quote=AFTER)
 
 
-def _researcher(ctx, cards, option=confirmations.TIME_ACCEPT, typed=""):
-    """A researcher who answers every card with ``option`` and ``typed``, counting the cards."""
+def _researcher(ctx, cards, option=confirmations.TIME_ACCEPT, typed="", shown=None):
+    """A researcher who answers every card with ``option`` and ``typed``, counting the cards and
+    keeping in ``shown`` the data each card carried."""
 
-    def ask(question, options, recommended, why, **_):
+    def ask(question, options, recommended, why, **given):
         assert 2 <= len(options) <= 3  # the bound ``ctx.ask`` enforces
         cards.append([o.id for o in options])
+        if shown is not None:
+            shown.append(given.get("data"))
         return answered(
             ctx, option_id=option, label=option, text=typed, by="researcher", gate_id="g-test"
         )
@@ -193,13 +279,17 @@ def _researcher(ctx, cards, option=confirmations.TIME_ACCEPT, typed=""):
     return ask
 
 
-def test_an_owed_outcome_is_asked_alone_before_the_other_proposals(state):
+@pytest.mark.parametrize(
+    ("say", "tier"),
+    [("time_say_before", "before"), ("time_say_unknown", "unknown")],  # unknown: no tier to place
+)
+def test_an_owed_outcome_is_asked_alone_before_the_other_proposals(state, say, tier):
     ctx, ws = state
     mapped(ctx, ws)  # no passage dates JobSat: its order against the exposure is owed
     one_row(ctx, ws, column="RemoteWork", time_axis="before", time_quote=AT_INTAKE)
     one_row(ctx, ws, column="WorkExp", time_axis="before", time_quote=COVARIATE)
     cards = []
-    answers = iter(["time_say_before", confirmations.TIME_ACCEPT])
+    answers = iter([say, confirmations.TIME_ACCEPT])
 
     def ask(question, options, recommended, why, **_):
         assert 2 <= len(options) <= 3
@@ -213,9 +303,12 @@ def test_an_owed_outcome_is_asked_alone_before_the_other_proposals(state):
     confirmations.ask_timing(ctx, ws)
 
     assert [len(c) for c in cards] == [3, 2]
-    for column, tier in (("JobSat", "before"), ("WorkExp", "before")):
-        record = ledger.in_force(ledger.held(ws), COLUMN_TIME, column)
-        assert (record.by, record.status, record.value) == ("researcher", "confirmed", tier)
+    # the researcher's own word, an unknown included, is their record, so the design stage finds
+    # it and does not ask again
+    record = researcher_answer(ledger.held(ws), COLUMN_TIME, "JobSat")
+    assert (record.by, record.status, record.value) == ("researcher", "confirmed", tier)
+    record = ledger.in_force(ledger.held(ws), COLUMN_TIME, "WorkExp")
+    assert (record.by, record.status, record.value) == ("researcher", "confirmed", "before")
 
 
 @pytest.mark.parametrize(
@@ -235,9 +328,9 @@ def test_a_timing_card_answered_with_its_own_default_confirms_nothing_for_the_re
 
     def ask(question, options, recommended, why, **_):
         option = next(chosen) if explicit else recommended
-        return answered(
-            ctx, option_id=option, label=option, text="", by="researcher", gate_id="g-test"
-        )
+        # an unanswered card falls to its default, which no researcher gave
+        by = "researcher" if explicit else "code"
+        return answered(ctx, option_id=option, label=option, text="", by=by, gate_id="g-test")
 
     ctx.ask = ask
     confirmations.ask_timing(ctx, ws)
@@ -268,12 +361,15 @@ def test_the_grouped_timing_card_makes_the_tiers_the_researchers(
     _dated(ctx, ws)
     if file_states:
         with_row(ws, "JobSat", time_claim={**row_of(ws, "JobSat")["time_claim"], "source": "file"})
-    cards = []
-    ctx.ask = _researcher(ctx, cards, option, typed)
+    cards, shown = [], []
+    ctx.ask = _researcher(ctx, cards, option, typed, shown)
     confirmations.ask_timing(ctx, ws)
     confirmations.ask_timing(ctx, ws)  # asked once
 
     assert len(cards) == 1
+    # the card carries every time it asks about as data, so an approval confirms what was shown
+    rows = {r["column"]: r["tier"] for r in shown[0]["rows"] if r["tier"] != "unknown"}
+    assert rows == {"WorkExp": "before", "JobSat": "after"}
     snapshot = build_snapshot(ws)
     for column, tier in (("WorkExp", remote_work), ("JobSat", "after")):
         record = ledger.in_force(ledger.held(ws), COLUMN_TIME, column)
@@ -281,6 +377,37 @@ def test_the_grouped_timing_card_makes_the_tiers_the_researchers(
         claim = snapshot.timeline.columns[column]
         assert (claim.source, claim.status, claim.value) == ("researcher", "confirmed", tier)
     assert snapshot.timeline.precedes("WorkExp", "JobSat") is (remote_work == "before")
+
+
+@pytest.mark.parametrize(
+    ("by", "theirs"),
+    [("researcher", True), ("agent", False)],  # True: the positive control
+)
+def test_times_a_send_back_note_sets_are_the_researchers_only_when_they_sent_it(state, by, theirs):
+    """S4: the time lines of a note sent back at the stage review, a numbered line and a group
+    line included, are the researcher's answer citing their gate; any other line is not read. A
+    request of the note made only of times so written is done; any other stays open."""
+    ctx, ws = state
+    _dated(ctx, ws)
+    note = "1) WorkExp: after\n2) unknown: JobSat\n3) Please also shorten the summary."
+    made = requests.add(ws, requests.split(note), "dataset")
+    answer = answered(ctx, option_id="other", label="other", text=note, by=by, gate_id="g-review")
+
+    assert confirmations.read_note_times(ws, note, answer) is theirs
+
+    states = {r["id"]: r["state"] for r in requests.held(ws)}
+    times_done = requests.DONE if theirs else requests.OPEN
+    assert [states[r["id"]] for r in made] == [times_done, times_done, requests.OPEN]
+
+    for column, tier in (("WorkExp", "after"), ("JobSat", "unknown")):
+        record = researcher_answer(ledger.held(ws), COLUMN_TIME, column)
+        assert (
+            record is not None and (record.status, record.value) == ("confirmed", tier)
+        ) is theirs
+        assert (record is not None and record.answer_ref == "gate:g-review") is theirs
+    # a tier they set places the column; an unknown places nothing
+    claim = build_snapshot(ws).timeline.columns["WorkExp"]
+    assert (claim.source == "researcher" and claim.value == "after") is theirs
 
 
 @pytest.mark.parametrize(("agrees", "shown"), [(True, "before"), (False, "unknown")])
@@ -293,6 +420,16 @@ def test_a_tier_its_second_reading_disputed_is_proposed_unknown(state, agrees, s
     tiers = {i["column"]: i["tier"] for i in confirmations.time_items(ws)}
     assert tiers["WorkExp"] == shown
     assert "RemoteWork" not in tiers  # the exposure is the reference, not a column to date
+
+
+def test_a_later_unknown_of_the_agent_replaces_its_earlier_tier_in_the_snapshot(state):
+    ctx, ws = state
+    mapped(ctx, ws)
+    one_row(ctx, ws, column="WorkExp", time_axis="before", time_quote=COVARIATE)
+    assert build_snapshot(ws).timeline.columns["WorkExp"].value == "before"  # control: it is read
+    ledger.left_open(ws, "WorkExp", "the documents do not say when it was fixed")
+    claim = build_snapshot(ws).timeline.columns["WorkExp"]
+    assert (claim.value, claim.status) == (None, "unknown")
 
 
 @pytest.mark.parametrize("same_file", [True, False])  # False: the control, another file asks again
@@ -321,3 +458,25 @@ def test_a_later_run_on_the_same_file_reuses_the_timing_answers(state, tmp_path,
     # a reused answer names no gate of this run and no words of theirs, so it is not recorded as
     # the researcher's; with another file nothing was reused and the card was asked again
     assert record.by != "researcher"
+
+
+def test_a_reference_given_beside_comparisons_is_asked_on_the_same_card(tmp_path):
+    ctx, ws = prepared(tmp_path, kind="explore_dataset")
+    cards = []
+
+    def ask(question, *args, **kwargs):
+        cards.append(question)
+        return Answer(option_id="timing_unknown", label="x", text="", by="researcher")
+
+    ctx.ask = ask
+    found = call(
+        ctx,
+        ws,
+        "confirm_timing",
+        reference="RemoteWork",
+        columns=["WorkExp"],
+        comparisons=[{"reference": "WorkExp", "columns": ["JobSat"]}],
+    )
+    assert found.get("ok") and len(cards) == 1
+    asked = {t.reference: set(t.columns) for t in build_snapshot(ws).timeline.measurement_timing}
+    assert asked == {"RemoteWork": {"WorkExp"}, "WorkExp": {"JobSat"}}

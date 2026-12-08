@@ -13,8 +13,6 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from typing import Any, Literal
 
-from logos_analysis.verdict import POWER_FLOOR
-
 EvidenceStateName = Literal[
     "not_tested",
     "execution_error",
@@ -51,6 +49,7 @@ def evidence_state(
     computation: str,
     bad_diagnostics: Sequence[str] = (),
     power: Mapping[str, Any] | None = None,
+    planned: Mapping[str, Any] | None = None,
     unsealed: bool = False,
     experiment_id: str = "",
     assessment: Mapping[str, Any] | None = None,
@@ -62,7 +61,9 @@ def evidence_state(
     is the statistical verdict word of the judge. ``computation`` is ``computation_state`` of its
     result. ``bad_diagnostics`` are the checks of the result that are bad and that its estimate
     does not already allow for. ``power`` is the realised power at the margin
-    (``{"realised": ...}``), when the plan states a margin. ``unsealed`` says that an earlier run
+    (``{"realised": ...}``), when the plan states a margin. ``planned`` is ``planned_power`` of the
+    hypothesis: the power the plan computed at the smallest effect of interest, with its type M
+    error. ``unsealed`` says that an earlier run
     already unsealed the confirmation rows (``unsealed_before``). ``assessment`` is the claim
     assessment (``value`` and ``codes``): a supported verdict whose claim is assessed as anything
     but supported (no margin, a weak confirmation, an order nobody confirmed) is not supported
@@ -82,8 +83,9 @@ def evidence_state(
     6. a supported verdict whose claim assessment is not supported: ``not_enough_evidence`` with
        the first code of the assessment as its cause.
     7. by the verdict: ``supported``; ``contradicted``; ``not_supported`` for equivalent, trivial
-       and size_ruled_out; ``not_enough_evidence`` for inconclusive, with the cause ``underpowered``
-       when the realised power is under ``POWER_FLOOR``."""
+       and size_ruled_out; ``not_enough_evidence`` for inconclusive, with the cause
+       ``inconclusive`` and, as facts, the planned power at the smallest effect of interest with
+       its type M error, and the realised power. No power cuts the state."""
     state = (status or {}).get("state") or (
         "not_computed" if verdict in (None, "not_computed") else "computed"
     )
@@ -126,13 +128,11 @@ def evidence_state(
         return _state("not_supported", str(verdict), **where)
     if verdict == "inconclusive":
         realised = (power or {}).get("realised")
-        if isinstance(realised, int | float) and realised < POWER_FLOOR:
-            return _state(
-                "not_enough_evidence",
-                "underpowered",
-                realised_power=round(realised, 4),
-                floor=POWER_FLOOR,
-                **where,
-            )
-        return _state("not_enough_evidence", "inconclusive", **where)
+        return _state(
+            "not_enough_evidence",
+            "inconclusive",
+            realised_power=round(realised, 4) if isinstance(realised, int | float) else None,
+            planned_power=dict(planned) if planned else None,
+            **where,
+        )
     raise ValueError(f"a computed program has no verdict {verdict!r}")

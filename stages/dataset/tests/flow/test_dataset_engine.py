@@ -23,6 +23,7 @@ from logos_contract.artifacts.discovery import (
 from logos_contract.handoff import DatasetSnapshot
 from logos_engine.agent import Reply, ToolCall, Usage
 from logos_engine.decisions import in_force
+from logos_engine.provider import ProviderUnavailable
 from logos_engine.testing import EngineHarness, RepairScript
 
 from logos_dataset.confirmations import TIME_ACCEPT
@@ -106,11 +107,17 @@ SCRIPT: dict[str, list[list[list[tuple[str, dict[str, Any]]]]]] = {
                         "explanation": "RemoteWork is empty when Employment is Not employed, "
                         "probably because it asks only people with a job.",
                     },
-                )
+                ),
             ]
         ]
     ],
-    "question_map": [[[("map_question", MAP)], [("define_outcome", {"column": "JobSat"})]]],
+    "question_map": [
+        [
+            [("map_question", MAP)],
+            [("ask_population", {})],
+            [("define_outcome", {"column": "JobSat"})],
+        ]
+    ],
     "data_checks": [
         [
             [
@@ -374,6 +381,43 @@ async def flow(tmp_path: Path, fresh: bool = False) -> tuple[EngineHarness, Scri
     return own, copy.deepcopy(model), asked
 
 
+@pytest.mark.parametrize("review_enabled", [True, False])
+async def test_an_incomplete_audit_leaves_a_gap_and_publishes_the_snapshot(
+    tmp_path, review_enabled
+):
+    class UnavailableAuditor(ScriptedModel):
+        def complete(self, messages, tools, **kwargs):
+            if "an independent reviewer" in messages[0]["content"]:
+                if any(message["role"] == "tool" for message in messages):
+                    raise ProviderUnavailable("temporary outage")
+                return Reply(
+                    tool_calls=[ToolCall("r", "read_record", '{"name":"profile"}')],
+                    usage=Usage(10, 5),
+                )
+            return super().complete(messages, tools, **kwargs)
+
+    model = UnavailableAuditor()
+    harness = EngineHarness(
+        build_spec(),
+        tmp_path / "runs",
+        client_factory=lambda role, _config, _usage, _settings: model,
+        settings=SETTINGS | {"review_enabled": review_enabled},
+    )
+    async with harness:
+        await run_to_end(harness)
+    files = uploaded(harness)
+    _, body = files["dataset_snapshot.json"]
+    snapshot = DatasetSnapshot.model_validate_json(body)
+    assert snapshot.split is not None
+    assert snapshot.dataset_review.review_complete is False
+    if review_enabled:
+        assert snapshot.dataset_review.gaps["the Data Auditor"]
+        assert harness.platform.of_type("dataset.review")[-1].payload["review_complete"] is False
+    else:
+        assert snapshot.dataset_review.gaps["Dataset"]
+    assert files["data_card.json"][0].metadata["review_complete"] is False
+
+
 async def test_the_run_turns_every_item_green_and_publishes_a_snapshot(tmp_path):
     h, model, asked = await flow(tmp_path)
     files = uploaded(h)
@@ -390,12 +434,14 @@ async def test_the_run_turns_every_item_green_and_publishes_a_snapshot(tmp_path)
     meta, body = files["data_card.json"]
     assert meta.primary and meta.schema_id == "dataset.data_card/v1"
     assert meta.metadata["gaps"] == []
+    assert h.platform.of_type("dataset.review")[-1].payload["review_complete"] is True
     states = last_states(h)
     assert states.pop("gap_search") == "not_applicable"  # every requirement has a column
     assert states.pop("method_notes") == "not_applicable"  # no documentation was read
     assert states.pop("label_groups") == "not_applicable"  # no column lists many labels
     assert states.pop("order_encodings") == "not_applicable"  # no column has ordered labels
     assert states.pop("question_variants") == "not_applicable"  # most rows answer
+    assert states.pop("research_leads") == "not_applicable"  # a closed case hands over none
     assert states.pop("confirmations") == "green"  # no question left unasked
     assert len(states) == 12 and set(states.values()) == {"green"}, states
     card = DataCard.model_validate(json.loads(body))
@@ -416,7 +462,7 @@ async def test_the_run_turns_every_item_green_and_publishes_a_snapshot(tmp_path)
     assert any(line.startswith("- Verdict: usable, with limits") for line in card_lines)
     section = card_lines[card_lines.index("## Limits of the table") + 2 :]
     reasons = [x.removeprefix("- ") for x in section[: section.index("")]]
-    assert snapshot.table_limits == reasons and len(reasons) == 5
+    assert snapshot.table_limits == reasons and len(reasons) == 6
     # the scripted researcher approves the outcome gate, which confirms the outcome and the exposure
     # together, so no "the assistant read this; you have not confirmed it" limit is left
     assert reasons == [
@@ -436,6 +482,9 @@ async def test_the_run_turns_every_item_green_and_publishes_a_snapshot(tmp_path)
         "self-selected sample",
         # the scripted researcher confirms the provenance question code asks in the first pass,
         # which confirms the stated source: no "not confirmed" limit
+        # WorkExp holds 0 in the fixture and nobody read those 0s: a record, asked of no one
+        "WorkExp: the 0s of this column were not assessed: no reading of whether they are real "
+        "values or stand for a measure nobody took is recorded",
     ]
     assert snapshot.source_roles == {"primary": "primary", "validation": "validation"}
     assert snapshot.split["kind"] == "three_way" and len(snapshot.split["mask_digest"]) == 64
@@ -618,6 +667,13 @@ async def test_a_public_import_is_a_question_to_the_present_researcher_whatever_
     assert (imported["level"], imported["outcome"]) == ("must_ask", "done")
     assert asked >= 1  # the researcher approved it
     assert [body["licence_confirmed"] for body in h.platform.imports] == [confirmed]
+    assert [event.payload for event in h.platform.of_type("dataset.public_search")] == [
+        {"search_id": "S1", "outcome": "started"},
+        {"search_id": "S1", "outcome": "completed", "candidate_count": 1},
+    ]
+    assert [event.payload for event in h.platform.of_type("dataset.public_import")] == [
+        {"candidate_id": "C1", "search_id": "S1", "outcome": "completed"},
+    ]
 
 
 # -- a dataset on the researcher's machine --------------------------------------------------------

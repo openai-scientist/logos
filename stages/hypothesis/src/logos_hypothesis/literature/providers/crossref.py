@@ -40,6 +40,8 @@ _TAG = re.compile(r"<[^>]+>")
 
 class CrossrefProvider:
     name = "crossref"
+    #: The public pool (no contact address sent) allows 5 requests a second and one at a time.
+    concurrency = 1
 
     def __init__(
         self,

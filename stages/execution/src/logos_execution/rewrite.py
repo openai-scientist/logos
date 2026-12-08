@@ -209,6 +209,20 @@ def second_computation(ctx: RunContext, ws: Workspace, node_id: str) -> None:
     if commit["confirm"]["status"] != "held" or _second(ws, node_id).get("ended"):
         return
     node = search.node_of(ws, node_id)
+    if node.get("kind") == search.CHOSEN:
+        # an own-code finding the researcher chose is an analysis of its own: the locked
+        # specification of the hypothesis describes the main program, not this code, so a rewrite
+        # from it would compare another analysis. Its result stays computed once.
+        _keep(
+            ws,
+            node_id,
+            ended=True,
+            cause=(
+                f"no specification of {node_id} but its own code: the locked specification is "
+                "the main program's, so the analysis is computed once"
+            ),
+        )
+        return
     program = hypothesis_of(plan_of(ws), node["hypothesis_id"])["program"]
     settings = limits_of(ws)
     if ctx.budget.remaining < settings.second_agent_min_tokens:
@@ -236,7 +250,7 @@ def second_computation(ctx: RunContext, ws: Workspace, node_id: str) -> None:
             finish=Finish(Ended, _problems(ws, node_id)),
             limits=AgentLimits(
                 max_turns=settings.second_agent_max_turns,
-                max_tokens=max(1, min(settings.second_agent_max_tokens, ctx.budget.remaining)),
+                max_tokens=max(1, ctx.budget.remaining),
             ),
         )
         stopped = result.stopped

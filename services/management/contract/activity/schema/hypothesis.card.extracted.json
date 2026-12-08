@@ -3,6 +3,16 @@
     "Card": {
       "additionalProperties": true,
       "properties": {
+        "check": {
+          "default": "",
+          "title": "Check",
+          "type": "string"
+        },
+        "check_note": {
+          "default": "",
+          "title": "Check Note",
+          "type": "string"
+        },
         "citation": {
           "title": "Citation",
           "type": "string"
@@ -79,6 +89,16 @@
           "default": {},
           "title": "Quotes",
           "type": "object"
+        },
+        "read_for": {
+          "default": "",
+          "title": "Read For",
+          "type": "string"
+        },
+        "read_for_kind": {
+          "default": "",
+          "title": "Read For Kind",
+          "type": "string"
         },
         "title": {
           "anyOf": [

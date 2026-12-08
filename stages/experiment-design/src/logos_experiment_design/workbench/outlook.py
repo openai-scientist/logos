@@ -35,8 +35,8 @@ from logos_experiment_design.workspace import (
     hypothesis_of,
     limits_of,
     mapping,
+    part_rows,
     population_choice,
-    split_of,
     variables_of,
 )
 
@@ -100,9 +100,8 @@ def projected(ws: Workspace, answer: dict[str, Any]) -> dict[str, Any] | None:
     se = (answer["ci_high"] - answer["ci_low"]) / (2 * _Z95)
     if not se > 0:
         return None
-    sizes = split_of(ws).get("sizes") or {}
-    exploration = answer.get("n_rows") or sizes.get("exploration")
-    confirmation = sizes.get("confirmation")
+    exploration = answer.get("n_rows") or part_rows(ws, "exploration", complete=True)
+    confirmation = part_rows(ws, "confirmation", complete=True)
     if exploration and confirmation:
         # The ratio of usable counts under the same usable fraction is the split size ratio.
         se *= math.sqrt(exploration / confirmation)
@@ -333,8 +332,8 @@ def form_line(
 
 
 def power_line(ws: Workspace, hid: str) -> str | None:
-    """When the measured power of the design at the margin is below the plan's minimum: what it
-    means for the result, and what would raise it. None before the power is measured."""
+    """When the measured power of the design at the margin is below the plan's aim: what it means
+    for the result, and what would raise it. None before the power is measured."""
     from logos_experiment_design.plan import current_diagnosis  # noqa: PLC0415
 
     power = ((current_diagnosis(ws, hid) or {}).get("power") or {}).get("value")
@@ -355,8 +354,9 @@ def power_line(ws: Workspace, hid: str) -> str | None:
     raise_by.append("more rows than this table holds")
     return (
         f"{hid}: the power at the margin of {rule['sesoi']:.4g} is {power:.2f}, below the plan's "
-        f"minimum of {needed:.2f}: an effect of that size would often go undetected, and the "
-        f"result is labelled exploratory. What would raise it: {'; or '.join(raise_by)}. The "
+        f"aim of {needed:.2f}: an effect of that size would often go undetected, and a significant "
+        f"estimate of it would overstate it. The power sets no label; it is stated beside the "
+        f"claim. What would raise it: {'; or '.join(raise_by)}. The "
         "margin is the researcher's and is never changed to raise the power."
     )
 

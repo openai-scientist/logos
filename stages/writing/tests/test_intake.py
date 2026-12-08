@@ -3,8 +3,8 @@ from types import SimpleNamespace
 from logos_contract.artifacts import ExperimentResultPackage
 
 from logos_writing.evidence import build_evidence
-from logos_writing.sources import title_of
-from logos_writing.steps.intake import card_citation, package_checks
+from logos_writing.sources import Source, title_of
+from logos_writing.steps.intake import card_citation, package_checks, paper_of
 
 from .support.data import erp_bytes
 
@@ -33,3 +33,22 @@ def test_a_card_with_no_doi_is_looked_up_by_its_title_and_link():
     assert card_citation(card) == "Early Dropout Detection https://openalex.org/W1"
     assert title_of(card_citation(card)) == "Early Dropout Detection"
     assert card_citation(SimpleNamespace(doi="10.1/x", title="T", url="u")) == "10.1/x"
+
+
+def test_a_card_and_a_reference_that_name_one_paper_are_one_source():
+    # The reference was looked up by the DOI of an archived copy and found under another DOI.
+    found = [
+        Source(
+            citation="a",
+            note="",
+            status="verified",
+            doi="10.5281/zenodo.2",
+            replaced_from="10.5281/Zenodo.1",
+        ),
+        Source(citation="b", note="", status="verified", doi="10.1000/b"),
+    ]
+    assert paper_of("10.5281/ZENODO.2", found) is found[0]
+    assert paper_of("10.5281/zenodo.1", found) is found[0]
+    assert paper_of("10.1000/c", found) is None
+    # A card with no DOI is no paper already found, whatever a source lacks.
+    assert paper_of("", [Source(citation="c", note="", status="verified")]) is None

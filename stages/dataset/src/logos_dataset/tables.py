@@ -26,6 +26,7 @@ from logos_engine.harness.spec import WORK
 from logos_tables.firewall import WITHHELD, answer_screened
 from logos_tables.masks import as_missing
 from logos_tables.recipe import kept_words
+from logos_tables.split import split_copy_rule
 from logos_tables.tiers import (
     MAX_BEFORE_UNSEAL,
     REFUSED_BEFORE_UNSEAL,
@@ -37,7 +38,7 @@ from logos_dataset import local, progress
 from logos_dataset.workspace import (
     PRIMARY,
     columns_of,
-    declared_outcomes,
+    question_outcomes,
     question_rows,
     sources_of,
 )
@@ -116,11 +117,13 @@ def ask(
     source_id: str,
     calls: list[TableCall],
     recipe: TableRecipe | None = None,
+    split_mask_sha256: str | None = None,
 ) -> list[dict[str, Any]]:
     """The answers to ``calls`` over the table of ``source_id``, cleaned by ``recipe`` first when
     one is given. ``TableAnswerWithheld`` when the output firewall withheld one: inside a tool the
-    engine returns it to the model as the result of the call."""
-    answers = answered(ctx, ws, source_id, calls, recipe)
+    engine returns it to the model as the result of the call. With ``split_mask_sha256`` a call
+    that labels the rows otherwise than the stored mask does is refused, never redrawn."""
+    answers = answered(ctx, ws, source_id, calls, recipe, split_mask_sha256)
     if any(is_withheld(a) for a in answers):
         raise TableAnswerWithheld(source_id)
     return answers
@@ -132,6 +135,7 @@ def answered(
     source_id: str,
     calls: list[TableCall],
     recipe: TableRecipe | None = None,
+    split_mask_sha256: str | None = None,
 ) -> list[dict[str, Any]]:
     """The answers of ``ask``, computed where the table is, with a withheld answer left in place
     for a caller that can go on without it."""
@@ -155,15 +159,27 @@ def answered(
             # once the primary table has a split, the values of every column are read on its
             # exploration rows: until the question names an outcome any column may be one
             split=run_split(ws) if source_id == PRIMARY else None,
+            split_mask_sha256=split_mask_sha256,
         )
-        with progress.reporting(ctx, asked[0].op):
-            if source["location"] == "local":
-                answers = local.table(ctx, request)
-            else:
-                # the answers a model may see pass the firewall of the runner; one that breaks a
-                # rule is withheld
-                kept = kept_words(recipe.steps) if recipe is not None else None
-                answers = answer_screened(read_table(ctx, source_id, kept), request)
+        operation = asked[0].op
+        scanning = source_id == PRIMARY and operation in progress.SCAN_TASKS
+        if scanning:
+            progress.scan(ctx, operation, "running")
+        try:
+            with progress.reporting(ctx, operation):
+                if source["location"] == "local":
+                    answers = local.table(ctx, request)
+                else:
+                    # the answers a model may see pass the firewall of the runner; one that breaks a
+                    # rule is withheld
+                    kept = kept_words(recipe.steps) if recipe is not None else None
+                    answers = answer_screened(read_table(ctx, source_id, kept), request)
+        finally:
+            if scanning:
+                result = answers[0].get(operation) if answers else None
+                progress.scan(
+                    ctx, operation, "completed" if result is not None else "unavailable", result
+                )
     found = iter(answers)
     return [{"error": REFUSED_BEFORE_UNSEAL} if no else next(found) for no in refused]
 
@@ -183,6 +199,7 @@ def run_split(ws: Workspace) -> dict[str, Any] | None:
         "fractions": split["fractions"],
         "unit_column": split.get("unit_column"),
         "outcomes": list(split.get("outcomes") or []),
+        "copy_rule": split_copy_rule(split),
     }
 
 
@@ -194,7 +211,7 @@ def roles_of_question(ws: Workspace) -> tuple[list[str], str | None]:
     exposures = [
         r["column"] for r in question_rows(ws) if r["kind"] == "exposure" and r["column"] in present
     ]
-    return declared_outcomes(ws), (exposures[0] if exposures else None)
+    return question_outcomes(ws), (exposures[0] if exposures else None)
 
 
 def reads_outcome(ws: Workspace, call: TableCall) -> bool:

@@ -1,5 +1,6 @@
 """The exposure a hypothesis is tested through when the agent derives it from columns of the table
-(a ratio, a difference, a product, a log or a z-score of them).
+(a ratio, a difference, a product, a log or a z-score of them, or a 0/1 split of one column at a
+quantile of the exploration rows, ``at_least``).
 
 The agent declares the derived column, its sources and its reason (``derive_variable``). Code
 checks it, keeps it in ``state.DERIVED`` and builds the design again with it: the estimand, the
@@ -20,7 +21,11 @@ from logos_experiment_design import families
 from logos_experiment_design.workspace import hypothesis_of, mapping, put, variables_of
 
 #: The transforms the agent may derive an exposure with; the pairs read two columns, the others one.
-KINDS = (*PAIR_KINDS, "log", "zscore")
+KINDS = (*PAIR_KINDS, "log", "zscore", "at_least")
+#: The split of one column into the rows at or above a cut and the rows below it: the cut, and the
+#: floor under which rows are left out, are quantiles released from the exploration rows and fixed
+#: in the plan before the lock, so the confirmation rows never set them.
+AT_LEAST = "at_least"
 KEY = "derived_choices"
 _NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_ .=-]*$")
 
@@ -35,6 +40,14 @@ def choice_of(ws: Workspace, hid: str) -> dict[str, Any] | None:
 
 def formula(choice: dict[str, Any]) -> str:
     a, *rest = choice["variables"]
+    if choice["kind"] == AT_LEAST:
+        made = f"1 if {a} >= {choice['cut']:g} (percentile {choice['at_percent']}), else 0"
+        if choice.get("floor") is not None:
+            made += (
+                f"; rows with {a} below {choice['floor']:g} "
+                f"(percentile {choice['floor_percent']}) are left out"
+            )
+        return made + ", the percentiles of the exploration rows"
     symbol = {"ratio": "/", "difference": "-", "product": "*"}.get(choice["kind"])
     if symbol is None:
         return f"{choice['kind']}({a})"
@@ -43,7 +56,16 @@ def formula(choice: dict[str, Any]) -> str:
 
 def transform_of(choice: dict[str, Any]) -> dict[str, Any]:
     """The transform of the program that makes the derived column."""
-    return {"kind": choice["kind"], "variables": list(choice["variables"]), "into": choice["into"]}
+    made = {"kind": choice["kind"], "variables": list(choice["variables"]), "into": choice["into"]}
+    return {**made, "cut": choice["cut"]} if choice["kind"] == AT_LEAST else made
+
+
+def floor_filter(choice: dict[str, Any] | None) -> dict[str, Any] | None:
+    """The population filter that leaves out the rows under the floor of an ``at_least`` column,
+    so its 0s are the band between the floor and the cut; None without a floor."""
+    if not choice or choice["kind"] != AT_LEAST or choice.get("floor") is None:
+        return None
+    return {"variable": choice["variables"][0], "min": choice["floor"]}
 
 
 def _unit(choice: dict[str, Any], known: dict[str, dict[str, Any]]) -> str | None:

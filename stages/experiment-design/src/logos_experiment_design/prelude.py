@@ -13,7 +13,7 @@ from logos_contract.artifacts.dataset import NUMERIC_MEASURES
 from logos_contract.handoff import DatasetSnapshot, HypothesisSet, content_hash
 from logos_contract.handoff_dataset import SCALE_SHIFT, UNIT_BREAK
 from logos_engine import RunContext, StepError, research_ledger
-from logos_engine.harness import Actor, Workspace
+from logos_engine.harness import Actor, Workspace, load_views
 from pydantic import ValidationError
 
 from logos_experiment_design import families, ledger, names
@@ -25,7 +25,6 @@ from logos_experiment_design.workspace import (
     CONFIRM,
     EXPLORE,
     LIMIT_FIELDS,
-    MAX_CHOSEN,
     ROUND,
     chosen_findings,
     findings_of,
@@ -62,6 +61,7 @@ _HYPOTHESIS_WHEN_PRESENT = (
     "construct_fit",
     "intent",
     "approved_by",
+    "stratifiers",
 )
 
 
@@ -148,9 +148,9 @@ def _round(
     ctx: RunContext, ws: Workspace, hypotheses: list[dict[str, Any]]
 ) -> list[dict[str, Any]]:
     """Fix the round of the stage and, in the second round, keep only the hypotheses of the
-    findings the researcher chose (at most two). With no chosen finding this is the first
-    experiment brief: the plan reads the exploration rows only and nothing is confirmed."""
-    chosen = chosen_findings(ctx.request)[:MAX_CHOSEN]
+    findings the researcher chose. With no chosen finding this is the first experiment brief:
+    the plan reads the exploration rows only and nothing is confirmed."""
+    chosen = chosen_findings(ctx.request)
     ids = {str(c.get("hypothesis_id")) for c in chosen}
     kept = [h for h in hypotheses if h["id"] in ids]
     if chosen and not kept:
@@ -232,6 +232,10 @@ def prelude_inputs(ctx: RunContext, ws: Workspace) -> None:
                 "id": hypothesis_set.id,
                 "version": hypothesis_set.version,
                 "hash": content_hash(hypothesis_set),
+                "sections": [
+                    s.model_dump(mode="json", exclude={"content"})
+                    for s in hypothesis_set.erp_sections
+                ],
             },
         },
         Actor.code,
@@ -239,13 +243,22 @@ def prelude_inputs(ctx: RunContext, ws: Workspace) -> None:
     put(ws, "snapshot", body, Actor.code)
     put(ws, "not_studied", hypothesis_set.not_studied, Actor.code)
     ledger.seed(ws, hypothesis_set.decisions, ledger.earlier_answers(ctx, hypotheses))
-    research_ledger.seed(ws, hypothesis_set.ledger)
+    research_ledger.seed(
+        ws,
+        hypothesis_set.ledger,
+        ledger.earlier_entries(ctx),
+        research_ledger.asked_of(load_views(ctx), "experiment_design"),
+    )
     if hypothesis_set.evidence_cards:
         put(ws, "evidence_cards", hypothesis_set.evidence_cards, Actor.code)
     put(ws, "hypotheses", hypotheses, Actor.code)
     ledger.imply_orders(ws)
     put(ws, "variables", body["dictionary"], Actor.code)
-    named = {v for h in hypotheses for v in (*h["exposure"], *h["outcome"], *h["covariates"])}
+    named = {
+        v
+        for h in hypotheses
+        for v in (*h["exposure"], *h["outcome"], *h["covariates"], *h.get("stratifiers", []))
+    }
     put(
         ws,
         "hypothesis_variables",
@@ -293,11 +306,21 @@ def prelude_inputs(ctx: RunContext, ws: Workspace) -> None:
         "split",
         {
             k: split.get(k)
-            for k in ("kind", "fractions", "sizes", "n_complete", "mask_digest", "method")
+            for k in (
+                "kind",
+                "fractions",
+                "sizes",
+                "parts",
+                "n_rows",
+                "n_complete",
+                "mask_digest",
+                "method",
+            )
         }
         | {
             "required_n": split.get("required_n"),
             "unit_column": split.get("unit_column"),
+            "copy_rule": split.get("copy_rule"),
             "analysis_unit": split.get("analysis_unit"),
             "outcomes": split.get("outcomes") or [],
         },
@@ -401,4 +424,41 @@ def prelude_inputs(ctx: RunContext, ws: Workspace) -> None:
 
 
 #: The copies of an exposure are found before the default covariates, which leave them out.
-PRELUDE = [prelude_inputs, prelude_exposure_copies, prelude_covariates, prelude_collinearity]
+def prelude_bank_design(ctx: RunContext, ws: Workspace) -> None:
+    """The Writing Bank's designs and their threats, from the run's frame when it reached the
+    stage: what the agent chooses the study's design among, and reads each threat of."""
+    from logos_contract import ResearchCase  # noqa: PLC0415
+    from logos_contract.artifacts.writing_bank import WritingBankFrame  # noqa: PLC0415
+
+    from logos_experiment_design.tools.bank_design import (  # noqa: PLC0415
+        BANK_DESIGN,
+        STUDY_QUESTION,
+        bank_design_of,
+    )
+
+    try:
+        asked = ResearchCase.from_params(ctx.params).problem.text
+    except (ValueError, AttributeError):
+        asked = ""
+    if asked:
+        # what the study asks, which the plan's estimands must answer
+        put(ws, STUDY_QUESTION, {"text": asked}, Actor.code)
+    file = ctx.input(names.BANK_FRAME)
+    if file is None:
+        return
+    try:
+        frame = WritingBankFrame.model_validate_json(file.path.read_bytes())
+    except (OSError, ValueError):
+        return
+    found = bank_design_of(frame)
+    if found is not None:
+        put(ws, BANK_DESIGN, found, Actor.code)
+
+
+PRELUDE = [
+    prelude_inputs,
+    prelude_bank_design,
+    prelude_exposure_copies,
+    prelude_covariates,
+    prelude_collinearity,
+]

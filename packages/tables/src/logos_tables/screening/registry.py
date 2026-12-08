@@ -32,6 +32,7 @@ from logos_tables.screening.model import (
     MAJOR,
     MINOR,
     NO_EXPLORATION_ROWS,
+    NO_OUTCOME,
     NOT_FINITE,
     NOT_READ,
     NOT_ROWS,
@@ -325,10 +326,13 @@ def screening(frame: pd.DataFrame, args: Answer) -> Answer:
     unreadable = a.rows is not None and readable.empty
 
     def run(check: Check) -> list[Found]:
+        if check.reads_outcome and not a.outcomes:
+            # with no outcome named the check read nothing: that is not "found none"
+            return [Skip([], NO_OUTCOME)]
         if unreadable and not check.mask_only:
             # a check that reads values has no row to read: it did not judge, which is not the
             # same as finding nothing
-            return [Skip([], NO_EXPLORATION_ROWS)] if a.outcomes or not check.reads_outcome else []
+            return [Skip([], NO_EXPLORATION_ROWS)]
         return _results(check, views(check))
 
     # the checks only read their table: with threads they run side by side, and their results are

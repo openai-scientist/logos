@@ -11,9 +11,9 @@ from logos_engine.context import RunContext
 from logos_engine.harness import Actor, Workspace
 from pydantic import BaseModel, Field
 
-from logos_execution import handoff, names, programs
+from logos_execution import handoff, programs
 from logos_execution.data.results import program_result
-from logos_execution.data.tables import part_rows
+from logos_execution.data.tables import locked_rows
 from logos_execution.tools.common import (
     number_refusal,
     refuse,
@@ -79,7 +79,7 @@ def _post_hoc(ctx: RunContext, ws: Workspace, args: PostHocArgs) -> dict[str, An
         variant,
         card,
         data.primary,
-        part_rows(data.labels, names.CONFIRMATION),
+        locked_rows(data.labels, variant),
         seed,
         limits_of(ws).permutation_k,
         kind="post_hoc",

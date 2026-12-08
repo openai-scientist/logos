@@ -28,9 +28,7 @@ class ExecutionSettings(BaseModel):
     # redesigns of a main analysis that a run may test on the reserve rows; the e-Bonferroni family
     # of the reserve rows counts them in advance (a starting value until calibration)
     redesigns_on_reserve: int = Field(1, ge=0)
-    # The session of the agent ends by its own budget, never by a count of steps: the tokens of the
-    # stage (``stage_max_tokens``), these seconds of active time (a wait for the researcher does not
-    # count) and the turns it spends with no progress.
+    # Accepted for settings saved before the session began using only the shared run budget.
     session_max_seconds: float = Field(7200, gt=0)
     # The context window of the stage model, in tokens: the session folds its old turns into a
     # summary when the prompt passes ``compact_at`` of it.
@@ -50,8 +48,8 @@ class ExecutionSettings(BaseModel):
     # The second computation of an approach committed to the confirmation rows: another agent
     # rewrites the analysis from the locked specification alone. Its turns and tokens, and the
     # relative gap within which the two estimates and their intervals count as the same number.
+    # The turn limit guards against an agent that loops; the tokens are the run budget's.
     second_agent_max_turns: int = Field(16, ge=1)
-    second_agent_max_tokens: int = Field(120_000, ge=1)
     # the least the stage budget must hold to start it; with less, the first computation stands
     # as computed once
     second_agent_min_tokens: int = Field(20_000, ge=1)

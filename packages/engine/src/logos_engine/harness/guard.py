@@ -7,8 +7,10 @@ optionally the stored records the reviewer may read to check a claim of the obje
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
+import time
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from typing import Any, Literal
 
@@ -19,6 +21,8 @@ from ..agent import AgentLimits, Finish, Tool, json_object, run_agent, run_call
 from ..context import RunContext
 from ..framing import RULE as OUTSIDE_RULE
 from ..framing import frame, nonce_for
+from ..narrate import narrate
+from ..provider import CallDeadline, ProviderUnavailable
 from .contract import Actor, Workspace
 from .loop import current_tools, current_workspace, revision_tools
 from .requests import open_of, unanswered
@@ -127,7 +131,9 @@ _ADDRESS_RULE = (
     "listed after the output (the decision the problem is in, or the one it rests on), or, when "
     "the decision is missing, as <kind>:<subject> of the premise that is missing (adjustment_set "
     "with a hypothesis id, covariate_role with exposure->outcome:column, or column_time with a "
-    "column). A finding that names no record is not confirmed."
+    "column). A finding about the analysis or the estimated quantity of a hypothesis names "
+    "analysis:<hypothesis id> or estimand:<hypothesis id>, not its adjustment set. A finding "
+    "that names no record is not confirmed."
 )
 
 
@@ -137,7 +143,11 @@ def _field(finding: HarnessFinding, object_name: str) -> str:
 
 def _why(result: Any) -> str:
     error = getattr(result, "error", None)
-    return f"{type(error).__name__}: {str(error)[:200]}" if error else "no readable answer"
+    if error:
+        return f"{type(error).__name__}: {str(error)[:200]}"
+    if result.metrics.get("truncated_replies"):
+        return "the model hit its output limit and did not return a complete review"
+    return "no readable answer"
 
 
 def _record_failure(ws: Workspace, name: str, why: str) -> None:
@@ -171,9 +181,13 @@ def verify_in(lines: dict[str, str], path: str, evidence: str) -> Verification:
 class _ReadArgs(BaseModel):
     name: str = Field(description="A record name from the list in the task.")
     key: str | None = Field(
-        default=None, description="For a record that is a mapping: the one entry to read."
+        default=None, description="For a mapping: one entry to read, including its later parts."
     )
     offset: int = Field(default=0, ge=0, description="Where to start, for a long record.")
+    keys: list[str] = Field(
+        default_factory=list,
+        description="Several entries of a mapping to read in one call, in place of key.",
+    )
 
 
 def read_tool(records: Mapping[str, Any]) -> Tool[Any]:
@@ -184,6 +198,24 @@ def read_tool(records: Mapping[str, Any]) -> Tool[Any]:
         if args.name not in records:
             return {"error": f"no record named {args.name!r}", "records": sorted(records)}
         value = records[args.name]
+        if args.keys:
+            if not isinstance(value, Mapping):
+                return {"error": f"record {args.name!r} is not a mapping, so it has no keys"}
+            entries: dict[str, Any] = {}
+            for key in dict.fromkeys(args.keys):
+                if key not in value:
+                    entries[key] = {
+                        "error": f"no entry {key!r}",
+                        "keys": list(value)[:_KEYS_LISTED],
+                    }
+                    continue
+                text = json.dumps(value[key], ensure_ascii=False, default=str)
+                entries[key] = {"value": text[:READ_CHARS]} | (
+                    {"truncated": True, "next_offset": READ_CHARS, "total": len(text)}
+                    if len(text) > READ_CHARS
+                    else {}
+                )
+            return {"name": args.name, "entries": entries}
         if args.key is not None:
             if not isinstance(value, Mapping) or args.key not in value:
                 keys = list(value)[:_KEYS_LISTED] if isinstance(value, Mapping) else []
@@ -201,33 +233,34 @@ def read_tool(records: Mapping[str, Any]) -> Tool[Any]:
     return Tool(
         "read_record",
         "Read a stored record the output was built from, to check a claim of the output against "
-        "it. A long record comes in parts: when the answer says truncated, read again with "
-        "next_offset as the offset.",
+        "it. Several entries of a mapping come in one call with keys. A long record comes in "
+        "parts: when the answer says truncated, read again with next_offset as the offset.",
         _ReadArgs,
         read_record,
         memo=False,
+        read_only=True,
     )
 
 
-def _read_limits(ctx: RunContext) -> tuple[int, int]:
+def _read_limits(ctx: RunContext) -> tuple[int | None, int]:
     """The turns of reading and the tokens of a review that reads, from the stage's settings."""
     from .spec import HarnessSettings  # spec imports this module
 
     settings = getattr(ctx, "settings", None)
     turns = getattr(settings, "review_read_turns", None)
-    tokens = getattr(settings, "review_read_tokens", None)
-    defaults = HarnessSettings()
-    return (
-        defaults.review_read_turns if turns is None else turns,
-        defaults.review_read_tokens if tokens is None else tokens,
-    )
+    if turns is None:
+        turns = HarnessSettings().review_read_turns
+    return turns, max(1, ctx.budget.remaining)
 
 
 def _records_note(records: Mapping[str, Any]) -> str:
     return "\n".join(
         f"- {name}"
         + (
-            f" (a mapping of {len(value)} entries, read by key)"
+            f" (a mapping of {len(value)} entries; keys: "
+            + json.dumps(list(value)[:_KEYS_LISTED], ensure_ascii=False, default=str)
+            + ("; more keys available by reading the record" if len(value) > _KEYS_LISTED else "")
+            + ")"
             if isinstance(value, Mapping)
             else ""
         )
@@ -242,8 +275,14 @@ _REPLY_JSON = (
 _READ_RULE = (
     "You may read the stored records listed after the output with read_record before you answer. "
     "Read only to check a claim of the output (a source that does not say what the output says, "
-    "a number or a choice that the record contradicts); never read to look for style. Answer "
-    "by calling finish with the findings. A finding still quotes the output, never a record."
+    "a number or a choice that the record contradicts); never read to look for style. Reuse any "
+    "full records already shown in the output. Batch entries of the same record in one "
+    "read_record call using keys from the "
+    "inventory. For a truncated entry, continue with key and next_offset as offset. Once you "
+    "have checked the claims, call finish immediately with structured findings, including an "
+    "empty list when sound; do not write a separate report or repeat the review. Each finding "
+    "needs only its exact quote and a concise failure scenario and fix. A finding still quotes "
+    "the output, never a record."
 )
 
 
@@ -257,15 +296,20 @@ def object_guard(
     max_chars: int,
     records: Records | None = None,
     addresses: Addresses | None = None,
+    call_options: dict[str, Any] | None = None,
+    outage_as_gap: bool = False,
+    review_deadline_sec: float | None = None,
 ) -> Reviewer:
     """A reviewer of the object ``render(ws)`` returns (``None``: nothing to review). Findings are
     anchored at ``<object_name>.<path>``. With ``records``, one review is one agent run that may
-    read those records with ``read_record`` (read-only, bounded by the settings
-    ``review_read_turns`` and ``review_read_tokens``); with none, or when ``records`` returns
+    read those records with ``read_record`` (read-only; the setting ``review_read_turns``
+    caps its turns when set, the run budget otherwise); with none, or when ``records`` returns
     nothing, it is one call as before. With ``addresses``, the reviewer is shown those decision
     records by id and each finding names the one it bears on (``record_id``); verification
     rejects a finding that names no known record or missing premise (``decisions.address``), as
-    it rejects one whose path is not shown."""
+    it rejects one whose path is not shown. A caller that sets ``outage_as_gap`` records an
+    incomplete review when the provider is unavailable. ``call_options`` bound each model call,
+    and ``review_deadline_sec`` also bounds the entire reviewer invocation."""
     from ..decisions import address, review_view  # the decisions module imports the harness
 
     reply_json = (
@@ -294,7 +338,7 @@ def object_guard(
     def held(ws: Workspace) -> list[Any]:
         return list(addresses(ws)) if addresses is not None else []
 
-    async def review(ctx: RunContext, _: Any) -> list[HarnessFinding]:
+    async def judge(ctx: RunContext, options: dict[str, Any] | None) -> list[HarnessFinding]:
         ws = current_workspace()
         obj = render(ws)
         if obj is None:
@@ -303,26 +347,48 @@ def object_guard(
         step = f"review-{name.lower().replace(' ', '-')}"
         shown = frame(_shown(flatten(obj), max_chars), nonce_for(ctx, f"{step}.object"))
         task = f"OBJECT {object_name}\n{shown}"
-        if addresses is not None:
-            listed = json.dumps(review_view(held(ws)), ensure_ascii=False, default=str)
-            task += "\n\nRECORDS (decisions by id)\n" + frame(
-                listed, nonce_for(ctx, f"{step}.records")
-            )
         readable = dict(records(ws)) if records is not None else {}
         turns, tokens = _read_limits(ctx)
-        if readable and turns > 0:
+        can_read = bool(readable) and (turns is None or turns > 0)
+        if addresses is not None:
+            decisions = review_view(held(ws))
+            if can_read:
+                readable["decisions"] = decisions
+            listed = json.dumps(
+                {
+                    key: {k: v for k, v in value.items() if k not in {"value", "reason"}}
+                    for key, value in decisions.items()
+                }
+                if can_read
+                else decisions,
+                ensure_ascii=False,
+                default=str,
+            )
+            label = (
+                "decision index by id; full records in decisions" if can_read else "decisions by id"
+            )
+            task += f"\n\nRECORDS ({label})\n" + frame(listed, nonce_for(ctx, f"{step}.records"))
+        if can_read:
             result = await run_agent(
                 ctx,
                 step,
                 role="review",
                 system=f"{system}\n{_READ_RULE}",
-                task=f"{task}\n\nRECORDS you may read\n{_records_note(readable)}",
+                task=f"{task}\n\nRECORDS you may read\n"
+                + frame(_records_note(readable), nonce_for(ctx, f"{step}.record-index")),
                 tools=[read_tool(readable)],
                 frame_results=True,
                 finish=Finish(shape, lambda *_: []),
                 # after the reads: a turn to answer, and one more when that answer came as plain
                 # text and the reviewer was told to call finish
-                limits=AgentLimits(max_turns=turns + 2, max_tokens=tokens),
+                limits=AgentLimits(
+                    max_turns=None if turns is None else turns + 2,
+                    max_tokens=tokens,
+                    # Each entry already has structured pagination; cutting the batch as plain
+                    # text would lose both later entries and their continuation offsets.
+                    max_result_chars=None,
+                ),
+                call_options=options,
             )
         else:
             result = await run_call(
@@ -333,10 +399,16 @@ def object_guard(
                 task=task,
                 finish=Finish(shape, lambda *_: [], from_text=json_object),
                 max_tokens=_REVIEW_TOKENS,
+                call_options=options,
             )
         if result.output is None:
             # a reviewer that gave no answer did not review: recorded, never a clean review
-            _record_failure(ws, name, _why(result))
+            if outage_as_gap and isinstance(result.error, CallDeadline):
+                raise result.error
+            reason = _why(result)
+            if outage_as_gap and not result.error and not result.metrics.get("truncated_replies"):
+                reason = narrate(ctx, "review.no_answer", "The review model gave no usable answer.")
+            _record_failure(ws, name, reason)
             return []
         return [
             HarnessFinding(
@@ -351,6 +423,29 @@ def object_guard(
             for f in result.output.findings
         ]
 
+    async def review(ctx: RunContext, _: Any) -> list[HarnessFinding]:
+        options = call_options
+        if review_deadline_sec is not None:
+            options = {
+                **(options or {}),
+                "deadline_at": time.monotonic() + review_deadline_sec,
+            }
+        try:
+            async with asyncio.timeout(review_deadline_sec) as deadline:
+                return await judge(ctx, options)
+        except (CallDeadline, ProviderUnavailable, TimeoutError) as error:
+            if not outage_as_gap:
+                raise
+            if isinstance(error, TimeoutError) and not deadline.expired():
+                raise
+            reason = (
+                narrate(ctx, "review.unavailable", "Provider unavailable.")
+                if isinstance(error, ProviderUnavailable)
+                else narrate(ctx, "review.timeout", "The review deadline expired.")
+            )
+            _record_failure(current_workspace(), name, reason)
+            return []
+
     async def check(ctx: RunContext, finding: HarnessFinding) -> Verification:
         ws = current_workspace()
         obj = render(ws)
@@ -363,6 +458,14 @@ def object_guard(
     return Reviewer(name, frozenset(taxonomy), review, check)
 
 
+#: What a revision that answers the researcher's requests is told about closing them: the finish
+#: is refused while one is open, so a revision that learns it only at its finish has no turn left.
+CLOSE_REQUESTS = (
+    "\n\nClose each request of the researcher with answer_request as soon as you have done or "
+    "declined it (several in one call with `answers`); finish is refused while one is open."
+)
+
+
 class Revised(BaseModel):
     note: str
 
@@ -371,7 +474,7 @@ Fix = Callable[[RunContext, Workspace, list[HarnessFinding]], Awaitable[Revision
 
 
 def agent_fix(
-    system_prompt: str, render: Render, *, turns: int, close_requests: bool = False
+    system_prompt: str, render: Render, *, turns: int | None, close_requests: bool = False
 ) -> Fix:
     """A fix that gives the stage's repair agent the findings and its tools. It returns the
     top-level fields of the rendered object whose text changed, and the agent's finish note: the
@@ -398,6 +501,7 @@ def agent_fix(
                 f"  problem: {f.failure_scenario}\n  fix: {f.fix}"
                 for f in findings
             )
+            + (CLOSE_REQUESTS if waiting else "")
         )
         result = await run_agent(
             ctx,
@@ -410,7 +514,12 @@ def agent_fix(
             # with no request open keeps every tool
             tools=revision_tools() if waiting else current_tools(),
             finish=Finish(Revised, lambda *_: unanswered(ws) if close_requests else []),
-            limits=AgentLimits(max_turns=turns, max_tokens=cap),
+            # two turns more for each open request, as the token share grows: each needs the
+            # call that does it and the answer_request that closes it, and closing them must not
+            # be cut by the cap the repair alone needs
+            limits=AgentLimits(
+                max_turns=None if turns is None else turns + 2 * waiting, max_tokens=cap
+            ),
         )
         after = flatten(render(ws))
         changed = frozenset(

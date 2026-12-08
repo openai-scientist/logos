@@ -40,6 +40,7 @@ from logos_tables.recipe import RecipeError, kept_words
 from logos_tables.split import (
     CONFIRMATION,
     EXPLORATION,
+    LEGACY_COPY_RULE,
     split_digests,
     split_labels,
     split_seed,
@@ -131,6 +132,7 @@ def bundle(request: JobRequest, path: Path, sandbox: Sandbox) -> JobResult:
             None if unit is None else frame[unit],
             frame,
             ask.split.outcomes,
+            ask.split.copy_rule or LEGACY_COPY_RULE,
         )
     except (KeyError, TypeError, ValueError, ZeroDivisionError):
         return _not_computed("split_mismatch", "split_differs")
@@ -216,7 +218,8 @@ def _small_exposure_level(part: Any, ask: Any, control: Any, min_cell: int) -> F
     None. The runner counts them itself, in the rows it gives the code. A column whose every value
     is a number and that has many distinct values (a measured exposure) has no levels to count;
     the file's values arrive as text, so a number is told by its value, not by the column's
-    type."""
+    type. A numeric column the dataset recorded as a measurement (``ask.measured``) is one too,
+    however few distinct values it has."""
     names = [*([ask.exposure] if ask.exposure else []), *(control.exposure if control else [])]
     for name in dict.fromkeys(names):
         if name not in part.columns:
@@ -224,7 +227,8 @@ def _small_exposure_level(part: Any, ask: Any, control: Any, min_cell: int) -> F
         column = part[name].dropna()
         numeric = bool(pd.to_numeric(column, errors="coerce").notna().all())
         counts = {str(level): int(n) for level, n in column.value_counts().items()}
-        if found := small_level(str(name), counts, min_cell, numeric=numeric):
+        measured = str(name) in ask.measured
+        if found := small_level(str(name), counts, min_cell, numeric=numeric, measured=measured):
             return found
     return None
 

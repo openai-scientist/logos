@@ -2,6 +2,7 @@
 name: survey-design
 when: When a column may be a sampling weight, a stratum or a cluster; when the rows come from a survey; before you describe a population.
 stages: data
+phases: [understand, explore]
 ---
 
 # The design of a survey

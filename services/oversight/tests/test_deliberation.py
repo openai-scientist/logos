@@ -283,6 +283,20 @@ async def test_the_briefing_names_an_incomplete_review_instead_of_calling_it_cle
     )
 
 
+async def test_the_briefing_says_a_review_did_not_run_when_the_stage_published_none():
+    # a review nobody answered has no finding; the briefing must not read it as a clean stage
+    not_done = FINDINGS_BLOCKED | {
+        "findings": [],
+        "passed": True,
+        "incomplete": "Skeptic: ProviderUnavailable: timed out",
+    }
+    req, artifacts = _blocked_request(not_done)
+    ws = Workspace(req.artifacts, KEY, transport=FakePlatform(artifacts).transport)
+    status = await ws.review_status("hypothesis")
+    assert status.startswith("Latest independent review: NOT DONE (Skeptic: Provider")
+    assert "no blocking finding" in status.splitlines()[1]
+
+
 # -- Evidence guard ----------------------------------------------------------------------------
 
 

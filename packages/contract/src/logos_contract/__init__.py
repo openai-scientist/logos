@@ -69,6 +69,7 @@ from .envelope import (
     UnsealResult,
     result_sha256,
 )
+from .erp import ErpSection, ErpSectionRef
 from .events import (
     EXPLORATION_NODE_ADDED,
     LIFECYCLE_TYPES,
@@ -109,6 +110,7 @@ from .handoff import (
     PriorSupport,
     PriorSupportFacts,
     ResearchIdea,
+    ResearchQuestion,
     Rival,
     RivalKind,
     SplitKind,
@@ -264,6 +266,8 @@ __all__ = [
     "ContributionType",
     "Coverage",
     "DatasetSnapshot",
+    "ErpSection",
+    "ErpSectionRef",
     "EvidenceBundle",
     "Fitness",
     "HandoffObject",
@@ -281,6 +285,7 @@ __all__ = [
     "Origin",
     "PaperPack",
     "ResearchIdea",
+    "ResearchQuestion",
     "Rival",
     "RivalKind",
     "SplitKind",

@@ -163,9 +163,9 @@ def compare_estimates(
             if first is None
             else "the second computation gave no estimate to compare"
         )
-    both_p = first.get("p_value") is not None and second.get("p_value") is not None
     fields = []
-    for name in (*_ESTIMATE_FIELDS, *(("p_value",) if both_p else ()), "n_used"):
+    # no p-value: each code names its own test, so two p-values of one estimate need not agree
+    for name in (*_ESTIMATE_FIELDS, "n_used"):
         a, b = first.get(name), second.get(name)
         if name == "n_used":
             ok = a == b

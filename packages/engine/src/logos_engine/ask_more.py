@@ -71,12 +71,13 @@ _RULES = (
 )
 
 _PROSE = """\
-A university student reading {name} was asked to decide something and typed a question instead. \
-Answer the question the way a patient supervisor would, in plain {name}, in two or three \
+A researcher reading {name} was asked to decide something and typed a question instead. \
+Answer the question in a professional, neutral tone, in plain {name}, in two or three \
 sentences, then stop: the decision is asked again right after your answer.
-- Use the question, its background and the options you are given; if they do not say, say that \
-they do not, and do not guess.
-- Never decide for the student and never say which option to pick unless the question marks one \
+- Use the question, its background, the options and the stage's plan and hypotheses you are \
+given (the researcher may ask about a hypothesis the question does not name); if none of them say, \
+say that they do not, and do not guess.
+- Never decide for the researcher and never say which option to pick unless the question marks one \
 as recommended.
 - Explain a statistical term in a few words the first time you use it."""
 
@@ -99,6 +100,9 @@ async def answer(
         "options": [{"label": o.label, "does": o.description} for o in options],
         "student_asked": typed,
     }
+    bound = getattr(ctx, "ask_context", None)
+    if bound is not None and (stage := bound()):
+        task["stage"] = stage
     text = json.dumps({k: v for k, v in task.items() if k != "student_asked"}, ensure_ascii=False)
     held_text = f"{text} {typed}"
     digest = hashlib.sha256(json.dumps(task, sort_keys=True).encode()).hexdigest()[:16]

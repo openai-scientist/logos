@@ -60,7 +60,7 @@ def _tokens(header: str) -> list[str]:
     return [t for t in re.split(r"[^a-z0-9]+", header.lower()) if t]
 
 
-def _personal_column(header: str) -> bool:
+def guess_personal_column(header: str) -> bool:
     tokens = _tokens(header)
     joined = "".join(tokens)
     if joined in _NAME_TOKENS or "name" in tokens or joined in _ID_TOKENS:
@@ -79,14 +79,20 @@ def _personal_value(value: str) -> bool:
     return False
 
 
-def mask(columns: list[str], rows: list[list[str]]) -> Preview:
-    personal = [_personal_column(name) for name in columns]
+def mask(
+    columns: list[str], rows: list[list[str]], decided: dict[str, bool] | None = None
+) -> Preview:
+    """Hide personal data. A column somebody decided on follows that decision for every cell;
+    any other column is judged from its header and its cells."""
+    decided = decided or {}
+    personal = [decided.get(name, guess_personal_column(name)) for name in columns]
+    cleared = [name in decided and not decided[name] for name in columns]
     masked = 0
     out: list[list[str]] = []
     for row in rows:
         cells = []
         for index, value in enumerate(row):
-            if value and (personal[index] or _personal_value(value)):
+            if value and (personal[index] or (not cleared[index] and _personal_value(value))):
                 cells.append(REDACTED)
                 masked += 1
             else:

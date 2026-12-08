@@ -35,7 +35,7 @@ import pandas as pd
 from pydantic import BaseModel, Field
 
 from logos_tables.masks import number_text
-from logos_tables.split import PART_NAMES, split_labels
+from logos_tables.split import LEGACY_COPY_RULE, PART_NAMES, split_labels
 
 Answer = dict[str, Any]
 
@@ -80,6 +80,7 @@ class Rows(BaseModel):
     fractions: dict[str, float]
     unit_column: str | None = None  # absent: the split drew every row on its own
     outcomes: list[str] = []  # the columns the split left out when it told the copies
+    copy_rule: str | None = None  # the rule that drew the split; absent: the legacy rule
     parts: list[Literal["exploration", "confirmation", "reserve"]]
 
 
@@ -159,7 +160,15 @@ def _part_rows(frame: pd.DataFrame, rows: Rows | None) -> pd.DataFrame:
     if rows.unit_column is not None and rows.unit_column not in frame.columns:
         raise MissingUnit(f"the split is by unit {rows.unit_column}, a column the table lacks")
     units = None if rows.unit_column is None else frame[rows.unit_column]
-    labels = split_labels(len(frame), rows.seed_sha256, rows.fractions, units, frame, rows.outcomes)
+    labels = split_labels(
+        len(frame),
+        rows.seed_sha256,
+        rows.fractions,
+        units,
+        frame,
+        rows.outcomes,
+        rows.copy_rule or LEGACY_COPY_RULE,
+    )
     wanted = [code for code, name in PART_NAMES.items() if name in rows.parts]
     return frame[np.isin(labels, wanted)]
 

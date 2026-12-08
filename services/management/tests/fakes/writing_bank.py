@@ -51,6 +51,9 @@ class FakeWritingBank:
         self.down: str | None = None
         #: Fields a test adds to every context body, as a newer bank release would send them.
         self.context_extra: dict[str, Any] = {}
+        #: The collections a snapshot takes only when the bank serves them; this bank serves none
+        #: of them until a test says so, as a bank released before them.
+        self.optional: set[str] = set()
         self.requests: list[httpx.Request] = []
         self.transport = httpx.MockTransport(self._answer)
 
@@ -90,7 +93,11 @@ class FakeWritingBank:
         if found := _LIBRARY.match(path):
             parts = [part for part in (found[1], found[2]) if part]
             name = ".".join(["library", *parts]) + ".json"
-            if not (FIXTURES / name).exists() and len(parts) == 1 and parts[0] in COLLECTIONS:
+            if (
+                not (FIXTURES / name).exists()
+                and len(parts) == 1
+                and parts[0] in COLLECTIONS | self.optional
+            ):
                 # A bank with no saved answer for it: one entry, enough to stand for the bank.
                 return {
                     "collection": parts[0],

@@ -37,6 +37,10 @@ class TreeNode(ContractModel):
     p_raw: float | None = None
     p_bh: float | None = None
     diagnostics: dict[str, Any] = Field(default_factory=dict)
+    #: Which quantity ``estimate`` is: the metric or the expression the code returns, the outcome
+    #: and exposure, the reference group, the rows, the unit, the program and the basis of the p
+    #: value. Absent on a try that computed none, and on a tree saved without it.
+    quantity: dict[str, Any] | None = Field(default=None, exclude_if=lambda value: value is None)
     #: The exception type and phase of a failed try; never a message or a value.
     error: str | None = None
     #: One plain sentence for the researcher, in the run language.
@@ -56,6 +60,10 @@ class ResearchTree(ContractModel):
     counts: dict[str, int] = Field(default_factory=dict)
     #: ``{method: "BH", tests: int}``: how many tests the p-values of the nodes were adjusted for.
     multiplicity: dict[str, Any] = Field(default_factory=dict)
+    #: Per hypothesis, numbers only, from estimates of the nodes above (exploration rows): the
+    #: range, the nodes whose sign is not the planned one, and the covariates each node keeps,
+    #: drops or adds against the main program. Absent on a tree saved without it.
+    contrasts: list[dict[str, Any]] | None = Field(default=None, exclude_if=lambda v: v is None)
 
 
 class ChosenMethod(ContractModel):

@@ -2,9 +2,10 @@
 call per card. The card extraction maps the study's own words for the exposure and the outcome to
 a concept key; this check asks the reviewer model whether those words name the same construct as
 the concept or another one (a group of people, a mediator, a neighbouring variable). The answer is
-stored beside the card, and an effect judged "different" places no study in a cell of the evidence
-map. It never drops a card and never fails a run; a call that gives no valid answer is a recorded
-gap, and its effects stay placed."""
+stored beside the card. An effect judged "different" places no study in a cell of the evidence
+map; one judged "indirect" (the same construct, measured another way or by an intervention) is
+placed with an indirect label and a lower certainty. It never drops a card and never fails a run;
+a call that gives no valid answer is a recorded gap, and its effects stay placed."""
 
 from __future__ import annotations
 
@@ -22,8 +23,10 @@ from logos_engine.agent import Trace
 from logos_engine.harness import Actor, Workspace
 from pydantic import BaseModel, ConfigDict, Field
 
+from logos_hypothesis.evidence.reading import reading_options
 from logos_hypothesis.framing import RULE, frame, nonce_for
 
+from . import construct
 from .models import Card, Concept, ConceptMatch, EffectConcept, Protocol
 
 #: The longest reason a judgment may give, in characters.
@@ -39,24 +42,23 @@ SYSTEM = (
 You check whether a study measured the concepts a review files it under. Each item of the task
 names an exposure concept and an outcome concept of the review, the study's own words for the
 exposure and the outcome of one result, and the quote of that result from the study's abstract.
-Judge only from these; never add what they do not say. Code found the study's own words in the
-same abstract, so when the quote reports the result without naming one side, that side is the
-study's words for it. Answer by calling finish with one judgment per item.
+The task's constructs say what each side means in this review: judge against that meaning, never
+against a column label. Judge only from these; never add what they do not say. Code found the
+study's own words in the same abstract, so when the quote reports the result without naming one
+side, that side is the study's words for it. Answer by calling finish with one judgment per item.
 
 Rules, all checked by code:
 - The judgments have exactly the ids of the task: each once, none missing, none extra.
-- verdict is same, narrower or different.
+- verdict is same, narrower, indirect or different.
 - same: the study's exposure measures the exposure concept and its outcome measures the outcome
   concept, in other words or with another scale.
 - narrower: both are measured, but one side is a special case that lies inside its concept: every
   value the study measures is also a value of the concept (full-time remote work for work
   arrangement, years of Python for years of programming).
-- different: the exposure or the outcome the quote reports is another construct than its concept:
-  a group of people (gender, an occupation), a mediator or a moderator, a neighbouring variable
-  that is related but not the same, or a result neither the quote nor the study's words report.
-  A measure broader than its concept is different (years of work in general for years of
-  programming), and so is another attribute of the same domain (working conditions or a work
-  unit for work arrangement).
+- indirect: a proxy, intervention, neighbouring measure or different population can inform the
+  question when the study gives a bridge to the construct or mechanism. Name the bridge. Set
+  size_transferable to true only when the bridge carries the magnitude as well as the prediction.
+- different: the study gives no such bridge, or the quote and study words do not show the result.
 - reason is one short sentence of at most {MAX_REASON} characters that names what decided the
   verdict.
 
@@ -69,8 +71,9 @@ class _Judgment(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     id: str
-    verdict: Literal["same", "narrower", "different"]
+    verdict: Literal["same", "narrower", "indirect", "different"]
     reason: str = Field(min_length=1, max_length=MAX_REASON)
+    size_transferable: bool = False
 
 
 class _Answer(BaseModel):
@@ -113,6 +116,12 @@ async def check_card(ctx: Any, card: Card, protocol: Protocol) -> ConceptMatch |
     nonce = nonce_for(ctx, name)
     ids = [str(n) for n in range(1, len(card.effects) + 1)]
     task = {
+        "constructs": construct.definition(protocol),
+        "inclusion": protocol.inclusion,
+        "population": protocol.peco.population,
+        "study_population": frame(
+            card.population.quote or card.population.value or "not given", nonce
+        ),
         "items": [
             {
                 "id": str(n),
@@ -123,7 +132,7 @@ async def check_card(ctx: Any, card: Card, protocol: Protocol) -> ConceptMatch |
                 "quote": frame(e.quote, nonce),
             }
             for n, e in enumerate(card.effects, start=1)
-        ]
+        ],
     }
 
     def check(answer: _Answer, trace: Trace) -> list[str]:
@@ -131,7 +140,13 @@ async def check_card(ctx: Any, card: Card, protocol: Protocol) -> ConceptMatch |
 
     try:
         result = await run_call(
-            ctx, name, role="review", system=SYSTEM, task=task, finish=Finish(_Answer, check)
+            ctx,
+            name,
+            role="review",
+            system=SYSTEM,
+            task=task,
+            finish=Finish(_Answer, check),
+            call_options=reading_options(ctx),
         )
     except _STOPS:
         raise
@@ -144,8 +159,15 @@ async def check_card(ctx: Any, card: Card, protocol: Protocol) -> ConceptMatch |
         card_id=card.card_id,
         checked=True,
         effects=[
-            EffectConcept(effect=int(i), verdict=by_id[i].verdict, reason=by_id[i].reason)
-            for i in ids
+            EffectConcept(
+                effect=int(judged.id),
+                verdict=judged.verdict,
+                reason=judged.reason,
+                size_transferable=(
+                    judged.size_transferable if judged.verdict == "indirect" else None
+                ),
+            )
+            for judged in (by_id[i] for i in ids)
         ],
     )
 

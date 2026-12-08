@@ -69,6 +69,16 @@ def _is_coded(column: dict, measure: str | None) -> bool:
     return values[-1] - values[0] < CODED_LEVELS_MAX
 
 
+def release_kind(row: dict[str, Any]) -> str:
+    """The kind a release reads a dictionary column as: ``numeric`` for a number that measures an
+    amount or an order, ``categorical`` for text and for numbers that only name a category (a
+    nominal measure, such as course or country codes). A mean of codes means nothing, so their
+    labels are released and the column enters a model as indicators."""
+    if row.get("type") == "numeric" and row.get("measure") != "nominal":
+        return "numeric"
+    return "categorical"
+
+
 def twin_card(answer: dict, dictionary: list[dict], min_cell: int) -> DataCard:
     """The data card of a twin, one variable per column of the release.
 

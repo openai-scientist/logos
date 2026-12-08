@@ -36,6 +36,7 @@ from logos_contract.handoff_decisions import (
     FITNESS,
     ORIGIN_PART,
     QUESTION_COLUMN,
+    RELATIVE_TIME,
     SENSITIVE,
     Decision,
     TimeReading,
@@ -76,6 +77,19 @@ def held(ws: Workspace) -> list[Decision]:
     return decisions.of_workspace(ws)
 
 
+def review_limits(ws: Workspace) -> list[str]:
+    """The findings of the stage's review that stand at the hand-off, each as a named limit: a
+    finding nobody answered yet, or one the agent answered by keeping the record as it is. A
+    finding that changed its record is not listed. None of them blocks anything."""
+    return [
+        f"reviewer's {c.severity or 'unrated'} finding "
+        f"{'stands' if c.state == 'kept' else 'is open'} at hand-off: {c.issue}"
+        for record in held(ws)
+        for c in record.challenges
+        if c.state in ("open", "kept")
+    ]
+
+
 def statement_frame(ws: Workspace) -> statements.Frame:
     """What the researcher's own words may settle at a question of this stage: that they have
     already seen data or results of this file. The snapshot carries the record to every later
@@ -110,6 +124,18 @@ def reread(ws: Workspace, record: Decision, reading: TimeReading) -> None:
         reason=record.reason,
         evidence_refs=record.evidence_refs,
         time_reading=reading,
+    )
+
+
+def relative_time(ws: Workspace, column: str, reference: str, tier: str, answer: Any) -> None:
+    """Write the researcher's time of ``column`` against ``reference``, as ``answer`` gave it."""
+    _note(
+        ws,
+        kind=RELATIVE_TIME,
+        subject=f"{column}@{reference}",
+        value=tier,
+        by="researcher",
+        answer=answer,
     )
 
 
@@ -189,11 +215,19 @@ def with_carried(row: dict[str, Any], records: Sequence[Decision]) -> dict[str, 
     return {**row, "source_marks": marks}
 
 
+def _reason_of(row: Mapping[str, Any], attr: str) -> Any:
+    """The reason given for one attribute of a row: for the measure, the agent's own, or else the
+    one the one-shot description gave."""
+    reasons = row.get("reasons") or {}
+    if attr == "measure":
+        return reasons.get("measure") or row.get("measure_reason")
+    return reasons.get(attr)
+
+
 def _row_fact(row: Mapping[str, Any], attr: str) -> tuple[Any, ...]:
     marks = row.get("source_marks") or {}
-    reasons = row.get("reasons") or {}
     claim = row.get(_ROW_CLAIMS.get(attr, ""))
-    reason = row.get("measure_reason") if attr == "measure" else reasons.get(attr)
+    reason = _reason_of(row, attr)
     return (row.get(attr), marks.get(attr), reason, repr(claim))
 
 
@@ -219,8 +253,7 @@ def _row_decision(ws: Workspace, row: Mapping[str, Any], attr: str) -> None:
         return  # the researcher's word in force already: an earlier answer carried in, or this one
 
     # the agent's reason for its reading; a researcher's answer needs none
-    reasons = row.get("reasons") or {}
-    stated = row.get("measure_reason") if attr == "measure" else reasons.get(attr)
+    stated = _reason_of(row, attr)
     reason = str(stated or "") if by == "agent" else ""
     if mark == EARLIER_RUN_MARK:
         reason = _earlier_run_reason(ws, row["column"])
@@ -245,8 +278,9 @@ def _row_decision(ws: Workspace, row: Mapping[str, Any], attr: str) -> None:
         reason=reason or (_FILE_REASON if mark == "file" else ""),
         evidence_refs=refs,
         derived=mark == "file",
-        # the reading of whole numbers comes from the one-shot description, never from the agent
-        guess=attr == "measure",
+        # the one-shot description only proposes a measure; the agent's own reading, with the
+        # reason it gave through the dictionary tool, stands
+        guess=attr == "measure" and not (row.get("reasons") or {}).get("measure"),
     )
 
 

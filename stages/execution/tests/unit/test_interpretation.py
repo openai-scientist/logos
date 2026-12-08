@@ -129,6 +129,42 @@ def test_a_digit_inside_a_column_name_of_the_table_is_no_number(done):
     assert not any("number outside a mark" in f.text for f in named)
 
 
+def test_who_made_an_assumption_comes_from_the_records_it_cites_not_the_model(done):
+    from logos_execution.tools.interpret import DECISION, published, task_for
+
+    ctx, ws = done
+    task = task_for(ctx, ws)
+    hid = mains(ws)[0][0]["id"]
+    own = task.records[hid]
+    # a record with an actor, and a result, which names none
+    code_ref = next(r for r, v in sorted(own.items()) if v.get("by") == "code")
+    result_ref = next(r for r, v in sorted(own.items()) if not v.get("by"))
+    own[f"{hid}.said"] = {"kind": DECISION, "text": "the researcher set it", "by": "researcher"}
+
+    def maker(*cited: str) -> str:
+        raw = good_answer(ws)
+        raw["readings"][0]["rests_on"] = [
+            {
+                "assumption": "An adjusted column comes before the exposure.",
+                "made_by": "researcher",  # the model's word, which code does not take
+                "alternatives": [
+                    {"case": "It does.", "reading": "The estimate stands.", "refs": [result_ref]},
+                    {"case": "It does not.", "reading": "It moves.", "refs": [result_ref]},
+                ],
+                "settles": "The researcher's answer on the order.",
+                "refs": list(cited),
+            }
+        ]
+        del raw["readings"][0]["left_out"]["rests_on"]
+        out = published(task, _Answer.model_validate(raw))
+        return out["readings"][0]["rests_on"][0]["made_by"]
+
+    assert maker(code_ref) == "code"  # no cited record is the researcher's
+    assert maker(result_ref) == "no_one"  # no cited record names an actor: the word is unchecked
+    assert maker(f"{hid}.said") == "researcher"  # control: a cited researcher record is
+    assert maker(f"{hid}.said", code_ref) == "agent"  # a mix of actors is a composite reading
+
+
 def test_a_reason_that_is_published_holds_no_mark(done):
     ctx, ws = done
     from logos_execution.tools.interpret import published, task_for
@@ -142,3 +178,27 @@ def test_a_reason_that_is_published_holds_no_mark(done):
     reasons = [d["reason"] for r in out["readings"] for d in r["not_published"]]
     assert reasons, out["readings"]
     assert not any("{{" in reason for reason in reasons)
+
+
+@pytest.mark.parametrize(("recorded", "author"), [(None, "agent"), ("researcher", "researcher")])
+def test_a_rival_is_made_by_the_actor_its_own_record_names(done, monkeypatch, recorded, author):
+    """The actor of a rival the model may cite is the plan's record of it; a rival the record
+    gives no author is the agent's, never the researcher's."""
+    from logos_execution import rivals
+    from logos_execution.tools import interpret
+
+    _, ws = done
+    hid = mains(ws)[0][0]["id"]
+    rival = {"kind": "confounder", "statement": "plant differences", "columns": ["plant"]}
+    entry = {
+        "id": f"{hid}.rival1",
+        "hypothesis_id": hid,
+        "rival": {**rival, **({"by": recorded} if recorded else {})},
+        "test": rivals.GAP,
+        "reason": "none",
+    }
+    held = interpret.listing
+    monkeypatch.setattr(
+        interpret, "listing", lambda w, name: [entry] if name == rivals.KEY else held(w, name)
+    )
+    assert records_of(ws)[hid][entry["id"]]["by"] == author

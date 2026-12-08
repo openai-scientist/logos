@@ -93,10 +93,13 @@ def paragraph(
             "for the people who answered."
         )
     if card.split:
+        parts = [f"{card.split.n_exploration} exploration"]
+        parts.append(f"{card.split.n_confirmation} confirmation")
+        if card.split.n_reserve:
+            parts.append(f"{card.split.n_reserve} reserve")
         sentences.append(
             f"The rows were split once, before any relation between variables was looked at, "
-            f"into {card.split.n_exploration} exploration and {card.split.n_confirmation} "
-            f"confirmation rows (seed {card.split.seed})."
+            f"into {', '.join(parts[:-1])} and {parts[-1]} rows (seed {card.split.seed})."
             if card.split.n_exploration
             else f"{card.split.n_confirmation} rows were kept for confirmation "
             f"(seed {card.split.seed})."

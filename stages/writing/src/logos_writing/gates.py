@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 from typing import Literal
 
 from logos_writing.blueprint import Skeleton, written_skeleton_problems
+from logos_writing.limit_weighing import aside_problems
 from logos_writing.package.overlap import copied, overlaps
 from logos_writing.paper import (
     Frame,
@@ -27,7 +28,12 @@ from logos_writing.paper import (
     exhibit_claim_problems,
     exploratory_keys,
     exploratory_label_problems,
+    free_cite_problems,
+    free_read,
+    free_sections,
+    free_shape_problems,
     paper_said_once_problems,
+    said_on_condition,
     unmet_obligations,
 )
 from logos_writing.render import cited_keys
@@ -175,23 +181,30 @@ def content_problems(
     values, strength, style, citing = [], [], [], []
     for where, text in (("title", paper.title), ("abstract", paper.abstract)):
         values += frame.text_problems(where, text)
-    for sid, s in paper.sentences():
+    located = [
+        (f"{p.paragraph_id}.s{n}", s, p, n)
+        for sec in paper.sections
+        for p in sec.paragraphs
+        for n, s in enumerate(p.sentences, start=1)
+    ]
+    for sid, s, para, n in located:
         if frame.trusted(s):
             continue  # checked as a whole by the core-sentence gate
         key = (sid, s.text, tuple(s.statements), s.role, s.origin)
         if cache is not None and key in cache:
             own, listed, styled, strong, cites = cache[key]
         else:
-            own = frame.text_problems(sid, s.text)
+            own = frame.text_problems(sid, s.text, statements=s.statements)
             listed = [f"{sid}: {p}" for p in value_list_problems(s.text, frame.ledger)]
             styled = [f"{sid}: {p}" for p in sentence_style_problems(s.text)]
             cites = [f"{sid}: {p}" for p in citing_problems(s.text, frame)]
             strong = [p for p in frame.sentence_problems(sid, s) if p not in own + styled + cites]
             if cache is not None:
                 cache[key] = (own, listed, styled, strong, cites)
-        values += own + listed
+        # The condition of an implication is said once in the paragraph that carries it.
+        values += free_read(said_on_condition(own, para, n), para) + listed
         style += styled
-        strength += strong
+        strength += said_on_condition(strong, para, n)
         citing += cites
     values += scale_problems(paper.texts())
     strength += placement_problems(paper, frame)
@@ -199,19 +212,37 @@ def content_problems(
     for sec in paper.sections:
         for p in sec.paragraphs:
             strength += exploratory_label_problems(p, frame, exploratory)
+    # A section written free keeps without a plan what a plan otherwise keeps: its paragraphs
+    # develop their points, a verdict is said once, a label only once given, a study's mark
+    # where the study is named or a statement resting on it is said.
+    free = sorted(free_sections(paper))
+    shape = [p for sid in free for p in free_shape_problems(paper, sid, frame)]
+    citing += [
+        f"{sid}: {p}"
+        for sid in free
+        for p in free_cite_problems(paper.section(sid).paragraphs, frame)
+    ]
     return {
-        "structure": list(structure),
+        "structure": list(structure) + shape,
         "sections": [
             f"required section missing: {s.section_id}"
             for s in frame.profile.sections
             if s.required and paper.section(s.section_id) is None
         ],
-        "moves": move_problems(paper, skeletons),
+        # The frame code built for a section's paragraphs is the plan's: a section written free
+        # is divided by its writer, in the order of the bank's moves.
+        "moves": move_problems(paper, [sk for sk in skeletons if sk.section_id not in free]),
         "values": values,
         "claim_strength": strength,
         "length": length_problems(paper, frame),
         "obligations": obligation_problems(paper, frame),
-        "exhibits": exhibit_problems(paper, exhibits) + exhibit_claim_problems(paper),
+        "exhibits": exhibit_problems(paper, exhibits)
+        + exhibit_claim_problems(paper)
+        + aside_problems(
+            "limitations",
+            [t for where, t in paper.texts() if where.startswith("limitations")],
+            frame.aside,
+        ),
         "said_once": paper_said_once_problems(paper, frame),
         "core_sentences": core_problems(paper.sections, core),
         "style_rules": style,
@@ -277,6 +308,7 @@ def evaluate(
     undecided: Iterable[str] = (),
     reporting: Iterable[str] | None = None,
     approvers: tuple[int, int] = (1, 1),
+    document: Iterable[str] | None = None,
 ) -> list[GateResult]:
     """Every gate of the paper, in a fixed order. ``exhibits``: the figure and table keys the
     paper must name; ``sources``: every reference given, verified or not; ``cards``: whether the
@@ -295,7 +327,8 @@ def evaluate(
     the researcher signed without deciding, which leave the paper unsigned; ``reporting``: the
     reporting-checklist items the record could answer that the paper leaves out (None when the
     checklist was not filled); ``approvers``: how many different people signed, and how many
-    must."""
+    must; ``document``: what the last check of the printed document finds, one part against
+    another (``document.document_problems``; None when it was not read)."""
     found = content_problems(
         paper, frame, exhibits=exhibits, core=core, skeletons=skeletons, structure=structure
     )
@@ -385,6 +418,21 @@ def evaluate(
             "system",
             [] if "methods" in core and paper.section("methods") else ["Methods is missing"],
             fix_at="draft",
+        ),
+        *(
+            [
+                _result(
+                    "document",
+                    "The parts of the printed document agree with each other, and each page "
+                    "holds what is set on it",
+                    "fatal",
+                    "system",
+                    list(document),
+                    fix_at="draft",
+                )
+            ]
+            if document is not None
+            else []
         ),
         _result(
             "values",

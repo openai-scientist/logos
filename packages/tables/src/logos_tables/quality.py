@@ -36,8 +36,9 @@ def repeated_rows_above_chance(
 ) -> int:
     """Rows that repeat an earlier row, beyond what chance explains.
 
-    Identifier columns, and every column whose value differs on every row, take no part: a copy
-    entered under a fresh row number is still a copy. A table with few possible answer patterns
+    Identifier columns, and every column whose value differs on every row, take no part, so this
+    counts a shared pattern of the other columns, which is no proof that a record was entered
+    twice (``copy_classes`` groups only exact duplicates). A table with few possible answer patterns
     (a survey of short items) repeats rows by chance, so the count is compared with the count
     after each column is shuffled on its own, which keeps every column's levels and breaks the
     rows. The gap counts only above ``_CHANCE_SPREADS`` standard deviations of that baseline;
@@ -56,14 +57,18 @@ def _mostly_filled(codes: np.ndarray, min_filled_share: float) -> np.ndarray:
     return codes[(codes >= 0).mean(axis=1) >= min_filled_share]
 
 
-def _pattern_codes(frame: pd.DataFrame, identifiers: Sequence[str]) -> np.ndarray | None:
+def _pattern_codes(
+    frame: pd.DataFrame, identifiers: Sequence[str], keep_unique: bool = False
+) -> np.ndarray | None:
     """The answer pattern of every row as integer codes, one column per compared column; None when
-    no column is compared."""
+    no column is compared. A column whose value differs on every row takes no part, unless
+    ``keep_unique``."""
     skip = set(identifiers)
     names = [
         c
         for c in frame.columns
-        if c not in skip and not (len(frame) > 1 and frame[c].nunique(dropna=False) == len(frame))
+        if c not in skip
+        and (keep_unique or not (len(frame) > 1 and frame[c].nunique(dropna=False) == len(frame)))
     ]
     if not names or len(frame) < 2:
         return None
@@ -89,14 +94,18 @@ def _repeats_above_chance(codes: np.ndarray) -> int:
 
 def copy_classes(
     frame: pd.DataFrame,
-    identifiers: Sequence[str] = (),
+    leave_out: Sequence[str] = (),
     min_filled_share: float = DEFAULT_MIN_FILLED_SHARE,
+    keep_unique: bool = True,
 ) -> np.ndarray | None:
-    """The class of every row among the rows identical in every compared column (as in
-    ``repeated_rows_above_chance``), numbered in order of first appearance; None when the table
-    repeats no rows above chance. A table whose rows repeat only by chance (a survey of short
-    items) has no copies to keep together."""
-    codes = _pattern_codes(frame, identifiers)
+    """The class of every row among the rows identical in every column but ``leave_out`` (the
+    outcomes), numbered in order of first appearance; None when the table repeats no rows above
+    chance. Row identifiers and unique columns are compared like any other: rows that differ in a
+    row id or a unit key are distinct records whatever else they share, and only an exact
+    duplicate is a copy. A table whose rows repeat only by chance (a survey of short items) has no
+    copies to keep together. ``keep_unique`` false drops the columns that differ on every row, as
+    splits stored before the identity rule were drawn."""
+    codes = _pattern_codes(frame, leave_out, keep_unique=keep_unique)
     if codes is None or _repeats_above_chance(_mostly_filled(codes, min_filled_share)) == 0:
         return None
     return pd.DataFrame(codes).groupby(list(range(codes.shape[1])), sort=False).ngroup().to_numpy()

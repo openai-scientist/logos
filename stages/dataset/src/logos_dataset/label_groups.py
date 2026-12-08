@@ -17,7 +17,7 @@ from logos_engine.harness.tool_rules import ToolRule
 
 from logos_dataset import derived
 from logos_dataset.card import listed_levels, rare_levels
-from logos_dataset.workspace import dictionary_of, limits_of, put, question_columns
+from logos_dataset.workspace import dictionary_of, limits_of, put, scope_columns
 
 PROPOSALS = "label_groups"
 MAX_NAME = 40
@@ -52,7 +52,7 @@ def candidates(ws: Workspace) -> list[str]:
     held = _variables(ws)
     return [
         c
-        for c in question_columns(ws)
+        for c in scope_columns(ws)
         if c not in keys
         and c in held
         and held[c].get("type") == "string"

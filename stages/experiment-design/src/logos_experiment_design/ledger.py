@@ -10,11 +10,14 @@ writer refuses (``DecisionRefused``) leaves the stronger record in force; the st
 
 from __future__ import annotations
 
+import asyncio
 import logging
+import re
 from collections.abc import Sequence
 from itertools import product
 from typing import Any
 
+from logos_analysis.code_reading import read_code
 from logos_analysis.rivals import LOWERS_KIND, is_unmeasured
 from logos_contract import EXPERIMENT_DESIGN_DECISIONS
 from logos_contract.artifacts import carried_from
@@ -22,11 +25,13 @@ from logos_contract.handoff_decisions import (
     ADJUSTMENT_SET,
     ASSIGNMENT,
     ASSIGNMENT_BY_MEASURED,
+    CHOSEN_EXPLORATION_ONLY,
     CODE_ADDED_SUFFIX,
     COLUMN_TIME,
     COVARIATE_ROLE,
     EXPOSURE_FORM,
     FAMILY,
+    FORK,
     MARGIN,
     ROLE_PARTS,
     ROWS_KEPT,
@@ -34,6 +39,7 @@ from logos_contract.handoff_decisions import (
     TIME_TIERS,
     UNMEASURED_CAUSE,
     Decision,
+    LedgerEntry,
     RoleParts,
     code_added_subject,
     in_force,
@@ -43,6 +49,7 @@ from logos_contract.handoff_decisions import (
 from logos_engine import statements
 from logos_engine.context import RunContext
 from logos_engine.decisions import (
+    HYPOTHESIS_KINDS,
     OBJECT,
     DecisionRefused,
     citing_the_running_answer,
@@ -54,8 +61,11 @@ from logos_engine.decisions import (
     stands,
 )
 from logos_engine.harness import Actor, Workspace, earlier_orders, load_views
+from logos_engine.harness.actions import answer_ref as running_answer_ref
 from logos_engine.harness.actions import answer_text, answered_by
 
+from logos_experiment_design import chosen as selected
+from logos_experiment_design import live_events
 from logos_experiment_design.workspace import (
     dataset_timeline,
     dated_before,
@@ -70,10 +80,15 @@ logger = logging.getLogger("logos_experiment_design.ledger")
 
 STAGE = "experiment_design"
 #: The records of a design a researcher may object to, by kind, each on the hypothesis.
-PLAN_KINDS = (ADJUSTMENT_SET, EXPOSURE_FORM, ROWS_KEPT, FAMILY, MARGIN)
+PLAN_KINDS = (ADJUSTMENT_SET, EXPOSURE_FORM, ROWS_KEPT, FAMILY, MARGIN, "analysis", "estimand")
 #: The researcher's objections to a record of the lock question, by record id, until the part
 #: they object to is chosen again: ``{id: {"kind", "subject", "words"}}``.
 OBJECTIONS = "objections"
+#: The answer each objection was typed with, by record id, kept after the part is chosen again:
+#: the record the change writes later rests on it. ``{id: {"answer_ref", "words"}}``.
+OBJECTION_ANSWERS = "objection_answers"
+#: The kind of an objection to the negative control of a hypothesis (it is no record of the ledger).
+NEGATIVE_CONTROL = "negative_control"
 #: The tier of the timeline an answer of the timing question places a column in; ``changed`` is
 #: another word for ``after``.
 TIER_OF_WORD = {"before": "before", "after": "after", "changed": "after"}
@@ -91,6 +106,7 @@ CODE_SET = (
 #: An order (``column_time``) is about one exposure, so it is taken only for the exposures of this
 #: run's hypotheses (``earlier_orders``).
 CARRIED_KINDS = (
+    CHOSEN_EXPLORATION_ONLY,
     MARGIN,
     STUDENT_FORECAST,
     EXPOSURE_FORM,
@@ -108,10 +124,6 @@ def seed(ws: Workspace, upstream: Sequence[Decision], earlier: Sequence[Decision
     ws.put(OBJECT, [r.model_dump(mode="json") for r in [*upstream, *earlier]], Actor.code)
 
 
-#: The kinds whose subject is a hypothesis id, which follows the order of a run's hypotheses: the
-#: record names the pair of columns it is about (``pair_ref``), and a later run reads it for the
-#: hypothesis that has the same pair.
-HYPOTHESIS_KINDS = (MARGIN, STUDENT_FORECAST, EXPOSURE_FORM, ADJUSTMENT_SET)
 _PAIR = "pair:"
 
 
@@ -145,8 +157,16 @@ def earlier_answers(ctx: RunContext, hypotheses: Sequence[dict[str, Any]] = ()) 
             if hid is None:
                 continue
             added = record.subject.endswith(CODE_ADDED_SUFFIX)
+            subject = code_added_subject(hid) if added else hid
+            # the id names the subject too: an id that kept the earlier run's hypothesis would
+            # show the researcher a hypothesis this run does not have
+            named = f"{record.kind}:{record.subject}"
+            rest = record.id.removeprefix(named) if record.id.startswith(named) else None
             record = record.model_copy(
-                update={"subject": code_added_subject(hid) if added else hid}
+                update={
+                    "subject": subject,
+                    **({"id": f"{record.kind}:{subject}{rest}"} if rest is not None else {}),
+                }
             )
         found.append(record)
     # the columns code added rest on the set as it is carried now: the Platform renamed its record
@@ -160,6 +180,13 @@ def earlier_answers(ctx: RunContext, hypotheses: Sequence[dict[str, Any]] = ()) 
         for r in found
     ]
     return [*found, *earlier_orders(ctx, [h.get("exposure") or [] for h in hypotheses])]
+
+
+def earlier_entries(ctx: RunContext) -> list[LedgerEntry]:
+    """The agent's forks and rival judgements of the earlier tries of this stage in the run, as the
+    Platform keeps them; empty without views. Context only: none is applied to the workspace."""
+    views = load_views(ctx)
+    return list(views.earlier_entries) if views is not None else []
 
 
 def objected(ws: Workspace, kind: str, subject: str) -> bool:
@@ -178,7 +205,8 @@ def write(ws: Workspace, **fields: Any) -> Decision | None:
     refused it and the stronger record stays in force. A record of the researcher is published at
     once (``publish``): an answer is durable the moment it is given."""
     try:
-        found = note(ws, stage=STAGE, **citing_the_running_answer(ws, fields))
+        cited = citing_the_running_answer(ws, _citing_an_objection(ws, fields))
+        found = note(ws, stage=STAGE, **cited)
     except DecisionRefused as exc:
         logger.info("decision record refused: %s", exc)
         # the stage review lists it: a stronger record stays in force, and the reader sees why
@@ -191,6 +219,21 @@ def write(ws: Workspace, **fields: Any) -> Decision | None:
 
 #: The file the researcher's records of this stage are published as.
 DECISIONS_FILE = "decisions.json"
+#: Publishes sent from a task of the run's loop, held until they end so none is dropped midway.
+_PUBLISHING: set[asyncio.Task[Any]] = set()
+
+
+def _published(run_id: str, held: Sequence[Any]) -> Any:
+    def done(task: asyncio.Task[Any]) -> None:
+        _PUBLISHING.discard(task)
+        if not task.cancelled() and task.exception() is not None:
+            logger.warning(
+                "the researcher's records of run %s could not be published (kinds: %s)",
+                run_id,
+                ", ".join(sorted({r.kind for r in held})),
+            )
+
+    return done
 
 
 def publish(ws: Workspace) -> None:
@@ -214,12 +257,23 @@ def publish(ws: Workspace) -> None:
     ]
     if not held:
         return
+    live_events.after_put(ws, OBJECT)
     orders = {
         r.subject: groups
         for r in held
         if r.kind == COLUMN_TIME and (groups := timing.exposure_groups(ws, r.subject))
     }
     body = {"decisions": [r.model_dump(mode="json") for r in held], "orders": orders}
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        loop = None
+    if loop is not None:
+        # called on the run's loop (a guard of an async tool): send it from a task of that loop
+        task = loop.create_task(ws.ctx.upload(DECISIONS_FILE, EXPERIMENT_DESIGN_DECISIONS, body))
+        _PUBLISHING.add(task)
+        task.add_done_callback(_published(ws.ctx.run_id, held))
+        return
     try:
         ws.ctx.upload_blocking(DECISIONS_FILE, EXPERIMENT_DESIGN_DECISIONS, body)
     except Exception:
@@ -313,15 +367,87 @@ def order_facts(ws: Workspace, column: str) -> list[str]:
 def object_to(ws: Workspace, text: str) -> list[str]:
     """Keep the researcher's typed words as an objection to each record of the plan they name by
     its id; the ids named."""
-    named = statements.named(records(ws), text)
+    named = {
+        rid: {"kind": r.kind, "subject": r.subject}
+        for rid, r in statements.named(records(ws), text).items()
+    }
+    named.update(_named_parts(ws, text))
     if not named:
         return []
     with ws.exclusive():
         held = dict(ws.get(OBJECTIONS) or {})
-        for rid, r in named.items():
-            held[rid] = {"kind": r.kind, "subject": r.subject, "words": text.strip()}
+        answers = dict(ws.get(OBJECTION_ANSWERS) or {})
+        for rid, part in named.items():
+            held[rid] = {**part, "words": text.strip()}
+            if ref := running_answer_ref():
+                answers[rid] = {"answer_ref": ref, "words": text.strip()}
         ws.put(OBJECTIONS, held, Actor.code)
+        ws.put(OBJECTION_ANSWERS, answers, Actor.code)
     return sorted(named)
+
+
+def _citing_an_objection(ws: Workspace, fields: dict[str, Any]) -> dict[str, Any]:
+    """``fields`` of a record by the researcher that names no answer while none runs, resting on
+    the answer of the objection its evidence names: the change the researcher asked for at the
+    lock question is written later, when code syncs the plan, and no answer runs then."""
+    if fields.get("by") != "researcher" or fields.get("answer_ref") or fields.get("answer"):
+        return fields
+    if running_answer_ref():
+        return fields
+    answers = ws.get(OBJECTION_ANSWERS) or {}
+    for rid in fields.get("evidence_refs") or ():
+        found = answers.get(rid)
+        if not found:
+            continue
+        ref = found["answer_ref"]
+        if ref.startswith("gate:"):
+            answer = ws.answer_of(ref)
+            return {**fields, "answer_ref": ref, **({"answer": answer} if answer else {})}
+        return {**fields, "answer_ref": ref, "said": found["words"]}
+    return fields
+
+
+def _plan_parts(ws: Workspace) -> dict[str, dict[str, str]]:
+    """The parts of the plan the review shows by an id that is no id of a record: each fork
+    (``fork:H1:<name>``) and each negative control (``negative_control:H1``), with the kind and
+    subject the tool that chooses it again writes."""
+    from logos_experiment_design import plan as plan_module  # noqa: PLC0415
+
+    found: dict[str, dict[str, str]] = {}
+    for h in hypotheses_of(ws):
+        hid = h["id"]
+        for fork in plan_module.robustness_forks(ws, hid):
+            found[f"fork:{hid}:{fork['name']}"] = {"kind": FORK, "subject": f"{hid}:{fork['name']}"}
+        if (mapping(ws, "robustness").get(hid) or {}).get("negative_control"):
+            found[f"negative_control:{hid}"] = {"kind": NEGATIVE_CONTROL, "subject": hid}
+    return found
+
+
+def _id_in(rid: str, text: str) -> bool:
+    return re.search(rf"(?<![\w:#]){re.escape(rid)}(?![\w])", text) is not None
+
+
+def _named_parts(ws: Workspace, text: str) -> dict[str, dict[str, str]]:
+    found = {rid: part for rid, part in _plan_parts(ws).items() if _id_in(rid, text)}
+    # a fork whose name begins another fork's is named by the longer id when both appear
+    return {
+        rid: part
+        for rid, part in found.items()
+        if not any(other != rid and other.startswith(f"{rid} ") for other in found)
+    }
+
+
+def without_named(ws: Workspace, text: str) -> str:
+    """``text`` without the units that name a record or a part of the plan by its id: an
+    objection to it is already kept (``object_to``), so no reader of the words asks about it
+    again."""
+    ids = [*(r.id for r in records(ws) if r.status != "overruled"), *_plan_parts(ws)]
+    kept = [
+        text[lo:hi]
+        for lo, hi in statements.units(text)
+        if not any(_id_in(rid, text[lo:hi]) for rid in ids)
+    ]
+    return "\n".join(kept).strip()
 
 
 def _reason(chosen: dict[str, Any]) -> str:
@@ -734,6 +860,22 @@ def researcher_margin(ws: Workspace, hid: str) -> Decision | None:
     return found
 
 
+def margin_in_force(ws: Workspace, hid: str) -> Decision | None:
+    """The margin record in force of ``hid`` when it states a positive number, whoever decided it:
+    the researcher's answer, or the agent's proposal with its reason. The researcher's answer
+    always outranks the agent's, so this is theirs once they gave one."""
+    found = in_force(records(ws), MARGIN, hid)
+    if (
+        found is None
+        or found.by not in ("researcher", "agent")
+        or isinstance(found.value, bool)
+        or not isinstance(found.value, int | float)
+        or found.value <= 0
+    ):
+        return None
+    return found
+
+
 def researcher_order(
     ws: Workspace,
     column: str,
@@ -834,6 +976,12 @@ def _form(program: dict[str, Any]) -> str:
 
 def _form_words(program: dict[str, Any]) -> str:
     exposure = ", ".join(program.get("exposure") or [])
+    for t in program.get("transforms") or []:
+        if t["kind"] == "scale_mean" and t["variables"] == (program.get("exposure") or [])[:1]:
+            scores = sorted((t.get("scores") or {}).items(), key=lambda kv: kv[1])
+            if scores:
+                steps = " < ".join(label for label, _ in scores)
+                return f"{exposure} enters as a number, one step per level in the order {steps}"
     if program.get("reference_level") is None:
         return f"{exposure} enters as a number"
     return f"{exposure} compared with its level {program['reference_level']}"
@@ -891,6 +1039,7 @@ def sync(ws: Workspace, hid: str) -> None:
     _rows(ws, hid, program, applied_population(ws, hid))
     _family(ws, hid, program)
     _margin(ws, hid)
+    _anchors(ws, hid, program)
 
 
 def approved_set(ws: Workspace, hid: str) -> list[str] | None:
@@ -916,6 +1065,51 @@ def approved_set(ws: Workspace, hid: str) -> list[str] | None:
     )
     known = variables_of(ws)
     return [str(c) for c in dict.fromkeys([*found.value, *extra]) if c in known]
+
+
+#: The fields of the estimand a finding about the estimated quantity bears on.
+_ESTIMAND_FIELDS = ("population", "exposure", "outcome", "summary_measure", "effect_measure")
+
+
+def _anchors(ws: Workspace, hid: str, program: dict[str, Any]) -> None:
+    """The records ``analysis:<hid>`` (the program and the contrast it computes) and
+    ``estimand:<hid>`` (the quantity it estimates), so a review finding about either has a record
+    to bear on and reads ``changed`` once the program or the estimand is replaced."""
+    from logos_contract.artifacts import IndexedExperiment  # noqa: PLC0415
+
+    from logos_experiment_design import programs  # noqa: PLC0415
+
+    sha = programs.sha(IndexedExperiment.model_validate(program))
+    _part(
+        ws,
+        "analysis",
+        hid,
+        {"program_sha256": sha[:12], "contrast": _form_words(program)},
+        "code",
+        "the program this hypothesis is tested with and the contrast it computes",
+    )
+    estimand = mapping(ws, "estimands").get(hid)
+    if estimand:
+        value = {k: estimand[k] for k in _ESTIMAND_FIELDS if estimand.get(k)}
+        _part(ws, "estimand", hid, value, "code", "the quantity the plan estimates")
+    for node in selected.findings_for(ws, hid, include_exploratory=True):
+        method = node.get("method") or {}
+        if method.get("approach") != selected.CODE:
+            continue
+        code = method.get("code") or ""
+        aid = selected.analysis_id(hid, node["node_id"])
+        _part(
+            ws,
+            "analysis",
+            aid,
+            {
+                "node_id": node["node_id"],
+                "code_sha256": selected.code_digest(code),
+                "returns": read_code(code),
+            },
+            "code",
+            "the code and returned quantity of the chosen finding",
+        )
 
 
 def approve_adjustments(ws: Workspace) -> None:
@@ -1053,12 +1247,13 @@ def _margin(ws: Workspace, hid: str) -> None:
         return
     if researcher_answer(records(ws), MARGIN, hid) is not None:
         return  # the researcher's own record is the margin; the rule is read from it
-    value = rule.get("sesoi")
-    source = str(rule.get("sesoi_source") or "")
-    if value is None:
-        _part(ws, MARGIN, hid, None, "code", source)
-    else:
-        _part(ws, MARGIN, hid, value, "agent", source)
+    if margin_in_force(ws, hid) is not None:
+        # the agent's proposal is the margin, in the units of its question; the rule holds it as
+        # the test reads it (a log odds ratio for a share in points), so writing the rule's number
+        # back would convert it again at the next build
+        return
+    if rule.get("sesoi") is None:
+        _part(ws, MARGIN, hid, None, "code", str(rule.get("sesoi_source") or ""))
 
 
 def sync_all(ws: Workspace) -> None:
@@ -1076,10 +1271,15 @@ def plan_records(ws: Workspace, columns: Sequence[str] = ()) -> list[dict[str, A
     for h in hypotheses_of(ws):
         hid = h["id"]
         found += [r for kind in PLAN_KINDS if (r := in_force(held, kind, hid)) is not None]
+        for node in selected.findings_for(ws, hid, include_exploratory=True):
+            aid = selected.analysis_id(hid, node["node_id"])
+            if (r := in_force(held, "analysis", aid)) is not None:
+                found.append(r)
         order += (mapping(ws, "programs").get(hid) or {}).get("covariates") or []
     for column in dict.fromkeys([*order, *columns]):
         if (r := in_force(held, COLUMN_TIME, column)) is not None:
             found.append(r)
+    exploratory = selected.exploratory_findings(ws)
     return [
         {
             "id": r.id,
@@ -1089,6 +1289,7 @@ def plan_records(ws: Workspace, columns: Sequence[str] = ()) -> list[dict[str, A
             "by": r.by,
             "status": r.status,
             "reason": r.reason,
+            **({"exploration_only": exploratory[r.subject]} if r.subject in exploratory else {}),
         }
         for r in found
     ]

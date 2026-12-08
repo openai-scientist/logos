@@ -163,6 +163,7 @@ def apply_robustness(ws: Workspace, hid: str) -> None:
                 "program": row,
                 **({"purpose": chosen["purpose"]} if chosen.get("purpose") else {}),
                 **({"reason": chosen["reason"]} if chosen.get("reason") else {}),
+                **({"predicts": chosen["predicts"]} if chosen.get("predicts") else {}),
                 **({"rival": chosen["rival"]} if chosen.get("rival") else {}),
             }
         )

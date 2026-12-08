@@ -23,7 +23,8 @@ def policy_for(request: RunCreateRequest) -> PermissionPolicy:
     researcher is away."""
     if request.permission_policy is not None:
         if request.interaction_mode is InteractionMode.auto:
-            # auto mode opens no gate, so an ask would apply the agent's own pick as the reply
+            # Ordinary questions fall back to the agent's choice. Researcher decisions use gates
+            # regardless of presence.
             return request.permission_policy.model_copy(update={"presence": Presence.away})
         return request.permission_policy
     if request.interaction_mode is InteractionMode.light:
@@ -46,7 +47,7 @@ def owed_request(request: RunCreateRequest) -> bool:
 
 
 #: The actions that stay ``must_ask`` when only owed gates are asked: every S4 decision (the
-#: question, the hypothesis set, the lock, the final claim). The ``pinned`` group floor holds them;
+#: question, the lock, the final claim). The ``pinned`` group floor holds them;
 #: the name set is kept here so a floor on any other content action is the one that is dropped.
 S4_ACTIONS: frozenset[str] = frozenset(
     name for name, action in CATALOGUE.items() if action.group is ActionGroup.pinned
@@ -60,6 +61,20 @@ KEPT_ACTIONS: frozenset[str] = frozenset(
 )
 
 
+#: Stage milestone actions that open a real researcher checkpoint gate in ``light`` mode
+#: (``owed=True``: ``milestones`` preset with the researcher present) unless the researcher
+#: explicitly overrides them in ``policy.overrides``. Autonomous runs (``owed=False``) keep the
+#: preset level so ``auto`` mode never blocks.
+MILESTONE_CHECKPOINTS: frozenset[str] = frozenset(
+    {
+        "dataset.map_question",
+        "hypothesis.accept_protocol",
+        "hypothesis.select_set",
+        "experiment_design.run_diagnosis",
+    }
+)
+
+
 def effective_level(
     action: ActionType,
     policy: PermissionPolicy,
@@ -69,9 +84,16 @@ def effective_level(
 ) -> Level:
     """The strictest of the stage preset's level (or the user's override), the caller's hint, the
     action's floor and the floor of its group. An override can lower a level only to a floor.
-    With ``owed``, a ``must_ask`` floor of an action outside ``S4_ACTIONS`` does not apply."""
+    With ``owed``, a ``must_ask`` floor of an action outside ``S4_ACTIONS`` does not apply, while
+    ``MILESTONE_CHECKPOINTS`` promote to ``must_ask`` unless explicitly overridden."""
     preset = policy.presets.get(stage_key, Preset.milestones)
-    base = policy.overrides.get(action.name) or PRESET_LEVELS[preset][action.group]
+    override = policy.overrides.get(action.name)
+    if override is not None:
+        base = override
+    elif owed and action.name in MILESTONE_CHECKPOINTS:
+        base = Level.must_ask
+    else:
+        base = PRESET_LEVELS[preset][action.group]
     candidates = [base, hint, *_floors(action, owed)]
     return max((level for level in candidates if level is not None), key=LEVEL_ORDER.__getitem__)
 

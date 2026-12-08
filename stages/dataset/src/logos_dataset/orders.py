@@ -21,9 +21,11 @@ from logos_engine.harness.tool_rules import ToolRule
 
 from logos_dataset import kinds
 from logos_dataset.card import listed_levels, rare_levels
-from logos_dataset.workspace import limits_of, put, question_columns
+from logos_dataset.workspace import limits_of, put, scope_columns
 
 ENCODINGS = "order_encodings"
+#: The status of a coding an auto run kept as an assumption; the researcher did not confirm it.
+ASSUMED = "assumed"
 #: A number of a label, with the thousand or million letter some labels write after it (50K).
 _NUMBER = re.compile(r"(\d+(?:\.\d+)?)([kKmM]\b)?")
 _SCALE = {"k": 1e3, "m": 1e6}
@@ -68,7 +70,7 @@ def candidates(ws: Workspace) -> list[str]:
     held = kinds.records(ws)
     return [
         c
-        for c in question_columns(ws)
+        for c in scope_columns(ws)
         if (held.get(c) or {}).get("kind") == "ordered_labels" and held[c].get("fit")
     ]
 
@@ -209,6 +211,18 @@ def confirm(ws: Workspace, column: str) -> None:
     put(ws, ENCODINGS, {**held, column: {**held[column], "status": "confirmed"}})
 
 
+def assume(ws: Workspace, column: str) -> None:
+    """An auto run kept the coding of ``column`` as an assumption: it stands as ordered levels, and
+    the researcher has not confirmed it."""
+    held = encodings(ws)
+    put(ws, ENCODINGS, {**held, column: {**held[column], "status": ASSUMED}})
+
+
+def in_force(entry: dict[str, Any]) -> bool:
+    """Whether the coding stands: the researcher confirmed it or an auto run assumed it."""
+    return entry["status"] in ("confirmed", ASSUMED)
+
+
 def value_range(entry: dict[str, Any]) -> tuple[float, float]:
     values = [x["value"] for x in entry["labels"]]
     return min(values), max(values)
@@ -223,11 +237,10 @@ def lines(ws: Workspace) -> list[str]:
             f"{x['label']} = {x['value']:g}" + (f" (cut off {x['bound']})" if x["bound"] else "")
             for x in entry["labels"]
         )
-        state = (
-            "confirmed by the researcher"
-            if entry["status"] == "confirmed"
-            else "a proposal until the researcher confirms it"
-        )
+        state = {
+            "confirmed": "confirmed by the researcher",
+            ASSUMED: "kept as an assumption of an auto run; the researcher has not confirmed it",
+        }.get(entry["status"], "a proposal until the researcher confirms it")
         rare = entry.get("rare_levels") or 0
         left = (
             f" {rare} labels too rare to list are not coded and read as missing, so the range "

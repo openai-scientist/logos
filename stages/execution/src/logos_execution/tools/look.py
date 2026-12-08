@@ -14,7 +14,7 @@ from logos_engine.harness import Workspace
 from logos_tables.power import normal_power, normal_shift
 from pydantic import BaseModel, Field
 
-from logos_execution import explore, handoff
+from logos_execution import explore, handoff, investigation, tree
 from logos_execution.report.evidence import evidence_of
 from logos_execution.tools.common import refuse
 from logos_execution.workspace import AGENT_VIEWS, hypothesis_of, plan_of, sealed
@@ -29,6 +29,9 @@ VIEWS = {
     "agent_questions": lambda ws, value: value,
     "session_end": lambda ws, value: value,
 }
+#: Views computed from the tree and the plan as they stand, which no object stores; an explore
+#: round reads them.
+COMPUTED = {investigation.KEY}
 _POWER_TARGET = 0.8
 
 
@@ -53,11 +56,28 @@ class PowerArgs(HypothesisArgs):
     )
 
 
+def _computed(ws: Workspace, name: str) -> bool:
+    return name in COMPUTED and tree.explore_round(ws)
+
+
+def evidence_view(ws: Workspace, name: str) -> Any:
+    if _computed(ws, name):
+        return VIEWS[name](ws, None)
+    if name in VIEWS and (value := ws.get(name)) is not None:
+        return VIEWS[name](ws, value)
+    if tree.explore_round(ws):
+        return next((node for node in tree.resolved(ws) if node["node_id"] == name), None)
+    return None
+
+
 def _read_one(ws: Workspace, name: str, offset: int, key: str | None = None) -> dict[str, Any]:
+    computed = _computed(ws, name)
     value = ws.get(name) if name in VIEWS else None
-    if value is None:
-        shown = sorted(n for n in ws.names() if n in VIEWS)
-        return {"error": f"no object named {name!r} is written", "objects": shown}
+    if value is None and not computed:
+        listed = sorted(n for n in ws.names() if n in VIEWS)
+        if tree.explore_round(ws):
+            listed = sorted({*listed, *COMPUTED})
+        return {"error": f"no object named {name!r} is written", "objects": listed}
     shown = VIEWS[name](ws, value)
     if key is not None:
         if not isinstance(shown, dict) or key not in shown:
@@ -68,7 +88,7 @@ def _read_one(ws: Workspace, name: str, offset: int, key: str | None = None) -> 
     end = offset + READ_CHARS
     return {
         "name": name,
-        "version": ws.history(name)[-1],
+        "version": None if computed else ws.history(name)[-1],
         "value": text[offset:end],
         **({"truncated": True, "next_offset": end, "total": len(text)} if end < len(text) else {}),
     }

@@ -99,7 +99,24 @@ def own_roles(ws: Workspace, kinds: tuple[str, ...] = ROLE_KINDS, **given: Any) 
         Actor.user,
         **given,
     )
+    _own_marks(ws, {r["column"]: r["kind"] for r in rows if mine(r) and r.get("column")}, given)
     return marked
+
+
+def _own_marks(ws: Workspace, kinds: dict[str, str], given: dict[str, Any]) -> None:
+    """The role the map gives each of these columns (column to the kind of its row) is the
+    researcher's in the dictionary too, so the record of the column's role names who decided it,
+    as the map does. A column whose role is not that of its row keeps its mark."""
+    rows = dictionary_of(ws)
+    theirs = [
+        {**r, "source_marks": {**r["source_marks"], "role": "researcher"}}
+        if r.get("role") == kinds.get(r["column"])
+        and (r.get("source_marks") or {}).get("role") != "researcher"
+        else r
+        for r in rows
+    ]
+    if theirs != rows:
+        put(ws, "dictionary", theirs, Actor.user, **given)
 
 
 #: What this question settles. The outcome is settled by the approval of ``define_outcome``, which
@@ -111,7 +128,18 @@ def _pending(ws: Workspace) -> str | None:
     rows = question_rows(ws)
     if any(r["kind"] in ASKED_KINDS and role_row(r) and not _owned(r) for r in rows):
         return None
-    return "the exposure of the map is confirmed by the researcher already, or no column covers it"
+    exposures = [r for r in rows if r["kind"] in ASKED_KINDS]
+    if not exposures:
+        return "the map has no exposure row"
+    if any(r.get("coverage") == "proxy" for r in exposures):
+        return (
+            "the exposure is covered only approximately (a proxy): that is already a stated limit "
+            "of the fitness verdict and there is no column reading to confirm; to change it, map "
+            "the question again with the column that measures it better"
+        )
+    if any(r.get("coverage") == "gap" for r in exposures):
+        return "no column covers the exposure, so there is no column for the researcher to confirm"
+    return "the researcher confirmed the exposure already"
 
 
 def _owned(row: dict[str, Any]) -> bool:

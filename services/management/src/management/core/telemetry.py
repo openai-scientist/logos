@@ -69,7 +69,8 @@ CATALOGUE: dict[str, EventSpec] = {
     "research.run.started": _spec("info", "research run started", "api"),
     "research.run.completed": _spec("info", "research run completed", "api"),
     "research.run.failed": _spec("error", "research run failed", "api"),
-    "provider.request.failed": _spec("warning", "provider request failed", "provider"),
+    "provider.request.completed": _spec("info", "provider request completed", "provider", "model"),
+    "provider.request.failed": _spec("warning", "provider request failed", "provider", "model"),
     "agent.turn.completed": _spec(
         "info",
         "agent turn completed",
@@ -88,7 +89,7 @@ CATALOGUE: dict[str, EventSpec] = {
     ),
 }
 # Periodic samples feed metrics, not the log feed.
-SAMPLE_EVENT_TYPES = frozenset({"resource.sampled"})
+SAMPLE_EVENT_TYPES = frozenset({"resource.sampled", "provider.request.completed"})
 
 
 def bounded_text(value: str | None, limit: int) -> str | None:

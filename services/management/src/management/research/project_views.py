@@ -30,6 +30,7 @@ from logos_contract.artifacts.project import RequestKind, RequestState, RequestT
 from logos_contract.handoff_decisions import (
     ADJUSTMENT_SET,
     ASSIGNMENT,
+    CHOSEN_EXPLORATION_ONLY,
     CODE_ADDED_SUFFIX,
     COLUMN_MEANING,
     COLUMN_MEASURE,
@@ -40,9 +41,11 @@ from logos_contract.handoff_decisions import (
     MARGIN,
     ORIGIN_PART,
     QUESTION_COLUMN,
+    SEALED_KINDS,
     STUDENT_FORECAST,
     UNMEASURED_CAUSE,
     Decision,
+    LedgerEntry,
 )
 from pydantic import ValidationError
 
@@ -106,6 +109,7 @@ SETTLED_KINDS = (
     ASSIGNMENT,
     UNMEASURED_CAUSE,
     ADJUSTMENT_SET,
+    CHOSEN_EXPLORATION_ONLY,
 )
 #: Stage outcomes that end a line of work without a result.
 DEAD_END_STATUSES = ("FAILED", "STOPPED")
@@ -484,6 +488,49 @@ def settled_premises(
                 settled_at=r.observed_at.isoformat(),
             )
         )
+    return found
+
+
+class EarlierTry(NamedTuple):
+    """An earlier try of the viewing stage in this run: its iteration, the research ledger its
+    plan published, and the send-back note or finding that ended it (None when none did)."""
+
+    iteration: int
+    ledger: Sequence[Any]
+    sent_back: str | None
+    #: The engine of the stage that ran the try (its entries carry this as their ``stage``).
+    engine: str = ""
+
+
+def earlier_entries(tries: Iterable[EarlierTry], stage: str | None = None) -> list[LedgerEntry]:
+    """The agent's own entries of ``stage`` (default: the stage of each try) in the ledgers of its
+    earlier tries, oldest try first,
+    each marked with its try's iteration and send-back, and an id that names the try (the ids of
+    one try repeat in the next). S2: an entry that rests on a confirmatory result (``SEALED_KINDS``)
+    is never here. An entry an earlier try itself took from a still earlier one stays with that
+    one."""
+    found: list[LedgerEntry] = []
+    for earlier in sorted(tries, key=lambda t: t.iteration):
+        prefix = f"i{earlier.iteration}:"
+        for raw in earlier.ledger:
+            try:
+                e = LedgerEntry.model_validate(raw)
+            except ValidationError:
+                continue
+            if e.by != "agent" or e.stage != (stage or earlier.engine) or e.iteration is not None:
+                continue
+            if e.subject.partition(":")[0] in SEALED_KINDS:
+                continue
+            found.append(
+                e.model_copy(
+                    update={
+                        "id": prefix + e.id,
+                        "supersedes": prefix + e.supersedes if e.supersedes else None,
+                        "iteration": earlier.iteration,
+                        "sent_back": earlier.sent_back,
+                    }
+                )
+            )
     return found
 
 

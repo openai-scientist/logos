@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from logos_contract.artifacts import StageStory
 from logos_contract.artifacts.evidence import EvidenceRecords
 from logos_contract.envelope import EnvelopeEntry, EnvelopeReceipt, result_sha256
 from logos_contract.handoff import EvidenceBundle
@@ -106,7 +107,7 @@ def interpretation_answer(task: str, retry: str = "") -> dict[str, Any]:
         return {"readings": []}
     hypotheses = request["hypotheses"]
     readings = []
-    for i, h in enumerate(hypotheses):
+    for h in hypotheses:
         ref = h["records"][0]["id"]
         reading = {
             "hypothesis_id": h["hypothesis_id"],
@@ -129,7 +130,7 @@ def interpretation_answer(task: str, retry: str = "") -> dict[str, Any]:
                 "would_change": "nothing",
             },
         }
-        if i == 0:
+        if h["hypothesis_id"] == "H1":
             del reading["left_out"][TYPED_NUMBER]
             text = "The gap is 0.4 points, under the margin."
             if repairing:
@@ -414,6 +415,29 @@ async def test_results_stay_sealed_and_the_gap_is_stated_when_the_researcher_doe
         assert any("left work open" in g for g in meta.metadata["gaps"]), meta.metadata["gaps"]
 
 
+@pytest.mark.parametrize("answer", ["approve", "not_now"])
+async def test_the_story_holds_confirmation_rows_only_after_the_unseal(tmp_path, answer):
+    script = (
+        full_script()
+        if answer == "approve"
+        else [
+            turn(("request_unseal", {})),
+            turn(("finish", {"reason": "open", "note": "The researcher did not open them."})),
+        ]
+    )
+    h, _, made = await start(tmp_path, ScriptedModel(script))
+    async with h:
+        state = await drive(h, made, **({} if answer == "approve" else {"answer": answer}))
+        assert state["phase"] == "published", state
+        story = StageStory.model_validate_json(uploaded(h)["story.json"][1])
+        items = [*story.tables, *story.figures]
+        shown = {i.id for i in items if i.rows_label == "confirmation"}
+        if answer == "approve":
+            assert {"estimates", "verdicts", "second_computation"} <= shown
+        else:
+            assert not shown and not story.code
+
+
 class _DiesAfterTheUnseal(ScriptedModel):
     """Once the results are open the model's call fails, or it spends the budget."""
 
@@ -525,6 +549,25 @@ def test_a_node_whose_registry_fit_did_not_converge_is_not_offered_for_confirmat
             assert node["reason_code"] == f"unusable_estimate:{bad_check}"
 
 
+def test_the_locked_fork_runs_its_stratum_on_confirmation_rows(tmp_path):
+    from logos_tables.split import CONFIRMATION
+
+    from logos_execution import programs
+    from logos_execution.workspace import plan_of
+
+    made = world.build(tmp_path, h1_fork_site="s")
+    ctx, ws = world.prepared(made)
+    plan = plan_of(ws)
+    main = programs.slot_of(plan, "H1-main")
+    fork = programs.slot_of(plan, "H1-fork-1")
+    inside = (made.labels == CONFIRMATION) & (made.frame["site"] == "s")
+    main_result = programs.compute(ctx, ws, main)
+    result = programs.compute(ctx, ws, fork)
+    assert 0 < inside.sum() < main_result["estimate"]["n_used"]
+    assert result["estimate"]["n_used"] == inside.sum()
+    assert result["second_path"]["status"] == "equal", result["second_path"]
+
+
 def test_an_explore_round_runs_a_named_comparison_of_the_plan_beside_the_main_result(tmp_path):
     """A fork the plan holds runs on the same exploration rows as the main program, joins the tree
     as a sensitivity node under the main node with an estimate, and counts in the adjusted p; a
@@ -619,32 +662,155 @@ def test_a_table_with_no_exploration_rows_gives_the_tree_none(
         assert ("error" not in world.call(ctx, ws, "describe", hypothesis_id="H1")) is reads
 
 
+@pytest.mark.parametrize("typed", [None, "1, 2, 3"])
 def test_an_explore_round_sends_the_findings_the_researcher_chose_back_to_the_design_stage(
-    tmp_path,
+    tmp_path, typed
 ):
     """The Platform reads ``chosen_findings`` and the send-back at the top of records.json: the
-    researcher's choice reaches them as data, and a round with no choice sends nothing back."""
+    researcher's choice reaches them as data, every finding they typed included, and a round
+    with no choice sends nothing back."""
     from logos_execution import explore, tree
-    from logos_execution.tools.choose import KEY, kept_nodes
+    from logos_execution.tools.choose import KEY, TYPE, kept_nodes
     from logos_execution.workspace import put
 
-    ctx, ws = world.prepared(world.build(tmp_path))
+    ctx, ws = world.prepared(world.build(tmp_path, masked=True))
     put(ws, "row_mode", "explore")
     explore.start_tree(ctx, ws)
-    for hid in ("H1", "H2"):
+    for hid in ("H1", "H2", "H3"):
         world.call(ctx, ws, "analyze", hypothesis_id=hid)
     assert "chosen_findings" not in explore.build_records(ws)  # control: nothing chosen yet
     offered = [n["node_id"] for n in kept_nodes(ws)]
-    assert offered and tree.explore_round(ws)
-    ctx.reply = ("researcher", "proposal")
+    assert len(offered) >= 3 and tree.explore_round(ws), offered
+    ctx.reply = ("researcher", "proposal" if typed is None else TYPE)
+    ctx.said = typed or ""
     done = world.call(
         ctx, ws, "choose_findings", findings=offered[:1], reasons="It answers the plan's question."
     )
     assert done["chosen"], done
     records = explore.build_records(ws)
-    assert [f["node_id"] for f in records["chosen_findings"]] == offered[:1]
+    expected = offered[:1] if typed is None else offered[:3]
+    assert [f["node_id"] for f in records["chosen_findings"]] == expected
     assert records["next_step"]["target_stage_key"] == "experiment_design"
     assert ws.get(KEY)["chosen"]
+
+
+def test_words_typed_at_the_finding_choice_reach_the_agent_and_choose_nothing(tmp_path):
+    from logos_execution import explore, tree
+    from logos_execution.tools.choose import KEY, TYPE, kept_nodes
+    from logos_execution.workspace import put
+
+    ctx, ws = world.prepared(world.build(tmp_path, masked=True))
+    put(ws, "row_mode", "explore")
+    explore.start_tree(ctx, ws)
+    world.call(ctx, ws, "analyze", hypothesis_id="H1")
+    offered = [n["node_id"] for n in kept_nodes(ws)]
+    assert offered and tree.explore_round(ws)
+    ctx.reply, ctx.said = ("researcher", TYPE), "Look at the zero rows first."
+    heard = world.call(ctx, ws, "choose_findings", findings=offered[:1], reasons="a reason")
+    assert heard["ok"] and heard["researcher_words"] == ctx.said and heard["chosen"] == []
+    assert ws.get(KEY) is None  # nothing is recorded as a choice, so the Engineer asks again
+    assert "chosen_findings" not in explore.build_records(ws)
+    assert len(ctx.asked) == 1
+
+
+_LIVE_RISKS = (
+    "The proposal offers the n04 result even though it is a single own-code adjustment, so the "
+    "claimed review-flag-adjusted finding could reflect that one specification rather than a "
+    "result reproduced across independent or systematically varied nodes.",
+    "The proposal offers the n05 result even though it is a single own-code adjustment; its large "
+    "estimate could be specification-dependent, especially given the much smaller unadjusted "
+    "estimate in n01.",
+)
+_LIVE_REASONS = (
+    "The estimate changes dramatically with adjustment: the planned estimate is positive, but "
+    "dropping age and plant nearly removes it ({{ref:n01.estimate}}); adding the review flag and "
+    "tenure yields a much larger slope ({{ref:n02.estimate}}), and review flag alone also gives a "
+    "large slope ({{ref:n05.estimate}})."
+)
+
+
+@pytest.mark.parametrize("reader", ["finds_a_risk", "budget_spent", "two_long_risks"])
+def test_the_finding_choice_opens_with_the_readers_risk_and_a_failed_reader_never_blocks_it(
+    tmp_path, monkeypatch, reader
+):
+    """A risk the reader confirmed is in the question the researcher answers, ahead of the
+    options; a reader that dies (the run budget included) leaves a stated note and the question
+    still opens."""
+    from logos_contract.base import Severity
+    from logos_engine.ask_text import split_background
+    from logos_engine.budget import BudgetExhausted
+    from logos_engine.harness import HarnessFinding, Verification
+
+    from logos_execution import explore, quantity, tree
+    from logos_execution.tools import choose
+    from logos_execution.workspace import put
+
+    risk = HarnessFinding(
+        category="thin_support",
+        severity=Severity.major,
+        anchor="exploration.nodes",
+        evidence="one node",
+        failure_scenario="the sign rests on one adjustment",
+        fix="",
+    )
+    risks = [risk]
+    if reader == "two_long_risks":
+        risks = [
+            risk.model_copy(update={"failure_scenario": text, "category": "thin_support"})
+            for text in _LIVE_RISKS
+        ]
+
+    class Reader:
+        async def review(self, ctx, obj):
+            if reader == "budget_spent":
+                raise BudgetExhausted("spent")
+            return risks
+
+        async def verify(self, ctx, finding):
+            return Verification.confirmed
+
+    monkeypatch.setattr(choose, "object_guard", lambda *a, **k: Reader())
+    ctx, ws = world.prepared(world.build(tmp_path))
+    put(ws, "row_mode", "explore")
+    explore.start_tree(ctx, ws)
+    for hid in ("H1", "H2"):
+        world.call(ctx, ws, "analyze", hypothesis_id=hid)
+    offered = [n["node_id"] for n in choose.kept_nodes(ws)]
+    ctx.reply = ("researcher", "proposal")
+    long = reader == "two_long_risks"
+    done = world.call(
+        ctx,
+        ws,
+        "choose_findings",
+        findings=offered[: 2 if long else 1],
+        reasons=_LIVE_REASONS if long else "a reason",
+    )
+    assert done["chosen"], done
+    assert len(ctx.asked) == 1
+    question = ctx.asked[0]["question"]
+    assert (risks[0].failure_scenario in question) is (reader != "budget_spent")
+    if long:
+        # the card is what the gate shows: it keeps the proposal and each node's quantity, and
+        # every risk stays whole beside it
+        shown, background = split_background(question)
+        assert len(shown) <= 800, shown
+        assert "Proposal: confirm" in shown
+        offered_nodes = [n for n in tree.resolved(ws) if n["node_id"] in offered[:2]]
+        assert len(offered_nodes) == 2 and all(
+            quantity.brief(n["quantity"]) in shown for n in offered_nodes
+        )
+        assert all(text in background for text in _LIVE_RISKS)
+        # a reference mark reaches the researcher as the value the tree computed (S1), and the
+        # risks the card names travel whole beside it
+        first = next(n for n in tree.resolved(ws) if n["node_id"] == "n01")
+        assert "{{ref:" not in question
+        assert f"{first['estimate']['value']:.3g}" in background
+        carried = ctx.asked[0]["data"]["finding_choice"]
+        assert [r["text"] for r in carried["risks"]] == list(_LIVE_RISKS)
+        assert "{{ref:" not in carried["reasons"]
+    stored = ws.get("review")
+    assert bool(stored.get("failed")) is (reader == "budget_spent")
+    assert bool(stored["known_risks"]) is (reader != "budget_spent")
 
 
 @pytest.mark.parametrize(
@@ -720,7 +886,8 @@ def test_an_explore_round_that_confirms_nothing_ends_with_an_exploratory_result_
 async def test_the_bundle_publishes_one_finding_per_hypothesis_from_the_claim_and_the_records(
     tmp_path,
 ):
-    """H2 is a plain result; H4 rests on the order of need that an agent stated; H3 turns on the
+    """H2 is a plain result; H4 rests on the order of need that an agent stated, and moving it
+    reads otherwise, so its claim is exploratory under adjustment_flips; H3 turns on the
     order of severity that nobody stated, so it holds both locked answers and the question whose
     reply selects one; H5 computes no estimate, so its claim is withheld with the reason."""
     script = full_script(("H1", "H2", "H3", "H4", "H5"))
@@ -750,8 +917,8 @@ async def test_the_bundle_publishes_one_finding_per_hypothesis_from_the_claim_an
     assert not [p for p in plain.premises if p.kind == COLUMN_TIME]
 
     resting = findings["H4"]
-    assert resting.claim == claims["H4"] == "supported"
-    assert "adjustment_flips" in resting.codes and resting.decisive is None
+    assert resting.claim == claims["H4"] == "exploratory"
+    assert resting.codes[0] == "adjustment_flips" and resting.decisive is None
     (premise,) = [p for p in resting.premises if p.kind == COLUMN_TIME]
     assert (premise.subject, premise.state, premise.by, premise.reason, premise.record_id) == (
         "need",

@@ -2,9 +2,9 @@
 
 A flag never changes the verdict. ``points`` above zero marks a flag that bears on the claim (the
 grade lists it, and adds nothing up); ``reason`` is the grade's
-line for it ("" when the flag brings its own, as ``adjustment_flips`` does with its note);
-``robustness`` marks a failed robustness check or diagnostic, which the package's quality gate
-reads; ``next_step`` and ``why`` replace a ``write_paper`` next step, strongest flag first (the
+line for it ("" when the flag brings its own, as ``adjustment_flips`` does with its note). A flag
+is a warning and a limit on its hypothesis and fails no package gate. ``next_step`` and ``why``
+replace a ``write_paper`` next step, strongest flag first (the
 order of ``FLAGS``); ``words`` is the line of the report and of the package; ``plain`` is the line
 for a reader who has not met the flag names ("" reuses ``words``).
 
@@ -23,7 +23,6 @@ class Flag(NamedTuple):
     points: int
     words: str
     reason: str = ""
-    robustness: bool = False
     next_step: str = ""
     why: str = ""
     plain: str = ""
@@ -36,7 +35,6 @@ FLAGS: dict[WireFlag, Flag] = {
         points=1,
         words="the negative control outcome is associated with the exposure",
         reason="the negative control outcome is associated with the exposure",
-        robustness=True,
         next_step="revise_plan",
         why="the negative control outcome is associated with the exposure",
     ),
@@ -44,7 +42,6 @@ FLAGS: dict[WireFlag, Flag] = {
         points=1,
         words="a model diagnostic is bad",
         reason="a model diagnostic is bad",
-        robustness=True,
         next_step="revise_plan",
         why="a model diagnostic is bad",
     ),
@@ -62,7 +59,6 @@ FLAGS: dict[WireFlag, Flag] = {
         points=1,
         words="a robustness fork reaches a different verdict",
         reason="not robust: a robustness fork reaches a different verdict",
-        robustness=True,
         next_step="replicate",
         why="a robustness fork reaches another verdict",
         plain="another reasonable analysis reaches a different answer",
@@ -103,7 +99,5 @@ def words_of(flag: str) -> str:
     return entry.words if entry else flag
 
 
-#: Flags that say a robustness check or a diagnostic of the result failed.
-ROBUSTNESS_FLAGS = tuple(name for name, f in FLAGS.items() if f.robustness)
 #: A flag that changes a ``write_paper`` next step, strongest first, with the step and the reason.
 NEXT_STEP_FLAGS = tuple((name, f.next_step, f.why) for name, f in FLAGS.items() if f.next_step)

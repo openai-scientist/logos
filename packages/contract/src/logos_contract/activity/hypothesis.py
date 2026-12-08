@@ -141,6 +141,70 @@ class SearchStrategy(ContentPayload):
     strategy: Strategy
 
 
+class ProtocolConcept(ContentModel):
+    key: str
+    label: str
+    #: The dataset columns that measure the concept; empty when the data has none.
+    columns: list[str] = []
+    #: The English words searched for the concept.
+    terms: list[str] = []
+
+
+class ProtocolLens(ContentModel):
+    string: str
+    cell: str = ""
+    why: str = ""
+
+
+class SearchProtocol(ContentPayload):
+    """One version of the review protocol, sent when it is written and again when it is locked."""
+
+    KIND: ClassVar[str] = "search.protocol"
+    EXAMPLE: ClassVar[dict[str, Any]] = {
+        "key": "protocol",
+        "scope": "stage-03",
+        "version": 1,
+        "locked": True,
+        "question": "Does BM25 keep recall where dense retrieval drops it?",
+        "kind_of_person": "",
+        "stratum": "",
+        "comparator": "dense retrieval",
+        "exposures": [
+            {"key": "bm25", "label": "BM25", "columns": ["method"], "terms": ["sparse retrieval"]}
+        ],
+        "outcomes": [
+            {"key": "recall", "label": "Recall", "columns": ["recall_10"], "terms": ["recall"]}
+        ],
+        "inclusion": ["Empirical retrieval results"],
+        "exclusion": ["Opinion pieces"],
+        "year_min": 2015,
+        "sources": ["openalex", "arxiv"],
+        "search_strings": ["sparse retrieval recall"],
+        "lenses": [],
+        "amendment_reason": "",
+    }
+
+    version: int = Field(ge=1)
+    locked: bool = False
+    question: str = ""
+    #: The kind of person a paper must study; the only part of the population that excludes.
+    kind_of_person: str = ""
+    #: Where the researcher's own rows sit; a comment that never excludes a paper.
+    stratum: str = ""
+    comparator: str = ""
+    exposures: list[ProtocolConcept] = []
+    outcomes: list[ProtocolConcept] = []
+    inclusion: list[str] = []
+    exclusion: list[str] = []
+    year_min: int = 0
+    sources: list[str] = []
+    search_strings: list[str] = []
+    lenses: list[ProtocolLens] = []
+    amendment_reason: str = ""
+    #: Coverage references of a brief: ``{min_studies_per_cell, max_rounds}``.
+    stop_rule: dict[str, int] | None = None
+
+
 class Query(ContentModel):
     id: str
     strategy_id: str
@@ -282,6 +346,53 @@ class ScreenCriteria(ContentPayload):
     candidates: int | None = None
 
 
+class ScreenFlow(ContentPayload):
+    """The PRISMA 2020 counts of the screening so far and how well the two screeners agree, sent
+    each time screenings are stored. Every count comes from the stored records."""
+
+    KIND: ClassVar[str] = "screen.flow"
+    EXAMPLE: ClassVar[dict[str, Any]] = {
+        "key": "flow",
+        "scope": "stage-05",
+        "identified": 240,
+        "duplicates_removed": 40,
+        "screened": 180,
+        "not_screened": 20,
+        "included": 30,
+        "excluded": 150,
+        "excluded_by_reason": {"wrong_outcome": 90, "wrong_population": 60},
+        "kappa": 0.82,
+        "kappa_target": 0.8,
+        "screeners": 2,
+        "dual_screened": 36,
+        "disagreements": 4,
+    }
+
+    identified: int = 0
+    duplicates_removed: int = 0
+    screened: int = 0
+    #: Unique records code left out of the screening (the round cap or the budget).
+    not_screened: int = 0
+    included: int = 0
+    excluded: int = 0
+    excluded_by_reason: dict[str, int] = {}
+    #: Read on the title alone, as no source gave an abstract.
+    title_only: int = 0
+    #: Records whose final decision is the researcher's, against the screeners'.
+    excluded_by_researcher: int = 0
+    included_by_researcher: int = 0
+    #: Screening decisions the researcher was shown at a check and answered, reversed or not.
+    checked_by_researcher: int = 0
+    #: Cohen's kappa of the first and second screener; None when too few records had both.
+    kappa: float | None = None
+    kappa_target: float | None = None
+    #: Screeners per record: 1 in a brief, 2 in a systematic review.
+    screeners: int = 1
+    #: Records two screeners decided, and those they disagreed on (a third settled them).
+    dual_screened: int = 0
+    disagreements: int = 0
+
+
 class ScreenPoint(ContentModel):
     id: str
     relevance: float
@@ -385,6 +496,15 @@ class Card(ContentModel):
     unknown_fields: list[str] = []
     #: The abstract's own words behind each filled field.
     quotes: dict[str, list[str]] = {}
+    #: What the reading is for (cell, mechanism, rival, method, hypothesis) and why, in the
+    #: agent's words; empty when the agent gave no purpose.
+    read_for_kind: str = ""
+    read_for: str = ""
+    #: The researcher's check of the findings against the paper: ``confirmed`` or ``set_aside``
+    #: (a set-aside card is read by no cell); empty while unchecked. ``check_note`` holds their
+    #: words.
+    check: str = ""
+    check_note: str = ""
 
 
 class CardExtracted(ContentPayload):
@@ -415,11 +535,24 @@ class CardExtracted(ContentPayload):
 # -- synthesize: clusters, tensions, gaps -------------------------------------------------------
 
 
+class Lifted(ContentModel):
+    reason: str
+    note: str = ""
+
+
 class Cluster(ContentModel):
     id: str
     title: str
     claim: str = ""
     card_ids: list[str]
+    #: The cell of the evidence map (``exposure x outcome``) the cluster is; empty when it is not
+    #: one.
+    cell: str = ""
+    #: The ceiling of the cell's certainty and each downgrade that set it; ``lifted`` holds the
+    #: downgrades the researcher judged not serious, with their note.
+    certainty: str | None = None
+    certainty_reasons: list[str] = []
+    lifted: list[Lifted] = []
 
 
 class SynthesisCluster(ContentPayload):
@@ -504,6 +637,8 @@ class Gap(ContentModel):
     from_: list[str] = Field(alias="from")
     sub_question_ids: list[str] = []
     why_prioritized: str | None = None
+    #: The cell of the evidence map (``exposure x outcome``) the gap is in; empty when unknown.
+    cell: str = ""
 
 
 class SynthesisGap(ContentPayload):
@@ -630,6 +765,9 @@ class DraftedHypothesis(ContentModel):
     kept_by_reviewer: str | None = None
     evidence_support: str | None = None
     quantities: list[dict[str, Any]] = []
+    #: The cell of the evidence map (``exposure x outcome``) it tests, so a client can link it to
+    #: the gap and the cards of that cell; empty when it tests none.
+    cell: str = ""
 
 
 class HypothesisDrafted(ContentPayload):
@@ -808,6 +946,7 @@ KINDS: list[type[ContentPayload]] = [
     SubQuestionAdded,
     RiskAdded,
     TopicEvaluated,
+    SearchProtocol,
     SearchStrategy,
     SearchQuery,
     SearchSources,
@@ -815,6 +954,7 @@ KINDS: list[type[ContentPayload]] = [
     LiteratureMerged,
     LiteratureCollected,
     ScreenCriteria,
+    ScreenFlow,
     ScreenScored,
     ScreenRejected,
     ScreenKept,

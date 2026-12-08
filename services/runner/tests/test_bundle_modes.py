@@ -362,6 +362,34 @@ def test_a_bundle_whose_exposure_level_or_own_support_is_small_is_withheld(
             assert found.cause.column == "group"
 
 
+@pytest.mark.parametrize(
+    ("recorded_measured", "expected"),
+    [(True, None), (False, "small_exposure_level")],
+    ids=["measured_exposure_with_rare_tail_value", "categorical_code_with_rare_level"],
+)
+def test_a_dataset_measured_exposure_is_not_withheld_for_a_rare_tail_value(
+    tmp_path, recorded_measured, expected
+):
+    frame = survey()
+    dose = np.arange(len(frame)) % 3  # a coarse grid: 3 distinct values, one rare tail value below
+    dose[:8] = 9
+    frame["dose"] = dose
+    path, sha256 = write_csv(frame, tmp_path)
+    labels = split_labels(len(read(path)), sha256, FRACTIONS, None, read(path))
+    tail = int(((labels == EXPLORATION) & (frame["dose"] == 9).to_numpy()).sum())
+    assert 0 < tail < 5  # the rare value is a small level of the exploration rows
+    request = ask_for(
+        path,
+        sha256,
+        columns=["group", "dose", "y"],
+        exposure="dose",
+        measured=["dose"] if recorded_measured else [],
+    )
+    found = bundle(request, path, Recording({"estimate": ESTIMATE}))
+    assert (found.cause.rule if found.cause else None) == expected
+    assert found.status == ("done" if expected is None else "not_computed")
+
+
 def test_a_bundle_over_a_table_with_a_unit_column_releases_the_count_of_units_and_no_row(dataset):
     path, sha256, _ = dataset
     frame = read(path)

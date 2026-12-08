@@ -21,7 +21,7 @@ from logos_contract.artifacts import (
 )
 from logos_contract.handoff import AnalysisPlan, DatasetSnapshot, Lock
 from logos_engine import RunContext, StepError, research_ledger
-from logos_engine.harness import Workspace, add_signal
+from logos_engine.harness import Workspace, add_signal, load_views
 from pydantic import ValidationError
 
 from logos_execution import branches, names, programs, rewrite, run_record, search
@@ -29,7 +29,7 @@ from logos_execution.data import lockcheck
 from logos_execution.data.dryrun import dry_run
 from logos_execution.data.missingness import FLAG
 from logos_execution.data.rehearsal import rehearse
-from logos_execution.data.tables import part_rows, primary_source
+from logos_execution.data.tables import locked_rows, primary_source
 from logos_execution.table_one import describe_exposure_groups
 from logos_execution.workspace import (
     LIMIT_FIELDS,
@@ -123,7 +123,9 @@ def prelude_inputs(ctx: RunContext, ws: Workspace) -> None:
     put(ws, "row_mode", row_mode)
     if lock is not None:
         put(ws, "lock", lock.model_dump(mode="json"))
-    research_ledger.seed(ws, plan.ledger)
+    research_ledger.seed(
+        ws, plan.ledger, asked=research_ledger.asked_of(load_views(ctx), "execution")
+    )
     sent = {i.ref.sha256 for i in ctx.inputs if i.ref.schema_id == names.DATASET_FILE}
     put(
         ws,
@@ -205,7 +207,6 @@ def prelude_dry_runs(ctx: RunContext, ws: Workspace) -> None:
         _skip(ws, "dry_runs", reason)
         return
     plan, found, limits = plan_of(ws), held(ctx, ws), limits_of(ws)
-    keep = part_rows(found.labels, names.CONFIRMATION)
     cards_of(ctx, ws)
     runs: dict[str, Any] = {}
     ran: dict[str, Any] = {}
@@ -224,7 +225,7 @@ def prelude_dry_runs(ctx: RunContext, ws: Workspace) -> None:
             program,
             card,
             found.primary,
-            keep,
+            locked_rows(found.labels, program),
             programs.seed_of(ws, slot),
             limits.min_cell,
             planned,
