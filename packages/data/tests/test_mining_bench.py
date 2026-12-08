@@ -1,12 +1,14 @@
-"""``uv run --package logos-eval python -m logos_eval.mining``: the mining methods of the data core
-against naive baselines (k-means as it comes, the Kaiser rule, uncorrected Fisher tests) on
-planted and null tables, 20 of each per method: detections, false alarms and false items."""
+"""The mining methods of the data core against naive baselines (k-means as it comes, the Kaiser
+rule, uncorrected Fisher tests) on planted and null tables, 20 of each per method: detections,
+false alarms and false items. ``-s`` prints the table."""
 
 import json
 import time
 
 import numpy as np
 import pandas as pd
+import pytest
+
 from logos_data.mining import MiningParams, clusters, components, rules, subgroups
 
 P = MiningParams(nulls=19, resamples=10, sample=1000)
@@ -125,6 +127,12 @@ def sub(s, planted):
     return int(r["found"] > 0), int(len(raw) > 0), r["found"], len(raw)
 
 
-for name, f in [("clusters", clus), ("components", comp), ("rules", rul), ("subgroups", sub)]:
-    tally(name, f)
-print(json.dumps(out, indent=1))
+@pytest.mark.slow
+def test_mining_finds_what_was_planted_and_alarms_less_than_naive_baselines():
+    for name, f in [("clusters", clus), ("components", comp), ("rules", rul), ("subgroups", sub)]:
+        tally(name, f)
+    print(json.dumps(out, indent=1))
+    for name, got in out.items():
+        assert got["detected"] >= 19, (name, got)
+        assert got["false_alarms"] < got["baseline_false_alarms"], (name, got)
+        assert got["false_items_ours"] < got["false_items_baseline"], (name, got)
