@@ -99,6 +99,8 @@ def _digest(seal: Seal, part: PartName) -> str:
 
 def _positions(seal: Seal, part: PartName, frame: pd.DataFrame | None) -> tuple[int, ...]:
     """The row positions of ``part``, checked against the seal's digest."""
+    if frame is None and seal.strata is not None:
+        raise ValueError("a stratified seal is rebuilt from the table it sealed: give the table")
     table = frame if frame is not None else pd.DataFrame(index=range(seal.rows))
     confirm = seal_mask(table, seal)
     chosen = np.flatnonzero(confirm if part == "confirmation" else ~confirm)

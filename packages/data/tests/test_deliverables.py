@@ -78,7 +78,7 @@ def _run(made: dict) -> dict:
 
 
 STEPS = [
-    _step("s1", "to_missing", ["pdays"], {"values": [999]}),
+    _step("s1", "to_missing", ["pdays"], {"values": [999], "reason": "not_applicable"}),
     _step("s2", "drop_duplicates", ["age", "job", "duration", "campaign"], {}),
 ]
 FOLDS = [
@@ -157,8 +157,8 @@ def test_cards_carry_every_field_or_say_why_not(tmp_path):
 
 def test_two_revisions_are_compared_in_four_answers_without_the_outcome(tmp_path):
     parent = table_from_bytes(build_intake(_raw(), "bank.csv").table_bytes())
-    a = [_step("s1", "to_missing", ["campaign"], {"values": [1]})]
-    b = [_step("s4", "to_missing", ["campaign"], {"values": [1, 2]}), STEPS[1]]
+    a = [_step("s1", "to_missing", ["campaign"], {"values": [1], "reason": "unknown"})]
+    b = [_step("s4", "to_missing", ["campaign"], {"values": [1, 2], "reason": "unknown"}), STEPS[1]]
     made = compare.compare(parent, "y", a, b, min_cell=5)
     what = made["what"]
     assert [s["step"] for s in what["added"]] == ["s2"] and not what["removed"]

@@ -63,22 +63,23 @@ def test_confident_learning_finds_most_flipped_labels_on_the_exploration_rows(tm
 
 def test_a_part_opened_by_one_project_is_spent_for_every_project_on_the_same_file(tmp_path):
     ledger = MemoryPartLedger()
+    frame = bank_like()  # a stratified seal is rebuilt from the table it sealed
     (tmp_path / "a").mkdir()
     (tmp_path / "b").mkdir()
     record_a, _ = checked_bank(tmp_path / "a", name="bank.csv")
     record_b, _ = checked_bank(tmp_path / "b", name="copy-of-bank.csv")
     seal_a, seal_b = next(iter(record_a.items(Seal))), next(iter(record_b.items(Seal)))
-    seal_parts(ledger, seal_a, "project-a")
-    seal_parts(ledger, seal_b, "project-b")
-    assert not spent(ledger, seal_a)
-    open_part(ledger, seal_b, "project-b", "confirmation")
-    seen_by_a = {v.part: v for v in part_views(ledger, seal_a, "project-a")}
+    seal_parts(ledger, seal_a, "project-a", frame=frame)
+    seal_parts(ledger, seal_b, "project-b", frame=frame)
+    assert not spent(ledger, seal_a, frame=frame)
+    open_part(ledger, seal_b, "project-b", "confirmation", frame=frame)
+    seen_by_a = {v.part: v for v in part_views(ledger, seal_a, "project-a", frame=frame)}
     assert seen_by_a["confirmation"].state == "opened"
     assert seen_by_a["confirmation"].opened_by_projects == 1
     assert not seen_by_a["confirmation"].opened_here
     assert seen_by_a["confirmation"].projects_sharing == 2
     assert seen_by_a["exploration"].state == "sealed"
-    assert spent(ledger, seal_a)
+    assert spent(ledger, seal_a, frame=frame)
 
 
 def test_the_coverage_card_gives_every_kind_of_error_one_of_three_states(tmp_path):
@@ -99,6 +100,7 @@ def test_the_coverage_card_gives_every_kind_of_error_one_of_three_states(tmp_pat
 
 def test_opening_one_split_spends_the_rows_it_shares_with_another_split_of_the_file(tmp_path):
     ledger = MemoryPartLedger()
+    frame = bank_like()  # a stratified seal is rebuilt from the table it sealed
     (tmp_path / "a").mkdir()
     (tmp_path / "b").mkdir()
     record_a, _ = checked_bank(tmp_path / "a")  # the last 20% of the rows kept aside
@@ -109,14 +111,14 @@ def test_opening_one_split_spends_the_rows_it_shares_with_another_split_of_the_f
     seal_a, seal_b = next(iter(record_a.items(Seal))), next(iter(record_b.items(Seal)))
     assert seal_a.raw_sha256 == seal_b.raw_sha256
     assert seal_a.confirmation_digest != seal_b.confirmation_digest
-    seal_parts(ledger, seal_a, "project-a")
-    seal_parts(ledger, seal_b, "project-b")
-    open_part(ledger, seal_a, "project-a", "confirmation")
+    seal_parts(ledger, seal_a, "project-a", frame=frame)
+    seal_parts(ledger, seal_b, "project-b", frame=frame)
+    open_part(ledger, seal_a, "project-a", "confirmation", frame=frame)
     # the last 20% are part of B's last 30%: those rows, and only those, are spent for B
-    seen_by_b = {v.part: v for v in part_views(ledger, seal_b, "project-b")}
+    seen_by_b = {v.part: v for v in part_views(ledger, seal_b, "project-b", frame=frame)}
     assert seen_by_b["confirmation"].state == "opened"
     assert not seen_by_b["confirmation"].opened_here
     assert seen_by_b["confirmation"].rows_opened == seal_a.confirmation_rows
     assert seal_a.confirmation_rows < seal_b.confirmation_rows
     assert seen_by_b["exploration"].state == "sealed"
-    assert spent(ledger, seal_b)
+    assert spent(ledger, seal_b, frame=frame)
