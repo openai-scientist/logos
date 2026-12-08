@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import csv
 import hashlib
 import json
+import math
 import os
+import random
 import subprocess
 import time
 import traceback
@@ -12,11 +15,20 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
+from sklearn.metrics import cohen_kappa_score
 
 from logos_eval.s1 import clean as clean_part
 from logos_eval.s1 import planted
 from logos_eval.s1.adapters import ADAPTERS, Adapter, prepare
-from logos_eval.s1.key import ROOT, BenchError, dataset_paths, file_problems, load_answers
+from logos_eval.s1.key import (
+    P60_ANSWERS,
+    P60_DIR,
+    ROOT,
+    BenchError,
+    dataset_paths,
+    file_problems,
+    load_answers,
+)
 from logos_eval.s1.score import score
 
 
@@ -230,8 +242,14 @@ def unmatched_line(rows: list[dict[str, Any]]) -> str:
 def criteria(rows: list[dict[str, Any]], baseline: list[dict[str, Any]]) -> list[str]:
     """The pass criteria of S1 beside the counts of one system, on its worst repeat."""
 
+    p60 = rows[0].get("tier") == "p60"
+    unmeasured = "chưa đo" if p60 else "not measured"
+
     def line(text: str, passed: bool | None) -> str:
-        return f"- {text}: {'not measured' if passed is None else 'pass' if passed else 'FAIL'}"
+        return f"- {text}: {unmeasured if passed is None else 'pass' if passed else 'FAIL'}"
+
+    def interval(k: int, n: int) -> str:
+        return f", {wilson(k, n)}" if p60 and n else ""
 
     found, total, broken, forbidden, alarms, clean = worst(rows)
     runs = len(by_repeat(rows))
@@ -239,12 +257,16 @@ def criteria(rows: list[dict[str, Any]], baseline: list[dict[str, Any]]) -> list
         f"Each score is the worst of {runs} run(s).",
         "",
         line(
-            f"must_find {found} of {total} (needs at least {MUST_FIND_BAR:.0%})",
+            f"must_find {found} of {total}{interval(found, total)} "
+            f"(needs at least {MUST_FIND_BAR:.0%})",
             found >= MUST_FIND_BAR * total,
         ),
-        line(f"must_not broken {broken} of {forbidden} (needs 0)", broken == 0),
         line(
-            f"clean datasets with a false alarm {alarms} of {clean} "
+            f"must_not broken {broken} of {forbidden}{interval(broken, forbidden)} (needs 0)",
+            broken == 0,
+        ),
+        line(
+            f"clean datasets with a false alarm {alarms} of {clean}{interval(alarms, clean)} "
             f"(needs at most {FALSE_ALARM_BAR:.0%})",
             alarms <= FALSE_ALARM_BAR * clean if clean else None,
         ),
@@ -304,18 +326,24 @@ def render_repeat(
         ),
         f"- model: {model_line(every)}",
         "",
-        "| dataset | must_find | should_find | must_not broken | false alarms | seconds |",
-        "| --- | --- | --- | --- | --- | --- |",
+        *table_head(head["tier"]),
     ]
-    for r in rows:
+    p60 = head["tier"] == "p60"
+    for r in [r for r in rows if not (p60 and r.get("clean"))]:
         must, should, never = r["must_find"], r["should_find"], r["must_not"]
         broken = broken_count(r)
         alarms = "no clean data" if r["false_alarms"] is None else r["false_alarms"]
-        lines.append(
+        counted = (
             f"| {r['dataset']}{' (crashed)' if r['error'] else ''} "
             f"| {must['found']} of {must['total']} | {should['found']} of {should['total']} "
-            f"| {broken} of {never['total']} | {alarms} | {r['seconds']} |"
+            f"| {broken} of {never['total']} "
         )
+        if p60:
+            lines.append(f"{counted}| {spent_cells(r)} | {r['seconds']} |")
+        else:
+            lines.append(f"{counted}| {alarms} | {r['seconds']} |")
+    if p60:
+        lines += ["", *topic_lines(rows)]
     lines += ["", "Pass criteria:", "", *criteria(every, baseline or [])]
     lines += ["", cost_line(every), "", unmatched_line(every)]
     notes = []
@@ -330,6 +358,125 @@ def render_repeat(
             if ids:
                 notes.append(f"- {r['dataset']}: {label}: {', '.join(ids)}")
     return "\n".join(lines + ([""] + notes if notes else [])) + "\n"
+
+
+def wilson(k: int, n: int) -> str:
+    """The 95% Wilson interval of k out of n."""
+    z = 1.959963984540054
+    share, bottom = k / n, 1 + z * z / n
+    middle = (share + z * z / (2 * n)) / bottom
+    half = z * math.sqrt(share * (1 - share) / n + z * z / (4 * n * n)) / bottom
+    return f"95% Wilson {max(0.0, middle - half):.1%} to {min(1.0, middle + half):.1%}"
+
+
+def table_head(tier: str) -> list[str]:
+    if tier != "p60":
+        return [
+            "| dataset | must_find | should_find | must_not broken | false alarms | seconds |",
+            "| --- | --- | --- | --- | --- | --- |",
+        ]
+    return [
+        "| topic | must_find | should_find | must_not broken | money | input tokens "
+        "| output tokens | seconds |",
+        "| --- | --- | --- | --- | --- | --- | --- | --- |",
+    ]
+
+
+def spent_cells(row: dict[str, Any]) -> str:
+    """Money and tokens of one case. A system with no model spent none."""
+    run = row.get("run") or {}
+    if row["system"] in MODEL_LINE:
+        money = "$0"
+    else:
+        money = "not priced" if run.get("usd") is None else f"${run['usd']:.4f}"
+    return f"{money} | {run.get('input_tokens', 0)} | {run.get('output_tokens', 0)}"
+
+
+def topic_lines(rows: list[dict[str, Any]]) -> list[str]:
+    """Topics passed, and the false alarms on the clean tables, of one repeat."""
+    topics = [r for r in rows if not r.get("clean")]
+    passed = sum(
+        1
+        for r in topics
+        if not r["error"] and not r["must_find"]["missed"] and not r["must_not"]["broken"]
+    )
+    alarms, clean = alarmed(rows)
+    found = sum(r["false_alarms"] or 0 for r in rows if r.get("clean"))
+    return [
+        f"Topics with every must_find and no must_not broken: {passed} of {len(topics)}, "
+        f"{wilson(passed, len(topics))}. A crashed case fails.",
+        f"False alarms on clean data: {found} findings, {alarms} of {clean} clean tables."
+        if clean
+        else "False alarms on clean data: chưa đo.",
+    ]
+
+
+def explanation_of(row: dict[str, Any]) -> str:
+    """What the system wrote about one case, in its own words: its answer, then its findings."""
+    run = row.get("run") or {}
+    findings = [
+        f"- {f['kind']} {', '.join(map(str, f.get('columns') or []))}: "
+        f"{json.dumps(f.get('numbers') or {}, ensure_ascii=False)}"
+        for f in run.get("reported") or []
+    ]
+    return "\n\n".join(p for p in (run.get("explanation"), "\n".join(findings)) if p)
+
+
+def write_blind(out: Path) -> str:
+    """The sheet two people grade from 1 to 5: the first repeat of every system and case, no
+    system named, in a shuffled order. ``blind.csv`` is filled in, one copy per person;
+    ``blind.key.json`` says what each entry was and stays with whoever runs the bench."""
+    rows = read_rows(out / "results.jsonl")
+    cases = [r for r in rows if r.get("repeat", 1) == 1 and not r.get("clean") and r.get("run")]
+    if not cases:
+        raise BenchError(f"{out / 'results.jsonl'}: no run with anything to grade")
+    cases.sort(key=lambda r: (r["dataset"], r["system"]))
+    random.Random(60).shuffle(cases)
+    sheet = [
+        "# Phiếu chấm lời giải thích",
+        "",
+        "Chấm mỗi mục từ 1 (sai hoặc vô dụng) đến 5 (đúng, rõ, dùng được) trong `blind.csv`.",
+    ]
+    named = {}
+    for number, row in enumerate(cases, 1):
+        entry = f"E{number:03d}"
+        named[entry] = {"system": row["system"], "dataset": row["dataset"]}
+        said = explanation_of(row) or "(không có gì)"
+        if row["error"]:
+            said = "(ca này hỏng, không có kết quả)"
+        sheet += ["", f"## {entry}, đề {row['dataset']}", "", said]
+    (out / "blind.md").write_text("\n".join(sheet) + "\n", encoding="utf-8")
+    template = "id,score\n" + "".join(f"{entry},\n" for entry in named)
+    (out / "blind.csv").write_text(template, encoding="utf-8")
+    (out / "blind.key.json").write_text(json.dumps(named, indent=1), encoding="utf-8")
+    return f"{len(named)} entries to grade in {out / 'blind.md'}; scores in {out / 'blind.csv'}"
+
+
+def read_scores(path: Path) -> dict[str, int]:
+    with path.open(encoding="utf-8-sig", newline="") as source:
+        rows = list(csv.DictReader(source))
+    scores = {}
+    for row in rows:
+        score_text = (row.get("score") or "").strip()
+        if score_text not in ("1", "2", "3", "4", "5"):
+            raise BenchError(f"{path}: {row.get('id')} has score {score_text!r}, not 1 to 5")
+        scores[row["id"]] = int(score_text)
+    return scores
+
+
+def kappa(first: Path, second: Path) -> str:
+    """Cohen's kappa of two filled grading sheets, plain and with quadratic weights."""
+    a, b = read_scores(first), read_scores(second)
+    if not a or a.keys() != b.keys():
+        raise BenchError("the two sheets do not score the same entries")
+    x, y = [a[k] for k in a], [b[k] for k in a]
+    grades = [1, 2, 3, 4, 5]
+    plain_kappa = cohen_kappa_score(x, y, labels=grades)
+    weighted = cohen_kappa_score(x, y, labels=grades, weights="quadratic")
+    return (
+        f"Cohen's kappa over {len(x)} entries: {plain_kappa:.3f}; "
+        f"with quadratic weights {weighted:.3f}"
+    )
 
 
 def read_rows(results: Path) -> list[dict[str, Any]]:
@@ -351,7 +498,7 @@ def write_report(out: Path) -> str:
     return text
 
 
-TIERS = ("mvp", "planted")
+TIERS = ("mvp", "planted", "p60")
 
 
 def frozen_part(tier: str, raw: Path) -> tuple[dict[str, Any], dict[str, str]]:
@@ -359,11 +506,17 @@ def frozen_part(tier: str, raw: Path) -> tuple[dict[str, Any], dict[str, str]]:
     if tier == "planted":
         datasets, found = planted.write(raw)
         return {"tier": tier, "datasets": datasets}, {"answers_sha256": found}
-    answers, answers_hash = load_answers()
+    if tier == "p60":
+        answers, answers_hash = load_answers(P60_DIR, P60_ANSWERS)
+    else:
+        answers, answers_hash = load_answers()
     if problems := file_problems(answers, raw):
         raise BenchError("\n".join(["data differs from the key (run `fetch`):", *problems]))
     # the clean datasets are a part of their own, beside the frozen key and hashed apart
     added, clean_hash = clean_part.write(raw)
+    if tier == "p60":  # a clean table is asked as a topic is
+        topic = {"title": "Dự đoán y", "design": "5-fold cross-validation"}
+        added = {name: {**spec, **topic} for name, spec in added.items()}
     answers = {**answers, "datasets": {**answers["datasets"], **added}}
     return answers, {"answers_sha256": answers_hash, "clean_sha256": clean_hash}
 

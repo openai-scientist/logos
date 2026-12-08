@@ -17,7 +17,7 @@ from agents.sandbox.capabilities import Shell, ShellToolSet
 from agents.sandbox.capabilities.tools import ExecCommandTool
 from agents.sandbox.entries import File
 
-from logos_eval.s1 import mapping, person, tables
+from logos_eval.s1 import api, mapping, person, tables
 from logos_eval.s1.key import BenchError
 from logos_eval.s1.meter import AdapterError, Meter
 
@@ -64,8 +64,15 @@ What the researcher knows, quoted from the documentation:
 {facts}"""
 
 
-def task_text(dataset: str, files: dict[str, Path], documents: dict[str, str]) -> str:
-    return TASK.format(
+def task_text(
+    dataset: str,
+    files: dict[str, Path],
+    documents: dict[str, str],
+    topic: tuple[str, str] | None = None,
+) -> str:
+    """The task; a research ``topic`` (title, design) is told first, as the platform is told."""
+    head = "" if topic is None else api.TOPIC.format(title=topic[0], design=topic[1])
+    return head + TASK.format(
         files="\n".join(f"- {tables.table_name(f)} -> {f}" for f in files),
         documents=", ".join(documents) or "none",
         facts=person.facts(dataset) or "- nothing",
@@ -188,6 +195,7 @@ def run_dataset(
     model: Any = None,
     sandbox: SandboxRunConfig | None = None,
     meter: Meter | None = None,
+    topic: tuple[str, str] | None = None,
 ) -> dict[str, Any]:
     """The report of the plain agent on one dataset. With a ``model`` given and no ``sandbox``
     the agent has no code to run (a test of what goes in and comes out)."""
@@ -218,7 +226,7 @@ def run_dataset(
         async with asyncio.timeout(timeout):
             return await _stream(
                 agent,
-                task_text(dataset, files, documents),
+                task_text(dataset, files, documents, topic),
                 config,
                 TURNS_PER_FILE * len(files),
                 meter,
