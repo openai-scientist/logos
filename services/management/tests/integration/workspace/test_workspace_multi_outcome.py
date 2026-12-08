@@ -150,6 +150,10 @@ async def test_a_step_on_the_second_outcome_is_built_published_and_rebuilt_with_
         version = await db.get(DatasetVersion, UUID(made["id"]))
         assert version.output_sha256 == revision["output_sha256"]
         assert version.source_details["outcomes"] == ["y", "y2"]
+        # the research contract the next stages read is frozen with the version
+        contract = version.source_details["research_contract"]
+        assert contract["schema_version"] == "1.3" and contract["outcome"] == "y"
+        assert {"constraints", "candidate_questions", "limitations", "dictionary"} <= set(contract)
         stored = b"".join([c async for c in harness.app.state.file_store.open(version.storage_key)])
     assert str(table_from_bytes(stored)["y2"].dtype) in ("object", "string")
 

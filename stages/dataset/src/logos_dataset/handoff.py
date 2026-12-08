@@ -416,7 +416,30 @@ def _data_checks(ws: Workspace) -> list[dict]:
         }
         for f in (ws.get("leakage") or {}).get("flags", [])
     ]
+    # a column the data Workspace forbids (known only after the outcome) is a leakage flag here,
+    # the one the hypothesis stage reads: the Workspace's decision, not this stage's guess
+    flagged = {c for item in listed if item["kind"] == "leakage_flag" for c in item["columns"]}
+    listed += [
+        {
+            "id": f"leakage:{column}",
+            "kind": "leakage_flag",
+            "columns": [column],
+            "flag": "forbidden_by_data_workspace",
+            "rule": c.get("rule"),
+        }
+        for c in research_contract(ws).get("constraints") or []
+        if c.get("kind") == "forbidden_column"
+        for column in c.get("columns") or []
+        if column not in flagged
+    ]
     return listed
+
+
+def research_contract(ws: Workspace) -> dict[str, Any]:
+    """The research contract of the data Workspace version this run reads, when it was published
+    from one (``params["dataset"]["research_contract"]``); empty otherwise."""
+    params = getattr(getattr(ws, "ctx", None), "params", None) or {}
+    return dict((params.get("dataset") or {}).get("research_contract") or {})
 
 
 def _verdict_of(
@@ -771,6 +794,7 @@ def build_snapshot(ws: Workspace) -> DatasetSnapshot:
         "decisions": [r.model_dump(mode="json") for r in records],
         "researcher_answers": [a.model_dump(mode="json") for a in researcher_answers(ws)],
         "review_points": list(ws.get(STAGE_REVIEW_POINTS) or []),
+        "research_contract": research_contract(ws),
     }
     if failed := _audit_gaps(ws):
         snapshot["dataset_review"] = {"review_complete": False, "gaps": failed}

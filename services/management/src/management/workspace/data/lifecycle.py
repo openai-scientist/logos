@@ -702,9 +702,11 @@ async def publish(
     assessment: Assessment,
     user_id: UUID,
     request_id: str | None,
+    contract: dict[str, Any] | None = None,
 ) -> DatasetVersion:
     """Record a published version of ``revision`` (its assessment has no error), supersede the
-    older published versions of its line and tell the Workspaces on them."""
+    older published versions of its line and tell the Workspaces on them. ``contract``: the
+    research contract the next stages read (``service.research_contract``), frozen with it."""
     parent = await db.get(DatasetVersion, revision.opened_from_version_id)
     # the row lock numbers the versions: two Workspaces may publish into one dataset at once
     dataset = await db.get(Dataset, parent.dataset_id, with_for_update=True)
@@ -753,6 +755,7 @@ async def publish(
                 "workspace_id": str(workspace.id),
                 "revision": revision.number,
                 "recipe_object_id": revision.object_id,
+                **({"research_contract": contract} if contract else {}),
             },
             recipe_sha256=recipe_sha256(recipe),
             output_sha256=assessment.output_sha256,

@@ -255,6 +255,14 @@ class DatasetSnapshot(HandoffObject):
     dataset_review: DatasetReviewStatus | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    #: The research contract of a version published from a data Workspace, as it was frozen at
+    #: publication: its outcome, constraints (forbidden columns, fits in fold, the split), the
+    #: readiness, the candidate questions, the limitations, the data context and the column
+    #: dictionary. The Workspace states facts; the hypothesis stage reads them and decides. Left
+    #: out when empty, so a snapshot saved before it existed keeps the hash its lock pinned.
+    research_contract: dict[str, Any] = Field(
+        default_factory=dict, exclude_if=lambda value: not value
+    )
     #: Marked columns whose mark nobody confirmed or denied: code's mark stands as an assumption.
     #: Left out when empty, for the same reason.
     sensitive_assumed: list[str] = Field(default_factory=list, exclude_if=lambda value: not value)

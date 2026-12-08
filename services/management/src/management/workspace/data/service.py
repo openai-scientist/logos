@@ -807,6 +807,35 @@ def handoff(record: WorkspaceRecord) -> dict[str, Any]:
     return handoff_core.handoff(cleaning(record), gated=True, purpose=_purpose(record))
 
 
+def research_contract(record: WorkspaceRecord) -> dict[str, Any]:
+    """What a published version hands the next stages, frozen with it: the handoff document of
+    the data core (outcome, constraints, split, readiness, verification, timing questions,
+    candidate questions, limitations), the data context and the column dictionary. Facts only:
+    what they mean for a hypothesis is the hypothesis stage's to judge."""
+    work = cleaning(record)
+    context = context_of(record)
+    return {
+        **handoff_core.handoff(work, gated=False, purpose=_purpose(record)),
+        "context": None
+        if context is None
+        else {
+            "domain": context.domain,
+            "certainty": context.certainty,
+            "datasheet": context.datasheet,
+        },
+        "dictionary": [
+            {
+                "column": m.column,
+                "meaning": m.meaning,
+                "unit": m.unit,
+                "role": m.role,
+                "sourced": m.sourced,
+            }
+            for m in meanings(work)
+        ],  # fmt: skip
+    }
+
+
 def _purpose(record: WorkspaceRecord) -> str:
     """The Workspace's purpose, which sets the conditions of the readiness (predict or test when
     it was opened with none)."""

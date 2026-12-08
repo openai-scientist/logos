@@ -610,6 +610,10 @@ async def publish_revision(
         request, db, principal, project_id, workspace_id, number, rebuild=True
     )
     await db.commit()
+    contract = None
+    if not assessment.errors:
+        # the facts the next stages read, frozen with the version it publishes
+        contract = await _run(request, workspace, principal, service.research_contract)
     if assessment.errors:
         return error_response(
             409,
@@ -631,6 +635,7 @@ async def publish_revision(
             assessment,
             principal.user.id,
             getattr(request.state, "request_id", None),
+            contract=contract,
         )
         if restatement:
             await append_record(
