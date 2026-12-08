@@ -101,6 +101,12 @@ async def test_the_options_of_a_finding_reach_the_model_side_by_side(harness: Ha
         script(harness, w, [
             [function_call("data_findings", {}, call_id="list")],
             [function_call("data_treatment_options", {"finding_id": code["id"]}, call_id="opt")],
+            [function_call("data_classify_finding", {"items": [
+                {"finding_id": code["id"], "status": "error", "reason": "999 is a code",
+                 "evidence_json": json.dumps([{"ref": "column:pdays"}])},
+                {"finding_id": code["id"], "status": "signal", "reason": "no evidence",
+                 "evidence_json": "[]"},
+            ]}, call_id="classify")],
             [assistant_message("weighed")],
         ])  # fmt: skip
         await turn(harness, client, w.s, w.ws["id"], w.session["id"])
@@ -109,6 +115,9 @@ async def test_the_options_of_a_finding_reach_the_model_side_by_side(harness: Ha
         options = json.loads(sent(w.s.model, "opt"))
         assert set(options["options"]) == {"keep", "to_missing"}
         assert options["change"]["keep"]["count"] == 0
+        classified = json.loads(sent(w.s.model, "classify"))
+        assert classified["classified"] == {"n": 1} and classified["error"] == {"n": 1}
+        assert classified["refused"] == {"n": 1} and "evidence" in classified["why_refused"][0]
         made_missing = options["columns"]["to_missing"]["pdays"]["missing"]
         assert made_missing == options["change"]["to_missing"]["missing"] > 0
 

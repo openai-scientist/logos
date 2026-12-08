@@ -140,6 +140,15 @@ class MeaningItem(BaseModel):
     quote: str = ""
 
 
+class ClassifyItem(BaseModel):
+    """One finding of ``data_classify_finding`` with its class, reason and evidence."""
+
+    finding_id: str
+    status: Literal["error", "signal", "unknown"]
+    reason: str
+    evidence_json: str
+
+
 class ExtractItem(BaseModel):
     """One thing a source document says, for ``data_extract_from_document``."""
 
@@ -637,32 +646,62 @@ def agent_toolkit(context) -> list[ToolSpec]:
         reads_outcome=False,
         changes_data=False,
         decision=False,
-        words=["classified", "status", "error", "signal", "unknown"],
-        title="Phân loại phát hiện {finding_id}: {status}",
+        words=["classified", "refused", "why_refused", "error", "signal", "unknown"],
+        title="Phân loại các phát hiện",
     )
-    async def data_classify_finding(
-        finding_id: str,
-        status: Literal["error", "signal", "unknown"],
-        reason: str,
-        evidence_json: str,
-    ) -> Result:
-        """Classify a finding of the checks yourself, from its evidence: error (the data is
-        wrong here and a step must answer it), signal (it is real: keep it), unknown (the evidence
-        leaves it open: it stays, goes into the multiverse and the limitations). Evidence as for
-        data_confirm_role: a finding id, column:<name>, a document's sha256 with a word-for-word
-        quote, a run id of yours, or answer:<call_id> of the researcher. The researcher may
-        correct it; you never need their confirmation for a technical classification."""
-        evidence = await evidenced(evidence_json)
-        if not reason.strip():
-            raise Refused("a classification needs its reason")
-        made = await run(lambda r: service.classify(r, finding_id, status, reason, by))
-        await note(
-            "finding.classified", f"Agent phân loại {made['kind']}: {status}; bạn có thể sửa.",
-            finding=made["id"], status=status, evidence=evidence, reason=reason, by=by,
-        )  # fmt: skip
+    async def data_classify_finding(items: list[ClassifyItem]) -> Result:
+        """Classify findings of the checks yourself, many in one call, each from its evidence:
+        error (the data is wrong here and a step must answer it), signal (it is real: keep it),
+        unknown (the evidence leaves it open: it stays, goes into the multiverse and the
+        limitations). Evidence as for data_confirm_role: a finding id, column:<name>, a
+        document's sha256 with a word-for-word quote, a run id of yours, or answer:<call_id> of
+        the researcher. An item without evidence or reason is refused alone. The researcher may
+        correct any; you never need their confirmation for a technical classification."""
+        if not items:
+            raise Refused("give at least one item")
+        checked: list[tuple[ClassifyItem, list[dict[str, Any]] | str]] = []
+        for item in items:
+            try:
+                if not item.reason.strip():
+                    raise Refused("a classification needs its reason")
+                checked.append((item, await evidenced(item.evidence_json)))
+            except Refused as refused:
+                checked.append((item, refused.reason))
+
+        def classify_all(r) -> list[tuple[ClassifyItem, Any]]:
+            out: list[tuple[ClassifyItem, Any]] = []
+            for item, evidence in checked:
+                if isinstance(evidence, str):
+                    out.append((item, evidence))
+                    continue
+                try:
+                    made = service.classify(r, item.finding_id, item.status, item.reason, by)
+                    out.append((item, (made, evidence)))
+                except KNOWN as error:
+                    out.append((item, str(error)))
+            return out
+
+        done = await run(classify_all)
+        refused = [f"{item.finding_id}: {got}" for item, got in done if isinstance(got, str)]
+        counts: dict[str, Any] = {"classified": {"n": len(done) - len(refused)}}
+        for item, got in done:
+            if isinstance(got, str):
+                continue
+            made, evidence = got
+            counts.setdefault(item.status, {"n": 0})["n"] += 1
+            await note(
+                "finding.classified",
+                f"Agent phân loại {made['kind']}: {item.status}; bạn có thể sửa.",
+                finding=made["id"], status=item.status, evidence=evidence, reason=item.reason,
+                by=by,
+            )  # fmt: skip
+        if refused:
+            counts["refused"] = {"n": len(refused)}
+            counts["why_refused"] = refused
         return Result(
-            {"classified": {"n": 1}, "status": {"n": 1, "label": status}},
-            refs=[ref("finding", made["id"])],
+            counts,
+            refs=[ref("finding", got[0]["id"]) for _, got in done if not isinstance(got, str)],
+            words=refused,
         )
 
     @tool(
