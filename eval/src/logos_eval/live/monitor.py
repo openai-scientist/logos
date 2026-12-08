@@ -88,6 +88,7 @@ class Monitor:
         self._seen: set[tuple[str, Any]] = set()
         self._phases: dict[str, str] = {}
         self._tools: dict[str, float] = {}
+        self.tool_seconds: dict[str, list[float]] = {}
         self._said: dict[str, str] = {}  # call id -> "title (why)" of a call that started
         self.runs_held = 0  # Run that ran and had its output held back, in whole or in part
         self.retries = 0  # runs made right after a held-back one
@@ -177,10 +178,12 @@ class Monitor:
             self.line(f"{what} bắt đầu")
             return
         what = self._said.pop(call, what)
-        if kind == "tool.finished" and payload.get("execution_status") is not None:
-            self.line(_ended(what, payload), self._seconds(call, payload))
-            return
         seconds = self._seconds(call, payload)
+        if seconds is not None:
+            self.tool_seconds.setdefault(name, []).append(seconds)
+        if payload.get("execution_status") is not None:
+            self.line(_ended(what, payload), seconds)
+            return
         if payload.get("status") == "withheld":
             self.line(f"{what} chạy xong, kết quả bị giữ lại", seconds)
             return
@@ -271,6 +274,14 @@ class Monitor:
             f"Tiếp tục: {self.meter.extra.get('continues', 0)} lần · chi phí: "
             f"{self.meter.extra.get('continue_tokens', 0)} token, "
             f"{self.meter.extra.get('continue_usd', 0.0):.4f} USD",
+            "Thời gian tool (số lần, tổng, lâu nhất): "
+            + (
+                "; ".join(
+                    f"{name} {len(took)}×, {sum(took):.2f}s, {max(took):.2f}s"
+                    for name, took in sorted(self.tool_seconds.items())
+                )
+                or "-"
+            ),
         ]
         text = "\n".join(rows)
         self.out(text)
