@@ -204,6 +204,7 @@ class Live(api.Platform):
                 await self._continue(workspace, session, dataset)
         except Exception as error:  # the message may quote data: only its type is shown
             return self.monitor.check(f"lượt {number} chạy xong", False, type(error).__name__)
+        await self.decide_items(workspace)
         done = self.meter.turns[-1].done
         used = self.meter.tokens["input"] + self.meter.tokens["output"] - before
         self.monitor.line(f"lượt {number} kết thúc", done)
@@ -212,6 +213,50 @@ class Live(api.Platform):
             used > 0 and self.meter.usd() is not None and done is not None,
             f"{used} token, {self.meter.usd()} USD, {done and round(done, 1)}s",
         )
+
+    async def decide_items(self, workspace: str) -> list[dict[str, Any]]:
+        """Decide what waits in the researcher's list of decisions (``progress.decisions``), as a
+        researcher who looks at the list does: the seal proposed is clicked; of the others, in
+        turn, one is confirmed as the agent applied it (the recommended choice), one gets an
+        answer of their own ("Khác") and one is left for later. Nothing is forced: what is left
+        stays provisional and becomes a limitation in the handoff. The publication keeps its own
+        route. Each decision is one line of the monitor."""
+        try:
+            read = await self.get(f"{workspace}/data/progress")
+        except httpx.HTTPStatusError:
+            return []
+        made = []
+        for n, item in enumerate(read.get("decisions") or []):
+            if item["kind"] in ("publish", "phase") or item["state"] == "deferred":
+                continue
+            body = self._choice(item, n)
+            if body is None:
+                continue
+            try:
+                await self.call("POST", f"{workspace}/data/decisions/{item['id']}", json=body)
+            except Refusal as error:
+                self.monitor.line(f"quyết định {item['id']} bị từ chối: {error.status}")
+                continue
+            self.monitor.line(f"quyết định {item['id']}: {body['response']}")
+            made.append({"item": item["id"], **body})
+        return made
+
+    def _choice(self, item: dict[str, Any], n: int) -> dict[str, Any] | None:
+        if item["kind"] == "seal":
+            proposed = item.get("value") if isinstance(item.get("value"), dict) else None
+            return (
+                {"response": "decide", "value": proposed} if proposed else {"response": "delegate"}
+            )
+        turn = n % 3
+        if turn == 2:
+            return {"response": "defer"}
+        if item["kind"] == "prediction":
+            return {"response": "decide", "value": PREDICTION}
+        if item["state"] != "provisional":
+            return None  # nothing applied to confirm, and no words of their own for it
+        if turn == 1 and item["kind"] == "timing":  # their own answer: known before
+            return {"response": "decide", "value": "known_before", "reason": "Tôi biết trước."}
+        return {"response": "decide", "value": item.get("value"), "reason": "Đồng ý gợi ý."}
 
     async def _continue(self, workspace: str, session: str, dataset: str) -> None:
         """A turn that ended ``incomplete`` or ``interrupted`` is sent "continue", as many times

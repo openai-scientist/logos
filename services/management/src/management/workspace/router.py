@@ -506,6 +506,16 @@ async def decide_approvals(
     await _writable(db, principal, project_id)
     workspace = await _workspace(db, project_id, workspace_id)
     session = await _session(db, workspace, session_id)
+    return await resume_decided(request, db, workspace, session, body, principal)
+
+
+async def resume_decided(
+    request: Request, db: AsyncSession, workspace, session, body: Decisions, principal: Principal
+) -> ApiResponse[TurnStarted]:
+    """Apply the researcher's decisions to a waiting turn and let it go on in the background:
+    the one path of ``…/approvals`` and of a decision on an item of work whose card waits in a
+    turn (``data/decisions/{id}``)."""
+    project_id, workspace_id = workspace.project_id, workspace.id
     if session.status != "waiting_approval" or session.run_state is None:
         raise APIError(409, "NOTHING_WAITING", "No call of this session waits for a decision")
     if session.mode == Mode.GUIDED:

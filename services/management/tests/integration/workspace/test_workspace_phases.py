@@ -48,8 +48,10 @@ async def test_a_new_workspace_chooses_its_data_then_is_in_the_intake(harness: H
 
         s, ws, base = await _prepared(harness, client, sealed=False)
         now = _current(await _progress(client, base))
-    assert now["key"] == "intake" and now["state"] == "in_progress"
-    assert [c["met"] for c in now["exit"]] == [False]  # the seal is not decided yet
+    # decision-rights-1: opened from a version allowed without a seal, the seal is not
+    # applicable: the intake has nothing left to decide
+    assert now["key"] == "intake" and now["state"] == "done"
+    assert [(c["key"], c["met"]) for c in now["exit"]] == [("seal", True)] and now["todo"] == []
 
 
 @pytest.mark.parametrize("mode", MODES)
@@ -67,7 +69,10 @@ async def test_a_change_of_phase_waits_for_the_researcher_in_every_mode(harness:
         preview = asked["preview"]
         assert preview["from"] == "intake" and preview["to"] == "explore"
         assert preview["direction"] == "forward"
-        assert any("cleaning steps are proposed" in text for text in preview["open"])
+        # decision-rights-1: the phases moved past leave their open items (the meanings of the
+        # understanding here) carried as limitations
+        assert preview["open"] == []  # the intake has nothing open
+        assert any("what the column means" in text for text in preview["carried"])
         assert not [r for r in rows if r.kind == "phase.entered"]
         assert _current(await _progress(client, base))["key"] == "intake"
 
@@ -81,9 +86,10 @@ async def test_a_change_of_phase_waits_for_the_researcher_in_every_mode(harness:
     assert entered["phase"] == "explore" and entered["from_phase"] == "intake"
     assert summary["text"] == "The data is sealed and read."
     assert summary["open"] == preview["open"] and summary["counts"] == {"sealed": True}
+    # decision-rights-1: nothing stored; what the phases moved past leave open is derived
     limits = [r.payload["data"] for r in rows if r.object_kind == "data.limitation"]
-    carried = [x for x in limits if x["kind"] == "phase_exit_unmet"]
-    assert len(carried) == len(summary["open"]) and carried
+    assert not [x for x in limits if x["kind"] == "phase_exit_unmet"]
+    assert progress["limitations"]
     # the model call after the approval read the new phase in its instructions
     assert "(intake)" in s.model.calls[0].system_instructions
     # the Skills of the phase head the index: the unit of observation in the intake

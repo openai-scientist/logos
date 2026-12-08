@@ -551,6 +551,21 @@ class PhaseSummary(Stored):
     number: int
 
 
+class DecisionNote(Stored):
+    """An outcome of an item of work (``decisions.DECISIONS``) that no other object records:
+    ``delegated`` (the researcher handed it to the system, which applied the kind's default, said
+    in ``applied``), ``not_applicable`` (someone said it does not arise, where the kind allows
+    it) or ``confirmed`` (the researcher confirmed what the agent applied provisionally: the
+    value in ``applied``; a later change of the value is not confirmed). ``item``: the item's id;
+    ``by``: who chose; ``reason``: why."""
+
+    item: str
+    response: Literal["delegated", "not_applicable", "confirmed"]
+    reason: str
+    by: str
+    applied: str | None = None
+
+
 KINDS: dict[str, type[Stored]] = {
     cls.__name__: cls
     for cls in (
@@ -582,5 +597,6 @@ KINDS: dict[str, type[Stored]] = {
         DataContext,
         PhaseEntered,
         PhaseSummary,
+        DecisionNote,
     )
 }

@@ -11,10 +11,11 @@ project gets the same refusal as on the other routes of the project."""
 from __future__ import annotations
 
 from typing import Any, Literal
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, File, Request, UploadFile
 from pydantic import BaseModel, Field
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.access.service import ensure_writable_project, require_project_access
@@ -26,9 +27,19 @@ from management.datasets.models import DatasetVersion as PlatformVersion
 from management.db.session import get_db
 from management.skills import service as skill_registry
 from management.workspace.data import critic, dossier, service
-from management.workspace.data.agent import SKILL_UPGRADED, skill_entries, skills_off
+from management.workspace.data.agent import (
+    ASK_ANSWERED,
+    ASK_OPEN,
+    SKILL_UPGRADED,
+    defer_item,
+    enter_phase,
+    known_of,
+    skill_entries,
+    skills_off,
+    waiting_calls,
+)
 from management.workspace.data.jobs import KNOWN, job_state, jobs_of, refusal
-from management.workspace.data.lifecycle import opening, published_from_recipe
+from management.workspace.data.lifecycle import opening
 from management.workspace.data.store import Actor
 from management.workspace.data.tables import TABLE_NAME, ParentUnreadable, cached_parent
 from management.workspace.models import Workspace
@@ -764,14 +775,120 @@ async def read_progress(
     the clean label. The handoff is done while a version published from the Workspace's recipe
     is active."""
     workspace = await _data_workspace(db, principal, project_id, workspace_id, write=False)
-    published = await published_from_recipe(db, workspace)
     await db.commit()
     critique = await critic.state_of(request.app.state, workspace)
+    known = await known_of(request.app.state, workspace.id)
     return ok(
         await _run(
-            request, workspace, principal, lambda r: service.progress(r, published, critique)
-        )
+            request,
+            workspace,
+            principal,
+            lambda r: service.progress(r, critique=critique, known=known),
+        )  # fmt: skip
     )
+
+
+class DecisionAsk(BaseModel):
+    """The researcher's response to an item of work: ``decide`` (with a choice offered or a
+    value of their own), ``delegate`` (the system applies the kind's default), ``defer`` (later)
+    or ``not_applicable``. Nothing but ``response`` is required. ``prediction``: in guided mode,
+    what they expect, when the item's card waits in a turn."""
+
+    response: Literal["decide", "delegate", "defer", "not_applicable"]
+    value: Any = None
+    reason: str = Field(default="", max_length=4000)
+    prediction: str | None = Field(default=None, max_length=4000)
+
+
+@router.post("/decisions/{item_id}", response_model=ApiResponse[dict[str, Any]])
+async def decide_item(
+    project_id: UUID,
+    workspace_id: UUID,
+    item_id: str,
+    body: DecisionAsk,
+    request: Request,
+    principal: Principal = Depends(require_active_csrf),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[dict[str, Any]]:
+    """Decide one item of work (``progress.decisions``) through the service of its kind. An
+    item whose card waits in a turn of the agent is answered on that card (as ``…/approvals``
+    does), never a second time. The seal is clicked here too (``decide`` with the method, or
+    the seal proposed). The answer is kept as the researcher's word on that item and value."""
+    from management.workspace.models import AgentSession
+    from management.workspace.router import Decision, Decisions, resume_decided
+
+    state = request.app.state
+    workspace = await _data_workspace(db, principal, project_id, workspace_id, write=True)
+    await db.commit()
+    if body.response == "defer":
+        await defer_item(state, workspace.id, principal.user.id, item_id, True)
+        return ok({"item": item_id, "deferred": True})
+    calls = await waiting_calls(state, workspace.id)
+    if item_id in calls and calls[item_id].get("turn_id"):
+        session = await db.scalar(
+            select(AgentSession).where(
+                AgentSession.workspace_id == workspace.id,
+                AgentSession.turn_id == str(calls[item_id]["turn_id"]),
+                AgentSession.status == "waiting_approval",
+            )
+        )
+        if session is not None:
+            yes = body.response == "decide" and (body.value is None or service._yes(body.value))
+            asked = Decisions(decisions=[Decision(
+                call_id=calls[item_id]["call_id"], approve=yes, prediction=body.prediction,
+            )])  # fmt: skip
+            started = await resume_decided(request, db, workspace, session, asked, principal)
+            return ok({"item": item_id, "card": calls[item_id]["call_id"],
+                       "turn_id": started.data.turn_id})  # fmt: skip
+    if item_id.startswith("disagreement:") and body.response == "decide":
+        choice = str(body.value or "")
+        if choice not in ("assistant", "critic", "neither"):
+            raise APIError(422, "VALIDATION_ERROR", "choose assistant, critic or neither")
+        index = int(item_id.removeprefix("disagreement:"))
+        return ok(
+            await critic.resolve(state, workspace, principal.user.id, index, choice,
+                                 body.reason or "the researcher chose")
+        )  # fmt: skip
+    known = await known_of(state, workspace.id)
+    by = _by(principal)
+    made = await _run(
+        request, workspace, principal,
+        lambda r: service.decide(r, item_id, body.response, body.value, body.reason, by, known),
+    )  # fmt: skip
+    if made.get("stale") and made.get("declaration"):
+        await service.mark_stale_after_outcome(
+            state, workspace.id, made["declaration"], made["stale"]
+        )
+    asked_about = [
+        r for r in await _asked(state, workspace.id) if item_id in (r.get("items") or [])
+    ]
+    if asked_about and body.response == "decide":
+        async with study_writes(state, workspace.id) as writes:
+            await append_record(
+                writes, workspace.id, kind=ASK_ANSWERED,
+                payload={"summary": f"Bạn trả lời: {item_id} = {body.value}",
+                         "answer_id": str(uuid4()), "item": item_id,
+                         "value": "none" if body.value is None else str(body.value),
+                         "answer": str(body.value if body.value is not None else "none"),
+                         "question": asked_about[-1].get("question")},
+                actor_kind="user", actor_user_id=principal.user.id, actor_label=None,
+            )  # fmt: skip
+    return ok(made)
+
+
+async def _asked(state, workspace_id: UUID) -> list[dict[str, Any]]:
+    """The questions the agent asked (``ask.open``), each its payload."""
+    from sqlalchemy import select
+
+    from management.workspace.models import StudyRecord
+
+    async with study_reads(state, workspace_id) as reads:
+        rows = await reads.scalars(
+            select(StudyRecord)
+            .where(StudyRecord.workspace_id == workspace_id, StudyRecord.kind == ASK_OPEN)
+            .order_by(StudyRecord.seq.asc())
+        )
+        return [dict(r.payload or {}) for r in rows]
 
 
 @router.post("/phase", status_code=201, response_model=ApiResponse[dict[str, Any]])
@@ -787,27 +904,20 @@ async def change_phase(
     exit conditions not met, each an open limitation when moving forward) and the phase entered.
     Going back to an earlier phase needs a reason."""
     workspace = await _data_workspace(db, principal, project_id, workspace_id, write=True)
-    published = await published_from_recipe(db, workspace)
     await db.commit()
-    found = await critic.state_of(request.app.state, workspace)
-    state = None if found is None else found["state"]
+    known = await known_of(request.app.state, workspace.id)
     by = _by(principal)
-    return ok(
-        await _run(
-            request,
-            workspace,
-            principal,
-            lambda r: service.change_phase(
-                r,
-                body.to,
-                by=by,
-                summary=body.summary,
-                reason=body.reason,
-                published=published,
-                critique=state,
-            ),
-        )  # fmt: skip
+    changed = await _run(
+        request,
+        workspace,
+        principal,
+        lambda r: service.change_phase(
+            r, body.to, by=by, summary=body.summary, reason=body.reason, known=known
+        ),
     )
+    # the deterministic work of the phase entered, by code (``agent.enter_phase``)
+    await enter_phase(request.app.state, workspace.id, principal.user.id, body.to)
+    return ok(changed)
 
 
 @router.get("/params", response_model=ApiResponse[dict[str, Any]])
