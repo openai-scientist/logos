@@ -1,6 +1,7 @@
 ---
 name: structured-text
 when: When a finding names a structured text candidate, or a text column holds an order of words, numbers with a unit, money, percents, bands, durations, lists or several spellings of yes and no.
+phases: [survey, diagnose, treat]
 ---
 
 # Text with a structure

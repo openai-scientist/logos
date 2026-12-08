@@ -75,7 +75,7 @@ async def test_a_feature_approval_and_a_role_confirmation_name_the_person(harnes
 
         await _say(harness, client, s, ws, sess, function_call(
             "data_propose_meaning",
-            {"column": "y", "meaning": "the client subscribed", "role": "outcome"},
+            {"items": [{"column": "y", "meaning": "the client subscribed", "role": "outcome"}]},
             call_id="m1",
         ))  # fmt: skip
         await _say(harness, client, s, ws, sess, function_call(
@@ -194,7 +194,7 @@ async def test_no_sandbox_starts_before_the_outcome_is_declared_and_a_late_one_l
         sess = await agent_session(client, s, ws["id"], mode="together")
         await _say(harness, client, s, ws, sess, function_call(
             "data_propose_meaning",
-            {"column": "y", "meaning": "the client subscribed", "role": "outcome"},
+            {"items": [{"column": "y", "meaning": "the client subscribed", "role": "outcome"}]},
             call_id="m1",
         ))  # fmt: skip
         await _say(harness, client, s, ws, sess, function_call(

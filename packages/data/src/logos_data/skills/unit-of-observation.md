@@ -2,6 +2,7 @@
 name: unit-of-observation
 when: Before you describe the rows, propose a seal, or split the data; whenever a column repeats.
 stages: data
+phases: [intake, understand]
 ---
 
 # What one row is

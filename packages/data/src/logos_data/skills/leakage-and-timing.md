@@ -2,6 +2,7 @@
 name: leakage-and-timing
 when: Before a column joins the predictors or a feature is built; when a column is strongly associated with the outcome; when the question is about prediction.
 stages: data
+phases: [understand, diagnose]
 ---
 
 # When was each value known

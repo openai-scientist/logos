@@ -199,8 +199,8 @@ async def test_the_nine_phases_reach_the_handoff_in_every_mode(harness: Harness,
                                  call_id="seal"))  # fmt: skip
         await _approve(harness, client, s, ws, sess, "seal", mode)
         await _say(harness, client, s, ws, sess, function_call(
-            "data_propose_meaning", {"column": "y", "meaning": "khách đồng ý gửi tiền",
-                                     "role": "outcome"}, call_id="mean"))  # fmt: skip
+            "data_propose_meaning", {"items": [{"column": "y", "meaning": "khách đồng ý gửi tiền",
+                                               "role": "outcome"}]}, call_id="mean"))  # fmt: skip
         await _say(harness, client, s, ws, sess,
                    function_call("data_confirm_role", {
                        "column": "y", "role": "outcome", "reason": "tài liệu nói y là kết quả",

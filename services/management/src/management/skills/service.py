@@ -26,7 +26,7 @@ from management.access.service import ensure_writable_project, require_project_a
 from management.core.errors import APIError
 from management.core.sessions import Principal
 from management.skills.models import Skill as SkillRow
-from management.skills.models import SkillVersion, WorkspaceSkillPin
+from management.skills.models import SkillVersion, SkillVersionPhases, WorkspaceSkillPin
 
 PLATFORM = "platform"
 PROJECT = "project"
@@ -218,6 +218,7 @@ class Entry:
     version: SkillVersion
     pinned: bool
     offer: SkillVersion | None
+    phases: tuple[str, ...] = ()
 
     def as_skill(self, *, text: bool = False) -> Skill:
         v = self.version
@@ -226,6 +227,7 @@ class Entry:
             description=v.description,
             text=v.body if text else "",
             stages=tuple(v.stages),
+            phases=self.phases,
             scope=self.skill.scope,
             version=v.number,
             sha256=v.sha256,
@@ -279,6 +281,14 @@ async def entries(
             select(WorkspaceSkillPin).where(WorkspaceSkillPin.workspace_id == workspace_id)
         )
     }
+    phases = {
+        p.version_id: tuple(p.phases)
+        for p in await db.scalars(
+            select(SkillVersionPhases).where(
+                SkillVersionPhases.version_id.in_([v.id for vs in versions.values() for v in vs])
+            )
+        )
+    }
     out: list[Entry] = []
     for skill in skills:
         now = current(versions[skill.id])
@@ -289,7 +299,7 @@ async def entries(
         offer = (
             now if pinned is not None and now is not None and now.number > pinned.number else None
         )
-        out.append(Entry(skill, version, pinned is not None, offer))
+        out.append(Entry(skill, version, pinned is not None, offer, phases.get(version.id, ())))
     return sorted(out, key=lambda e: (e.skill.scope != PLATFORM, e.skill.name))
 
 
@@ -371,6 +381,9 @@ async def seed(db: AsyncSession, directories: Iterable[Path]) -> list[SkillVersi
         )
         db.add(row)
         await db.flush()
+        if parsed.phases:
+            db.add(SkillVersionPhases(version_id=row.id, phases=list(parsed.phases)))
+            await db.flush()
         made.append(row)
     return made
 

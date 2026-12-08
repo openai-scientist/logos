@@ -30,6 +30,8 @@ from logos_data.objects import (
     Multiverse,
     NumberWarning,
     Pattern,
+    PhaseEntered,
+    PhaseSummary,
     Seal,
     Stored,
 )
@@ -49,6 +51,9 @@ KIND_PREFIX = "data."
 CORE = "core"
 SOURCE_PREFIX = "platform:"
 SEAL_DECIDED = "seal.decided"
+#: The Study Record's own records of a change of phase, beside the core objects that hold it.
+PHASE_ENTERED = "phase.entered"
+PHASE_SUMMARY = "phase.summary"
 MARK = "~"
 
 
@@ -169,6 +174,13 @@ def _summary(item: Stored) -> str:
             )
         case NumberWarning():
             return f"Cảnh báo: số không có trong bằng chứng được trích: {', '.join(item.numbers)}."
+        case PhaseEntered():
+            moved = f" from {item.from_phase}" if item.from_phase else ""
+            why = f": {item.reason}" if item.reason else ""
+            return f"Entered phase {item.phase}{moved} ({item.by}){why}."
+        case PhaseSummary():
+            left = f"; still open: {'; '.join(item.open)}" if item.open else ""
+            return f"Summary of phase {item.phase}: {item.text}{left}"
         case Multiverse():
             return (
                 f"Multiverse làm sạch: {len(item.universes)}/{item.combinations} tổ hợp, "
@@ -280,6 +292,17 @@ async def flush(
                 workspace.id,
                 kind=SEAL_DECIDED,
                 payload={"summary": f"Đã niêm phong: {item.method} {item.fraction}."},
+                refs=[mine],
+                **actor_args,
+            )
+        if isinstance(item, PhaseEntered | PhaseSummary):
+            # the change of phase as the Study Record names it: the current phase is the
+            # phase of the last ``phase.entered``
+            await append_record(
+                db,
+                workspace.id,
+                kind=PHASE_ENTERED if isinstance(item, PhaseEntered) else PHASE_SUMMARY,
+                payload={"summary": payload["summary"], **item.model_dump(mode="json")},
                 refs=[mine],
                 **actor_args,
             )

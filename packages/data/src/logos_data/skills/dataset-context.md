@@ -2,6 +2,7 @@
 name: dataset-context
 when: At the start of a Workspace, before you describe the data; when a column's meaning depends on where the data came from; when the researcher tells you about the data.
 stages: data
+phases: [understand]
 ---
 
 # The biography of the data

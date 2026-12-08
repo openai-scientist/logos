@@ -517,6 +517,31 @@ class PurposeView(Stored):
     tier3_sha256: str
 
 
+class PhaseEntered(Stored):
+    """The study entered a phase (``phase`` and ``from_phase`` are keys of ``handoff.PHASES``);
+    the last one names the current phase. ``reason``: why, required to go back. ``by``: who.
+    ``number``: the count of phase changes in the record, so two entries of one phase differ."""
+
+    phase: str
+    from_phase: str | None
+    reason: str | None = None
+    by: str
+    number: int
+
+
+class PhaseSummary(Stored):
+    """What the phase left (``phase``) did and leaves open at a change of phase: the words of
+    who proposed the change (``text``), the exit conditions not met (``open``, each also a
+    limitation when the study moved forward) and the counts ``handoff.progress`` gave."""
+
+    phase: str
+    text: str
+    open: list[str]
+    counts: dict[str, Any]
+    by: str
+    number: int
+
+
 KINDS: dict[str, type[Stored]] = {
     cls.__name__: cls
     for cls in (
@@ -546,5 +571,7 @@ KINDS: dict[str, type[Stored]] = {
         PurposeView,
         ParamsChange,
         DataContext,
+        PhaseEntered,
+        PhaseSummary,
     )
 }

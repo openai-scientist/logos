@@ -115,3 +115,15 @@ class WorkspaceSkillPin(Base):
         Uuid(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL")
     )
     pinned_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+
+class SkillVersionPhases(Base):
+    """The phases of the method a version serves (``phases`` of its frontmatter); a version
+    without a row serves any phase."""
+
+    __tablename__ = "skill_version_phases"
+
+    version_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("skill_versions.id", ondelete="CASCADE"), primary_key=True
+    )
+    phases: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)

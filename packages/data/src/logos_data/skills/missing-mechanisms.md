@@ -2,6 +2,7 @@
 name: missing-mechanisms
 when: When a column has empty cells, a missing finding or Little's test result, or before you propose dropping or filling rows.
 stages: data
+phases: [survey, diagnose, treat]
 ---
 
 # Why values are missing

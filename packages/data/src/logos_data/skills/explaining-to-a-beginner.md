@@ -2,6 +2,7 @@
 name: explaining-to-a-beginner
 when: When the researcher is learning, asks why, or the Workspace runs in guided mode; before you show a result they have not predicted.
 stages: data
+phases: [choose, intake, understand, survey, diagnose, treat, explore, verify, handoff]
 ---
 
 # Teach by the craft

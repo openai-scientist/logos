@@ -248,8 +248,8 @@ async def test_the_agent_settles_role_and_timing_with_evidence_and_the_researche
 ):
     evidence = '[{"ref": "column:previous"}]'
     steps = [
-        [function_call("data_propose_meaning", {"column": "previous", "meaning": "contacts",
-                       "role": "feature"}, call_id="m")],
+        [function_call("data_propose_meaning", {"items": [{"column": "previous",
+                       "meaning": "contacts", "role": "feature"}]}, call_id="m")],
         [function_call("data_confirm_role", {"column": "previous", "role": "feature",
                        "evidence_json": "[]", "reason": "x"}, call_id="bare")],
         [function_call("data_confirm_role", {"column": "previous", "role": "feature",

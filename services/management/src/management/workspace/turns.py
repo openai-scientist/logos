@@ -37,6 +37,7 @@ from logos_agent import (
     SkillSource,
     ToolSpec,
     build_model,
+    ensure_api,
     tool,
 )
 from logos_agent.events import FINISHED, PLAN_UPDATED, TURN_FINISHED, USAGE
@@ -50,6 +51,7 @@ from management.workspace.data.agent import (
     CLAIM_LOWERED,
     agent_toolkit,
     blocked_of,
+    phase_of,
     skill_source,
 )
 from management.workspace.data.sandbox import INSTRUCTIONS as SANDBOX_INSTRUCTIONS
@@ -406,6 +408,7 @@ async def make_runtime(app_state, workspace: Workspace, session: AgentSession, u
     toolkit: the sandbox's tables are read from the Study Record first. The runtime remembers
     the session's conversation and goes on with the Workspace's plan."""
     plan = await plan_of(app_state, workspace.id)
+    await check_api(app_state, Role(session.role))
     model = model_for(app_state, Role(session.role))
     context = _context(app_state, workspace, session, user_id, model)
     skills = None
@@ -437,6 +440,38 @@ def model_for(app_state, role: Role):
         return build_model(AgentConfig.from_env())
     except ConfigError as exc:
         raise APIError(503, "AGENT_UNAVAILABLE", "The agent model is not configured") from exc
+
+
+def _config(role: Role) -> AgentConfig | None:
+    """The settings of ``role``'s model from the environment (None: no critic model)."""
+    config = AgentConfig.from_env()
+    return config if role != Role.CRITIC else config.critic()
+
+
+def settings_for(app_state, role: Role):
+    """What every call of ``role``'s model sends besides its input (``AgentConfig.
+    model_settings``: the reasoning effort, the Responses API's settings); None with the models
+    of ``app.state.workspace_models`` or nothing set."""
+    if getattr(app_state, "workspace_models", None) is not None:
+        return None
+    try:
+        config = _config(role)
+    except ConfigError:
+        return None
+    return None if config is None else config.model_settings()
+
+
+async def check_api(app_state, role: Role) -> None:
+    """Refuse at once an endpoint that does not serve the API ``LOGOS_AGENT_API`` asks for
+    (``ensure_api``), never falling back to another."""
+    if getattr(app_state, "workspace_models", None) is not None:
+        return
+    try:
+        config = _config(role)
+        if config is not None:
+            await ensure_api(config)
+    except ConfigError as exc:
+        raise APIError(503, "AGENT_UNAVAILABLE", str(exc)) from exc
 
 
 def critic_for(app_state):
@@ -488,9 +523,13 @@ def build_runtime(
     tools = [read_input_tool(context), *(kit(context) if kit else [])]
     instructions = INSTRUCTIONS
     blocked = None
+    phase = None
     if workspace.kind == "data" and kit is DEFAULT_TOOLKITS["data"]:
         tools += agent_toolkit(context)
         blocked = blocked_of(app_state, workspace.id)
+        if role != Role.CRITIC:
+            actor = Actor("agent", user_id, f"{context.role}:{context.model}")
+            phase = phase_of(app_state, workspace.id, actor)
 
     holder: list[Runtime] = []
     if sandbox is not None:
@@ -517,6 +556,8 @@ def build_runtime(
         session=memory_of(app_state, session.id),
         plan=plan,
         blocked=blocked,
+        model_settings=settings_for(app_state, role),
+        phase=phase,
     )
     holder.append(runtime)
     return runtime

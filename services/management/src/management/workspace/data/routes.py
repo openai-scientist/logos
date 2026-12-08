@@ -15,7 +15,6 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, File, Request, UploadFile
 from pydantic import BaseModel, Field
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.access.service import ensure_writable_project, require_project_access
@@ -29,7 +28,7 @@ from management.skills import service as skill_registry
 from management.workspace.data import critic, dossier, service
 from management.workspace.data.agent import SKILL_UPGRADED, skill_entries, skills_off
 from management.workspace.data.jobs import KNOWN, job_state, jobs_of, refusal
-from management.workspace.data.lifecycle import opening, recipe_id
+from management.workspace.data.lifecycle import opening, published_from_recipe
 from management.workspace.data.store import Actor
 from management.workspace.data.tables import TABLE_NAME, ParentUnreadable, parent_table
 from management.workspace.models import Workspace
@@ -112,6 +111,15 @@ class RowFilter(BaseModel):
     op: Literal["==", "!=", "<", "<=", ">", ">=", "in", "not_in", "not_missing"]
     value: Any = None
     reason: str = Field(min_length=1, max_length=4000)
+
+
+class PhaseChange(BaseModel):
+    """A change of phase the researcher makes: where to, what was done, and why (required to go
+    back to an earlier phase)."""
+
+    to: str = Field(min_length=1, max_length=40)
+    summary: str = Field(min_length=1, max_length=4000)
+    reason: str | None = Field(default=None, max_length=4000)
 
 
 class PurposeViewCreate(BaseModel):
@@ -756,7 +764,7 @@ async def read_progress(
     the clean label. The handoff is done while a version published from the Workspace's recipe
     is active."""
     workspace = await _data_workspace(db, principal, project_id, workspace_id, write=False)
-    published = await _published_from_recipe(db, workspace)
+    published = await published_from_recipe(db, workspace)
     await db.commit()
     critique = await critic.state_of(request.app.state, workspace)
     return ok(
@@ -766,22 +774,40 @@ async def read_progress(
     )
 
 
-async def _published_from_recipe(db: AsyncSession, workspace: Workspace) -> bool:
-    """Whether an active published version of the project was made from this Workspace's recipe
-    (``data/revisions/{n}/publish`` keeps the recipe in its source details)."""
-    recipe = await recipe_id(db, workspace.id)
-    if recipe is None:
-        return False
-    versions = await db.scalars(
-        select(PlatformVersion)
-        .join(Dataset, Dataset.id == PlatformVersion.dataset_id)
-        .where(
-            Dataset.project_id == workspace.project_id,
-            PlatformVersion.kind == "published",
-            PlatformVersion.status == "active",
-        )
+@router.post("/phase", status_code=201, response_model=ApiResponse[dict[str, Any]])
+async def change_phase(
+    project_id: UUID,
+    workspace_id: UUID,
+    body: PhaseChange,
+    request: Request,
+    principal: Principal = Depends(require_active_csrf),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[dict[str, Any]]:
+    """Move the Workspace to another phase: a summary of the phase left (with its counts and the
+    exit conditions not met, each an open limitation when moving forward) and the phase entered.
+    Going back to an earlier phase needs a reason."""
+    workspace = await _data_workspace(db, principal, project_id, workspace_id, write=True)
+    published = await published_from_recipe(db, workspace)
+    await db.commit()
+    found = await critic.state_of(request.app.state, workspace)
+    state = None if found is None else found["state"]
+    by = _by(principal)
+    return ok(
+        await _run(
+            request,
+            workspace,
+            principal,
+            lambda r: service.change_phase(
+                r,
+                body.to,
+                by=by,
+                summary=body.summary,
+                reason=body.reason,
+                published=published,
+                critique=state,
+            ),
+        )  # fmt: skip
     )
-    return any((v.source_details or {}).get("recipe_object_id") == recipe for v in versions)
 
 
 @router.get("/params", response_model=ApiResponse[dict[str, Any]])
