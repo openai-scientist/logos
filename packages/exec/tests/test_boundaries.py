@@ -1,6 +1,6 @@
 """No unisolated path: without docker or the image every command is ``sandbox_unavailable``; only
 the test-only local kernel runs outside a container, and only under pytest; only ``KernelHost``
-calls docker in new code; ``logos_analysis.sandbox`` only re-exports ``logos_exec.sandbox``."""
+calls docker in new code; the old sandbox path under ``logos_analysis`` is gone."""
 
 import ast
 import subprocess
@@ -120,13 +120,14 @@ def test_only_the_kernel_host_calls_docker_in_new_code():
     assert callers == {"DockerKernel"}  # the launcher only KernelHost holds
 
 
-def test_the_analysis_sandbox_only_re_exports_the_exec_one():
-    path = ROOT / "packages/analysis/src/logos_analysis/sandbox.py"
-    tree = ast.parse(path.read_text(encoding="utf-8"))
-    for node in tree.body:
-        if isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant):
-            continue  # the docstring
-        if isinstance(node, ast.ImportFrom):
-            assert node.module == "logos_exec.sandbox"
-            continue
-        assert isinstance(node, ast.Assign) and node.targets[0].id == "__all__"
+def test_nothing_imports_the_old_analysis_sandbox():
+    old = "logos_analysis." + "sandbox"
+    assert not (ROOT / "packages/analysis/src/logos_analysis/sandbox.py").exists()
+    found = [
+        path.relative_to(ROOT).as_posix()
+        for top in ("packages", "services", "stages", "eval", "scripts")
+        for path in (ROOT / top).rglob("*.py")
+        if "node_modules" not in path.parts and ".venv" not in path.parts
+        if old in path.read_text(encoding="utf-8", errors="ignore")
+    ]
+    assert found == []

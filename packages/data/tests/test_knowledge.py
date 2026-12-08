@@ -22,7 +22,7 @@ from logos_data.context import (
 from logos_data.dictionary import add_document
 from logos_data.findings import READINGS, SKILLS
 from logos_data.numeric_anomalies import suspect_codes
-from logos_data.objects import DataContext, ParamsChange
+from logos_data.objects import DataContext, NumberWarning, ParamsChange
 from logos_data.params import INTEGRITY, Params, ParamsRefused, change_params, params_of
 from logos_data.record import MemoryRecord
 from logos_data.runs import add_run
@@ -201,12 +201,12 @@ def test_a_context_needs_evidence_of_the_record(worked):
             evidence=[{"ref": doc.sha256, "quote": "clients of an insurer"}],
             certainty="settled", by="agent:a",
         )  # fmt: skip
-    with pytest.raises(ContextRefused, match="numbers no evidence gives: 1987"):
-        settle_context(
-            record, domain="bank clients called in 1987",
-            evidence=[{"ref": doc.sha256, "quote": "called by phone"}],
-            certainty="settled", by="agent:a",
-        )  # fmt: skip
+    dated = settle_context(
+        record, domain="bank clients called in 1987",
+        evidence=[{"ref": doc.sha256, "quote": "called by phone"}],
+        certainty="settled", by="agent:a",
+    )  # fmt: skip
+    assert [(w.about, w.numbers) for w in record.items(NumberWarning)] == [(dated.id, ["1987"])]
     with pytest.raises(ContextRefused, match="why it was set aside"):
         settle_context(
             record, domain="bank clients", evidence=[{"ref": "column:age"}],

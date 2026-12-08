@@ -17,7 +17,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
 
-from logos_analysis.sandbox import DEFAULT_IMAGE
+from logos_exec.sandbox import DEFAULT_IMAGE
 
 
 class SettingsError(Exception):

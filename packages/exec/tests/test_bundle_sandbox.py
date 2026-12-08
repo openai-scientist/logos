@@ -6,7 +6,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from logos_analysis.sandbox import DEFAULT_IMAGE, Control, DockerSandbox, Limits
+from logos_exec.sandbox import DEFAULT_IMAGE, Control, DockerSandbox, Limits
 
 IMAGE = os.environ.get("RUNNER_SANDBOX_IMAGE", DEFAULT_IMAGE)
 

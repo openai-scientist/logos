@@ -3,8 +3,9 @@ rejections, the column dictionary, questions to the researcher, and choosing and
 public dataset.
 
 - A finding of the agent and a rejection need evidence on the same data version (a run of the
-  sandbox that ended ok, or a finding of the library); every number of their text must be one of
-  that evidence. The core refuses otherwise and the model gets why.
+  sandbox that ended ok, or a finding of the library). The core refuses otherwise and the model
+  gets why. A number of their text that the evidence does not give is warned about
+  (``NumberWarning``), not refused.
 - A rejection is written at once (no approval); the researcher takes it back by a route.
 - ``ask_researcher`` waits like any approval; its answer comes with the decision. "Tôi không
   biết" is always offered; chosen, code writes the question's safe default, a lowered claim, a
@@ -87,7 +88,7 @@ async def skill_entries(
     """The Skills of the Workspace's agents for its stage, at their pinned versions; a newer
     version of a pinned one is offered once in the Study Record (``skill.upgrade_offered``)."""
     await ensure_seeded(app_state)
-    async with study_writes(app_state) as db:
+    async with study_writes(app_state, workspace.id) as db:
         found = await skills.entries(
             db,
             workspace_id=workspace.id,
@@ -150,7 +151,7 @@ class WorkspaceSkills:
     async def read(self, name: str, *, turn_id: str | None) -> Skill | None:
         if name not in {e.skill.name for e in self.entries}:
             return None
-        async with study_writes(self.app_state) as db:
+        async with study_writes(self.app_state, self.workspace.id) as db:
             found = await skills.entries(
                 db,
                 workspace_id=self.workspace.id,
@@ -212,7 +213,7 @@ def question_problem(arguments: dict[str, Any]) -> str | None:
 
 async def answered(app_state, workspace_id: UUID, answer: str) -> bool:
     """Whether the researcher answered a question of this Workspace with ``answer``."""
-    async with study_reads(app_state) as db:
+    async with study_reads(app_state, workspace_id) as db:
         rows = await db.scalars(
             select(StudyRecord).where(
                 StudyRecord.workspace_id == workspace_id,
@@ -242,7 +243,7 @@ def agent_toolkit(context) -> list[ToolSpec]:
         return objects.ref(f"data.{kind}", object_id(core, context.workspace_id), 1)
 
     async def note(kind: str, summary: str, **payload: Any) -> None:
-        async with study_writes(context.app_state) as db:
+        async with study_writes(context.app_state, context.workspace_id) as db:
             await append_record(
                 db,
                 context.workspace_id,
@@ -623,7 +624,7 @@ def agent_toolkit(context) -> list[ToolSpec]:
                 "no prediction: ask the researcher what they expect of the outcome "
                 "(ask_researcher) and pass their answer"
             )
-        async with study_reads(context.app_state) as db:
+        async with study_reads(context.app_state, context.workspace_id) as db:
             unsealed = await opening(db, await db.get(Workspace, context.workspace_id)) is not None
         view = await run(lambda r: service.outcome(r, [], prediction, allow_unsealed=unsealed))
         chart = await context.create_object(
@@ -720,7 +721,7 @@ def agent_toolkit(context) -> list[ToolSpec]:
         missing = [k for k, s in scores.items() if set(criteria) - set(s)]
         if missing:
             raise Refused(f"every criterion needs a score, for {missing[0]}")
-        async with study_reads(context.app_state) as db:
+        async with study_reads(context.app_state, context.workspace_id) as db:
             rows = await db.scalars(
                 select(StudyRecord)
                 .where(
@@ -811,7 +812,7 @@ def agent_toolkit(context) -> list[ToolSpec]:
 
     async def answer_text(call_id: str) -> str:
         """The researcher's answer to a question of this Workspace, by its call id."""
-        async with study_reads(context.app_state) as db:
+        async with study_reads(context.app_state, context.workspace_id) as db:
             rows = await db.scalars(
                 select(StudyRecord).where(
                     StudyRecord.workspace_id == context.workspace_id,

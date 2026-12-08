@@ -10,7 +10,6 @@ dependencies = [
     "statsmodels==0.15.0",
     "logos-contract",
     "logos-tables",
-    "logos-exec",
 ]
 
 [build-system]
@@ -51,4 +50,3 @@ xfail_strict = true
 [tool.uv.sources]
 logos-contract = { workspace = true }
 logos-tables = { workspace = true }
-logos-exec = { workspace = true }

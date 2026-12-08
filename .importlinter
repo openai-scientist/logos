@@ -148,7 +148,7 @@ forbidden_modules =
 
 ; The execution core is new: it imports no old package and nothing that knows outcomes or the
 ; seal (logos_data); only logos_agent, for the one rule of what may leave (CellDisclosure). Old
-; packages may import it (logos_analysis.sandbox re-exports its sandbox), never the other way.
+; packages may import it, never the other way.
 [importlinter:contract:exec-is-new-core]
 name = The execution core imports no service, stage or old package, and not the data package
 type = forbidden

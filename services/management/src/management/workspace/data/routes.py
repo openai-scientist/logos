@@ -618,7 +618,7 @@ async def read_critique(
     await db.commit()
     if critic.critics_of(request.app.state).running(workspace.id):
         return ok({"state": "running"})
-    async with study_reads(request.app.state) as reads:
+    async with study_reads(request.app.state, workspace.id) as reads:
         return ok(await critic.latest(reads, workspace))
 
 
@@ -706,7 +706,7 @@ async def read_job(
 ) -> ApiResponse[JobItem]:
     workspace = await _data_workspace(db, principal, project_id, workspace_id, write=False)
     await db.commit()
-    async with study_reads(request.app.state) as reads:
+    async with study_reads(request.app.state, workspace.id) as reads:
         state = await job_state(reads, workspace.id, job_id)
     if state is None:
         raise APIError(404, "NOT_FOUND", "Job was not found")
@@ -1012,7 +1012,7 @@ async def upgrade_skill(
     await db.commit()
     state = request.app.state
     await skill_entries(state, workspace)
-    async with study_writes(state) as writes:
+    async with study_writes(state, workspace.id) as writes:
         found = await skill_registry.entries(
             writes, workspace_id=workspace.id, project_id=project_id, stage=workspace.kind
         )

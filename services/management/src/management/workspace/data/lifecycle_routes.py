@@ -207,7 +207,7 @@ async def _next_revision(
         request.app.state, db, previous.opened_from_version_id, steps, previous.outcome
     )
     await db.commit()
-    async with study_writes(request.app.state) as writes:
+    async with study_writes(request.app.state, workspace.id) as writes:
         workspace = await writes.get(Workspace, workspace.id)
         latest = await _latest(writes, workspace, previous.number)
         made = lifecycle.Revision(**{**vars(latest), "steps": steps, "output_sha256": output})
@@ -248,7 +248,7 @@ async def open_workspace(
     warnings = lifecycle.warnings_for(version, await lifecycle.replacement(db, version))
     output = await lifecycle.revision_output(request.app.state, db, version.id, [], body.outcome)
     await db.commit()
-    async with study_writes(request.app.state) as writes:
+    async with study_writes(request.app.state, workspace.id) as writes:
         workspace = await writes.get(Workspace, workspace.id)
         if await lifecycle.recipe_id(writes, workspace.id) is not None:
             raise APIError(409, "WORKSPACE_ALREADY_OPENED", "This Workspace is already open")
@@ -469,7 +469,7 @@ async def publish_revision(
             details=[{"field": e["code"], "message": e["message"]} for e in assessment.errors],
             reason="integrity_errors",
         )
-    async with study_writes(request.app.state) as writes:
+    async with study_writes(request.app.state, workspace.id) as writes:
         project, _ = await require_project_access(writes, principal, project_id, contribute=True)
         ensure_writable_project(project)
         version = await lifecycle.publish(
@@ -507,8 +507,8 @@ async def withdraw_version(
     if version.dataset_id != dataset_id:
         raise APIError(404, "NOT_FOUND", "Dataset version was not found")
     await db.commit()
-    async with study_writes(request.app.state) as writes:
-        version = await writes.get(DatasetVersion, version_id)
+    async with study_writes(request.app.state, version_id) as writes:
+        version = await writes.get(DatasetVersion, version_id, with_for_update=True)
         if version.status == "withdrawn":
             raise APIError(409, "VERSION_WITHDRAWN", "This version is already withdrawn")
         await lifecycle.withdraw(

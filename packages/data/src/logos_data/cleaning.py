@@ -31,11 +31,11 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-from logos_data.coverage import coverage, suite_checks
+from logos_data.coverage import columns_in_use, coverage, set_aside, suite_checks
 from logos_data.impact import finding_change, findings_of, frame_change, impact
 from logos_data.layers import frame_sha256
 from logos_data.mislabels import LabelIssues, label_issues
-from logos_data.numbers import unknown
+from logos_data.numbers import unknown, warn
 from logos_data.objects import (
     Branch,
     CleanVersion,
@@ -46,6 +46,7 @@ from logos_data.objects import (
     Finding,
     Limitation,
     Look,
+    PurposeView,
     Run,
     Seal,
     Status,
@@ -124,14 +125,9 @@ def _payload(item: Stored) -> Any:
     return item.model_dump(mode="json")
 
 
-def _numbers_of(text: str | None, evidence: list[Any]) -> None:
-    strange = unknown(text, *[_payload(e) for e in evidence])
-    if strange:
-        raise CleaningError(
-            "numbers no evidence gives: "
-            + ", ".join(strange[:5])
-            + "; write only numbers of the runs or findings the text rests on"
-        )
+def _numbers_of(text: str | None, evidence: list[Any]) -> list[str]:
+    """The numbers of ``text`` that no evidence gives."""
+    return unknown(text, *[_payload(e) for e in evidence])
 
 
 def _flat_numbers(node: Any) -> list[float]:
@@ -363,8 +359,8 @@ class Cleaning:
     ) -> Finding:
         """Reject a finding of the library, with evidence on this data version: a new version
         whose source is ``rejected``, at once. The finding before stays in the record and in
-        ``findings``. ``check_numbers`` (the agent's text): every number of ``reason`` must be
-        one of the evidence or of the finding."""
+        ``findings``. ``check_numbers`` (the agent's text): a number of ``reason`` that neither the
+        evidence nor the finding gives is warned about."""
         ids = [evidence_id] if isinstance(evidence_id, str) else list(evidence_id)
         evidence = self._evidences(ids)
         old = self.finding(finding_id)
@@ -372,8 +368,7 @@ class Cleaning:
             raise CleaningError("this finding is already rejected")
         if old.source != "library":
             raise CleaningError("only a finding of the library is rejected")
-        if check_numbers:
-            _numbers_of(reason, [old, *evidence])
+        strange = _numbers_of(reason, [old, *evidence]) if check_numbers else []
         revised = _next(
             old,
             source="rejected",
@@ -381,7 +376,9 @@ class Cleaning:
             attempts=self.attempts(),
             _also=[e.id for e in evidence],
         )
-        return self._append(revised)  # type: ignore[return-value]
+        made = self._append(revised)
+        warn(self.record, made, strange)
+        return made  # type: ignore[return-value]
 
     def restore_finding(self, finding_id: str, reason: str, by: str) -> Finding:
         """The researcher takes back a rejection: a new version as it was before the rejection,
@@ -427,26 +424,20 @@ class Cleaning:
         reason: str | None = None,
     ) -> Finding:
         """A finding of the agent, backed by evidence on this data version (an ``Evidence``, a
-        run that ended ok or a finding of the library). Every number it states (``counts``,
-        ``statistics``, ``reason``) must be one of the evidence."""
+        run that ended ok or a finding of the library). A number it states (``counts``,
+        ``statistics``, ``reason``) that the evidence does not give is warned about."""
         ids = [evidence_id] if isinstance(evidence_id, str) else list(evidence_id)
         evidence = self._evidences(ids)
         absent = [c for c in columns if c not in self.frame.columns]
         if absent:
             raise CleaningError(f"no column {absent[0]}")
-        _numbers_of(reason, evidence)
+        strange = _numbers_of(reason, evidence)
         stated = {**(counts or {}), **(statistics or {})}
-        strange = [
+        strange += [
             str(v)
             for v in _flat_numbers(stated)
             if unknown(_written(v), [_payload(e) for e in evidence])
         ]
-        if strange:
-            raise CleaningError(
-                "numbers no evidence gives: "
-                + ", ".join(strange[:5])
-                + "; state only numbers of the runs or findings it rests on"
-            )
         finding = Finding(
             check=f"agent:{name}",
             check_version=AGENT_CHECK_VERSION,
@@ -460,7 +451,9 @@ class Cleaning:
             attempts=self.attempts(),
             based_on=[self.version.id, *(e.id for e in evidence)],
         )
-        return self._append(finding)  # type: ignore[return-value]
+        made = self._append(finding)
+        warn(self.record, made, strange)
+        return made  # type: ignore[return-value]
 
     def add_limitation(self, kind: str, text: str, columns: list[str] | None = None) -> Limitation:
         """A limit of what was checked on this data version, for the quality card; ``columns``:
@@ -490,8 +483,28 @@ class Cleaning:
         self._append(found.finding)
         return found
 
-    def coverage(self, keep: bool = True) -> Coverage:
-        """The coverage card of this data version, recorded unless ``keep`` is false (a read)."""
+    def columns_in_use(self, version: CleanVersion | None = None) -> set[str] | None:
+        """The columns in use by the views of ``version`` (of any clean version by default)."""
+        versions = [version] if version is not None else self.versions()
+        ids = {v.id for v in versions}
+        return columns_in_use(
+            [v for v in self.record.items(PurposeView) if v.clean_version in ids],  # type: ignore[attr-defined]
+            outcome=self.outcome,
+            seal=self.seal,
+            limitations=self.limitations(),
+            data_columns=self.frame.columns,
+            recipe=[step for v in versions for step in v.recipe],
+        )
+
+    def coverage(
+        self,
+        keep: bool = True,
+        version: CleanVersion | None = None,
+        unknown: list[Finding] | None = None,
+    ) -> Coverage:
+        """The coverage card of this data version, recorded unless ``keep`` is false (a read).
+        ``see_also``: of ``unknown`` (every unknown finding by default), those that touch no
+        column in use by ``version``."""
         findings = self.findings()
         ran = suite_checks() if any(f.source == "library" for f in findings) else set()
         card = coverage(
@@ -500,6 +513,9 @@ class Cleaning:
             suite_version=SUITE_VERSION,
             ran=ran,
             outcome=self.outcome,
+            see_also=set_aside(
+                findings if unknown is None else unknown, self.columns_in_use(version)
+            ),
         )
         return self._append(card) if keep else card  # type: ignore[return-value]
 

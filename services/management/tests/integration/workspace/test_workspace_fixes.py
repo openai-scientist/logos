@@ -328,3 +328,28 @@ async def test_a_new_version_marks_no_input_of_another_study_stale(harness: Harn
 
     kinds = [r.kind for r in await records(harness, elsewhere["id"])]
     assert kinds == ["workspace.created"]
+
+
+async def test_two_workspaces_do_not_wait_for_each_other(harness: Harness):
+    async with harness.client() as client:
+        s = await study(harness, client, steps=[])
+        first = UUID((await workspace(client, s))["id"])
+        second = UUID((await workspace(client, s))["id"])
+
+        async def write(workspace_id: UUID) -> None:
+            async with study_writes(harness.app.state, workspace_id) as db:
+                await append_record(
+                    db,
+                    workspace_id,
+                    kind="note",
+                    payload={},
+                    actor_kind="user",
+                    actor_user_id=None,
+                )
+
+        async with study_writes(harness.app.state, first):
+            await asyncio.wait_for(write(second), timeout=5)
+            waiting = asyncio.create_task(write(first))
+            done, _ = await asyncio.wait({waiting}, timeout=0.2)
+            assert not done  # one Workspace still writes one at a time
+        await asyncio.wait_for(waiting, timeout=5)

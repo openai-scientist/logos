@@ -4,15 +4,21 @@ as not checked, never left out, so a gap shows on the card instead of passing in
 
 A check that ran and found nothing leaves no finding: the suite says which checks it ran. A check
 skipped as a whole (a finding ``skipped`` with no column) does not apply when its reason says the
-table has nothing for it to read, and is not checked when it failed or waits for the seal."""
+table has nothing for it to read, and is not checked when it failed or waits for the seal.
+
+An unknown finding limits the label only when it touches the question: the outcome, a column a
+purpose view hands over, or the unit of observation (``columns_in_use``). The others are on the
+card under ``see_also``. Which columns those are is read from the record, never from the kind of
+the check that found something."""
 
 from __future__ import annotations
 
 from collections.abc import Iterable
 from typing import Any, Literal
 
-from logos_data.findings import CHECKS, ON_REQUEST, SKIPPED
-from logos_data.objects import Coverage, Finding
+from logos_data.findings import CHECKS, CLEAR, ON_REQUEST, SKIPPED
+from logos_data.objects import Coverage, Finding, Limitation, PurposeView, Seal
+from logos_data.seal import UNITS_SPLIT
 
 State = Literal["checked", "not_applicable", "unchecked"]
 
@@ -80,6 +86,69 @@ def not_considered(findings: list[Finding]) -> list[str]:
     return out
 
 
+#: Kinds that describe the outcome or a relation with it: read in phase 6, never a limitation.
+INFORMATIONAL = (
+    "outcome_profile",
+    "noise_reference",
+    "outcome_association",
+    "leakage_signal",
+    "leakage_reference",
+)
+
+
+def unknown_findings(findings: Iterable[Finding]) -> list[Finding]:
+    return [
+        f
+        for f in findings
+        if f.status == "unknown"
+        and f.source != "rejected"
+        and f.kind not in (CLEAR, SKIPPED, *INFORMATIONAL)
+    ]
+
+
+def columns_in_use(
+    views: Iterable[PurposeView],
+    *,
+    outcome: str | None,
+    seal: Seal | None,
+    limitations: Iterable[Limitation],
+    data_columns: Iterable[str],
+    recipe: Iterable[dict[str, Any]] = (),
+) -> set[str] | None:
+    """The outcome, the columns the views hand over or filter by, and the columns that name the
+    unit of observation (a seal by group, a seal that splits units). None with no view: the whole
+    table is handed over then. A view column the data version does not hold was made by the
+    recipe: every column a step read is in use with it."""
+    views = list(views)
+    if not views:
+        return None
+    used = {c for v in views for c in [*v.columns, *(f["column"] for f in v.filters)]}
+    if used - set(data_columns):
+        used |= {c for step in recipe for c in step.get("columns", [])}
+    if outcome is not None:
+        used.add(outcome)
+    if seal is not None and seal.method == "by_group":
+        used |= set(seal.columns)
+    used |= {c for x in limitations if x.kind == UNITS_SPLIT for c in x.columns}
+    return used
+
+
+def touches(columns: Iterable[str], reads_outcome: bool, in_use: set[str] | None) -> bool:
+    """Whether a finding touches the question. One that names no column is about the rows
+    themselves, the unit of observation."""
+    columns = set(columns)
+    return in_use is None or reads_outcome or not columns or bool(columns & in_use)
+
+
+def set_aside(findings: Iterable[Finding], in_use: set[str] | None) -> list[dict[str, Any]]:
+    """The unknown findings that touch no column in use, as the card lists them."""
+    return [
+        {"id": f.id, "check": f.check, "finding": f.kind, "columns": list(f.columns)}
+        for f in unknown_findings(findings)
+        if not touches(f.columns, f.reads_outcome, in_use)
+    ]
+
+
 def suite_checks() -> set[str]:
     return {c for c in CHECKS if c not in ON_REQUEST}
 
@@ -92,6 +161,7 @@ def coverage(
     ran: Iterable[str] = (),
     outcome: str | None = None,
     based_on: list[str] | None = None,
+    see_also: list[dict[str, Any]] | None = None,
 ) -> Coverage:
     """The card for the findings of one table. ``ran``: the checks run over it (the suite's
     when it ran). Without an outcome, the kinds that need one do not apply."""
@@ -131,7 +201,11 @@ def coverage(
         if entry["kind"] == "leakage" and left_out:
             entry["not_considered"] = {"n": len(left_out), "columns": left_out}
     return Coverage(
-        target=target, suite_version=suite_version, entries=entries, based_on=based_on or [target]
+        target=target,
+        suite_version=suite_version,
+        entries=entries,
+        see_also=see_also or [],
+        based_on=based_on or [target],
     )
 
 

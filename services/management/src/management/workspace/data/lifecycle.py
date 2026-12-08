@@ -36,10 +36,17 @@ from uuid import UUID, uuid4
 import pandas as pd
 from fastapi.concurrency import run_in_threadpool
 from logos_data.cleaning import current
-from logos_data.coverage import coverage, suite_checks, unchecked
-from logos_data.findings import CLEAR, SKIPPED
+from logos_data.coverage import (
+    columns_in_use,
+    coverage,
+    suite_checks,
+    touches,
+    unchecked,
+    unknown_findings,
+)
+from logos_data.findings import SKIPPED
 from logos_data.layers import environment
-from logos_data.objects import Finding, Look, Seal, Stored
+from logos_data.objects import Finding, Limitation, Look, PurposeView, Seal, Stored
 from logos_data.params import SUITE_VERSION
 from logos_data.rebuild import (
     RebuildError,
@@ -52,7 +59,6 @@ from logos_data.rebuild import (
 )
 from logos_data.seal import UNSEALED
 from logos_data.steps import StepRefused, apply_recipe, locality, spec
-from logos_data.verify import INFORMATIONAL
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -501,13 +507,15 @@ def _limitations(
 ) -> list[dict[str, Any]]:
     found: list[dict[str, Any]] = []
     findings = current([i for i in items if isinstance(i, Finding)])
-    unknown = [
-        f
-        for f in findings
-        if f.status == "unknown"
-        and f.source != "rejected"
-        and f.kind not in (CLEAR, SKIPPED, *INFORMATIONAL)
-    ]
+    in_use = columns_in_use(
+        [i for i in items if isinstance(i, PurposeView)],
+        outcome=outcome,
+        seal=seal.seal,
+        limitations=[i for i in items if isinstance(i, Limitation)],
+        data_columns=parent.column_names or [],
+        recipe=steps,
+    )
+    unknown = [f for f in unknown_findings(findings) if touches(f.columns, f.reads_outcome, in_use)]
     if unknown:
         found.append(
             {
@@ -706,7 +714,8 @@ async def publish(
     """Record a published version of ``revision`` (its assessment has no error), supersede the
     older published versions of its line and tell the Workspaces on them."""
     parent = await db.get(DatasetVersion, revision.opened_from_version_id)
-    dataset = await db.get(Dataset, parent.dataset_id)
+    # the row lock numbers the versions: two Workspaces may publish into one dataset at once
+    dataset = await db.get(Dataset, parent.dataset_id, with_for_update=True)
     child = assessment.child
     newest = await db.scalar(
         select(func.max(DatasetVersion.version_number)).where(

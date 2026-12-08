@@ -3,8 +3,9 @@ checks.
 
 A document (a codebook, the official description, a file the researcher gave) is kept by the
 sha256 of its text. A meaning names the document by that hash and quotes it; the quote is checked
-(``quotes.quoted``) and the column is "chưa có nguồn" when it is not found word for word. Every
-number of the meaning and the unit must be one of the document or of the column's profile. The
+(``quotes.quoted``) and the column is "chưa có nguồn" when it is not found word for word. A
+number of the meaning or the unit that neither the document nor the column's profile gives is
+warned about. The
 researcher confirms a column's role (a new version); nothing is rewritten.
 
 A document's text comes from a TXT, Markdown, HTML or PDF file (``extract_text``; a scanned PDF
@@ -28,7 +29,7 @@ from charset_normalizer import from_bytes
 from pypdf import PdfReader
 
 from logos_data.cleaning import Cleaning, CleaningError, current
-from logos_data.numbers import unknown
+from logos_data.numbers import unknown, warn
 from logos_data.objects import (
     Column,
     ColumnMeaning,
@@ -172,7 +173,7 @@ def propose_meaning(
     quote: str | None = None,
 ) -> ColumnMeaning:
     """A meaning of ``column`` from ``by``. A quote not found in the document leaves the column
-    unsourced; a number neither the document nor the column's profile gives refuses it."""
+    unsourced; a number neither the document nor the column's profile gives is warned about."""
     if column not in cleaning.frame.columns:
         raise CleaningError(f"no column {column}")
     if not meaning.strip():
@@ -183,10 +184,6 @@ def propose_meaning(
     profile = _profile(cleaning, column)
     sources = [doc.text if doc else "", profile.model_dump(mode="json") if profile else {}]
     strange = unknown(f"{meaning} {unit or ''}", *sources)
-    if strange:
-        raise CleaningError(
-            "numbers neither the document nor the column's profile gives: " + ", ".join(strange[:5])
-        )
     made = ColumnMeaning(
         column=column,
         meaning=meaning,
@@ -198,7 +195,9 @@ def propose_meaning(
         proposed_by=by,
         based_on=[cleaning.version.id, *([doc.id] if doc else [])],
     )
-    return cleaning.record.append(made)  # type: ignore[return-value]
+    stored = cleaning.record.append(made)
+    warn(cleaning.record, stored, strange)
+    return stored  # type: ignore[return-value]
 
 
 def meanings(cleaning: Cleaning) -> list[ColumnMeaning]:
@@ -418,8 +417,6 @@ def add_extract(
         profiles = [_profile(cleaning, c) for c in columns] if cleaning is not None else []
         sources = [doc.text, *(p.model_dump(mode="json") for p in profiles if p)]
     strange = unknown(content, *sources)
-    if strange:
-        raise CleaningError("numbers the source does not give: " + ", ".join(strange[:5]))
     meant = []
     if kind == "column_meaning":
         meant = [
@@ -448,4 +445,6 @@ def add_extract(
         by=by,
         based_on=[doc.id, *([cleaning.version.id] if cleaning is not None else [])],
     )
-    return record.append(made), meant  # type: ignore[return-value]
+    stored = record.append(made)
+    warn(record, stored, strange)
+    return stored, meant  # type: ignore[return-value]

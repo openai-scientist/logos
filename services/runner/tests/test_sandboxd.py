@@ -13,8 +13,8 @@ import tarfile
 
 import httpx
 import pytest
-from logos_analysis.sandbox import Limits, SandboxError, inputs
 from logos_contract.paths import SERVICE_KEY_HEADER
+from logos_exec.sandbox import Limits, SandboxError, inputs
 
 from logos_runner.sandboxd import BUSY_TRIES, HttpSandbox, SandboxdApp, SandboxdSettings
 

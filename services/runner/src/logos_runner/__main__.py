@@ -10,7 +10,7 @@ import sys
 from pathlib import Path
 
 import httpx
-from logos_analysis.sandbox import DockerSandbox, Sandbox
+from logos_exec.sandbox import DockerSandbox, Sandbox
 from logos_tables.reading import TableError
 
 from logos_runner.datasets import DatasetList

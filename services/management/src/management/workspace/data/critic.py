@@ -6,12 +6,12 @@ SDK on the critic's own model, each a fresh ``Runner`` run with its own input an
    findings, the documents; and its own sandbox, with the seal's rule on the outcome. No finding
    of the agent, no step, no recipe, no run and no text of the assistant: the tools are chosen
    so, and the runtime's blind guardrail refuses any result that holds them anyway. Each finding
-   it notes cites its own runs or the library's findings, and every number of its text must be one
-   of them. The analysis is committed as a ``critic.blind_analysis`` object (with its sha256)
+   it notes cites its own runs or the library's findings; a number of its text they do not give is
+   flagged. The analysis is committed as a ``critic.blind_analysis`` object (with its sha256)
    before anything of the assistant is read; it is never changed afterwards.
 2. **Comparison.** A second run reads the assistant's work too and records each difference with the
-   evidence of both sides. Code then judges each one: a side with no evidence, or a number its
-   evidence does not give, refuses it; each run it cites is replayed and must give the same
+   evidence of both sides. Code then judges each one: a side with no evidence refuses it (a number
+   the evidence does not give is only flagged); each run it cites is replayed and must give the same
    output again. Both sides reproduced: a real difference of treatment, a limitation of the label
    until the researcher decides. One side not reproduced: kept, saying whose evidence did not
    hold. Nobody is right by default: nothing the critic proposes is applied (its steps wait for the
@@ -147,7 +147,7 @@ class Critics:
             if after is not None:
                 await asyncio.gather(after, return_exceptions=True)
             if only_if_needed:
-                async with study_reads(app_state) as db:
+                async with study_reads(app_state, workspace_id) as db:
                     workspace = await db.get(Workspace, workspace_id)
                     found = await latest(db, workspace)
                 if found is not None and found["state"] in ("done", "not_independent"):
@@ -240,6 +240,11 @@ def limitations(data: dict[str, Any]) -> list[str]:
         return [NOT_INDEPENDENT]
     return [
         f"phản biện: {d['text']} (cả hai bên tái lập được; chờ bạn quyết)"
+        + (
+            f" [số không có trong bằng chứng: {', '.join(d['unsourced_numbers'])}]"
+            if d.get("unsourced_numbers")
+            else ""
+        )
         for d in data.get("disagreements", [])
         if d["status"] == OPEN and not d.get("resolved")
     ]
@@ -247,7 +252,7 @@ def limitations(data: dict[str, Any]) -> list[str]:
 
 async def state_of(app_state, workspace: Workspace) -> dict[str, Any] | None:
     """What ``progress`` needs: the state (``running`` while one runs) and the limitations."""
-    async with study_reads(app_state) as db:
+    async with study_reads(app_state, workspace.id) as db:
         found = await latest(db, workspace)
     if critics_of(app_state).running(workspace.id):
         return {"state": "running", "dataset_version": None, "limitations": []}
@@ -275,7 +280,7 @@ async def _refs(app_state, workspace_id: UUID, version: str | None) -> list[dict
     refs = []
     if version is not None:
         refs.append(objects.ref("data.datasetversion", object_id(version, workspace_id), 1))
-    async with study_reads(app_state) as db:
+    async with study_reads(app_state, workspace_id) as db:
         workspace = await db.get(Workspace, workspace_id)
         recipe = await recipe_id(db, workspace.id)
         if recipe is not None:
@@ -290,7 +295,7 @@ async def _create(context: WorkspaceContext, kind: str, data, based_on) -> dict:
 
 async def critique(app_state, workspace_id: UUID, user_id: UUID) -> dict[str, Any]:
     """Run the critique of the Workspace now and record it; returns the critique's data."""
-    async with study_reads(app_state) as db:
+    async with study_reads(app_state, workspace_id) as db:
         workspace = await db.get(Workspace, workspace_id)
         study_id = workspace.project_id
     critic = critic_for(app_state)
@@ -417,7 +422,7 @@ def _runtime(model, context, tools, instructions, box, *, blind: bool, skills=No
 async def _platform_skills(app_state, workspace_id: UUID, actor: Actor):
     """The critic reads only the platform's Skills, independent of what the project's users
     wrote."""
-    async with study_reads(app_state) as db:
+    async with study_reads(app_state, workspace_id) as db:
         workspace = await db.get(Workspace, workspace_id)
     if workspace is None:
         return None
@@ -430,7 +435,7 @@ def _box_tools(box, context) -> list[ToolSpec]:
 
 
 async def _last_seq(app_state, workspace_id: UUID) -> int:
-    async with study_reads(app_state) as db:
+    async with study_reads(app_state, workspace_id) as db:
         found = await db.scalar(
             select(func.max(StudyRecord.seq)).where(StudyRecord.workspace_id == workspace_id)
         )
@@ -443,14 +448,14 @@ def _critic_row(row: StudyRecord) -> bool:
 
 async def _runs(app_state, workspace_id: UUID) -> dict[str, tuple[StudyRecord, dict[str, Any]]]:
     """Every run of the Workspace by its object id, with its record (who ran it)."""
-    async with study_reads(app_state) as db:
+    async with study_reads(app_state, workspace_id) as db:
         rows = await _rows(db, workspace_id, "data.run")
     return {r.object_id: (r, r.payload["data"]) for r in rows if r.kind.startswith("object.")}
 
 
 async def _counts(app_state, workspace_id: UUID, since: int) -> dict[str, Any]:
     """The critic's runs and looks, and the steps it proposed, in this critique."""
-    async with study_reads(app_state) as db:
+    async with study_reads(app_state, workspace_id) as db:
         rows = list(
             await db.scalars(
                 select(StudyRecord)
@@ -502,7 +507,7 @@ def _reading_tools(context, actor) -> list[ToolSpec]:
         """Each column of the data version: its storage type, missing and distinct counts. The
         outcome's counts are a look at it: only on the exploration rows after the seal (or on
         every row when the purpose needs no seal), each read a recorded ``Look``."""
-        async with study_reads(context.app_state) as db:
+        async with study_reads(context.app_state, context.workspace_id) as db:
             opened = await opening(db, await db.get(Workspace, context.workspace_id))
         unsealed = opened is not None and seal_suggestion(opened.purpose) is None
 
@@ -602,7 +607,7 @@ def _note_tool(context, actor, work: _Work, since: int) -> ToolSpec:
         name: str, columns: list[str], evidence: list[str], reason: str, treatment: str
     ) -> Result:
         """Note a problem you found and the treatment you think reasonable, citing your run ids
-        or the library's finding ids; write only numbers they give."""
+        or the library's finding ids; write only numbers they give (others are flagged)."""
         runs = {
             k: v for k, v in (await _runs(context.app_state, context.workspace_id)).items()
             if v[0].seq > since
@@ -613,11 +618,10 @@ def _note_tool(context, actor, work: _Work, since: int) -> ToolSpec:
         if not found:
             raise Refused("cite your own run ids or the library's finding ids as evidence")
         wrong = unknown(f"{reason} {treatment}", _numbers(found))
-        if wrong:
-            raise Refused(f"numbers that no evidence gives: {', '.join(wrong)}")
         work.notes.append(
             {"name": name, "columns": columns, "evidence": [x["id"] for x in found],
-             "reason": reason, "treatment": treatment}
+             "reason": reason, "treatment": treatment,
+             **({"unsourced_numbers": wrong} if wrong else {})}
         )  # fmt: skip
         return Result({"noted": {"n": len(work.notes)}})
 
@@ -739,11 +743,7 @@ async def _judge(app_state, context, actor, differences) -> list[dict[str, Any]]
             continue
         wrong = unknown(given["text"], _numbers(critic) + _numbers(assistant))
         if wrong:
-            judged.update(
-                status=REJECTED, reason=f"số không có trong bằng chứng: {', '.join(wrong)}"
-            )
-            out.append(judged)
-            continue
+            judged["unsourced_numbers"] = wrong
         replays = {}
         for x in [*critic, *assistant]:
             if x["kind"] == "run":
@@ -841,7 +841,7 @@ async def resolve(
 ) -> dict[str, Any]:
     """The researcher decides an open difference: a new version of the critique says so, and the
     difference leaves the label."""
-    async with study_writes(app_state) as db:
+    async with study_writes(app_state, workspace.id) as db:
         found = await latest(db, workspace)
         if found is None or found["state"] != "done":
             raise APIError(409, "NO_CRITIQUE", "There is no current critique to decide on")

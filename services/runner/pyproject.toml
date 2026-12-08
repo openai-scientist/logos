@@ -13,6 +13,7 @@ dependencies = [
     "logos-contract",
     "logos-tables",
     "logos-analysis",
+    "logos-exec",
     "uvicorn>=0.30,<1",
 ]
 
@@ -60,3 +61,4 @@ xfail_strict = true
 logos-contract = { workspace = true }
 logos-tables = { workspace = true }
 logos-analysis = { workspace = true }
+logos-exec = { workspace = true }

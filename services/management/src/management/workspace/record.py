@@ -1,6 +1,7 @@
 """Writing and reading the Study Record, and waking the streams of the Workspaces it touches.
 
-Every write goes through ``study_writes``: one session at a time per process, the Workspace row
+Every write goes through ``study_writes``: one session at a time per Workspace in a process (two
+Workspaces never wait for each other), the Workspace row
 locked while its next ``seq`` is taken, an audit row in the same transaction, and the streams
 woken once it commits. So a Workspace's records are numbered without gaps and a stream that
 reads past its last ``seq`` never misses one.
@@ -29,8 +30,12 @@ class WorkspaceHub:
     text of an answer, which is never stored."""
 
     def __init__(self) -> None:
-        self.lock = asyncio.Lock()
+        self.locks: dict[UUID | None, asyncio.Lock] = {}
         self.queues: dict[UUID, set[asyncio.Queue]] = {}
+
+    def lock_of(self, key: UUID | None) -> asyncio.Lock:
+        """The lock of one Workspace; ``None`` for writes that belong to no Workspace."""
+        return self.locks.setdefault(key, asyncio.Lock())
 
     def publish(self, workspace_id: UUID, message: tuple) -> None:
         for queue in list(self.queues.get(workspace_id, ())):
@@ -56,10 +61,10 @@ def hub_of(app_state) -> WorkspaceHub:
 
 
 @asynccontextmanager
-async def study_writes(app_state) -> AsyncIterator[AsyncSession]:
+async def study_writes(app_state, workspace_id: UUID | None = None) -> AsyncIterator[AsyncSession]:
     """A session for Study Record writes; it commits on leaving and then wakes the streams."""
     hub = hub_of(app_state)
-    async with hub.lock, app_state.session_factory() as db:
+    async with hub.lock_of(workspace_id), app_state.session_factory() as db:
         db.info["touched_workspaces"] = set()
         try:
             yield db
@@ -72,11 +77,11 @@ async def study_writes(app_state) -> AsyncIterator[AsyncSession]:
 
 
 @asynccontextmanager
-async def study_reads(app_state) -> AsyncIterator[AsyncSession]:
-    """A session for reads that run beside the writes of a turn: under the same lock, so a read
-    never ends inside another session's write (with one shared connection, as SQLite has, its
-    closing rollback would undo it)."""
-    async with hub_of(app_state).lock, app_state.session_factory() as db:
+async def study_reads(app_state, workspace_id: UUID | None = None) -> AsyncIterator[AsyncSession]:
+    """A session for reads that run beside the writes of a turn: under the Workspace's lock, so a
+    read never ends inside a write of the same Workspace (with one shared connection, as SQLite
+    has, its closing rollback would undo it)."""
+    async with hub_of(app_state).lock_of(workspace_id), app_state.session_factory() as db:
         yield db
 
 

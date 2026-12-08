@@ -10,7 +10,7 @@ import pytest
 from logos_data import handoff
 from logos_data.cleaning import Cleaning
 from logos_data.layers import frame_sha256
-from logos_data.objects import Finding
+from logos_data.objects import Coverage, Finding
 from logos_data.verify import verify
 from tests.bank_like import checked_bank
 
@@ -323,3 +323,48 @@ def test_a_workspace_without_a_seal_opens_the_chart_with_a_prediction_too(tmp_pa
     )
     ran = next(c for c in analysis["conditions"] if c["name"] == "outcome_checked")
     assert ran["holds"] is True and "no seal" in ran["why"]
+
+
+def _unknown_finding(cleaning, column):
+    finding = Finding(
+        check="extreme_values",
+        check_version="1",
+        kind="extreme_value",
+        columns=[column],
+        part="all",
+        reads_outcome=False,
+        based_on=[cleaning.version.id],
+    )
+    cleaning.record.append(finding)
+    return finding
+
+
+def test_an_unknown_finding_limits_the_label_only_where_it_touches_the_question(tmp_path):
+    record, version = checked_bank(tmp_path)
+    cleaning = Cleaning(record, version)
+    unused = _unknown_finding(cleaning, "duration")
+    outcome = _unknown_finding(cleaning, "y")
+
+    def listed(limitations):
+        return {x["id"] for x in limitations if x["kind"] == "finding"}
+
+    # no view yet: the whole table is handed over, every unknown limits the label
+    whole = verify(cleaning, cleaning.head())
+    assert {unused.id, outcome.id} <= listed(whole.limitations)
+
+    view = {"name": "model", "purpose": "predict y", "reason": "the model", "by": "ana"}
+    handoff.purpose_view(cleaning, columns=["age", "y"], **view)
+    narrowed = verify(cleaning, cleaning.head())
+    assert unused.id not in listed(narrowed.limitations)
+    assert outcome.id in listed(narrowed.limitations)
+    assert f"còn {len(narrowed.limitations)} giới hạn" in narrowed.label
+    assert len(narrowed.limitations) < len(whole.limitations)
+    card = next(c for c in record.items(Coverage) if c.id in narrowed.based_on)
+    assert unused.id in {e["id"] for e in card.see_also}
+    assert outcome.id not in {e["id"] for e in card.see_also}
+
+    # a view made after the verification that holds the column counts it again
+    handoff.purpose_view(cleaning, columns=["duration"], **{**view, "name": "calls"})
+    handed = handoff.handoff(cleaning)["verification"]
+    assert unused.id in listed(handed["limitations"])
+    assert f"còn {len(handed['limitations'])} giới hạn" in handed["label"]

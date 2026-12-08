@@ -82,12 +82,12 @@ class DataJobs:
         """``work`` on the Workspace's core record; what it appended is written before this
         returns. A refusal of the core is raised as is."""
         async with self._lock(workspace_id):
-            async with study_reads(app_state) as db:
+            async with study_reads(app_state, workspace_id) as db:
                 workspace = await db.get(Workspace, workspace_id)
                 record = await load(db, app_state.file_store, workspace)
             run_code = code.runner(app_state, asyncio.get_running_loop())
             result = await asyncio.to_thread(_within, run_code, work, record)
-            async with study_writes(app_state) as db:
+            async with study_writes(app_state, workspace_id) as db:
                 workspace = await db.get(Workspace, workspace_id)
                 await flush(db, workspace, record, actor)
             return result
@@ -96,7 +96,7 @@ class DataJobs:
         self, app_state, workspace_id: UUID, kind: str, work: Work, actor: Actor
     ) -> str:
         job_id = str(uuid4())
-        async with study_writes(app_state) as db:
+        async with study_writes(app_state, workspace_id) as db:
             await _job_record(db, workspace_id, QUEUED, job_id, kind, actor, {})
         task = asyncio.create_task(self._job(app_state, workspace_id, job_id, kind, work, actor))
         self.tasks[job_id] = task
@@ -112,7 +112,7 @@ class DataJobs:
         except Exception as error:  # the message may quote data: only its type is kept
             logger.warning("data job failed: %s", type(error).__name__)
             state, extra = FAILED, {"error": type(error).__name__}
-        async with study_writes(app_state) as db:
+        async with study_writes(app_state, workspace_id) as db:
             await _job_record(db, workspace_id, state, job_id, kind, actor, extra)
 
     async def settle(self) -> None:

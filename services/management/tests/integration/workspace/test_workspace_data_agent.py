@@ -316,8 +316,10 @@ async def test_findings_need_evidence_a_rejection_is_kept_at_once_and_restored(
         model = w.s.model
         assert "needs evidence" in sent(model, "bare")
         assert "another data version" in sent(model, "elsewhere")
-        assert "numbers no evidence gives: 0.73" in sent(model, "strange")
+        assert json.loads(sent(model, "strange"))["added"] == {"n": 1}  # kept, with a warning
         rows = await records(harness, w.ws["id"])
+        (warning,) = objects_of(rows, "data.numberwarning")
+        assert "0.73" in str(warning)
         runs = len(objects_of(rows, "data.run"))
         looks = len(objects_of(rows, "data.look"))
         assert json.loads(sent(model, "added")) == {
@@ -328,7 +330,7 @@ async def test_findings_need_evidence_a_rejection_is_kept_at_once_and_restored(
         assert "approval.requested" not in kinds(rows)
 
         agent = (await client.get(f"{w.base}/findings?source=agent")).json()["data"]
-        assert [f["attempts"] for f in agent] == [{"runs": runs, "looks": looks}]
+        assert [f["attempts"] for f in agent] == [{"runs": runs, "looks": looks}] * 2
         rejected = (await client.get(f"{w.base}/findings?source=rejected")).json()["data"]
         (gone,) = rejected
         assert gone["attempts"] == {"runs": runs, "looks": looks}

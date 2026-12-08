@@ -18,9 +18,9 @@ import time
 import numpy as np
 import pytest
 import uvicorn
-from logos_analysis.sandbox import DEFAULT_IMAGE, DockerSandbox
 from logos_contract import JobLimits, JobRequest
 from logos_contract.jobs import BundleAsk, BundleSplit
+from logos_exec.sandbox import DEFAULT_IMAGE, DockerSandbox
 from logos_tables.masks import as_missing
 from logos_tables.ops import stored
 from logos_tables.reading import read_dataset
