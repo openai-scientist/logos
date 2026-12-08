@@ -40,6 +40,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from logos_data import structured_text
 from logos_data.layers import frame_sha256
 from logos_data.objects import StepClass
 
@@ -273,6 +274,8 @@ CATALOGUE: dict[str, Kind] = {
     "convert_units": Kind(_convert_units, "value", ("factor",)),
     "clip": Kind(_clip, "value", (), ("lower", "upper")),
     "drop_duplicates": Kind(_drop_duplicates, "rows", ()),
+    # text with a structure read into new columns beside it (``structured_text``)
+    "structure_text": Kind(structured_text.apply, "format", ("kind", "spec")),
     "fill_mean": Kind(_fill_mean, "value", (), learns=True),
     "standardize": Kind(_standardize, "value", (), learns=True),
     "frequency_encode": Kind(_frequency_encode, "value", (), learns=True),
@@ -322,6 +325,13 @@ def spec(
             raise StepRefused(
                 "bad_flag", f"{missing_flag(taken[0], params['reason'])} is a column already"
             )
+    if kind == "structure_text":
+        if len(columns) != 1 or not isinstance(params["spec"], dict):
+            raise StepRefused("bad_structure", "structure_text takes one column and a spec")
+        try:
+            structured_text.validate(columns[0], params["kind"], params["spec"], frame_columns)
+        except structured_text.StructureRefused as error:
+            raise StepRefused(error.reason, str(error)) from error
     outcome_rule(kind, columns, params, outcome, derived_from or [])
     step_class: StepClass = (
         "outcome" if outcome is not None and outcome in columns else (entry.step_class)

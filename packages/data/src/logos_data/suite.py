@@ -27,7 +27,7 @@ import numpy as np
 import pandas as pd
 from scipy import stats
 
-from logos_data import detectors, leads
+from logos_data import detectors, leads, structured_text
 from logos_data.cross_rules import cross_rule_candidates
 from logos_data.fdr import benjamini_hochberg
 from logos_data.findings import CLEAR, from_found, make, skipped
@@ -764,6 +764,10 @@ def run(
     found += _guarded("missing_words", lambda: _missing_words(view, based_on))
     found += _guarded("exact_duplicates", lambda: _exact_duplicates(view, based_on))
     found += _guarded("scale_spread", lambda: _scale_spread(view, p, based_on))
+    found += _guarded(
+        "structured_text",
+        lambda: structured_text.candidates(view.raw, view.features, p, based_on),
+    )
     seed = seed_of(version.raw_sha256)
     found += _guarded("mcd", lambda: _multivariate(view, p, seed, based_on))
     found += _guarded("isolation_forest", lambda: _isolation(view, p, seed, based_on))

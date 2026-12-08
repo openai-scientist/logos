@@ -34,6 +34,7 @@ CATALOGUE: dict[str, tuple[str, tuple[str, ...]]] = {
     "sorted_by_outcome": ("File sắp theo outcome", ("sorted_by_outcome",)),
     "inconsistency": ("Mâu thuẫn giữa các cột", ("cross_rules",)),
     "mixed_types": ("Kiểu lẫn lộn trong một cột", ("mixed_types",)),
+    "structured_text": ("Structured text", ("structured_text",)),
     "rounding": ("Ưa số tròn, sàn và trần", ("rounding", "floor_ceiling")),
     "zero_inflation": ("Số 0 mang nghĩa", ("zero_inflation",)),
     "sparse_levels": ("Mức hiếm", ("sparse_levels", "rare_event")),
