@@ -11,7 +11,15 @@ from dataclasses import dataclass, field
 
 from logos_data.context import AGENT, context_of
 from logos_data.dictionary import confirmed_roles, roles_of
-from logos_data.objects import Column, DatasetVersion, Look, Pattern, Seal, TimingAnswer
+from logos_data.objects import (
+    Column,
+    DatasetVersion,
+    Finding,
+    Look,
+    Pattern,
+    Seal,
+    TimingAnswer,
+)
 from logos_data.record import StudyRecord
 from logos_question.objects import Decision
 
@@ -19,6 +27,38 @@ from logos_question.objects import Decision
 DOMAIN = "domain"
 #: The stop where the researcher marks a column as an attribute nobody can change.
 ATTRIBUTE = "attribute"
+#: The stop where a person says the order of the rows was verified (a date, a documented sort).
+ROW_ORDER = "row_order"
+
+
+@dataclass(frozen=True)
+class Issue:
+    """A finding of the data stage's checks that a question built on the data must carry."""
+
+    id: str
+    kind: str
+    check: str
+    columns: tuple[str, ...]
+    counts: dict
+
+
+#: Finding kinds that are suggestions to the data stage, not problems of the data.
+NOT_ISSUES = ("skipped",)
+SUGGESTION = "_candidate"
+
+
+def issues_of(record: StudyRecord) -> tuple[tuple[Issue, ...], frozenset[str]]:
+    """The data stage's current findings, none rejected, and the checks it skipped."""
+    findings = list(record.items(Finding))
+    replaced = {b for f in findings for b in f.based_on}  # type: ignore[attr-defined]
+    current = [f for f in findings if f.id not in replaced and f.source != "rejected"]  # type: ignore[attr-defined]
+    skipped = frozenset(f.check for f in current if f.kind == "skipped")  # type: ignore[attr-defined]
+    issues = tuple(
+        Issue(f.id, f.kind, f.check, tuple(f.columns), dict(f.counts))  # type: ignore[attr-defined]
+        for f in current
+        if f.kind not in NOT_ISSUES and not f.kind.endswith(SUGGESTION)  # type: ignore[attr-defined]
+    )
+    return issues, skipped
 
 
 @dataclass(frozen=True)
@@ -58,6 +98,10 @@ class DataView:
     confirmation_rows: int | None = None
     #: The columns the researcher marked as attributes nobody can change (sex, ethnicity, age).
     attributes: frozenset[str] = frozenset()
+    #: What the data stage's checks found, and the checks it skipped (by check name).
+    issues: tuple[Issue, ...] = ()
+    skipped: frozenset[str] = frozenset()
+    order_verified: bool = False
 
     @property
     def domain_known(self) -> bool:
@@ -106,7 +150,14 @@ def read(record: StudyRecord, readiness: str | None = None) -> DataView:
         if seal is not None and seal.label == "confirmatory"  # type: ignore[attr-defined]
         else (0 if seal is not None else None)
     )
+    issues, skipped = issues_of(record)
     return DataView(
+        issues=issues,
+        order_verified=any(
+            d.stop == ROW_ORDER and d.known  # type: ignore[attr-defined]
+            for d in record.items(Decision)
+        ),
+        skipped=skipped,
         version=version,
         columns=names,
         roles=roles_of(record, version) if version else {},

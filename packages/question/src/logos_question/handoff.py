@@ -31,7 +31,7 @@ from logos_data.record import StudyRecord
 from logos_question import ethics, framing, review
 from logos_question.cards import current as current_cards
 from logos_question.data_view import DataView
-from logos_question.feasibility import confirm_on, feasibility
+from logos_question.feasibility import confirm_on, feasibility, issues_for
 from logos_question.objects import Decision, Gap, Question
 from logos_question.phases import carried, current_hypotheses, latest, stopped_of
 from logos_question.rules import chain_problems, set_problems
@@ -269,7 +269,9 @@ def handoff(
         ],
         considered=considered,
         requests_back=requests,
-        limitations=carried(record),
+        limitations=list(
+            dict.fromkeys(carried(record) + (issues_for(chosen, mine, data) if chosen else []))
+        ),
     ).model_dump(mode="json")
     if errors := schema_errors(document):
         raise HandoffRefused(f"the handoff breaks its schema: {errors}")

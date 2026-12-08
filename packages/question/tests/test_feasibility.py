@@ -64,3 +64,39 @@ def test_ethics_warns_of_small_groups_and_refuses_a_causal_claim_on_an_attribute
     assert any("point to one person" in w for w in shown)
     assert any("attribute nobody can change" in w for w in shown)
     assert any("no causal claim" in p for p in rules.question_problems(question, data))
+
+
+def _finding(kind, columns, check=None, **extra):
+    from logos_data.objects import Finding
+
+    return Finding(check=check or kind, check_version="1", kind=kind, columns=columns, **extra)
+
+
+def test_what_the_data_stage_found_reaches_the_question_and_its_handoff():
+    from logos_question.data_view import ROW_ORDER
+    from logos_question.feasibility import issues_for
+    from logos_question.objects import Decision
+
+    record = _record()
+    record.append(_finding("drift", ["year"]))
+    record.append(_finding("missing_word", ["work_hours"], check="missing_words"))
+    record.append(_finding("missing_word", ["other"], check="missing_words"))
+    wrong = record.append(_finding("exact_duplicates", ["gpa"]))
+    record.append(_finding("exact_duplicates", ["gpa"], source="rejected", based_on=[wrong.id]))
+    record.append(_finding("skipped", [], check="leakage"))
+    record.append(_finding("unit_candidate", ["year"]))
+    view = data_view.read(record)
+    assert {i.kind for i in view.issues} == {"drift", "missing_word"}  # rejected, suggestion out
+    assert view.skipped == frozenset({"leakage"})
+    question = _question()  # an effect question: work_hours -> gpa
+    lines = issues_for(question, [], view)
+    assert "data stage found missing_word on work_hours" in lines
+    assert not any("other" in line for line in lines)  # a column the question does not name
+    assert any("drift in the table" in line for line in lines)
+    assert any("skipped leakage" in line for line in lines)
+    data = _data(issues=view.issues, skipped=view.skipped)
+    met = _met(feasibility(question, [], data))
+    assert met["order"] is None and met["outcome_checks"] is None
+    record.append(Decision(stop=ROW_ORDER, subject="study", choice="sorted by date", by="dat"))
+    verified = _data(issues=view.issues, order_verified=data_view.read(record).order_verified)
+    assert _met(feasibility(question, [], verified))["order"] is True

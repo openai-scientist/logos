@@ -18,7 +18,7 @@ from uuid import UUID
 
 from logos_agent import Option, Refused, Result, ToolSpec, answer_of, tool
 from logos_question import cards, data_view, ethics, framing, phases, proposals, review
-from logos_question.data_view import ATTRIBUTE
+from logos_question.data_view import ATTRIBUTE, ROW_ORDER
 from logos_question.literature.models import LiteraturePort, Paper
 from logos_question.literature.search import build_literature
 from logos_question.objects import Decision, Gap
@@ -42,6 +42,7 @@ STOPS = frozenset(
         phases.RIVALS,
         ethics.ETHICS_REVIEW,
         ATTRIBUTE,
+        ROW_ORDER,
     }
 )
 
@@ -110,8 +111,10 @@ def question_toolkit(context) -> list[ToolSpec]:
     async def question_read_data() -> Result:
         """What the data stage settled: the data version, its columns and their confirmed roles,
         whether a person confirmed the domain, the looks at the outcome so far, and the questions
-        the data stage left. Read it first: a question names only these columns. When the domain
-        is not confirmed, ask the researcher before proposing anything but a describe, explore or
+        the data stage left, what its checks found (``issues``: carry them as limitations, never
+        build a question on a column they make unusable) and the checks it skipped for want of an
+        outcome. Read it first: a question names only these columns. When the domain is not
+        confirmed, ask the researcher before proposing anything but a describe, explore or
         structure question."""
 
         def work(record, data):
@@ -125,6 +128,12 @@ def question_toolkit(context) -> list[ToolSpec]:
                 "domain_known": data.domain_known,
                 "looks": len(data.looks),
                 "candidates": [c.text for c in data.candidates],
+                "issues": [
+                    {"kind": i.kind, "columns": list(i.columns), "counts": i.counts}
+                    for i in data.issues
+                ],
+                "skipped_checks": sorted(data.skipped),
+                "row_order_verified": data.order_verified,
                 "phase": phases.current_phase(record),
             }
 

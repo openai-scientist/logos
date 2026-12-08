@@ -253,6 +253,8 @@ async def test_an_effect_question_goes_through_every_phase_to_its_handoff(harnes
         # nobody said at the data stage whether pdays is known before the outcome
         items = {i["key"]: i["met"] for i in check["feasibility"][question["id"]]}
         assert items["time:pdays"] is None and items["columns"] is True
+        # the checks ran with y as the outcome: none of its checks waits to run
+        assert "outcome_checks" not in items and question["id"] in check["data_issues"]
         assert {e["key"]: e["met"] for e in check["exit"]}["feasible"] is False
 
         await post("/handoff", status=422)  # nobody chose yet

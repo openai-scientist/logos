@@ -17,7 +17,7 @@ from logos_question.cards import current as current_cards
 from logos_question.cards import gap_problems
 from logos_question.data_view import DataView
 from logos_question.families import HYPOTHESES
-from logos_question.feasibility import feasibility, feasible
+from logos_question.feasibility import feasibility, feasible, issues_for
 from logos_question.objects import (
     Critique,
     Decision,
@@ -306,6 +306,7 @@ def _rows(
             {
                 "critique": critique,
                 "feasibility": checks,
+                "data_issues": {q.id: issues_for(q, hypotheses, data) for q in questions},
                 "objections": []
                 if critique_of(record) is None
                 else [

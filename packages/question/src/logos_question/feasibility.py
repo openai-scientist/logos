@@ -10,6 +10,13 @@ recorded; nothing is asked again and nothing is guessed.
 - **Unseen rows**: a hypothesis stated after its columns were looked at is confirmed only on rows
   nobody looked at, new data or a replication; the check says whether unseen rows remain.
 
+- **Row order**: when the data stage found drift or a change point along the rows, an effect or a
+  prediction waits until a person verifies the order before any split by time.
+- **Outcome checks**: when the data stage skipped its checks of the outcome (leakage, the outcome's
+  profile...) because no outcome was named, a question with an outcome waits until they run.
+- **Data issues**: what the data stage found on the columns a question names, or on the whole
+  table, is carried as a limitation of its handoff (``issues_for``).
+
 Each item is met (True), not met (False) or not known yet (None); only True lets the phase pass.
 """
 
@@ -28,6 +35,43 @@ GROUPS: dict[str, str] = {"compare": "group", "effect": "exposure"}
 MAX_LEVELS = 20
 #: The fewest rows per level, on average, for a comparison to say anything.
 MIN_PER_LEVEL = 10
+
+
+#: Finding kinds that read the order of the rows.
+ORDER_KINDS = frozenset({"drift", "change_point"})
+#: Finding kinds about the whole table, carried whatever the columns.
+TABLE_KINDS = ORDER_KINDS | {"exact_duplicates"}
+#: The data stage's checks that need the outcome named; skipped without one.
+OUTCOME_CHECKS = frozenset({"leakage", "outcome_profile", "outcome_relation", "sorted_by_outcome"})
+#: The roles that name what a question explains.
+ANSWER_ROLES = ("target", "outcome", "y", "measure")
+
+
+def _named(question: Question, hypotheses: list[Hypothesis]) -> set[str]:
+    mine = [h for h in hypotheses if h.question == question.id]
+    return {c for m in [question.targets, *(h.columns for h in mine)] for cs in m.values()
+            for c in cs}  # fmt: skip
+
+
+def issues_for(
+    question: Question, hypotheses: list[Hypothesis], data: DataView | None
+) -> list[str]:
+    """What the data stage found that the question must carry, in one line each: findings on
+    the columns it names, and findings about the whole table (order, duplicates) once by kind."""
+    if data is None:
+        return []
+    named, out, seen = _named(question, hypotheses), [], set()
+    for issue in data.issues:
+        on = named & set(issue.columns)
+        if on:
+            out.append(f"data stage found {issue.kind} on {', '.join(sorted(on))}")
+        elif issue.kind in TABLE_KINDS and issue.kind not in seen:
+            seen.add(issue.kind)
+            cols = sorted({c for i in data.issues if i.kind == issue.kind for c in i.columns})
+            out.append(f"data stage found {issue.kind} in the table ({', '.join(cols[:8])})")
+    if missing := sorted(OUTCOME_CHECKS & data.skipped):
+        out.append(f"data stage skipped {', '.join(missing)}: no outcome was named")
+    return list(dict.fromkeys(out))
 
 
 def _item(key: str, met: bool | None, text: str) -> dict[str, Any]:
@@ -72,6 +116,20 @@ def feasibility(
                 f"(at least {MIN_PER_LEVEL} needed)",
             )
         )
+    if question.family in TIME_ORDERED and any(i.kind in ORDER_KINDS for i in data.issues):
+        out.append(_item(
+            "order", True if data.order_verified else None,
+            "a person verified the row order" if data.order_verified else
+            "the data stage found drift or a change point along the rows: a person verifies the "
+            "row order (stop row_order) before any split by time",
+        ))  # fmt: skip
+    answers = [c for r in ANSWER_ROLES for c in question.targets.get(r, [])]
+    if answers and (missing := sorted(OUTCOME_CHECKS & data.skipped)):
+        out.append(_item(
+            "outcome_checks", None,
+            f"the data stage skipped {', '.join(missing)} with no outcome named: run its checks "
+            f"with {answers[0]} as the outcome",
+        ))  # fmt: skip
     after = [h for h in hypotheses if h.question == question.id and h.look == "after"]
     if after:
         unseen = data.confirmation_rows or 0
