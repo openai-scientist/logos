@@ -35,6 +35,7 @@ from management.workspace.models import (
     Workspace,
     WorkspaceInput,
 )
+from management.workspace.question.routes import router as question_router
 from management.workspace.record import (
     append_record,
     hub_of,
@@ -50,6 +51,7 @@ logger = logging.getLogger("management.workspace")
 router = APIRouter(prefix="/projects", tags=["workspaces"])
 router.include_router(data_router)
 router.include_router(lifecycle_router)
+router.include_router(question_router)
 
 KEEP_ALIVE_SECONDS = 15
 STREAM_PAGE = 500
