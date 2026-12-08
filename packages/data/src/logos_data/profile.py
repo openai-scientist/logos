@@ -280,10 +280,16 @@ def _drift(view: View, p: Params, based_on: list[str]) -> list[Finding]:
 
 
 def _keys_and_units(view: View, based_on: list[str]) -> list[Finding]:
+    """Key candidates: columns filled and different on every row, except numbers with a fraction,
+    which a measure on a continuous scale is on almost every row and a key never is. Unit
+    candidates: the columns that repeat and behave as a unit, read from identifiers, measured
+    columns and text columns alike, so a code such as ``P0001`` is read as a number code is."""
     found: list[Finding] = []
     for name in view.features:
         report = keys.key_report(view.typed, name)
-        if report["unique"] and report["missing"] == 0 and len(view.raw) > 1:
+        numbers = pd.to_numeric(view.typed[name], errors="coerce")
+        fractional = bool(numbers.notna().all() and (numbers % 1 != 0).any())
+        if report["unique"] and report["missing"] == 0 and len(view.raw) > 1 and not fractional:
             found.append(
                 make(
                     "key_candidates",
@@ -295,7 +301,7 @@ def _keys_and_units(view: View, based_on: list[str]) -> list[Finding]:
                 )
             )
     identifiers = view.of("identifier")
-    measured = [*identifiers, *view.of(*MEASURED)]
+    measured = [*identifiers, *view.of(*MEASURED, "text")]
     for unit in units.unit_candidates(view.typed[measured], identifiers):
         found.append(
             make(

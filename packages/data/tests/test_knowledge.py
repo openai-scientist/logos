@@ -163,6 +163,42 @@ def test_the_unit_of_observation_carries_its_intraclass_correlation_and_readings
     assert len(unit.statistics["readings"]) == 2
 
 
+@pytest.mark.parametrize(
+    "code",
+    [lambda i: 100_000 + 7 * i, lambda i: f"P{i:04d}", lambda i: f"{i:08x}-aa"],
+    ids=["number", "text", "hex"],
+)
+def test_the_unit_is_the_same_whatever_the_code_of_its_rows_looks_like(tmp_path, code):
+    """A panel of 300 people seen up to 5 times: the person is the unit and the seal keeps a
+    person's rows together, whether the code is a number, a text such as P0001 or a hex string."""
+    rng = np.random.default_rng(3)
+    rows = []
+    for i in range(300):
+        age, sex, base = int(rng.integers(20, 70)), str(rng.choice(["F", "M"])), rng.normal()
+        for wave in range(1, (3 if i % 5 == 0 else 5) + 1):
+            income = round(30000 + 5000 * base + 800 * wave + rng.normal(0, 2000), 2)
+            rows.append({"pid": code(i), "wave": wave, "age": age, "sex": sex, "income": income})
+    path = tmp_path / "panel.csv"
+    pd.DataFrame(rows).to_csv(path, index=False)
+    checked = check(path, MemoryRecord())
+    units = [f.columns for f in checked.profile.findings if f.kind == "unit_candidate"]
+    assert units == [["pid"]]
+    assert checked.profile.recommendation.method == "by_group"
+    assert checked.profile.recommendation.columns == ["pid"]
+
+
+def test_a_measure_with_fractions_is_no_key_and_a_code_is(tmp_path):
+    rng = np.random.default_rng(5)
+    frame = pd.DataFrame(
+        {"id": np.arange(1, 401), "income": rng.uniform(1e4, 1e5, 400).round(2), "y": [0, 1] * 200}
+    )
+    path = tmp_path / "keys.csv"
+    frame.to_csv(path, index=False)
+    keys = [f.columns[0] for f in check(path, MemoryRecord()).profile.findings
+            if f.kind == "key_candidate"]
+    assert keys == ["id"]
+
+
 def _version(record):
     from logos_data.objects import DatasetVersion
 
