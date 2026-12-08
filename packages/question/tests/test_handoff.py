@@ -2,7 +2,7 @@ import pytest
 
 from logos_data.record import MemoryRecord
 from logos_question.handoff import REQUEST_BACK, HandoffRefused, handoff, schema_errors
-from logos_question.objects import Decision, Hypothesis, Question
+from logos_question.objects import Chain, Decision, Hypothesis, Question
 
 
 def _question(text, family="effect", **extra):
@@ -23,6 +23,12 @@ def _hypothesis(question, statement, rival=False):
         form="effect",
         statement=statement,
         refuted_if="Inside the SESOI.",
+        chain=Chain(
+            theory="Time allocation",
+            theory_grounds=["sourcecard-1"],
+            mechanism="Work hours displace study hours",
+        ),
+        rival_prediction="An inverted U" if rival else "",
         rival=rival,
         look="before",
         proposed_by="agent:q",

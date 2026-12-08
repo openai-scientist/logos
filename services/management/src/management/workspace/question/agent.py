@@ -242,17 +242,42 @@ def question_toolkit(context) -> list[ToolSpec]:
         question_id: str,
         form: str,
         statement: str,
-        refuted_if: str,
+        theory: str,
+        theory_grounds: list[str],
+        mechanism: str,
+        prediction: str = "",
+        refuted_if: str = "",
+        secondary: list[str] | None = None,
         columns_json: str = "{}",
+        sesoi_json: str = "",
         reasoning: list[str] | None = None,
         grounds: list[str] | None = None,
         rival: bool = False,
+        rival_prediction: str = "",
     ) -> Result:
-        """Propose a hypothesis for a question whose family takes them (describe takes none).
-        ``refuted_if``: what result would show it wrong. ``grounds``: ids of kept cards with a
-        checked quote. ``rival``: a rival explanation of the main hypothesis. Code computes
-        whether it is stated before or after its columns were looked at."""
+        """Propose a hypothesis for a question whose family takes them (describe takes none), as
+        the last link of a chain: ``theory`` with ``theory_grounds`` (ids of kept cards with a
+        checked quote), the ``mechanism`` here, and ``secondary`` predictions nobody looked at.
+        ``prediction`` (one of "> 0", "< 0", "!= 0", "≈ 0") on the pair of columns of the
+        question's family: code then writes what would refute it, so leave ``refuted_if`` out;
+        without a pair, state ``refuted_if`` in words. ``sesoi_json``: {"value", "metric",
+        "source"} only when the researcher gave the smallest effect that matters to the decision;
+        never invent one. ``rival``: a rival explanation, with ``rival_prediction`` saying how
+        its prediction differs. Code computes whether it is stated before or after its columns
+        were looked at."""
         columns = _json(columns_json, "columns_json")
+        sesoi = _json(sesoi_json, "sesoi_json") if sesoi_json else None
+        chain = {
+            "theory": theory,
+            "theory_grounds": list(theory_grounds),
+            "mechanism": mechanism,
+            "secondary": list(secondary or []),
+        }
+        optional = {
+            k: v
+            for k, v in (("prediction", prediction), ("refuted_if", refuted_if), ("sesoi", sesoi))
+            if v
+        }
 
         def work(record, data):
             return proposals.new_hypothesis(
@@ -262,18 +287,25 @@ def question_toolkit(context) -> list[ToolSpec]:
                 form=form,
                 reasoning=list(reasoning or []),
                 statement=statement,
-                refuted_if=refuted_if,
+                chain=chain,
                 rival=rival,
+                rival_prediction=rival_prediction,
                 columns=columns,
                 grounds=list(grounds or []),
                 proposed_by=by,
+                **optional,
             )
 
         made, refs = await run(work)
         return Result(
-            {"hypothesis": made.id, "look": made.look, "looked": made.looked},
+            {
+                "hypothesis": made.id,
+                "look": made.look,
+                "looked": made.looked,
+                "refuted_if": made.refuted_if,
+            },
             refs=refs or [ref(made)],
-            words=[made.id, made.look],
+            words=[made.id, made.look, made.refuted_if],
         )
 
     @tool(reads_outcome=False, changes_data=False, decision=False, title="Nêu đe dọa và đối thủ")

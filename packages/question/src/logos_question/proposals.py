@@ -9,6 +9,7 @@ from typing import Any
 from logos_data.record import StudyRecord
 from logos_question import cards, rules
 from logos_question.data_view import DataView
+from logos_question.falsification import falsification, pair
 from logos_question.families import HYPOTHESES
 from logos_question.objects import Hypothesis, Question
 from logos_question.phases import THREATENED, current_hypotheses, latest
@@ -75,21 +76,42 @@ def name_threats(
 def new_hypothesis(
     record: StudyRecord, data: DataView | None, *, question_id: str, **fields: Any
 ) -> Hypothesis:
-    """A hypothesis of a question: code computes its look from the ledger, checks its grounds are
-    cards that may be cited and that its question's family takes one more."""
+    """A hypothesis of a question: code computes its look from the ledger, checks its grounds and
+    the sources of its theory are cards that may be cited and that its question's family takes one
+    more. With a ``prediction`` on the pair of its family, code writes ``refuted_if``, its zone and
+    unit, so no one words the refutation to fit; without one, the writer states it."""
     question = find(record, question_id)
     most = HYPOTHESES[question.family][1]
     held = [h for h in hypotheses(record) if h.question == question_id]
     if len(held) >= most:
         raise ValueError(f"a {question.family} question holds at most {most} hypotheses")
     grounds = list(fields.pop("grounds", None) or [])
-    if bad := cards.uncited(record, grounds):
+    chain = fields.get("chain")
+    theory = list((chain or {}).get("theory_grounds", []) if isinstance(chain, dict) else
+                  (chain.theory_grounds if chain else []))  # fmt: skip
+    if bad := cards.uncited(record, grounds + theory):
         raise ValueError(f"grounds are not kept cards with a checked quote: {bad}")
     columns = dict(fields.pop("columns", None) or {})
     if data is not None and data.version is not None:
         named = {c for cs in columns.values() for c in cs}
         if unknown := sorted(named - data.columns):
             raise ValueError(f"these columns are not in the data version: {unknown}")
+    prediction = fields.get("prediction")
+    if prediction is not None:
+        sides = pair(question.family, columns)
+        if sides is None:
+            raise ValueError(
+                f"a prediction needs the two columns of a {question.family} question's pair; "
+                "without a pair, state refuted_if in words"
+            )
+        if fields.get("refuted_if"):
+            raise ValueError("code writes refuted_if from the prediction: leave it out")
+        sesoi = fields.get("sesoi")
+        sesoi = sesoi.model_dump() if hasattr(sesoi, "model_dump") else sesoi
+        made = falsification(prediction, *sides, sesoi=sesoi, causal=question.ceiling == "causal")
+        fields.update(refuted_if=made["text"], zone=made["zone"], unit=made["unit"])
+    elif not fields.get("refuted_if"):
+        raise ValueError("a hypothesis says what result would show it wrong (refuted_if)")
     look, looked = rules.look_of(columns, data)
     hypothesis = Hypothesis(
         question=question_id, columns=columns, look=look, looked=looked, grounds=grounds, **fields

@@ -189,16 +189,28 @@ async def test_an_effect_question_goes_through_every_phase_to_its_handoff(harnes
         await decide("rivals", "reviewed")
         assert (await phase("threats"))["state"] == "done"
 
-        hypothesis = await post(
-            "/hypotheses",
+        body = {
+            "question_id": question["id"],
+            "form": "direction",
+            "statement": "A recent contact raises subscription.",
+            "prediction": "> 0",
+            "columns": {"exposure": ["pdays"], "outcome": ["y"]},
+        }
+        read = await post(
+            "/sources",
             {
-                "question_id": question["id"],
-                "form": "direction",
-                "statement": "A recent contact raises subscription.",
-                "refuted_if": "No higher rate among the recently contacted.",
-                "columns": {"exposure": ["pdays"], "outcome": ["y"]},
+                "title": "Recency in phone campaigns",
+                "text": "Clients contacted recently subscribe more often than others.",
+                "quote": "contacted recently subscribe more often",
+                "reason": "same kind of campaign",
             },
         )
+        assert read["quote_checked"] is True
+        chain = {"theory": "Recency", "theory_grounds": [read["id"]], "mechanism": "memory"}
+        await post("/hypotheses", {**body, "refuted_if": "mine", "chain": chain}, status=422)
+        hypothesis = await post("/hypotheses", {**body, "chain": chain})
+        assert hypothesis["refuted_if"].startswith("The claim is wrong if the association of pdays")
+        assert hypothesis["zone"] == [None, 0.0]
         assert hypothesis["look"] in ("before", "after")
         assert (await phase("hypotheses"))["state"] == "done"
 

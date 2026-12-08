@@ -77,6 +77,19 @@ def gap_problems(gap: Gap, record: StudyRecord) -> list[str]:
     return []
 
 
+def read_by_person(
+    *, title: str, text: str, quote: str, included: bool, reason: str, by: str,
+    doi: str | None = None,
+) -> SourceCard:  # fmt: skip
+    """The card of a study a person read themselves and gives the text of: the quote is checked
+    against that text, which is not kept. Only a person's route makes a card this way; an
+    agent's cards come from a ``Paper`` the search found."""
+    return SourceCard(
+        title=title, doi=doi or None, quote=quote, quote_checked=quoted(quote, text),
+        included=included, reason=reason, proposed_by=by,
+    )  # fmt: skip
+
+
 def recheck(record: StudyRecord, card_id: str, text: str, quote: str | None = None) -> SourceCard:
     """A new version of a card whose quote (or a new ``quote``) is checked against the full
     ``text`` the researcher read; the text itself is not kept."""

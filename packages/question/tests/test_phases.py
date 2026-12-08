@@ -4,6 +4,7 @@ from logos_data.objects import PhaseEntered
 from logos_data.record import MemoryRecord
 from logos_question import data_view, phases
 from logos_question.objects import (
+    Chain,
     Critique,
     Decision,
     Gap,
@@ -95,6 +96,11 @@ def test_an_effect_question_needs_threats_review_and_a_hypothesis():
             form="effect",
             statement="More hours, lower GPA.",
             refuted_if="Inside the SESOI.",
+            chain=Chain(
+                theory="Time allocation",
+                theory_grounds=["sourcecard-1"],
+                mechanism="Work hours displace study hours",
+            ),
             look="before",
             proposed_by="agent:q",
         )

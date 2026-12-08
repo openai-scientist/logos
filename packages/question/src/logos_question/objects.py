@@ -20,6 +20,32 @@ from logos_question.families import Claim, Family
 QuestionSource = Literal["researcher", "researcher_edited", "proposal_kept", "agent"]
 #: Whether a hypothesis was stated before its columns were looked at, or after.
 Look = Literal["before", "after"]
+#: The sign of the effect a hypothesis predicts: up, down, some change, or none that matters.
+Prediction = Literal["> 0", "< 0", "!= 0", "≈ 0"]
+
+
+class Chain(BaseModel):
+    """The reasoning a hypothesis is the last link of: a general ``theory`` with its checked
+    sources (``theory_grounds``: kept cards), the ``mechanism`` by which it works here, and the
+    ``secondary`` predictions the theory also makes and nobody looked at yet."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    theory: str = Field(min_length=1)
+    theory_grounds: list[str] = []
+    mechanism: str = Field(min_length=1)
+    secondary: list[str] = []
+
+
+class Sesoi(BaseModel):
+    """The smallest effect of interest: ``value`` in ``metric``, and where it comes from
+    (``source``: the decision it serves, or a published effect)."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    value: float = Field(gt=0)
+    metric: str = Field(min_length=1)
+    source: str = Field(min_length=1)
 
 
 class Question(Stored):
@@ -48,14 +74,22 @@ class Question(Stored):
 
 class Hypothesis(Stored):
     """An answer the question expects, with how it could be refuted. ``look`` is computed from the
-    look ledger, never declared: ``after`` names the looks of its columns in ``looked``."""
+    look ledger, never declared: ``after`` names the looks of its columns in ``looked``. With a
+    ``prediction`` on a pair of columns, code writes ``refuted_if``, its ``zone`` and ``unit``
+    (``falsification``). A ``rival`` says how its prediction differs (``rival_prediction``)."""
 
     question: str = Field(min_length=1)
     form: str = Field(min_length=1)
     reasoning: list[str] = []
     statement: str = Field(min_length=1)
     refuted_if: str = Field(min_length=1)
+    chain: Chain | None = None
+    prediction: Prediction | None = None
+    sesoi: Sesoi | None = None
+    zone: list[float | None] = []
+    unit: str = ""
     rival: bool = False
+    rival_prediction: str = ""
     columns: dict[str, list[str]] = {}
     look: Look
     looked: list[str] = []

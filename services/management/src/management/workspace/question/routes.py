@@ -19,7 +19,7 @@ from fastapi import APIRouter, Depends, Request
 from logos_question import cards, data_view, handoff, phases, proposals
 from logos_question.families import Family
 from logos_question.handoff import HandoffRefused
-from logos_question.objects import Decision, Handed, QuestionSource
+from logos_question.objects import Chain, Decision, Handed, Prediction, QuestionSource, Sesoi
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -76,7 +76,11 @@ class HypothesisWritten(BaseModel):
     question_id: str = Field(min_length=1, max_length=100)
     form: str = Field(min_length=1, max_length=100)
     statement: str = Field(min_length=1, max_length=4000)
-    refuted_if: str = Field(min_length=1, max_length=4000)
+    refuted_if: str | None = Field(default=None, max_length=4000)
+    chain: Chain | None = None
+    prediction: Prediction | None = None
+    sesoi: Sesoi | None = None
+    rival_prediction: str = Field(default="", max_length=4000)
     reasoning: list[str] = Field(default_factory=list, max_length=20)
     columns: dict[str, list[str]] = Field(default_factory=dict)
     grounds: list[str] = Field(default_factory=list, max_length=50)
@@ -90,6 +94,17 @@ class FullText(BaseModel):
 
     text: str = Field(min_length=1, max_length=2_000_000)
     quote: str | None = Field(default=None, max_length=4000)
+
+
+class StudyRead(BaseModel):
+    """A study the researcher read themselves: its full text checks the quote and is not kept."""
+
+    title: str = Field(min_length=1, max_length=1000)
+    doi: str | None = Field(default=None, max_length=300)
+    text: str = Field(min_length=1, max_length=2_000_000)
+    quote: str = Field(min_length=1, max_length=4000)
+    included: bool = True
+    reason: str = Field(min_length=1, max_length=4000)
 
 
 class Choice(BaseModel):
@@ -309,7 +324,7 @@ async def write_hypothesis(
     """A person writes a hypothesis of a question: code computes whether it is stated before or
     after its columns were looked at, and checks its grounds and its family's limit."""
     workspace = await _question_workspace(db, principal, project_id, workspace_id, write=True)
-    fields = body.model_dump()
+    fields = body.model_dump(exclude_none=True)
     question_id = fields.pop("question_id")
 
     def work(record, data):
@@ -317,6 +332,25 @@ async def write_hypothesis(
             record, data, question_id=question_id, proposed_by=_by(principal), **fields
         )
         return _dump(made)
+
+    return ok(await _run(request, workspace, principal, work))
+
+
+@router.post("/sources", status_code=201, response_model=Item)
+async def add_study_read(
+    project_id: UUID,
+    workspace_id: UUID,
+    body: StudyRead,
+    request: Request,
+    principal: Principal = Depends(require_active_csrf),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> Item:
+    """A card for a study the researcher read: citable once its quote is found in the text."""
+    workspace = await _question_workspace(db, principal, project_id, workspace_id, write=True)
+    fields = body.model_dump()
+
+    def work(record, _data):
+        return _dump(record.append(cards.read_by_person(by=_by(principal), **fields)))
 
     return ok(await _run(request, workspace, principal, work))
 

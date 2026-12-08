@@ -105,3 +105,64 @@ def test_a_hypothesis_follows_its_question_to_a_new_version():
     )  # fmt: skip
     chosen = proposals.revise_question(record, data, effect.id, main=True, chosen_by=BY)
     assert [h.question for h in proposals.hypotheses(record)] == [chosen.id]
+
+
+def _kept_card(record):
+    from logos_question.objects import SourceCard
+
+    return record.append(
+        SourceCard(title="Time allocation", quote="hours displace study", quote_checked=True,
+                   included=True, reason="on topic", proposed_by=BY)
+    )  # fmt: skip
+
+
+def test_code_writes_the_refutation_from_the_prediction_and_the_smallest_effect():
+    record = _record()
+    data = data_view.read(record)
+    effect = _effect(record, data)
+    card = _kept_card(record)
+    chain = {"theory": "Time allocation", "theory_grounds": [card.id], "mechanism": "displace"}
+    pair = {"exposure": ["work_hours"], "outcome": ["gpa"]}
+    made = proposals.new_hypothesis(
+        record, data, question_id=effect.id, form="effect", statement="More hours, lower GPA.",
+        chain=chain, prediction="< 0", columns=pair, proposed_by=BY,
+        sesoi={"value": 0.15, "metric": "GPA points", "source": "the fund acts below 0.15"},
+    )  # fmt: skip
+    assert made.refuted_if.startswith("The claim is wrong if the association of work_hours")
+    assert made.zone == [-0.15, None] and made.unit == "GPA points"
+    assert proposals.rules.hypothesis_problems(made, data) == []
+    with pytest.raises(ValueError, match="code writes refuted_if"):
+        proposals.new_hypothesis(
+            record, data, question_id=effect.id, form="effect", statement="x", chain=chain,
+            prediction="< 0", columns=pair, refuted_if="mine", proposed_by=BY,
+        )  # fmt: skip
+    with pytest.raises(ValueError, match="pair"):
+        proposals.new_hypothesis(
+            record, data, question_id=effect.id, form="effect", statement="x", chain=chain,
+            prediction="< 0", columns={"exposure": ["work_hours"]}, proposed_by=BY,
+        )  # fmt: skip
+    with pytest.raises(ValueError, match="kept cards"):
+        proposals.new_hypothesis(
+            record, data, question_id=effect.id, form="effect", statement="x", prediction="< 0",
+            chain={**chain, "theory_grounds": ["sourcecard-x"]}, columns=pair, proposed_by=BY,
+        )  # fmt: skip
+
+
+def test_a_hypothesis_without_a_chain_or_a_rival_without_its_own_prediction_does_not_stand():
+    record = _record()
+    data = data_view.read(record)
+    effect = _effect(record, data)
+    bare = proposals.new_hypothesis(
+        record, data, question_id=effect.id, form="effect", statement="Lower.",
+        refuted_if="Not lower.", proposed_by=BY,
+    )  # fmt: skip
+    assert "no chain of reasoning" in proposals.rules.hypothesis_problems(bare, data)[0]
+    card = _kept_card(record)
+    rival = proposals.new_hypothesis(
+        record, data, question_id=effect.id, form="effect", statement="Inverted U.", rival=True,
+        refuted_if="Monotone.", proposed_by=BY,
+        chain={"theory": "Skills", "theory_grounds": [card.id], "mechanism": "work trains"},
+    )  # fmt: skip
+    assert proposals.rules.chain_problems(rival) == [
+        "a rival says how its prediction differs from the main hypothesis"
+    ]

@@ -23,7 +23,7 @@ from pydantic import BaseModel, ConfigDict
 from logos_data.record import StudyRecord
 from logos_question.objects import Decision, Question
 from logos_question.phases import carried, current_hypotheses, latest
-from logos_question.rules import set_problems
+from logos_question.rules import chain_problems, set_problems
 
 HANDOFF_VERSION = "1.0.0"
 SCHEMA_ID = f"https://logos.local/schemas/question-handoff/{HANDOFF_VERSION}.json"
@@ -64,7 +64,13 @@ class HandedHypothesis(_Strict):
     reasoning: list[str]
     statement: str
     refuted_if: str
+    chain: dict[str, Any] | None
+    prediction: str | None
+    sesoi: dict[str, Any] | None
+    zone: list[float | None]
+    unit: str
     rival: bool
+    rival_prediction: str
     columns: dict[str, list[str]]
     look: Literal["before", "after"]
     looked: list[str]
@@ -118,7 +124,10 @@ def schema_errors(document: dict[str, Any]) -> list[str]:
 
 
 def _fields(model: type[BaseModel], item: Any) -> dict[str, Any]:
-    return {name: getattr(item, name) for name in model.model_fields}
+    def plain(value: Any) -> Any:
+        return value.model_dump() if isinstance(value, BaseModel) else value
+
+    return {name: plain(getattr(item, name)) for name in model.model_fields}
 
 
 def handoff(record: StudyRecord, data_version: str | None = None) -> dict[str, Any]:
@@ -130,7 +139,8 @@ def handoff(record: StudyRecord, data_version: str | None = None) -> dict[str, A
         raise HandoffRefused("a person chooses exactly one main question before the handoff")
     chosen = main[0]
     mine = [h for h in hypotheses if h.question == chosen.id]
-    if problems := set_problems(chosen, hypotheses):
+    weak = [f"{h.id}: {p}" for h in mine for p in chain_problems(h)]
+    if problems := set_problems(chosen, hypotheses) + weak:
         raise HandoffRefused("; ".join(problems))
     considered = [
         Considered(id=q.id, kind="question", text=q.text, kept=q is chosen) for q in questions

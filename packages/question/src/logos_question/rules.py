@@ -8,6 +8,9 @@
 - **Look**: a hypothesis is ``after`` when the ledger holds a look at any of its columns; it is
   computed, so it cannot be declared ``before``.
 - **Hypotheses**: as many as the family allows; when there are any, exactly one is not a rival.
+- **Chain**: a hypothesis is the last link of a chain of reasoning: a theory with a checked
+  source, a mechanism, and a prediction code can refute on a pair of columns. Without the chain
+  it is a question, not a hypothesis. A rival says how its prediction differs.
 - **Meaning**: a chosen question changed in what it asks needs a person's decision.
 """
 
@@ -88,12 +91,28 @@ def look_of(columns: dict[str, list[str]], data: DataView | None) -> tuple[str, 
     return ("after" if looked else "before"), looked
 
 
+def chain_problems(hypothesis: Hypothesis) -> list[str]:
+    """What the hypothesis's chain of reasoning lacks; empty when every link is there."""
+    chain, problems = hypothesis.chain, []
+    if chain is None:
+        problems.append(
+            "no chain of reasoning (theory -> mechanism -> prediction): without it this is a "
+            "question, not a hypothesis"
+        )
+    elif not chain.theory_grounds:
+        problems.append("the theory cites no kept card with a checked quote")
+    if hypothesis.rival and not hypothesis.rival_prediction.strip():
+        problems.append("a rival says how its prediction differs from the main hypothesis")
+    return problems
+
+
 def hypothesis_problems(hypothesis: Hypothesis, data: DataView | None) -> list[str]:
-    """What keeps ``hypothesis`` from standing; its look must be the computed one."""
+    """What keeps ``hypothesis`` from standing: its chain, and its look must be the computed one."""
+    problems = chain_problems(hypothesis)
     look, looked = look_of(hypothesis.columns, data)
     if (hypothesis.look, sorted(hypothesis.looked)) != (look, sorted(looked)):
-        return [f"the look is {look} (looks {looked}), as the ledger records it"]
-    return []
+        problems.append(f"the look is {look} (looks {looked}), as the ledger records it")
+    return problems
 
 
 def set_problems(question: Question, hypotheses: list[Hypothesis]) -> list[str]:

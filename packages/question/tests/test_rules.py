@@ -1,7 +1,7 @@
 from logos_data.objects import Column, DataContext, DatasetVersion, Look
 from logos_data.record import MemoryRecord
 from logos_question import data_view, rules
-from logos_question.objects import Decision, Hypothesis, Question
+from logos_question.objects import Chain, Decision, Hypothesis, Question
 
 
 def _record(*, domain_by: str | None = "agent:hoa", certainty: str = "settled", looked=()):
@@ -68,6 +68,12 @@ def _hypothesis(question, *, rival=False, look="before", looked=()):
         form="effect",
         statement="More hours, lower GPA.",
         refuted_if="The adjusted difference is inside the SESOI.",
+        chain=Chain(
+            theory="Time allocation",
+            theory_grounds=["sourcecard-1"],
+            mechanism="Work hours displace study hours",
+        ),
+        rival_prediction="An inverted U" if rival else "",
         rival=rival,
         columns={"exposure": ["work_hours"], "outcome": ["gpa"]},
         look=look,

@@ -34,6 +34,12 @@ researcher at the `rivals` stop.
 
 One main hypothesis and at most two rivals per question. Code labels each before or after
 looking from the look ledger; never claim a hypothesis was stated before when its columns were
-looked at. Propose each with `question_propose_hypothesis`: say what result would refute it,
-and cite as grounds only kept cards with a checked quote. An independent critic reads them later
+looked at. Propose each with `question_propose_hypothesis` as the last link of its chain: the
+theory with its kept cards (`theory_grounds`), the mechanism here, and secondary predictions
+nobody looked at. Without the chain it is a question, not a hypothesis, and phase 6 stays open.
+On a pair of columns give the `prediction` ("> 0", "< 0", "!= 0", "≈ 0") and leave the
+refutation to code; without a pair, say in words what result would refute it. Pass the smallest
+effect that matters (`sesoi_json`) only when the researcher named it from the decision; never
+invent one, the design stage sets it otherwise. A rival says how its prediction differs
+(`rival_prediction`). Cite as grounds only kept cards with a checked quote. An independent critic reads them later
 (phase 7); its objections change nothing until the researcher decides.
