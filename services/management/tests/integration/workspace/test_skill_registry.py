@@ -40,14 +40,7 @@ from tests.integration.workspace.helpers import (
 
 SKILLS = "/api/v1/skills"
 BODY = "When a value repeats at the end of a column, give two readings of it. " * 5
-SEEDED = {
-    "codes-and-zeros",
-    "dataset-context",
-    "explaining-to-a-beginner",
-    "leakage-and-timing",
-    "missing-mechanisms",
-    "unit-of-observation",
-}
+SEEDED = {path.stem for d in skills.seed_directories() for path in d.glob("*.md")}
 
 
 async def _admin(harness: Harness, client, email="maintainer@example.com"):
@@ -341,7 +334,7 @@ async def test_the_seed_loads_the_starting_skills_once_and_a_change_as_a_new_ver
     async with harness.factory() as db:
         made = await skills.seed(db, skills.seed_directories())
         await db.commit()
-    assert {v.sha256 for v in made} and len(made) == 6
+    assert {v.sha256 for v in made} and len(made) == len(SEEDED)
     async with harness.factory() as db:
         names = set(await db.scalars(select(Skill.name).where(Skill.scope == "platform")))
         assert names == SEEDED
@@ -357,7 +350,7 @@ async def test_the_seed_loads_the_starting_skills_once_and_a_change_as_a_new_ver
         await db.commit()
         assert [(v.number, v.status) for v in changed] == [(2, "published")]
         total = await db.scalar(select(func.count()).select_from(SkillVersion))
-    assert total == 7
+    assert total == len(SEEDED) + 1
 
 
 async def test_a_workspace_agent_reads_the_registry_not_the_files(harness: Harness, tmp_path: Path):
