@@ -111,7 +111,7 @@ runs, documents). ``explanation``: why the researcher, not you, must decide. ``s
 what applies when they hand the decision to the system. ``scope``: the columns the question is
 about. ``blocks``: the tools that must wait if they leave it for later.
 
-The researcher chooses, never types: a ``fact`` or ``value`` question offers two or more concrete
+The researcher chooses, never types: a ``fact`` or ``value`` question offers two or more specific
 options, each with its consequence and exactly one recommended; the card adds "Other" for their
 own words, so never make an option "I will say it myself". When your question decides steps or
 features that wait for them, set ``settles`` (``steps``, ``features``) and ``default_decision``
@@ -336,13 +336,13 @@ def question_problem(arguments: dict[str, Any]) -> str | None:
     ):
         return _refusal(
             "needs_options",
-            "a question needs two or more concrete options, each with its consequence, and "
+            "a question needs two or more specific options, each with its consequence, and "
             "exactly one recommended: the researcher chooses, never types",
         )
     if kind in ("value", "fact") and OWN_WORDS.search(_text(recommended[0].get("label"))):
         return _refusal(
             "recommended_is_typing",
-            "the recommended option is a concrete answer, not a request to type: the card "
+            "the recommended option is a specific answer, not a request to type: the card "
             "already offers Other for the researcher's own words",
         )
     settles = [x for x in arguments.get("settles") or [] if x]
@@ -1061,6 +1061,111 @@ def agent_toolkit(context) -> list[ToolSpec]:
             refs=[chart, ref("run", made["run"])],
         )
 
+    def mined(made: dict[str, Any]) -> Result:
+        """A mining result as cells: each group, rule or component under a label of its own;
+        everything else of it stays in the run, for the pattern that names it."""
+        method, rows = made["method"], made["rows_used"]
+        words: list[str] = []
+
+        def key(where: dict[str, str]) -> str:
+            text = " & ".join(f"{c}={v}" for c, v in where.items())
+            words.extend([text, *where, *where.values()])
+            return text
+
+        run_id = object_id(made["run"], context.workspace_id)
+        words.append(run_id)
+        out: dict[str, Any] = {"rows": {"n": rows}, "run": {"n": rows, "label": run_id}}
+        if method == "clusters":
+            out["structure"] = {
+                "n": rows, "statistic": made["silhouette"], "p_value": made["null_p"],
+                "label": "structure" if made["structure"] else "no structure",
+            }  # fmt: skip
+            for c in made["clusters"]:
+                name = f"cluster {c['cluster']}"
+                words.append(name)
+                out.setdefault("clusters", {})[name] = {
+                    "n": c["rows"], "estimate": c["stability"],
+                    "label": "stable" if c["stable"] else "unstable",
+                }  # fmt: skip
+                out.setdefault("profiles", {})[name] = {
+                    col: {"n": c["rows"], "mean": z} for col, z in c["profile"].items()
+                }
+                words.extend(c["profile"])
+        elif method == "components":
+            out["retained"] = {"n": made["retained"]}
+            for c in made["components"]:
+                name = f"component {c['component']}"
+                words.append(name)
+                out.setdefault("components", {})[name] = {
+                    "n": rows, "share": c["variance_share"], "estimate": c["eigenvalue"],
+                    "statistic": c["null_95"],
+                }  # fmt: skip
+                out.setdefault("loadings", {})[name] = {
+                    col: {"n": rows, "estimate": v} for col, v in c["loadings"].items()
+                }
+                words.extend(c["loadings"])
+        elif method == "rules":
+            out["tested"], out["found"] = {"n": made["tests"]}, {"n": made["found"]}
+            out["rules"] = {
+                f"{key(r['if'])} -> {key(r['then'])}": {
+                    "n": r["rows"], "share": r["support"], "proportion": r["confidence"],
+                    "estimate": r["lift"], "p_value": r["p_adjusted"],
+                }
+                for r in made["rules"]
+            }  # fmt: skip
+            words.extend(out["rules"])
+        else:
+            rate = "mean" if made["outcome_kind"] == "numeric" else "rate"
+            out["whole"] = {"n": rows, rate: made["whole"]}
+            out["tested"], out["found"] = {"n": made["tests"]}, {"n": made["found"]}
+            out["subgroups"] = {
+                key(g["where"]): {
+                    "n": g["rows"], rate: g[rate], "estimate": g["wracc"],
+                    "p_value": g["p_adjusted"],
+                }
+                for g in made["subgroups"]
+            }  # fmt: skip
+        return Result(out, refs=[ref("run", made["run"])], words=words)
+
+    @tool(
+        reads_outcome=False,
+        changes_data=False,
+        decision=False,
+        words=["rows", "run", "structure", "no structure", "clusters", "profiles", "stable", "unstable",
+               "retained", "components", "loadings", "tested", "found", "rules"],
+        title="Khai phá {method} trên {columns}",
+    )  # fmt: skip
+    async def data_mine(
+        method: Literal["clusters", "components", "rules"], columns: list[str]
+    ) -> Result:
+        """Mine the clean version's exploration rows (the outcome never read) with a method of the
+        data core, each judged against data that has none. clusters: k-means, k by silhouette,
+        tested against one Gaussian cloud of the same covariance and each group's stability under
+        resampling (under 0.6 is no real group). components: PCA with Horn's parallel analysis,
+        retained = the dimensions beyond chance. rules: rules between levels of two columns
+        (numbers in quantile bins), lift with a Fisher test, Benjamini-Hochberg over all. Choose
+        the method from the question (read the Skill exploring-and-mining); no structure is a
+        result. Record what holds with data_add_pattern(run_id=the run here)."""
+        made = await run(lambda r: service.mine(r, method, columns))
+        return mined(made)
+
+    @tool(
+        reads_outcome=True,
+        changes_data=False,
+        decision=False,
+        words=["rows", "run", "whole", "tested", "found", "subgroups"],
+        title="Tìm nhóm con theo outcome trên {columns}",
+    )
+    async def data_mine_subgroups(columns: list[str]) -> Result:
+        """Groups of rows (one condition, or two on different columns) where the outcome differs
+        from the rest, on the exploration rows after the seal: weighted relative accuracy, a test
+        each, Benjamini-Hochberg over every group tested; the look counts them all. A subgroup is
+        a hypothesis for the next stage, not a finding. Record it with data_add_pattern."""
+        async with study_reads(context.app_state, context.workspace_id) as db:
+            unsealed = await opening(db, await db.get(Workspace, context.workspace_id)) is not None
+        made = await run(lambda r: service.mine(r, "subgroups", columns, allow_unsealed=unsealed))
+        return mined(made)
+
     @tool(
         reads_outcome=True,
         changes_data=False,
@@ -1070,7 +1175,7 @@ def agent_toolkit(context) -> list[ToolSpec]:
     )
     async def data_outcome_chart(prediction: str, expected: list[str] | None = None) -> Result:
         """The chart of each column's relation with the outcome against the noise bar. First ask
-        the researcher what they expect (ask_researcher): two or three concrete predictions, each
+        the researcher what they expect (ask_researcher): two or three specific predictions, each
         a list of the columns expected to relate, as options (the card adds Other); ``prediction``
         is the label they chose, word for word, and ``expected`` the columns of that prediction.
         Without that answer it is refused and no chart is made."""
@@ -1490,6 +1595,8 @@ def agent_toolkit(context) -> list[ToolSpec]:
         ask_researcher,
         data_add_chart,
         data_outcome_chart,
+        data_mine,
+        data_mine_subgroups,
         data_search,
         data_choose,
         data_intake,

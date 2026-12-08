@@ -54,7 +54,7 @@ from logos_data.objects import (
 )
 from logos_data.params import INTEGRITY, ParamsRefused, change_params, params_of
 from logos_data.profile import Profile, profile
-from logos_data.seal import SealGate
+from logos_data.seal import SealGate, seed_of
 from logos_data.steps import StepRefused
 from logos_data.study import check, recheck
 from logos_data.verify import verify as verify_version
@@ -1001,6 +1001,71 @@ def add_pattern(record: WorkspaceRecord, by: str, **asked: Any) -> dict[str, Any
 
 def correct(record: WorkspaceRecord, object_id: str, run: str) -> dict[str, Any]:
     return shown(exploration(record).correct(core_id(object_id), core_id(run)))
+
+
+def mine(
+    record: WorkspaceRecord, method: str, columns: list[str], *, allow_unsealed: bool = False
+) -> dict[str, Any]:
+    """A mining method of the data core (``logos_data.mining``) on the exploration rows of the
+    clean version now (the outcome kept out), recorded as a ``Run`` whose output holds every test
+    it made, so a pattern can name it and ``correct`` can count them. Subgroups read the outcome:
+    through the seal's gate, with a ``Look`` that counts every group tested."""
+    from logos_data import mining
+    from logos_data.runs import add_run
+    from logos_data.study import _positive
+
+    work = cleaning(record)
+    # the clean table keeps the outcome columns (its steps only leave them untouched): drop them
+    table = work.exploration(work.tier2(work.head())).drop(columns=work.protected)
+    unknown = [c for c in columns if c not in table.columns]
+    if unknown:
+        raise CleaningError(
+            f"not a column of the clean version: {', '.join(unknown)} (the outcome is read only "
+            "as the target of subgroups)"
+        )
+    if len(columns) < (1 if method == "subgroups" else 2):
+        raise CleaningError(f"{method} needs more columns")
+    p, settings = work.p, mining.MiningParams()
+    seed = work.seal.seed if work.seal is not None else seed_of(work.version.raw_sha256)
+    try:
+        if method == "subgroups":
+            if work.outcome is None:
+                raise CleaningError("subgroups need a declared outcome")
+            tests = len(mining.subgroup_conditions(table[columns], columns, p.min_cell, settings))
+            gate = SealGate(work.frame, work.seal, record, allow_unsealed=allow_unsealed)
+            rows = gate.exploration("mining_subgroups", [work.outcome, *columns], max(tests, 1))
+            target = work.frame.loc[rows.index, work.outcome]
+            found = mining.subgroups(
+                table.loc[table.index.isin(rows.index), columns], columns,
+                target.loc[target.index.isin(table.index)],
+                positive=_positive(record, work.version.id), min_cell=p.min_cell,
+                q=p.leakage_q, p=settings,
+            )  # fmt: skip
+        elif method == "rules":
+            found = mining.rules(
+                table, columns, seed=seed, min_cell=p.min_cell, q=p.leakage_q, p=settings
+            )
+        elif method in ("clusters", "components"):
+            find = mining.clusters if method == "clusters" else mining.components
+            found = find(table, columns, seed=seed, min_cell=p.min_cell, p=settings)
+        else:
+            raise CleaningError(f"no method {method}; one of {', '.join(mining.METHODS)}")
+    except mining.MiningRefused as error:
+        raise CleaningError(str(error)) from error
+    tests = [{"p_value": v} for v in found.pop("p_value", [])]
+    # every test once, under ``tests``: the shown items keep theirs under other names
+    for item in [*found.get("rules", []), *found.get("subgroups", [])]:
+        item["p_raw"] = item.pop("p_value")
+    run = add_run(
+        record,
+        command=f"logos_data.mining.{method}({', '.join(columns)})",
+        image="logos_data",
+        version_id=work.version.id,
+        status="ok",
+        output={**found, "tests": tests},
+        reads_outcome=method == "subgroups",
+    )
+    return {"run": run.id, **found}
 
 
 def multiverse(record: WorkspaceRecord) -> dict[str, Any]:
