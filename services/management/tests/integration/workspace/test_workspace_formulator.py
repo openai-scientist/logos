@@ -1,0 +1,121 @@
+"""A question in plain words to Data Formulator, the Workspace's side branch: before the seal the
+explorer gets every row without the outcome and no look is taken; after it, the exploration rows
+with the outcome, as one look; the model's key never comes back in an answer."""
+
+import base64
+import io
+import json
+
+import httpx
+import pandas as pd
+import pytest
+
+from tests.helpers.datasets import upload_dataset
+from tests.helpers.harness import Harness
+from tests.integration.workspace.helpers import records, study, workspace
+from tests.integration.workspace.test_workspace_eda import table
+from tests.integration.workspace.test_workspace_eda_gate import _checked_and_sealed, _job
+
+KEY = "sk-not-a-real-key"
+ANSWER = {
+    "status": "ok",
+    "code": "result = df.groupby('job').size()",
+    "rows": [{"job": "admin.", "n": 300}],
+    "row_count": 1,
+    "columns": ["job", "n"],
+    "chart": {"chart_type": "Bar Chart"},
+    "refined_goal": {},
+    "df_version": "0.7.0",
+}
+
+
+@pytest.fixture(autouse=True)
+def _model(monkeypatch):
+    monkeypatch.setenv("LOGOS_AGENT_BASE_URL", "http://model.test/v1")
+    monkeypatch.setenv("LOGOS_AGENT_API_KEY", KEY)
+    monkeypatch.setenv("LOGOS_AGENT_MODEL", "m")
+
+
+def _explorer(harness: Harness, sent: list[dict], reply=None) -> None:
+    harness.app.state.settings.explorer_url = "http://explorer.test"
+
+    def app(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        sent.append(body)
+        return httpx.Response(200, json=reply or ANSWER)
+
+    harness.app.state.explorer_transport = httpx.MockTransport(app)
+
+
+def _frame(body: dict) -> pd.DataFrame:
+    return pd.read_parquet(io.BytesIO(base64.b64decode(body["table"])))
+
+
+async def _looks(harness, ws) -> int:
+    return sum(1 for r in await records(harness, ws["id"]) if r.object_kind == "data.look")
+
+
+async def test_before_the_seal_every_row_without_the_outcome(harness: Harness):
+    sent: list[dict] = []
+    _explorer(harness, sent)
+    async with harness.client() as client:
+        s = await study(harness, client)
+        ws = await workspace(client, s)
+        base = f"{s.base}/{ws['id']}/data"
+        uploaded = await upload_dataset(
+            client, s.session, s.project["id"], content=table(), filename="bank.csv"
+        )
+        version_id = uploaded.json()["data"]["latest_version"]["id"]
+        await _job(
+            harness,
+            client,
+            base,
+            await client.post(
+                f"{base}/checks",
+                json={"dataset_version_id": version_id, "outcome": "y", "positive": "yes"},
+                headers=s.headers,
+            ),
+        )
+        answer = await client.post(f"{base}/ask", json={"question": "jobs?"}, headers=s.headers)
+    assert answer.status_code == 200, answer.text
+    data = answer.json()["data"]
+    assert data["status"] == "ok" and data["rows"] == ANSWER["rows"]
+    assert data["part"] == "all" and data["with_outcome"] is False
+    frame = _frame(sent[0])
+    assert "y" not in frame.columns and len(frame) == 1200
+    assert sent[0]["lease"] == KEY and KEY not in answer.text
+
+
+async def test_after_the_seal_the_exploration_rows_as_one_look(harness: Harness):
+    sent: list[dict] = []
+    _explorer(harness, sent)
+    async with harness.client() as client:
+        s, ws, base = await _checked_and_sealed(harness, client)
+        before = await _looks(harness, ws)
+        answer = await client.post(f"{base}/ask", json={"question": "y by job?"}, headers=s.headers)
+        after = await _looks(harness, ws)
+    assert answer.status_code == 200, answer.text
+    data = answer.json()["data"]
+    assert data["part"] == "exploration" and data["with_outcome"] is True
+    frame = _frame(sent[0])
+    assert "y" in frame.columns and len(frame) == data["rows_read"] < 1200
+    assert after == before + 1
+
+
+async def test_an_error_never_echoes_the_key(harness: Harness):
+    sent: list[dict] = []
+    _explorer(harness, sent, {"status": "error", "message": f"401 for key {KEY}"})
+    async with harness.client() as client:
+        s, _ws, base = await _checked_and_sealed(harness, client)
+        answer = await client.post(f"{base}/ask", json={"question": "q?"}, headers=s.headers)
+    assert answer.status_code == 200
+    assert answer.json()["data"]["status"] == "error" and KEY not in answer.text
+
+
+async def test_off_without_an_explorer(harness: Harness):
+    async with harness.client() as client:
+        s, _ws, base = await _checked_and_sealed(harness, client)
+        harness.app.state.settings.explorer_url = ""
+        answer = await client.post(f"{base}/ask", json={"question": "q?"}, headers=s.headers)
+    assert answer.status_code == 503
+    assert answer.json()["error"]["code"] == "FORMULATOR_OFF"

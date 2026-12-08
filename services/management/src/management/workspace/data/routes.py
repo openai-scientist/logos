@@ -25,7 +25,7 @@ from management.datasets.models import Dataset
 from management.datasets.models import DatasetVersion as PlatformVersion
 from management.db.session import get_db
 from management.skills import service as skill_registry
-from management.workspace.data import critic, dossier, service
+from management.workspace.data import critic, dossier, formulator, service
 from management.workspace.data.agent import SKILL_UPGRADED, skill_entries, skills_off
 from management.workspace.data.jobs import KNOWN, job_state, jobs_of, refusal
 from management.workspace.data.lifecycle import opening, published_from_recipe
@@ -657,6 +657,39 @@ async def show_outcome(
             lambda r: service.outcome(r, expected, note, allow_unsealed=unsealed),
         )
     )
+
+
+# ---- a side branch: questions in plain words, answered by Data Formulator ---------------------
+
+
+class FormulatorAsk(BaseModel):
+    question: str = Field(min_length=1, max_length=4000)
+
+
+@router.post("/ask", response_model=ApiResponse[dict[str, Any]])
+async def ask_formulator(
+    project_id: UUID,
+    workspace_id: UUID,
+    body: FormulatorAsk,
+    request: Request,
+    principal: Principal = Depends(require_active_csrf),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[dict[str, Any]]:
+    """A question in plain words about the Workspace's table, answered by Data Formulator with
+    its code, at most 200 result rows and a chart. Outside the phases: the answer is kept nowhere.
+    Before the seal the outcome column is left out; after it, only the exploration rows are read,
+    and the read is a look in the study record (``part``, ``with_outcome`` say which). 503
+    FORMULATOR_OFF when the explorer or the model is not configured."""
+    workspace = await _data_workspace(db, principal, project_id, workspace_id, write=True)
+    unsealed = await opening(db, workspace) is not None
+    await db.commit()
+    if not request.app.state.settings.explorer_url:
+        raise APIError(503, "FORMULATOR_OFF", "Data Formulator is not available on this server.")
+    model = formulator.model()
+    read = await _run(
+        request, workspace, principal, lambda r: formulator.table(r, allow_unsealed=unsealed)
+    )
+    return ok(await formulator.ask(request.app.state, model, read, body.question))
 
 
 # ---- phase 8: the handoff --------------------------------------------------------------------

@@ -51,6 +51,24 @@ How to lay a report out without inferring anything:
 The stage story artifact (`stage.story/v1`) gained `steps`, `tables`, `code`, `evidence` and
 more figure fields, all optional. Old stories still validate.
 
+## Ask Data Formulator (data Workspace)
+
+`POST /projects/{project_id}/workspaces/{workspace_id}/data/ask`, body `{"question": "..."}`
+(1 to 4000 characters), write access and CSRF as for the other data routes. A side branch outside
+the phases: the answer is kept nowhere and enters no finding, pattern or handoff.
+
+| Field | Meaning |
+|---|---|
+| `status` | `ok` or `error`. An explorer failure or timeout is `error` with a short `message`, still HTTP 200. |
+| `question`, `code`, `rows`, `row_count`, `columns`, `chart`, `refined_goal`, `df_version` | The answer (`ok` only). `rows` holds at most 200 rows. `chart` may be empty. |
+| `part` | `all` (every row, outcome column left out) or `exploration` (the exploration rows, with the outcome). |
+| `rows_read`, `with_outcome` | How many rows the explorer read, and whether the outcome column was in them. |
+| `label` | `khám phá` when the outcome was read; show it beside the answer. Else `null`. |
+
+Errors: 503 `FORMULATOR_OFF` when the explorer or the model is not configured on the server; 409
+`NOT_SEALED` or `DATA_REFUSED` when the table cannot be read yet (for example the outcome is not
+declared). After the seal each ask is one look at the outcome in the study record.
+
 ## Frontend defects, not fixed here
 
 - It never calls the research package, report or export routes.

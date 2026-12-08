@@ -1,0 +1,136 @@
+"""Questions in plain words about a data Workspace's table, answered by Data Formulator.
+
+A side branch of the Workspace, outside its phases: the explorer service (``services/explorer``)
+runs Data Formulator's agent on a table this adapter hands it, and nothing it answers enters the
+study's findings, patterns or handoff.
+
+The adapter reads the table of the Workspace's current data version and follows the seal:
+
+- the outcome not declared: refused, as the sandbox refuses code then;
+- no outcome, or one before the seal: every row, without the outcome column; no look;
+- after the seal (or a Workspace that goes without one): the outcome is read through the gate,
+  which gives the exploration rows only and writes a ``Look`` to the study record.
+
+The model is the data agent's (``LOGOS_AGENT_*``); its key is never logged nor answered back.
+"""
+
+from __future__ import annotations
+
+import base64
+import io
+import logging
+from dataclasses import dataclass
+from typing import Any
+
+import httpx
+from logos_agent.config import AgentConfig, ConfigError
+from logos_data.cleaning import CleaningError
+from logos_data.seal import SealGate
+
+from management.core.errors import APIError
+from management.workspace.data import service
+from management.workspace.data.store import WorkspaceRecord
+
+logger = logging.getLogger("management.workspace.formulator")
+
+TABLE_NAME = "data"
+#: The check a look of the explorer is recorded under.
+LOOK_CHECK = "data_formulator"
+#: The most result rows an answer shows.
+ROWS_SHOWN = 200
+
+
+@dataclass(frozen=True)
+class Table:
+    parquet: bytes
+    rows: int
+    columns: list[str]
+    #: "all" (every row, no outcome) or "exploration" (the rows the gate gave, with the outcome).
+    part: str
+    with_outcome: bool
+
+
+def table(record: WorkspaceRecord, *, allow_unsealed: bool) -> Table:
+    """The table the explorer may read now, under the seal's rules (see the module)."""
+    work = service.cleaning(record)
+    if not work.declared():
+        raise CleaningError(
+            "the outcome is not declared: declare it (or declare there is none) before asking"
+        )
+    outcome = work.outcome
+    if outcome is None or (work.seal is None and not allow_unsealed):
+        frame = work.frame.drop(columns=[outcome]) if outcome else work.frame
+        part, with_outcome = "all", False
+    else:
+        gate = SealGate(work.frame, work.seal, record, allow_unsealed=allow_unsealed)
+        frame = gate.exploration(LOOK_CHECK, list(work.frame.columns))
+        part, with_outcome = ("exploration" if work.seal is not None else "all"), True
+    frame = frame.reset_index(drop=True)
+    frame.columns = [str(c) for c in frame.columns]
+    buffer = io.BytesIO()
+    frame.to_parquet(buffer, index=False)
+    return Table(buffer.getvalue(), len(frame), list(frame.columns), part, with_outcome)
+
+
+def model() -> AgentConfig:
+    """The data agent's model; 503 FORMULATOR_OFF when it is not configured."""
+    try:
+        return AgentConfig.from_env()
+    except ConfigError:
+        raise APIError(
+            503, "FORMULATOR_OFF", "Data Formulator has no model on this server."
+        ) from None
+
+
+async def ask(app_state, model: AgentConfig, read: Table, question: str) -> dict[str, Any]:
+    """The explorer's answer to ``question`` over ``read``: status, code, rows, chart. A failed
+    or timed-out call is an answer with status "error", not an exception."""
+    settings = app_state.settings
+    request = {
+        "table": base64.b64encode(read.parquet).decode(),
+        "table_name": TABLE_NAME,
+        "question": question,
+        "gateway_base": model.base_url,
+        "lease": model.api_key,
+        "model": model.model,
+    }
+    answer: dict[str, Any] | None = None
+    message = "Data Formulator could not be reached."
+    try:
+        async with httpx.AsyncClient(
+            timeout=settings.explorer_timeout_seconds,
+            transport=getattr(app_state, "explorer_transport", None),
+        ) as client:
+            url = f"{settings.explorer_url.rstrip('/')}/explore"
+            response = await client.post(url, json=request)
+        body = response.json() if response.is_success else None
+        if isinstance(body, dict):
+            answer = body
+        else:
+            message = f"Data Formulator answered with status {response.status_code}."
+    except httpx.TimeoutException:
+        message = "Data Formulator timed out."
+    except (httpx.HTTPError, ValueError) as exc:
+        logger.warning("explorer call failed: %s", type(exc).__name__)
+    shown = {
+        "part": read.part,
+        "rows_read": read.rows,
+        "with_outcome": read.with_outcome,
+        "label": "khám phá" if read.with_outcome else None,
+    }
+    if answer is None or answer.get("status") != "ok":
+        said = str((answer or {}).get("message") or message)
+        return {"status": "error", "message": said.replace(model.api_key, "[key]")[:300], **shown}
+    rows = list(answer.get("rows") or [])[:ROWS_SHOWN]
+    return {
+        "status": "ok",
+        "question": question,
+        "code": answer.get("code"),
+        "rows": rows,
+        "row_count": answer.get("row_count"),
+        "columns": answer.get("columns") or (list(rows[0]) if rows else []),
+        "chart": answer.get("chart"),
+        "refined_goal": answer.get("refined_goal"),
+        "df_version": answer.get("df_version"),
+        **shown,
+    }
