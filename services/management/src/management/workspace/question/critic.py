@@ -13,8 +13,8 @@ from typing import Any
 from uuid import UUID
 
 from logos_agent import CellDisclosure, Mode, Refused, Result, Role, Runtime, ToolSpec, tool
-from logos_question import data_view, phases, proposals
-from logos_question.objects import Critique, Gap, Objection, SourceCard
+from logos_question import data_view, phases, proposals, review
+from logos_question.objects import CriticCheck, Critique, Gap, Objection, SourceCard
 
 from management.core.errors import APIError
 from management.workspace.data.store import Actor
@@ -33,13 +33,19 @@ from management.workspace.turns import (
 
 INSTRUCTIONS = (
     "You are an independent reviewer of a study's research questions, on another model than the "
-    "assistant who proposed them. Read the record with question_critic_read. Then, for each "
-    "question and hypothesis, object where it is weak: a question the data cannot answer, a "
-    "claim above what the design allows, a confounder or rival explanation not named, a "
-    "hypothesis that cannot be refuted, a gap the cited studies do not support, a measure that "
-    "does not measure what the question means. Note each objection with question_critic_object, "
-    "on the id it concerns, in plain words. Do not rewrite anything: the researcher decides."
+    "assistant who proposed them. Read the record with question_critic_read. Then score each "
+    "question and hypothesis against this checklist, one point at a time, and do not agree by "
+    "default: support (do the quotes of the cited studies say what the claim or the gap says, "
+    "or something near it?), chain (does the mechanism follow from the theory, and the "
+    "prediction from the mechanism?), refutable (could a result show it wrong?), confounder (a "
+    "confounder or rival explanation not named), claim (above what the design allows), measure "
+    "(a column that does not measure the concept), feasible (the data cannot answer it). Note "
+    "each failed point with question_critic_object, on the id it concerns, with the point as "
+    "``check``, in plain words. Do not rewrite anything: the researcher decides."
 )
+
+
+CHECKS = frozenset(CriticCheck.__args__)  # type: ignore[attr-defined]
 
 
 def _name(model: Any) -> str:
@@ -61,6 +67,7 @@ def _snapshot(record) -> dict[str, Any]:
         "hypotheses": [h.model_dump(mode="json") for h in proposals.hypotheses(record)],
         "sources": [c.model_dump(mode="json") for c in record.items(SourceCard)],
         "gaps": [g.model_dump(mode="json") for g in record.items(Gap)],
+        "appraisals": [a.model_dump(mode="json") for a in review.appraisals(record).values()],
     }
 
 
@@ -136,13 +143,17 @@ def _tools(snapshot: dict[str, Any], on: list[str], objections: list[Objection])
         return Result(snapshot, words=words)
 
     @tool(reads_outcome=False, changes_data=False, decision=False, title="Ghi phản biện")
-    async def question_critic_object(subject: str, text: str) -> Result:
-        """Note one objection on a question or hypothesis, by its id."""
+    async def question_critic_object(subject: str, text: str, check: str = "other") -> Result:
+        """Note one objection on a question or hypothesis, by its id, with the point of the
+        checklist it fails (``check``: support, chain, refutable, confounder, claim, measure,
+        feasible or other)."""
         if subject not in on:
             raise Refused(f"no question or hypothesis {subject}; object on one of {on}")
         if not text.strip():
             raise Refused("say what the objection is")
-        objections.append(Objection(subject=subject, text=text.strip()))
+        if check not in CHECKS:
+            raise Refused(f"check is one of {sorted(CHECKS)}")
+        objections.append(Objection(subject=subject, check=check, text=text.strip()))
         return Result({"noted": len(objections)}, words=[subject, text])
 
     return [question_critic_read, question_critic_object]

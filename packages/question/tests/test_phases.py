@@ -127,7 +127,9 @@ def test_literature_keeps_only_checked_quotes_and_gaps_need_a_person():
     unchecked = record.append(
         SourceCard(title="Work and grades", included=True, reason="on topic", proposed_by="agent:q")
     )
-    assert _exit(record, "literature") == {"screened": True, "quotes": False}
+    assert _exit(record, "literature") == {
+        "protocol": False, "screened": True, "quotes": False, "appraised": False
+    }  # fmt: skip
     record.append(
         Gap(
             kind="context",

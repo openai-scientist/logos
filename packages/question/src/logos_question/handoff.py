@@ -28,7 +28,7 @@ from jsonschema import Draft202012Validator
 from pydantic import BaseModel, ConfigDict
 
 from logos_data.record import StudyRecord
-from logos_question import ethics
+from logos_question import ethics, review
 from logos_question.cards import current as current_cards
 from logos_question.data_view import DataView
 from logos_question.feasibility import confirm_on, feasibility
@@ -115,6 +115,7 @@ class HandedCard(_Strict):
     quote_checked: bool
     included: bool
     reason: str
+    criterion: str
 
 
 class HandedGap(_Strict):
@@ -125,7 +126,10 @@ class HandedGap(_Strict):
 
 
 class Evidence(_Strict):
+    protocol: dict[str, Any] | None
+    prisma: dict[str, Any]
     cards: list[HandedCard]
+    appraisals: list[dict[str, Any]]
     gaps: list[HandedGap]
 
 
@@ -181,8 +185,17 @@ def _fields(model: type[BaseModel], item: Any, **given: Any) -> dict[str, Any]:
 def _evidence(record: StudyRecord) -> Evidence:
     cards = current_cards(record)
     ids = {c.id for c in cards}
+    rules = review.protocol(record)
     return Evidence(
+        protocol=None
+        if rules is None
+        else rules.model_dump(include={"include", "exclude", "queries", "version", "reason"}),
+        prisma=review.prisma(record),
         cards=[HandedCard(**_fields(HandedCard, c)) for c in cards],
+        appraisals=[
+            a.model_dump(exclude={"id", "based_on", "version"})
+            for a in review.appraisals(record).values()
+        ],
         gaps=[
             HandedGap(id=g.id, kind=g.kind, text=g.text, cards=[b for b in g.based_on if b in ids])
             for g in record.items(Gap)  # type: ignore[attr-defined]

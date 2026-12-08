@@ -12,7 +12,7 @@ from __future__ import annotations
 from typing import Any
 
 from logos_data.record import StudyRecord
-from logos_question import ethics, rules
+from logos_question import ethics, review, rules
 from logos_question.cards import current as current_cards
 from logos_question.cards import gap_problems
 from logos_question.data_view import DataView
@@ -74,8 +74,14 @@ EXITS: dict[str, tuple[tuple[str, str], ...]] = {
         ("framed", "every candidate stands on the data: roles filled, ceiling not exceeded"),
     ),
     "literature": (
+        ("protocol", "the criteria were written before any study was screened"),
         ("screened", "studies were screened"),
         ("quotes", "every study kept has its quote checked"),
+        (
+            "appraised",
+            "every study kept has its design, risk of bias and fit to this data appraised, "
+            "confirmed by a person",
+        ),
     ),
     "gaps": (
         ("named", "the gaps are named, each on the studies it cites"),
@@ -246,9 +252,19 @@ def _rows(
             {"questions": len(questions), "unframed": len(unframed)},
         ),
         "literature": (
-            {"screened": bool(cards), "quotes": all(c.quote_checked for c in kept)},
-            bool(cards),
-            {"screened": len(cards), "kept": len(kept)},
+            {
+                "protocol": review.protocol(record) is not None,
+                "screened": bool(cards),
+                "quotes": all(c.quote_checked for c in kept),
+                "appraised": bool(kept) and not review.unappraised(record),
+            },
+            bool(cards) or review.protocol(record) is not None,
+            {
+                "screened": len(cards),
+                "kept": len(kept),
+                "prisma": review.prisma(record),
+                "unappraised": review.unappraised(record),
+            },
         ),
         "gaps": (
             {"named": bool(gaps), "confirmed": _stopped(decisions, GAP)},

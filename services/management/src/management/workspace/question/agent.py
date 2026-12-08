@@ -17,7 +17,7 @@ from typing import Any, Literal
 from uuid import UUID
 
 from logos_agent import Option, Refused, Result, ToolSpec, answer_of, tool
-from logos_question import cards, data_view, ethics, phases, proposals
+from logos_question import cards, data_view, ethics, phases, proposals, review
 from logos_question.data_view import ATTRIBUTE
 from logos_question.literature.models import LiteraturePort, Paper
 from logos_question.literature.search import build_literature
@@ -140,7 +140,8 @@ def question_toolkit(context) -> list[ToolSpec]:
     )
     async def question_search_literature(queries: list[str], limit: int = 10) -> Result:
         """Search the open literature for ``queries`` (one idea each, in English). Returns each
-        paper's id, title, year, doi and abstract; screen them with question_add_source."""
+        paper's id, title, year, doi and abstract; screen them with question_add_source. Every
+        search is logged on the record, so code counts the review's flow."""
         if not queries:
             raise Refused("name at least one query")
         report = await literature_of(context.app_state).search(
@@ -160,6 +161,13 @@ def question_toolkit(context) -> list[ToolSpec]:
                     "abstract": paper.abstract,
                 }
             )
+        found = sum(stats.papers for stats in report.per_source.values())
+        await run(
+            lambda r, _d: review.log_search(
+                r, queries=list(queries), found=max(found, len(papers)),
+                papers=[p["id"] for p in papers], errors=report.errors, by=by,
+            )
+        )  # fmt: skip
         return Result(
             {"papers": papers, "errors": report.errors},
             words=[w for p in papers for w in (p["id"], p["title"], p["doi"], p["abstract"])],
@@ -167,19 +175,67 @@ def question_toolkit(context) -> list[ToolSpec]:
 
     @tool(reads_outcome=False, changes_data=False, decision=False, title="Sàng lọc nghiên cứu")
     async def question_add_source(
-        paper_id: str, included: bool, reason: str, quote: str = ""
+        paper_id: str, included: bool, criterion: str, reason: str, quote: str = ""
     ) -> Result:
-        """Screen a paper the search found into a source card: kept or set aside, and why. To be
-        cited, a kept card needs ``quote``: a passage copied word for word from its abstract; code
-        checks it, and a quote it cannot find leaves the card uncitable. A retracted paper is set
-        aside whatever you say."""
+        """Screen a paper the search found into a source card: kept or set aside, by which line
+        of the protocol (``criterion``, copied from its include or exclude list), and why. Write
+        the protocol first with question_write_protocol. To be cited, a kept card needs
+        ``quote``: a passage copied word for word from its abstract; code checks it, and a quote
+        it cannot find leaves the card uncitable. A retracted paper is set aside whatever you
+        say."""
         paper = _papers(context.app_state, context.workspace_id).get(paper_id)
         if paper is None:
             raise Refused(f"no paper {paper_id} in this Workspace's searches: search first")
-        made = cards.card(paper, included=included, reason=reason, by=by, quote=quote)
-        _, refs = await run(lambda r, _d: r.append(made))
+        made = cards.card(
+            paper, included=included, reason=reason, by=by, quote=quote, criterion=criterion
+        )
+        made, refs = await run(lambda r, _d: review.screen(r, made))
         return Result(
             {"card": made.id, "included": made.included, "quote_checked": made.quote_checked},
+            refs=refs or [ref(made)],
+            words=[made.id],
+        )
+
+    @tool(reads_outcome=False, changes_data=False, decision=False, title="Viết tiêu chí sàng lọc")
+    async def question_write_protocol(
+        include: list[str],
+        exclude: list[str] | None = None,
+        queries: list[str] | None = None,
+        reason: str = "",
+    ) -> Result:
+        """Write the review's criteria before screening any study: what a study must be to be
+        kept (``include``), what sets it aside (``exclude``), and the ``queries``. Once studies
+        were screened, a change keeps the old version and needs ``reason``. Show the criteria to
+        the researcher; they may change them."""
+        made, refs = await run(
+            lambda r, _d: review.write_protocol(
+                r, include=list(include), exclude=list(exclude or []),
+                queries=list(queries or []), by=by, reason=reason,
+            )
+        )  # fmt: skip
+        return Result(
+            {"protocol": made.id, "version": made.version},
+            refs=refs or [ref(made)],
+            words=[made.id, *made.include, *made.exclude],
+        )
+
+    @tool(reads_outcome=False, changes_data=False, decision=False, title="Đánh giá nghiên cứu")
+    async def question_appraise_source(
+        card: str, design: str, risk_of_bias: str, applies: str, why: str
+    ) -> Result:
+        """Propose how far a kept study can be trusted and carried over: its ``design``, its
+        ``risk_of_bias`` (low, some concerns, high, unclear, in the words of RoB 2 or ROBINS-I),
+        whether it ``applies`` to this data (yes, partly, no, unclear) and ``why``. A person
+        confirms it; a study from another setting frames the question, it does not lend its
+        numbers."""
+        made, refs = await run(
+            lambda r, _d: review.appraise(
+                r, card=card, by=by, design=design, risk_of_bias=risk_of_bias, applies=applies,
+                why=why,
+            )
+        )  # fmt: skip
+        return Result(
+            {"appraisal": made.id, "confirmed": made.confirmed_by is not None},
             refs=refs or [ref(made)],
             words=[made.id],
         )
@@ -399,7 +455,9 @@ def question_toolkit(context) -> list[ToolSpec]:
         question_name_threats,
         question_read_data,
         question_search_literature,
+        question_write_protocol,
         question_add_source,
+        question_appraise_source,
         question_add_gap,
         question_propose,
         question_propose_hypothesis,

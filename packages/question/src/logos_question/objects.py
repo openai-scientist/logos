@@ -125,7 +125,52 @@ class SourceCard(Stored):
     quote_checked: bool = False
     included: bool
     reason: str = Field(min_length=1)
+    #: The protocol's criterion the screening applied: one of its include or exclude lines.
+    criterion: str = ""
     proposed_by: str
+
+
+class Protocol(Stored):
+    """The review's criteria, written before the first study is screened: what a study must be
+    to be kept (``include``), what sets it aside (``exclude``) and the ``queries`` searched. A
+    later version is a change of protocol, kept on the record with its ``reason``."""
+
+    include: list[str] = Field(min_length=1)
+    exclude: list[str] = []
+    queries: list[str] = []
+    by: str = Field(min_length=1)
+    reason: str = ""
+
+
+class SearchRun(Stored):
+    """One search: its ``queries``, the records the sources returned (``found``) and the unique
+    papers left after removing duplicates (``papers``), with the sources that failed."""
+
+    queries: list[str] = Field(min_length=1)
+    found: int = Field(ge=0)
+    papers: list[str] = []
+    errors: list[str] = []
+    by: str = Field(min_length=1)
+
+
+#: The risk of bias of a study, in the words of RoB 2 and ROBINS-I.
+RiskOfBias = Literal["low", "some concerns", "high", "unclear"]
+#: Whether a study's population and setting fit this study's data.
+Applies = Literal["yes", "partly", "no", "unclear"]
+
+
+class Appraisal(Stored):
+    """How far a kept study can be trusted and carried over (``based_on``: its card): its
+    ``design``, its ``risk_of_bias``, whether it ``applies`` to this data, and why. An agent's
+    appraisal is a proposal until a person confirms it (``confirmed_by``, a later version)."""
+
+    card: str = Field(min_length=1)
+    design: str = Field(min_length=1)
+    risk_of_bias: RiskOfBias
+    applies: Applies
+    why: str = Field(min_length=1)
+    proposed_by: str
+    confirmed_by: str | None = None
 
 
 class Gap(Stored):
@@ -161,12 +206,24 @@ class QuestionPhaseSummary(Stored):
     number: int
 
 
+#: The checklist the critic scores against, so it judges each point instead of agreeing:
+#: ``support`` (do the cited studies say what the claim says), ``chain`` (does the mechanism follow
+#: from the theory and the prediction from the mechanism), ``refutable``, ``confounder`` (a
+#: confounder or rival not named), ``claim`` (above what the design allows), ``measure`` (a column
+#: that does not measure the concept), ``feasible`` (the data cannot answer it), ``other``.
+CriticCheck = Literal[
+    "support", "chain", "refutable", "confounder", "claim", "measure", "feasible", "other"
+]
+
+
 class Objection(BaseModel):
-    """One objection of the critique: what it is about (a question or a hypothesis id) and why."""
+    """One objection of the critique: what it is about (a question or a hypothesis id), which
+    point of the checklist it fails, and why."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     subject: str = Field(min_length=1)
+    check: CriticCheck = "other"
     text: str = Field(min_length=1)
 
 
@@ -207,6 +264,9 @@ for _cls in (
     Hypothesis,
     Decision,
     SourceCard,
+    Protocol,
+    SearchRun,
+    Appraisal,
     Gap,
     QuestionPhaseEntered,
     QuestionPhaseSummary,

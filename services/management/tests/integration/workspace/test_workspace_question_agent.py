@@ -46,12 +46,17 @@ async def test_the_agent_screens_grounds_a_gap_and_proposes_a_question(harness: 
         text="How many students work?", source="agent", kind="describe", family="describe",
         ceiling="describe", proposed_by=BY,
     )  # fmt: skip
-    made = card(PAPER, included=True, reason="on topic", by=BY, quote="lower grades")
+    made = card(PAPER, included=True, reason="on topic", by=BY, quote="lower grades",
+                criterion="students who work")  # fmt: skip
     steps = [
         [call("question_read_data", "c1")],
         [call("question_search_literature", "c2", queries=["student work grades"])],
+        [call("question_add_source", "c0", paper_id="p1", included=True, reason="too early",
+              criterion="students who work")],
+        [call("question_write_protocol", "p0", include=["students who work"],
+              exclude=["no grade outcome"], queries=["student work grades"])],
         [call("question_add_source", "c3", paper_id="p1", included=True, reason="on topic",
-              quote="lower grades")],
+              criterion="students who work", quote="lower grades")],
         [call("question_add_gap", "c4", kind="context", text="No study of Vietnam.",
               sources=["sourcecard-unknown"])],
         [call("question_add_gap", "c5", kind="context", text="No study of Vietnam.",
@@ -73,7 +78,17 @@ async def test_the_agent_screens_grounds_a_gap_and_proposes_a_question(harness: 
         assert literature.asked == [["student work grades"]]
         rows = await records(harness, ws["id"])
         kinds = [r.object_kind for r in rows if r.kind == "object.committed"]
-        assert kinds == ["question.sourcecard", "question.gap", "question.question"]
+        assert kinds == [
+            "question.searchrun",
+            "question.protocol",
+            "question.sourcecard",
+            "question.gap",
+            "question.question",
+        ]
+        flow = (await client.get(f"{s.base}/{ws['id']}/question/progress")).json()["data"]
+        literature = next(p for p in flow["phases"] if p["key"] == "literature")
+        assert literature["prisma"]["searches"] == 1 and literature["prisma"]["included"] == 1
+        assert literature["unappraised"] == [made.id]
         source = next(r for r in rows if r.object_kind == "question.sourcecard")
         assert source.payload["data"]["quote_checked"] is True
         question = next(r for r in rows if r.object_kind == "question.question").payload["data"]
@@ -83,6 +98,10 @@ async def test_the_agent_screens_grounds_a_gap_and_proposes_a_question(harness: 
         refused = [r for r in rows if r.kind.startswith("tool.") and "sourcecard-unknown" in
                    json.dumps(r.payload, ensure_ascii=False)]  # fmt: skip
         assert refused
+        early = [r for r in rows if r.kind.startswith("tool.") and "too early" in
+                 json.dumps(r.payload, ensure_ascii=False)]  # fmt: skip
+        # the screening before the criteria were written was called and refused: one card only
+        assert early and kinds.count("question.sourcecard") == 1
 
         full = await client.post(
             f"{s.base}/{ws['id']}/question/sources/{source.payload['data']['id']}/text",
@@ -116,7 +135,7 @@ async def test_an_independent_critic_objects_and_changes_nothing(harness: Harnes
             [
                 [call("question_critic_read", "k1")],
                 [call("question_critic_object", "k2", subject="question-unknown", text="x")],
-                [call("question_critic_object", "k3", subject=question["id"],
+                [call("question_critic_object", "k3", subject=question["id"], check="feasible",
                       text="No population is named: clients of which campaign?")],
                 [assistant_message("one objection")],
             ]
@@ -133,6 +152,7 @@ async def test_an_independent_critic_objects_and_changes_nothing(harness: Harnes
         assert critique["objections"] == [
             {
                 "subject": question["id"],
+                "check": "feasible",
                 "text": "No population is named: clients of which campaign?",
             }
         ]

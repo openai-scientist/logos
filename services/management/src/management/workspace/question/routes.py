@@ -16,15 +16,17 @@ from typing import Any
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Request
-from logos_question import cards, data_view, handoff, phases, proposals
+from logos_question import cards, data_view, handoff, phases, proposals, review
 from logos_question.families import Family
 from logos_question.handoff import HandoffRefused
 from logos_question.objects import (
+    Applies,
     Chain,
     Decision,
     Handed,
     Prediction,
     QuestionSource,
+    RiskOfBias,
     Sesoi,
     Stopped,
 )
@@ -112,7 +114,23 @@ class StudyRead(BaseModel):
     text: str = Field(min_length=1, max_length=2_000_000)
     quote: str = Field(min_length=1, max_length=4000)
     included: bool = True
+    criterion: str = Field(min_length=1, max_length=1000)
     reason: str = Field(min_length=1, max_length=4000)
+
+
+class ProtocolWritten(BaseModel):
+    include: list[str] = Field(min_length=1, max_length=30)
+    exclude: list[str] = Field(default_factory=list, max_length=30)
+    queries: list[str] = Field(default_factory=list, max_length=30)
+    reason: str = Field(default="", max_length=4000)
+
+
+class AppraisalWritten(BaseModel):
+    card: str = Field(min_length=1, max_length=100)
+    design: str = Field(min_length=1, max_length=1000)
+    risk_of_bias: RiskOfBias
+    applies: Applies
+    why: str = Field(min_length=1, max_length=4000)
 
 
 class Stop(BaseModel):
@@ -363,9 +381,75 @@ async def add_study_read(
     fields = body.model_dump()
 
     def work(record, _data):
-        return _dump(record.append(cards.read_by_person(by=_by(principal), **fields)))
+        return _dump(review.screen(record, cards.read_by_person(by=_by(principal), **fields)))
 
     return ok(await _run(request, workspace, principal, work))
+
+
+@router.post("/protocol", status_code=201, response_model=Item)
+async def write_protocol(
+    project_id: UUID,
+    workspace_id: UUID,
+    body: ProtocolWritten,
+    request: Request,
+    principal: Principal = Depends(require_active_csrf),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> Item:
+    """The review's criteria, written before any study is screened; a later change needs a
+    reason and keeps the old version."""
+    workspace = await _question_workspace(db, principal, project_id, workspace_id, write=True)
+    fields = body.model_dump()
+    return ok(
+        await _run(
+            request,
+            workspace,
+            principal,
+            lambda r, _d: _dump(review.write_protocol(r, by=_by(principal), **fields)),
+        )
+    )
+
+
+@router.post("/appraisals", status_code=201, response_model=Item)
+async def appraise_study(
+    project_id: UUID,
+    workspace_id: UUID,
+    body: AppraisalWritten,
+    request: Request,
+    principal: Principal = Depends(require_active_csrf),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> Item:
+    """A person's own appraisal of a kept study: its design, risk of bias and fit to this data."""
+    workspace = await _question_workspace(db, principal, project_id, workspace_id, write=True)
+    fields = body.model_dump()
+    return ok(
+        await _run(
+            request,
+            workspace,
+            principal,
+            lambda r, _d: _dump(review.appraise(r, by=_by(principal), **fields)),
+        )
+    )
+
+
+@router.post("/appraisals/{card_id}/confirm", status_code=201, response_model=Item)
+async def confirm_appraisal(
+    project_id: UUID,
+    workspace_id: UUID,
+    card_id: str,
+    request: Request,
+    principal: Principal = Depends(require_active_csrf),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> Item:
+    """A person confirms the appraisal the agent proposed for a kept study."""
+    workspace = await _question_workspace(db, principal, project_id, workspace_id, write=True)
+    return ok(
+        await _run(
+            request,
+            workspace,
+            principal,
+            lambda r, _d: _dump(review.confirm(r, card_id, _by(principal))),
+        )
+    )
 
 
 @router.post("/sources/{card_id}/text", status_code=201, response_model=Item)

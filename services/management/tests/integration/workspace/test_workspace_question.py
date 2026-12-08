@@ -200,9 +200,11 @@ async def test_an_effect_question_goes_through_every_phase_to_its_handoff(harnes
             "prediction": "> 0",
             "columns": {"exposure": ["pdays"], "outcome": ["y"]},
         }
+        await post("/protocol", {"include": ["phone campaigns"], "exclude": ["no outcome"]})
         read = await post(
             "/sources",
             {
+                "criterion": "phone campaigns",
                 "title": "Recency in phone campaigns",
                 "text": "Clients contacted recently subscribe more often than others.",
                 "quote": "contacted recently subscribe more often",
@@ -210,6 +212,16 @@ async def test_an_effect_question_goes_through_every_phase_to_its_handoff(harnes
             },
         )
         assert read["quote_checked"] is True
+        literature = await phase("literature")
+        assert literature["prisma"]["included"] == 1 and literature["unappraised"] == [read["id"]]
+        await post(
+            "/appraisals",
+            {"card": read["id"], "design": "observational", "risk_of_bias": "some concerns",
+             "applies": "partly", "why": "another bank"},
+        )  # fmt: skip
+        assert {e["key"]: e["met"] for e in (await phase("literature"))["exit"]} == {
+            "protocol": True, "screened": True, "quotes": True, "appraised": True
+        }  # fmt: skip
         chain = {"theory": "Recency", "theory_grounds": [read["id"]], "mechanism": "memory"}
         await post("/hypotheses", {**body, "refuted_if": "mine", "chain": chain}, status=422)
         hypothesis = await post("/hypotheses", {**body, "chain": chain})
