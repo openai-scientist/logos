@@ -533,6 +533,7 @@ class _Turn:
     started_calls: int = 0
     inflight: set[asyncio.Task[Any]] = field(default_factory=set)
     result: RunResultStreaming | None = None
+    carried: Usage | None = None  # the usage of the run before the one that settled the turn
     cancelled: bool = False
     error: BaseException | None = None
     outcome: Outcome | None = None
@@ -750,6 +751,7 @@ class Runtime:
         session: Any = None,
         plan: Sequence[Mapping[str, Any]] | None = None,
         blocked: Callable[[str], Any] | None = None,
+        settle: Callable[[], Any] | None = None,
         model_settings: ModelSettings | None = None,
         phase: Callable[[], Any] | None = None,
         sandboxes: LiveSandboxes | None = None,
@@ -778,6 +780,9 @@ class Runtime:
         self._inbox: list[str] = []  # the researcher's messages sent while the turn runs
         # why a tool may not run now (a question it depends on was left for later), or None
         self.blocked = blocked
+        # what the model is told when it answered with a decision still without its request
+        # (a text, or awaitable of one, or None): asked once, after the first answer of a turn
+        self.settle = settle
         if skills is not None and self.role == Role.CRITIC:  # independent of what users wrote
             skills = skills.platform_only()
         self._skills = list(skills.index()) if skills is not None else []
@@ -1078,26 +1083,37 @@ class Runtime:
                     sandbox=sandbox,
                     call_model_input_filter=self._deliver,
                 )
-                turn.result = Runner.run_streamed(
-                    self.agent,
-                    start,
-                    hooks=self._hooks,
-                    run_config=config,
-                    max_turns=max_turns,
-                    error_handlers={"max_turns": self._out_of_turns(turn, max_turns)},
-                    session=self.session,
-                )
-                try:
-                    async for item in turn.result.stream_events():
-                        await self._translate(turn, item)
-                except Exception as exc:
-                    if not turn.cancelled:
-                        # the provider down after the client's retries: the turn is interrupted
-                        # and goes on with "continue"; any other error fails it
-                        turn.provider = _provider_down(exc, self.model, turn.began)
-                        turn.error = None if turn.provider else exc
-                if turn.result.run_loop_task is not None:
-                    await asyncio.gather(turn.result.run_loop_task, return_exceptions=True)
+                for again in (False, True):
+                    if again:
+                        # the answer left a decision without its request: the model is told
+                        # once to ask, in this turn and with what it already knows
+                        nudge = await _settled(self.settle()) if self._answered(turn) else None
+                        if not nudge:
+                            break
+                        turn.carried = turn.result.context_wrapper.usage
+                        start = nudge
+                    turn.result = Runner.run_streamed(
+                        self.agent,
+                        start,
+                        hooks=self._hooks,
+                        run_config=config,
+                        max_turns=max_turns,
+                        error_handlers={"max_turns": self._out_of_turns(turn, max_turns)},
+                        session=self.session,
+                    )
+                    try:
+                        async for item in turn.result.stream_events():
+                            await self._translate(turn, item)
+                    except Exception as exc:
+                        if not turn.cancelled:
+                            # the provider down after the client's retries: the turn is
+                            # interrupted and goes on with "continue"; any other error fails it
+                            turn.provider = _provider_down(exc, self.model, turn.began)
+                            turn.error = None if turn.provider else exc
+                    if turn.result.run_loop_task is not None:
+                        await asyncio.gather(turn.result.run_loop_task, return_exceptions=True)
+                    if self.settle is None:
+                        break
             await self._close(turn)
             # a turn that waits for the researcher goes on in the same sandbox
             keep_sandbox = turn.outcome is not None and turn.outcome.state is not None
@@ -1336,13 +1352,28 @@ class Runtime:
             status=status,
         )
 
+    @staticmethod
+    def _answered(turn: _Turn) -> bool:
+        """Whether the run ended with an answer: not cancelled, failed, cut short, interrupted
+        or waiting for the researcher."""
+        result = turn.result
+        return (
+            result is not None
+            and not (turn.cancelled or turn.error or turn.provider or turn.incomplete)
+            and not result.interruptions
+        )
+
     def _effort(self) -> str | None:
         reasoning = None if self.model_settings is None else self.model_settings.reasoning
         return None if reasoning is None else reasoning.effort
 
     def _usage(self, turn: _Turn) -> AgentEvent:
         """The turn's ``Usage`` as the SDK counted it, each model call, and its spans and times."""
-        usage = turn.result.context_wrapper.usage if turn.result is not None else Usage()
+        usage = Usage()
+        if turn.carried is not None:
+            usage.add(turn.carried)
+        if turn.result is not None:
+            usage.add(turn.result.context_wrapper.usage)
         spans = self._traces.take(turn.trace_id) if turn.trace_id is not None else []
         return {
             **self._base(turn, ev.USAGE),

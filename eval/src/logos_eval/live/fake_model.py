@@ -37,7 +37,18 @@ _QUESTION = {
     "question": "When was this table collected?",
     "kind": "fact",
     "context": {"seen": "the table and its document", "refs": []},
-    "options": [],
+    "options": [
+        {
+            "label": "before the calls",
+            "consequence": "the time is read as known",
+            "recommended": True,
+        },
+        {
+            "label": "after the calls",
+            "consequence": "the time is read as unknown",
+            "recommended": False,
+        },
+    ],
     "explanation": "only you know how the table was collected",
     "safe_default": "treat the time of collection as unknown",
     "scope": [],

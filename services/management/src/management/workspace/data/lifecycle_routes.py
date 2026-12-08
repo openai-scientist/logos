@@ -9,6 +9,7 @@ outside the project gets the same refusal as on the other routes of the project.
 
 from __future__ import annotations
 
+import asyncio
 import json
 from typing import Any, Literal
 from uuid import UUID
@@ -32,7 +33,7 @@ from management.datasets.schemas import DatasetVersionItem
 from management.datasets.service import require_dataset_reader, version_item
 from management.db.session import get_db
 from management.workspace import objects
-from management.workspace.data import dossier, lifecycle, service
+from management.workspace.data import code, dossier, lifecycle, service
 from management.workspace.data.jobs import KNOWN, jobs_of, refusal
 from management.workspace.data.routes import _data_workspace, _run, _user
 from management.workspace.models import AgentSession, Workspace
@@ -504,7 +505,12 @@ async def _assessed(
     workspace = await _data_workspace(db, principal, project_id, workspace_id, write=rebuild)
     revision = await _revision(db, workspace, number)
     assessment = await lifecycle.assess(
-        db, request.app.state.file_store, workspace, revision, rebuild=rebuild
+        db,
+        request.app.state.file_store,
+        workspace,
+        revision,
+        rebuild=rebuild,
+        run_code=code.runner(request.app.state, asyncio.get_running_loop()),
     )
     parent = await db.get(DatasetVersion, revision.opened_from_version_id)
     dataset = await db.get(Dataset, parent.dataset_id)

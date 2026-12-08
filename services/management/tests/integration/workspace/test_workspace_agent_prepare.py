@@ -127,6 +127,11 @@ async def test_a_code_step_runs_in_the_sandbox_shows_its_effect_and_is_only_rebu
         await _approve(harness, client, s, ws, sess, "a1", "together")
         verified = await _job(harness, client, base, await client.post(
             f"{base}/verify", json={}, headers=s.headers))  # fmt: skip
+        # publishing builds the table again: the code step runs anew in a sandbox, not refused
+        number = max(r.version for r in await records(harness, ws["id"])
+                     if r.object_kind == "recipe")  # fmt: skip
+        published = await client.post(f"{base}/revisions/{number}/publish", headers=s.headers)
+        assert published.status_code == 201, published.text
         drop = "def step(df):\n    return df[df['age'] < 70]\n"
         await _say(harness, client, s, ws, sess, function_call(
             "data_propose_code_step",

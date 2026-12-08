@@ -60,7 +60,7 @@ from logos_data.rebuild import (
     table_bytes,
 )
 from logos_data.seal import UNSEALED
-from logos_data.steps import StepRefused
+from logos_data.steps import CODE, CodeRunner, StepRefused, code_runner, fresh
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -544,6 +544,17 @@ def _limitations(
     return found
 
 
+def _rebuild_in_sandbox(run_code: CodeRunner | None, table: bytes, recipe, hidden) -> dict:
+    """The table built again with every step written as code run anew in the sandbox."""
+    if run_code is None:
+        raise RebuildError("no sandbox to run the steps written as code again")
+    with code_runner(run_code), fresh():
+        try:
+            return build_from_table(table, recipe, hidden)[1]
+        except Exception as error:  # noqa: BLE001 - a sandbox that fails is a rebuild that fails
+            raise RebuildError(f"{type(error).__name__}: {error}") from error
+
+
 async def assess(
     db: AsyncSession,
     store: FileStore,
@@ -551,10 +562,13 @@ async def assess(
     revision: Revision,
     *,
     rebuild: bool,
+    run_code: CodeRunner | None = None,
 ) -> Assessment:
     """The integrity errors and the quality limitations of publishing ``revision``. The parent is
     read again (no cache) and the revision's table computed; with ``rebuild``, also built again
-    in a new process and compared with ``output_sha256``. Every outcome declared in the
+    in a new process and compared with ``output_sha256`` (a recipe with a step written as code is
+    built again with that step run in a new sandbox, ``run_code``, never from the cache: a plain
+    process has no sandbox). Every outcome declared in the
     Workspace is hidden from the steps (``outcomes_of``)."""
     outcome = revision.outcome
     parent = await db.get(DatasetVersion, revision.opened_from_version_id)
@@ -592,7 +606,14 @@ async def assess(
             output = revision.output_sha256
             if rebuild:
                 try:
-                    again = await asyncio.to_thread(rebuild_table_elsewhere, table, recipe, hidden)
+                    if any(s.get("kind") == CODE for s in recipe):
+                        again = await asyncio.to_thread(
+                            _rebuild_in_sandbox, run_code, table, recipe, hidden
+                        )
+                    else:
+                        again = await asyncio.to_thread(
+                            rebuild_table_elsewhere, table, recipe, hidden
+                        )
                 except RebuildError as error:
                     again = {"output_sha256": None, "error": str(error)}
                 if again["output_sha256"] != revision.output_sha256:

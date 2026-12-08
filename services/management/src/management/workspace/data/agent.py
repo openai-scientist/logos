@@ -37,6 +37,7 @@ import dataclasses
 import io
 import json
 import os
+import re
 from typing import Any, Literal
 from uuid import UUID, uuid4
 
@@ -76,6 +77,16 @@ SKILL_READ = "skill.read"
 SKILL_UPGRADE_OFFERED = "skill.upgrade_offered"
 SKILL_UPGRADED = "skill.upgraded"
 KINDS = ("self_answerable", "method", "fact", "value")
+#: What a question may settle when the researcher hands it to the system: the items of a state
+#: it leaves proposed otherwise.
+SETTLES = ("steps", "features")
+DECISIONS = ("approve", "reject")
+#: A label that asks the researcher to type: only "Other" is that way, never a listed option.
+OWN_WORDS = re.compile(
+    r"tôi sẽ (nêu|nói|viết|gõ|tự)|tự (nêu|nhập|gõ|viết)|my own words|"
+    r"i('ll| will) (state|type|write|say)|something else|^\s*(other|khác)\s*$",
+    re.IGNORECASE,
+)
 CLAIM_LOWERED = "claim.lowered"
 #: What a ``delegate`` response writes: the safe default, the claim lowered on the question's
 #: scope, the limitation, the question for the instructor.
@@ -99,6 +110,13 @@ the researcher is told and may change it later), ``fact`` (only the data's sourc
 runs, documents). ``explanation``: why the researcher, not you, must decide. ``safe_default``:
 what applies when they hand the decision to the system. ``scope``: the columns the question is
 about. ``blocks``: the tools that must wait if they leave it for later.
+
+The researcher chooses, never types: a ``fact`` or ``value`` question offers two or more concrete
+options, each with its consequence and exactly one recommended; the card adds "Other" for their
+own words, so never make an option "I will say it myself". When your question decides steps or
+features that wait for them, set ``settles`` (``steps``, ``features``) and ``default_decision``
+(``approve`` or ``reject``, the recommended option's meaning): handing the question to the system
+then closes every such item that way, and none stays proposed.
 
 Ask for context, not technical classification: ask what the researcher knows in plain words and
 settle the technical class (the domain, a column's role, why values are missing, whether a value
@@ -272,8 +290,11 @@ def _text(value: Any) -> str:
 def question_problem(arguments: dict[str, Any]) -> str | None:
     """Why a question is not fit to ask (a JSON refusal with its ``code``), or None. Every
     question needs its text, its context and its explanation; a ``self_answerable`` one is sent
-    back with where to look; a ``value`` one needs options, each with its consequence, one of them
-    recommended; a ``method`` one needs the option chosen (the recommended one)."""
+    back with where to look; a ``value`` or ``fact`` one needs options, each with its
+    consequence, one of them recommended and none of them a request to type (only "Other" is
+    that way, and the card adds it); a ``method`` one needs the option chosen (the recommended
+    one). A question that settles steps or features needs a safe default that closes each one
+    (``default_decision``), never "do nothing"."""
     kind = arguments.get("kind")
     if not _text(arguments.get("question")):
         return _refusal("missing_question", "a question needs its text")
@@ -295,15 +316,30 @@ def question_problem(arguments: dict[str, Any]) -> str | None:
         return _refusal("missing_safe_default", "say what applies if the system decides")
     options = [o for o in arguments.get("options") or [] if isinstance(o, dict)]
     recommended = [o for o in options if o.get("recommended")]
-    if kind == "value" and (
+    if kind in ("value", "fact") and (
         len(options) < 2
         or len(recommended) != 1
         or not all(_text(o.get("label")) and _text(o.get("consequence")) for o in options)
     ):
         return _refusal(
-            "value_needs_recommendation",
-            "a question about a value needs two or more options, each with its consequence, "
-            "and exactly one recommended",
+            "needs_options",
+            "a question needs two or more concrete options, each with its consequence, and "
+            "exactly one recommended: the researcher chooses, never types",
+        )
+    if kind in ("value", "fact") and OWN_WORDS.search(_text(recommended[0].get("label"))):
+        return _refusal(
+            "recommended_is_typing",
+            "the recommended option is a concrete answer, not a request to type: the card "
+            "already offers Other for the researcher's own words",
+        )
+    settles = [x for x in arguments.get("settles") or [] if x]
+    if settles and (
+        not set(settles) <= set(SETTLES) or arguments.get("default_decision") not in DECISIONS
+    ):
+        return _refusal(
+            "safe_default_must_close",
+            "a question that settles steps or features needs default_decision approve or "
+            "reject: handing it to the system closes every item, none stays proposed",
         )
     if kind == "method" and not (
         len(recommended) == 1 and _text(recommended[0].get("consequence"))
@@ -818,11 +854,14 @@ def agent_toolkit(context) -> list[ToolSpec]:
         safe_default: str,
         scope: list[str],
         blocks: list[str],
+        settles: list[Literal["steps", "features"]] | None = None,
+        default_decision: Literal["approve", "reject"] | None = None,
     ) -> Result:
         arguments = {
             "question": question, "kind": kind, "context": context.model_dump(),
             "options": [o.model_dump() for o in options], "explanation": explanation,
-            "safe_default": safe_default,
+            "safe_default": safe_default, "settles": list(settles or []),
+            "default_decision": default_decision,
         }  # fmt: skip
         problem = question_problem(arguments)
         if problem:
@@ -867,6 +906,7 @@ def agent_toolkit(context) -> list[ToolSpec]:
         await note(RESOLVED, f"Đã trả lời: {question}", question=question, response=response)
         if response == "delegate":
             await _delegated(question, safe_default, scope)
+            await _settled(question, list(settles or []), default_decision)
             return Result(
                 {"response": "delegate", "safe_default": safe_default}, words=[safe_default]
             )
@@ -926,6 +966,39 @@ def agent_toolkit(context) -> list[ToolSpec]:
         )  # fmt: skip
         await note("ask.instructor", f"Câu hỏi cho giảng viên: {question}", question=question)
 
+    async def _settled(question: str, items: list[str], decision: str | None) -> None:
+        """Handed to the system, a question about steps or features closes each one still
+        proposed with its safe default (approve or reject, the system as reviewer, with why);
+        none stays proposed. An approval the core refuses becomes a rejection."""
+        if not items or decision not in DECISIONS:
+            return
+        who = f"system (handed over by {reviewer})"
+        why = f"Bạn giao cho hệ thống: {question} Chốt theo mặc định an toàn: {decision}."
+        if "steps" in items:
+            for step in await run(service.steps):
+                if step.get("state") != "proposed":
+                    continue
+                sid = step["id"]
+                if decision == "approve":
+                    try:
+                        await run(lambda r, sid=sid: service.approve(r, sid, who, why))
+                        continue
+                    except Refused:
+                        pass
+                await run(lambda r, sid=sid: service.reject(r, sid, who, why))
+        if "features" in items:
+            for feature in await run(service.features):
+                if feature.get("state") != "proposed":
+                    continue
+                fid = feature["id"]
+                if decision == "approve":
+                    try:
+                        await run(lambda r, fid=fid: service.approve_feature(r, fid, who, why))
+                        continue
+                    except Refused:
+                        pass
+                await run(lambda r, fid=fid: service.reject_feature(r, fid, who, why))
+
     # ---- charts -----------------------------------------------------------------------------
 
     @tool(
@@ -963,10 +1036,18 @@ def agent_toolkit(context) -> list[ToolSpec]:
         words=["above_noise", "columns"],
         title="Biểu đồ quan hệ với outcome (sau dự đoán)",
     )
-    async def data_outcome_chart(prediction: str) -> Result:
+    async def data_outcome_chart(prediction: str, expected: list[str] | None = None) -> Result:
         """The chart of each column's relation with the outcome against the noise bar. First ask
-        the researcher what they expect (ask_researcher); ``prediction`` is their answer, word for
-        word. Without that answer it is refused and no chart is made."""
+        the researcher what they expect (ask_researcher): two or three concrete predictions, each
+        a list of the columns expected to relate, as options (the card adds Other); ``prediction``
+        is the label they chose, word for word, and ``expected`` the columns of that prediction.
+        Without that answer it is refused and no chart is made."""
+        if await run(lambda r: service.cleaning(r).outcome) is None:
+            raise Refused(
+                "no outcome is declared: ask the researcher which column it is (options: the "
+                "candidate columns, 'no outcome yet, keep exploring'; the card adds Other), then "
+                "settle it with data_confirm_role"
+            )
         if not prediction.strip() or not await answered(
             context.app_state, context.workspace_id, prediction
         ):
@@ -976,7 +1057,9 @@ def agent_toolkit(context) -> list[ToolSpec]:
             )
         async with study_reads(context.app_state, context.workspace_id) as db:
             unsealed = await opening(db, await db.get(Workspace, context.workspace_id)) is not None
-        view = await run(lambda r: service.outcome(r, [], prediction, allow_unsealed=unsealed))
+        view = await run(
+            lambda r: service.outcome(r, list(expected or []), prediction, allow_unsealed=unsealed)
+        )
         chart = await context.create_object(
             object_kind="data.chart",
             data={"spec": view["item"]["spec"], "look": view["look"],
@@ -1415,6 +1498,32 @@ async def phase_inputs(app_state, workspace_id: UUID) -> tuple[bool, str | None]
         published = await published_from_recipe(db, workspace)
     found = await critic.state_of(app_state, workspace)
     return published, None if found is None else found["state"]
+
+
+def hanging_of(app_state, workspace_id: UUID, actor: Actor):
+    """What the model is told when it answered and a step or a feature it proposed has no
+    request for the researcher: to ask for each now. None when nothing is left proposed."""
+
+    async def hanging() -> str | None:
+        jobs = jobs_of(app_state)
+        steps = await jobs.run(app_state, workspace_id, service.steps, actor)
+        features = await jobs.run(app_state, workspace_id, service.features, actor)
+        asks = [
+            f"data_approve_step(step_id={x['id']})" for x in steps if x.get("state") == "proposed"
+        ] + [
+            f"data_approve_feature(feature_id={x['id']})"
+            for x in features
+            if x.get("state") == "proposed"
+        ]
+        if not asks:
+            return None
+        return (
+            "You proposed these and did not ask the researcher to decide them: "
+            + "; ".join(asks)
+            + ". Call each now, so the researcher chooses on a card; do not end the turn before."
+        )
+
+    return hanging
 
 
 def phase_of(app_state, workspace_id: UUID, actor: Actor):

@@ -423,7 +423,7 @@ def test_each_milestone_is_one_line_as_it_arrives_and_holds_no_value(tmp_path):
 
 def test_scenarios_are_named_by_number_or_range():
     assert cli.wanted(["1..3", "6"]) == [1, 2, 3, 6]
-    for words in ([], ["10"], ["a"], ["1..x"]):
+    for words in ([], ["11"], ["a"], ["1..x"]):
         with pytest.raises(BenchError):
             cli.wanted(words)
 
