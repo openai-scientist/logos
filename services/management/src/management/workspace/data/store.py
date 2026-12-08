@@ -40,7 +40,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.datasets.models import DatasetVersion as PlatformVersion
 from management.workspace import objects
-from management.workspace.data.tables import ParentUnreadable, parent_table
+from management.workspace.data.tables import ParentUnreadable, cached_parent
 from management.workspace.models import StudyRecord, Workspace
 from management.workspace.objects import OFFICIAL
 from management.workspace.record import append_record
@@ -111,7 +111,10 @@ async def _bytes(file_store, key: str) -> bytes:
     return b"".join(chunks)
 
 
-async def load(db: AsyncSession, file_store, workspace: Workspace) -> WorkspaceRecord:
+async def load(db: AsyncSession, app_state, workspace: Workspace) -> WorkspaceRecord:
+    """The core record of ``workspace``; a parent's table comes from the cache by hash, so a
+    call does not build the Intake again from its raw file."""
+    file_store = app_state.file_store
     rows = await db.scalars(
         select(StudyRecord)
         .where(
@@ -134,7 +137,7 @@ async def load(db: AsyncSession, file_store, workspace: Workspace) -> WorkspaceR
         if platform is not None and platform.kind != "raw":
             # an intake or a published version: its table, read as the checks read it
             try:
-                raws[item["raw_sha256"]] = await parent_table(db, file_store, platform)
+                raws[item["raw_sha256"]] = await cached_parent(app_state, db, platform)
             except ParentUnreadable:
                 continue
         elif platform is not None and platform.storage_key:

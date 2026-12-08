@@ -105,7 +105,7 @@ class DataJobs:
                 latest = await lifecycle.latest_revision(db, workspace)
                 if revision is not None:
                     lifecycle.ensure_latest(latest, revision)
-                record = await load(db, app_state.file_store, workspace)
+                record = await load(db, app_state, workspace)
                 if latest is not None:
                     record.steps = [dict(s) for s in latest.steps]
                     record.opened_from = str(latest.opened_from_version_id)
