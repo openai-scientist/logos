@@ -1,0 +1,149 @@
+"""What the question stage hands the design stage, in a form a machine reads.
+
+- **The question** (required): the one the researcher chose as main, with its kind, family,
+  columns by role, unit, population, the criterion of "done", the ceiling and why it is not
+  higher, its threats and rivals, and the measurement validity of its columns.
+- **The hypotheses** (0..n): those of the main question; a describe or structure question hands
+  none. Each says whether it was stated before or after its columns were looked at.
+- **The denominator**: every question and hypothesis considered, the dropped ones too, so the
+  design stage can correct for the comparisons the study made.
+- **Requests back**: what the data stage was asked for (a variable, the source of the data).
+
+Nothing is handed before a person chose the main question; the stage refuses instead.
+"""
+
+from __future__ import annotations
+
+from typing import Any, Literal
+
+from jsonschema import Draft202012Validator
+from pydantic import BaseModel, ConfigDict
+
+from logos_data.record import StudyRecord
+from logos_question.objects import Decision, Hypothesis, Question
+from logos_question.phases import latest
+
+HANDOFF_VERSION = "1.0.0"
+SCHEMA_ID = f"https://logos.local/schemas/question-handoff/{HANDOFF_VERSION}.json"
+#: The stop at which a person sends a request back to the data stage.
+REQUEST_BACK = "request_back"
+
+
+class HandoffRefused(ValueError):
+    """The stage has nothing it may hand on yet."""
+
+
+class _Strict(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+
+class HandedQuestion(_Strict):
+    id: str
+    text: str
+    source: str
+    why_it_matters: str
+    kind: str
+    family: str
+    unit: str
+    population: str
+    targets: dict[str, list[str]]
+    done_when: str
+    ceiling: str
+    ceiling_reasons: list[str]
+    threats: list[str]
+    rivals: list[str]
+    measurement_validity: dict[str, str]
+    chosen_by: str
+
+
+class HandedHypothesis(_Strict):
+    id: str
+    form: str
+    reasoning: list[str]
+    statement: str
+    refuted_if: str
+    rival: bool
+    columns: dict[str, list[str]]
+    look: Literal["before", "after"]
+    looked: list[str]
+    grounds: list[str]
+    dag_reviewed_by: str | None
+    limits: list[str]
+
+
+class Considered(_Strict):
+    """One question or hypothesis of the denominator."""
+
+    id: str
+    kind: Literal["question", "hypothesis"]
+    text: str
+    kept: bool
+
+
+class RequestBack(_Strict):
+    asked: str
+    reason: str
+    by: str
+
+
+class Handoff(_Strict):
+    """The handoff document, version ``HANDOFF_VERSION``."""
+
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+        title="Question handoff",
+        json_schema_extra={"$id": SCHEMA_ID},
+    )
+
+    schema_version: Literal["1.0.0"] = HANDOFF_VERSION
+    data_version: str | None
+    question: HandedQuestion
+    hypotheses: list[HandedHypothesis]
+    considered: list[Considered]
+    requests_back: list[RequestBack]
+
+
+SCHEMA: dict[str, Any] = Handoff.model_json_schema()
+Draft202012Validator.check_schema(SCHEMA)
+_VALIDATOR = Draft202012Validator(SCHEMA)
+
+
+def schema_errors(document: dict[str, Any]) -> list[str]:
+    """The ways ``document`` breaks ``SCHEMA``; empty when it is valid."""
+    return [e.message for e in _VALIDATOR.iter_errors(document)]
+
+
+def _fields(model: type[BaseModel], item: Any) -> dict[str, Any]:
+    return {name: getattr(item, name) for name in model.model_fields}
+
+
+def handoff(record: StudyRecord, data_version: str | None = None) -> dict[str, Any]:
+    """The handoff document of ``record``; refused until exactly one main question is chosen."""
+    questions: list[Question] = latest(list(record.items(Question)))  # type: ignore[arg-type]
+    hypotheses: list[Hypothesis] = latest(list(record.items(Hypothesis)))  # type: ignore[arg-type]
+    main = [q for q in questions if q.main and q.chosen_by]
+    if len(main) != 1:
+        raise HandoffRefused("a person chooses exactly one main question before the handoff")
+    chosen = main[0]
+    mine = [h for h in hypotheses if h.question == chosen.id]
+    considered = [
+        Considered(id=q.id, kind="question", text=q.text, kept=q is chosen) for q in questions
+    ] + [
+        Considered(id=h.id, kind="hypothesis", text=h.statement, kept=h in mine) for h in hypotheses
+    ]
+    requests = [
+        RequestBack(asked=d.choice, reason=d.reason, by=d.by)
+        for d in record.items(Decision)
+        if d.stop == REQUEST_BACK  # type: ignore[attr-defined]
+    ]
+    document = Handoff(
+        data_version=data_version,
+        question=HandedQuestion(**_fields(HandedQuestion, chosen)),
+        hypotheses=[HandedHypothesis(**_fields(HandedHypothesis, h)) for h in mine],
+        considered=considered,
+        requests_back=requests,
+    ).model_dump(mode="json")
+    if errors := schema_errors(document):
+        raise HandoffRefused(f"the handoff breaks its schema: {errors}")
+    return document

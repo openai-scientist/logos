@@ -1,0 +1,67 @@
+import pytest
+
+from logos_data.record import MemoryRecord
+from logos_question.handoff import REQUEST_BACK, HandoffRefused, handoff, schema_errors
+from logos_question.objects import Decision, Hypothesis, Question
+
+
+def _question(text, family="effect", **extra):
+    return Question(
+        text=text,
+        source="researcher",
+        kind=family,
+        family=family,
+        ceiling="explore",
+        proposed_by="agent:q",
+        **extra,
+    )
+
+
+def _hypothesis(question, statement, rival=False):
+    return Hypothesis(
+        question=question.id,
+        form="effect",
+        statement=statement,
+        refuted_if="Inside the SESOI.",
+        rival=rival,
+        look="before",
+        proposed_by="agent:q",
+    )
+
+
+def test_nothing_is_handed_before_a_person_chooses_the_main_question():
+    record = MemoryRecord()
+    record.append(_question("Does work lower the GPA?", main=True))
+    with pytest.raises(HandoffRefused, match="chooses exactly one"):
+        handoff(record)
+
+
+def test_the_main_question_its_hypotheses_and_the_whole_denominator_are_handed():
+    record = MemoryRecord()
+    main = record.append(_question("Does work lower the GPA?", main=True, chosen_by="person:dat"))
+    other = record.append(_question("Do weekend jobs differ?"))
+    record.append(_hypothesis(main, "More hours, lower GPA."))
+    record.append(_hypothesis(main, "Weak students work more.", rival=True))
+    record.append(_hypothesis(other, "Weekend jobs hurt less."))
+    record.append(
+        Decision(stop=REQUEST_BACK, subject="data", choice="add year of study", by="person:dat")
+    )
+    document = handoff(record, data_version="dv-1")
+    assert schema_errors(document) == []
+    assert document["question"]["id"] == main.id
+    assert [h["rival"] for h in document["hypotheses"]] == [False, True]
+    kept = {(c["kind"], c["kept"]) for c in document["considered"]}
+    assert len(document["considered"]) == 5 and ("question", False) in kept
+    assert document["requests_back"][0]["asked"] == "add year of study"
+
+
+def test_a_describe_question_is_handed_with_no_hypothesis():
+    record = MemoryRecord()
+    record.append(
+        _question("What share of students work?", "describe", main=True, chosen_by="person:dat")
+    )
+    assert handoff(record)["hypotheses"] == []
+
+
+def test_a_document_that_breaks_the_schema_is_named():
+    assert schema_errors({"schema_version": "1.0.0"}) != []
