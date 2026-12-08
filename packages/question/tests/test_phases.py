@@ -1,0 +1,117 @@
+import pytest
+
+from logos_data.objects import PhaseEntered
+from logos_data.record import MemoryRecord
+from logos_question import data_view, phases
+from logos_question.objects import Decision, Gap, Hypothesis, Question, SourceCard
+
+
+def _states(record, data=None, **kw):
+    return {p["key"]: p["state"] for p in phases.progress(record, data, **kw)}
+
+
+def _exit(record, key, data=None, **kw):
+    row = next(p for p in phases.progress(record, data, **kw) if p["key"] == key)
+    return {e["key"]: e["met"] for e in row["exit"]}
+
+
+def _question(family, targets, ceiling, **extra):
+    return Question(
+        text="What share of students work?",
+        source="researcher",
+        kind=family,
+        family=family,
+        targets=targets,
+        ceiling=ceiling,
+        proposed_by="agent:q",
+        **extra,
+    )
+
+
+def test_nine_phases_start_at_frame():
+    out = phases.progress(MemoryRecord(), None)
+    assert [p["phase"] for p in out] == list(range(9))
+    assert out[0]["current"] and out[0]["state"] == "in_progress"
+    assert out[-1]["key"] == "handoff"
+
+
+def test_frame_waits_for_the_goal_and_for_ethics_when_sensitive():
+    record = MemoryRecord()
+    assert _exit(record, "frame") == {"goal": False, "domain": True, "ethics": True}
+    record.append(Decision(stop="goal", subject="study", choice="decide a fund", by="person:dat"))
+    assert _exit(record, "frame", sensitive=True)["ethics"] is False
+    record.append(Decision(stop="ethics", subject="study", choice="answered", by="person:dat"))
+    assert _states(record, sensitive=True)["frame"] == "done"
+
+
+def test_a_describe_study_skips_theory_threats_and_hypotheses():
+    record = MemoryRecord()
+    record.append(_question("describe", {}, "describe"))
+    states = _states(record)
+    assert [states[k] for k in ("theory", "threats", "hypotheses")] == ["not_applicable"] * 3
+
+
+def test_an_effect_question_needs_threats_review_and_a_hypothesis():
+    record = MemoryRecord()
+    question = record.append(_question("effect", {}, "explore"))
+    assert _states(record)["theory"] != "not_applicable"
+    assert _exit(record, "threats") == {"named": False, "reviewed": False}
+    assert _exit(record, "hypotheses") == {"standing": False}
+    record.append(
+        Hypothesis(
+            question=question.id,
+            form="effect",
+            statement="More hours, lower GPA.",
+            refuted_if="Inside the SESOI.",
+            look="before",
+            proposed_by="agent:q",
+        )
+    )
+    assert _exit(record, "hypotheses") == {"standing": True}
+
+
+def test_only_the_latest_version_of_a_question_counts():
+    record = MemoryRecord()
+    old = record.append(_question("effect", {}, "causal"))
+    assert _exit(record, "question")["framed"] is False
+    record.append(_question("describe", {}, "describe", based_on=[old.id]))
+    assert _exit(record, "question") == {"candidates": True, "framed": True}
+
+
+def test_literature_keeps_only_checked_quotes_and_gaps_need_a_person():
+    record = MemoryRecord()
+    record.append(
+        SourceCard(title="Work and grades", included=True, reason="on topic", proposed_by="agent:q")
+    )
+    assert _exit(record, "literature") == {"screened": True, "quotes": False}
+    record.append(
+        Gap(kind="context", text="No study of Vietnamese students", proposed_by="agent:q")
+    )
+    assert _exit(record, "gaps") == {"named": True, "confirmed": False}
+
+
+def test_handoff_needs_one_chosen_main_question():
+    record = MemoryRecord()
+    record.append(_question("describe", {}, "describe", main=True, chosen_by="person:dat"))
+    assert _exit(record, "handoff", handed=True) == {"chosen": True, "handed": True}
+
+
+def test_an_uncertain_domain_holds_frame_until_a_person_decides():
+    from tests.test_rules import _record
+
+    record = _record(certainty="uncertain")
+    data = data_view.read(record)
+    assert _exit(record, "frame", data)["domain"] is False
+    record.append(Decision(stop="domain", subject="data", choice="student life", by="person:dat"))
+    assert _exit(record, "frame", data)["domain"] is True
+
+
+def test_phases_of_the_stage_never_move_the_data_stage():
+    record = MemoryRecord()
+    phases.enter(record, "question", by="person:dat")
+    assert phases.current_phase(record) == "question"
+    assert list(record.items(PhaseEntered)) == []
+    with pytest.raises(ValueError, match="needs a reason"):
+        phases.enter(record, "frame", by="person:dat")
+    phases.enter(record, "frame", by="person:dat", reason="the goal changed")
+    assert phases.current_phase(record) == "frame"

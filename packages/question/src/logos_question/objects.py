@@ -77,5 +77,41 @@ class Decision(Stored):
     by: str = Field(min_length=1)
 
 
-for _cls in (Question, Hypothesis, Decision):
+#: The five kinds of gap of the design: context, conflict, method, measurement, new.
+GapKind = Literal["context", "conflict", "method", "measurement", "new"]
+
+
+class SourceCard(Stored):
+    """A study the review kept or set aside, with the passage it rests on. ``quote_checked``: code
+    found the quote in the source's text; an unchecked card is never cited."""
+
+    title: str = Field(min_length=1)
+    doi: str | None = None
+    quote: str = ""
+    quote_checked: bool = False
+    included: bool
+    reason: str = Field(min_length=1)
+    proposed_by: str
+
+
+class Gap(Stored):
+    """What the literature has not answered, from the cards it cites (``based_on``)."""
+
+    kind: GapKind
+    text: str = Field(min_length=1)
+    proposed_by: str
+
+
+class QuestionPhaseEntered(Stored):
+    """The stage entered a phase (keys of ``phases.PHASES``). A kind of its own, so the phase of
+    the data stage, read from its own ``PhaseEntered``, never moves with this one."""
+
+    phase: str
+    from_phase: str | None
+    reason: str | None = None
+    by: str
+    number: int
+
+
+for _cls in (Question, Hypothesis, Decision, SourceCard, Gap, QuestionPhaseEntered):
     KINDS.setdefault(_cls.__name__, _cls)
