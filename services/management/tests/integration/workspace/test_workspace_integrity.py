@@ -36,7 +36,7 @@ async def test_two_runs_on_one_load_of_the_outcome_are_two_looks(harness: Harnes
         box = await data_sandbox(context)
         box.tables[EXPLORATION] = "0" * 64  # the outcome was loaded once
         made = [
-            await box.on_run(ShellRun(f"python3 a{i}.py", "ok", 0, {"y": {"n": 240}}))
+            await box.on_run(ShellRun(f"python3 a{i}.py", "succeeded", "shown", 0, {"y": {"n": 240}}))
             for i in range(2)
         ]
         rows = await records(harness, ws["id"])

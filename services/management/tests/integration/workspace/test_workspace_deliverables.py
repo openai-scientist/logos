@@ -64,7 +64,7 @@ async def test_the_deliverables_of_a_published_revision(harness: Harness, tmp_pa
             {"dataset_version_id": intake["id"], "outcome": "y", "positive": "yes"},
         )  # fmt: skip
         two = await _step(
-            client, s, ws, 1, kind="to_missing", columns=["city"], params={"values": ["hue"]}
+            client, s, ws, 1, kind="to_missing", columns=["city"], params={"values": ["hue"], "reason": "unknown"}
         )
         three = await _approve(client, s, ws, two)
         published = await _published(client, s, ws, three["number"])
