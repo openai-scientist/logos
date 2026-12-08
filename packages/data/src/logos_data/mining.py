@@ -138,9 +138,11 @@ def clusters(
         raise MiningRefused(f"no split into groups of at least {min_cell} rows")
     # the null is one elliptical cloud with the table's covariance (SigClust, Liu et al. 2008):
     # shuffling columns would keep each column's own modes, and with them clusters
+    # the null is fitted exactly as the table is: fewer starts would lower its silhouettes and
+    # call noise a structure
     cov = np.cov(x, rowvar=False)
     clouds = (rng.multivariate_normal(np.zeros(x.shape[1]), cov, len(x)) for _ in range(p.nulls))
-    null = [_best_k(cloud, p.k_max, min_cell, seed, starts=2)[1] for cloud in clouds]
+    null = [_best_k(cloud, p.k_max, min_cell, seed)[1] for cloud in clouds]
     null_p = (1 + sum(s >= score for s in null)) / (1 + len(null))
     stability = np.zeros(k)
     for _ in range(p.resamples):
