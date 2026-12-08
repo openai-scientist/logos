@@ -1,5 +1,6 @@
 """The systems S2 runs. Each takes a case and returns a handoff document, or None.
 
+``question_checks`` runs the platform with no agent (``platform``).
 ``sheet`` is the baseline with no model: the workbook's row handed on as it is written, the
 topic as the question and the QA note as its limitation. It shows what the workbook alone scores.
 """
@@ -34,7 +35,14 @@ def sheet(case: Doc) -> Doc:
     }
 
 
+def question_checks(case: Doc) -> Doc:
+    from logos_eval.s2.platform import question_checks as run  # needs a running platform
+
+    return run(case)
+
+
 #: system -> (what it runs, the model it uses)
 SYSTEMS: dict[str, tuple[Callable[[Doc], Doc | None], str]] = {
     "sheet": (sheet, "none (the workbook's row, no model)"),
+    "question_checks": (question_checks, "none (the platform's checks, no agent turn)"),
 }
