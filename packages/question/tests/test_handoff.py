@@ -86,3 +86,27 @@ def test_an_effect_question_is_not_handed_without_its_hypothesis():
     )  # fmt: skip
     with pytest.raises(HandoffRefused, match="1 to 3 hypotheses"):
         handoff(record)
+
+
+def test_a_stop_is_a_valid_result_handed_with_the_evidence_read():
+    from logos_question.objects import Gap, SourceCard, Stopped
+    from logos_question.phases import progress
+
+    record = MemoryRecord()
+    record.append(_question("Does work lower the GPA?"))
+    card = record.append(
+        SourceCard(title="Work and grades", quote="q", quote_checked=True, included=True,
+                   reason="on topic", proposed_by="agent:q")
+    )  # fmt: skip
+    record.append(Gap(kind="context", text="No study here.", proposed_by="agent:q",
+                      based_on=[card.id]))  # fmt: skip
+    record.append(Stopped(why="no income column", needs=["family income"], by="person:dat"))
+    document = handoff(record)
+    assert document["outcome"] == "stopped" and document["question"] is None
+    assert document["stopped"]["needs"] == ["family income"]
+    assert document["evidence"]["gaps"][0]["cards"] == [card.id]
+    assert schema_errors(document) == []
+    exits = {e["key"]: e["met"] for e in progress(record, None)[-1]["exit"]}
+    assert exits["chosen"] is True and exits["handed"] is False
+    record.append(_question("How many work?", "describe", main=True, chosen_by="person:dat"))
+    assert handoff(record)["outcome"] == "handed"  # a choice replaces the stop

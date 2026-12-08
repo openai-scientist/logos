@@ -184,6 +184,16 @@ class Critique(Stored):
     text: str = ""
 
 
+class Stopped(Stored):
+    """The researcher ended the stage without a question to hand on: the data cannot answer what
+    they care about (``why``), and what would let it (``needs``). A valid result, not a failure;
+    a main question chosen later replaces it."""
+
+    why: str = Field(min_length=1)
+    needs: list[str] = []
+    by: str = Field(min_length=1)
+
+
 class Handed(Stored):
     """The stage handed the chosen ``question`` to the design stage: the document's sha256."""
 
@@ -201,6 +211,7 @@ for _cls in (
     QuestionPhaseEntered,
     QuestionPhaseSummary,
     Critique,
+    Stopped,
     Handed,
 ):
     KINDS.setdefault(_cls.__name__, _cls)

@@ -27,6 +27,7 @@ from logos_question.objects import (
     Question,
     QuestionPhaseEntered,
     QuestionPhaseSummary,
+    Stopped,
 )
 
 PHASES = (
@@ -91,7 +92,11 @@ EXITS: dict[str, tuple[tuple[str, str], ...]] = {
         ("critique", "the independent critique is done, or no independent model is set"),
     ),
     "handoff": (
-        ("chosen", "the researcher chose the main question"),
+        (
+            "chosen",
+            "the researcher chose the main question, or stopped saying why the data cannot "
+            "answer it",
+        ),
         ("handed", "the stage handed it to the design stage"),
     ),
 }
@@ -167,10 +172,20 @@ def critique_state(record: StudyRecord) -> str | None:
     return found.state if sorted(found.on) == subjects(record) else "stale"
 
 
-def handed_of(record: StudyRecord) -> Handed | None:
-    """The handoff of the current main question, None when it was not handed (or changed since)."""
+def stopped_of(record: StudyRecord) -> Stopped | None:
+    """The researcher's stop, while no main question is chosen: a choice replaces it."""
     main = [q for q in latest(list(record.items(Question))) if q.main and q.chosen_by]  # type: ignore[attr-defined]
-    found = [h for h in record.items(Handed) if main and h.question == main[0].id]  # type: ignore[attr-defined]
+    stops = list(record.items(Stopped))
+    return None if main or not stops else stops[-1]  # type: ignore[return-value]
+
+
+def handed_of(record: StudyRecord) -> Handed | None:
+    """The handoff of the current main question (or of the current stop), None when it was not
+    handed or changed since."""
+    main = [q for q in latest(list(record.items(Question))) if q.main and q.chosen_by]  # type: ignore[attr-defined]
+    stop = stopped_of(record)
+    subject = main[0].id if main else (stop.id if stop else None)
+    found = [h for h in record.items(Handed) if subject and h.question == subject]  # type: ignore[attr-defined]
     return found[-1] if found else None  # type: ignore[return-value]
 
 
@@ -262,9 +277,9 @@ def _rows(
             },
         ),
         "handoff": (
-            {"chosen": len(main) == 1, "handed": handed},
-            bool(main),
-            {"chosen": len(main)},
+            {"chosen": len(main) == 1 or stopped_of(record) is not None, "handed": handed},
+            bool(main) or stopped_of(record) is not None,
+            {"chosen": len(main), "stopped": stopped_of(record) is not None},
         ),
     }
 

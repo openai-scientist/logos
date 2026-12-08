@@ -19,7 +19,15 @@ from fastapi import APIRouter, Depends, Request
 from logos_question import cards, data_view, handoff, phases, proposals
 from logos_question.families import Family
 from logos_question.handoff import HandoffRefused
-from logos_question.objects import Chain, Decision, Handed, Prediction, QuestionSource, Sesoi
+from logos_question.objects import (
+    Chain,
+    Decision,
+    Handed,
+    Prediction,
+    QuestionSource,
+    Sesoi,
+    Stopped,
+)
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -105,6 +113,11 @@ class StudyRead(BaseModel):
     quote: str = Field(min_length=1, max_length=4000)
     included: bool = True
     reason: str = Field(min_length=1, max_length=4000)
+
+
+class Stop(BaseModel):
+    why: str = Field(min_length=1, max_length=4000)
+    needs: list[str] = Field(default_factory=list, max_length=20)
 
 
 class Choice(BaseModel):
@@ -443,9 +456,12 @@ async def make_handoff(
         digest = hashlib.sha256(
             json.dumps(document, sort_keys=True, ensure_ascii=False).encode()
         ).hexdigest()
-        record.append(
-            Handed(question=document["question"]["id"], document_sha256=digest, by=_by(principal))
+        subject = (
+            document["question"]["id"]
+            if document["outcome"] == "handed"
+            else phases.stopped_of(record).id  # type: ignore[union-attr]
         )
+        record.append(Handed(question=subject, document_sha256=digest, by=_by(principal)))
         return {"document": document, "sha256": digest}
 
     return ok(await _run(request, workspace, principal, work))
@@ -464,6 +480,26 @@ async def preview_phase(
     counts, the exit conditions not met and those that would be carried to the handoff."""
     workspace = await _question_workspace(db, principal, project_id, workspace_id, write=False)
     return ok(await _run(request, workspace, principal, lambda r, d: phases.phase_change(r, d, to)))
+
+
+@router.post("/stop", status_code=201, response_model=Item)
+async def stop_here(
+    project_id: UUID,
+    workspace_id: UUID,
+    body: Stop,
+    request: Request,
+    principal: Principal = Depends(require_active_csrf),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> Item:
+    """End the stage without a question: the data cannot answer what the researcher cares about
+    (``why``) and what would let it (``needs``). A valid result, handed on as such; choosing a main
+    question later replaces it."""
+    workspace = await _question_workspace(db, principal, project_id, workspace_id, write=True)
+
+    def work(record, _data):
+        return _dump(record.append(Stopped(why=body.why, needs=body.needs, by=_by(principal))))
+
+    return ok(await _run(request, workspace, principal, work))
 
 
 @router.post("/phase", status_code=201, response_model=Item)

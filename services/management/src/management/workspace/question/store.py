@@ -21,6 +21,7 @@ from logos_question.objects import (
     Question,
     QuestionPhaseEntered,
     QuestionPhaseSummary,
+    Stopped,
 )
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -92,6 +93,8 @@ def _summary(item: Stored) -> str:
             moved = f" from {item.from_phase}" if item.from_phase else ""
             why = f": {item.reason}" if item.reason else ""
             return f"Entered phase {item.phase}{moved} ({item.by}){why}."
+        case Stopped():
+            return f"Stopped ({item.by}): {item.why}"
         case QuestionPhaseSummary():
             left = f"; {len(item.carried)} carried to the handoff" if item.carried else ""
             return f"Left phase {item.phase} ({item.by}): {item.text}{left}."

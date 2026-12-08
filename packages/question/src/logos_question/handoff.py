@@ -8,7 +8,12 @@
 - **The denominator**: every question and hypothesis considered, the dropped ones too, so the
   design stage can correct for the comparisons the study made.
 - **Requests back**: what the data stage was asked for (a variable, the source of the data).
+- **Evidence**: the studies read (kept or set aside, each quote checked or not) and the gaps
+  named on them, conflicts among them: what the field said before this study.
 - **Limitations**: every exit condition left unmet when the researcher moved on past a phase.
+
+The outcome is ``handed`` (a question) or ``stopped``: "this data cannot answer the question you
+care about, because ..., it needs ..." is a valid result, handed on as such.
 
 Nothing is handed before a person chose the main question; the stage refuses instead.
 """
@@ -21,10 +26,11 @@ from jsonschema import Draft202012Validator
 from pydantic import BaseModel, ConfigDict
 
 from logos_data.record import StudyRecord
+from logos_question.cards import current as current_cards
 from logos_question.data_view import DataView
 from logos_question.feasibility import confirm_on, feasibility
-from logos_question.objects import Decision, Question
-from logos_question.phases import carried, current_hypotheses, latest
+from logos_question.objects import Decision, Gap, Question
+from logos_question.phases import carried, current_hypotheses, latest, stopped_of
 from logos_question.rules import chain_problems, set_problems
 
 HANDOFF_VERSION = "1.0.0"
@@ -98,6 +104,34 @@ class RequestBack(_Strict):
     by: str
 
 
+class HandedCard(_Strict):
+    id: str
+    title: str
+    doi: str | None
+    quote: str
+    quote_checked: bool
+    included: bool
+    reason: str
+
+
+class HandedGap(_Strict):
+    id: str
+    kind: str
+    text: str
+    cards: list[str]
+
+
+class Evidence(_Strict):
+    cards: list[HandedCard]
+    gaps: list[HandedGap]
+
+
+class StopResult(_Strict):
+    why: str
+    needs: list[str]
+    by: str
+
+
 class Handoff(_Strict):
     """The handoff document, version ``HANDOFF_VERSION``."""
 
@@ -110,7 +144,10 @@ class Handoff(_Strict):
 
     schema_version: Literal["1.0.0"] = HANDOFF_VERSION
     data_version: str | None
-    question: HandedQuestion
+    outcome: Literal["handed", "stopped"]
+    question: HandedQuestion | None
+    stopped: StopResult | None
+    evidence: Evidence
     hypotheses: list[HandedHypothesis]
     considered: list[Considered]
     requests_back: list[RequestBack]
@@ -137,24 +174,41 @@ def _fields(model: type[BaseModel], item: Any, **given: Any) -> dict[str, Any]:
     }
 
 
+def _evidence(record: StudyRecord) -> Evidence:
+    cards = current_cards(record)
+    ids = {c.id for c in cards}
+    return Evidence(
+        cards=[HandedCard(**_fields(HandedCard, c)) for c in cards],
+        gaps=[
+            HandedGap(id=g.id, kind=g.kind, text=g.text, cards=[b for b in g.based_on if b in ids])
+            for g in record.items(Gap)  # type: ignore[attr-defined]
+        ],
+    )
+
+
 def handoff(
     record: StudyRecord, data_version: str | None = None, data: DataView | None = None
 ) -> dict[str, Any]:
-    """The handoff document of ``record``; refused until exactly one main question is chosen.
-    With ``data``, the question carries its feasibility and each hypothesis where it may be
-    confirmed (a hypothesis stated after looking: only on unseen rows or new data)."""
+    """The handoff document of ``record``: the chosen main question, or the researcher's stop.
+    Refused until a person chose exactly one main question or stopped. With ``data``, the
+    question carries its feasibility and each hypothesis where it may be confirmed (one stated
+    after looking: only on unseen rows or new data)."""
     if data is not None and data_version is None:
         data_version = data.version
     questions: list[Question] = latest(list(record.items(Question)))  # type: ignore[arg-type]
     hypotheses = current_hypotheses(record)
     main = [q for q in questions if q.main and q.chosen_by]
-    if len(main) != 1:
-        raise HandoffRefused("a person chooses exactly one main question before the handoff")
-    chosen = main[0]
-    mine = [h for h in hypotheses if h.question == chosen.id]
-    weak = [f"{h.id}: {p}" for h in mine for p in chain_problems(h)]
-    if problems := set_problems(chosen, hypotheses) + weak:
-        raise HandoffRefused("; ".join(problems))
+    stop = stopped_of(record)
+    if len(main) != 1 and stop is None:
+        raise HandoffRefused(
+            "a person chooses exactly one main question, or stops saying why, before the handoff"
+        )
+    chosen = main[0] if main else None
+    mine = [h for h in hypotheses if chosen and h.question == chosen.id]
+    if chosen is not None:
+        weak = [f"{h.id}: {p}" for h in mine for p in chain_problems(h)]
+        if problems := set_problems(chosen, hypotheses) + weak:
+            raise HandoffRefused("; ".join(problems))
     considered = [
         Considered(id=q.id, kind="question", text=q.text, kept=q is chosen) for q in questions
     ] + [
@@ -167,9 +221,16 @@ def handoff(
     ]
     document = Handoff(
         data_version=data_version,
-        question=HandedQuestion(
+        outcome="handed" if chosen else "stopped",
+        question=None
+        if chosen is None
+        else HandedQuestion(
             **_fields(HandedQuestion, chosen, feasibility=feasibility(chosen, mine, data))
         ),
+        stopped=None
+        if chosen or stop is None
+        else StopResult(why=stop.why, needs=stop.needs, by=stop.by),
+        evidence=_evidence(record),
         hypotheses=[
             HandedHypothesis(**_fields(HandedHypothesis, h, confirm_on=confirm_on(h, data)))
             for h in mine

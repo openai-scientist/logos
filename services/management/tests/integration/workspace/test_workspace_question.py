@@ -247,3 +247,24 @@ async def test_an_effect_question_goes_through_every_phase_to_its_handoff(harnes
         assert edited.status_code == 201, edited.text
         assert edited.json()["data"]["chosen_by"] is None  # a change of meaning loses the choice
         assert (await phase("handoff"))["state"] != "done"
+
+
+async def test_a_stop_is_handed_on_as_a_valid_result(harness: Harness):
+    async with harness.client() as client:
+        s = await study(harness, client)
+        await _checked_data(harness, client, s)
+        ws = await workspace(client, s, kind="question", name="Câu hỏi")
+        base = f"{s.base}/{ws['id']}/question"
+        assert (await client.post(f"{base}/handoff", json={}, headers=s.headers)).status_code == 422
+        stop = await client.post(
+            f"{base}/stop",
+            json={"why": "no column says whether a client was called", "needs": ["call log"]},
+            headers=s.headers,
+        )
+        assert stop.status_code == 201, stop.text
+        handed = await client.post(f"{base}/handoff", json={}, headers=s.headers)
+        assert handed.status_code == 201, handed.text
+        document = handed.json()["data"]["document"]
+        assert document["outcome"] == "stopped" and document["stopped"]["needs"] == ["call log"]
+        phases = (await client.get(f"{base}/progress")).json()["data"]["phases"]
+        assert next(p for p in phases if p["key"] == "handoff")["state"] == "done"
