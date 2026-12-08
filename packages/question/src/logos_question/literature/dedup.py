@@ -5,7 +5,7 @@ from __future__ import annotations
 import dataclasses
 from collections.abc import Iterable
 
-from logos_hypothesis.literature.models import (
+from logos_question.literature.models import (
     Paper,
     SourceRecord,
     make_paper_id,

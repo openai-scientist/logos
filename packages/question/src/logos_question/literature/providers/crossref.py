@@ -11,13 +11,13 @@ from typing import Any
 
 import httpx
 
-from logos_hypothesis.literature.models import (
+from logos_question.literature.models import (
     Author,
     Paper,
     SourceRecord,
     normalise_doi,
 )
-from logos_hypothesis.literature.providers.http import (
+from logos_question.literature.providers.http import (
     CircuitBreaker,
     ProviderError,
     RateSpacer,

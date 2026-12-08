@@ -15,20 +15,19 @@ from typing import Any, Protocol
 
 import httpx
 
-from logos_hypothesis.literature.dedup import deduplicate
-from logos_hypothesis.literature.models import (
+from logos_question.literature.dedup import deduplicate
+from logos_question.literature.models import (
     SKIPPED_NO_KEY,
     Paper,
     SearchReport,
     SourceStats,
     normalise_doi,
 )
-from logos_hypothesis.literature.providers.arxiv import ArxivProvider
-from logos_hypothesis.literature.providers.crossref import CrossrefProvider
-from logos_hypothesis.literature.providers.http import ProviderError
-from logos_hypothesis.literature.providers.openalex import OpenAlexProvider
-from logos_hypothesis.literature.providers.semantic_scholar import SemanticScholarProvider
-from logos_hypothesis.settings import HypothesisSettings
+from logos_question.literature.providers.arxiv import ArxivProvider
+from logos_question.literature.providers.crossref import CrossrefProvider
+from logos_question.literature.providers.http import ProviderError
+from logos_question.literature.providers.openalex import OpenAlexProvider
+from logos_question.literature.providers.semantic_scholar import SemanticScholarProvider
 
 logger = logging.getLogger(__name__)
 
@@ -401,12 +400,25 @@ def _many(
     return fetch
 
 
+class LiteratureSettings(Protocol):
+    """The settings the search reads; any object with these attributes will do."""
+
+    literature_timeout_sec: float
+    literature_max_retries: int
+    literature_sources: Sequence[str]
+    literature_source_wait_sec: float
+    openalex_email: str
+    literature_cache: bool
+    literature_inter_query_delay_sec: float
+    literature_published_before: Any
+
+
 #: The sources that are asked only with a key from the run's integrations.
 KEYED = ("semantic_scholar",)
 
 
 def build_literature(
-    settings: HypothesisSettings,
+    settings: LiteratureSettings,
     *,
     cache_root: Path | None = None,
     client: httpx.AsyncClient | None = None,

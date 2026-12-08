@@ -95,6 +95,9 @@ dir = "packages/tables"
 [projects.logos-data]
 dir = "packages/data"
 
+[projects.logos-question]
+dir = "packages/question"
+
 [projects.logos-runner]
 dir = "services/runner"
 

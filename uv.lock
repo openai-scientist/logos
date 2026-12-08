@@ -2037,6 +2037,7 @@ dependencies = [
     { name = "logos-analysis" },
     { name = "logos-contract" },
     { name = "logos-engine" },
+    { name = "logos-question" },
     { name = "logos-tables" },
     { name = "pydantic" },
     { name = "scipy" },
@@ -2057,6 +2058,7 @@ requires-dist = [
     { name = "logos-analysis", editable = "packages/analysis" },
     { name = "logos-contract", editable = "packages/contract" },
     { name = "logos-engine", editable = "packages/engine" },
+    { name = "logos-question", editable = "packages/question" },
     { name = "logos-tables", editable = "packages/tables" },
     { name = "pydantic", specifier = ">=2.6,<3" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8.0" },
@@ -2110,6 +2112,7 @@ name = "logos-question"
 version = "0.1.0"
 source = { editable = "packages/question" }
 dependencies = [
+    { name = "httpx" },
     { name = "jsonschema" },
     { name = "logos-data" },
     { name = "pydantic" },
@@ -2118,11 +2121,13 @@ dependencies = [
 [package.dev-dependencies]
 dev = [
     { name = "pytest" },
+    { name = "pytest-asyncio" },
     { name = "ruff" },
 ]
 
 [package.metadata]
 requires-dist = [
+    { name = "httpx", specifier = ">=0.27" },
     { name = "jsonschema", specifier = ">=4.20" },
     { name = "logos-data", editable = "packages/data" },
     { name = "pydantic", specifier = ">=2.6" },
@@ -2131,6 +2136,7 @@ requires-dist = [
 [package.metadata.requires-dev]
 dev = [
     { name = "pytest", specifier = ">=8" },
+    { name = "pytest-asyncio", specifier = ">=0.23" },
     { name = "ruff", specifier = ">=0.5" },
 ]
 

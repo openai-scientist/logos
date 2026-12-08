@@ -7,6 +7,7 @@ dependencies = [
     "logos-data",
     "pydantic>=2.6",
     "jsonschema>=4.20",
+    "httpx>=0.27",
 ]
 
 [tool.uv.sources]
@@ -22,6 +23,7 @@ packages = ["src/logos_question"]
 [dependency-groups]
 dev = [
     "pytest>=8",
+    "pytest-asyncio>=0.23",
     "ruff>=0.5",
 ]
 
@@ -37,6 +39,7 @@ known-first-party = ["logos_question", "logos_data"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+asyncio_mode = "auto"
 addopts = "-ra -m 'not live'"
 pythonpath = ["."]
 markers = ["live: calls a real service; opt-in"]

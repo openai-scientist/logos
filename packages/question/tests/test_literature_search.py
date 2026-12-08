@@ -7,8 +7,8 @@ from typing import Any
 
 import pytest
 
-from logos_hypothesis.literature.models import Paper
-from logos_hypothesis.literature.search import FileCache, MultiSourceSearch, ProviderError
+from logos_question.literature.models import Paper
+from logos_question.literature.search import FileCache, MultiSourceSearch, ProviderError
 
 
 def _paper(title: str, doi: str = "10.1000/a", *, year: int = 2020, citations: int = 0) -> Paper:
@@ -67,7 +67,7 @@ async def test_file_cache_round_trips_papers_and_ignores_bad_or_stale_entries(
     assert cache.get("demo", "query", 5, 2010, date(2020, 1, 2)) is None
     cache.put("demo", "query", 5, 2010, [paper])
     now = time.time()
-    monkeypatch.setattr("logos_hypothesis.literature.search.time.time", lambda: now + 31 * 86400)
+    monkeypatch.setattr("logos_question.literature.search.time.time", lambda: now + 31 * 86400)
     assert cache.get("demo", "query", 5, 2010) is None
 
 
