@@ -119,6 +119,50 @@ def data_toolkit(context) -> list[ToolSpec]:
         reads_outcome=False,
         changes_data=False,
         decision=False,
+        words=["proposed", "cells", "read", "unreadable", "unreadable_levels", "rare_unreadable"],
+        title="Đề xuất cấu trúc {kind} cho {column}",
+    )
+    async def data_propose_text_structure(
+        column: str, kind: str, spec_json: str, evidence: str, reason: str
+    ) -> Result:
+        """Propose the structure a text column carries (see the Skill structured-text): kind one
+        of ordinal, number_with_unit, currency, percent, range, duration, list, boolean_variants,
+        date_text, its spec as JSON, and the evidence (the level names, a quote of a document or
+        the settled data context). Code checks it on every distinct cell: an order that leaves a
+        level out is refused; cells that cannot be read are counted, named when at least min_cell
+        rows hold them, and flagged. It becomes a step the researcher approves; the column stays
+        and new columns are added beside it."""
+        try:
+            spec = json.loads(spec_json or "{}")
+        except json.JSONDecodeError as error:
+            raise Refused("spec_json is not JSON") from error
+        if not isinstance(spec, dict):
+            raise Refused("spec_json is a JSON object")
+        who = proposer()
+        made = await run(
+            lambda r: service.propose_text_structure(
+                r, who, column=column, kind=kind, spec=spec, evidence=evidence, reason=reason
+            )
+        )
+        found = made["check"]
+        named = found["unreadable_levels"]
+        return Result(
+            {
+                "proposed": {"n": 1},
+                "cells": {"n": found["cells"]},
+                "read": {"n": found["read"]},
+                "unreadable": {"n": found["unreadable"]},
+                "unreadable_levels": {level: {"n": n} for level, n in named.items()},
+                "rare_unreadable": {"n": found["rare_unreadable"]["cells"]},
+            },
+            refs=[ref("step", made["id"])],
+            words=list(named),
+        )
+
+    @tool(
+        reads_outcome=False,
+        changes_data=False,
+        decision=False,
         words=["proposed", "rows", "columns", "learns"],
         title="Đề xuất bước viết bằng code",
     )
@@ -457,6 +501,7 @@ def data_toolkit(context) -> list[ToolSpec]:
         data_coverage,
         data_propose_step,
         data_propose_code_step,
+        data_propose_text_structure,
         data_preview_step,
         data_approve_step,
         data_reject_step,

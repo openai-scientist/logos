@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID
 
-from logos_data import charts
+from logos_data import charts, structured_text
 from logos_data import eda as eda_core
 from logos_data import handoff as handoff_core
 from logos_data.cleaning import Cleaning, CleaningError
@@ -34,6 +34,7 @@ from logos_data.objects import (
 from logos_data.params import INTEGRITY, ParamsRefused, change_params, params_of
 from logos_data.profile import Profile, profile
 from logos_data.seal import SealGate
+from logos_data.steps import StepRefused
 from logos_data.study import check
 from logos_data.verify import verify as verify_version
 from sqlalchemy import select
@@ -232,6 +233,16 @@ def propose(record: WorkspaceRecord, by: str, **asked: Any) -> dict[str, Any]:
     return dump(cleaning(record).propose(by=by, **asked))  # type: ignore[return-value]
 
 
+def propose_text_structure(record: WorkspaceRecord, by: str, **asked: Any) -> dict[str, Any]:
+    """The agent's proposal of the structure a text column carries, checked on the column and
+    recorded as a step waiting for the researcher."""
+    try:
+        made = structured_text.propose(cleaning(record), by=by, **asked)
+    except structured_text.StructureRefused as error:
+        raise StepRefused(error.reason, str(error)) from error
+    return {**dump(made["step"]), "check": made["check"], "explanation": made["explanation"]}  # type: ignore[dict-item]
+
+
 def propose_code(record: WorkspaceRecord, by: str, **asked: Any) -> dict[str, Any]:
     asked["findings"] = [core_id(f) for f in asked.get("findings") or []]
     return dump(cleaning(record).propose_code(by=by, **asked))  # type: ignore[return-value]
@@ -299,6 +310,7 @@ COVERAGE_SKILLS = {
     "clustering": "unit-of-observation",
     "leakage": "leakage-and-timing",
     "sorted_by_outcome": "leakage-and-timing",
+    "structured_text": "structured-text",
 }
 
 

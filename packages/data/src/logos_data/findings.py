@@ -35,6 +35,7 @@ CHECKS: dict[str, str] = {
     "exact_duplicates": "1",
     "scale_spread": "1",
     "sorted_by_outcome": "1",
+    "structured_text": "1",
     # after the seal, reading the outcome
     "outcome_profile": "1",
     "outcome_relation": "1",
@@ -57,6 +58,13 @@ SKILLS = Path(__file__).parent / "skills"
 #: where a value stands and how many rows hold it; it never chooses the meaning. Each reading stays
 #: open (the finding's status ``unknown``) until a document or a person answers.
 READINGS: dict[str, tuple[tuple[str, ...], str]] = {
+    "structured_text_candidate": (
+        (
+            "the text carries a structure (an order, a number with a unit, a band, a list)",
+            "the text is a plain category",
+        ),
+        "structured-text",
+    ),
     "end_code": (
         ("a code: not asked, refused, not known or not applicable", "a real value of the measure"),
         "codes-and-zeros",

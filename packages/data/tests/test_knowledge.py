@@ -34,6 +34,7 @@ STARTING = {
     "missing-mechanisms",
     "codes-and-zeros",
     "leakage-and-timing",
+    "structured-text",
     "explaining-to-a-beginner",
     "dataset-context",
 }

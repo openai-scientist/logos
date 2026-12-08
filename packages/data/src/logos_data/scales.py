@@ -1,9 +1,11 @@
-"""The order of a categorical column, read from its labels alone. Code reads two kinds of label: a
-band of numbers ("25-34 years old", "Less than 20 employees", "65 years or older") and the words of
-a standard rating scale ("Somewhat trust", "Very unfavorable", "Often"). A label that belongs to no
-order, such as "Prefer not to say" or "I don't know", stays outside the order. When any other label
-cannot be placed, the column has no order read here: a model may not give one and a guess is worse
-than a nominal scale. No row is read; the labels are the levels the column lists."""
+"""A cheap hint at the order of a categorical column, read from its labels alone. Code reads two
+kinds of label: a band of numbers ("25-34 years old", "Less than 20 employees", "65 years or
+older") and the words of a standard rating scale ("Somewhat trust", "Very unfavorable", "Often").
+A label that belongs to no order, such as "Prefer not to say" or "I don't know", stays outside the
+order. When any other label cannot be placed, no order is read here. That is not the last word:
+the agent proposes an order from its evidence (``structured_text``), and a hint read here (source
+``library``) passes the same check as its proposal. No row is read; the labels are the levels the
+column lists."""
 
 from __future__ import annotations
 
@@ -55,7 +57,7 @@ def _unit(rest: str) -> str:
     return words[0].lower() if words else ""
 
 
-def _band(label: str) -> tuple[int | None, int | None, str] | None:
+def band(label: str) -> tuple[int | None, int | None, str] | None:
     """(lowest, highest, unit) of a label that names a band of numbers; None for any other label.
     A band open below has no lowest, one open above no highest."""
     text = label.strip()
@@ -85,7 +87,7 @@ def _band(label: str) -> tuple[int | None, int | None, str] | None:
 
 def _interval_scale(labels: Sequence[str], least: int) -> Scale | None:
     outside = tuple(sorted(x for x in labels if OUTSIDE.search(x)))
-    bands = {x: _band(x) for x in labels if x not in outside}
+    bands = {x: band(x) for x in labels if x not in outside}
     if len(bands) < least or any(band is None for band in bands.values()):
         return None
     if len({band[2] for band in bands.values() if band}) != 1:
