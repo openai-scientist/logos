@@ -96,9 +96,9 @@ about. ``blocks``: the tools that must wait if they leave it for later.
 Ask for context, not technical classification: ask what the researcher knows in plain words and
 settle the technical class (the domain, a column's role, why values are missing, whether a value
 leaks the outcome) yourself, with evidence.
-Right: "Where does this data come from, and what is one row?" / "Is the call's length known
-before you learn whether the client subscribed?"
-Wrong: "Is the missingness MCAR, MAR or MNAR?" / "Is duration a leakage feature?" / "What is
+Right: "Where does this data come from, and what is one row?" / "When is this value written
+down: before or after the moment you want to predict?"
+Wrong: "Is the missingness MCAR, MAR or MNAR?" / "Is this a leakage feature?" / "What is
 the role of column y?"
 A question already answered in this Workspace is refused with its answer: do not ask it again."""
 
@@ -598,9 +598,9 @@ def agent_toolkit(context) -> list[ToolSpec]:
     ) -> Result:
         """Settle yourself whether ``column`` is known before the outcome, with evidence (as for
         data_confirm_role); a column known only after it is handed on as a forbidden predictor.
-        Ask the researcher about the context in plain words ("is the call's length known before
-        you learn whether the client subscribed?"), never "is this column leakage"; they may
-        correct it."""
+        Ask the researcher about the context in plain words ("when is this value written down:
+        before or after the moment you want to predict?"), never "is this column leakage"; they
+        may correct it."""
         evidence = await evidenced(evidence_json)
         made = await run(lambda r: service.answer_timing(r, column, known_before, reason, by))
         await note(
@@ -705,7 +705,7 @@ def agent_toolkit(context) -> list[ToolSpec]:
     ) -> Result:
         """Keep one thing a source document says, quoting it word for word (a quote not in the
         document is refused). column_meaning (with columns and role, unit if it has one) goes into
-        the column dictionary as sourced. code (with the column and the value, such as 999) says
+        the column dictionary as sourced. code (with the column and the value, such as -1) says
         what a special value stands for and attaches to its finding: classify with it. timing says
         when a column is known (settle it yourself, and ask the researcher in plain words only
         when the documents leave it open). sampling and collection go into the data context."""

@@ -150,3 +150,33 @@ def test_the_cost_stands_beside_the_verdict_and_few_datasets_are_preliminary():
 def test_enough_datasets_are_not_called_preliminary():
     differences = {"d": np.linspace(0.1, 0.2, 30)}
     assert decide.strength(differences, 30)["label"] == decide.STRONG
+
+
+#: the situations of answer items, as they would read in an instruction: the column names and
+#: the story of Bank Marketing and Concrete (``duration`` alone is also a structured-text kind)
+ANSWER_SITUATIONS = (
+    "call's length", "subscribed", "is duration", "pdays", "poutcome", "euribor",
+    "nr.employed", "bank marketing", "slag", "flyash", "fly ash", "superplasticizer", "concrete",
+)  # fmt: skip
+ROOT = Path(__file__).resolve().parents[2]
+#: what the agents of the data Workspace read as instructions: prompts, tool texts and Skills
+INSTRUCTION_SOURCES = (
+    "services/management/src/management/workspace/data",
+    "services/management/src/management/workspace/turns.py",
+    "packages/agent/src/logos_agent/runtime.py",
+    "packages/data/src/logos_data/skills",
+)
+
+
+def test_no_instruction_gives_the_agent_an_answer_item():
+    """An example in a prompt or a Skill that tells the situation of an answer item makes the
+    check of that item worthless (generality audit, section 3.10)."""
+    found = []
+    for source in INSTRUCTION_SOURCES:
+        path = ROOT / source
+        for file in [path] if path.is_file() else sorted(path.rglob("*")):
+            if file.suffix not in (".py", ".md"):
+                continue
+            text = file.read_text(encoding="utf-8").lower()
+            found += [f"{file.relative_to(ROOT)}: {s}" for s in ANSWER_SITUATIONS if s in text]
+    assert found == []
