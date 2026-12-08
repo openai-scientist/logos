@@ -44,6 +44,11 @@ class ExploreRequest(BaseModel):
     gateway_base: str
     lease: str
     model: str
+    #: A follow-up: the parent answer's dialog (as this service returned it) and a sample of its
+    #: result rows. Data Formulator's follow-up updates the parent's script over the same input
+    #: table, so the parent's result table is rebuilt here by that script, not sent.
+    dialog: list[dict[str, Any]] | None = None
+    data_sample: list[dict[str, Any]] | None = None
 
 
 def _frame(table: list[dict[str, Any]] | str) -> pd.DataFrame:
@@ -86,7 +91,11 @@ def _run_agent(req: ExploreRequest, root: str) -> dict[str, Any]:
             workspace.write_parquet(_frame(req.table), req.table_name)
             client = Client("openai", req.model, req.lease, req.gateway_base)
             agent = DataTransformationAgent(client=client, workspace=workspace)
-            result = agent.run([{"name": req.table_name}], req.question)[0]
+            tables = [{"name": req.table_name}]
+            if req.dialog:
+                result = agent.followup(tables, req.dialog, req.data_sample or [], req.question)[0]
+            else:
+                result = agent.run(tables, req.question)[0]
         finally:
             _release_sandbox_workers()
     if result.get("status") != "ok":
@@ -103,6 +112,7 @@ def _run_agent(req: ExploreRequest, root: str) -> dict[str, Any]:
         "columns": list(rows[0]) if rows else [],
         "chart": refined.get("chart"),
         "refined_goal": refined,
+        "dialog": json.loads(dialog),
         "dialog_digest": hashlib.sha256(dialog.encode()).hexdigest(),
         "df_version": metadata.version("data_formulator"),
     }

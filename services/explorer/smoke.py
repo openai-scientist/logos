@@ -26,6 +26,16 @@ import duckdb
 df = pd.read_parquet("data/t.parquet")
 mean_by_g = df.groupby("g", as_index=False)["v"].mean().rename(columns={"v": "mean_v"})
 ```"""
+CODE_FOLLOWUP = (
+    CODE.replace("mean v by g", "max v by g")
+    .replace('["g", "mean_v"]', '["g", "max_v"]')
+    .replace('"y": "mean_v"', '"y": "max_v"')
+    .replace('"mean_v": "Number"', '"max_v": "Number"')
+    .replace(
+        'mean_by_g = df.groupby("g", as_index=False)["v"].mean().rename(columns={"v": "mean_v"})',
+        'mean_by_g = df.groupby("g", as_index=False)["v"].max().rename(columns={"v": "max_v"})',
+    )
+)
 
 
 class Gateway(BaseHTTPRequestHandler):
@@ -34,14 +44,30 @@ class Gateway(BaseHTTPRequestHandler):
 
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-        LOG.append({"path": self.path, "auth": self.headers.get("Authorization")})
+        last = body["messages"][-1]["content"]
+        followup = isinstance(last, str) and last.startswith("This is the result from the latest")
+        LOG.append(
+            {
+                "path": self.path,
+                "auth": self.headers.get("Authorization"),
+                "followup": followup,
+                "messages": len(body["messages"]),
+            }
+        )
         reply = {
             "id": "x",
             "object": "chat.completion",
             "created": 0,
             "model": body.get("model", "m"),
             "choices": [
-                {"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": CODE}}
+                {
+                    "index": 0,
+                    "finish_reason": "stop",
+                    "message": {
+                        "role": "assistant",
+                        "content": CODE_FOLLOWUP if followup else CODE,
+                    },
+                }
             ],
             "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
         }
@@ -80,6 +106,23 @@ def main() -> int:
     }
     res = TestClient(app).post("/explore", json=body).json()
     rows = {r["g"]: r["mean_v"] for r in res.get("rows", [])}
+    dialog = res.get("dialog") or []
+    # a follow-up on the first answer: its dialog and a sample of its rows go back in
+    follow = (
+        TestClient(app)
+        .post(
+            "/explore",
+            json={
+                **body,
+                "question": "and the max instead?",
+                "dialog": dialog,
+                "data_sample": res.get("rows"),
+            },
+        )
+        .json()
+    )
+    follow_rows = {r["g"]: r["max_v"] for r in follow.get("rows", [])}
+    followed = [e for e in LOG if e["followup"]]
     leftover = glob.glob(os.path.join(sandbox_tmp, "explorer_*"))
     bearer = any(entry["auth"] == f"Bearer {LEASE}" for entry in LOG)
 
@@ -91,6 +134,15 @@ def main() -> int:
     print("chart", res.get("chart"))
     print("df_version", res.get("df_version"), "dialog_digest", res.get("dialog_digest"))
     print("gateway calls", len(LOG), "bearer lease seen", bearer)
+    print(
+        "dialog messages",
+        len(dialog),
+        "follow-up status",
+        follow.get("status"),
+        follow.get("message"),
+    )
+    print("follow-up rows", follow.get("rows"), "dialog now", len(follow.get("dialog") or []))
+    print("gateway saw follow-up messages", [e["messages"] for e in followed])
     print("temp dirs left", leftover)
 
     ok = (
@@ -98,6 +150,11 @@ def main() -> int:
         and res.get("code")
         and rows == {"a": 1.5, "b": 4.0}
         and bearer
+        and len(dialog) >= 3
+        and follow.get("status") == "ok"
+        and follow_rows == {"a": 2, "b": 5}
+        and len(follow.get("dialog") or []) == len(dialog) + 2
+        and len(followed) == 1
         and not leftover
     )
     print("SMOKE", "PASS" if ok else "FAIL")
