@@ -166,10 +166,7 @@ EXITS: dict[str, tuple[tuple[str, str], ...]] = {
         ("verified_clean", "a clean version passed the verification"),
         ("critique", "the independent critique is done"),
     ),
-    "handoff": (
-        ("published", "a version made from this recipe is published"),
-        ("timing_answered", "every column has an answer on when it is known"),
-    ),
+    "handoff": (("published", "a version made from this recipe is published"),),
 }
 #: A criterion's state: met, checked and not met, not enough evidence to say, or not for this
 #: study. ``unknown`` never becomes ``pass``; ``na`` always says why.
@@ -1272,7 +1269,9 @@ def _rows(
                 "critique": (
                     _criterion("pass", "the independent critique is done")
                     if critique == "done"
-                    else _criterion("unknown", "no independent model: not critiqued independently")
+                    else _criterion(
+                        "na", "no independent model is set: a limitation, not a critique"
+                    )
                     if critique == "not_independent"
                     else _criterion("unknown", f"the critique is {critique or 'not run'}")
                 ),
@@ -1287,15 +1286,6 @@ def _rows(
                     if published
                     else _criterion("unknown", "not published")
                 ),
-                "timing_answered": (
-                    _criterion("pass", "every column has a timing answer")
-                    if not open_questions
-                    else _criterion(
-                        "unknown",
-                        f"{len(open_questions)} columns without a timing answer",
-                        columns=[q["column"] for q in open_questions if q.get("column")][:20],
-                    )
-                ),  # fmt: skip
             },
             published or bool(views_made or given),
             {

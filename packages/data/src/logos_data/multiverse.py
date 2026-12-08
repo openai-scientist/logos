@@ -244,10 +244,32 @@ def multiverse(cleaning: Cleaning, cap: int | None = None) -> Multiverse:
 SHOWN_KEYS = ("kind", "columns", "params")
 
 
+def spelling_variants(cells: pd.Series) -> dict[str, str]:
+    """For a text column: each spelling that differs from a more common one only by letter case
+    or spaces, mapped to that most common spelling (the first in order on a tie). Written out as
+    the mapping of a ``map_values`` step, it changes only those cells and stays row by row; empty
+    when no two spellings meet."""
+    if pd.api.types.is_numeric_dtype(cells) or pd.api.types.is_bool_dtype(cells):
+        return {}
+    text = cells.dropna().astype(str)
+    if text.empty:
+        return {}
+    counts = text.value_counts()
+    key = counts.index.to_series().str.strip().str.replace(r"\s+", " ", regex=True).str.casefold()
+    mapping: dict[str, str] = {}
+    for _, group in counts.groupby(key.to_numpy(), sort=False):
+        if len(group) < 2:
+            continue
+        best = sorted(group.items(), key=lambda kv: (-kv[1], kv[0]))[0][0]
+        mapping.update({str(v): str(best) for v in group.index if v != best})
+    return mapping
+
+
 def treatment_options(cleaning: Cleaning, finding_id: str) -> list[dict[str, Any]]:
     """What can be done about one finding, measured before anyone decides: keeping it as it is,
     and the standard treatment the catalogue offers for its kind (a code or a missing word made
-    missing, its flag kept so nothing is lost; exact duplicates dropped), each with its effect
+    missing, its flag kept so nothing is lost; exact duplicates dropped) and, in a text column,
+    its spellings that differ only by case or spaces mapped to the common one, each with its effect
     on the exploration rows (rows and cells changed, the finding's columns before and after).
     The outcome is never read. A kind with no standard treatment has only "keep": a step for it
     is written as code (``data_propose_code_step``)."""
@@ -262,6 +284,21 @@ def treatment_options(cleaning: Cleaning, finding_id: str) -> list[dict[str, Any
     steps: list[tuple[str, dict[str, Any] | None]] = [("keep", None)]
     if treated is not None:
         steps.append((treated["kind"], treated))
+    for column in columns[:1]:
+        mapping = spelling_variants(base[column])
+        if mapping:
+            steps.append(
+                (
+                    "map_values",
+                    {
+                        "step": f"branch:{finding.id}:spelling",
+                        "kind": "map_values",
+                        "step_class": "value",
+                        "columns": [column],
+                        "params": {"mapping": mapping},
+                    },
+                )  # fmt: skip
+            )
     out = []
     for name, step in steps:
         after = base if step is None else apply_recipe(base, [step], cleaning.protected)

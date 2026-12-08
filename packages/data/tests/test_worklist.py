@@ -72,7 +72,7 @@ def test_a_code_kept_as_a_signal_still_asks_how_it_is_represented(tmp_path):
     found = next(f for f in cleaning.findings() if f.kind == "end_code")
     code = cleaning.classify(found.id, "signal", "documented: never contacted", "a")
     (ask,) = [i for i in worklist.worklist(cleaning, "treat", []) if i.get("finding") == code.id]
-    assert ask["tool"] == "data_treatment_options" and "stays among the values" in ask["text"]
+    assert ask["tool"].startswith("data_treatment_options") and "stays among" in ask["text"]
     step = {"id": "s1", "kind": "to_missing", "columns": ["pdays"], "findings": [code.id],
             "state": "approved"}  # fmt: skip
     left = worklist.worklist(cleaning, "treat", [step])

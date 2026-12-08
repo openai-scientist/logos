@@ -282,3 +282,16 @@ def test_a_candidate_question_from_a_pattern_is_in_the_handoff_with_its_source(t
     assert question["source"] == pattern.id and question["run"] == run.id
     assert question["label"] == AFTER_LOOKING and question["claim"] == "khám phá, chưa hiệu chỉnh"
     assert (question["runs"], question["looks"]) == (pattern.runs, pattern.looks)
+
+
+def test_spellings_that_differ_only_by_case_or_spaces_map_to_the_common_one():
+    """Only the variants change: a rare real level stays, and the mapping is written out, so the
+    step reads no other row when it runs."""
+    import pandas as pd
+
+    from logos_data.multiverse import spelling_variants
+
+    cells = pd.Series(["Old Town"] * 50 + ["OLD TOWN"] * 5 + ["old  town "] * 2 + ["Riverside"] * 3)
+    assert spelling_variants(cells) == {"OLD TOWN": "Old Town", "old  town ": "Old Town"}
+    assert spelling_variants(pd.Series([1, 2, 3])) == {}
+    assert spelling_variants(pd.Series(["a", "b"])) == {}
