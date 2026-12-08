@@ -20,8 +20,12 @@ predicts it perfectly and means nothing.
 
 ## Signs code gives
 
-- An association with the outcome near 1 (`leakage` screening) is a sign, not a proof: write the
-  column, the association and both readings (a leak, or a very strong real predictor).
+- A `leakage_signal` says holding no value (an empty cell, or a code such as -1) decides the
+  outcome on a group of rows, or the column separates the outcome completely. That is a strong
+  sign; still write both readings (a leak, or a real but deterministic relation).
+- A strong association is no sign on its own: on many rows almost every column is significant.
+  The timing questions come in the order of effect size, the strongest first; answer those from
+  the documents before the rest.
 - A file sorted by the outcome (`sorted_by_outcome`) makes row order a leak.
 - A column the documents call "final", "outcome", "result", "status at end" is a candidate.
 

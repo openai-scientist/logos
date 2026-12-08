@@ -38,6 +38,10 @@ STARTING = {
     "explaining-to-a-beginner",
     "dataset-context",
     "survey-design",
+    "choosing-a-research-target",
+    "cleaning-decisions",
+    "exploring-and-mining",
+    "features-without-leaks",
 }
 SRC = Path(__file__).resolve().parents[1] / "src"
 

@@ -401,11 +401,15 @@ PROVIDER_UNAVAILABLE = "provider_unavailable"
 
 def _provider_down(exc: BaseException, model: Any, began: float) -> dict[str, Any] | None:
     """What a turn says when the model's provider did not answer after the client's own retries
-    (an HTTP error of 500 or above, or no connection): the HTTP code, the attempts and the time;
-    None for any other error."""
-    if isinstance(exc, openai.APIStatusError) and exc.status_code >= 500:
+    (an HTTP error of 500 or above, no connection, or a stream it broke off with an error): the
+    HTTP code, the attempts and the time; None for any other error."""
+    if isinstance(exc, openai.APIStatusError):
+        if exc.status_code < 500:
+            return None
         code: int | None = exc.status_code
-    elif isinstance(exc, openai.APIConnectionError):
+    elif type(exc) in (openai.APIError, openai.APIConnectionError, openai.APITimeoutError):
+        # no connection, or the provider broke the stream with an error event (the SDK raises
+        # the bare ``APIError`` then): the provider failed, not the request
         code = None
     else:
         return None
@@ -629,7 +633,7 @@ class _Ledger(RunHooks[Any]):
         its result is the guardrail's, never what the command printed."""
         turn = self.runtime._turn
         name = getattr(tool, "name", "")
-        if turn is None or name in self.runtime.specs:
+        if turn is None or not self.runtime._is_shell(name):
             return
         call_id = getattr(context, "tool_call_id", None)
         call = {"tool": name, "call_id": call_id}
@@ -653,7 +657,7 @@ class _Ledger(RunHooks[Any]):
     async def on_tool_end(self, context, agent, tool, result) -> None:  # noqa: ANN001
         turn = self.runtime._turn
         name = getattr(tool, "name", "")
-        if turn is None or name in self.runtime.specs:
+        if turn is None or not self.runtime._is_shell(name):
             return
         text = result if isinstance(result, str) else str(result)
         call_id = getattr(context, "tool_call_id", None)
@@ -1164,6 +1168,11 @@ class Runtime:
             "steps": [dict(s) for s in self.plan],
         }
 
+    def _is_shell(self, name: str) -> bool:
+        """Whether a tool the hooks see is the sandbox's shell: not a tool of the toolkit and not
+        the runtime's own ``set_plan``, which emits its own event and is no run of code."""
+        return bool(name) and name not in self.specs and name != PLAN
+
     def _plan_tool(self) -> FunctionTool:
         step = {
             "type": "object",
@@ -1278,7 +1287,7 @@ class Runtime:
                 name = getattr(raw, "name", None) or ""
                 arguments, _ = ev.split_why(_parsed(getattr(raw, "arguments", None)))
                 spec = self.specs.get(name)
-                title = SHELL_TITLE if spec is None and name else None
+                title = SHELL_TITLE if spec is None and self._is_shell(name) else None
                 done.append(title or ev.title_of(spec.title if spec else None, name, arguments))
             calls = "; ".join(dict.fromkeys(done)) or "no tool call yet"
             text = (

@@ -140,6 +140,19 @@ class MeaningItem(BaseModel):
     quote: str = ""
 
 
+class ExtractItem(BaseModel):
+    """One thing a source document says, for ``data_extract_from_document``."""
+
+    sha256: str
+    kind: Literal["column_meaning", "unit", "code", "timing", "sampling", "collection", "other"]
+    content: str
+    quote: str
+    columns: list[str] = []
+    role: str = ""
+    unit: str = ""
+    code: str = ""
+
+
 class Context(BaseModel):
     """What the agent saw, and the records it saw it in."""
 
@@ -789,49 +802,68 @@ def agent_toolkit(context) -> list[ToolSpec]:
         reads_outcome=False,
         changes_data=False,
         decision=False,
-        words=["extracted", "sourced", "findings"],
-        title="Record what a document says ({kind})",
+        words=["extracted", "sourced", "findings", "refused", "why_refused"],
+        title="Ghi điều tài liệu nói",
     )
-    async def data_extract_from_document(
-        sha256: str,
-        kind: Literal[
-            "column_meaning", "unit", "code", "timing", "sampling", "collection", "other"
-        ],
-        content: str,
-        quote: str,
-        columns: list[str] | None = None,
-        role: str = "",
-        unit: str = "",
-        code: str = "",
-    ) -> Result:
-        """Keep one thing a source document says, quoting it word for word (a quote not in the
-        document is refused). column_meaning (with columns and role, unit if it has one) goes into
-        the column dictionary as sourced. code (with the column and the value, such as -1) says
-        what a special value stands for and attaches to its finding: classify with it. timing says
-        when a column is known (settle it yourself, and ask the researcher in plain words only
-        when the documents leave it open). sampling and collection go into the data context."""
-        made = await run(
-            lambda r: service.extract_from_document(
-                r, by, document_sha256=sha256, kind=kind, content=content, quote=quote,
-                columns=columns or [], role=role or None, unit=unit or None, code=code or None,
-            )
-        )  # fmt: skip
-        if made["context"] is not None:
-            await service.mark_stale_after_context(
-                context.app_state,
-                context.workspace_id,
-                made["context"]["context"],
-                made["context"]["replaced"],
-            )
+    async def data_extract_from_document(items: list[ExtractItem]) -> Result:
+        """Keep what source documents say, many things in one call, each quoting its document
+        (``sha256``) word for word: an item whose quote is not in the document is refused, and
+        no item touches the others. column_meaning (with columns and role, unit if it has one)
+        goes into the column dictionary as sourced. code (with the column and the value, such as
+        -1) says what a special value stands for and attaches to its finding: classify with it.
+        timing says when a column is known (settle it yourself, and ask the researcher in plain
+        words only when the documents leave it open). sampling and collection go into the data
+        context. Read the whole document first, then keep everything it says in one call."""
+        if not items:
+            raise Refused("give at least one item")
+
+        def extract_all(r) -> list[tuple[ExtractItem, Any]]:
+            out: list[tuple[ExtractItem, Any]] = []
+            for item in items:
+                try:
+                    out.append((item, service.extract_from_document(
+                        r, by, document_sha256=item.sha256, kind=item.kind,
+                        content=item.content, quote=item.quote, columns=item.columns,
+                        role=item.role or None, unit=item.unit or None, code=item.code or None,
+                    )))  # fmt: skip
+                except KNOWN as error:
+                    out.append((item, str(error)))
+            return out
+
+        made = await run(extract_all)
+        refused = [
+            f"{item.kind} {item.columns}: {got}" for item, got in made if isinstance(got, str)
+        ]
+        kept = [got for _, got in made if not isinstance(got, str)]
+        for got in kept:
+            if got["context"] is not None:
+                await service.mark_stale_after_context(
+                    context.app_state,
+                    context.workspace_id,
+                    got["context"]["context"],
+                    got["context"]["replaced"],
+                )
+        counts: dict[str, Any] = {
+            "extracted": {"n": len(kept)},
+            "sourced": {"n": sum(got["sourced"] for got in kept)},
+            "findings": {"n": sum(len(got["findings"]) for got in kept)},
+        }
+        if refused:
+            counts["refused"] = {"n": len(refused)}
+            counts["why_refused"] = refused
         return Result(
-            {"extracted": {"n": 1}, "sourced": {"n": made["sourced"]},
-             "findings": {"n": len(made["findings"])}},
+            counts,
             refs=[
-                ref("documentextract", made["extract"]["id"]),
-                *(ref("columnmeaning", m) for m in made["meanings"]),
-                *(ref("finding", f) for f in made["findings"]),
+                ref_
+                for got in kept
+                for ref_ in (
+                    ref("documentextract", got["extract"]["id"]),
+                    *(ref("columnmeaning", m) for m in got["meanings"]),
+                    *(ref("finding", f) for f in got["findings"]),
+                )
             ],
-        )  # fmt: skip
+            words=refused,
+        )
 
     # ---- the question -----------------------------------------------------------------------
 
@@ -1484,7 +1516,7 @@ PHASE_WORDS = [
         for _, text in handoff_core.EXITS[key]
     ),
     "columns", "findings", "problems", "unclassified", "steps", "pending", "clean_versions",
-    "predictions", "outcome_looks", "verifications", "views", "answers",
+    "predictions", "outcome_looks", "patterns", "verifications", "views", "answers",
 ]  # fmt: skip
 
 

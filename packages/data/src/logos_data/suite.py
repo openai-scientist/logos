@@ -936,16 +936,64 @@ def _separation(x: pd.Series, is_number: bool, y: pd.Series, kind: str, positive
     return _epsilon_squared(y, x.astype(str))
 
 
+def _pure_levels(cells: pd.Series, y: pd.Series, codes: set[float], min_cell: int) -> dict | None:
+    """Whether holding no value decides the outcome: of the rows with no value, and of the rows of
+    each code at an end of the column (``codes``, the ``end_code`` findings: -1, 999 and kin),
+    those groups of at least ``min_cell`` rows on which ``y`` takes one value only. How many,
+    the rows they hold, whether the empty cells are one, and the p value of the most telling (the
+    chance its rows share one outcome at random, times the groups tested). None when the outcome
+    has one value or no group is pure. A value of the column itself is never such a group: a
+    strong honest predictor has pure values at its ends too."""
+    shares = y.astype(str).value_counts(normalize=True).to_numpy()
+    if len(shares) < 2:
+        return None
+    outcome = y.astype(str).to_numpy()
+    masks = [("missing", cells.isna().to_numpy())]
+    if codes:
+        numbers = pd.to_numeric(cells, errors="coerce").to_numpy(dtype=float)
+        masks += [("code", numbers == code) for code in sorted(codes)]
+    tested = [(name, mask) for name, mask in masks if mask.sum() >= min_cell]
+    pure = [(name, mask) for name, mask in tested if np.unique(outcome[mask]).size == 1]
+    if not pure:
+        return None
+    chance = min(float(np.sum(shares ** int(mask.sum()))) for _, mask in pure)
+    return {
+        "groups": len(pure),
+        "groups_tested": len(tested),
+        "rows": int(sum(mask.sum() for _, mask in pure)),
+        "missing": any(name == "missing" for name, _ in pure),
+        "p_value": min(1.0, chance * len(tested)),
+    }
+
+
+def _complete(test: dict | None) -> bool:
+    """Whether a separation test found the outcome separated completely: an AUC of 0 or 1."""
+    return bool(test) and test["effect"] == "auc" and test["value"] in (0.0, 1.0)
+
+
 def _leakage(
-    view: View, gate: SealGate, positive: str | None, p: Params, based_on: list[str]
+    view: View,
+    gate: SealGate,
+    positive: str | None,
+    p: Params,
+    based_on: list[str],
+    codes: dict[str, set[float]] | None = None,
 ) -> list[Finding]:
     """Leakage, on the exploration rows: for every column but the outcome, mostly missing ones
-    too, two tests. ``missing``: whether the column holds a value at all goes with the outcome (a
-    column filled only after the event is missing on the other rows). ``values``: how well its
-    values separate the outcome where it holds one. Each test gives an effect size (the AUC for a
-    two-class outcome, else Cramér's V, epsilon squared or Spearman's rho) and its p value; the
-    Benjamini-Hochberg procedure over every test at ``p.leakage_q`` names the columns found,
-    each a ``leakage_signal``. ``leakage_reference`` holds every column's tests."""
+    too, two tests. ``missing``: whether the column holds a value at all goes with the outcome
+    (a column filled only after the event is missing on the other rows). ``values``: how well its
+    values separate the outcome where it holds one. Each gives an effect size (the AUC for a
+    two-class outcome, else Cramér's V, epsilon squared or Spearman's rho) and its p value; they
+    rank the columns for the timing questions, and ``leakage_reference`` holds them all.
+
+    An association, however significant, is no sign of a leak: on many rows almost every column
+    is significant, and a strong honest predictor looks the same. A leak shows where holding no
+    value decides the outcome (``pure``, see ``_pure_levels``: the empty cells, or a code such as
+    -1 written for whoever did not come) or where the values separate the outcome completely.
+    The Benjamini-Hochberg procedure over those columns at ``p.leakage_q`` names each
+    ``leakage_signal``. Whether a column is known before the outcome stays a timing question for
+    every column: data alone cannot tell a leak from a strong predictor."""
+    codes = codes or {}
     candidates = [str(c) for c in view.typed.columns if c != view.outcome]
     rows = gate.exploration("leakage", [view.outcome, *candidates], 2 * max(1, len(candidates)))
     target, numeric = _outcome_values(view, rows, p.ordinal_max_levels)
@@ -984,6 +1032,11 @@ def _leakage(
             entry["values"] = _separation(cells[filled], is_number, y[filled], kind, pos)
             if entry["values"] is None:
                 entry["values_skipped"] = "no_variation"
+        decided = _pure_levels(cells, y, codes.get(name, set()), p.min_cell)
+        if decided is not None:
+            entry["pure"] = decided
+        if _complete(entry.get("values")):
+            entry["pure"] = {**(decided or {}), "complete": True, "p_value": 0.0}
         entry = {k: v for k, v in entry.items() if v is not None}
         if "missing" in entry or "values" in entry:
             tests[name] = entry
@@ -999,19 +1052,23 @@ def _leakage(
         "reads_outcome": True,
         "based_on": based_on,
     }
+    decisive = [c for c in tests if "pure" in tests[c]]
+    for c, a in zip(
+        decisive, benjamini_hochberg([tests[c]["pure"]["p_value"] for c in decisive]), strict=True
+    ):
+        tests[c]["pure"]["p_adjusted"] = a
+    common["params"]["min_cell"] = p.min_cell
     found = [
         make(
             "leakage",
             "leakage_signal",
             [c, view.outcome],
             counts={"n_rows": int(len(y)), "n_missing": tests[c]["n_missing"]},
-            statistics={t: tests[c][t] for t in ("missing", "values") if t in tests[c]},
+            statistics={t: tests[c][t] for t in ("missing", "values", "pure") if t in tests[c]},
             **common,
         )
-        for c in sorted(tests)
-        if any(
-            tests[c].get(t, {}).get("p_adjusted", 1.0) <= p.leakage_q for t in ("missing", "values")
-        )
+        for c in sorted(decisive)
+        if tests[c]["pure"]["p_adjusted"] <= p.leakage_q
     ]
     found.append(
         make(
@@ -1107,7 +1164,11 @@ def run(
         found += _guarded(
             "outcome_relation", lambda: _outcome_relation(view, gate, p, seed, sealed)
         )
-        found += _guarded("leakage", lambda: _leakage(view, gate, positive, p, sealed))
+        codes: dict[str, set[float]] = {}
+        for f in found:
+            if f.kind == "end_code" and f.columns:
+                codes.setdefault(f.columns[0], set()).add(float(f.statistics["value"]))
+        found += _guarded("leakage", lambda: _leakage(view, gate, positive, p, sealed, codes))
         # the relations to the outcome in the order of their effect size, the largest first
         size = strengths(found)
         related = [f for f in found if f.kind == "outcome_association"]

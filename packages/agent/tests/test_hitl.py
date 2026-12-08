@@ -96,6 +96,8 @@ async def test_the_plan_is_shown_and_a_step_is_done_when_its_tool_runs():
     assert shown["steps"][1]["needs_decision"] is True
     assert [s["state"] for s in done["steps"]] == ["done", "pending"]
     assert rt.plan[0]["state"] == "done"
+    # showing the plan is no run of code: it never shows as a (failed) sandbox command
+    assert not [e for e in record.entries if e.get("tool") == PLAN]
 
 
 async def test_guided_mode_tells_the_agent_to_plan_first():
@@ -193,3 +195,22 @@ async def test_a_provider_down_after_its_retries_interrupts_the_turn_and_it_goes
     rt.agent.model = ScriptedModel([[assistant_message("back")]])
     again = await rt.run("continue")
     assert again.status == "done" and again.output == "back"
+
+
+class BrokenStreamModel(DownModel):
+    """A provider that breaks the stream off with an error event: the SDK raises the bare
+    ``APIError``, with no HTTP status."""
+
+    def _down(self):
+        request = httpx.Request("POST", "http://router.test/v1/responses")
+        return openai.APIError("upstream stream error", request=request, body=None)
+
+
+async def test_a_stream_the_provider_breaks_off_interrupts_the_turn_and_does_not_fail_it():
+    record = MemoryRecord()
+    outcome = await make(BrokenStreamModel(), record).run("go")
+    assert outcome.status == "interrupted"
+    (finished,) = record.of_type("turn.finished")
+    assert finished["reason"] == PROVIDER_UNAVAILABLE
+    assert finished["provider"]["status_code"] is None
+    assert finished["provider"]["error"] == "APIError"

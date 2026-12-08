@@ -52,6 +52,7 @@ from logos_data.objects import (
     Limitation,
     Look,
     PhaseEntered,
+    Pattern,
     PhaseSummary,
     Prediction,
     PurposeView,
@@ -116,11 +117,17 @@ PHASES = (
 GOALS: dict[str, str] = {
     "choose": "Choose the dataset version this Workspace studies.",
     "intake": "Take the data in as it is and decide what to seal for confirmation.",
-    "understand": "Know what each column means, where the data came from and what the outcome is.",
+    "understand": (
+        "Know what each column means, where the data came from and what the research aims at: "
+        "an outcome, or none yet."
+    ),
     "survey": "Run the checks over the whole table and see what they find.",
     "diagnose": "Classify every problem the checks found: an error, a signal or unknown.",
     "treat": "Decide the cleaning steps, each with its reason and approval.",
-    "explore": "Look at the outcome only after stating what you expect to see.",
+    "explore": (
+        "Explore and mine the data for patterns; look at an outcome only after stating what you "
+        "expect to see."
+    ),
     "verify": "Rebuild the clean version, verify it and have it critiqued independently.",
     "handoff": "Hand the clean version, its constraints and its limits to the next stage.",
 }
@@ -130,7 +137,7 @@ EXITS: dict[str, tuple[tuple[str, str], ...]] = {
     "intake": (("seal_decided", "the seal is decided (rows sealed, or no seal by choice)"),),
     "understand": (
         ("columns_read", "the columns of the data version are read"),
-        ("outcome_named", "the outcome is named"),
+        ("outcome_decided", "the outcome is named, or the data is declared to have none yet"),
     ),
     "survey": (("findings", "the checks ran and gave findings"),),
     "diagnose": (("classified", "every problem finding is classified, none left unknown"),),
@@ -138,7 +145,13 @@ EXITS: dict[str, tuple[tuple[str, str], ...]] = {
         ("steps", "the cleaning steps are proposed"),
         ("none_pending", "no step waits for a decision"),
     ),
-    "explore": (("outcome_looked", "the outcome was looked at after a prediction"),),
+    "explore": (
+        (
+            "explored",
+            "the outcome was looked at after a prediction, or with no outcome a pattern was "
+            "recorded from a run",
+        ),
+    ),
     "verify": (
         ("verified_clean", "a clean version passed the verification"),
         ("critique", "the independent critique is done, or no independent model is set"),
@@ -972,6 +985,7 @@ def _rows(
     ]
     predictions = record.count(Prediction)
     outcome_looks = [k for k in record.items(Look) if k.check.startswith("eda_")]  # type: ignore[attr-defined]
+    patterns = list(record.items(Pattern))
     views_made = [v for v in record.items(PurposeView) if v.clean_version in clean_ids]  # type: ignore[attr-defined]
     given = answers(cleaning)
     open_questions = [q for q in timing_questions(cleaning) if q["answer"] is None]
@@ -981,7 +995,7 @@ def _rows(
         "choose": ({"data_version": True}, True, {"data_version": cleaning.version.id}),
         "intake": ({"seal_decided": sealed}, True, {"sealed": sealed}),
         "understand": (
-            {"columns_read": bool(columns), "outcome_named": cleaning.outcome is not None},
+            {"columns_read": bool(columns), "outcome_decided": cleaning.declared()},
             bool(columns),
             {"columns": len(columns), "outcome": cleaning.outcome},
         ),
@@ -997,9 +1011,13 @@ def _rows(
             {"steps": len(steps), "pending": len(pending), "clean_versions": len(clean_ids)},
         ),
         "explore": (
-            {"outcome_looked": bool(outcome_looks)},
-            bool(predictions or outcome_looks),
-            {"predictions": predictions, "outcome_looks": len(outcome_looks)},
+            {"explored": bool(outcome_looks) if cleaning.outcome else bool(patterns)},
+            bool(predictions or outcome_looks or patterns),
+            {
+                "predictions": predictions,
+                "outcome_looks": len(outcome_looks),
+                "patterns": len(patterns),
+            },
         ),
         "verify": (
             {

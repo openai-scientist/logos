@@ -153,12 +153,8 @@ async def test_the_agent_reads_the_bank_description_and_keeps_what_it_says(harne
         made = await upload(client, w, "bank-additional-names.txt", NAMES.read_bytes())
         sha = made.json()["data"]["sha256"]
 
-        def extract(call_id, **args):
-            return [
-                function_call(
-                    "data_extract_from_document", {"sha256": sha, **args}, call_id=call_id
-                )
-            ]
+        def item(**args):
+            return {"sha256": sha, "columns": [], "role": "", "unit": "", "code": "", **args}
 
         settle_args = {
             "domain": "bank telemarketing",
@@ -174,18 +170,20 @@ async def test_the_agent_reads_the_bank_description_and_keeps_what_it_says(harne
                 [function_call("data_read_document", {"sha256": sha, "start": 0, "length": 60},
                                call_id="read")],
                 [function_call("data_settle_context", settle_args, call_id="context")],
-                extract("wrong", kind="column_meaning", content="Age of the client",
-                        columns=["age"], role="measure", quote="the age of the client in years"),
-                extract("meaning", kind="column_meaning",
-                        content="Days since the client was last contacted", columns=["pdays"],
-                        role="measure", unit="days",
-                        quote="number of days that passed by after the client was last contacted"),
-                extract("code", kind="code", content="999: not previously contacted",
-                        columns=["pdays"], code="999", quote=PDAYS),
-                extract("timing", kind="timing", content="Known only after the call: leave it out",
-                        columns=["duration"], quote=DURATION),
-                extract("sample", kind="sampling", content="A random 10% (4119) of the full file",
-                        quote=SAMPLE),
+                [function_call("data_extract_from_document", {"items": [
+                    item(kind="column_meaning", content="Age of the client", columns=["age"],
+                         role="measure", quote="the age of the client in years"),
+                    item(kind="column_meaning", content="Days since the client was last contacted",
+                         columns=["pdays"], role="measure", unit="days",
+                         quote="number of days that passed by after the client was last "
+                               "contacted"),
+                    item(kind="code", content="999: not previously contacted", columns=["pdays"],
+                         code="999", quote=PDAYS),
+                    item(kind="timing", content="Known only after the call: leave it out",
+                         columns=["duration"], quote=DURATION),
+                    item(kind="sampling", content="A random 10% (4119) of the full file",
+                         quote=SAMPLE),
+                ]}, call_id="extract")],
                 [assistant_message("done")],
             ],
         )  # fmt: skip
@@ -199,9 +197,11 @@ async def test_the_agent_reads_the_bank_description_and_keeps_what_it_says(harne
         assert PDAYS in passage["label"] and int(at) > 0
         read = json.loads(sent(model, "read"))
         assert "Citation Request" in read["text"] and read["end"] == "60"
-        assert "not in the document" in sent(model, "wrong")
-        assert json.loads(sent(model, "meaning"))["sourced"] == {"n": 1}
-        assert json.loads(sent(model, "code"))["findings"]["n"] >= 1
+        # one call keeps all four; the one whose quote is not in the document is refused alone
+        kept_now = json.loads(sent(model, "extract"))
+        assert kept_now["extracted"] == {"n": 4} and kept_now["refused"] == {"n": 1}
+        assert "not in the document" in kept_now["why_refused"][0]
+        assert kept_now["sourced"] == {"n": 1} and kept_now["findings"]["n"] >= 1
 
         book = (await client.get(f"{w.base}/dictionary")).json()["data"]
         (column,) = book["columns"]

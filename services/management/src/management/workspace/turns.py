@@ -355,7 +355,13 @@ def read_input_tool(context: WorkspaceContext) -> ToolSpec:
         async with study_reads(context.app_state, context.workspace_id) as db:
             version = await objects.latest_version(db, context.study_id, object_id)
             if version is None:
-                raise Refused("no such object in this Study")
+                # the agent knows no id it was not shown: the refusal names what it may read
+                known = await objects.readable(db, context.workspace_id)
+                raise Refused(
+                    f"no object {object_id!r} in this Study; object_id is an id, not a kind. "
+                    f"Readable here (id: kind): {known or 'none yet'}. Findings, the coverage "
+                    "card, steps and the column dictionary have their own tools."
+                )
             first = await objects.creation(db, context.study_id, object_id, 1)
             if first.workspace_id != context.workspace_id:
                 pinned = [

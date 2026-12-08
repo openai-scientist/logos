@@ -281,6 +281,33 @@ def test_a_column_filled_only_after_the_event_is_caught_with_its_effect_size(tmp
     assert paid.id in first["based_on"] and "auc" in first["why"]
 
 
+def test_a_strong_honest_predictor_is_no_leak_and_a_deciding_code_is(tmp_path):
+    """On many rows every related column is significant; only a column that decides the outcome
+    on a group of rows (here -1 written for whoever did not come) is a leakage signal."""
+    rng = np.random.default_rng(3)
+    n = 4000
+    lead = rng.integers(0, 60, n)
+    came = rng.random(n) > 1 / (1 + np.exp(-(lead - 30) / 8))
+    frame = pd.DataFrame(
+        {
+            "lead_days": lead,
+            "age": rng.integers(18, 90, n),
+            "minutes_waited": np.where(came, rng.integers(0, 90, n), -1),
+            "y": np.where(came, "no", "yes"),
+        }
+    )
+    _, cleaning = _checked(tmp_path, frame)
+    reference = next(f for f in cleaning.findings() if f.kind == "leakage_reference")
+    assert reference.statistics["columns"]["lead_days"]["values"]["p_adjusted"] < 1e-6
+    signals = {f.columns[0]: f for f in cleaning.findings() if f.kind == "leakage_signal"}
+    assert sorted(signals) == ["minutes_waited"]
+    pure = signals["minutes_waited"].statistics["pure"]
+    assert pure["complete"] and pure["p_adjusted"] <= FAST.leakage_q  # -1 sits below every wait
+    # the honest predictor is still asked first among the rest: ranking is by effect size
+    asked = [q["column"] for q in handoff.timing_questions(cleaning)]
+    assert asked.index("lead_days") < asked.index("age")
+
+
 def test_readiness_stays_below_analysis_while_leakage_is_not_checked(tmp_path, monkeypatch):
     from logos_data import suite
 

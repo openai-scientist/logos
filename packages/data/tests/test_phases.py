@@ -49,7 +49,7 @@ def test_with_a_data_version_it_is_in_the_intake_and_each_phase_has_goal_and_exi
     understand = next(p for p in phases if p["key"] == "understand")
     assert {c["key"]: c["met"] for c in understand["exit"]} == {
         "columns_read": True,
-        "outcome_named": True,
+        "outcome_decided": True,
     }
 
 
@@ -110,3 +110,36 @@ def test_every_seed_skill_names_the_phases_it_serves():
     assert seeds["dataset-context"].phases == ("understand",)
     assert set(seeds["leakage-and-timing"].phases) == {"understand", "diagnose"}
     assert set(seeds["codes-and-zeros"].phases) == {"survey", "diagnose"}
+
+
+def test_data_with_no_outcome_goes_through_understanding_and_exploration_unforced(tmp_path):
+    """A study with no outcome (a description, a search for groups) is not short of anything:
+    declaring none settles the understanding, and a pattern recorded from a run is the
+    exploration. Moving on carries no "outcome is named" limitation."""
+    from logos_data.explore import Exploration
+    from logos_data.objects import DatasetVersion
+    from logos_data.record import MemoryRecord
+    from logos_data.runs import add_run
+    from logos_data.study import check
+
+    path = tmp_path / "people.csv"
+    bank_like(n=200).drop(columns=["y"]).to_csv(path, index=False)
+    record = MemoryRecord()
+    check(path, record, allow_unsealed=True)
+    cleaning = Cleaning(record, next(iter(record.items(DatasetVersion))))
+    cleaning.declare_no_outcome()
+    understand = next(p for p in handoff.progress(cleaning) if p["key"] == "understand")
+    assert {c["key"]: c["met"] for c in understand["exit"]}["outcome_decided"] is True
+    explore = next(p for p in handoff.progress(cleaning) if p["key"] == "explore")
+    assert explore["exit"][0]["met"] is False
+    run = add_run(
+        record, command="python3 groups.py", image="img", status="ok",
+        version_id=cleaning.version.id, output={"groups": 3},
+    )  # fmt: skip
+    Exploration(cleaning).add_pattern(
+        description="three groups of clients", run=run.id, columns=["age"], size=200, by="a:x"
+    )
+    explore = next(p for p in handoff.progress(cleaning) if p["key"] == "explore")
+    assert explore["exit"][0]["met"] is True and explore["patterns"] == 1
+    _, _, limits = handoff.change_phase(cleaning, "survey", by="ana", summary="Understood.")
+    assert not [x for x in limits if "outcome" in x.text]
