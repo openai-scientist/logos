@@ -83,8 +83,10 @@ from management.workspace.turns import (
     StudyRecordPort,
     StudySeal,
     WorkspaceContext,
+    check_api,
     critic_for,
     model_for,
+    settings_for,
 )
 
 logger = logging.getLogger("management.workspace.data")
@@ -330,6 +332,7 @@ async def critique(app_state, workspace_id: UUID, user_id: UUID) -> dict[str, An
     async with study_reads(app_state, workspace_id) as db:
         workspace = await db.get(Workspace, workspace_id)
         study_id = workspace.project_id
+    await check_api(app_state, Role.CRITIC)
     critic = critic_for(app_state)
     reason = "missing" if critic is None else None
     if critic is not None:
@@ -448,6 +451,7 @@ def _runtime(model, context, tools, instructions, box, *, blind: bool, skills=No
         blind=blind,
         skills=skills,
         name="critic",
+        model_settings=settings_for(context.app_state, Role.CRITIC),
     )
 
 
@@ -1027,6 +1031,7 @@ async def check_answer(
         mode=Mode.TOGETHER,
         role=Role.CRITIC,
         name="critic",
+        model_settings=settings_for(context.app_state, Role.CRITIC),
     )
     await runtime.run(
         f"The question asked to the researcher: {question}\n"

@@ -41,7 +41,10 @@ from logos_data.objects import (
     Constraint,
     Coverage,
     Finding,
+    Limitation,
     Look,
+    PhaseEntered,
+    PhaseSummary,
     Prediction,
     PurposeView,
     Step,
@@ -90,6 +93,44 @@ PHASES = (
     ("verify", "Kiểm chứng"),
     ("handoff", "Bàn giao"),
 )
+#: What each phase is for, in one sentence.
+GOALS: dict[str, str] = {
+    "choose": "Choose the dataset version this Workspace studies.",
+    "intake": "Take the data in as it is and decide what to seal for confirmation.",
+    "understand": "Know what each column means, where the data came from and what the outcome is.",
+    "survey": "Run the checks over the whole table and see what they find.",
+    "diagnose": "Classify every problem the checks found: an error, a signal or unknown.",
+    "treat": "Decide the cleaning steps, each with its reason and approval.",
+    "explore": "Look at the outcome only after stating what you expect to see.",
+    "verify": "Rebuild the clean version, verify it and have it critiqued independently.",
+    "handoff": "Hand the clean version, its constraints and its limits to the next stage.",
+}
+#: What code checks before a phase is done: (key, condition), every one must hold.
+EXITS: dict[str, tuple[tuple[str, str], ...]] = {
+    "choose": (("data_version", "a data version is chosen"),),
+    "intake": (("seal_decided", "the seal is decided (rows sealed, or no seal by choice)"),),
+    "understand": (
+        ("columns_read", "the columns of the data version are read"),
+        ("outcome_named", "the outcome is named"),
+    ),
+    "survey": (("findings", "the checks ran and gave findings"),),
+    "diagnose": (("classified", "every problem finding is classified, none left unknown"),),
+    "treat": (
+        ("steps", "the cleaning steps are proposed"),
+        ("none_pending", "no step waits for a decision"),
+    ),
+    "explore": (("outcome_looked", "the outcome was looked at after a prediction"),),
+    "verify": (
+        ("verified_clean", "a clean version passed the verification"),
+        ("critique", "the independent critique is done, or no independent model is set"),
+    ),
+    "handoff": (("published", "a version made from this recipe is published"),),
+}
+#: The kind of the limitation an exit condition not met at a move forward becomes.
+PHASE_EXIT = "phase_exit_unmet"
+#: The phase a new Workspace starts in, and the one it is in once it has a data version.
+FIRST, WITH_DATA = "choose", "intake"
+
 
 Sha256 = Annotated[str, StringConstraints(pattern="^[0-9a-f]{64}$")]
 ConstraintKind = Literal[
@@ -781,15 +822,19 @@ def _state(done: bool, started: bool) -> str:
 CRITIQUE_DONE = ("done", "not_independent")
 
 
-def progress(
-    cleaning: Cleaning, published: bool = False, critique: str | None = None
-) -> list[dict[str, Any]]:
-    """The nine phases, each with its state and the counts it rests on. ``published``: a version
-    published from the Workspace's recipe is active (the platform knows, not the core record); the
-    handoff is done while it is. ``critique``: the state of the independent critique of the
-    current data version and revision (``done``, ``not_independent``, ``running``, ``stale``,
-    None when there is none); the verification is done only with a clean verification and a
-    critique in ``CRITIQUE_DONE``."""
+def current_phase(record: Any, *, has_data: bool = True) -> str:
+    """The phase of the last ``PhaseEntered``; with none, ``WITH_DATA`` once there is a data
+    version, else ``FIRST``."""
+    entered: list[PhaseEntered] = list(record.items(PhaseEntered)) if record is not None else []
+    if entered:
+        return entered[-1].phase
+    return WITH_DATA if has_data else FIRST
+
+
+def _rows(
+    cleaning: Cleaning, published: bool, critique: str | None
+) -> dict[str, tuple[dict[str, bool], bool, dict[str, Any]]]:
+    """Each phase's exit conditions (key -> holds), whether it started, and its counts."""
     record = cleaning.record
     findings: list[Finding] = cleaning.findings()
     problems = [f for f in findings if f.kind not in ("clear", "skipped") and not f.reads_outcome]
@@ -810,37 +855,40 @@ def progress(
     open_questions = [q for q in timing_questions(cleaning) if q["answer"] is None]
     covered = any(True for _ in record.items(Coverage))
     sealed = cleaning.seal is not None
-    rows = {
-        "choose": (True, True, {"data_version": cleaning.version.id}),
-        "intake": (sealed, True, {"sealed": sealed}),
+    return {
+        "choose": ({"data_version": True}, True, {"data_version": cleaning.version.id}),
+        "intake": ({"seal_decided": sealed}, True, {"sealed": sealed}),
         "understand": (
-            bool(columns) and cleaning.outcome is not None,
+            {"columns_read": bool(columns), "outcome_named": cleaning.outcome is not None},
             bool(columns),
             {"columns": len(columns), "outcome": cleaning.outcome},
         ),
-        "survey": (bool(findings), bool(columns), {"findings": len(findings)}),
+        "survey": ({"findings": bool(findings)}, bool(columns), {"findings": len(findings)}),
         "diagnose": (
-            bool(findings) and not unknown,
+            {"classified": bool(findings) and not unknown},
             bool(findings),
             {"problems": len(problems), "unclassified": len(unknown), "coverage_card": covered},
         ),
         "treat": (
-            bool(steps) and not pending,
+            {"steps": bool(steps), "none_pending": not pending},
             bool(steps),
             {"steps": len(steps), "pending": len(pending), "clean_versions": len(clean_ids)},
         ),
         "explore": (
-            bool(outcome_looks),
+            {"outcome_looked": bool(outcome_looks)},
             bool(predictions or outcome_looks),
             {"predictions": predictions, "outcome_looks": len(outcome_looks)},
         ),
         "verify": (
-            any(v.clean for v in verifications) and critique in CRITIQUE_DONE,
+            {
+                "verified_clean": any(v.clean for v in verifications),
+                "critique": critique in CRITIQUE_DONE,
+            },
             bool(verifications) or critique is not None,
             {"verifications": len(verifications), "critique": critique},
         ),
         "handoff": (
-            published,
+            {"published": published},
             published or bool(views_made or given),
             {
                 "views": len(views_made),
@@ -850,10 +898,122 @@ def progress(
             },
         ),
     }
+
+
+def progress(
+    cleaning: Cleaning | None,
+    published: bool = False,
+    critique: str | None = None,
+    *,
+    chosen: bool = False,
+) -> list[dict[str, Any]]:
+    """The nine phases, each with its goal, its exit conditions (each with whether it holds),
+    its state, whether it is the current phase and the counts it rests on. A phase is done when
+    every exit condition holds. ``cleaning``: None for a Workspace the core holds no data
+    version of yet: it is choosing one, or took one in (``chosen``) and has not read it.
+    ``published``: a version published from the Workspace's recipe is active
+    (the platform knows, not the core record); the handoff is done while it is. ``critique``:
+    the state of the independent critique of the current data version and revision (``done``,
+    ``not_independent``, ``running``, ``stale``, None when there is none); the verification is
+    done only with a clean verification and a critique in ``CRITIQUE_DONE``."""
+    if cleaning is None:
+        rows = {key: ({k: False for k, _ in EXITS[key]}, False, {}) for key, _ in PHASES}
+        rows[FIRST] = ({"data_version": chosen}, True, {})
+        now = WITH_DATA if chosen else FIRST
+    else:
+        rows = _rows(cleaning, published, critique)
+        now = current_phase(cleaning.record)
     out = []
     for number, (key, name) in enumerate(PHASES):
-        done, started, counts = rows[key]
+        met, started, counts = rows[key]
+        done = all(met.values())
         out.append(
-            {"phase": number, "key": key, "name": name, "state": _state(done, started), **counts}
+            {
+                "phase": number,
+                "key": key,
+                "name": name,
+                "goal": GOALS[key],
+                "state": _state(done, started or key == now),
+                "current": key == now,
+                "exit": [{"key": k, "text": text, "met": met[k]} for k, text in EXITS[key]],
+                **counts,
+            }
         )
     return out
+
+
+_NOT_COUNTS = {"phase", "key", "name", "goal", "state", "current", "exit"}
+
+
+def _open(phase: dict[str, Any]) -> list[str]:
+    return [c["text"] for c in phase["exit"] if not c["met"]]
+
+
+def phase_change(
+    cleaning: Cleaning, to: str, *, published: bool = False, critique: str | None = None
+) -> dict[str, Any]:
+    """What moving to ``to`` would record, written nowhere: the phase left, the direction, the
+    counts of the phase left and the exit conditions not met (of the phase left and of every
+    phase moved past going forward, each to become a limitation)."""
+    keys = [key for key, _ in PHASES]
+    if to not in keys:
+        raise CleaningError(f"no phase {to!r}: one of {', '.join(keys)}")
+    phases = progress(cleaning, published, critique)
+    now = next(p for p in phases if p["current"])
+    if to == now["key"]:
+        raise CleaningError(f"the study is in phase {to} already")
+    back = keys.index(to) < now["phase"]
+    passed = [now] if back else phases[now["phase"] : keys.index(to)]
+    unmet = [f"{p['name']}: {text}" for p in passed for text in _open(p)]
+    return {
+        "from": now["key"],
+        "to": to,
+        "back": back,
+        "counts": {k: v for k, v in now.items() if k not in _NOT_COUNTS},
+        "open": unmet,
+        "carried": [] if back else unmet,
+    }
+
+
+def change_phase(
+    cleaning: Cleaning,
+    to: str,
+    *,
+    by: str,
+    summary: str,
+    reason: str | None = None,
+    published: bool = False,
+    critique: str | None = None,
+) -> tuple[PhaseSummary, PhaseEntered, list[Limitation]]:
+    """Move the study to phase ``to``: a ``PhaseSummary`` of the phase left (``summary``, in
+    plain words, with the counts and the open conditions code adds) and a ``PhaseEntered``.
+    Going back needs a ``reason``. Going forward with exit conditions not met is allowed: each
+    becomes a limitation of the data version, carried to the handoff."""
+    if not summary.strip():
+        raise CleaningError("a change of phase needs a summary of what was done")
+    plan = phase_change(cleaning, to, published=published, critique=critique)
+    reason = (reason or "").strip() or None
+    if plan["back"] and reason is None:
+        raise CleaningError("going back to an earlier phase needs a reason")
+    number = cleaning.record.count(PhaseEntered) + 1
+    target = dict(PHASES)[to]
+    limits = [
+        cleaning.add_limitation(PHASE_EXIT, f"{text} (not met when the study moved to {target})")
+        for text in plan["carried"]
+    ]
+    done = PhaseSummary(
+        phase=plan["from"],
+        text=summary.strip(),
+        open=plan["open"],
+        counts=plan["counts"],
+        by=by,
+        number=number,
+        based_on=[cleaning.version.id],
+    )
+    cleaning.record.append(done)
+    entered = PhaseEntered(
+        phase=to, from_phase=plan["from"], reason=reason, by=by, number=number,
+        based_on=[cleaning.version.id, done.id],
+    )  # fmt: skip
+    cleaning.record.append(entered)
+    return done, entered, limits

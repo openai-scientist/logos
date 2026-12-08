@@ -792,3 +792,21 @@ async def withdraw(
         user_id,
         reason=reason,
     )
+
+
+async def published_from_recipe(db: AsyncSession, workspace: Workspace) -> bool:
+    """Whether an active published version of the project was made from this Workspace's recipe
+    (``data/revisions/{n}/publish`` keeps the recipe in its source details)."""
+    recipe = await recipe_id(db, workspace.id)
+    if recipe is None:
+        return False
+    versions = await db.scalars(
+        select(DatasetVersion)
+        .join(Dataset, Dataset.id == DatasetVersion.dataset_id)
+        .where(
+            Dataset.project_id == workspace.project_id,
+            DatasetVersion.kind == "published",
+            DatasetVersion.status == "active",
+        )
+    )
+    return any((v.source_details or {}).get("recipe_object_id") == recipe for v in versions)

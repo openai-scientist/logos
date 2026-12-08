@@ -19,7 +19,6 @@ import pandas as pd
 
 from logos_eval.live import replay
 from logos_eval.live import tables as live_tables
-from logos_eval.live.monitor import CRITIQUE
 from logos_eval.live.platform import PREDICTION, Live, Refusal
 from logos_eval.s1 import api, person, tables
 from logos_eval.s1.key import CACHE, dataset_paths, load_answers
@@ -37,7 +36,11 @@ Scenario = Callable[[Live], Awaitable[list[str]]]
 TURN = r"lượt \d+ (chạy xong|có token, tiền và độ trễ)"
 #: (check, the earlier checks one of which, failed, is why it failed): regular expressions
 CAUSES: tuple[tuple[str, str], ...] = (
-    (r"từ điển cột có trích dẫn|Finding .*|biểu đồ với outcome hiện sau dự đoán", TURN),
+    (
+        r"từ điển cột có trích dẫn|Finding .*|biểu đồ với outcome hiện sau dự đoán"
+        r"|agent đề xuất chuyển pha và người dùng xác nhận",
+        TURN,
+    ),
     (r"phản biện chạy trên model khác|hệ phát hiện duration là hậu sự kiện", TURN),
     (r"duration bị cấm dùng trong bàn giao", rf"hệ phát hiện duration là hậu sự kiện|{TURN}"),
     (r"bước 8 xong sau khi công bố", r"có Working Revision để công bố"),
@@ -254,15 +257,29 @@ async def main_path(live: Live) -> list[str]:
     await live.job(workspace, "seal", method="random", fraction=0.2)
     live.answer = _bank_answer
     session = await live.session(workspace, "auto")
+    # the description goes in through the documents route, as a researcher gives a file
     name, document = tables.document(path) or ("none", "")
+    kept = await live.call(
+        "POST",
+        f"{workspace}/data/documents",
+        files={"file": (name, document.encode("utf-8"), "text/plain")},
+    )
+    check("tài liệu mô tả được tải lên", bool(kept), name)
     await live.say(
         workspace,
         session,
         "bank",
-        "Mục đích: dự đoán khách có gửi tiết kiệm (cột y). Hãy làm đủ các bước: đề xuất nghĩa "
-        "từng cột kèm trích dẫn nguyên văn tài liệu, chẩn đoán, hỏi tôi dự đoán rồi mới vẽ quan "
-        "hệ với outcome, xử lý, gọi phản biện độc lập và kiểm chứng.\n\n"
-        f"Tài liệu ({name}):\n\n{document}",
+        "Mục đích: dự đoán khách có gửi tiết kiệm (cột y). Tôi đã tải tài liệu mô tả dữ liệu "
+        f"lên ({name}). Hãy đi qua từng pha: đề xuất nghĩa các cột kèm trích dẫn nguyên văn tài "
+        "liệu, chẩn đoán, hỏi tôi dự đoán rồi mới vẽ quan hệ với outcome, xử lý và kiểm chứng; "
+        "hết mỗi pha thì tổng kết và đề xuất sang pha sau.",
+    )
+    moves = _tool_events(live, "approval.requested", "propose_phase_change")
+    entered = [r for r in await live.records(workspace) if r.get("kind") == "phase.entered"]
+    check(
+        "agent đề xuất chuyển pha và người dùng xác nhận",
+        bool(moves) and bool(entered),
+        f"{len(moves)} đề xuất, {len(entered)} lần sang pha",
     )
 
     meanings = (await live.call("GET", f"{workspace}/data/dictionary"))["columns"]
@@ -297,13 +314,14 @@ async def main_path(live: Live) -> list[str]:
     ]
     check("duration bị cấm dùng trong bàn giao", bool(forbidden), f"{len(forbidden)} ràng buộc")
 
-    critics = _tool_events(live, "tool.started", CRITIQUE)
+    # the independent critique runs after the turns, on its own model (no critic in a turn)
+    critique = await _critique(live, workspace) or {}
+    critic = (critique.get("critique") or {}).get("model")
     others = {e.get("model") for e in live.events if e.get("role") != "critic" and e.get("model")}
-    models = {e.get("model") for _, e in critics}
     check(
         "phản biện chạy trên model khác",
-        bool(models) and not models & others,
-        f"phản biện {sorted(map(str, models))}, trợ lý {sorted(map(str, others))}",
+        critique.get("state") == "done" and bool(critic) and critic not in others,
+        f"phản biện {critic} ({critique.get('state')}), trợ lý {sorted(map(str, others))}",
     )
 
     await live.job(workspace, "verify")

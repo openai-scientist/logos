@@ -21,7 +21,12 @@ The rules live here, in code around each tool, not in a prompt or a Skill:
 
 A turn's tokens are the SDK's ``Usage`` (which a waiting turn's state carries on, so a resumed
 turn reports the turn's running totals) and its times come from the SDK's spans, kept in this
-process by ``tracing.local_tracing``: both go into the turn's ``usage`` event.
+process by ``tracing.local_tracing``: both go into the turn's ``usage`` event, with the
+reasoning effort the model settings sent.
+
+The phase of the method the study is in (``phase``, read before each model call) heads the
+instructions and the Skills of that phase head the index. It guides and never blocks: a tool of
+another phase still runs, and its call records the phase it was made in.
 
 ``stream`` and ``resume_stream`` yield the events; ``run`` and ``resume`` read the stream to its
 end. The state of a turn that waits (``Outcome.state``) holds the pending approvals: keep it on
@@ -51,6 +56,7 @@ from agents import (
     ItemHelpers,
     Model,
     ModelResponse,
+    ModelSettings,
     RunConfig,
     RunContextWrapper,
     RunHooks,
@@ -200,6 +206,15 @@ class ToolSpec:
     # answer, unless ``waits`` says this one does not (it runs at once and informs)
     asks: Callable[[Mapping[str, Any]], Any] | None = None  # str | None, or awaitable of one
     waits: Callable[[Mapping[str, Any]], bool] | None = None
+
+
+@dataclass(frozen=True)
+class PhaseNow:
+    """The phase the study is in, as the agent reads it before a model call: its ``key`` (the
+    Skills of that phase head the index) and the ``text`` that heads the instructions."""
+
+    key: str
+    text: str
 
 
 @dataclass(frozen=True)
@@ -571,6 +586,7 @@ class _Ledger(RunHooks[Any]):
                 "title": SHELL_TITLE,
                 "why": why,
                 "labels": {"reads_outcome": False, "changes_data": None, "decision": False},
+                "phase": self.runtime._phase_key(),
             }
         )
 
@@ -675,6 +691,8 @@ class Runtime:
         session: Any = None,
         plan: Sequence[Mapping[str, Any]] | None = None,
         blocked: Callable[[str], Any] | None = None,
+        model_settings: ModelSettings | None = None,
+        phase: Callable[[], Any] | None = None,
     ) -> None:
         self.record = record
         self.seal = seal
@@ -702,8 +720,15 @@ class Runtime:
         self.blocked = blocked
         if skills is not None and self.role == Role.CRITIC:  # independent of what users wrote
             skills = skills.platform_only()
-        guidance = index_text(skills.index()) if skills is not None else ""
+        self._skills = list(skills.index()) if skills is not None else []
+        self._own = instructions
+        guidance = index_text(self._skills)
         self.instructions = "\n\n".join(p for p in (instructions, guidance) if p)
+        # the phase the study is in (a ``PhaseNow``, or awaitable of one, or None): read before
+        # each model call; ``phase_now`` is the last one read, which each tool call records
+        self.phase = phase
+        self.phase_now: PhaseNow | None = None
+        self.model_settings = model_settings
         if skills is not None:  # the index above, the whole text through these tools
             tools = [*tools, *skill_tools(skills, self._turn_id)]
         self.specs = {spec.name: spec for spec in tools}
@@ -713,15 +738,23 @@ class Runtime:
         if self.role != Role.CRITIC:  # the critic does not plan
             guarded.append(self._plan_tool())
 
-        def instructions_now(_ctx: Any, _agent: Any) -> str:
-            # read at each model call: a mode changed during the turn shows at the next one
+        async def instructions_now(_ctx: Any, _agent: Any) -> str:
+            # read at each model call: a mode or a phase changed during the turn shows at the
+            # next one
+            text = self.instructions
+            if self.phase is not None:
+                self.phase_now = await _settled(self.phase())
+            if self.phase_now is not None:
+                guidance = index_text(self._skills, self.phase_now.key)
+                text = "\n\n".join(p for p in (self._own, self.phase_now.text, guidance) if p)
             if self.mode == Mode.GUIDED and self.role != Role.CRITIC:
-                return f"{self.instructions}\n\n{GUIDED_PLAN}"
-            return self.instructions
+                return f"{text}\n\n{GUIDED_PLAN}"
+            return text
 
+        settings = {} if model_settings is None else {"model_settings": model_settings}
         if sandbox is None:
             self.agent: Agent[Any] = Agent(
-                name=name, instructions=instructions_now, tools=guarded, model=model
+                name=name, instructions=instructions_now, tools=guarded, model=model, **settings
             )
             self._sandbox_config = None
         else:
@@ -732,6 +765,7 @@ class Runtime:
                 model=model,
                 default_manifest=sandbox.manifest,
                 capabilities=list(sandbox.capabilities),
+                **settings,
             )
             self._sandbox_config = sandbox.run_config
         self._hooks = _Ledger(self)
@@ -899,6 +933,10 @@ class Runtime:
         turn.channel = _Channel(self.record, self.delta_window, lambda t: self._base(turn, t))
         self._turn = turn
         return turn
+
+    def _phase_key(self) -> str | None:
+        """The phase a tool call is made in: the one the last model call read."""
+        return None if self.phase_now is None else self.phase_now.key
 
     def _base(self, turn: _Turn, kind: str, who: tuple[str, str] | None = None) -> AgentEvent:
         """The fields every event has; ``who`` (role, model) for a call the critic makes."""
@@ -1224,6 +1262,10 @@ class Runtime:
             status=status,
         )
 
+    def _effort(self) -> str | None:
+        reasoning = None if self.model_settings is None else self.model_settings.reasoning
+        return None if reasoning is None else reasoning.effort
+
     def _usage(self, turn: _Turn) -> AgentEvent:
         """The turn's ``Usage`` as the SDK counted it, each model call, and its spans and times."""
         usage = turn.result.context_wrapper.usage if turn.result is not None else Usage()
@@ -1238,6 +1280,7 @@ class Runtime:
             "output_tokens": usage.output_tokens,
             "cached_tokens": usage.input_tokens_details.cached_tokens or 0,
             "reasoning_tokens": usage.output_tokens_details.reasoning_tokens or 0,
+            "reasoning_effort": self._effort(),
             "total_tokens": usage.total_tokens,
             "timing": _timing(turn, spans),
             "spans": spans,
@@ -1466,6 +1509,7 @@ class Runtime:
             "why": why,
             "labels": labels.as_dict(),
             "arguments": given,
+            "phase": self._phase_key(),
         }
         if call_id in turn.evidence:
             opening["evidence"] = turn.evidence[call_id]

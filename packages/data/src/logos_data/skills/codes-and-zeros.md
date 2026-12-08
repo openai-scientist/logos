@@ -2,6 +2,7 @@
 name: codes-and-zeros
 when: When a finding names a 0, a value such as 999, -1 or 98 at an end of a column, or a word such as "unknown".
 stages: data
+phases: [survey, diagnose]
 ---
 
 # A code or a value

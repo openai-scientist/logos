@@ -686,13 +686,13 @@ async def test_the_dictionary_shows_unsourced_columns_and_an_outsider_is_refused
             harness,
             w,
             [
-                [function_call("data_propose_meaning", {
+                [function_call("data_propose_meaning", {"items": [{
                     "column": "age", "meaning": "Age of the client", "role": "feature",
                     "unit": "years", "document": doc.sha256,
-                    "quote": "The AGE of the client,   in years"}, call_id="good")],
-                [function_call("data_propose_meaning", {
+                    "quote": "The AGE of the client,   in years"}]}, call_id="good")],
+                [function_call("data_propose_meaning", {"items": [{
                     "column": "previous", "meaning": "Earlier contacts", "role": "feature",
-                    "document": doc.sha256, "quote": "number of contacts performed before"},
+                    "document": doc.sha256, "quote": "number of contacts performed before"}]},
                     call_id="bad")],
                 [assistant_message("done")],
             ]

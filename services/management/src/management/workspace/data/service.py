@@ -42,6 +42,7 @@ from logos_data.objects import (
     Finding,
     Multiverse,
     ParamsChange,
+    PhaseSummary,
     Run,
     Step,
     Stored,
@@ -743,23 +744,51 @@ def handoff(record: WorkspaceRecord) -> dict[str, Any]:
     return handoff_core.handoff(cleaning(record), gated=True)
 
 
+def _work_or_none(record: WorkspaceRecord) -> Cleaning | None:
+    """The cleaning, or None while the core holds no data version yet."""
+    return cleaning(record) if any(True for _ in record.items(DatasetVersion)) else None
+
+
+def phases(
+    record: WorkspaceRecord, published: bool = False, critique: str | None = None
+) -> list[dict[str, Any]]:
+    """The nine phases (``handoff.progress``): a Workspace opened from a dataset version has
+    chosen its data even before the core read it."""
+    return handoff_core.progress(
+        _work_or_none(record), published, critique, chosen=record.opened_from is not None
+    )
+
+
 def progress(
     record: WorkspaceRecord, published: bool = False, critique: dict[str, Any] | None = None
 ) -> dict[str, Any]:
     """The nine phases, the constraints, the limitations, the coverage card and the label;
     ``published``: a version published from the Workspace's recipe is active. ``critique``: the
     state of the independent critique (``critic.latest``): "stale" once the Study Record marked
-    it so (a newer revision or data version); a stale one's limitations leave the label."""
-    work = cleaning(record)
+    it so (a newer revision or data version); a stale one's limitations leave the label. With
+    no data version yet, the phases alone (the Workspace is choosing its data)."""
+    state = None if critique is None else critique["state"]
+    work = _work_or_none(record)
+    if work is None:
+        return {
+            "phases": phases(record, published, state),
+            "critique": state,
+            "critique_limitations": [],
+            "constraints": [],
+            "readiness": None,
+            "verification": None,
+            "label": None,
+            "coverage": None,
+            "clean_version": None,
+        }
     head_version = work.head()
     document = handoff_core.handoff(work, gated=True)
-    state = None if critique is None else critique["state"]
     limits = list(critique["limitations"]) if critique and state != "stale" else []
     label = document["verification"]["label"] if document["verification"] else None
     if label is not None and limits:
         label += "; " + "; ".join(limits)
     return {
-        "phases": handoff_core.progress(work, published, state),
+        "phases": phases(record, published, state),
         "critique": state,
         "critique_limitations": limits,
         "constraints": document["constraints"],
@@ -769,6 +798,70 @@ def progress(
         "coverage": dump(work.coverage()),
         "clean_version": head_version.id,
     }
+
+
+# ---- the phases ---------------------------------------------------------------------------------
+
+
+def phase_preview(
+    record: WorkspaceRecord, to: str, published: bool = False, critique: str | None = None
+) -> dict[str, Any]:
+    """What a change to ``to`` would record (``handoff.phase_change``), written nowhere."""
+    return handoff_core.phase_change(cleaning(record), to, published=published, critique=critique)
+
+
+def change_phase(
+    record: WorkspaceRecord,
+    to: str,
+    *,
+    by: str,
+    summary: str,
+    reason: str | None = None,
+    published: bool = False,
+    critique: str | None = None,
+) -> dict[str, Any]:
+    """Move to phase ``to`` (``handoff.change_phase``): the summary, the phase entered and the
+    limitations the unmet exit conditions became."""
+    done, entered, limits = handoff_core.change_phase(
+        cleaning(record), to, by=by, summary=summary, reason=reason, published=published,
+        critique=critique,
+    )  # fmt: skip
+    return {
+        "summary": dump(done),
+        "entered": dump(entered),
+        "limitations": [dump(x) for x in limits],
+    }
+
+
+PHASE_GUIDE = (
+    "Work on this phase. A tool of another phase still runs when the work needs it, but say "
+    "why. When the exit conditions hold, or the researcher wants to go on, propose the next "
+    "phase with `propose_phase_change` and a plain summary of what was done: the researcher "
+    "approves every change, and an exit condition not met becomes an open limitation carried "
+    "to the handoff. Going back to an earlier phase needs a reason. No phase changes by itself."
+)
+
+
+def phase_now(
+    record: WorkspaceRecord, published: bool = False, critique: str | None = None
+) -> dict[str, Any]:
+    """The current phase for the agent's instructions: its ``key`` and a ``text`` with its
+    goal, its exit conditions met and not met, and what the phase before left open."""
+    rows = phases(record, published, critique)
+    (now,) = [p for p in rows if p["current"]]
+    met = [c["text"] for c in now["exit"] if c["met"]]
+    unmet = [c["text"] for c in now["exit"] if not c["met"]]
+    lines = [
+        f"## Current phase: {now['phase'] + 1} of {len(rows)}, {now['name']} ({now['key']})",
+        f"Goal: {now['goal']}",
+        "Exit conditions met: " + ("; ".join(met) or "none"),
+        "Exit conditions not met: " + ("; ".join(unmet) or "none"),
+    ]
+    left = list(record.items(PhaseSummary))
+    if left and left[-1].open:  # type: ignore[attr-defined]
+        lines.append("Open from earlier phases: " + "; ".join(left[-1].open))  # type: ignore[attr-defined]
+    lines.append(PHASE_GUIDE)
+    return {"key": now["key"], "text": "\n\n".join(lines)}
 
 
 # ---- features, patterns and the multiverse ------------------------------------------------------

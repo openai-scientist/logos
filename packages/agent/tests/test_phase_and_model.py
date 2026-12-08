@@ -1,0 +1,324 @@
+"""The phase heads the instructions and the Skill index and changes between two model calls of one
+turn; a tool of another phase still runs and records the phase. The reasoning effort is sent only
+when set, for the assistant and the critic apart, and the usage event names it. On the Responses
+API the encrypted reasoning comes back and is sent again; an endpoint without it is refused at
+once."""
+
+from __future__ import annotations
+
+import json
+
+import httpx
+import pytest
+from agents import OpenAIChatCompletionsModel, OpenAIResponsesModel
+from agents.testing import ScriptedModel, assistant_message, function_call
+
+from logos_agent import (
+    AgentConfig,
+    CellDisclosure,
+    ConfigError,
+    MemoryRecord,
+    MemorySeal,
+    Mode,
+    PhaseNow,
+    Runtime,
+    Skill,
+    StaticSkills,
+    build_model,
+    ensure_api,
+    index_text,
+    parse_skill,
+    skill_sha256,
+    tool,
+)
+
+ENV = {
+    "LOGOS_AGENT_BASE_URL": "http://router.test/v1",
+    "LOGOS_AGENT_API_KEY": "sk-x",
+    "LOGOS_AGENT_MODEL": "router-model",
+    "LOGOS_AGENT_CRITIC_MODEL": "critic-model",
+}
+
+
+@tool(reads_outcome=False, changes_data=False, decision=False, words={"count"})
+def count_rows(group: str) -> dict:
+    """Count the rows of a group."""
+    return {"count": {"n": 50}}
+
+
+def make(model, tools, record, **more) -> Runtime:
+    return Runtime(
+        model=model,
+        tools=tools,
+        instructions="You are a research assistant.",
+        record=record,
+        seal=MemorySeal(True),
+        disclosure=CellDisclosure(),
+        mode=Mode.TOGETHER,
+        **more,
+    )
+
+
+# ---- the phase ----------------------------------------------------------------------------------
+
+
+class Seen(ScriptedModel):
+    """A scripted model that keeps the instructions of each call."""
+
+    def __init__(self, turns) -> None:
+        super().__init__(turns)
+        self.instructions: list[str] = []
+
+    async def get_response(self, system_instructions, *args, **kwargs):
+        self.instructions.append(system_instructions or "")
+        return await super().get_response(system_instructions, *args, **kwargs)
+
+    def stream_response(self, system_instructions, *args, **kwargs):
+        self.instructions.append(system_instructions or "")
+        return super().stream_response(system_instructions, *args, **kwargs)
+
+
+SKILLS = StaticSkills(
+    [
+        Skill(name="alpha-general", description="Any time."),
+        Skill(name="zeta-survey", description="When surveying.", phases=("survey",)),
+    ]
+)
+
+
+async def test_the_phase_heads_the_instructions_and_changes_within_a_turn():
+    now = {"phase": PhaseNow("understand", "## Current phase\n\nUnderstand the columns.")}
+
+    @tool(reads_outcome=False, changes_data=False, decision=False, words={"moved"})
+    def move_on(to: str) -> dict:
+        """Move to another phase."""
+        now["phase"] = PhaseNow(to, f"## Current phase\n\nNow {to}.")
+        return {"moved": {"n": 1}}
+
+    model = Seen(
+        [
+            [function_call("move_on", {"to": "survey"}, call_id="m1")],
+            [function_call("count_rows", {"group": "a"}, call_id="c1")],
+            [assistant_message("Done.")],
+        ]
+    )
+    record = MemoryRecord()
+    runtime = make(model, [move_on, count_rows], record, skills=SKILLS, phase=lambda: now["phase"])
+    out = await runtime.run("go")
+    assert out.output == "Done."
+
+    first, second, _ = model.instructions
+    assert "Understand the columns." in first and "Now survey." not in first
+    assert "Now survey." in second and "Understand the columns." not in second
+    # the Skills of the phase head the index once the phase is theirs
+    assert first.index("alpha-general") < first.index("zeta-survey")
+    assert second.index("zeta-survey") < second.index("alpha-general")
+    assert "zeta-survey: When surveying. (current phase)" in second
+    # no tool is locked to a phase: each ran, and records the phase it was called in
+    started = {e["tool"]: e["phase"] for e in record.of_type("tool.started")}
+    assert started == {"move_on": "understand", "count_rows": "survey"}
+    assert {e["status"] for e in record.of_type("tool.finished")} == {"ran"}
+
+
+async def test_without_a_phase_the_instructions_stay_as_they_were():
+    model = Seen([[assistant_message("Hi.")]])
+    record = MemoryRecord()
+    await make(model, [count_rows], record, skills=SKILLS).run("hello")
+    assert model.instructions[0].startswith("You are a research assistant.")
+    assert "current phase" not in model.instructions[0]
+
+
+def test_a_skill_names_its_phases_and_the_index_puts_them_first():
+    raw = "---\nname: a\ndescription: d\nstages: data\nphases: [understand, diagnose]\n---\nBody"
+    skill = parse_skill(raw)
+    assert skill.phases == ("diagnose", "understand")
+    assert skill.sha256 == skill_sha256("a", "d", ["data"], "Body", ["understand", "diagnose"])
+    # a Skill without phases keeps the hash it had before phases existed
+    plain = parse_skill("---\nname: a\ndescription: d\nstages: data\n---\nBody")
+    assert plain.phases == () and plain.sha256 == skill_sha256("a", "d", ["data"], "Body")
+    text = index_text(SKILLS.index(), "survey")
+    assert text.index("zeta-survey") < text.index("alpha-general")
+    assert index_text(SKILLS.index()) == index_text(SKILLS.index(), None)
+
+
+# ---- the model settings -------------------------------------------------------------------------
+
+
+def chunks(message: dict) -> bytes:
+    base = {"id": "chatcmpl-1", "created": 0, "model": "router-model"}
+    base["object"] = "chat.completion.chunk"
+    frames = [
+        {**base, "choices": [{"index": 0, "delta": {"role": "assistant", **message},
+                              "finish_reason": None}]},
+        {**base, "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]},
+        {**base, "choices": [], "usage": {"prompt_tokens": 3, "completion_tokens": 2,
+                                          "total_tokens": 5}},
+    ]  # fmt: skip
+    return ("".join(f"data: {json.dumps(f)}\n\n" for f in frames) + "data: [DONE]\n\n").encode()
+
+
+async def _chat_request(config: AgentConfig) -> tuple[dict, MemoryRecord]:
+    sent: list[dict] = []
+
+    def router(request: httpx.Request) -> httpx.Response:
+        sent.append(json.loads(request.content))
+        return httpx.Response(
+            200, content=chunks({"content": "Hi."}), headers={"content-type": "text/event-stream"}
+        )
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(router))
+    model = build_model(config, http_client=client)
+    assert isinstance(model, OpenAIChatCompletionsModel)
+    record = MemoryRecord()
+    await make(model, [count_rows], record, model_settings=config.model_settings()).run("hi")
+    (body,) = sent
+    return body, record
+
+
+@pytest.mark.parametrize(
+    ("env", "assistant", "critic"),
+    [
+        ({}, None, None),
+        ({"LOGOS_AGENT_REASONING_EFFORT": "medium"}, "medium", None),
+        ({"LOGOS_CRITIC_REASONING_EFFORT": "high"}, None, "high"),
+        (
+            {"LOGOS_AGENT_REASONING_EFFORT": "low", "LOGOS_CRITIC_REASONING_EFFORT": "high"},
+            "low",
+            "high",
+        ),
+    ],
+)
+async def test_the_effort_is_sent_only_when_set_for_each_role(env, assistant, critic):
+    config = AgentConfig.from_env({**ENV, **env})
+    for role_config, effort in ((config, assistant), (config.critic(), critic)):
+        body, record = await _chat_request(role_config)
+        assert body["model"] == role_config.model
+        if effort is None:
+            assert "reasoning_effort" not in body and "reasoning" not in body
+        else:
+            assert body["reasoning_effort"] == effort
+        (usage,) = record.of_type("usage")
+        assert usage["reasoning_effort"] == effort
+
+
+def test_an_unknown_effort_or_api_is_refused():
+    with pytest.raises(ConfigError, match="LOGOS_AGENT_REASONING_EFFORT=hard"):
+        AgentConfig.from_env({**ENV, "LOGOS_AGENT_REASONING_EFFORT": "hard"})
+    with pytest.raises(ConfigError, match="LOGOS_AGENT_API=grpc"):
+        AgentConfig.from_env({**ENV, "LOGOS_AGENT_API": "grpc"})
+    assert AgentConfig.from_env(ENV).api == "chat"
+    assert AgentConfig.from_env(ENV).model_settings() is None
+
+
+# ---- the Responses API --------------------------------------------------------------------------
+
+
+def _response(output: list[dict]) -> dict:
+    return {
+        "id": "resp_1",
+        "object": "response",
+        "created_at": 0,
+        "model": "router-model",
+        "status": "completed",
+        "output": output,
+        "parallel_tool_calls": True,
+        "tool_choice": "auto",
+        "tools": [],
+        "usage": {
+            "input_tokens": 5,
+            "output_tokens": 3,
+            "total_tokens": 8,
+            "input_tokens_details": {"cached_tokens": 0},
+            "output_tokens_details": {"reasoning_tokens": 2},
+        },
+    }
+
+
+def _stream(output: list[dict]) -> bytes:
+    done = {"type": "response.completed", "sequence_number": 1, "response": _response(output)}
+    return f"event: response.completed\ndata: {json.dumps(done)}\n\n".encode()
+
+
+REASONED = [
+    {"type": "reasoning", "id": "rs_1", "summary": [], "encrypted_content": "ENCRYPTED-1"},
+    {
+        "type": "function_call",
+        "id": "fc_1",
+        "call_id": "c1",
+        "name": "count_rows",
+        "arguments": json.dumps({"group": "a"}),
+        "status": "completed",
+    },
+]
+ANSWER = [
+    {
+        "type": "message",
+        "id": "msg_1",
+        "role": "assistant",
+        "status": "completed",
+        "content": [{"type": "output_text", "text": "There are 50.", "annotations": []}],
+    }
+]
+
+
+async def test_the_responses_api_sends_the_encrypted_reasoning_again():
+    config = AgentConfig.from_env(
+        {**ENV, "LOGOS_AGENT_API": "responses", "LOGOS_AGENT_REASONING_EFFORT": "medium"}
+    )
+    sent: list[dict] = []
+    replies = iter([_stream(REASONED), _stream(ANSWER)])
+
+    def router(request: httpx.Request) -> httpx.Response:
+        assert request.url.path.endswith("/responses")
+        sent.append(json.loads(request.content))
+        return httpx.Response(
+            200, content=next(replies), headers={"content-type": "text/event-stream"}
+        )
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(router))
+    model = build_model(config, http_client=client)
+    assert isinstance(model, OpenAIResponsesModel)
+    record = MemoryRecord()
+    out = await make(model, [count_rows], record, model_settings=config.model_settings()).run("n?")
+    assert out.output == "There are 50."
+
+    first, second = sent
+    for body in sent:
+        assert body["store"] is False
+        assert body["include"] == ["reasoning.encrypted_content"]
+        assert body["reasoning"] == {"effort": "medium"}
+    again = [i for i in second["input"] if i.get("type") == "reasoning"]
+    assert [i["encrypted_content"] for i in again] == ["ENCRYPTED-1"]
+    assert not [i for i in first["input"] if i.get("type") == "reasoning"]
+    (usage,) = record.of_type("usage")
+    assert usage["reasoning_effort"] == "medium"
+
+
+async def test_an_endpoint_without_the_responses_api_is_refused_at_once():
+    config = AgentConfig.from_env({**ENV, "LOGOS_AGENT_API": "responses"})
+    calls: list[str] = []
+
+    def router(request: httpx.Request) -> httpx.Response:
+        calls.append(request.url.path)
+        return httpx.Response(404, json={"error": {"message": "not found"}})
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(router))
+    with pytest.raises(ConfigError, match=r"does not serve the Responses API.*HTTP 404"):
+        await ensure_api(config, http_client=client)
+    assert calls == ["/v1/responses"]  # once, never retried, never sent to chat instead
+
+    served = AgentConfig.from_env(
+        {**ENV, "LOGOS_AGENT_API": "responses", "LOGOS_AGENT_MODEL": "served-model"}
+    )
+
+    def ok(request: httpx.Request) -> httpx.Response:
+        calls.append("ok")
+        return httpx.Response(200, json=_response(ANSWER))
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(ok))
+    await ensure_api(served, http_client=client)
+    await ensure_api(served, http_client=client)  # checked once per process
+    assert calls.count("ok") == 1
+    # chat is never checked
+    await ensure_api(AgentConfig.from_env(ENV), http_client=client)
+    assert calls.count("ok") == 1

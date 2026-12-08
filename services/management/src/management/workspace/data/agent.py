@@ -40,7 +40,8 @@ import os
 from typing import Any, Literal
 from uuid import UUID, uuid4
 
-from logos_agent import Option, Refused, Result, Skill, ToolSpec, answer_of, tool
+from logos_agent import Option, PhaseNow, Refused, Result, Skill, ToolSpec, answer_of, tool
+from logos_data import handoff as handoff_core
 from logos_data.cleaning import CleaningError
 from logos_data.context import add_range_check
 from logos_data.dictionary import add_document, confirm_role, extract_text, propose_meaning
@@ -57,7 +58,7 @@ from management.skills import service as skills
 from management.workspace import objects
 from management.workspace.data import fetch, service
 from management.workspace.data.jobs import KNOWN, jobs_of
-from management.workspace.data.lifecycle import opening
+from management.workspace.data.lifecycle import opening, published_from_recipe
 from management.workspace.data.store import Actor, core_id, object_id
 from management.workspace.data.tables import TABLE_NAME, parent_table
 from management.workspace.models import StudyRecord, Workspace
@@ -101,6 +102,18 @@ down: before or after the moment you want to predict?"
 Wrong: "Is the missingness MCAR, MAR or MNAR?" / "Is this a leakage feature?" / "What is
 the role of column y?"
 A question already answered in this Workspace is refused with its answer: do not ask it again."""
+
+
+class MeaningItem(BaseModel):
+    """One column of ``data_propose_meaning``: its meaning, role and unit, and the document
+    (its sha256) with the words that say so."""
+
+    column: str
+    meaning: str
+    role: str
+    unit: str = ""
+    document: str = ""
+    quote: str = ""
 
 
 class Context(BaseModel):
@@ -501,33 +514,49 @@ def agent_toolkit(context) -> list[ToolSpec]:
         reads_outcome=False,
         changes_data=False,
         decision=False,
-        words=["sourced", "unsourced"],
-        title="Đề xuất nghĩa của cột {column}",
+        words=["sourced", "unsourced", "refused"],
+        title="Đề xuất nghĩa của cột",
     )
-    async def data_propose_meaning(
-        column: str,
-        meaning: str,
-        role: str,
-        unit: str = "",
-        document: str = "",
-        quote: str = "",
-    ) -> Result:
-        """Propose what a column means, its unit and role, quoting a source document word for
-        word (``document`` is its sha256). A quote not found leaves the column unsourced."""
-        made = await run(
-            lambda r: propose_meaning(
-                service.cleaning(r),
-                column=column,
-                meaning=meaning,
-                role=role,
-                by=by,
-                unit=unit or None,
-                document_sha256=document or None,
-                quote=quote or None,
-            )
+    async def data_propose_meaning(items: list[MeaningItem]) -> Result:
+        """Propose what several columns mean in one call: each item a column, its meaning, unit
+        and role, quoting a source document word for word (``document`` is its sha256). Each
+        item is checked on its own: a quote not found leaves that column unsourced, an item
+        that is wrong (no such column or document) is refused, and neither touches the
+        others."""
+        if not items:
+            raise Refused("give at least one item")
+
+        def propose_all(r) -> list[tuple[str, Any]]:
+            work = service.cleaning(r)
+            out: list[tuple[str, Any]] = []
+            for item in items:
+                try:
+                    out.append((item.column, propose_meaning(
+                        work, column=item.column, meaning=item.meaning, role=item.role, by=by,
+                        unit=item.unit or None, document_sha256=item.document or None,
+                        quote=item.quote or None,
+                    )))  # fmt: skip
+                except CleaningError as error:
+                    out.append((item.column, str(error)))
+            return out
+
+        made = await run(propose_all)
+        counts: dict[str, Any] = {}
+        refused: list[str] = []
+        for column, got in made:
+            if isinstance(got, str):
+                refused.append(f"{column}: {got}")
+                state = "refused"
+            else:
+                state = "sourced" if got.sourced else "unsourced"
+            counts.setdefault(state, {"n": 0})["n"] += 1
+        if refused:
+            counts["why_refused"] = refused
+        return Result(
+            counts,
+            refs=[ref("columnmeaning", got.id) for _, got in made if not isinstance(got, str)],
+            words=["why_refused", *refused],
         )
-        state = "sourced" if made.sourced else "unsourced"
-        return Result({state: {"n": 1}}, refs=[ref("columnmeaning", made.id)])
 
     async def evidenced(evidence_json: str) -> list[dict[str, Any]]:
         """The evidence of something the agent settles: a JSON list of items with a ``ref`` (a
@@ -1245,6 +1274,53 @@ def agent_toolkit(context) -> list[ToolSpec]:
             refs=[ref("paramschange", made["change"]["id"])],
         )
 
+    # ---- the phases -------------------------------------------------------------------------
+
+    async def phase_preview(to: str) -> dict[str, Any]:
+        """What the approval card shows: the phase left and entered, the direction, the counts
+        of the phase left and the exit conditions not met."""
+        published, critique = await phase_inputs(context.app_state, context.workspace_id)
+        plan = await run(lambda r: service.phase_preview(r, to, published, critique))
+        counts = {
+            k: {"n": v}
+            for k, v in plan["counts"].items()
+            if isinstance(v, int) and not isinstance(v, bool)
+        }
+        return {
+            "from": plan["from"],
+            "to": plan["to"],
+            "direction": "back" if plan["back"] else "forward",
+            "open": plan["open"],
+            **counts,
+        }
+
+    @tool(
+        reads_outcome=False,
+        changes_data=False,
+        decision=True,
+        words=PHASE_WORDS,
+        title="Chuyển sang pha {to}",
+        preview=phase_preview,
+    )
+    async def propose_phase_change(to: str, summary: str, reason: str = "") -> Result:
+        """Propose moving the study to another phase (``to``: choose, intake, understand, survey,
+        diagnose, treat, explore, verify or handoff), with a plain summary of what this phase
+        did and what stays open. The researcher approves every change, in every mode; code adds
+        the counts and the exit conditions not met, and each one not met becomes an open
+        limitation carried to the handoff. Going back to an earlier phase needs ``reason``."""
+        published, critique = await phase_inputs(context.app_state, context.workspace_id)
+        who = f"{reviewer} (proposed by {by})"
+        made = await run(
+            lambda r: service.change_phase(
+                r, to, by=who, summary=summary, reason=reason or None, published=published,
+                critique=critique,
+            )
+        )  # fmt: skip
+        return Result(
+            {"entered": {"n": 1}, "limitations": {"n": len(made["limitations"])}, "phase": to},
+            refs=[ref("phaseentered", made["entered"]["id"])],
+        )
+
     return [
         data_add_finding,
         data_reject_finding,
@@ -1265,7 +1341,57 @@ def agent_toolkit(context) -> list[ToolSpec]:
         data_search,
         data_choose,
         data_intake,
+        propose_phase_change,
     ]
+
+
+#: The strings a change of phase may show: the phases, the directions, the exit conditions as
+#: the preview names them and the counts of the phases.
+PHASE_WORDS = [
+    "entered",
+    "limitations",
+    "phase",
+    "from",
+    "to",
+    "direction",
+    "open",
+    "forward",
+    "back",
+    *(key for key, _ in handoff_core.PHASES),
+    *(
+        f"{name}: {text}"
+        for key, name in handoff_core.PHASES
+        for _, text in handoff_core.EXITS[key]
+    ),
+    "columns", "findings", "problems", "unclassified", "steps", "pending", "clean_versions",
+    "predictions", "outcome_looks", "verifications", "views", "answers",
+]  # fmt: skip
+
+
+async def phase_inputs(app_state, workspace_id: UUID) -> tuple[bool, str | None]:
+    """What the phases need beside the core record: whether a version published from the
+    Workspace's recipe is active, and the state of the independent critique."""
+    from management.workspace.data import critic  # it imports this module
+
+    async with study_reads(app_state, workspace_id) as db:
+        workspace = await db.get(Workspace, workspace_id)
+        published = await published_from_recipe(db, workspace)
+    found = await critic.state_of(app_state, workspace)
+    return published, None if found is None else found["state"]
+
+
+def phase_of(app_state, workspace_id: UUID, actor: Actor):
+    """The current phase for the agent's instructions (a ``PhaseNow``), read before each model
+    call."""
+
+    async def now() -> PhaseNow:
+        published, critique = await phase_inputs(app_state, workspace_id)
+        found = await jobs_of(app_state).run(
+            app_state, workspace_id, lambda r: service.phase_now(r, published, critique), actor
+        )
+        return PhaseNow(found["key"], found["text"])
+
+    return now
 
 
 def _checked(record, data, filename, version_id, found, description, page) -> dict[str, Any]:
