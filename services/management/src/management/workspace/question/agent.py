@@ -17,7 +17,7 @@ from typing import Any, Literal
 from uuid import UUID
 
 from logos_agent import Option, Refused, Result, ToolSpec, answer_of, tool
-from logos_question import cards, data_view, ethics, phases, proposals, review
+from logos_question import cards, data_view, ethics, framing, phases, proposals, review
 from logos_question.data_view import ATTRIBUTE
 from logos_question.literature.models import LiteraturePort, Paper
 from logos_question.literature.search import build_literature
@@ -130,6 +130,23 @@ def question_toolkit(context) -> list[ToolSpec]:
 
         found, _ = await run(work)
         return Result(found, words=[*found["columns"], *found["roles"].values()])
+
+    @tool(reads_outcome=False, changes_data=False, decision=False, title="Phác đồ thị nhân quả")
+    async def question_draw_dag(question_id: str, edges_json: str) -> Result:
+        """For an effect question: its causal graph (DAG) as a JSON list of arrows
+        ``{"cause", "effect", "source"}``, ``source`` a kept card id or null when no study backs
+        the arrow yet. Name confounders, mediators and colliders; the graph must be acyclic."""
+        edges = _json(edges_json, "edges_json")
+        if not isinstance(edges, list):
+            raise Refused("edges_json is a list of arrows")
+        made, refs = await run(
+            lambda r, _d: framing.draw(r, proposals.find(r, question_id), edges, by=by)
+        )
+        return Result(
+            {"sketch": made.id, "edges": len(made.edges), "unsourced": framing.unsourced(made)},
+            refs=refs or [ref(made)],
+            words=[made.id, *[f"{e.cause}->{e.effect}" for e in made.edges]],
+        )
 
     @tool(
         reads_outcome=False,
@@ -453,6 +470,7 @@ def question_toolkit(context) -> list[ToolSpec]:
     return [
         ask_researcher,
         question_name_threats,
+        question_draw_dag,
         question_read_data,
         question_search_literature,
         question_write_protocol,

@@ -166,7 +166,14 @@ async def test_an_effect_question_goes_through_every_phase_to_its_handoff(harnes
         # the domain is not confirmed: only describe, explore or structure questions
         refused = await post("/questions", effect, status=422)
         assert refused is None
-        await decide("goal", "decide where to call")
+        await post("/purpose", {"use": "decide where to call", "if_a": "call", "if_b": "Call"})
+        frame = await phase("frame")
+        assert frame["warnings"] and frame["purpose"]["same_action"] is True
+        await post(
+            "/purpose",
+            {"use": "decide where to call", "if_a": "call recent clients", "if_b": "call all"},
+        )
+        assert (await phase("frame"))["warnings"] == []
         await decide("sensitive", "", known=False)  # Tôi không biết: the checklist is asked
         assert {e["key"]: e["met"] for e in (await phase("frame"))["exit"]}["ethics"] is False
         for key in ("purpose", "identify", "harm", "overreach", "transparency"):
@@ -185,13 +192,22 @@ async def test_an_effect_question_goes_through_every_phase_to_its_handoff(harnes
         assert progress["readiness"] == "exploration" and progress["domain_known"]
 
         threats = (await phase("threats"))["exit"]
-        assert {e["key"]: e["met"] for e in threats} == {"named": False, "reviewed": False}
+        assert {e["key"]: e["met"] for e in threats} == {
+            "named": False, "sketched": False, "reviewed": False
+        }  # fmt: skip
         question = await post(
             f"/questions/{question['id']}/threats",
             {"threats": ["age confounds both"], "rivals": ["seasonality"]},
         )
         await decide("rivals", "reviewed")
-        assert (await phase("threats"))["state"] == "done"
+        assert (await phase("threats"))["state"] != "done"  # an effect question draws its graph
+        arrows = [{"cause": "pdays", "effect": "y"}, {"cause": "age", "effect": "pdays"},
+                  {"cause": "age", "effect": "y"}]  # fmt: skip
+        await post(f"/questions/{question['id']}/sketch", {"edges": arrows[:2] + [
+            {"cause": "y", "effect": "age"}]}, status=422)  # fmt: skip
+        await post(f"/questions/{question['id']}/sketch", {"edges": arrows})
+        threats = await phase("threats")
+        assert threats["state"] == "done" and len(threats["unsourced"][question["id"]]) == 3
 
         body = {
             "question_id": question["id"],
@@ -249,6 +265,8 @@ async def test_an_effect_question_goes_through_every_phase_to_its_handoff(harnes
         assert handed["document"]["question"]["id"] == chosen["id"]
         assert len(handed["document"]["hypotheses"]) == 1
         assert handed["document"]["question"]["feasibility"]
+        assert len(handed["document"]["question"]["dag"]) == 3
+        assert handed["document"]["purpose"]["if_b"] == "call all"
         assert handed["document"]["hypotheses"][0]["confirm_on"] in (
             "the same rows",
             "unseen rows",

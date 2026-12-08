@@ -241,6 +241,38 @@ class Critique(Stored):
     text: str = ""
 
 
+class Purpose(Stored):
+    """What the answer is for: what it serves (``use``), who uses it, and what answer A and
+    answer B would each lead to. Two answers leading to the same action make the question carry
+    no information; ``same_action`` says so, and the stage tells the researcher."""
+
+    use: str = Field(min_length=1)
+    users: str = ""
+    if_a: str = Field(min_length=1)
+    if_b: str = Field(min_length=1)
+    same_action: bool = False
+    by: str = Field(min_length=1)
+
+
+class Edge(BaseModel):
+    """One arrow of a causal sketch: ``cause`` -> ``effect``, with the citable card it rests on,
+    or ``None`` for "no source yet"."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    cause: str = Field(min_length=1)
+    effect: str = Field(min_length=1)
+    source: str | None = None
+
+
+class CausalSketch(Stored):
+    """The causal graph (DAG) of an effect question: every arrow sourced or marked unsourced."""
+
+    question: str = Field(min_length=1)
+    edges: list[Edge] = Field(min_length=1)
+    by: str = Field(min_length=1)
+
+
 class Stopped(Stored):
     """The researcher ended the stage without a question to hand on: the data cannot answer what
     they care about (``why``), and what would let it (``needs``). A valid result, not a failure;
@@ -272,6 +304,8 @@ for _cls in (
     QuestionPhaseSummary,
     Critique,
     Stopped,
+    Purpose,
+    CausalSketch,
     Handed,
 ):
     KINDS.setdefault(_cls.__name__, _cls)

@@ -7,7 +7,7 @@ from __future__ import annotations
 from typing import Any
 
 from logos_data.record import StudyRecord
-from logos_question import cards, rules
+from logos_question import cards, framing, rules
 from logos_question.data_view import DataView
 from logos_question.falsification import falsification, pair
 from logos_question.families import HYPOTHESES
@@ -39,7 +39,9 @@ def _framed(fields: dict[str, Any], data: DataView | None) -> Question:
 
 
 def new_question(record: StudyRecord, data: DataView | None, **fields: Any) -> Question:
-    """A question proposed by ``fields["proposed_by"]``, its ceiling set by code."""
+    """A question proposed by ``fields["proposed_by"]``, its ceiling set by code; an agent
+    proposes at most ``framing.CANDIDATES``."""
+    framing.check_candidates(record, fields["proposed_by"])
     return record.append(_framed(fields, data))  # type: ignore[return-value]
 
 

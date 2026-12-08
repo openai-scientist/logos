@@ -16,7 +16,7 @@ from typing import Any
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Request
-from logos_question import cards, data_view, handoff, phases, proposals, review
+from logos_question import cards, data_view, framing, handoff, phases, proposals, review
 from logos_question.families import Family
 from logos_question.handoff import HandoffRefused
 from logos_question.objects import (
@@ -131,6 +131,24 @@ class AppraisalWritten(BaseModel):
     risk_of_bias: RiskOfBias
     applies: Applies
     why: str = Field(min_length=1, max_length=4000)
+
+
+class PurposeWritten(BaseModel):
+    use: str = Field(min_length=1, max_length=4000)
+    users: str = Field(default="", max_length=1000)
+    if_a: str = Field(min_length=1, max_length=4000)
+    if_b: str = Field(min_length=1, max_length=4000)
+    same_action: bool = False
+
+
+class Arrow(BaseModel):
+    cause: str = Field(min_length=1, max_length=200)
+    effect: str = Field(min_length=1, max_length=200)
+    source: str | None = Field(default=None, max_length=100)
+
+
+class SketchDrawn(BaseModel):
+    edges: list[Arrow] = Field(min_length=1, max_length=60)
 
 
 class Stop(BaseModel):
@@ -384,6 +402,55 @@ async def add_study_read(
         return _dump(review.screen(record, cards.read_by_person(by=_by(principal), **fields)))
 
     return ok(await _run(request, workspace, principal, work))
+
+
+@router.post("/purpose", status_code=201, response_model=Item)
+async def write_purpose(
+    project_id: UUID,
+    workspace_id: UUID,
+    body: PurposeWritten,
+    request: Request,
+    principal: Principal = Depends(require_active_csrf),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> Item:
+    """What the answer is for and what answer A and answer B lead to; when both lead to the same
+    action, progress names it as a warning."""
+    workspace = await _question_workspace(db, principal, project_id, workspace_id, write=True)
+    fields = body.model_dump()
+    return ok(
+        await _run(
+            request,
+            workspace,
+            principal,
+            lambda r, _d: _dump(framing.write_purpose(r, by=_by(principal), **fields)),
+        )
+    )
+
+
+@router.post("/questions/{question_id}/sketch", status_code=201, response_model=Item)
+async def draw_sketch(
+    project_id: UUID,
+    workspace_id: UUID,
+    question_id: str,
+    body: SketchDrawn,
+    request: Request,
+    principal: Principal = Depends(require_active_csrf),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> Item:
+    """The causal graph of an effect question: each arrow cites a kept card or has no source
+    yet; a new drawing is a new version."""
+    workspace = await _question_workspace(db, principal, project_id, workspace_id, write=True)
+    edges = [e.model_dump() for e in body.edges]
+    return ok(
+        await _run(
+            request,
+            workspace,
+            principal,
+            lambda r, _d: _dump(
+                framing.draw(r, proposals.find(r, question_id), edges, by=_by(principal))
+            ),
+        )
+    )
 
 
 @router.post("/protocol", status_code=201, response_model=Item)

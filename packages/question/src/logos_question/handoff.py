@@ -28,7 +28,7 @@ from jsonschema import Draft202012Validator
 from pydantic import BaseModel, ConfigDict
 
 from logos_data.record import StudyRecord
-from logos_question import ethics, review
+from logos_question import ethics, framing, review
 from logos_question.cards import current as current_cards
 from logos_question.data_view import DataView
 from logos_question.feasibility import confirm_on, feasibility
@@ -68,6 +68,8 @@ class HandedQuestion(_Strict):
     measurement_validity: dict[str, str]
     chosen_by: str
     feasibility: list[dict[str, Any]]
+    #: The arrows of an effect question's causal graph, ``source`` None when unsourced.
+    dag: list[dict[str, Any]]
 
 
 class HandedHypothesis(_Strict):
@@ -156,6 +158,8 @@ class Handoff(_Strict):
     stopped: StopResult | None
     evidence: Evidence
     ethics: dict[str, Any]
+    #: What the answer is for and what answer A and B lead to; None when never stated.
+    purpose: dict[str, Any] | None
     hypotheses: list[HandedHypothesis]
     considered: list[Considered]
     requests_back: list[RequestBack]
@@ -242,12 +246,22 @@ def handoff(
         question=None
         if chosen is None
         else HandedQuestion(
-            **_fields(HandedQuestion, chosen, feasibility=feasibility(chosen, mine, data))
+            **_fields(
+                HandedQuestion,
+                chosen,
+                feasibility=feasibility(chosen, mine, data),
+                dag=[]
+                if (g := framing.sketch(record, chosen.id)) is None
+                else [e.model_dump() for e in g.edges],
+            )
         ),
         stopped=None
         if chosen or stop is None
         else StopResult(why=stop.why, needs=stop.needs, by=stop.by),
         evidence=_evidence(record),
+        purpose=None
+        if (p := framing.purpose(record)) is None
+        else p.model_dump(include={"use", "users", "if_a", "if_b", "same_action", "by"}),
         ethics=ethics.checklist(record, [chosen] if chosen else questions, data),
         hypotheses=[
             HandedHypothesis(**_fields(HandedHypothesis, h, confirm_on=confirm_on(h, data)))

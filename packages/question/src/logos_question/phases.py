@@ -12,7 +12,7 @@ from __future__ import annotations
 from typing import Any
 
 from logos_data.record import StudyRecord
-from logos_question import ethics, review, rules
+from logos_question import ethics, framing, review, rules
 from logos_question.cards import current as current_cards
 from logos_question.cards import gap_problems
 from logos_question.data_view import DataView
@@ -60,7 +60,7 @@ GOAL, DOMAIN, ETHICS, GAP, THEORY, RIVALS = "goal", "domain", "ethics", "gap", "
 SENSITIVE = "sensitive"
 EXITS: dict[str, tuple[tuple[str, str], ...]] = {
     "frame": (
-        ("goal", "the researcher said what the answer is for"),
+        ("goal", "the researcher said what the answer is for and what answer A and B lead to"),
         ("domain", "the domain is known, confirmed by a person, or there is no data"),
         ("sensitive", "the researcher said whether the study touches sensitive data"),
         (
@@ -90,6 +90,7 @@ EXITS: dict[str, tuple[tuple[str, str], ...]] = {
     "theory": (("chosen", "the researcher chose a theory and stated the mechanism"),),
     "threats": (
         ("named", "every question of an association, comparison or effect names its threats"),
+        ("sketched", "every effect question draws its causal graph"),
         ("reviewed", "the rivals and the causal diagram are reviewed by a person"),
     ),
     "hypotheses": (("standing", "every question holds the hypotheses its family allows"),),
@@ -220,6 +221,8 @@ def _rows(
     gaps = [g for g in record.items(Gap) if not gap_problems(g, record)]  # type: ignore[arg-type]
     unframed = [q for q in questions if rules.question_problems(q, data)]
     threatened = [q for q in questions if q.family in THREATENED]
+    causal = [q for q in questions if q.family == "effect"]
+    sketches = {q.id: framing.sketch(record, q.id) for q in causal}
     unsettled = [
         q
         for q in questions
@@ -234,7 +237,7 @@ def _rows(
     return {
         "frame": (
             {
-                "goal": _stopped(decisions, GOAL),
+                "goal": framing.purpose(record) is not None or _stopped(decisions, GOAL),
                 "domain": domain,
                 "sensitive": sensitive is not None,
                 "ethics": not sensitive or ethics.complete(record),
@@ -242,6 +245,8 @@ def _rows(
             True,
             {
                 "decisions": len(decisions),
+                "purpose": None if (p := framing.purpose(record)) is None else p.model_dump(),
+                "warnings": framing.warnings(record),
                 "sensitive": sensitive,
                 "ethics": ethics.checklist(record, questions, data),
             },
@@ -275,10 +280,15 @@ def _rows(
         "threats": (
             {
                 "named": all(q.threats or q.rivals for q in threatened),
+                "sketched": all(sketches[q.id] is not None for q in causal),
                 "reviewed": not threatened or _stopped(decisions, RIVALS),
             },
             any(q.threats or q.rivals for q in threatened),
-            {"threatened": len(threatened)},
+            {
+                "threatened": len(threatened),
+                "sketches": {k: None if v is None else v.model_dump() for k, v in sketches.items()},
+                "unsourced": {k: framing.unsourced(v) for k, v in sketches.items()},
+            },
         ),
         "hypotheses": (
             {"standing": bool(questions) and not unsettled},

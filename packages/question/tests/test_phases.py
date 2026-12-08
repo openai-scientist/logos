@@ -94,7 +94,7 @@ def test_an_effect_question_needs_threats_review_and_a_hypothesis():
     record = MemoryRecord()
     question = record.append(_question("effect", {}, "explore"))
     assert _states(record)["theory"] != "not_applicable"
-    assert _exit(record, "threats") == {"named": False, "reviewed": False}
+    assert _exit(record, "threats") == {"named": False, "sketched": False, "reviewed": False}
     assert _exit(record, "hypotheses") == {"standing": False}
     record.append(
         Hypothesis(

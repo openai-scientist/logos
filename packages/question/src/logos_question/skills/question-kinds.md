@@ -37,4 +37,5 @@ the data stage confirmed is. A question with no data names no columns.
 ## How many
 
 Propose three to five candidates, ranked by what the answer is for, not by how easy the data
-makes them. Every candidate is kept in the record, chosen or not: the denominator.
+makes them; code refuses a sixth. Every candidate is kept in the record, chosen or not: the
+denominator.

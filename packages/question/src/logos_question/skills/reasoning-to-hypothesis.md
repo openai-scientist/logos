@@ -27,7 +27,8 @@ For every association, comparison or effect: confounding, reverse order, selecti
 measurement. A rival theory must predict something different, or it is no rival (weak students
 choose to work: then GPA before the job already differs). Sketch a causal diagram for an effect,
 each arrow with a source or "no source yet"; a causal claim needs a person with the expertise to
-review it (the `rivals` decision). Record them with `question_name_threats`, then ask the
+review it (the `rivals` decision). Record them with `question_name_threats` and draw the graph
+with `question_draw_dag` (a source is a kept card id, or null; no cycle), then ask the
 researcher at the `rivals` stop.
 
 ## Hypotheses
