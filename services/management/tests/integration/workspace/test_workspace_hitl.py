@@ -41,7 +41,6 @@ from tests.integration.workspace.test_dataset_lifecycle import (
     _upload,
 )
 from tests.integration.workspace.test_workspace_data_agent import (
-    all_text,
     ask,
     kinds,
     ready,
@@ -216,7 +215,7 @@ async def test_an_answer_the_documents_contradict_is_reported_with_evidence_neve
         result = json.loads(sent(assistant, "q"))
         assert result["answer"] == "yes"  # the researcher's answer stays as it was
         assert "duration is not known" in result["contradiction"]
-        assert result["evidence"][0]["ref"] == doc.sha256 and "ask the researcher" in result["next"]
+        assert result["evidence"] == [doc.sha256] and "ask the researcher" in result["next"]
         rows = await records(harness, w.ws["id"])
         (found,) = _payloads(rows, "critic.answer_contradiction")
         assert found["answer"] == "yes" and found["evidence"][0]["ref"] == doc.sha256
@@ -408,4 +407,3 @@ async def test_guided_mode_needs_the_researchers_own_words_before_publishing(har
         (said,) = [x.payload for x in await records(harness, ws["id"])
                    if x.kind == "publish.restatement"]  # fmt: skip
         assert said["text"] == words and said["for_instructor"] is True
-        assert "Tôi không biết" not in all_text(await records(harness, ws["id"]))

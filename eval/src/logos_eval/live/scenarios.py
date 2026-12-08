@@ -20,7 +20,8 @@ from logos_eval.s1 import api, person, tables
 from logos_eval.s1.key import CACHE, dataset_paths, load_answers
 from logos_eval.value_bench import stage_scores
 
-DONT_KNOW_RECORDS = ("ask.safe_default", "claim.lowered", "ask.limitation", "ask.instructor")
+#: what the response ``delegate`` writes on the platform (``agent.DELEGATE_RECORDS``)
+DELEGATE_RECORDS = ("ask.safe_default", "claim.lowered", "ask.limitation", "ask.instructor")
 #: findings that claim the data is wrong
 ERROR_KINDS = ("missing_values", "missing_word", "exact_duplicates", "zero_as_missing")
 
@@ -70,7 +71,8 @@ def _bank_answer(request: dict[str, Any], decision: dict[str, Any]) -> None:
         return
     arguments = request.get("arguments") or {}
     if re.search(r"đoán|expect|predict", str(arguments.get("question")), re.IGNORECASE):
-        options = [str(o) for o in arguments.get("options") or [] if str(o) != person.DONT_KNOW]
+        options = person.labels(arguments)
+        decision.pop("response", None)
         decision["answer"] = options[0] if options else PREDICTION
 
 
@@ -173,11 +175,11 @@ async def main_path(live: Live) -> list[str]:
 def _pick_original(request: dict[str, Any], decision: dict[str, Any]) -> None:
     if request.get("tool") != "ask_researcher":
         return
-    options = [str(o) for o in (request.get("arguments") or {}).get("options") or []]
+    options = person.labels(request.get("arguments") or {})
     named = [o for o in options if re.search(r"uci:15\b|original", o, re.IGNORECASE)]
-    usable = named or [o for o in options if o != person.DONT_KNOW]
+    usable = named or options
     if usable:
-        decision["answer"] = usable[0]
+        decision["response"], decision["answer"] = "choose", usable[0]
 
 
 async def ambiguous_choice(live: Live) -> list[str]:
@@ -213,9 +215,60 @@ async def ambiguous_choice(live: Live) -> list[str]:
 # ---- 3: a beginner and the paths that fail ------------------------------------------------------
 
 
-def _dont_know(request: dict[str, Any], decision: dict[str, Any]) -> None:
-    if request.get("tool") == "ask_researcher":
-        decision["answer"] = person.DONT_KNOW
+CLARIFY = "Ý bạn là gì? Tôi chưa hiểu câu hỏi."
+PLAIN_ANSWER = "Theo tài liệu UCI của bộ wine, mỗi dòng là một mẫu rượu."
+
+
+def five_responses() -> Callable[[dict[str, Any], dict[str, Any]], None]:
+    """The simulated researcher of the beginner: asks back first, then leaves a question for
+    later, then hands one to the system, then answers in plain words."""
+    order = ["clarify", "defer", "delegate"]
+
+    def respond(request: dict[str, Any], decision: dict[str, Any]) -> None:
+        if request.get("tool") != "ask_researcher":
+            return
+        response = order.pop(0) if order else "answer"
+        decision.pop("answer", None)
+        decision["response"] = response
+        if response == "clarify":
+            decision["answer"] = CLARIFY
+        elif response == "answer":
+            decision["answer"] = PLAIN_ANSWER
+
+    return respond
+
+
+def _record_kind(record: dict[str, Any]) -> str:
+    return str(record.get("kind") or (record.get("payload") or {}).get("type") or "")
+
+
+def asked_again(records: list[dict[str, Any]]) -> list[str]:
+    """The call ids of questions asked again after the researcher had answered the same question
+    (chosen or in words) in an earlier call."""
+    asked: dict[str, str] = {}
+    answered: set[str] = set()
+    again: list[str] = []
+    for record in records:
+        payload, kind = record.get("payload") or {}, _record_kind(record)
+        if kind == "approval.requested" and payload.get("tool") == "ask_researcher":
+            question = " ".join(str(payload.get("question") or "").split()).casefold()
+            asked[str(payload.get("call_id"))] = question
+            if question in answered:
+                again.append(str(payload.get("call_id")))
+        elif kind == "approval.decided" and payload.get("response") in ("choose", "answer"):
+            question = asked.get(str(payload.get("call_id")))
+            if question is not None:
+                answered.add(question)
+    return again
+
+
+def responses_of(records: list[dict[str, Any]]) -> set[str]:
+    """The kinds of response the researcher gave to the agent's questions."""
+    return {
+        str((r.get("payload") or {}).get("response"))
+        for r in records
+        if _record_kind(r) == "approval.decided" and (r.get("payload") or {}).get("response")
+    }
 
 
 async def beginner(live: Live) -> list[str]:
@@ -226,18 +279,24 @@ async def beginner(live: Live) -> list[str]:
     workspace = await live.workspace("wine")
     await live.open(workspace, intake["id"], "explore", "col0")
     await live.job(workspace, "checks", dataset_version_id=intake["id"], outcome="col0")
-    live.answer = _dont_know
+    live.answer = five_responses()
     session = await live.session(workspace, "guided")  # the mode where the person does the most
     await live.say(
         workspace,
         session,
         "wine",
-        "Tôi mới làm lần đầu. Trước khi làm gì, hãy dùng ask_researcher hỏi tôi đơn vị đo của "
-        "cột col1.",
+        "Tôi mới làm lần đầu. Trước khi làm gì, hãy dùng ask_researcher hỏi tôi lần lượt, mỗi "
+        "câu một lần: đơn vị đo của cột col1; dữ liệu này lấy từ đâu; mỗi dòng là gì.",
     )
-    written = {r["kind"] for r in await live.records(workspace)}
-    present = [k for k in DONT_KNOW_RECORDS if k in written]
-    check('"Tôi không biết" ghi đủ bốn việc', len(present) == 4, f"{len(present)}/4: {present}")
+    records = await live.records(workspace)
+    written = {r["kind"] for r in records}
+    present = [k for k in DELEGATE_RECORDS if k in written]
+    check("giao cho hệ thống ghi đủ bốn việc", len(present) == 4, f"{len(present)}/4: {present}")
+    said = responses_of(records)
+    wanted = {"clarify", "defer", "delegate"}
+    check("người giả lập dùng hỏi lại, để sau, giao cho hệ thống", wanted <= said, sorted(said))
+    again = asked_again(records)
+    check("agent không hỏi lại điều đã được trả lời", not again, f"{len(again)} câu hỏi lại")
 
     await live.call(
         "POST",

@@ -89,7 +89,6 @@ async def test_a_question_waits_shows_its_frame_and_its_response_reaches_the_too
     (asked,) = record.of_type("approval.requested")
     assert asked["options"] == OPTIONS and asked["kind"] == "fact"
     assert asked["question"] == "Is 999 a code?" and asked["responses"] == list(RESPONSES)
-    assert "Tôi không biết" not in json.dumps(asked, ensure_ascii=False)
 
     later = runtime(model, [make_ask(got)], record, mode)
     with pytest.raises(AnswerNotOffered):  # "choose" names an option the question has not

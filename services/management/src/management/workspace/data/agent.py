@@ -189,7 +189,7 @@ async def _decisions(app_state, workspace_id: UUID) -> list[dict[str, Any]]:
             )
             .order_by(StudyRecord.seq.asc())
         )
-        return [{"kind": r.kind, **(r.payload or {})} for r in rows]
+        return [{**(r.payload or {}), "record": r.kind} for r in rows]
 
 
 async def answer_given(app_state, workspace_id: UUID, question: str) -> str | None:
@@ -199,11 +199,11 @@ async def answer_given(app_state, workspace_id: UUID, question: str) -> str | No
     asked = {
         r.get("call_id"): _text(r.get("question"))
         for r in rows
-        if r["kind"] == "approval.requested" and r.get("tool") == ASK
+        if r["record"] == "approval.requested" and r.get("tool") == ASK
     }
     for r in reversed(rows):
         if (
-            r["kind"] == "approval.decided"
+            r["record"] == "approval.decided"
             and r.get("response") in ("choose", "answer")
             and asked.get(r.get("call_id")) == _text(question)
         ):
@@ -502,7 +502,7 @@ def agent_toolkit(context) -> list[ToolSpec]:
         asks=asks_for(context.app_state, context.workspace_id),
         waits=waits,
         words=["response", "answer", "chosen", "clarify", "safe_default", "blocked", "next",
-               "contradiction", "evidence", "method", "choose", "delegate", "defer"],
+               "contradiction", "evidence", "method", "choose", "delegate", "defer", "quotes"],
         title="Hỏi bạn",
     )  # fmt: skip
     async def ask_researcher(
@@ -537,8 +537,11 @@ def agent_toolkit(context) -> list[ToolSpec]:
                        "change it later"],
             )  # fmt: skip
         given = answer_of()
-        if given is None:
-            raise Refused("the researcher gave no answer")
+        if given is None:  # it did not wait: the check of this Workspace refused it
+            problem = await asks_for(context_of_tool.app_state, context_of_tool.workspace_id)(
+                arguments
+            )
+            raise Refused(problem or "the researcher gave no answer")
         response, text = given["response"], given.get("text")
         if response == "clarify":
             again = "answer the researcher's question in plain words, then ask your question again"
@@ -578,7 +581,10 @@ def agent_toolkit(context) -> list[ToolSpec]:
                 "researcher again about the context, in plain words, showing this evidence; "
                 "never change their answer yourself"
             )
-            data |= {"contradiction": found["text"], "evidence": found["evidence"], "next": again}
+            refs = [str(e.get("ref")) for e in found["evidence"]]
+            quotes = [str(e["quote"]) for e in found["evidence"] if e.get("quote")]
+            data |= {"contradiction": found["text"], "evidence": refs, "quotes": quotes,
+                     "next": again}  # fmt: skip
             words += [found["text"], again, *found["words"]]
         return Result(data, words=words)
 

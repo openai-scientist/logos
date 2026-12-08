@@ -3,8 +3,9 @@ SandboxAgent on Docker with no network and no outcome column, every shell call i
 never leaves; without Docker the shell says so and the quality card shows it. A finding of the
 agent and a rejection need evidence on the data version; a rejection is kept at once and the
 researcher restores it. A question is framed (context, options, explanation); handing it to the
-system (``delegate``) writes four records. A public dataset is taken in only once the researcher picked among same-named versions or tables,
-through HTTPS to an allowed host. A person outside the project is refused."""
+system (``delegate``) writes four records. A public dataset is taken in only once the researcher
+picked among same-named versions or tables, through HTTPS to an allowed host. A person outside
+the project is refused."""
 
 import io
 import json
@@ -415,7 +416,6 @@ async def test_a_framed_question_waits_and_delegating_it_writes_four_records(har
         assert lowered["scope"] == ["pdays"]  # only what the question is about
         limits = objects_of(rows, "data.limitation")
         assert [x["kind"] for x in limits] == ["unanswered_question"]
-        assert "Tôi không biết" not in all_text(rows)
 
 
 # ---- choosing and taking in a dataset ----------------------------------------------------------

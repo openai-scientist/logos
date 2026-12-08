@@ -13,11 +13,13 @@ from pathlib import Path
 from typing import Any
 
 from logos_eval.s1.meter import Meter
-from logos_eval.s1.person import DONT_KNOW
+from logos_eval.s1.person import labels
 
 CRITIQUE = "critique"
 #: records outside the events of a turn that are a milestone of their own
-NOTES = ("ask.", "claim.lowered", "input.", "seal.decided", "rule.")
+NOTES = ("ask.", "claim.lowered", "input.", "seal.decided", "rule.", "critic.answer_")
+#: how a response to a question shows on a line (never its words)
+RESPONSES = {"clarify": "hỏi lại", "delegate": "giao cho hệ thống", "defer": "để sau"}
 
 
 def _name(value: Any) -> str:
@@ -213,14 +215,14 @@ class Monitor:
             self.line(f"Finding mới: {_name(data.get('kind'))} [{columns}]")
 
     def decision(self, request: dict[str, Any], decision: dict[str, Any]) -> None:
-        answer = decision.get("answer")
-        if answer is None:
+        answer, response = decision.get("answer"), decision.get("response")
+        if answer is None and response is None:
             word = "duyệt" if decision.get("approve") else "từ chối"
             self.line(f"quyết định: {word} {_name(request.get('tool'))}")
             return
-        options = [str(o) for o in (request.get("arguments") or {}).get("options") or []]
-        if answer == DONT_KNOW:
-            said = DONT_KNOW
+        options = labels(request.get("arguments") or {})
+        if response in RESPONSES:
+            said = RESPONSES[response]
         elif answer in options:
             said = f"chọn phương án {options.index(answer) + 1}/{len(options)}"
         else:
