@@ -132,3 +132,24 @@ async def test_a_turn_that_ends_after_a_rejection_stops_its_sandbox():
     events = await _collect(again.resume_stream(rt.outcome.state, reject=["c1"]))
     assert events[-1]["status"] != "waiting_approval"
     assert client.deleted == client.created and live.held == {}
+
+
+async def test_a_turn_left_waiting_past_the_hold_gives_its_sandbox_back_and_goes_on_in_a_new_one():
+    model = ScriptedModel(
+        [
+            _call("exec_command", {"cmd": "python3 a.py"}, "x1"),
+            _call("change", {"column": "a"}, "c1"),
+            _call("exec_command", {"cmd": "python3 b.py"}, "x2"),
+            {"output": [assistant_message("done")]},
+        ]
+    )
+    client, live = Client(), LiveSandboxes(hold_seconds=0)
+    first = _runtime(model, client, live)
+    events = await _collect(first.stream("run, then change a"))
+    assert events[-1]["status"] == "waiting_approval" and list(live.waiting)
+    # any later sandbox work sweeps the turns that waited past the hold: the container goes
+    assert await live.sweep() and live.held == {} and client.deleted == client.created
+    again = _runtime(model, client, live)
+    events = await _collect(again.resume_stream(first.outcome.state, approve=["c1"]))
+    assert events[-1]["status"] == "done"
+    assert len(client.created) == 2 and client.deleted == client.created and live.held == {}

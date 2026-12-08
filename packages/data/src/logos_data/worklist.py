@@ -21,11 +21,8 @@ from logos_data import handoff
 from logos_data.cleaning import Cleaning
 from logos_data.coverage import CATALOGUE
 from logos_data.dictionary import meanings, roles_of
-from logos_data.findings import READINGS
+from logos_data.findings import CODE_KINDS, READINGS
 
-#: kinds of finding that are a code among a column's values (a number or a word standing for
-#: "not asked", "not known"): real information, but not a value of the measure
-CODE_KINDS = ("end_code", "missing_word", "zero_at_end")
 #: the most items of one kind written into the instructions; the rest are counted
 SHOWN = 12
 #: findings that are no problem to classify: a skip, a clear check, a reference table

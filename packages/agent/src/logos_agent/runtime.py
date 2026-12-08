@@ -43,6 +43,7 @@ import hashlib
 import inspect
 import json
 import logging
+import os
 import re
 import time
 import uuid
@@ -472,6 +473,10 @@ class _Channel:
         self.queue.put_nowait(_END)
 
 
+HOLD_ENV = "LOGOS_SANDBOX_HOLD_SECONDS"
+DEFAULT_HOLD_SECONDS = 1800
+
+
 class LiveSandboxes:
     """The sandbox session of each turn of this process, by turn id. A turn's session starts at
     its first run of the SDK and lives through every stop to wait for the researcher (the same
@@ -480,15 +485,40 @@ class LiveSandboxes:
     so it neither starts a new one nor stops this one at the end of a run. ``started`` counts the
     sessions made (tests)."""
 
-    def __init__(self) -> None:
+    def __init__(self, hold_seconds: float | None = None) -> None:
         self.held: dict[str, tuple[Any, Any]] = {}  # turn id -> (client, session)
+        self.waiting: dict[str, float] = {}  # turn id -> when it stopped to wait
         self.started = 0
+        # how long a turn that waits for the researcher keeps its session: a turn left waiting
+        # must not hold a container for the life of the process. Gone, the turn goes on in a
+        # new session made from the same manifest (the tables come back; files the agent
+        # wrote do not).
+        self.hold_seconds = (
+            float(os.environ.get(HOLD_ENV, DEFAULT_HOLD_SECONDS))
+            if hold_seconds is None
+            else hold_seconds
+        )
+
+    def wait(self, turn_id: str) -> None:
+        """The turn stopped to wait for the researcher: its session is kept, for a while."""
+        if turn_id in self.held:
+            self.waiting[turn_id] = time.monotonic()
+
+    async def sweep(self) -> list[str]:
+        """Close the sessions of turns that waited longer than ``hold_seconds``."""
+        now = time.monotonic()
+        late = [t for t, since in self.waiting.items() if now - since >= self.hold_seconds]
+        for turn_id in late:
+            await self.close(turn_id)
+        return late
 
     async def config(self, turn_id: str, sandbox: Sandbox) -> SandboxRunConfig:
         """The run config of ``turn_id``: the live session of the turn, made the first time."""
         config = sandbox.run_config
         if config.session is not None or config.client is None:
             return config  # a session given by the caller is the caller's to keep
+        self.waiting.pop(turn_id, None)
+        await self.sweep()
         held = self.held.get(turn_id)
         if held is None:
             # the manifest as the SDK makes it for a session of its own, its files written when
@@ -505,6 +535,7 @@ class LiveSandboxes:
     async def close(self, turn_id: str) -> None:
         """The turn ended: its session stops and is deleted, as the SDK would at the end of a
         run that owned it."""
+        self.waiting.pop(turn_id, None)
         held = self.held.pop(turn_id, None)
         if held is None:
             return
@@ -1124,7 +1155,9 @@ class Runtime:
         except Exception as exc:  # the record itself failed: nothing more can be written
             turn.error = turn.error or exc
         finally:
-            if not keep_sandbox:
+            if keep_sandbox:
+                self.sandboxes.wait(turn.id)
+            else:
                 await self.sandboxes.close(turn.id)
             if turn.trace_id is not None:
                 self._traces.take(turn.trace_id)

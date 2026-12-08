@@ -46,7 +46,7 @@ from logos_data.coverage import (
     unchecked,
     unknown_findings,
 )
-from logos_data.findings import SKIPPED
+from logos_data.findings import CODE_KINDS, SKIPPED
 from logos_data.layers import environment
 from logos_data.objects import DatasetVersion as CoreVersion
 from logos_data.objects import Finding, Limitation, Look, PurposeView, Seal, Stored
@@ -61,7 +61,6 @@ from logos_data.rebuild import (
 )
 from logos_data.seal import UNSEALED
 from logos_data.steps import CODE, CodeRunner, StepRefused, code_runner, fresh
-from logos_data.worklist import CODE_KINDS
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 

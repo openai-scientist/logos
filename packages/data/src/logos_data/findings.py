@@ -72,6 +72,10 @@ def no_role(check: str) -> str:
 #: Checks the suite does not run: each is asked for on its own.
 ON_REQUEST = ("label_issues",)
 
+#: Kinds of finding that are a code among a column's values (a number or a word standing for
+#: "not asked", "not known"): real information, but not a value of the measure.
+CODE_KINDS = ("end_code", "missing_word", "zero_at_end")
+
 #: The Skills of the data agents: Markdown files with a frontmatter of ``name`` and ``when``.
 SKILLS = Path(__file__).parent / "skills"
 

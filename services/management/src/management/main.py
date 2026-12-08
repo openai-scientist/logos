@@ -126,6 +126,7 @@ from management.research.writing_bank.client import build_writing_bank_client
 from management.runners.router import router as runners_router
 from management.skills.router import router as skills_router
 from management.skills.service import seed_on_start
+from management.workspace.data.sandbox import reap_orphans
 from management.workspace.router import router as workspaces_router
 from management.workspace.turns import Spending
 
@@ -287,6 +288,10 @@ def create_app(
                 )
         await ensure_default_admin(app_session_factory, settings)
         await seed_on_start(app_session_factory, app.state)
+        # the sandboxes an earlier start left are held by no turn of this one
+        reaped = await asyncio.to_thread(reap_orphans)
+        if reaped:
+            logger.info("removed %s data sandboxes left by an earlier start", reaped)
         await monitoring_telemetry.start()
         set_sink(monitoring_telemetry.submit_event)
         sweeper = asyncio.create_task(sweep_forever(app.state))

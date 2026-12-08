@@ -46,11 +46,20 @@ def test_with_a_data_version_it_is_in_the_intake_and_each_phase_has_goal_and_exi
         assert [c["key"] for c in phase["exit"]] == [k for k, _ in handoff.EXITS[phase["key"]]]
         done = all(c["met"] for c in phase["exit"])
         assert (phase["state"] == "done") is done
+        assert all(c["state"] in handoff.CRITERION_STATES and c["why"] for c in phase["exit"])
+        assert phase["decision"] in ("complete", "open", "blocked")
     understand = next(p for p in phases if p["key"] == "understand")
-    assert {c["key"]: c["met"] for c in understand["exit"]} == {
-        "columns_read": True,
-        "outcome_decided": True,
+    states = {c["key"]: c["state"] for c in understand["exit"]}
+    # the outcome is named by the check; no column has a meaning yet, no unit, no context:
+    # each is "unknown", never a pass for lack of evidence
+    assert states == {
+        "columns_read": "unknown",
+        "unit_settled": "unknown",
+        "context_settled": "unknown",
+        "outcome_decided": "pass",
     }
+    survey = next(p for p in phases if p["key"] == "survey")
+    assert {c["key"]: c["state"] for c in survey["exit"]}["checks_ran"] == "pass"
 
 
 def test_moving_forward_records_the_summary_and_carries_unmet_conditions(bank):
@@ -62,12 +71,15 @@ def test_moving_forward_records_the_summary_and_carries_unmet_conditions(bank):
     assert done.phase == "intake" and done.text == "Read the columns and the seal."
     assert done.counts == {"sealed": True}
     assert _current(handoff.progress(cleaning))["key"] == "diagnose"
-    # the phases moved past (intake, understand, survey) were all met: nothing is carried
-    assert limits == [] and done.open == []
+    # what the phases moved past left open is carried, each with its state and why
+    texts = [x.text for x in limits]
+    assert any("10 columns have no meaning yet" in t for t in texts)
+    assert all("(unknown: " in t or "(fail: " in t for t in texts)
+    assert not [t for t in texts if "the checks ran over the table" in t]
     # moving on past a treatment with nothing proposed carries its conditions as limitations
     _, _, limits = handoff.change_phase(cleaning, "explore", by="ana", summary="Classified.")
     texts = [x.text for x in limits]
-    assert any("cleaning steps are proposed" in t for t in texts)
+    assert any("every problem finding is classified" in t for t in texts)
     assert all(x.kind == handoff.PHASE_EXIT for x in limits)
     assert {x.id for x in limits} <= {x.id for x in cleaning.limitations()}
     assert list(cleaning.record.items(PhaseSummary))[-1].open == [

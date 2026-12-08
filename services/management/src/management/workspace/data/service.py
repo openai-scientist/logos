@@ -941,13 +941,12 @@ def phase_now(
 def _phase_now(record: WorkspaceRecord, published: bool, critique: str | None) -> dict[str, Any]:
     rows = phases(record, published, critique)
     (now,) = [p for p in rows if p["current"]]
-    met = [c["text"] for c in now["exit"] if c["met"]]
-    unmet = [c["text"] for c in now["exit"] if not c["met"]]
+    criteria = [f"- {c['state']}: {c['text']} ({c['why']})" for c in now["exit"]]
     lines = [
         f"## Current phase: {now['phase'] + 1} of {len(rows)}, {now['name']} ({now['key']})",
         f"Goal: {now['goal']}",
-        "Exit conditions met: " + ("; ".join(met) or "none"),
-        "Exit conditions not met: " + ("; ".join(unmet) or "none"),
+        f"Criteria (read by code from the record; decision: {now['decision']}):\n"
+        + "\n".join(criteria),
     ]
     left = list(record.items(PhaseSummary))
     if left and left[-1].open:  # type: ignore[attr-defined]

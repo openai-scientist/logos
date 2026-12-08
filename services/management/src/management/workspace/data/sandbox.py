@@ -27,7 +27,9 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import logging
 import os
+import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -60,6 +62,7 @@ from management.workspace.data import service
 from management.workspace.data.jobs import KNOWN, jobs_of
 from management.workspace.data.store import Actor, WorkspaceRecord, object_id
 
+logger = logging.getLogger(__name__)
 IMAGE_ENV = "LOGOS_DATA_SANDBOX_IMAGE"
 DEFAULT_IMAGE = "logos-data-sandbox:latest"
 FEATURES = "features.parquet"
@@ -112,8 +115,38 @@ def client_and_options(app_state) -> tuple[Any, Any] | None:
     except Exception:  # no docker package, no daemon or no image: no sandbox
         return None
     return DockerSandboxClient(engine), DockerSandboxClientOptions(
-        image=image(), network_mode="none"
+        image=image(), network_mode="none", labels={KIND_LABEL: "data", BOOT_LABEL: BOOT}
     )
+
+
+#: Every data sandbox carries these labels: what it is, and the start of the process that made
+#: it. A turn keeps its sandbox only in that process's memory, so one made by an earlier start
+#: is held by no one.
+KIND_LABEL, BOOT_LABEL = "logos.sandbox", "logos.sandbox.boot"
+BOOT = uuid.uuid4().hex
+
+
+def reap_orphans(engine: Any = None) -> int:
+    """Delete the data sandboxes an earlier start of this process left behind (its turns' memory
+    is gone with it), and return how many. Those of this start are left alone. Without Docker,
+    nothing to do."""
+    try:
+        import docker
+
+        engine = engine or docker.from_env()
+        found = engine.containers.list(all=True, filters={"label": f"{KIND_LABEL}=data"})
+    except Exception:  # no docker package or no daemon: no sandbox to reap
+        return 0
+    reaped = 0
+    for container in found:
+        if (container.labels or {}).get(BOOT_LABEL) == BOOT:
+            continue
+        try:
+            container.remove(force=True)
+            reaped += 1
+        except Exception as exc:  # noqa: BLE001 - one that will not go must not stop the rest
+            logger.warning("sandbox reap failed: %s", type(exc).__name__)
+    return reaped
 
 
 def _csv(frame) -> bytes:

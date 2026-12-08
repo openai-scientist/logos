@@ -131,33 +131,51 @@ GOALS: dict[str, str] = {
     "verify": "Rebuild the clean version, verify it and have it critiqued independently.",
     "handoff": "Hand the clean version, its constraints and its limits to the next stage.",
 }
-#: What code checks before a phase is done: (key, condition), every one must hold.
+#: What each phase must show before it is done: (key, criterion). Code reads each from the record
+#: as a state (``CRITERION_STATES``) with its reason and evidence; a criterion is met when it
+#: passes or does not apply. No criterion counts actions: no finding after the checks, no step
+#: when nothing needs one, no pattern when none holds, no outcome when the study has none are
+#: each a result, not a gap.
 EXITS: dict[str, tuple[tuple[str, str], ...]] = {
     "choose": (("data_version", "a data version is chosen"),),
-    "intake": (("seal_decided", "the seal is decided (rows sealed, or no seal by choice)"),),
+    "intake": (
+        ("layer_read", "the table is read as typed values that rebuild the file"),
+        ("seal_decided", "the rows kept for confirmation are decided, when the aim needs them"),
+    ),
     "understand": (
-        ("columns_read", "the columns of the data version are read"),
+        ("columns_read", "every column has a meaning, quoted from a source where there is one"),
+        ("unit_settled", "what one row is, is settled"),
+        ("context_settled", "where the data came from and what it covers is settled"),
         ("outcome_decided", "the outcome is named, or the data is declared to have none yet"),
     ),
-    "survey": (("findings", "the checks ran and gave findings"),),
-    "diagnose": (("classified", "every problem finding is classified, none left unknown"),),
+    "survey": (
+        ("checks_ran", "the checks ran over the table"),
+        ("coverage", "every kind of error was checked or does not apply"),
+    ),
+    "diagnose": (("classified", "every problem finding is classified with its evidence"),),
     "treat": (
-        ("steps", "the cleaning steps are proposed"),
-        ("none_pending", "no step waits for a decision"),
+        ("decided", "every error and every code among the values has a decision"),
+        ("none_pending", "no step waits for the researcher"),
     ),
     "explore": (
-        (
-            "explored",
-            "the outcome was looked at after a prediction, or with no outcome a pattern was "
-            "recorded from a run",
-        ),
+        ("explored", "the data was explored with methods checked against chance"),
+        ("outcome_looked", "the outcome was looked at after a prediction"),
+        ("patterns_checked", "every pattern rests on a run checked against chance or corrected"),
     ),
     "verify": (
         ("verified_clean", "a clean version passed the verification"),
-        ("critique", "the independent critique is done, or no independent model is set"),
+        ("critique", "the independent critique is done"),
     ),
-    "handoff": (("published", "a version made from this recipe is published"),),
+    "handoff": (
+        ("published", "a version made from this recipe is published"),
+        ("timing_answered", "every column has an answer on when it is known"),
+    ),
 }
+#: A criterion's state: met, checked and not met, not enough evidence to say, or not for this
+#: study. ``unknown`` never becomes ``pass``; ``na`` always says why.
+CRITERION_STATES = ("pass", "fail", "unknown", "na")
+#: The criteria whose failure is an error of integrity: the phase cannot be done with it.
+INTEGRITY = ("layer_read", "verified_clean")
 #: The kind of the limitation an exit condition not met at a move forward becomes.
 PHASE_EXIT = "phase_exit_unmet"
 #: The phase a new Workspace starts in, and the one it is in once it has a data version.
@@ -966,17 +984,33 @@ def current_phase(record: Any, *, has_data: bool = True) -> str:
     return WITH_DATA if has_data else FIRST
 
 
+def _criterion(state: str, why: str, **evidence: Any) -> dict[str, Any]:
+    return {"state": state, "why": why, "evidence": {k: v for k, v in evidence.items() if v}}
+
+
 def _rows(
     cleaning: Cleaning, published: bool, critique: str | None
-) -> dict[str, tuple[dict[str, bool], bool, dict[str, Any]]]:
-    """Each phase's exit conditions (key -> holds), whether it started, and its counts."""
+) -> dict[str, tuple[dict[str, dict[str, Any]], bool, dict[str, Any]]]:
+    """Each phase's criteria (key -> state, reason, evidence), whether it started, and its
+    counts. Every state is read from the record."""
+    from logos_data.context import context_of
+    from logos_data.coverage import unchecked
+    from logos_data.dictionary import meanings, roles_of
+    from logos_data.findings import CODE_KINDS
+    from logos_data.objects import Run
+
     record = cleaning.record
+    version_id = cleaning.version.id
     findings: list[Finding] = cleaning.findings()
-    problems = [f for f in findings if f.kind not in ("clear", "skipped") and not f.reads_outcome]
-    unknown = [f for f in problems if f.status == "unknown"]
+    reference = ("clear", "skipped", "leakage_reference", "noise_reference", "outcome_profile")
+    problems = [
+        f for f in findings
+        if f.kind not in reference and not f.reads_outcome and f.status != "rejected"
+    ]  # fmt: skip
+    unclassified = [f for f in problems if f.status == "unknown" and not f.reason]
     steps: list[Step] = cleaning.steps()
     pending = [s for s in steps if s.state == "proposed"]
-    columns = [c for c in record.items(Column) if cleaning.version.id in c.based_on]
+    columns = [c for c in record.items(Column) if version_id in c.based_on]
     clean_ids = {x.id for x in cleaning.versions()}
     verifications: list[Verification] = [
         v
@@ -986,33 +1020,218 @@ def _rows(
     predictions = record.count(Prediction)
     outcome_looks = [k for k in record.items(Look) if k.check.startswith("eda_")]  # type: ignore[attr-defined]
     patterns = list(record.items(Pattern))
+    runs = {r.id: r for r in record.items(Run)}
+    mined = [r for r in runs.values() if str(getattr(r, "image", "")).startswith("logos_data")]
     views_made = [v for v in record.items(PurposeView) if v.clean_version in clean_ids]  # type: ignore[attr-defined]
     given = answers(cleaning)
     open_questions = [q for q in timing_questions(cleaning) if q["answer"] is None]
     covered = any(True for _ in record.items(Coverage))
     sealed = cleaning.seal is not None
-    return {
-        "choose": ({"data_version": True}, True, {"data_version": cleaning.version.id}),
-        "intake": ({"seal_decided": sealed}, True, {"sealed": sealed}),
+    no_outcome = cleaning.declared() and cleaning.outcome is None
+    names = [str(c) for c in cleaning.frame.columns if c not in cleaning.protected]
+
+    meant = {m.column: m for m in meanings(cleaning)}
+    blank = [c for c in names if c not in meant]
+    sourced = sum(1 for m in meant.values() if m.sourced)
+    roles = roles_of(record, version_id)
+    unit = [c for c, r in roles.items() if r == "unit"]
+    one_row = one_row_per_case(record, version_id)
+    context = context_of(record)
+
+    ran = any(f.source == "library" for f in findings)
+    gaps = unchecked(cleaning.coverage(keep=False)) if ran else []
+
+    decided_steps = [s for s in steps if s.state in ("approved", "rejected")]
+    answered = {f for s in decided_steps for f in s.findings}
+    treated = {c for s in decided_steps for c in s.columns}
+    errors = [f for f in problems if f.status == "error" and f.id not in answered]
+    codes = [
+        f for f in problems
+        if f.kind in CODE_KINDS and f.id not in answered and not set(f.columns[:1]) & treated
+    ]  # fmt: skip
+    errors = [f for f in errors if f not in codes]
+    unchecked_patterns = [
+        p for p in patterns
+        if not p.correction and "tests" not in (getattr(runs.get(p.run), "output", None) or {})
+    ]  # fmt: skip
+    clean_verified = any(v.clean for v in verifications)
+
+    rows: dict[str, tuple[dict[str, dict[str, Any]], bool, dict[str, Any]]] = {
+        "choose": (
+            {"data_version": _criterion("pass", "chosen", version=version_id)},
+            True,
+            {"data_version": version_id},
+        ),
+        "intake": (
+            {
+                "layer_read": _criterion(
+                    "pass" if cleaning.version.tier1_sha256 else "fail",
+                    "layer 1 rebuilds the file"
+                    if cleaning.version.tier1_sha256
+                    else "no typed layer was recorded",
+                    tier1_sha256=cleaning.version.tier1_sha256,
+                ),
+                "seal_decided": (
+                    _criterion("pass", "rows are sealed", seal=cleaning.seal.id)
+                    if sealed
+                    else _criterion("na", "no outcome: nothing to keep aside")
+                    if no_outcome
+                    else _criterion("unknown", "no seal yet: every claim stays exploratory")
+                ),
+            },
+            True,
+            {"sealed": sealed},
+        ),
         "understand": (
-            {"columns_read": bool(columns), "outcome_decided": cleaning.declared()},
+            {
+                "columns_read": (
+                    _criterion(
+                        "pass",
+                        f"{sourced} of {len(meant)} meanings quote a source",
+                        columns=len(names),
+                        sourced=sourced,
+                    )
+                    if columns and not blank
+                    else _criterion(
+                        "unknown", f"{len(blank)} columns have no meaning yet", columns=blank[:20]
+                    )
+                ),  # fmt: skip
+                "unit_settled": (
+                    _criterion("pass", "the unit is a column", columns=unit)
+                    if unit
+                    else _criterion("pass", "each row is one case")
+                    if one_row
+                    else _criterion("unknown", "what one row is, is not settled")
+                ),
+                "context_settled": (
+                    _criterion("pass", "the data context is settled", context=context.id)
+                    if context is not None
+                    else _criterion("unknown", "no data context yet")
+                ),
+                "outcome_decided": (
+                    _criterion("pass", f"the outcome is {cleaning.outcome}")
+                    if cleaning.outcome is not None
+                    else _criterion("pass", "declared: no outcome yet")
+                    if no_outcome
+                    else _criterion("unknown", "the aim is not settled")
+                ),
+            },
             bool(columns),
             {"columns": len(columns), "outcome": cleaning.outcome},
         ),
-        "survey": ({"findings": bool(findings)}, bool(columns), {"findings": len(findings)}),
+        "survey": (
+            {
+                "checks_ran": (
+                    _criterion(
+                        "pass",
+                        f"the checks ran: {len(problems)} problems found",
+                        problems=len(problems),
+                    )
+                    if ran
+                    else _criterion("fail", "the checks did not run")
+                ),  # fmt: skip
+                "coverage": (
+                    _criterion("pass", "every kind of error was checked or does not apply")
+                    if ran and not gaps
+                    else _criterion(
+                        "unknown",
+                        f"{len(gaps)} kinds of error not checked",
+                        kinds=[e["kind"] for e in gaps],
+                    )
+                    if ran
+                    else _criterion("unknown", "the checks did not run")
+                ),  # fmt: skip
+            },
+            bool(columns),
+            {"findings": len(findings)},
+        ),
         "diagnose": (
-            {"classified": bool(findings) and not unknown},
+            {
+                "classified": (
+                    _criterion(
+                        "pass", f"{len(problems)} problems classified", problems=len(problems)
+                    )
+                    if ran and not unclassified
+                    else _criterion(
+                        "unknown",
+                        f"{len(unclassified)} problems not classified",
+                        findings=[f.id for f in unclassified[:20]],
+                    )
+                    if ran
+                    else _criterion("unknown", "the checks did not run")
+                ),  # fmt: skip
+            },
             bool(findings),
-            {"problems": len(problems), "unclassified": len(unknown), "coverage_card": covered},
+            {
+                "problems": len(problems),
+                "unclassified": len(unclassified),
+                "coverage_card": covered,
+            },
         ),
         "treat": (
-            {"steps": bool(steps), "none_pending": not pending},
+            {
+                "decided": (
+                    _criterion(
+                        "pass",
+                        f"{len(decided_steps)} steps decided; nothing else needs one",
+                        steps=len(decided_steps),
+                    )
+                    if ran and not errors and not codes
+                    else _criterion(
+                        "unknown",
+                        f"{len(errors)} errors and {len(codes)} codes among the values have no "
+                        "decision",
+                        findings=[f.id for f in (errors + codes)[:20]],
+                    )
+                ),  # fmt: skip
+                "none_pending": (
+                    _criterion("pass", "no step waits")
+                    if not pending
+                    else _criterion(
+                        "unknown",
+                        f"{len(pending)} steps wait for the researcher",
+                        steps=[s.id for s in pending],
+                    )
+                ),  # fmt: skip
+            },
             bool(steps),
             {"steps": len(steps), "pending": len(pending), "clean_versions": len(clean_ids)},
         ),
         "explore": (
-            {"explored": bool(outcome_looks) if cleaning.outcome else bool(patterns)},
-            bool(predictions or outcome_looks or patterns),
+            {
+                "explored": (
+                    _criterion(
+                        "pass",
+                        "explored",
+                        runs=len(mined),
+                        patterns=len(patterns),
+                        outcome_looks=len(outcome_looks),
+                    )
+                    if mined or patterns or outcome_looks
+                    else _criterion("unknown", "no exploration recorded")
+                ),  # fmt: skip
+                "outcome_looked": (
+                    _criterion("na", "the data has no outcome")
+                    if cleaning.outcome is None
+                    else _criterion(
+                        "pass", "looked after a prediction", outcome_looks=len(outcome_looks)
+                    )
+                    if outcome_looks
+                    else _criterion("unknown", "the outcome was not looked at")
+                ),  # fmt: skip
+                "patterns_checked": (
+                    _criterion("na", "no pattern recorded")
+                    if not patterns
+                    else _criterion("pass", f"{len(patterns)} patterns checked")
+                    if not unchecked_patterns
+                    else _criterion(
+                        "unknown",
+                        f"{len(unchecked_patterns)} patterns not checked against chance",
+                        patterns=[p.id for p in unchecked_patterns],
+                    )
+                ),  # fmt: skip
+            },
+            bool(predictions or outcome_looks or patterns or mined),
             {
                 "predictions": predictions,
                 "outcome_looks": len(outcome_looks),
@@ -1021,14 +1240,45 @@ def _rows(
         ),
         "verify": (
             {
-                "verified_clean": any(v.clean for v in verifications),
-                "critique": critique in CRITIQUE_DONE,
+                "verified_clean": (
+                    _criterion("pass", "a clean version passed")
+                    if clean_verified
+                    else _criterion(
+                        "fail",
+                        "the verification found the clean version unclean",
+                        verifications=len(verifications),
+                    )
+                    if verifications
+                    else _criterion("unknown", "no verification yet")
+                ),  # fmt: skip
+                "critique": (
+                    _criterion("pass", "the independent critique is done")
+                    if critique == "done"
+                    else _criterion("unknown", "no independent model: not critiqued independently")
+                    if critique == "not_independent"
+                    else _criterion("unknown", f"the critique is {critique or 'not run'}")
+                ),
             },
             bool(verifications) or critique is not None,
             {"verifications": len(verifications), "critique": critique},
         ),
         "handoff": (
-            {"published": published},
+            {
+                "published": (
+                    _criterion("pass", "published")
+                    if published
+                    else _criterion("unknown", "not published")
+                ),
+                "timing_answered": (
+                    _criterion("pass", "every column has a timing answer")
+                    if not open_questions
+                    else _criterion(
+                        "unknown",
+                        f"{len(open_questions)} columns without a timing answer",
+                        columns=[q["column"] for q in open_questions if q.get("column")][:20],
+                    )
+                ),  # fmt: skip
+            },
             published or bool(views_made or given),
             {
                 "views": len(views_made),
@@ -1038,6 +1288,17 @@ def _rows(
             },
         ),
     }
+    return rows
+
+
+def _decision(criteria: dict[str, dict[str, Any]]) -> str:
+    """``complete``: every criterion met; ``blocked``: an integrity criterion failed;
+    ``open``: some not met (moving on carries each as a limitation)."""
+    if all(c["state"] in ("pass", "na") for c in criteria.values()):
+        return "complete"
+    if any(c["state"] == "fail" and k in INTEGRITY for k, c in criteria.items()):
+        return "blocked"
+    return "open"
 
 
 def progress(
@@ -1057,36 +1318,52 @@ def progress(
     ``not_independent``, ``running``, ``stale``, None when there is none); the verification is
     done only with a clean verification and a critique in ``CRITIQUE_DONE``."""
     if cleaning is None:
-        rows = {key: ({k: False for k, _ in EXITS[key]}, False, {}) for key, _ in PHASES}
-        rows[FIRST] = ({"data_version": chosen}, True, {})
+        waiting = _criterion("unknown", "no data version is read yet")
+        rows = {key: ({k: waiting for k, _ in EXITS[key]}, False, {}) for key, _ in PHASES}
+        rows[FIRST] = (
+            {"data_version": _criterion("pass", "chosen") if chosen else waiting},
+            True,
+            {},
+        )
         now = WITH_DATA if chosen else FIRST
     else:
         rows = _rows(cleaning, published, critique)
         now = current_phase(cleaning.record)
     out = []
     for number, (key, name) in enumerate(PHASES):
-        met, started, counts = rows[key]
-        done = all(met.values())
+        criteria, started, counts = rows[key]
+        decision = _decision(criteria)
         out.append(
             {
                 "phase": number,
                 "key": key,
                 "name": name,
                 "goal": GOALS[key],
-                "state": _state(done, started or key == now),
+                "state": _state(decision == "complete", started or key == now),
                 "current": key == now,
-                "exit": [{"key": k, "text": text, "met": met[k]} for k, text in EXITS[key]],
+                "decision": decision,
+                "exit": [
+                    {
+                        "key": k,
+                        "text": text,
+                        "met": criteria[k]["state"] in ("pass", "na"),
+                        **criteria[k],
+                        "integrity": k in INTEGRITY,
+                    }
+                    for k, text in EXITS[key]
+                ],
                 **counts,
             }
         )
     return out
 
 
-_NOT_COUNTS = {"phase", "key", "name", "goal", "state", "current", "exit"}
+_NOT_COUNTS = {"phase", "key", "name", "goal", "state", "current", "exit", "decision"}
 
 
 def _open(phase: dict[str, Any]) -> list[str]:
-    return [c["text"] for c in phase["exit"] if not c["met"]]
+    """Each criterion not met, with its state and why: what moving on carries as a limitation."""
+    return [f"{c['text']} ({c['state']}: {c['why']})" for c in phase["exit"] if not c["met"]]
 
 
 def phase_change(
