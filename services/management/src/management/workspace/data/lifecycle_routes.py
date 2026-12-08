@@ -17,7 +17,7 @@ from fastapi import APIRouter, Depends, Request, Response
 from fastapi.concurrency import run_in_threadpool
 from logos_data import compare as compare_core
 from logos_data import notebook, review_pack
-from logos_data.objects import Constraint, Finding
+from logos_data.objects import Finding
 from logos_data.params import Params
 from pydantic import BaseModel, Field
 from sqlalchemy import select
@@ -95,7 +95,12 @@ class RevisionItem(BaseModel):
     number: int = Field(description="The revision: the object's version.")
     opened_from_version_id: str
     purpose: str
-    outcome: str | None
+    outcome: str | None = Field(description="The outcome declared when it was opened.")
+    outcomes: list[str] = Field(
+        default_factory=list,
+        description="Every column declared an outcome in the Workspace, `outcome` first: no step "
+        "sees one. Not in the event stream's `payload.data`.",
+    )
     steps: list[StepItem]
     output_sha256: str | None = Field(
         description="Hash of the revision's table; null until it could be computed."
@@ -189,21 +194,19 @@ class Lineage(BaseModel):
 
 async def _outcomes(db: AsyncSession, revision: lifecycle.Revision) -> list[str]:
     """Every column declared an outcome in the Workspace, the revision's outcome first."""
-    declared = [
-        c.columns[0]
-        for c in await lifecycle.core_items(db, revision.workspace_id)
-        if isinstance(c, Constraint) and c.kind == "outcome" and c.columns
-    ]
-    return [o for o in dict.fromkeys([revision.outcome, *declared]) if o]
+    return await lifecycle.outcomes(
+        db, revision.workspace_id, revision.opened_from_version_id, revision.outcome
+    )
 
 
-def _revision_item(revision: lifecycle.Revision) -> RevisionItem:
+def _revision_item(revision: lifecycle.Revision, outcomes: list[str]) -> RevisionItem:
     return RevisionItem(
         object_id=revision.object_id,
         number=revision.number,
         opened_from_version_id=str(revision.opened_from_version_id),
         purpose=revision.purpose,
         outcome=revision.outcome,
+        outcomes=outcomes,
         steps=[StepItem(**step) for step in revision.steps],
         output_sha256=revision.output_sha256,
     )
@@ -250,7 +253,7 @@ async def _changed(
         raise refusal(error) from error
     async with study_reads(request.app.state) as reads:
         made = await lifecycle.latest_revision(reads, await reads.get(Workspace, workspace.id))
-    return _revision_item(made)
+        return _revision_item(made, await _outcomes(reads, made))
 
 
 @router.post(
@@ -283,7 +286,8 @@ async def open_workspace(
     if await lifecycle.recipe_id(db, workspace.id) is not None:
         raise APIError(409, "WORKSPACE_ALREADY_OPENED", "This Workspace is already open")
     warnings = lifecycle.warnings_for(version, await lifecycle.replacement(db, version))
-    output = await lifecycle.revision_output(request.app.state, db, version.id, [], body.outcome)
+    outcomes = await lifecycle.outcomes(db, workspace.id, version.id, body.outcome)
+    output = await lifecycle.revision_output(request.app.state, db, version.id, [], outcomes)
     await db.commit()
     async with study_writes(request.app.state, workspace.id) as writes:
         workspace = await writes.get(Workspace, workspace.id)
@@ -309,7 +313,7 @@ async def open_workspace(
         )
     return ok(
         OpenedWorkspace(
-            revision=_revision_item(made),
+            revision=_revision_item(made, outcomes),
             claim_level="exploratory",
             seal_suggestion=lifecycle.seal_suggestion(body.purpose),
             warnings=warnings,

@@ -339,7 +339,11 @@ async def test_each_change_of_a_step_is_a_new_revision_and_revisions_outlive_the
     # each revision is a version of one recipe object; an older one reads back as it was made
     rows = await _revisions(harness, ws)
     assert [r.version for r in rows] == [1, 2, 3, 4]
-    assert _as_made(rows[1]) == two and _as_made(rows[2]) == three
+    # the answer adds the outcomes the Study Record holds (none declared here) to the revision
+    assert two["outcomes"] == three["outcomes"] == []
+    unsaid = ("outcomes",)
+    assert _as_made(rows[1]) == {k: v for k, v in two.items() if k not in unsaid}
+    assert _as_made(rows[2]) == {k: v for k, v in three.items() if k not in unsaid}
     assert rows[1].payload["data"]["steps"][0]["state"] == "proposed"
     superseded = [r for r in await records(harness, ws["id"]) if r.kind == "object.superseded"]
     assert sorted(r.version for r in superseded) == [1, 2, 3]

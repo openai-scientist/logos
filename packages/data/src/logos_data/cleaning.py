@@ -276,7 +276,7 @@ class Cleaning:
         return frame.loc[frame.index.isin(kept)]
 
     def tier2(self, version: CleanVersion) -> pd.DataFrame:
-        hidden = [o for o in [version.outcome, *self.protected] if o is not None]
+        hidden = [*version.outcome_columns(), *self.protected]
         return apply_recipe(self.frame, version.recipe, hidden)
 
     # ---- findings --------------------------------------------------------------------------
@@ -609,6 +609,7 @@ class Cleaning:
             tier2_sha256=frame_sha256(clean),
             number=1 + sum(1 for v in known if v.dataset_version == self.version.id),  # type: ignore[attr-defined]
             outcome=self.outcome,
+            outcomes=self.protected,
             rows=len(clean),
             columns=clean.shape[1],
             based_on=[self.version.id],

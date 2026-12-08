@@ -351,8 +351,17 @@ class CleanVersion(Stored):
     number: int
     branch: str = "main"
     outcome: str | None = None
+    #: Every column declared an outcome when it was made, ``outcome`` first: no step saw one.
+    outcomes: list[str] = []
     rows: int
     columns: int
+
+    def outcome_columns(self) -> list[str]:
+        """The columns its steps were kept from; a version recorded before ``outcomes`` was
+        kept from its one ``outcome``."""
+        if self.outcomes:
+            return list(self.outcomes)
+        return [] if self.outcome is None else [self.outcome]
 
     def model_post_init(self, _context: Any) -> None:
         if not self.id:

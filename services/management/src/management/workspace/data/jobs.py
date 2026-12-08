@@ -134,18 +134,35 @@ class DataJobs:
                         )
                     except ParentUnreadable:
                         record.parent_table = None
+        before = self._outcomes(record, latest)
         run_code = code.runner(app_state, asyncio.get_running_loop())
         result = await asyncio.to_thread(_within, run_code, work, record)
         output = None
-        changed = latest is not None and record.change is not None
+        hidden = self._outcomes(record, latest)
+        changed = latest is not None and (record.change is not None or hidden != before)
         if not changed and not record.new_lines():
             # a read: nothing to write, so no write is opened
             return result
         if changed:
-            async with study_reads(app_state, workspace_id) as db:
-                output = await lifecycle.revision_output(
-                    app_state, db, latest.opened_from_version_id, record.steps, latest.outcome
-                )
+            try:
+                # a step written as code runs again in the sandbox when the table it gets is
+                # new (an outcome declared since it ran)
+                with code_runner(run_code):
+                    async with study_reads(app_state, workspace_id) as db:
+                        output = await lifecycle.revision_output(
+                            app_state, db, latest.opened_from_version_id, record.steps, hidden
+                        )
+            except StepRefused:
+                if record.change is not None:
+                    raise
+                output = None  # the declaration stands; the table is computed on publishing
+            if record.change is None:
+                # an outcome declared: the steps are kept from it, so the table may differ
+                if output == latest.output_sha256:
+                    changed = False
+                else:
+                    new = [o for o in hidden if o not in before]
+                    record.change = "khai outcome " + ", ".join(new)
         async with study_writes(app_state, workspace_id) as db:
             workspace = await db.get(Workspace, workspace_id)
             await flush(db, workspace, record, actor)
@@ -156,6 +173,14 @@ class DataJobs:
                 await lifecycle.commit_revision(db, workspace, latest, made, actor, record.change)
             await written(db, app_state, workspace_id, record)
         return result
+
+    @staticmethod
+    def _outcomes(record: WorkspaceRecord, latest: lifecycle.Revision | None) -> list[str]:
+        """Every outcome the revision's steps are kept from, as the record holds it now."""
+        if latest is None:
+            return []
+        items = list(record.items())
+        return lifecycle.outcomes_of(items, latest.opened_from_version_id, latest.outcome)
 
     async def submit(
         self, app_state, workspace_id: UUID, kind: str, work: Work, actor: Actor
