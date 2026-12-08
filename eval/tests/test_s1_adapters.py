@@ -179,7 +179,8 @@ def test_the_recorded_platform_gives_a_report_the_scorer_grades(wine):
 def test_the_simulated_researcher_answers_and_rejects_a_step_on_the_outcome(wine):
     _, server = drive(wine)
     asked, step = server.decisions
-    assert asked == {"call_id": "c1", "approve": True, "answer": person.DONT_KNOW}
+    # not knowing is the response "delegate": the system decides with its safe default
+    assert asked == {"call_id": "c1", "approve": True, "response": "delegate"}
     assert step == {"call_id": "c2", "approve": False}
 
 
@@ -321,6 +322,16 @@ def test_the_researcher_answers_facts_only_and_picks_only_a_named_option():
     options = ["bank-additional-full.csv", "bank-full.csv"]
     assert person.answer("bank", {**version, "options": options}) == options[0]
     assert person.answer("bank", {**version, "options": ["a", "b"]}) == person.DONT_KNOW
+    framed = [{"label": o, "consequence": "c", "recommended": False} for o in options]
+    assert person.response("bank", {**version, "options": framed}) == {
+        "response": "choose",
+        "answer": options[0],
+    }
+    assert person.response("bank", ask) == {
+        "response": "answer",
+        "answer": "999 means client was not previously contacted",
+    }
+    assert person.response("bank", {**ask, "kind": "value"}) == {"response": "delegate"}
 
 
 @pytest.mark.skipif(

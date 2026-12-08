@@ -31,10 +31,11 @@ from management.datasets.models import Dataset, DatasetVersion
 from management.datasets.schemas import DatasetVersionItem
 from management.datasets.service import require_dataset_reader, version_item
 from management.db.session import get_db
+from management.workspace import objects
 from management.workspace.data import dossier, lifecycle, service
 from management.workspace.data.routes import _data_workspace, _run
-from management.workspace.models import Workspace
-from management.workspace.record import study_writes
+from management.workspace.models import AgentSession, Workspace
+from management.workspace.record import append_record, study_reads, study_writes
 
 #: Mounted under the Workspace router's ``/projects``.
 router = APIRouter(prefix="/{project_id}", tags=["dataset lifecycle"])
@@ -111,6 +112,28 @@ class StepAdd(BaseModel):
 
 class StepApproval(BaseModel):
     reason: str | None = Field(default=None, max_length=4000)
+
+
+class StepUndo(BaseModel):
+    reason: str = Field(min_length=1, max_length=4000)
+
+
+class Undone(BaseModel):
+    revision: RevisionItem
+    removed: list[str] = Field(
+        description="The steps taken out: the undone one first, then the later steps that "
+        "depended on it."
+    )
+    dependents: list[str] = Field(description="The later steps taken out with it.")
+
+
+class Publication(BaseModel):
+    restatement: str | None = Field(
+        default=None,
+        max_length=8000,
+        description="In the researcher's own words: what this version did and what limits it "
+        "still has. Required when the Workspace works in guided mode.",
+    )
 
 
 class PublishPreview(BaseModel):
@@ -333,6 +356,73 @@ async def remove_step(
 
 
 @router.post(
+    "/workspaces/{workspace_id}/data/revisions/{number}/steps/{step_id}/undo",
+    response_model=ApiResponse[Undone],
+    summary="Undo a step: the next revision without it and the steps that depend on it",
+    responses={**REFUSALS, 409: {"model": ErrorResponse, "description": "Not the latest"}},
+)
+async def undo_step(
+    project_id: UUID,
+    workspace_id: UUID,
+    number: int,
+    step_id: str,
+    body: StepUndo,
+    request: Request,
+    principal: Principal = Depends(require_active_csrf),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[Undone]:
+    """The Working Revision is where steps live: undoing one commits a new revision without it
+    and without the later steps that depend on it (listed in `dependents`); no revision is
+    deleted, and what was built on the revision before goes stale. The Study Record says who
+    undid it, when and why."""
+    workspace = await _data_workspace(db, principal, project_id, workspace_id, write=True)
+    previous = await _latest(db, workspace, number)
+    steps, removed = lifecycle.step_undone(previous, step_id)
+    made = await _next_revision(
+        request, db, workspace, previous, steps, principal, f"hoàn tác bước {step_id}"
+    )
+    async with study_writes(request.app.state) as writes:
+        await append_record(
+            writes,
+            workspace.id,
+            kind=lifecycle.UNDONE,
+            payload={
+                "summary": f"Hoàn tác bước {step_id}"
+                + (f" và {len(removed) - 1} bước phụ thuộc" if len(removed) > 1 else "")
+                + f": {body.reason}",
+                "step_id": step_id,
+                "removed": removed,
+                "dependents": removed[1:],
+                "reason": body.reason,
+                "from_revision": previous.number,
+                "revision": made.number,
+            },
+            actor_kind="user",
+            actor_user_id=principal.user.id,
+            refs=[
+                objects.ref(lifecycle.RECIPE, previous.object_id, previous.number),
+                objects.ref(lifecycle.RECIPE, made.object_id, made.number),
+            ],
+        )
+    return ok(
+        Undone(revision=_revision_item(made), removed=removed, dependents=removed[1:]),
+        "Step undone",
+    )
+
+
+async def guided(app_state, workspace_id: UUID) -> bool:
+    """Whether the Workspace works in guided mode: the mode of its latest agent session."""
+    async with study_reads(app_state) as db:
+        mode = await db.scalar(
+            select(AgentSession.mode)
+            .where(AgentSession.workspace_id == workspace_id)
+            .order_by(AgentSession.created_at.desc())
+            .limit(1)
+        )
+    return mode == "guided"
+
+
+@router.post(
     "/workspaces/{workspace_id}/data/revisions/{number}/steps/{step_id}/approve",
     response_model=ApiResponse[RevisionItem],
     summary="Approve a step: the next revision",
@@ -447,14 +537,27 @@ async def publish_revision(
     workspace_id: UUID,
     number: int,
     request: Request,
+    body: Publication | None = None,
     principal: Principal = Depends(require_active_csrf),
     db: AsyncSession = Depends(get_db, scope="function"),
 ):
-    """The Platform reads the parent again, applies the recipe in a new process and lists the
+    """In guided mode the researcher first says in their own words what this version did and
+    what limits it still has (`restatement`, 422 `RESTATEMENT_REQUIRED` without it; optional in
+    the other modes, never graded); it goes into the Study Record for the instructor.
+    The Platform reads the parent again, applies the recipe in a new process and lists the
     integrity errors: any of them refuses the publication (409). Without one: a `published`
     version with its direct parent, recipe, `output_sha256`, frozen table and quality label; the
     older published versions of the same line become `superseded` and the Workspaces on them are
     told their input is stale."""
+    restatement = ((body.restatement if body else None) or "").strip()
+    await _data_workspace(db, principal, project_id, workspace_id, write=True)
+    if not restatement and await guided(request.app.state, workspace_id):
+        raise APIError(
+            422,
+            "RESTATEMENT_REQUIRED",
+            "In guided mode, say in your own words what this version did and what limits it "
+            "still has before publishing it",
+        )
     workspace, revision, assessment, _ = await _assessed(
         request, db, principal, project_id, workspace_id, number, rebuild=True
     )
@@ -481,6 +584,22 @@ async def publish_revision(
             principal.user.id,
             getattr(request.state, "request_id", None),
         )
+        if restatement:
+            await append_record(
+                writes,
+                workspace.id,
+                kind="publish.restatement",
+                payload={
+                    "summary": "Bạn nói lại bằng lời mình bản này đã làm gì và còn giới hạn gì.",
+                    "text": restatement,
+                    "revision": revision.number,
+                    "version_id": str(version.id),
+                    "for_instructor": True,
+                },
+                actor_kind="user",
+                actor_user_id=principal.user.id,
+                refs=[objects.ref("dataset_version", str(version.id), None)],
+            )
     return ok(version_item(version), "Version published")
 
 

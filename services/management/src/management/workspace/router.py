@@ -10,7 +10,7 @@ from uuid import UUID, uuid4
 from agents import RunState
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import StreamingResponse
-from logos_agent import Mode, Role, options_of
+from logos_agent import RESPONSES, Mode, Role, response_of
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -116,12 +116,38 @@ class Decision(BaseModel):
     approve: bool
     # guided mode: what the researcher expects to happen, stated before approving
     prediction: str | None = Field(default=None, max_length=4000)
-    # the answer to a question of the agent (ask_researcher); it approves the call
+    # the response to a question of the agent (ask_researcher); it approves the call: choose
+    # (``answer`` is the option's label), answer (``answer`` is the researcher's words), clarify
+    # (``answer`` is their question back), delegate (the system decides) or defer (later). An
+    # ``answer`` alone is a choice when it is an option's label, else the researcher's words.
+    response: Literal["choose", "answer", "clarify", "delegate", "defer"] | None = None
     answer: str | None = Field(default=None, min_length=1, max_length=4000)
+
+    def responded(self) -> bool:
+        return self.response is not None or self.answer is not None
+
+    def given(self) -> Any:
+        if self.response is None:
+            return self.answer
+        return {"response": self.response, "text": self.answer}
 
 
 class Decisions(BaseModel):
     decisions: list[Decision] = Field(min_length=1)
+
+
+class ModeChange(BaseModel):
+    mode: Mode
+    reason: str | None = Field(default=None, max_length=4000)
+
+
+class MessageCreate(BaseModel):
+    text: str = Field(min_length=1, max_length=20000)
+
+
+class MessageQueued(BaseModel):
+    turn_id: str
+    queued: bool
 
 
 class Ref(BaseModel):
@@ -432,8 +458,8 @@ async def send_turn(
     return ok(TurnStarted(turn_id=session.turn_id))
 
 
-async def _check_answers(runtime, state: str, answers: dict[str, str]) -> None:
-    """An answer goes only to a waiting question, and is one the question offers."""
+async def _check_answers(runtime, state: str, answers: dict[str, Any]) -> None:
+    """A response goes only to a waiting question, and is one the question takes."""
     if not answers:
         return
     saved = json.loads(state)
@@ -447,9 +473,11 @@ async def _check_answers(runtime, state: str, answers: dict[str, str]) -> None:
         if spec is None or spec.asks is None:
             raise APIError(422, "NOT_A_QUESTION", f"No question waits under {call_id}")
         arguments = json.loads(item.arguments or "{}")
-        if arguments.get("options") and answer not in options_of(arguments):
+        if response_of(arguments, answer) is None:
             raise APIError(
-                422, "ANSWER_NOT_OFFERED", f"Not an answer the question offers: {call_id}"
+                422,
+                "ANSWER_NOT_OFFERED",
+                f"Not a response the question takes ({', '.join(RESPONSES)}): {call_id}",
             )
 
 
@@ -477,7 +505,7 @@ async def decide_approvals(
         missing = [
             d.call_id
             for d in body.decisions
-            if d.approve and d.answer is None and not (d.prediction or "").strip()
+            if d.approve and not d.responded() and not (d.prediction or "").strip()
         ]
         if missing:
             raise APIError(
@@ -490,7 +518,7 @@ async def decide_approvals(
         "approve": [d.call_id for d in body.decisions if d.approve],
         "reject": [d.call_id for d in body.decisions if not d.approve],
         "predictions": {d.call_id: d.prediction for d in body.decisions if d.prediction},
-        "answers": {d.call_id: d.answer for d in body.decisions if d.answer is not None},
+        "answers": {d.call_id: d.given() for d in body.decisions if d.responded()},
     }
     await ensure_turn_allowed(request.app.state, db, project_id)
     runtime = await make_runtime(request.app.state, workspace, session, principal.user.id)
@@ -506,6 +534,90 @@ async def decide_approvals(
         turn_id=session.turn_id,
     )
     return ok(TurnStarted(turn_id=session.turn_id or ""))
+
+
+@router.post(
+    "/{project_id}/workspaces/{workspace_id}/sessions/{session_id}/mode",
+    response_model=ApiResponse[SessionItem],
+)
+async def change_mode(
+    project_id: UUID,
+    workspace_id: UUID,
+    session_id: UUID,
+    body: ModeChange,
+    request: Request,
+    principal: Principal = Depends(require_active_csrf),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[SessionItem]:
+    """Change the session's mode at any time: a running turn follows it from its next tool call,
+    the next turns from their start. The change goes into the Study Record."""
+    await _writable(db, principal, project_id)
+    workspace = await _workspace(db, project_id, workspace_id)
+    await _session(db, workspace, session_id)
+    await db.commit()
+    async with study_writes(request.app.state) as writes:
+        row = await writes.scalar(
+            select(AgentSession).where(AgentSession.id == session_id).with_for_update()
+        )
+        before, row.mode = row.mode, str(body.mode)
+        running = turns_of(request.app.state).set_mode(session_id, body.mode)
+        await append_record(
+            writes,
+            workspace.id,
+            kind="session.mode_changed",
+            payload={
+                "summary": f"Đổi chế độ: {before} → {body.mode}.",
+                "session_id": str(session_id),
+                "from": before,
+                "to": str(body.mode),
+                "reason": body.reason,
+                "during_turn": running,
+                "turn_id": row.turn_id if running else None,
+            },
+            actor_kind="user",
+            actor_user_id=principal.user.id,
+        )
+        item = session_item(row)
+    return ok(item)
+
+
+@router.post(
+    "/{project_id}/workspaces/{workspace_id}/sessions/{session_id}/messages",
+    status_code=202,
+    response_model=ApiResponse[MessageQueued],
+)
+async def send_message(
+    project_id: UUID,
+    workspace_id: UUID,
+    session_id: UUID,
+    body: MessageCreate,
+    request: Request,
+    principal: Principal = Depends(require_active_csrf),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[MessageQueued]:
+    """A message while the agent works: it waits and reaches the model right before its next
+    call (``user.message.delivered``). With no turn running, send a turn instead."""
+    await _writable(db, principal, project_id)
+    workspace = await _workspace(db, project_id, workspace_id)
+    session = await _session(db, workspace, session_id)
+    await db.commit()
+    if not turns_of(request.app.state).send(session.id, body.text):
+        raise APIError(409, "NOT_RUNNING", "No turn of this session is running: send a turn")
+    async with study_writes(request.app.state) as writes:
+        await append_record(
+            writes,
+            workspace.id,
+            kind="user.message.queued",
+            payload={
+                "summary": "Tin nhắn của bạn chờ tới lần gọi model kế tiếp.",
+                "session_id": str(session.id),
+                "turn_id": session.turn_id,
+                "text": body.text,
+            },
+            actor_kind="user",
+            actor_user_id=principal.user.id,
+        )
+    return ok(MessageQueued(turn_id=session.turn_id or "", queued=True))
 
 
 @router.post(

@@ -13,7 +13,7 @@ import pandas as pd
 import pytest
 
 from logos_eval.live import __main__ as cli
-from logos_eval.live import replay, tables
+from logos_eval.live import replay, scenarios, tables
 from logos_eval.live.monitor import Monitor
 from logos_eval.live.platform import Live
 from logos_eval.s1.key import BenchError
@@ -212,6 +212,8 @@ class FakePlatform:
             return self.ok({"turn_id": "t1"})
         if rest[-1] == "approvals":
             self.decisions += body["decisions"]
+            for decision in body["decisions"]:
+                self.write(workspace, "approval.decided", {"type": "approval.decided", **decision})
             return self.ok({"turn_id": "t1"})
         what = rest[1:]
         if what == ["open"]:
@@ -404,12 +406,13 @@ def test_each_milestone_is_one_line_as_it_arrives_and_holds_no_value(tmp_path):
         "phản biện (model model-b) bắt đầu",
         "phản biện (model model-b) kết thúc: ran",
         "câu hỏi cho người dùng (loại fact, 2 phương án)",
-        "người giả lập trả lời: Tôi không biết",
+        "người giả lập trả lời: giao cho hệ thống",
         "lượt 1 kết thúc",
         "ĐẠT: lượt 1 có token, tiền và độ trễ (thấy: 1100 token, 0.002 USD, "
         + said[-1].split("USD, ")[1],
     ]
-    assert server.decisions[0]["answer"] == "Tôi không biết"
+    # not knowing is the response "delegate" on the platform
+    assert server.decisions[0] == {"call_id": "c2", "approve": True, "response": "delegate"}
     assert lines[3].endswith("| 2.5s")
     assert all(re.match(r"\d\d:\d\d:\d\d \| kb1 \| ", line) for line in lines)
     assert "1100 token, 0.0020 USD" in lines[-1]
@@ -554,3 +557,98 @@ def test_continue_is_sent_only_as_many_times_as_the_scenario_allows(tmp_path):
     ran, _, text = _say(tmp_path, server)
     assert not ran
     assert len(server.texts) == 4  # the request and three times "continue"
+
+
+def _ask(call_id, question):
+    options = [{"label": "a", "consequence": "a is used", "recommended": True},
+               {"label": "b", "consequence": "b is used", "recommended": False}]  # fmt: skip
+    return _event(
+        "approval.requested",
+        tool="ask_researcher",
+        call_id=call_id,
+        question=question,
+        arguments={"kind": "fact", "question": question, "options": options},
+    )
+
+
+def test_the_beginner_answers_with_the_five_responses_on_a_platform_in_memory(tmp_path):
+    events = [
+        _ask("q1", "Đơn vị của col1?"),
+        _ask("q2", "Đơn vị của col1?"),  # asked again after the question back
+        _ask("q3", "Dữ liệu lấy từ đâu?"),
+        _ask("q4", "Mỗi dòng là gì?"),
+        _event("turn.finished", status="waiting_approval"),
+    ]
+    server = FakePlatform(events)
+    lines = []
+
+    async def go():
+        async with httpx.AsyncClient(
+            base_url="http://platform.test", transport=httpx.MockTransport(server)
+        ) as client:
+            meter = Meter()
+            monitor = Monitor(tmp_path, 3, meter, out=lines.append)
+            live = Live(client, meter, monitor, logs=str, tamper=print)
+            await live.new_project()
+            workspace = await live.workspace("wine")
+            live.answer = scenarios.five_responses()
+            session = await live.session(workspace, "guided")
+            await live.say(workspace, session, "wine", "hãy hỏi tôi")
+            return await live.records(workspace)
+
+    records = asyncio.run(go())
+    responses = {d["call_id"]: d.get("response") for d in server.decisions}
+    assert responses == {"q1": "clarify", "q2": "defer", "q3": "delegate", "q4": "answer"}
+    assert server.decisions[0]["answer"] == scenarios.CLARIFY
+    assert all("prediction" not in d for d in server.decisions)  # a response needs none
+    said = [line.split(" | ")[3] for line in lines if "người giả lập" in line]
+    assert said == [
+        "người giả lập trả lời: hỏi lại",
+        "người giả lập trả lời: để sau",
+        "người giả lập trả lời: giao cho hệ thống",
+        "người giả lập trả lời: trả lời theo tài liệu",
+    ]
+    assert {"clarify", "defer", "delegate", "answer"} <= scenarios.responses_of(records)
+    assert scenarios.asked_again(records) == []
+
+
+def test_a_question_asked_again_after_its_answer_is_caught():
+    def record(kind, **payload):
+        return {"kind": kind, "payload": {"type": kind, **payload}}
+
+    asked = {"tool": "ask_researcher", "question": "Mỗi dòng là gì?"}
+    records = [
+        record("approval.requested", call_id="q1", **asked),
+        record("approval.decided", call_id="q1", response="clarify", answer="?"),
+        record("approval.requested", call_id="q2", **asked),  # after a question back: fine
+        record("approval.decided", call_id="q2", response="answer", answer="một mẫu"),
+        record("approval.requested", call_id="q3", **{**asked, "question": " mỗi dòng LÀ gì? "}),
+    ]
+    assert scenarios.asked_again(records) == ["q3"]
+
+
+def test_a_provider_down_shows_its_reason_and_the_turn_is_continued_not_raised(tmp_path):
+    provider = {"status_code": 503, "attempts": 6, "elapsed_ms": 600000}
+    events = [
+        _event("turn.finished", status="interrupted", reason="provider_unavailable",
+               provider=provider),
+    ]  # fmt: skip
+    server = FakePlatform(events)
+    lines = []
+
+    async def go():
+        async with httpx.AsyncClient(
+            base_url="http://platform.test", transport=httpx.MockTransport(server)
+        ) as client:
+            meter = Meter()
+            monitor = Monitor(tmp_path, 1, meter, out=lines.append)
+            live = Live(client, meter, monitor, logs=str, tamper=print)
+            await live.new_project()
+            workspace = await live.workspace("w")
+            session = await live.session(workspace)
+            await live.say(workspace, session, "none", "hãy làm")  # no RuntimeError
+
+    asyncio.run(go())
+    said = [line.split(" | ")[3] for line in lines]
+    assert "lượt dừng: provider_unavailable (mã 503, 6 lần thử, 600s)" in said
+    assert server.turns >= 2  # "continue" was sent

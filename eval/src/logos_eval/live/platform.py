@@ -84,7 +84,8 @@ class Live(api.Platform):
             if self.answer is not None:
                 self.answer(request, decision)
             guided = self._mode == "guided" and decision.get("approve")
-            if guided and decision.get("answer") is None:
+            answered = decision.get("answer") is not None or decision.get("response") is not None
+            if guided and not answered:
                 decision.setdefault("prediction", PREDICTION)
             self.monitor.decision(request, decision)
         await super().decide(session, decisions)

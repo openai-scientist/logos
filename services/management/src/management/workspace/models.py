@@ -12,6 +12,7 @@ from uuid import UUID, uuid4
 
 from sqlalchemy import (
     JSON,
+    TIMESTAMP,
     BigInteger,
     Boolean,
     DateTime,
@@ -21,6 +22,7 @@ from sqlalchemy import (
     String,
     Text,
     Uuid,
+    text,
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -93,6 +95,40 @@ class AgentSession(Base):
         Uuid(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL")
     )
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+
+class AgentMemorySession(Base):
+    """The conversation the agent remembers, one per ``AgentSession`` (its id): the table of the
+    SDK's ``SQLAlchemySession``, which reads and writes it. What it holds is what the model saw:
+    every tool result in it passed ``Disclosure``."""
+
+    __tablename__ = "agent_memory_sessions"
+
+    session_id: Mapped[str] = mapped_column(String, primary_key=True)
+    created_at: Mapped[datetime] = mapped_column(
+        TIMESTAMP(timezone=False), server_default=text("CURRENT_TIMESTAMP"), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        TIMESTAMP(timezone=False), server_default=text("CURRENT_TIMESTAMP"), nullable=False
+    )
+
+
+class AgentMemoryItem(Base):
+    """One item of a remembered conversation (the SDK's message table)."""
+
+    __tablename__ = "agent_memory_items"
+    __table_args__ = (Index("idx_agent_memory_items_session_id", "session_id", "id"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    session_id: Mapped[str] = mapped_column(
+        String,
+        ForeignKey("agent_memory_sessions.session_id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    message_data: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        TIMESTAMP(timezone=False), server_default=text("CURRENT_TIMESTAMP"), nullable=False
+    )
 
 
 class StudyRecord(Base):

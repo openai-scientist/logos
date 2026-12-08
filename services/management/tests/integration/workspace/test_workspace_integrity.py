@@ -1,6 +1,7 @@
 """The integrity rules in a data Workspace: every run of the sandbox that reads the outcome is a
-look of its own, a person (never the agent) is named as who approved a feature or confirmed a
-column's role, and not knowing about some columns lowers only those columns."""
+look of its own, a person (never the agent) is named as who approved a feature or corrected a
+column's role (the agent's own settling is named as the agent's), and a question about some
+columns handed to the system lowers only those columns."""
 
 from types import SimpleNamespace
 from uuid import UUID
@@ -9,13 +10,13 @@ import pytest
 from agents.testing import assistant_message, function_call
 from logos_agent import ShellRun
 
-from management.workspace.data.agent import CLAIM_LOWERED, CLAIM_SCOPED
+from management.workspace.data.agent import CLAIM_LOWERED
 from management.workspace.data.sandbox import EXPLORATION, RUN_LOOK, data_sandbox
 from management.workspace.data.store import core_id
 from tests.helpers.harness import Harness
 from tests.integration.workspace.helpers import agent_session, records, settle, turn
 from tests.integration.workspace.test_workspace_data_agent import (
-    DONT_KNOW,
+    ask,
     kinds,
     objects_of,
     ready,
@@ -36,7 +37,9 @@ async def test_two_runs_on_one_load_of_the_outcome_are_two_looks(harness: Harnes
         box = await data_sandbox(context)
         box.tables[EXPLORATION] = "0" * 64  # the outcome was loaded once
         made = [
-            await box.on_run(ShellRun(f"python3 a{i}.py", "succeeded", "shown", 0, {"y": {"n": 240}}))
+            await box.on_run(
+                ShellRun(f"python3 a{i}.py", "succeeded", "shown", 0, {"y": {"n": 240}})
+            )
             for i in range(2)
         ]
         rows = await records(harness, ws["id"])
@@ -76,27 +79,35 @@ async def test_a_feature_approval_and_a_role_confirmation_name_the_person(harnes
             call_id="m1",
         ))  # fmt: skip
         await _say(harness, client, s, ws, sess, function_call(
-            "data_confirm_role", {"column": "y", "role": "outcome"}, call_id="r1"
+            "data_confirm_role",
+            {"column": "y", "role": "outcome", "evidence_json": '[{"ref": "column:y"}]',
+             "reason": "the subscription the campaign asked for"},
+            call_id="r1",
         ))  # fmt: skip
-        await _approve(harness, client, s, ws, sess, "r1", "together")
+        settled = [m for m in objects_of(await records(harness, ws["id"]), "data.columnmeaning")
+                   if m["column"] == "y"]  # fmt: skip
+        corrected = await client.post(
+            f"{base}/dictionary/y/confirm", json={"role": "outcome"}, headers=s.headers
+        )
+        assert corrected.status_code == 200, corrected.text
         rows = await records(harness, ws["id"])
 
     assert approved["state"] == "approved" and approved["reviewer"] == person
+    # the agent's settling is named as the agent's, never as the researcher's
+    assert settled[-1]["confirmed_by"] == "agent:assistant"
     meanings = [m for m in objects_of(rows, "data.columnmeaning") if m["column"] == "y"]
-    assert meanings[-1]["confirmed_by"] == person
-    assert not any(str(m.get("confirmed_by") or "").startswith("agent:") for m in meanings)
+    assert meanings[-1]["confirmed_by"] == person  # the correction names the person
 
 
 async def test_not_knowing_about_one_column_lowers_that_column_not_the_workspace(
     harness: Harness,
 ):
-    question = {
-        "question": "Was income asked before or after the offer?",
-        "kind": "fact",
-        "options": ["before", "after"],
-        "safe_default": "treat income as exploratory",
-        "columns": ["income"],
-    }
+    question = ask(
+        "Was income asked before or after the offer?",
+        ["before", "after"],
+        safe_default="treat income as exploratory",
+        scope=["income"],
+    )
     steps = [
         [function_call("ask_researcher", question, call_id="q1")],
         [assistant_message("noted")],
@@ -106,16 +117,17 @@ async def test_not_knowing_about_one_column_lowers_that_column_not_the_workspace
         await turn(harness, client, w.s, w.ws["id"], w.session["id"])
         url = f"{w.s.base}/{w.ws['id']}/sessions/{w.session['id']}/approvals"
         done = await client.post(
-            url, json={"decisions": [{"call_id": "q1", "approve": True, "answer": DONT_KNOW}]},
+            url, json={"decisions": [{"call_id": "q1", "approve": True,
+                                      "response": "delegate"}]},
             headers=w.s.headers,
         )  # fmt: skip
         assert done.status_code == 202, done.text
         await settle(harness)
         rows = await records(harness, w.ws["id"])
 
-    assert CLAIM_LOWERED not in kinds(rows) and kinds(rows).count(CLAIM_SCOPED) == 1
-    (scoped,) = [r.payload for r in rows if r.kind == CLAIM_SCOPED]
-    assert scoped["columns"] == ["income"]
+    # one lowering, on the question's columns only: none for the whole Workspace
+    (scoped,) = [r.payload for r in rows if r.kind == CLAIM_LOWERED]
+    assert scoped["scope"] == ["income"]
     (limit,) = objects_of(rows, "data.limitation")
     assert limit["kind"] == "unanswered_question" and limit["columns"] == ["income"]
 
@@ -186,9 +198,11 @@ async def test_no_sandbox_starts_before_the_outcome_is_declared_and_a_late_one_l
             call_id="m1",
         ))  # fmt: skip
         await _say(harness, client, s, ws, sess, function_call(
-            "data_confirm_role", {"column": "y", "role": "outcome"}, call_id="r1"
+            "data_confirm_role",
+            {"column": "y", "role": "outcome", "evidence_json": '[{"ref": "column:y"}]',
+             "reason": "the subscription the campaign asked for"},
+            call_id="r1",
         ))  # fmt: skip
-        await _approve(harness, client, s, ws, sess, "r1", "together")
         rows = await records(harness, ws["id"])
 
     outcomes = [c for c in objects_of(rows, "data.constraint") if c["kind"] == "outcome"]

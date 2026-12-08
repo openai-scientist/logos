@@ -1,6 +1,7 @@
 """A question to the researcher is a tool that waits like any approval: the SDK's interruption,
-the saved state and ``resume``. The answer comes with the decision; "Tôi không biết" is always one
-of the answers; a question not fit to ask runs at once and is refused, so the model fixes it."""
+the saved state and ``resume``. The response comes with the decision and is one of five kinds
+(choose, answer, clarify, delegate, defer); a question not fit to ask runs at once and is refused,
+so the model fixes it; a question ``waits`` lets go (a method the agent chose) runs at once."""
 
 from __future__ import annotations
 
@@ -10,24 +11,32 @@ import pytest
 from agents.testing import ScriptedModel, assistant_message, function_call
 
 from logos_agent import (
-    DONT_KNOW,
+    RESPONSES,
     AnswerNotOffered,
     CellDisclosure,
     MemoryRecord,
     MemorySeal,
     Mode,
+    Option,
     Refused,
     Runtime,
     answer_of,
+    response_of,
     tool,
 )
 
 ALL_MODES = [Mode.GUIDED, Mode.TOGETHER, Mode.AUTO]
+OPTIONS = [
+    {"label": "yes", "consequence": "999 becomes missing", "recommended": True},
+    {"label": "no", "consequence": "999 stays a number", "recommended": False},
+]
 
 
 def _check(arguments) -> str | None:
-    if arguments.get("kind") == "value" and not arguments.get("recommendation"):
-        return "a question about a value needs a recommendation and its consequence"
+    if arguments.get("kind") == "value" and not any(
+        isinstance(o, dict) and o.get("recommended") for o in arguments.get("options") or []
+    ):
+        return "a question about a value needs a recommended option"
     return None
 
 
@@ -37,16 +46,17 @@ def make_ask(got: list):
         changes_data=False,
         decision=False,
         asks=_check,
-        words=["answer"],
+        waits=lambda a: a.get("kind") != "method",
+        words=["response", "text"],
         title="Hỏi bạn",
     )
-    def ask(question: str, kind: str, options: list[str], recommendation: str = "") -> dict:
+    def ask(question: str, kind: str, options: list[Option]) -> dict:
         """Ask the researcher."""
-        reason = _check({"kind": kind, "recommendation": recommendation})
+        reason = _check({"kind": kind, "options": [o.model_dump() for o in options]})
         if reason:
             raise Refused(reason)
         got.append(answer_of())
-        return {"answer": answer_of() or ""}
+        return answer_of() or {"response": "none"}
 
     return ask
 
@@ -63,51 +73,56 @@ def runtime(model, tools, record, mode) -> Runtime:
     )
 
 
+def _args(**more) -> dict:
+    return {"question": "Is 999 a code?", "kind": "fact", "options": OPTIONS, **more}
+
+
 @pytest.mark.parametrize("mode", ALL_MODES)
-async def test_a_question_waits_offers_dont_know_and_its_answer_reaches_the_tool(mode):
+async def test_a_question_waits_shows_its_frame_and_its_response_reaches_the_tool(mode):
     got: list = []
-    args = {"question": "Is 999 a code?", "kind": "fact", "options": ["yes", "no"]}
     model = ScriptedModel(
-        [[function_call("ask", args, call_id="q1")], [assistant_message("thanks")]]
+        [[function_call("ask", _args(), call_id="q1")], [assistant_message("thanks")]]
     )
     record = MemoryRecord()
     waiting = await runtime(model, [make_ask(got)], record, mode).run("go")
     assert got == [] and waiting.state is not None
     (asked,) = record.of_type("approval.requested")
-    assert asked["options"] == ["yes", "no", DONT_KNOW]
-    assert asked["question"] == "Is 999 a code?"
+    assert asked["options"] == OPTIONS and asked["kind"] == "fact"
+    assert asked["question"] == "Is 999 a code?" and asked["responses"] == list(RESPONSES)
 
     later = runtime(model, [make_ask(got)], record, mode)
-    with pytest.raises(AnswerNotOffered):
-        await later.resume(waiting.state, answers={"q1": "maybe"})
-    # an answer needs no prediction, in guided mode too
+    with pytest.raises(AnswerNotOffered):  # "choose" names an option the question has not
+        await later.resume(waiting.state, answers={"q1": {"response": "choose", "text": "maybe"}})
+    # a response needs no prediction, in guided mode too
     done = await runtime(model, [make_ask(got)], record, mode).resume(
-        waiting.state, answers={"q1": DONT_KNOW}
+        waiting.state, answers={"q1": {"response": "delegate"}}
     )
-    assert done.status == "done" and got == [DONT_KNOW]
+    assert done.status == "done" and got == [{"response": "delegate", "text": None}]
     (decided,) = record.of_type("approval.decided")
-    assert decided["answer"] == DONT_KNOW and decided["decision"] == "approved"
+    assert decided["response"] == "delegate" and decided["decision"] == "approved"
 
 
-async def test_dont_know_is_offered_even_with_no_option_given():
-    model = ScriptedModel(
-        [
-            [
-                function_call(
-                    "ask", {"question": "Who?", "kind": "fact", "options": []}, call_id="q"
-                )
-            ],
-            [assistant_message("ok")],
-        ]
-    )
-    record = MemoryRecord()
-    await runtime(model, [make_ask([])], record, Mode.TOGETHER).run("go")
-    assert record.of_type("approval.requested")[0]["options"] == [DONT_KNOW]
+@pytest.mark.parametrize(
+    ("given", "made"),
+    [
+        ({"response": "choose", "text": "yes"}, {"response": "choose", "text": "yes"}),
+        ("no", {"response": "choose", "text": "no"}),
+        ("it came from the bank", {"response": "answer", "text": "it came from the bank"}),
+        ({"response": "clarify", "text": "what is pdays?"},
+         {"response": "clarify", "text": "what is pdays?"}),
+        ({"response": "defer", "text": "ignored"}, {"response": "defer", "text": None}),
+        ({"response": "answer"}, None),
+        ({"response": "clarify", "text": " "}, None),
+        ({"response": "dont_know"}, None),
+    ],
+)  # fmt: skip
+def test_the_five_responses_and_what_each_needs(given, made):
+    assert response_of(_args(), given) == made
 
 
-async def test_a_value_question_without_a_recommendation_is_refused_at_once():
+async def test_a_value_question_without_a_recommended_option_is_refused_at_once():
     got: list = []
-    args = {"question": "Drop them?", "kind": "value", "options": ["yes", "no"]}
+    args = _args(kind="value", options=[{**o, "recommended": False} for o in OPTIONS])
     model = ScriptedModel(
         [[function_call("ask", args, call_id="q1")], [assistant_message("I will fix it")]]
     )
@@ -120,5 +135,16 @@ async def test_a_value_question_without_a_recommendation_is_refused_at_once():
         for item in model.last_call.input
         if isinstance(item, dict) and item.get("call_id") == "q1" and "output" in item
     )
-    assert sent.startswith("refused: a question about a value needs a recommendation")
+    assert sent.startswith("refused: a question about a value needs a recommended option")
     assert json.dumps(record.entries)  # the record stays plain JSON
+
+
+async def test_a_question_that_does_not_wait_runs_at_once_and_the_turn_goes_on():
+    got: list = []
+    model = ScriptedModel(
+        [[function_call("ask", _args(kind="method"), call_id="m")], [assistant_message("went on")]]
+    )
+    record = MemoryRecord()
+    done = await runtime(model, [make_ask(got)], record, Mode.GUIDED).run("go")
+    assert done.status == "done" and got == [None]
+    assert record.of_type("approval.requested") == []

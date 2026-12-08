@@ -2,9 +2,10 @@
 SandboxAgent on Docker with no network and no outcome column, every shell call is a Run, a row
 never leaves; without Docker the shell says so and the quality card shows it. A finding of the
 agent and a rejection need evidence on the data version; a rejection is kept at once and the
-researcher restores it. A question always offers "Tôi không biết", which writes four records. A
-public dataset is taken in only once the researcher picked among same-named versions or tables,
-through HTTPS to an allowed host. A person outside the project is refused."""
+researcher restores it. A question is framed (context, options, explanation); handing it to the
+system (``delegate``) writes four records. A public dataset is taken in only once the researcher
+picked among same-named versions or tables, through HTTPS to an allowed host. A person outside
+the project is refused."""
 
 import io
 import json
@@ -24,7 +25,7 @@ from sqlalchemy import select
 from management.datasets.models import Dataset
 from management.datasets.models import DatasetVersion as PlatformVersion
 from management.workspace.data import fetch
-from management.workspace.data.agent import DONT_KNOW_RECORDS
+from management.workspace.data.agent import DELEGATE_RECORDS
 from management.workspace.data.jobs import jobs_of
 from management.workspace.data.sandbox import NO_CODE_TEXT, image
 from tests.helpers.datasets import upload_dataset
@@ -40,8 +41,25 @@ from tests.integration.workspace.helpers import (
     workspace,
 )
 
-DONT_KNOW = "Tôi không biết"
 PUBLIC_IP = "93.184.216.34"
+
+
+def ask(question: str, labels: list[str], kind: str = "fact", **more) -> dict:
+    """The arguments of ``ask_researcher``: the first label recommended."""
+    return {
+        "question": question,
+        "kind": kind,
+        "context": {"seen": "the search and the package", "refs": []},
+        "options": [
+            {"label": label, "consequence": f"{label} is used", "recommended": i == 0}
+            for i, label in enumerate(labels)
+        ],
+        "explanation": "only you know which one you meant",
+        "safe_default": "the first one, flagged",
+        "scope": [],
+        "blocks": [],
+        **more,
+    }
 
 
 def table(n: int = 300, seed: int = 5) -> pd.DataFrame:
@@ -352,14 +370,11 @@ async def test_findings_need_evidence_a_rejection_is_kept_at_once_and_restored(
 # ---- the question ------------------------------------------------------------------------------
 
 
-async def test_a_question_offers_dont_know_and_choosing_it_writes_four_records(harness: Harness):
-    question = {
-        "question": "Is 999 in pdays a code for never contacted?",
-        "kind": "fact",
-        "options": ["yes", "no"],
-        "safe_default": "keep 999 and flag it",
-    }
-    value = {**question, "kind": "value", "question": "Drop the copies?"}
+async def test_a_framed_question_waits_and_delegating_it_writes_four_records(harness: Harness):
+    question = ask("Is 0 in previous a code for never contacted?", ["yes", "no"],
+                   scope=["previous"])  # fmt: skip
+    value = ask("Drop the copies?", ["yes", "no"], kind="value")
+    value["options"][0]["recommended"] = False
     steps = [
         [function_call("ask_researcher", value, call_id="bad")],
         [function_call("ask_researcher", question, call_id="q1")],
@@ -368,33 +383,39 @@ async def test_a_question_offers_dont_know_and_choosing_it_writes_four_records(h
     async with harness.client() as client:
         w = await ready(harness, client, steps, mode="guided")
         await turn(harness, client, w.s, w.ws["id"], w.session["id"])
-        assert "needs a recommendation and its consequence" in sent(w.s.model, "bad")
+        assert json.loads(sent(w.s.model, "bad").removeprefix("refused: "))["code"] == (
+            "value_needs_recommendation"
+        )
         rows = await records(harness, w.ws["id"])
         (asked,) = [r.payload for r in rows if r.kind == "approval.requested"]
-        assert asked["options"] == ["yes", "no", DONT_KNOW] and asked["call_id"] == "q1"
+        assert [o["label"] for o in asked["options"]] == ["yes", "no"]
+        assert asked["call_id"] == "q1" and asked["context"]["seen"] and asked["explanation"]
+        assert "delegate" in asked["responses"]
 
         url = f"{w.s.base}/{w.ws['id']}/sessions/{w.session['id']}/approvals"
         wrong = await client.post(
-            url, json={"decisions": [{"call_id": "q1", "approve": True, "answer": "maybe"}]},
+            url, json={"decisions": [{"call_id": "q1", "approve": True, "response": "choose",
+                                      "answer": "maybe"}]},
             headers=w.s.headers,
         )  # fmt: skip
         assert wrong.status_code == 422
-        # an answer needs no prediction, in guided mode too
+        # a response needs no prediction, in guided mode too
         done = await client.post(
-            url, json={"decisions": [{"call_id": "q1", "approve": True, "answer": DONT_KNOW}]},
+            url, json={"decisions": [{"call_id": "q1", "approve": True,
+                                      "response": "delegate"}]},
             headers=w.s.headers,
         )  # fmt: skip
         assert done.status_code == 202, done.text
         await settle(harness)
         rows = await records(harness, w.ws["id"])
         (decided,) = [r.payload for r in rows if r.kind == "approval.decided"]
-        assert decided["answer"] == DONT_KNOW
-        for kind in DONT_KNOW_RECORDS:
+        assert decided["response"] == "delegate"
+        for kind in DELEGATE_RECORDS:
             assert kinds(rows).count(kind) == 1, kind
+        (lowered,) = [r.payload for r in rows if r.kind == "claim.lowered"]
+        assert lowered["scope"] == ["previous"]  # only what the question is about
         limits = objects_of(rows, "data.limitation")
         assert [x["kind"] for x in limits] == ["unanswered_question"]
-        claims = [r.payload["claim"] for r in rows if r.kind == "message.done"]
-        assert claims and claims[-1] == "exploratory"
 
 
 # ---- choosing and taking in a dataset ----------------------------------------------------------
@@ -502,13 +523,10 @@ async def test_two_versions_of_a_name_are_asked_before_one_is_taken_in(
 ):
     _openml(monkeypatch, [(61, 1), (62, 2)])
     data = csv_bytes(table())
-    ask = {
-        "question": "Which version of bank?", "kind": "fact",
-        "options": ["openml:61", "openml:62"], "safe_default": "the latest version",
-    }  # fmt: skip
+    question = ask("Which version of bank?", ["openml:61", "openml:62"])
     steps = [
         [function_call("data_intake", {"key": "openml:61"}, call_id="early")],
-        [function_call("ask_researcher", ask, call_id="which")],
+        [function_call("ask_researcher", question, call_id="which")],
         [function_call("data_intake", {"key": "openml:61"}, call_id="taken")],
         [assistant_message("taken in")],
     ]
@@ -547,13 +565,10 @@ async def test_a_package_of_two_tables_is_asked_before_one_is_taken_in(harness: 
                  "data_url": "https://archive.ics.uci.edu/static/public/222/bank.zip",
                  "variables": [{"name": "y", "role": "Target", "type": "Binary"}]},
     }  # fmt: skip
-    ask = {
-        "question": "Which table?", "kind": "fact",
-        "options": ["bank/bank.csv", "bank/bank-full.csv"], "safe_default": "the smaller one",
-    }  # fmt: skip
+    question = ask("Which table?", ["bank/bank.csv", "bank/bank-full.csv"])
     steps = [
         [function_call("data_intake", {"key": "uci:222", "table": "bank/bank.csv"}, call_id="e")],
-        [function_call("ask_researcher", ask, call_id="which")],
+        [function_call("ask_researcher", question, call_id="which")],
         [function_call("data_intake", {"key": "uci:222", "table": "bank/bank.csv"}, call_id="t")],
         [assistant_message("taken in")],
     ]

@@ -24,6 +24,7 @@ from dataclasses import dataclass, field
 from typing import Any
 from uuid import UUID
 
+from agents.extensions.memory import SQLAlchemySession
 from logos_agent import (
     AgentConfig,
     CellDisclosure,
@@ -38,14 +39,19 @@ from logos_agent import (
     build_model,
     tool,
 )
-from logos_agent.events import FINISHED, TURN_FINISHED, USAGE
+from logos_agent.events import FINISHED, PLAN_UPDATED, TURN_FINISHED, USAGE
 from logos_agent.events import VERSION as EVENTS_VERSION
 from sqlalchemy import select
 
 from management.core.errors import APIError
 from management.core.telemetry import emit
 from management.workspace import objects
-from management.workspace.data.agent import CLAIM_LOWERED, agent_toolkit, skill_source
+from management.workspace.data.agent import (
+    CLAIM_LOWERED,
+    agent_toolkit,
+    blocked_of,
+    skill_source,
+)
 from management.workspace.data.brief import brief, brief_text
 from management.workspace.data.sandbox import INSTRUCTIONS as SANDBOX_INSTRUCTIONS
 from management.workspace.data.sandbox import DataSandbox, data_sandbox
@@ -314,15 +320,15 @@ def claim_of(context: WorkspaceContext) -> Callable[[], Any]:
         async with study_reads(context.app_state) as db:
             if not await study_sealed(db, context.study_id):
                 return "exploratory"
-            lowered = await db.scalar(
-                select(StudyRecord.id)
-                .where(
+            lowered = await db.scalars(
+                select(StudyRecord.payload).where(
                     StudyRecord.workspace_id == context.workspace_id,
                     StudyRecord.kind == CLAIM_LOWERED,
                 )
-                .limit(1)
             )
-            if lowered is not None:  # the researcher did not know something it rests on
+            # the researcher left to the system something the whole Workspace rests on; a
+            # lowering with a scope (some columns) lowers only what rests on them
+            if any(not (p or {}).get("scope") for p in lowered):
                 return "exploratory"
             if await objects.labelled(db, context.workspace_id, objects.EXTERNAL):
                 return "exploratory"
@@ -368,9 +374,39 @@ def read_input_tool(context: WorkspaceContext) -> ToolSpec:
     return read_input
 
 
+MEMORY_SESSIONS = "agent_memory_sessions"
+MEMORY_ITEMS = "agent_memory_items"
+
+
+def memory_of(app_state, session_id: UUID) -> SQLAlchemySession:
+    """The conversation the agent remembers in this session: the SDK's Session on the Study's
+    own database. It holds what the model saw, so every tool result in it passed ``Disclosure``."""
+    return SQLAlchemySession(
+        str(session_id),
+        engine=app_state.engine,
+        sessions_table=MEMORY_SESSIONS,
+        messages_table=MEMORY_ITEMS,
+        ensure_ascii=False,
+    )
+
+
+async def plan_of(app_state, workspace_id: UUID) -> list[dict[str, Any]]:
+    """The plan the agent last showed in this Workspace, with each step's state."""
+    async with study_reads(app_state) as db:
+        payload = await db.scalar(
+            select(StudyRecord.payload)
+            .where(StudyRecord.workspace_id == workspace_id, StudyRecord.kind == PLAN_UPDATED)
+            .order_by(StudyRecord.seq.desc())
+            .limit(1)
+        )
+    return list((payload or {}).get("steps") or [])
+
+
 async def make_runtime(app_state, workspace: Workspace, session: AgentSession, user_id: UUID):
     """``build_runtime``, with the data sandbox when the data Workspace runs its default
-    toolkit: the sandbox's tables are read from the Study Record first."""
+    toolkit: the sandbox's tables are read from the Study Record first. The runtime remembers
+    the session's conversation and goes on with the Workspace's plan."""
+    plan = await plan_of(app_state, workspace.id)
     model = model_for(app_state, Role(session.role))
     context = _context(app_state, workspace, session, user_id, model)
     skills = None
@@ -378,10 +414,19 @@ async def make_runtime(app_state, workspace: Workspace, session: AgentSession, u
         actor = Actor("agent", user_id, f"{context.role}:{context.model}")
         skills = await skill_source(app_state, workspace, actor)
     if workspace.kind != "data" or _kit(app_state, workspace) is not DEFAULT_TOOLKITS["data"]:
-        return build_runtime(app_state, workspace, session, user_id, model=model, skills=skills)
+        return build_runtime(
+            app_state, workspace, session, user_id, model=model, skills=skills, plan=plan
+        )
     sandbox = await data_sandbox(context)
     return build_runtime(
-        app_state, workspace, session, user_id, model=model, sandbox=sandbox, skills=skills
+        app_state,
+        workspace,
+        session,
+        user_id,
+        model=model,
+        sandbox=sandbox,
+        skills=skills,
+        plan=plan,
     )
 
 
@@ -433,6 +478,7 @@ def build_runtime(
     model=None,
     sandbox: DataSandbox | None = None,
     skills: SkillSource | None = None,
+    plan: list[dict[str, Any]] | None = None,
 ):
     """The agent of a session. ``skills``: the Workspace's Skills from the Registry
     (``make_runtime`` reads them; none when not given)."""
@@ -443,8 +489,10 @@ def build_runtime(
     tools = [read_input_tool(context), *(kit(context) if kit else [])]
     instructions = INSTRUCTIONS
     critic_brief = None
+    blocked = None
     if workspace.kind == "data" and kit is DEFAULT_TOOLKITS["data"]:
         tools += agent_toolkit(context)
+        blocked = blocked_of(app_state, workspace.id)
 
         async def critic_brief() -> str:
             """The critic's input comes from the Study Record, not from the assistant."""
@@ -475,6 +523,9 @@ def build_runtime(
         budget=budget_of(context),
         # under this many seconds an approval gets a nudge; app.state may set it
         fast_approval_seconds=getattr(app_state, "workspace_fast_approval_seconds", 3.0),
+        session=memory_of(app_state, session.id),
+        plan=plan,
+        blocked=blocked,
     )
     holder.append(runtime)
     return runtime
@@ -567,6 +618,22 @@ class Turns:
                 mine = self.running.get(session_id)
                 if mine is not None and mine.task is asyncio.current_task():
                     del self.running[session_id]
+
+    def set_mode(self, session_id: UUID, mode: Mode) -> bool:
+        """The running turn of the session follows ``mode`` from its next tool call."""
+        running = self.running.get(session_id)
+        if running is None:
+            return False
+        running.runtime.set_mode(mode)
+        return True
+
+    def send(self, session_id: UUID, text: str) -> bool:
+        """A message for the running turn of the session, before its next model call."""
+        running = self.running.get(session_id)
+        if running is None:
+            return False
+        running.runtime.send(text)
+        return True
 
     async def cancel(self, session_id: UUID) -> bool:
         running = self.running.get(session_id)

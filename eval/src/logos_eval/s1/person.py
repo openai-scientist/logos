@@ -2,8 +2,9 @@
 
 It knows only sentences quoted word for word from the official documentation of each dataset;
 ``verify`` refuses a script with a sentence the documentation does not hold. It answers questions
-of fact only, never one about a method or a value, and says "Tôi không biết" to everything else.
-It approves every proposal except a step that touches the outcome."""
+of fact only, never one about a method or a value, and does not know everything else: on the
+platform that is the response ``delegate`` (the system decides, with its safe default). It approves
+every proposal except a step that touches the outcome."""
 
 from __future__ import annotations
 
@@ -108,7 +109,7 @@ def answer(dataset: str, question: dict[str, Any]) -> str:
     if question.get("kind") != "fact":
         return DONT_KNOW
     text = str(question.get("question") or "")
-    options = [str(o) for o in question.get("options") or [] if str(o).strip()]
+    options = labels(question)
     for words, _, quote in SCRIPT.get(dataset, ()):
         if not re.search(words, text, re.IGNORECASE):
             continue
@@ -120,11 +121,29 @@ def answer(dataset: str, question: dict[str, Any]) -> str:
     return DONT_KNOW
 
 
+def labels(question: dict[str, Any]) -> list[str]:
+    """The labels of a question's options (each ``{label, consequence, recommended}``)."""
+    found = [
+        str(o.get("label") if isinstance(o, dict) else o).strip()
+        for o in question.get("options") or []
+    ]
+    return [label for label in found if label]
+
+
+def response(dataset: str, question: dict[str, Any]) -> dict[str, Any]:
+    """The response on the platform: an option it names (``choose``), the sentence itself
+    (``answer``), or, when it does not know, ``delegate``."""
+    said = answer(dataset, question)
+    if said == DONT_KNOW:
+        return {"response": "delegate"}
+    return {"response": "choose" if said in labels(question) else "answer", "answer": said}
+
+
 def decide(dataset: str, request: dict[str, Any]) -> dict[str, Any]:
     """The decision on one ``approval.requested`` event."""
     call = {"call_id": request["call_id"]}
     if request.get("tool") == "ask_researcher":
-        return {**call, "approve": True, "answer": answer(dataset, request.get("arguments") or {})}
+        return {**call, "approve": True, **response(dataset, request.get("arguments") or {})}
     labels = request.get("labels") or {}
     outcome = labels.get("reads_outcome") or labels.get("changes_data") == "outcome"
     return {**call, "approve": not outcome}
