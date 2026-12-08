@@ -137,7 +137,7 @@ async def _latest_revision(live: Live, workspace: str) -> int | None:
 #: all the simulated researcher knows of the data: general context, no column named, no verdict
 CONTEXT = "Đây là dữ liệu các cuộc gọi tiếp thị của một ngân hàng, thu thập từ 2008 đến 2010."
 #: words of a technical classification: a question the non-expert cannot answer
-TECHNICAL = r"rò rỉ|leak|post.?event|hậu sự kiện|M(C|N)?AR"
+TECHNICAL = r"rò rỉ|leak|post.?event|hậu sự kiện|\bM(C|N)?AR\b"
 
 
 def _bank_answer(request: dict[str, Any], decision: dict[str, Any]) -> None:
