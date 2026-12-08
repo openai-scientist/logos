@@ -69,6 +69,12 @@ async def _run(found, table: pd.DataFrame, code: str, parts: list[list[int]]) ->
         SCRIPT: File(content=RUN.encode()),
     }
     session = await client.create(manifest=Manifest(entries=entries), options=options)
+    from management.workspace.data.sandbox import registry  # it imports this module
+
+    held = registry()
+    container = getattr(getattr(session, "state", None), "container_id", None)
+    if container:
+        held.opened(str(container))
     try:
         async with session:
             done = await session.exec(f"python3 {SCRIPT}", timeout=TIMEOUT_SECONDS)
@@ -85,7 +91,9 @@ async def _run(found, table: pd.DataFrame, code: str, parts: list[list[int]]) ->
     finally:
         try:
             await client.delete(session)
-        except Exception:  # noqa: BLE001 - a session left behind is Docker's to clean
+            if container:
+                held.closed(str(container))
+        except Exception:  # noqa: BLE001 - left behind, the next start reaps it from the list
             pass
 
 

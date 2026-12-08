@@ -1,5 +1,6 @@
-"""A data sandbox made by an earlier start of the process is held by no turn (the turns keep
-their sandbox in memory): the start reaps it. Those of this start, and other containers, stay."""
+"""A data sandbox opened by an earlier start of the process is held by no turn (the turns keep
+their sandbox in memory): the next start removes it, by the id the list on disk kept. The Docker
+proxy lists no container, so nothing else is looked for; those of this start stay."""
 
 from types import SimpleNamespace
 
@@ -7,38 +8,32 @@ from management.workspace.data import sandbox
 
 
 class Engine:
-    def __init__(self, containers):
-        self.all = containers
-        self.asked = None
+    """A Docker client that knows containers only by id, as the proxy allows."""
+
+    def __init__(self, ids):
+        self.removed: list[str] = []
+        self.known = set(ids)
 
     @property
     def containers(self):
         return self
 
-    def list(self, all, filters):  # noqa: A002 - the docker client's own names
-        self.asked = filters
-        wanted = filters["label"].split("=")
-        return [c for c in self.all if c.labels.get(wanted[0]) == wanted[1]]
+    def get(self, container_id):
+        if container_id not in self.known:
+            raise LookupError(container_id)
+        return SimpleNamespace(remove=lambda force: self.removed.append(container_id))
 
 
-def _container(boot):
-    made = SimpleNamespace(labels={sandbox.KIND_LABEL: "data", sandbox.BOOT_LABEL: boot})
-    made.removed = False
-
-    def remove(force):
-        made.removed = force
-
-    made.remove = remove
-    return made
-
-
-def test_only_the_sandboxes_of_an_earlier_start_are_removed():
-    old, mine = _container("an-earlier-start"), _container(sandbox.BOOT)
-    other = SimpleNamespace(labels={}, removed=False)
-    engine = Engine([old, mine, other])
-    assert sandbox.reap_orphans(engine) == 1
-    assert old.removed and not mine.removed and not other.removed
-    assert engine.asked == {"label": f"{sandbox.KIND_LABEL}=data"}
+def test_only_the_sandboxes_an_earlier_start_left_open_are_removed(tmp_path):
+    held = sandbox.SandboxRegistry(tmp_path / sandbox.REGISTRY)
+    held.opened("c-mine")  # this start
+    held._write({**held._read(), "c-old": "an-earlier-start", "c-gone": "an-earlier-start"})
+    engine = Engine(["c-mine", "c-old"])  # c-gone was removed by hand meanwhile
+    assert sandbox.reap_orphans(engine, held) == 1
+    assert engine.removed == ["c-old"]
+    assert held._read() == {"c-mine": sandbox.BOOT}  # both orphans leave the list
+    held.closed("c-mine")
+    assert held._read() == {}
 
 
 def test_every_sandbox_carries_its_kind_and_its_start():

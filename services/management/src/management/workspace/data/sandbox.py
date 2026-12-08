@@ -29,6 +29,8 @@ import io
 import json
 import logging
 import os
+import tempfile
+import threading
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -120,32 +122,80 @@ def client_and_options(app_state) -> tuple[Any, Any] | None:
 
 
 #: Every data sandbox carries these labels: what it is, and the start of the process that made
-#: it. A turn keeps its sandbox only in that process's memory, so one made by an earlier start
-#: is held by no one.
+#: it (for an operator's ``docker ps --filter label=logos.sandbox=data``).
 KIND_LABEL, BOOT_LABEL = "logos.sandbox", "logos.sandbox.boot"
 BOOT = uuid.uuid4().hex
+#: The file, under the storage root, that lists the container of every data sandbox open now,
+#: with the start that made it. The Docker proxy lets no one list containers (no other
+#: container may be found through it), so the process keeps its own list.
+REGISTRY = "data-sandboxes.json"
 
 
-def reap_orphans(engine: Any = None) -> int:
-    """Delete the data sandboxes an earlier start of this process left behind (its turns' memory
-    is gone with it), and return how many. Those of this start are left alone. Without Docker,
+class SandboxRegistry:
+    """The containers of the data sandboxes this service opened and has not closed, by id, with
+    the start of the process that opened each: on disk, so a later start finds what an earlier
+    one left. Only an id the creation returned is ever written or deleted."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        self._lock = threading.Lock()
+
+    def _read(self) -> dict[str, str]:
+        try:
+            return dict(json.loads(self.path.read_text(encoding="utf-8")))
+        except (OSError, ValueError):
+            return {}
+
+    def _write(self, held: dict[str, str]) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        scratch = self.path.with_suffix(".tmp")
+        scratch.write_text(json.dumps(held), encoding="utf-8")
+        scratch.replace(self.path)
+
+    def opened(self, container_id: str) -> None:
+        with self._lock:
+            held = self._read()
+            held[container_id] = BOOT
+            self._write(held)
+
+    def closed(self, container_id: str) -> None:
+        with self._lock:
+            held = self._read()
+            if held.pop(container_id, None) is not None:
+                self._write(held)
+
+    def orphans(self) -> list[str]:
+        """The containers an earlier start opened and never closed."""
+        return [c for c, boot in self._read().items() if boot != BOOT]
+
+
+def registry() -> SandboxRegistry:
+    root = os.environ.get("STORAGE_LOCAL_ROOT") or tempfile.gettempdir()
+    return SandboxRegistry(Path(root) / REGISTRY)
+
+
+def reap_orphans(engine: Any = None, held: SandboxRegistry | None = None) -> int:
+    """Delete the data sandboxes an earlier start of this process left open (its turns' memory
+    is gone with it), by the ids the list kept, and return how many went. Without Docker,
     nothing to do."""
+    held = held or registry()
+    orphans = held.orphans()
+    if not orphans:
+        return 0
     try:
         import docker
 
         engine = engine or docker.from_env()
-        found = engine.containers.list(all=True, filters={"label": f"{KIND_LABEL}=data"})
-    except Exception:  # no docker package or no daemon: no sandbox to reap
+    except Exception:  # no docker package or no daemon: nothing can be removed now
         return 0
     reaped = 0
-    for container in found:
-        if (container.labels or {}).get(BOOT_LABEL) == BOOT:
-            continue
+    for container_id in orphans:
         try:
-            container.remove(force=True)
+            engine.containers.get(container_id).remove(force=True)
             reaped += 1
-        except Exception as exc:  # noqa: BLE001 - one that will not go must not stop the rest
+        except Exception as exc:  # noqa: BLE001 - gone already, or it will not go
             logger.warning("sandbox reap failed: %s", type(exc).__name__)
+        held.closed(container_id)
     return reaped
 
 

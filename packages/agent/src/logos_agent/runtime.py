@@ -487,6 +487,10 @@ class LiveSandboxes:
 
     def __init__(self, hold_seconds: float | None = None) -> None:
         self.held: dict[str, tuple[Any, Any]] = {}  # turn id -> (client, session)
+        # told the container id of each session made and closed, so the owner can keep a durable
+        # list: a session held only in this process's memory is lost when the process ends
+        self.on_open: Callable[[str], None] | None = None
+        self.on_close: Callable[[str], None] | None = None
         self.waiting: dict[str, float] = {}  # turn id -> when it stopped to wait
         self.started = 0
         # how long a turn that waits for the researcher keeps its session: a turn left waiting
@@ -530,6 +534,7 @@ class LiveSandboxes:
             held = self.held[turn_id] = (config.client, session)
             self.started += 1
             await session.start()
+            self._tell(self.on_open, session)
         return dataclasses.replace(config, session=held[1])
 
     async def close(self, turn_id: str) -> None:
@@ -551,6 +556,16 @@ class LiveSandboxes:
                 await step()
             except Exception as exc:  # the next step still runs: the container must go
                 logger.warning("sandbox close failed: %s", type(exc).__name__)
+        self._tell(self.on_close, session)
+
+    @staticmethod
+    def _tell(hook: Callable[[str], None] | None, session: Any) -> None:
+        container = getattr(getattr(session, "state", None), "container_id", None)
+        if hook is not None and container:
+            try:
+                hook(str(container))
+            except Exception as exc:  # noqa: BLE001 - the list is a help, never a failure
+                logger.warning("sandbox list update failed: %s", type(exc).__name__)
 
 
 #: The live sandboxes of this process.
