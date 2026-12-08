@@ -43,7 +43,13 @@ from uuid import UUID, uuid4
 from logos_agent import Option, Refused, Result, Skill, ToolSpec, answer_of, tool
 from logos_data.cleaning import CleaningError
 from logos_data.context import add_range_check
-from logos_data.dictionary import add_document, confirm_role, extract_text, propose_meaning
+from logos_data.dictionary import (
+    add_document,
+    confirm_role,
+    extract_text,
+    propose_meaning,
+    roles_of,
+)
 from logos_data.objects import DatasetVersion, Document
 from pydantic import BaseModel
 from sqlalchemy import select
@@ -557,21 +563,30 @@ def agent_toolkit(context) -> list[ToolSpec]:
         title="Chốt vai trò {role} của cột {column}",
     )
     async def data_confirm_role(column: str, role: str, evidence_json: str, reason: str) -> Result:
-        """Settle the role of an important column (the outcome above all) yourself, with
-        evidence (``evidence_json``: a JSON list of {"ref": ...}, a finding id, "column:<name>",
-        a document's sha256 with a word-for-word "quote", or "answer:<call_id>" of what the
-        researcher told you). Ask them about the context in plain words if you need it, never
-        "what is the role of this column"; they may correct your choice. Role outcome declares
-        the outcome, as the check's declaration does."""
+        """Settle the role of an important column yourself, with evidence (``evidence_json``: a
+        JSON list of {"ref": ...}, a finding id, "column:<name>", a document's sha256 with a
+        word-for-word "quote", or "answer:<call_id>" of what the researcher told you). A role is
+        one of: outcome, measure (measured on the unit), unit (names the unit a row belongs to),
+        time (when the row was observed: a date, a year, a wave), weight, stratum and cluster
+        (the survey's design), identifier (names the row), other. The structural roles set how
+        the rows are split and checked, with or without an outcome: the profile and the checks
+        run again, and what the old roles made goes stale. Ask them about the context in plain
+        words if you need it, never "what is the role of this column"; they may correct your
+        choice. Role outcome declares the outcome, as the check's declaration does."""
         evidence = await evidenced(evidence_json)
 
-        def confirm(r) -> tuple[Any, int]:
+        def confirm(r) -> tuple[Any, int, list[str]]:
             cleaning = service.cleaning(r)
+            before = roles_of(r, cleaning.version.id)
             made = confirm_role(cleaning, column, role, by)
             late = cleaning.declare_outcome(column)[1] if role == "outcome" else []
-            return made, len(late)
+            stale = service.rerun_after_roles(r, before, force=role == "outcome")
+            return made, len(late), stale
 
-        made, late = await run(confirm)
+        made, late, stale = await run(confirm)
+        await service.mark_stale_after_role(
+            context.app_state, context.workspace_id, made.model_dump(mode="json"), stale
+        )
         await note(
             "role.settled", f"Agent chốt vai trò {role} của cột {column}; bạn có thể sửa.",
             column=column, role=role, evidence=evidence, reason=reason, by=by,
@@ -614,6 +629,25 @@ def agent_toolkit(context) -> list[ToolSpec]:
             {"settled": {"n": 1}, "forbidden": {"n": forbidden}},
             refs=[ref("timinganswer", made["answer"]["id"])],
         )
+
+    @tool(
+        reads_outcome=False,
+        changes_data=False,
+        decision=False,
+        words=["settled"],
+        title="Chốt mỗi dòng là một trường hợp",
+    )
+    async def data_declare_one_row_per_case(evidence_json: str, reason: str) -> Result:
+        """Settle, with evidence (as for data_confirm_role), that each row is one case and no
+        unit repeats: the unit of observation is the row. Use it when no column names a unit;
+        a description of a population needs the unit settled one way or the other."""
+        evidence = await evidenced(evidence_json)
+        made = await run(lambda r: service.one_row_per_case(r, by))
+        await note(
+            "unit.settled", "Agent chốt: mỗi dòng là một trường hợp; bạn có thể sửa.",
+            evidence=evidence, reason=reason, by=by,
+        )  # fmt: skip
+        return Result({"settled": {"n": 1}}, refs=[ref("constraint", made["id"])])
 
     @tool(
         reads_outcome=False,
@@ -1254,6 +1288,7 @@ def agent_toolkit(context) -> list[ToolSpec]:
         data_propose_meaning,
         data_confirm_role,
         data_declare_no_outcome,
+        data_declare_one_row_per_case,
         data_settle_timing,
         data_documents,
         data_read_document,

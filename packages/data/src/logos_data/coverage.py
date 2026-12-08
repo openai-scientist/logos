@@ -16,8 +16,9 @@ from __future__ import annotations
 from collections.abc import Iterable
 from typing import Any, Literal
 
-from logos_data.findings import CHECKS, CLEAR, ON_REQUEST, SKIPPED
+from logos_data.findings import CHECKS, CLEAR, NEEDS, ON_REQUEST, SKIPPED, no_role
 from logos_data.objects import Coverage, Finding, Limitation, PurposeView, Seal
+from logos_data.profile import SEVERAL_UNITS
 from logos_data.seal import UNITS_SPLIT
 
 State = Literal["checked", "not_applicable", "unchecked"]
@@ -47,9 +48,15 @@ CATALOGUE: dict[str, tuple[str, tuple[str, ...]]] = {
     "collinearity": ("Cột trùng hoặc tổ hợp tuyến tính", ("linear_combination",)),
     "clustering": ("Cấu trúc nhóm", ("cluster_icc",)),
     "class_imbalance": ("Mất cân bằng lớp", ("outcome_profile",)),
+    "time_gaps": ("Khoảng trống và bước thời gian", ("time_grid",)),
+    "unit_time": ("Thứ tự thời gian và hao hụt trong đơn vị", ("unit_time_order", "attrition")),
+    "unit_attributes": ("Thuộc tính của đơn vị đổi bên trong đơn vị", ("unit_attributes",)),
+    "survey_weights": ("Trọng số khảo sát", ("weights",)),
 }
 
-#: Reasons of a whole-check skip that say the table holds nothing for the check to read.
+#: Reasons of a whole-check skip that say the table holds nothing for the check to read: among
+#: them a role the check needs that no column holds (``findings.NEEDS``), and rows of several
+#: units, along whose order no drift is read.
 NOT_APPLICABLE_REASONS = (
     "no_outcome",
     "numeric_outcome",
@@ -57,6 +64,8 @@ NOT_APPLICABLE_REASONS = (
     "too_few_columns",
     "too_few_rows",
     "no_noise",
+    SEVERAL_UNITS,
+    *sorted({no_role(check) for check in NEEDS}),
 )
 
 

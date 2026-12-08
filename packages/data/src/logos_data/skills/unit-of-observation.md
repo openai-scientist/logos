@@ -32,5 +32,18 @@ later test assumes it.
   non-independence).
 - A unit that is a period of time (a month index) is order, not a group: seal by time.
 
+## Time is a role, not a unit
+
+- A column that says when a row was observed (a date, a year written as a number, a quarter, a
+  wave, a month written `yyyymm`) holds the role `time`, not `unit`, however it is written. The
+  unit is who or what was observed; the time is when.
+- In a panel the unit is the person and the wave is the time: give the identifier the role
+  `unit` and the wave the role `time`. The checks then read the gaps between times, the order of
+  each unit's times, the units that leave before the last wave, and the attributes that should
+  not change inside a unit.
+- A wide table whose column names are years holds one time per column: say so to the researcher
+  before any reshaping; the years are names, not rows.
+- With a unit declared the seal is by group on it; with only a time, by time on it.
+
 Sources: Kapoor and Narayanan 2023, Patterns 4(9) "Leakage and the reproducibility crisis in
 ML-based science"; Snijders and Bosker, Multilevel Analysis, ch. 3.

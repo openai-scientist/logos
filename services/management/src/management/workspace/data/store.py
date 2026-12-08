@@ -99,6 +99,7 @@ class WorkspaceRecord(MemoryRecord):
         self.steps = None if steps is None else [dict(s) for s in steps]
         self.opened_from = opened_from
         self.outcome: str | None = None  # the revision's outcome
+        self.purpose: str | None = None  # the Workspace's purpose, from its opening
         self.parent_table: bytes | None = None  # read when the core holds no layer 1 of it yet
         self.change: str | None = None
 

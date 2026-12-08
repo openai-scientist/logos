@@ -8,6 +8,11 @@ number of the meaning or the unit that neither the document nor the column's pro
 warned about. The
 researcher confirms a column's role (a new version); nothing is rewritten.
 
+A role is one of ``ROLES``; the role a column holds now is that of its latest meaning
+(``roles_of``). The structural roles (``unit``, ``time``, ``weight``, ``stratum``, ``cluster``) tell
+the profile, the checks and the handoff how the rows depend on each other, with or without an
+outcome.
+
 A document's text comes from a TXT, Markdown, HTML or PDF file (``extract_text``; a scanned PDF
 has no text and is refused). It is read by position and searched by phrase; a line that is a row
 of the data is not shown. What the agent understands of it is kept as ``DocumentExtract`` entries,
@@ -33,6 +38,7 @@ from logos_data.numbers import unknown, warn
 from logos_data.objects import (
     Column,
     ColumnMeaning,
+    Constraint,
     Document,
     DocumentExtract,
     ExtractKind,
@@ -43,6 +49,20 @@ from logos_data.quotes import quoted
 from logos_data.record import StudyRecord
 
 UNSOURCED = "chưa có nguồn"
+#: The roles a column can hold. ``measure``: a value measured on the unit, never part of what
+#: names it; ``unit``: names the unit a row belongs to; ``time``: when the row was observed;
+#: ``weight``, ``stratum``, ``cluster``: the survey's design; ``identifier``: names the row.
+ROLES = (
+    "outcome",
+    "measure",
+    "unit",
+    "time",
+    "weight",
+    "stratum",
+    "cluster",
+    "identifier",
+    "other",
+)
 SOURCED = "có nguồn"
 #: The longest document text kept, in characters.
 MAX_DOCUMENT = 2_000_000
@@ -161,6 +181,12 @@ def _profile(cleaning: Cleaning, column: str) -> Column | None:
     return None
 
 
+def _role(role: str) -> str:
+    if role not in ROLES:
+        raise CleaningError(f"no role {role!r}: a role is one of {', '.join(ROLES)}")
+    return role
+
+
 def propose_meaning(
     cleaning: Cleaning,
     *,
@@ -178,6 +204,7 @@ def propose_meaning(
         raise CleaningError(f"no column {column}")
     if not meaning.strip():
         raise CleaningError("a meaning needs words")
+    _role(role)
     doc = document(cleaning.record, document_sha256) if document_sha256 else None
     if document_sha256 and doc is None:
         raise CleaningError(f"no document {document_sha256} in the study record")
@@ -200,18 +227,41 @@ def propose_meaning(
     return stored  # type: ignore[return-value]
 
 
-def meanings(cleaning: Cleaning) -> list[ColumnMeaning]:
-    """The latest meaning of each column of the data version, in the table's order."""
-    own = [m for m in cleaning.record.items(ColumnMeaning) if cleaning.version.id in m.based_on]
+def _latest(record: StudyRecord, version_id: str) -> dict[str, ColumnMeaning]:
+    own = [m for m in record.items(ColumnMeaning) if version_id in m.based_on]
     latest: dict[str, ColumnMeaning] = {}
     for m in current(own):
         latest[m.column] = m  # type: ignore[attr-defined,assignment]
+    return latest
+
+
+def meanings(cleaning: Cleaning) -> list[ColumnMeaning]:
+    """The latest meaning of each column of the data version, in the table's order."""
+    latest = _latest(cleaning.record, cleaning.version.id)
     order = [str(c) for c in cleaning.frame.columns]
     return [latest[c] for c in order if c in latest]
 
 
+def role_meanings(record: StudyRecord, version_id: str) -> dict[str, ColumnMeaning]:
+    """The latest meaning of each column of the data version, by column."""
+    return _latest(record, version_id)
+
+
+def roles_of(record: StudyRecord, version_id: str) -> dict[str, str]:
+    """The role each column of the data version holds now: that of its latest meaning."""
+    return {c: m.role for c, m in _latest(record, version_id).items()}
+
+
+def confirmed_roles(record: StudyRecord, version_id: str) -> dict[str, str]:
+    """The roles someone confirmed (``confirm_role``), as they stand now."""
+    latest = _latest(record, version_id)
+    return {c: m.role for c, m in latest.items() if m.confirmed_by}
+
+
 def confirm_role(cleaning: Cleaning, column: str, role: str, by: str) -> ColumnMeaning:
-    """The researcher confirms the role of a column: a new version of its meaning."""
+    """The researcher confirms the role of a column: a new version of its meaning. What was
+    computed from the roles before is computed again by ``study.recheck``."""
+    _role(role)
     found = [m for m in meanings(cleaning) if m.column == column]
     if not found:
         raise CleaningError(f"no meaning of {column} yet")
@@ -224,6 +274,26 @@ def confirm_role(cleaning: Cleaning, column: str, role: str, by: str) -> ColumnM
         based_on=[*old.based_on, old.id],
     )
     return cleaning.record.append(ColumnMeaning(**content))  # type: ignore[return-value]
+
+
+#: The declaration that each row of a data version is one case: the unit is the row.
+ONE_ROW_PER_CASE = "one_row_per_case"
+
+
+def declare_one_row_per_case(cleaning: Cleaning, by: str) -> Constraint:
+    """Someone settled that each row is one case, with no unit repeated: the unit of
+    observation is the row, as a confirmed role ``unit`` would name it otherwise."""
+    made = Constraint(kind=ONE_ROW_PER_CASE, value=by, based_on=[cleaning.version.id])
+    if not any(c.id == made.id for c in cleaning.record.items(Constraint)):
+        cleaning.record.append(made)
+    return made
+
+
+def one_row_per_case(record: StudyRecord, version_id: str) -> bool:
+    return any(
+        c.kind == ONE_ROW_PER_CASE and version_id in c.based_on  # type: ignore[attr-defined]
+        for c in record.items(Constraint)
+    )
 
 
 def label(meaning: ColumnMeaning) -> str:
@@ -403,6 +473,8 @@ def add_extract(
             raise CleaningError(f"no column {missing[0]}")
     if kind == "column_meaning" and (cleaning is None or not columns or not role):
         raise CleaningError("a column meaning needs the data, its columns and their role")
+    if kind == "column_meaning":
+        _role(role)  # type: ignore[arg-type]
     if kind == "code":
         if not columns or not (code or "").strip():
             raise CleaningError("a code needs its column and its value")

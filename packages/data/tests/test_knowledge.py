@@ -37,6 +37,7 @@ STARTING = {
     "structured-text",
     "explaining-to-a-beginner",
     "dataset-context",
+    "survey-design",
 }
 SRC = Path(__file__).resolve().parents[1] / "src"
 

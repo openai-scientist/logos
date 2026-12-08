@@ -45,9 +45,30 @@ CHECKS: dict[str, str] = {
     "isolation_forest": "1",
     "change_points": "1",
     "careless": "1",
+    # the structure the roles of the columns name (``NEEDS``)
+    "time_grid": "1",
+    "unit_time_order": "1",
+    "attrition": "1",
+    "unit_attributes": "1",
+    "weights": "1",
     # run on request after the seal, never by the suite
     "label_issues": "1",
 }
+#: The roles (``dictionary.ROLES``) a check needs; without them it does not apply.
+NEEDS: dict[str, tuple[str, ...]] = {
+    "time_grid": ("time",),
+    "unit_time_order": ("unit", "time"),
+    "attrition": ("unit", "time"),
+    "unit_attributes": ("unit",),
+    "weights": ("weight",),
+}
+
+
+def no_role(check: str) -> str:
+    """The reason a check that needs roles gives when one of them is not declared."""
+    return "no_role_" + "_".join(NEEDS[check])
+
+
 #: Checks the suite does not run: each is asked for on its own.
 ON_REQUEST = ("label_issues",)
 
@@ -111,6 +132,25 @@ READINGS: dict[str, tuple[tuple[str, ...], str]] = {
     "co_missing": (
         ("one cause empties these columns together", "a skip rule of the questionnaire"),
         "missing-mechanisms",
+    ),
+    "time_gaps": (
+        ("times were not observed", "the series has no value at those times by design"),
+        "unit-of-observation",
+    ),
+    "attrition": (
+        ("units dropped out of the study", "units ended on purpose (the design)"),
+        "missing-mechanisms",
+    ),
+    "unit_attribute_varies": (
+        (
+            "an error of entry in some units",
+            "the attribute really changes (a move, a new status)",
+        ),
+        "unit-of-observation",
+    ),
+    "invalid_weights": (
+        ("an error of the weights", "rows kept out of the estimate on purpose"),
+        "survey-design",
     ),
 }
 

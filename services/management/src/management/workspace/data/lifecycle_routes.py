@@ -49,7 +49,7 @@ REFUSALS = {
 
 class OpenWorkspace(BaseModel):
     version_id: UUID = Field(description="An `intake` or `published` version of the project.")
-    purpose: Literal["explore", "predict_or_test", "prepare_for_others"] = Field(
+    purpose: Literal["explore", "predict_or_test", "describe", "prepare_for_others"] = Field(
         description=(
             "`explore`: describe or explore. `predict_or_test`: predict or test a hypothesis; "
             "the answer suggests a seal. `prepare_for_others`: prepare data to publish."

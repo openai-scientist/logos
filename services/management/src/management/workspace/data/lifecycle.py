@@ -84,7 +84,8 @@ RECIPE = "recipe"
 PUBLISHED = "dataset.published"
 STALE = "input.stale"
 WITHDRAWN = "input.withdrawn"
-PURPOSES = ("explore", "predict_or_test", "prepare_for_others")
+#: ``describe``: a description of one population, maybe weighted; it needs no outcome.
+PURPOSES = ("explore", "predict_or_test", "describe", "prepare_for_others")
 OPENABLE = ("intake", "published")
 CLAIMS = {"exploratory": "khám phá", "confirmatory": "khẳng định"}
 SEAL_ADVICE = (

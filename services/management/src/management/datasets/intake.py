@@ -13,6 +13,7 @@ A local file (kept on a runner) and a zip file get no Intake: the Platform does 
 
 import logging
 from dataclasses import dataclass
+from functools import partial
 from pathlib import PurePosixPath
 from typing import Any
 from uuid import UUID, uuid4
@@ -77,8 +78,13 @@ def _details(intake: Intake, raw_sha256: str) -> dict[str, Any]:
     }
 
 
+#: The Platform takes only CSV files whose first row names the columns (``inspect_csv``): every
+#: Intake reads that row as the header, and is built again the same way.
+HEADER = True
+
+
 def _build(data: bytes, file_name: str, raw_sha256: str) -> IntakeResult:
-    intake = build_intake(data, file_name)
+    intake = build_intake(data, file_name, header=HEADER)
     columns = [str(c) for c in intake.frame.columns]
     return IntakeResult(
         intake.output_sha256, len(intake.frame), columns, _details(intake, raw_sha256)
@@ -164,7 +170,9 @@ async def load_intake(store: FileStore, raw: DatasetVersion, intake: DatasetVers
         raise IntakeBroken("the raw file of this Intake cannot be read")
     data = await raw_bytes(store, raw.storage_key)
     try:
-        built = await run_in_threadpool(build_intake, data, _file_name(raw.storage_key))
+        built = await run_in_threadpool(
+            partial(build_intake, header=HEADER), data, _file_name(raw.storage_key)
+        )
     except Exception as error:
         raise IntakeBroken("the Intake no longer gives back its raw file") from error
     if built.output_sha256 != intake.output_sha256:
