@@ -54,7 +54,7 @@ from logos_data.objects import (
 )
 from logos_data.seal import UNSEALED, NotSealed, SealGate
 from logos_data.steps import CATALOGUE as STEPS
-from logos_data.steps import StepRefused, cell_key, locality
+from logos_data.steps import Outcomes, StepRefused, cell_key, locality, protected_of
 
 LOCAL = "cục bộ"
 LEARNS_OUTCOME = "học từ outcome"
@@ -290,11 +290,12 @@ class Exploration:
         absent = [c for c in columns if c not in frame.columns]
         if absent:
             raise ExploreRefused("no_column", f"no column {absent[0]}")
-        if outcome is not None and outcome in columns:
+        named = [o for o in self.cleaning.protected if o in columns]
+        if named:
             raise ExploreRefused(
                 "reads_outcome",
-                f"{kind} names the outcome {outcome} as a source column; a feature learns from "
-                "the outcome only through target_mean, after the seal",
+                f"{kind} names the outcome {named[0]} as a source column; a feature learns from "
+                f"the outcome {outcome} only through target_mean, after the seal",
             )
         looks_before = self.record.count(Look)
         part = self.cleaning.exploration(frame)
@@ -340,13 +341,13 @@ class Exploration:
         compute = CATALOGUE[kind].compute
         assert compute is not None
 
-        def apply(table: pd.DataFrame, _step: Mapping[str, Any], outcome: str | None):
-            hidden = table.drop(columns=[outcome]) if outcome in table.columns else table
+        def apply(table: pd.DataFrame, _step: Mapping[str, Any], outcome: Outcomes):
+            hidden = table.drop(columns=[o for o in protected_of(outcome) if o in table.columns])
             return pd.DataFrame({name: compute(hidden, columns, params)}, index=table.index)
 
         seed = self.cleaning.seal.seed if self.cleaning.seal is not None else 0
         try:
-            return locality({"step_class": "value"}, part, self.cleaning.outcome, seed=seed,
+            return locality({"step_class": "value"}, part, self.cleaning.protected, seed=seed,
                             apply=apply)  # fmt: skip
         except StepRefused as refused:
             raise ExploreRefused(refused.reason, str(refused)) from refused

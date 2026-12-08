@@ -555,8 +555,9 @@ def _reading_tools(context, actor) -> list[ToolSpec]:
     @tool(reads_outcome=False, changes_data=False, decision=False, title="Đọc hồ sơ cột")
     async def critic_columns() -> Result:
         """Each column of the data version: its storage type, missing and distinct counts. The
-        outcome's counts are a look at it: only on the exploration rows after the seal (or on
-        every row when the purpose needs no seal), each read a recorded ``Look``."""
+        counts of the outcomes (every column declared one) are a look at them: only on the
+        exploration rows after the seal (or on every row when the purpose needs no seal), each
+        read a recorded ``Look``."""
         async with study_reads(context.app_state, context.workspace_id) as db:
             opened = await opening(db, await db.get(Workspace, context.workspace_id))
         unsealed = opened is not None and seal_suggestion(opened.purpose) is None
@@ -564,19 +565,22 @@ def _reading_tools(context, actor) -> list[ToolSpec]:
         def read(record: WorkspaceRecord) -> dict[str, Any]:
             version = service.latest(record)
             work = service.cleaning(record)
+            protected = work.protected
             group = {
                 c.name: {"n": version.rows, "missing": c.missing, "distinct": c.distinct,
                          "label": c.storage_type}
                 for c in record.items(Column)
-                if version.id in c.based_on and c.name != work.outcome
+                if version.id in c.based_on and c.name not in protected
             }  # fmt: skip
-            if work.outcome is not None and (work.seal is not None or unsealed):
+            if protected and (work.seal is not None or unsealed):
                 gate = SealGate(work.frame, work.seal, record, allow_unsealed=unsealed)
-                rows = gate.exploration("critic_columns", [work.outcome])[work.outcome]
-                kind = next(c.storage_type for c in record.items(Column)
-                            if version.id in c.based_on and c.name == work.outcome)  # fmt: skip
-                group[work.outcome] = {"n": len(rows), "missing": int(rows.isna().sum()),
-                                       "distinct": int(rows.nunique()), "label": kind}  # fmt: skip
+                read = gate.exploration("critic_columns", protected)
+                for name in protected:
+                    rows = read[name]
+                    kind = next(c.storage_type for c in record.items(Column)
+                                if version.id in c.based_on and c.name == name)  # fmt: skip
+                    group[name] = {"n": len(rows), "missing": int(rows.isna().sum()),
+                                   "distinct": int(rows.nunique()), "label": kind}  # fmt: skip
             return group
 
         group = await _work_on(context, actor, read)
@@ -854,7 +858,7 @@ async def _replay_in_sandbox(app_state, context, actor, run: dict[str, Any]) -> 
             work = service.cleaning(record)
             gate = SealGate(work.frame, work.seal, record)
             buffer = io.BytesIO()
-            gate.exploration("critic_replay", [work.outcome]).to_csv(buffer, index=False)
+            gate.exploration("critic_replay", work.protected).to_csv(buffer, index=False)
             files[data_sandbox_module.EXPLORATION] = buffer.getvalue()
         return files
 

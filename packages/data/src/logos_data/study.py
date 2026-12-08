@@ -18,18 +18,19 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from logos_data import suite
-from logos_data.cleaning import Cleaning
+from logos_data.cleaning import Cleaning, declared_outcomes
 from logos_data.dictionary import roles_of
 from logos_data.findings import CLEAR, SKIPPED
 from logos_data.layers import Ingested, ingest
 from logos_data.objects import Constraint, Finding, Look, Seal, Stored
 from logos_data.params import SUITE_VERSION, Params
-from logos_data.profile import Profile, profile
+from logos_data.profile import Profile, profile, view_of
 from logos_data.record import StudyRecord
 from logos_data.seal import (
     METHODS,
     SealError,
     SealGate,
+    aside_limitation,
     decide,
     same_decision,
     seal_of,
@@ -146,7 +147,13 @@ def _checked(
 ) -> Checked:
     version = ingested.version
     roles = roles_of(record, version.id) if roles is None else roles
-    prof = profile(ingested, outcome, p, roles)
+    # every column declared an outcome of this data version is set aside, the outcome first
+    protected = [
+        o
+        for o in dict.fromkeys([outcome, *declared_outcomes(record, version.id)])
+        if o is not None and o in ingested.frame.columns
+    ]
+    prof = profile(ingested, protected, p, roles)
     _append_new(record, prof.columns)
     # one seal per content: the same bytes, the same readable table or the same rows in another
     # order, under any name, source or environment keep the seal first decided for them
@@ -168,6 +175,14 @@ def _checked(
             raise SealError(f"this content is already sealed ({seal.method}, {seal.id})")
         if strata is not None and seal.strata is None and seal.method != "none":
             _append_new(record, [strata_limitation(ingested.frame, seal, strata, version)])
+        # another outcome of classes: the seal keeps its class shares only by chance
+        for other in protected[1:]:
+            aside = view_of(ingested, other, p.max_levels)
+            if _outcome_values(aside, ingested.frame, p.ordinal_max_levels)[1]:
+                continue
+            limited = aside_limitation(ingested.frame, seal, other, version)
+            if limited is not None:
+                _append_new(record, [limited])
     if seal is not None:
         limited = unit_limitation(seal, prof.findings, version)
         if limited is not None:
@@ -195,7 +210,7 @@ def recheck(cleaning: Cleaning, *, allow_unsealed: bool = False) -> Rechecked:
     the Workspace marks them stale, as it does what old thresholds made."""
     record, version = cleaning.record, cleaning.version
     before = [f for f in cleaning.findings() if f.source == "library"]
-    prof = profile(cleaning.ingested, cleaning.outcome, cleaning.p, roles_of(record, version.id))
+    prof = profile(cleaning.ingested, cleaning.protected, cleaning.p, roles_of(record, version.id))
     _append_new(record, prof.columns)
     gate = SealGate(cleaning.frame, cleaning.seal, record, allow_unsealed=allow_unsealed)
     positive = _positive(record, version.id)

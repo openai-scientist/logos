@@ -62,6 +62,19 @@ class OutcomeUsed(StepRefused):
     """The step reads the outcome or was chosen from it."""
 
 
+#: The outcome a step is kept from: one column, or every column declared an outcome (the first is
+#: the outcome the cleaning follows; each is hidden alike).
+Outcomes = str | Sequence[str] | None
+
+
+def protected_of(outcome: Outcomes) -> list[str]:
+    """The columns of ``outcome``, in their order, each once."""
+    if outcome is None:
+        return []
+    names = [outcome] if isinstance(outcome, str) else [str(o) for o in outcome]
+    return list(dict.fromkeys(names))
+
+
 # ---- cells --------------------------------------------------------------------------------------
 
 
@@ -290,7 +303,7 @@ def spec(
     columns: list[str],
     params: Mapping[str, Any] | None,
     frame_columns: list[str],
-    outcome: str | None,
+    outcome: Outcomes,
     derived_from: list[str] | None = None,
 ) -> tuple[StepClass, dict[str, Any]]:
     """The class of a step and its parameters, after checking the step against the catalogue and
@@ -332,9 +345,11 @@ def spec(
             structured_text.validate(columns[0], params["kind"], params["spec"], frame_columns)
         except structured_text.StructureRefused as error:
             raise StepRefused(error.reason, str(error)) from error
-    outcome_rule(kind, columns, params, outcome, derived_from or [])
+    protected = protected_of(outcome)
+    for name in protected:
+        outcome_rule(kind, columns, params, name, derived_from or [])
     step_class: StepClass = (
-        "outcome" if outcome is not None and outcome in columns else (entry.step_class)
+        "outcome" if any(name in columns for name in protected) else (entry.step_class)
     )
     return step_class, params
 
@@ -384,35 +399,42 @@ def outcome_rule(
                 )
 
 
-def apply_step(frame: pd.DataFrame, step: Mapping[str, Any], outcome: str | None) -> pd.DataFrame:
+def apply_step(frame: pd.DataFrame, step: Mapping[str, Any], outcome: Outcomes) -> pd.DataFrame:
     """``step`` (``kind``, ``columns``, ``params``) on ``frame``. A step that is not of class
-    ``outcome`` never sees the outcome; its cells follow their rows back."""
+    ``outcome`` never sees an outcome (every column of ``outcome``); their cells follow their rows
+    back. A step of class ``outcome`` sees only the outcome it changes."""
     columns, params = list(step["columns"]), step.get("params", {})
     if step["kind"] == CODE:
         apply: Callable[[pd.DataFrame, list[str], Mapping[str, Any]], pd.DataFrame] = _code
     else:
         apply = CATALOGUE[step["kind"]].apply
-    if outcome is None or outcome not in frame.columns:
+    present = [o for o in protected_of(outcome) if o in frame.columns]
+    if not present:
         return apply(frame, columns, params)
     if step.get("step_class") == "outcome" and step["kind"] != CODE:
-        changed = apply(frame[[outcome]], columns, params)
+        target = [c for c in columns if c in present]
+        changed = apply(frame[target], columns, params)
         out = frame.copy()
-        out[outcome] = changed[outcome]
+        for name in target:
+            out[name] = changed[name]
         return out
-    hidden = frame.drop(columns=[outcome])
+    hidden = frame.drop(columns=present)
     changed = apply(hidden, columns, params)
-    if outcome in changed.columns:
+    written = [o for o in present if o in changed.columns]
+    if written:
         raise OutcomeUsed(
-            "changes_outcome", f"this step writes a column named as the outcome {outcome}"
+            "changes_outcome", f"this step writes a column named as the outcome {written[0]}"
         )
     out = changed.copy()
-    position = list(frame.columns).index(outcome)
-    out.insert(min(position, out.shape[1]), outcome, frame.loc[changed.index, outcome])
+    order = list(frame.columns)
+    for name in sorted(present, key=order.index):
+        position = order.index(name)
+        out.insert(min(position, out.shape[1]), name, frame.loc[changed.index, name])
     return out
 
 
 def apply_recipe(
-    frame: pd.DataFrame, recipe: list[Mapping[str, Any]], outcome: str | None
+    frame: pd.DataFrame, recipe: list[Mapping[str, Any]], outcome: Outcomes
 ) -> pd.DataFrame:
     out = frame
     for step in recipe:
@@ -491,12 +513,12 @@ def _compared(
 def locality(
     step: Mapping[str, Any],
     frame: pd.DataFrame,
-    outcome: str | None,
+    outcome: Outcomes,
     *,
     seed: int,
     trials: int = LOCALITY_TRIALS,
     sample: int = LOCALITY_SAMPLE,
-    apply: Callable[[pd.DataFrame, Mapping[str, Any], str | None], pd.DataFrame] | None = None,
+    apply: Callable[[pd.DataFrame, Mapping[str, Any], Outcomes], pd.DataFrame] | None = None,
 ) -> dict[str, Any]:
     """Whether ``step`` gives each row of ``frame`` the same result in any company. ``local`` is
     None for a step that adds or drops rows: its effect on the rows is measured instead.
@@ -630,7 +652,7 @@ def _code(frame: pd.DataFrame, columns: list[str], params: Mapping[str, Any]) ->
 def code_locality(
     frame: pd.DataFrame,
     code: str,
-    outcome: str | None,
+    outcome: Outcomes,
     *,
     seed: int,
     eligible: np.ndarray | None = None,
@@ -640,7 +662,7 @@ def code_locality(
     """A step written as code on ``frame`` (the outcome taken out) and its locality signal, from
     one run: the whole table and the random halves of a sample of the ``eligible`` positions (the
     exploration rows). A step that drops rows is measured by its effect instead."""
-    hidden = frame.drop(columns=[outcome]) if outcome in frame.columns else frame
+    hidden = frame.drop(columns=[o for o in protected_of(outcome) if o in frame.columns])
     pool = np.arange(len(hidden)) if eligible is None else np.asarray(eligible)
     table = pool[_sample(len(pool), seed, sample)]
     parts = [table[positions] for positions in _halves(len(table), seed, trials)]

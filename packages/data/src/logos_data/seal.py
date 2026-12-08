@@ -197,17 +197,44 @@ def strata_limitation(
 ) -> Limitation:
     """The limitation of a seal that could not keep the outcome's class shares: the rows of each
     class on each side."""
-    confirm = seal_mask(frame, seal)
-    classes = pd.Series(_classes(frame[outcome]))
-    counts = {
-        str(level): (int((~confirm[rows]).sum()), int(confirm[rows].sum()))
-        for level, rows in classes.groupby(classes).indices.items()
-    }
-    shown = "; ".join(f"{k}: {e} exploration, {c} confirmation" for k, (e, c) in counts.items())
+    shown = _shown(_sides(frame, seal, outcome))
     return Limitation(
         kind=NOT_STRATIFIED,
         text=f"a class of {outcome} has too few rows to keep its share on both sides ({shown})",
         columns=[outcome],
+        based_on=[version.id, seal.id],
+    )
+
+
+def _sides(frame: pd.DataFrame, seal: Seal, column: str) -> dict[str, tuple[int, int]]:
+    """The rows of each class of ``column`` in the exploration and the confirmation part."""
+    confirm = seal_mask(frame, seal)
+    classes = pd.Series(_classes(frame[column]))
+    return {
+        str(level): (int((~confirm[rows]).sum()), int(confirm[rows].sum()))
+        for level, rows in classes.groupby(classes).indices.items()
+    }
+
+
+def _shown(counts: dict[str, tuple[int, int]]) -> str:
+    return "; ".join(f"{k}: {e} exploration, {c} confirmation" for k, (e, c) in counts.items())
+
+
+def aside_limitation(
+    frame: pd.DataFrame, seal: Seal, column: str, version: DatasetVersion
+) -> Limitation | None:
+    """The limitation of a seal that kept no share of a class of ``column``, a categorical outcome
+    the seal is not stratified by (another outcome than the first): a class with no row on one
+    side. None when every class is on both sides, or with no confirmation part."""
+    if seal.method == "none":
+        return None
+    counts = _sides(frame, seal, column)
+    if all(e and c for e, c in counts.values()):
+        return None
+    return Limitation(
+        kind=NOT_STRATIFIED,
+        text=f"a class of {column} is not on both sides of the seal ({_shown(counts)})",
+        columns=[column],
         based_on=[version.id, seal.id],
     )
 

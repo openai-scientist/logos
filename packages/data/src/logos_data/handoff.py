@@ -66,6 +66,8 @@ from logos_data.suite import strengths
 HANDOFF_VERSION = "1.2"  # 1.1: candidate_questions; 1.2: readiness.scoped
 SCHEMA_ID = f"https://logos.local/schemas/data-handoff/{HANDOFF_VERSION}.json"
 AFTER_OUTCOME = "known only after the outcome"
+#: Why another column declared an outcome is handed on as a forbidden predictor.
+OTHER_OUTCOME = "another outcome of the study"
 WITHHELD = "withheld until a prediction opens the chart of the outcome (eda/outcome)"
 
 #: What each kind of constraint asks of the stages after this one.
@@ -398,9 +400,9 @@ def timing_questions(cleaning: Cleaning, *, gated: bool = False) -> list[dict[st
     column, no p value and no finding."""
     by_column: dict[str, list[Finding]] = {}
     for f in cleaning.findings():
-        if f.kind in RELATED and f.columns and f.columns[0] != cleaning.outcome:
+        if f.kind in RELATED and f.columns and f.columns[0] not in cleaning.protected:
             by_column.setdefault(f.columns[0], []).append(f)
-    names = [str(c) for c in cleaning.frame.columns if c != cleaning.outcome]
+    names = [str(c) for c in cleaning.frame.columns if c not in cleaning.protected]
     order = {c: i for i, c in enumerate(names)}
     size = strengths(cleaning.findings())
     names.sort(key=lambda c: (-size.get(c, 0.0), order[c]))
@@ -444,7 +446,7 @@ def answer_timing(
     handed on as a forbidden predictor."""
     if column not in cleaning.frame.columns:
         raise HandoffError(f"no column {column}")
-    if column == cleaning.outcome:
+    if column in cleaning.protected:
         raise HandoffError("the outcome is not asked about")
     if not reason.strip():
         raise HandoffError("an answer needs a reason")
@@ -521,7 +523,7 @@ def purpose_view(
     """Layer 3 of the clean version for ``purpose``."""
     filters = [dict(f) for f in filters or []]
     version = cleaning.head()
-    clean = apply_recipe(cleaning.frame, version.recipe, cleaning.outcome)
+    clean = apply_recipe(cleaning.frame, version.recipe, cleaning.protected)
     if not columns:
         raise HandoffError("a view needs at least one column")
     missing = [c for c in [*columns, *(f.get("column") for f in filters)] if c not in clean]
@@ -534,7 +536,7 @@ def purpose_view(
             raise HandoffError(f"filter operator one of {', '.join(OPERATORS)}")
         if not str(f.get("reason") or "").strip():
             raise HandoffError(f"the filter on {f['column']} needs a reason")
-        if f["column"] == cleaning.outcome:
+        if f["column"] in cleaning.protected:
             raise HandoffError("rows are not chosen by the outcome")
     if cleaning.outcome in columns:
         banned = [c for c in columns if c in forbidden(cleaning)]
@@ -788,6 +790,19 @@ def constraints(cleaning: Cleaning, version: CleanVersion | None = None) -> list
         if c.id in seen or c.kind not in RULES:
             continue
         seen.add(c.id)
+        if c.kind == "outcome" and c.columns[:1] != [cleaning.outcome]:
+            # another outcome: protected like the outcome, and never a predictor of it
+            out.append(
+                {
+                    "kind": "forbidden_column",
+                    "columns": list(c.columns),
+                    "value": {"why": OTHER_OUTCOME, "outcome": cleaning.outcome},
+                    "binding": True,
+                    "rule": "never use as a predictor: " + OTHER_OUTCOME,
+                    "based_on": list(c.based_on),
+                }
+            )
+            continue
         value = c.value
         binding = c.kind in BINDING
         if c.kind == "learn_in_fold" and isinstance(value, dict):
@@ -824,7 +839,7 @@ def _from_roles(cleaning: Cleaning) -> list[tuple[str, list[str], Any, list[str]
     meant = {
         c: m
         for c, m in role_meanings(cleaning.record, cleaning.version.id).items()
-        if c != cleaning.outcome and c in cleaning.frame.columns
+        if c not in cleaning.protected and c in cleaning.frame.columns
     }
     order = [str(c) for c in cleaning.frame.columns]
 

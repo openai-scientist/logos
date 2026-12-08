@@ -17,7 +17,7 @@ from fastapi import APIRouter, Depends, Request, Response
 from fastapi.concurrency import run_in_threadpool
 from logos_data import compare as compare_core
 from logos_data import notebook, review_pack
-from logos_data.objects import Finding
+from logos_data.objects import Constraint, Finding
 from logos_data.params import Params
 from pydantic import BaseModel, Field
 from sqlalchemy import select
@@ -185,6 +185,16 @@ class Lineage(BaseModel):
     parent: DatasetVersionItem | None
     children: list[DatasetVersionItem]
     workspaces: list[WorkspaceUse]
+
+
+async def _outcomes(db: AsyncSession, revision: lifecycle.Revision) -> list[str]:
+    """Every column declared an outcome in the Workspace, the revision's outcome first."""
+    declared = [
+        c.columns[0]
+        for c in await lifecycle.core_items(db, revision.workspace_id)
+        if isinstance(c, Constraint) and c.kind == "outcome" and c.columns
+    ]
+    return [o for o in dict.fromkeys([revision.outcome, *declared]) if o]
 
 
 def _revision_item(revision: lifecycle.Revision) -> RevisionItem:
@@ -802,7 +812,7 @@ async def compare_revisions(
     made = await run_in_threadpool(
         compare_core.compare,
         frame,
-        second.outcome,
+        await _outcomes(db, second),
         steps_a,
         steps_b,
         min_cell=Params().min_cell,

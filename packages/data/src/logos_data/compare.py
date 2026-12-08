@@ -10,7 +10,7 @@ from typing import Any
 import pandas as pd
 
 from logos_data.cards import measured
-from logos_data.steps import apply_recipe
+from logos_data.steps import Outcomes, apply_recipe, protected_of
 
 NO_QUESTION_FIGURE = (
     "a figure of the relation with the outcome is read only through the seal gate (eda/outcome), "
@@ -46,14 +46,16 @@ def _differing(a: Sequence[Mapping], b: Sequence[Mapping]) -> dict[str, list]:
 
 def compare(
     parent: pd.DataFrame,
-    outcome: str | None,
+    outcome: Outcomes,
     a: Sequence[Mapping[str, Any]],
     b: Sequence[Mapping[str, Any]],
     *,
     min_cell: int,
 ) -> dict[str, Any]:
     """``a`` and ``b``: the steps of two revisions, each with its id, kind, step_class, columns,
-    params, reason, proposed_by, reviewer, review_reason, state and approved_at."""
+    params, reason, proposed_by, reviewer, review_reason, state and approved_at. ``outcome``: the
+    outcome, or every column declared one: none is summarised or compared cell by cell."""
+    protected = protected_of(outcome)
     frame_a = apply_recipe(parent, list(a), outcome)
     frame_b = apply_recipe(parent, list(b), outcome)
     diff = _differing(a, b)
@@ -64,7 +66,7 @@ def compare(
     retyped = {
         str(c): [str(frame_a[c].dtype), str(frame_b[c].dtype)]
         for c in common
-        if frame_a[c].dtype != frame_b[c].dtype and c != outcome
+        if frame_a[c].dtype != frame_b[c].dtype and c not in protected
     }
     change = measured(frame_a, frame_b, touched, outcome, min_cell)
     changed_columns = [c for c in change["cells_by_column"] if c not in change["distributions"]]
@@ -91,7 +93,7 @@ def compare(
                 "only_in_b": change["rows_added"],
             },
             "cells_by_column": change["cells_by_column"],
-            "outcome_touched": outcome is not None and outcome in touched,
+            "outcome_touched": any(o in touched for o in protected),
         },
         "impact": {
             "rows_changed": change["rows_changed"],

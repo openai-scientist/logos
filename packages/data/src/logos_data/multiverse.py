@@ -31,17 +31,17 @@ def _choices(cleaning: Cleaning) -> list[dict[str, Any]]:
 
 
 def _columns(cleaning: Cleaning) -> tuple[list[str], bool]:
-    """The columns whose role is confirmed, but the outcome; every other column when none is."""
-    outcome = cleaning.outcome
+    """The columns whose role is confirmed, but the outcomes; every other column when none is."""
+    protected = cleaning.protected
     known = [
         c
         for c in cleaning.record.items(Column)
-        if cleaning.version.id in c.based_on and c.name != outcome  # type: ignore[attr-defined]
+        if cleaning.version.id in c.based_on and c.name not in protected  # type: ignore[attr-defined]
     ]
     confirmed = [c.name for c in known if c.role_confirmed]  # type: ignore[attr-defined]
     if confirmed:
         return confirmed, True
-    return [str(c) for c in cleaning.frame.columns if c != outcome], False
+    return [str(c) for c in cleaning.frame.columns if c not in protected], False
 
 
 def _numbers(frame: pd.DataFrame, columns: list[str]) -> dict[str, Any]:
@@ -120,10 +120,9 @@ def multiverse(cleaning: Cleaning, cap: int | None = None) -> Multiverse:
     universes: list[dict[str, Any]] = []
     for picked in itertools.islice(itertools.product(*(c["options"] for c in choices)), cap):
         recipe = cleaning.recipe()
-        frame = apply_recipe(cleaning.frame, recipe, cleaning.outcome)
+        frame = apply_recipe(cleaning.frame, recipe, cleaning.protected)
         frame = cleaning.exploration(frame)
-        if cleaning.outcome in frame.columns:
-            frame = frame.drop(columns=[cleaning.outcome])
+        frame = frame.drop(columns=[o for o in cleaning.protected if o in frame.columns])
         universes.append(
             {
                 "choice": {c["finding"]: name for c, name in zip(choices, picked, strict=True)},

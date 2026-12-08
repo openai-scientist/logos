@@ -21,7 +21,7 @@ from logos_data.params import Params
 from logos_data.profile import profile
 from logos_data.record import MemoryRecord
 from logos_data.seal import SealGate
-from logos_data.steps import flag_columns, same_cells
+from logos_data.steps import Outcomes, flag_columns, protected_of, same_cells
 
 TOP_LEVELS = 5
 
@@ -30,12 +30,13 @@ def findings_of(
     frame: pd.DataFrame,
     version: DatasetVersion,
     readable: Readable,
-    outcome: str | None,
+    outcome: Outcomes,
     p: Params,
 ) -> list[Finding]:
     """The suite's findings over ``frame`` (a layer 2 of ``version``, or a part of it), without
-    the checks that read the outcome. The rows are renumbered: no check reads their identity. The
-    flags ``to_missing`` wrote are left out: each repeats the finding its step answered."""
+    the checks that read the outcome; every column of ``outcome`` is set aside. The rows are
+    renumbered: no check reads their identity. The flags ``to_missing`` wrote are left out: each
+    repeats the finding its step answered."""
     frame = frame.reset_index(drop=True)
     frame = frame.drop(columns=sorted(flag_columns(frame.columns)))
     table = Readable(
@@ -46,7 +47,7 @@ def findings_of(
         declared_missing={k: v for k, v in readable.declared_missing.items() if k in frame},
     )
     ingested = Ingested(version, table)
-    prof = profile(ingested, outcome if outcome in frame.columns else None, p)
+    prof = profile(ingested, [o for o in protected_of(outcome) if o in frame.columns], p)
     return suite.run(prof, version, SealGate(frame, None, MemoryRecord()), p=p)
 
 
@@ -100,8 +101,9 @@ def summary(series: pd.Series, min_cell: int) -> dict[str, Any]:
     return out
 
 
-def frame_change(before: pd.DataFrame, after: pd.DataFrame, outcome: str | None) -> dict[str, Any]:
-    """Rows and cells that differ between two versions of one table, matched by row identity."""
+def frame_change(before: pd.DataFrame, after: pd.DataFrame, outcome: Outcomes) -> dict[str, Any]:
+    """Rows and cells that differ between two versions of one table, matched by row identity;
+    ``outcome_touched``: a step changed a cell of a column of ``outcome``."""
     common = before.index.intersection(after.index)
     shared = [c for c in before.columns if c in after.columns]
     changed = np.zeros(len(common), dtype=bool)
@@ -127,7 +129,7 @@ def frame_change(before: pd.DataFrame, after: pd.DataFrame, outcome: str | None)
         "cells_by_column": by_column,
         "columns_added": [str(c) for c in after.columns if c not in before.columns],
         "columns_removed": [str(c) for c in before.columns if c not in after.columns],
-        "outcome_touched": bool(outcome is not None and by_column.get(str(outcome), 0) > 0),
+        "outcome_touched": any(by_column.get(o, 0) > 0 for o in protected_of(outcome)),
     }
 
 
@@ -137,13 +139,15 @@ def impact(
     *,
     version: DatasetVersion,
     readable: Readable,
-    outcome: str | None,
+    outcome: Outcomes,
     columns: list[str],
     p: Params,
 ) -> dict[str, Any]:
-    """Everything the preview shows, for the columns ``columns`` and those the change added."""
+    """Everything the preview shows, for the columns ``columns`` and those the change added; no
+    column of ``outcome`` is summarised."""
     change = frame_change(before, after, outcome)
-    shown = [c for c in [*columns, *change["columns_added"]] if c != outcome]
+    protected = protected_of(outcome)
+    shown = [c for c in [*columns, *change["columns_added"]] if c not in protected]
     distributions = {
         str(c): {
             "before": summary(before[c], p.min_cell) if c in before else None,
