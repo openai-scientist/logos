@@ -112,6 +112,8 @@ class Student(FakePlatform):
         what = rest[1:]
         if what == ["handoff"]:
             return self.ok(self.handoff)
+        if what == ["findings"]:  # the platform answers a list, never an object
+            return self.ok([])
         if what == ["handoff", "questions"] or what == ["steps"]:
             return self.ok([])
         return super().workspace(request, method, workspace, rest, body)
