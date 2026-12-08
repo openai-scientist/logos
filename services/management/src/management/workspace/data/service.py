@@ -20,6 +20,7 @@ from logos_data.dictionary import (
     add_document,
     add_extract,
     confirm_role,
+    declare_one_row_per_case,
     document,
     explains,
     extract_text,
@@ -27,6 +28,7 @@ from logos_data.dictionary import (
     label,
     meanings,
     read_passage,
+    roles_of,
     search_document,
 )
 from logos_data.explore import Exploration, shown
@@ -51,7 +53,7 @@ from logos_data.params import INTEGRITY, ParamsRefused, change_params, params_of
 from logos_data.profile import Profile, profile
 from logos_data.seal import SealGate
 from logos_data.steps import StepRefused
-from logos_data.study import check
+from logos_data.study import check, recheck
 from logos_data.verify import verify as verify_version
 from sqlalchemy import select
 
@@ -138,6 +140,8 @@ def _check(
             source=source,
             allow_unsealed=allow_unsealed,
             p=params_of(record),
+            # the Platform takes only CSV files whose first row names the columns
+            header=True,
         )
     rec = checked.profile.recommendation
     found = [f for f in checked.findings if f.kind not in ("clear", "skipped")]
@@ -349,8 +353,30 @@ def _fill_context(record: WorkspaceRecord, by: str) -> dict[str, Any] | None:
 
 
 def confirm(record: WorkspaceRecord, column: str, role: str, by: str) -> dict[str, Any]:
-    made = confirm_role(cleaning(record), column, role, by)
-    return {**dump(made), "label": label(made)}  # type: ignore[dict-item]
+    """Confirm a column's role; the profile and the checks run again when the roles changed.
+    ``stale``: the core ids of what the old roles made that the new ones did not give again,
+    which ``mark_stale_after_role`` marks stale once written."""
+    work = cleaning(record)
+    before = roles_of(record, work.version.id)
+    made = confirm_role(work, column, role, by)
+    stale = rerun_after_roles(record, before)
+    return {**dump(made), "label": label(made), "stale": stale}  # type: ignore[dict-item]
+
+
+def rerun_after_roles(
+    record: WorkspaceRecord, before: dict[str, str], force: bool = False
+) -> list[str]:
+    """The profile and the suite again (``study.recheck``) when the roles now differ from
+    ``before`` (or ``force``: the outcome changed); the core ids of the findings gone stale."""
+    work = cleaning(record)
+    if not force and roles_of(record, work.version.id) == before:
+        return []
+    return recheck(work, allow_unsealed=record.opened_from is not None).stale
+
+
+def one_row_per_case(record: WorkspaceRecord, by: str) -> dict[str, Any]:
+    """Settle that each row is one case: the unit of observation is the row."""
+    return dump(declare_one_row_per_case(cleaning(record), by))  # type: ignore[return-value]
 
 
 def run_of(record: WorkspaceRecord, run_id: str) -> dict[str, Any] | None:
@@ -561,6 +587,27 @@ async def mark_stale_after_params(
     cause = objects.ref(
         "data.paramschange", object_id(change["id"], workspace_id), change.get("version", 1)
     )
+    why = f"ngưỡng {change.get('field')} đã đổi. Không có gì tự chạy lại"
+    return await _mark_stale(app_state, workspace_id, cause, computed, why)
+
+
+async def mark_stale_after_role(
+    app_state, workspace_id: UUID, meaning: dict[str, Any], computed: list[str]
+) -> int:
+    """Mark stale what the old roles made that the profile and the checks did not give again
+    (``rerun_after_roles``), as for a change of a threshold. Returns how many were marked."""
+    if not computed:
+        return 0
+    cause = objects.ref(
+        "data.columnmeaning", object_id(meaning["id"], workspace_id), meaning.get("version", 1)
+    )
+    why = f"vai của cột {meaning.get('column')} đã đổi thành {meaning.get('role')}"
+    return await _mark_stale(app_state, workspace_id, cause, computed, why)
+
+
+async def _mark_stale(
+    app_state, workspace_id: UUID, cause: dict[str, Any], computed: list[str], why: str
+) -> int:
     marks = {object_id(c, workspace_id) for c in computed}
     async with study_writes(app_state, workspace_id) as db:
         workspace = await db.get(Workspace, workspace_id)
@@ -584,10 +631,7 @@ async def mark_stale_after_params(
                 workspace_id,
                 kind="object.stale",
                 payload={
-                    "summary": (
-                        f"{row.object_kind} phiên bản {row.version} đã cũ: ngưỡng "
-                        f"{change.get('field')} đã đổi. Không có gì tự chạy lại."
-                    ),
+                    "summary": f"{row.object_kind} phiên bản {row.version} đã cũ: {why}.",
                     "by": cause,
                 },
                 actor_kind="user",
@@ -741,7 +785,13 @@ def purpose_view(record: WorkspaceRecord, by: str, **asked: Any) -> dict[str, An
 
 
 def handoff(record: WorkspaceRecord) -> dict[str, Any]:
-    return handoff_core.handoff(cleaning(record), gated=True)
+    return handoff_core.handoff(cleaning(record), gated=True, purpose=_purpose(record))
+
+
+def _purpose(record: WorkspaceRecord) -> str:
+    """The Workspace's purpose, which sets the conditions of the readiness (predict or test when
+    it was opened with none)."""
+    return record.purpose or handoff_core.PREDICT
 
 
 def _work_or_none(record: WorkspaceRecord) -> Cleaning | None:
@@ -782,7 +832,7 @@ def progress(
             "clean_version": None,
         }
     head_version = work.head()
-    document = handoff_core.handoff(work, gated=True)
+    document = handoff_core.handoff(work, gated=True, purpose=_purpose(record))
     limits = list(critique["limitations"]) if critique and state != "stale" else []
     label = document["verification"]["label"] if document["verification"] else None
     if label is not None and limits:

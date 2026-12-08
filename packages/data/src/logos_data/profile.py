@@ -6,6 +6,8 @@ candidates for a key and for the unit of observation; the drift of the measured 
 row order; the repeated configurations (the same unit measured several times); and from these a
 recommendation of how to keep a confirmation part aside:
 
+- a column the researcher gave the role ``unit``: ``by_group`` on it; one of role ``time``:
+  ``by_time`` on it (the roles come before anything read from the values, and need no outcome);
 - a column of times: ``by_time`` on it;
 - a repeated unit or configuration: ``by_group`` on it;
 - fewer than ``small_n`` rows: ``none`` (the study stays exploratory);
@@ -15,7 +17,12 @@ recommendation of how to keep a confirmation part aside:
 A drift along the row order alone comes after the small-table rule, since a file sorted by its
 outcome drifts the same way as a file ordered in time, and the outcome cannot be read here. A
 unit candidate whose own values drift along the row order is a period of time (a monthly index),
-not a unit: it counts as order, not as a group."""
+not a unit: it counts as order, not as a group.
+
+A column of role ``unit`` is read as an identifier and one of role ``time`` as a time, however
+they are written (a code ``P0001`` or a number, a date, a year or ``yyyymm``). The columns of
+role ``outcome`` or ``measure`` are no part of a configuration. With a unit declared, the rows of
+several units follow each other in the file, so a drift along the row order is not read."""
 
 from __future__ import annotations
 
@@ -25,7 +32,7 @@ import numpy as np
 import pandas as pd
 
 from logos_data import keys, units
-from logos_data.findings import from_found, make
+from logos_data.findings import from_found, make, skipped
 from logos_data.harmonise import numbers_of
 from logos_data.layers import Ingested
 from logos_data.masks import NUMERIC_SHARE, coded_cells, date_format
@@ -37,6 +44,9 @@ from logos_data.unit_icc import intraclass
 
 DATE_SHARE = 0.9  # share of a column's filled cells that read as dates in its format: a date column
 MEASURED = ("binary", "categorical", "discrete", "continuous")
+#: The skip of the checks along the row order when a unit is declared: the rows of several units
+#: follow each other, so the row order is no order of time.
+SEVERAL_UNITS = "rows_of_several_units"
 
 
 @dataclass
@@ -51,9 +61,18 @@ class View:
     outcome: str | None
     declared: dict[str, list[str]]
     value_labels: dict[str, dict[str, str]]
+    column_roles: dict[str, str] = field(default_factory=dict)  # the roles of ``dictionary``
 
     def of(self, *roles: str) -> list[str]:
         return [c for c, r in self.roles.items() if r in roles and c != self.outcome]
+
+    def having(self, *roles: str) -> list[str]:
+        """The columns given one of ``roles`` (``dictionary.ROLES``), in the table's order."""
+        return [
+            str(c)
+            for c in self.raw.columns
+            if self.column_roles.get(str(c)) in roles and c != self.outcome
+        ]
 
     @property
     def features(self) -> list[str]:
@@ -168,7 +187,17 @@ def declared_mask(series: pd.Series, codes: list[str]) -> pd.Series:
     return mask.astype(bool)
 
 
-def view_of(ingested: Ingested, outcome: str | None, max_levels: int) -> View:
+#: What a column of a structural role is read as, whatever its values look like.
+READ_AS = {"unit": "identifier", "time": "datetime"}
+
+
+def view_of(
+    ingested: Ingested,
+    outcome: str | None,
+    max_levels: int,
+    roles: dict[str, str] | None = None,
+) -> View:
+    roles_given = {str(k): v for k, v in (roles or {}).items() if k in ingested.frame.columns}
     readable = ingested.readable
     raw = readable.frame
     declared = readable.declared_missing
@@ -182,7 +211,7 @@ def view_of(ingested: Ingested, outcome: str | None, max_levels: int) -> View:
             roles[name] = "outcome"
             typed[name] = series
             continue
-        roles[name] = role_of(series, max_levels)
+        roles[name] = READ_AS.get(roles_given.get(str(name), ""), "") or role_of(series, max_levels)
         numeric, numbers = _is_number_column(series)
         if roles[name] in ("discrete", "continuous") or (roles[name] == "binary" and numeric):
             typed[name] = numbers.astype(float)
@@ -197,6 +226,7 @@ def view_of(ingested: Ingested, outcome: str | None, max_levels: int) -> View:
         outcome=outcome,
         declared=declared,
         value_labels=readable.value_labels,
+        column_roles=roles_given,
     )
 
 
@@ -235,8 +265,10 @@ def _codes(frame: pd.DataFrame) -> np.ndarray:
 def repeated_configuration(view: View, p: Params, based_on: list[str]) -> list[Finding]:
     """For each discrete or categorical measured column, the configurations of every other measured
     column: when there are fewer than ``repeated_share`` as many as distinct rows, the same unit
-    (a mix, a patient) holds several rows that differ in that column (an age, a visit)."""
-    measured = view.of(*MEASURED)
+    (a mix, a patient) holds several rows that differ in that column (an age, a visit). A column
+    of role ``outcome`` or ``measure`` is measured on the unit, never part of what names it."""
+    named = set(view.having("outcome", "measure"))
+    measured = [c for c in view.of(*MEASURED) if c not in named]
     if len(measured) < 2 or view.raw.empty:
         return []
     codes = _codes(view.typed[measured])
@@ -273,6 +305,8 @@ def repeated_configuration(view: View, p: Params, based_on: list[str]) -> list[F
 
 
 def _drift(view: View, p: Params, based_on: list[str]) -> list[Finding]:
+    if view.having("unit"):
+        return [skipped("drift", [], SEVERAL_UNITS, based_on=based_on)]
     args = screening_args(p, view.numeric, view.of("datetime"), [])
     table = screening_table(view.typed, view.raw, view.numeric, view.categorical, args)
     params = {k: getattr(p, k) for k in ("drift_fraction", "drift_min_d", "drift_alpha")}
@@ -347,6 +381,14 @@ def real_units(findings: list[Finding]) -> list[Finding]:
 
 
 def recommend(view: View, findings: list[Finding], p: Params) -> Recommendation:
+    units = view.having("unit")
+    if units:
+        why = f"{', '.join(units)} names the unit of each row: whole units stay on one side"
+        return Recommendation("by_group", p.seal_fraction, units, why)
+    times = [t for t in view.having("time") if orderable(view.raw[t])]
+    if times:
+        why = f"{times[0]} is the time of each row: the latest times stay aside"
+        return Recommendation("by_time", p.seal_fraction, [times[0]], why)
     n = len(view.raw)
     dates = [d for d in view.of("datetime") if orderable(view.raw[d])]
     drifting = [f for f in findings if f.kind == "drift" and len(f.columns) == 1]
@@ -373,11 +415,17 @@ def recommend(view: View, findings: list[Finding], p: Params) -> Recommendation:
     return Recommendation("random", p.seal_fraction, [], "no order and no repeated unit found")
 
 
-def profile(ingested: Ingested, outcome: str | None = None, p: Params | None = None) -> Profile:
+def profile(
+    ingested: Ingested,
+    outcome: str | None = None,
+    p: Params | None = None,
+    roles: dict[str, str] | None = None,
+) -> Profile:
+    """``roles``: the role of each column someone gave (``dictionary.roles_of``)."""
     p = p or Params()
     if outcome is not None and outcome not in ingested.frame.columns:
         raise KeyError(f"no column {outcome}")
-    view = view_of(ingested, outcome, p.max_levels)
+    view = view_of(ingested, outcome, p.max_levels, roles)
     based_on = [ingested.version.id]
     columns = columns_of(view, ingested.version.id)
     findings = [
@@ -385,5 +433,5 @@ def profile(ingested: Ingested, outcome: str | None = None, p: Params | None = N
         *_drift(view, p, based_on),
         *repeated_configuration(view, p, based_on),
     ]
-    units_found = [f.columns[0] for f in real_units(findings)]
+    units_found = view.having("unit") or [f.columns[0] for f in real_units(findings)]
     return Profile(view, columns, findings, recommend(view, findings, p), units_found)

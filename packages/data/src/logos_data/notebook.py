@@ -72,7 +72,9 @@ def recipe_entry(step: dict[str, Any]) -> dict[str, Any]:
 
 def replay(data: bytes, study: Study, *, min_cell: int) -> None:
     """Build the stages again from the raw bytes and put each step's measured effect on it."""
-    frame = table_from_bytes(build_intake(data, study.origin.stored_name).table_bytes())
+    # the Platform's Intake reads the first row as the header: built again the same way
+    intake = build_intake(data, study.origin.stored_name, header=True)
+    frame = table_from_bytes(intake.table_bytes())
     for stage in study.stages:
         for step in stage.steps:
             after = apply_step(frame, recipe_entry(step), study.outcome)
@@ -252,7 +254,8 @@ def _cells(study: Study) -> list[tuple[str, str]]:
             "from logos_data.steps import apply_step\n\n"
             f"raw = Path({o.file_name!r}).read_bytes()\n"
             f"assert hashlib.sha256(raw).hexdigest() == {o.raw_sha256!r}, 'not the same raw file'\n"
-            f"df = table_from_bytes(build_intake(raw, {o.stored_name!r}).table_bytes())\n"
+            f"intake = build_intake(raw, {o.stored_name!r}, header=True)\n"
+            "df = table_from_bytes(intake.table_bytes())\n"
             f"OUTCOME = {study.outcome!r}",
         ),
     ]

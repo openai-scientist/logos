@@ -314,11 +314,11 @@ async def confirm_column(
     workspace = await _data_workspace(db, principal, project_id, workspace_id, write=True)
     await db.commit()
     by = _by(principal)
-    return ok(
-        await _run(
-            request, workspace, principal, lambda r: service.confirm(r, column, body.role, by)
-        )
+    made = await _run(
+        request, workspace, principal, lambda r: service.confirm(r, column, body.role, by)
     )
+    await service.mark_stale_after_role(request.app.state, workspace.id, made, made["stale"])
+    return ok(made)
 
 
 @router.post("/documents", response_model=ApiResponse[dict[str, Any]], status_code=201)

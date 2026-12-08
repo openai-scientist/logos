@@ -4,7 +4,11 @@ It reads the file into layers 0 and 1, profiles it without its outcome, applies 
 researcher states (one per data version: a different one is refused), runs check suite 1.1 and
 appends the data version, the columns, the seal, every look, the findings and the constraints to
 the study record. Without a seal the checks that read the outcome are recorded as skipped;
-``summary`` gives the recommended seal and what was found as text."""
+``summary`` gives the recommended seal and what was found as text.
+
+The profile and the suite read the roles of the columns (``dictionary.roles_of``), so a change of
+a role runs them again (``recheck``): what the old roles made and the new ones do not give again
+is returned as stale, for the Workspace to mark so."""
 
 from __future__ import annotations
 
@@ -14,8 +18,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from logos_data import suite
+from logos_data.cleaning import Cleaning
+from logos_data.dictionary import roles_of
 from logos_data.findings import CLEAR, SKIPPED
-from logos_data.layers import ingest
+from logos_data.layers import Ingested, ingest
 from logos_data.objects import Constraint, Finding, Look, Seal, Stored
 from logos_data.params import SUITE_VERSION, Params
 from logos_data.profile import Profile, profile
@@ -40,6 +46,16 @@ class Checked:
     findings: list[Finding]
     constraints: list[Constraint] = field(default_factory=list)
     looks: int = 0
+
+
+@dataclass
+class Rechecked:
+    """The profile and the findings of the roles now, and the findings of the roles before that
+    this run did not give again (``stale``: their latest versions' ids)."""
+
+    profile: Profile
+    findings: list[Finding]
+    stale: list[str]
 
 
 def parse_seal(text: str) -> tuple[str, float, list[str]]:
@@ -94,15 +110,43 @@ def check(
     license: str | None = None,
     p: Params | None = None,
     allow_unsealed: bool = False,
+    header: bool | None = None,
+    roles: dict[str, str] | None = None,
 ) -> Checked:
     """``seal_text`` is ``method[:fraction[:col,col]]``, e.g. ``tail_by_order:0.2``; for
     ``by_group`` and ``by_time`` with no columns, those of the recommendation. With
     ``allow_unsealed`` and no seal, the checks that read the outcome read every row, each read
-    recorded as a ``Look`` (the seal is optional, by the Workspace's purpose)."""
+    recorded as a ``Look`` (the seal is optional, by the Workspace's purpose). ``header``: whether
+    a text file's first row names its columns (None guesses). ``roles``: the role of each column;
+    by default those the record holds for the data version (``dictionary.roles_of``)."""
     p = p or Params()
-    ingested = ingest(path, record, source=source, license=license)
+    ingested = ingest(path, record, source=source, license=license, header=header)
+    return _checked(
+        ingested,
+        record,
+        outcome=outcome,
+        positive=positive,
+        seal_text=seal_text,
+        p=p,
+        allow_unsealed=allow_unsealed,
+        roles=roles,
+    )
+
+
+def _checked(
+    ingested: Ingested,
+    record: StudyRecord,
+    *,
+    outcome: str | None,
+    positive: str | None,
+    seal_text: str | None,
+    p: Params,
+    allow_unsealed: bool,
+    roles: dict[str, str] | None,
+) -> Checked:
     version = ingested.version
-    prof = profile(ingested, outcome, p)
+    roles = roles_of(record, version.id) if roles is None else roles
+    prof = profile(ingested, outcome, p, roles)
     _append_new(record, prof.columns)
     # one seal per content: the same bytes, the same readable table or the same rows in another
     # order, under any name, source or environment keep the seal first decided for them
@@ -135,6 +179,35 @@ def check(
     constraints = _constraints(outcome, positive, seal, [version.id])
     _append_new(record, constraints)
     return Checked(prof, seal, findings, constraints, record.count(Look) - looks_before)
+
+
+def _positive(record: StudyRecord, version_id: str) -> str | None:
+    for c in record.items(Constraint):
+        if c.kind == "positive_class" and version_id in c.based_on:  # type: ignore[attr-defined]
+            return c.value  # type: ignore[attr-defined]
+    return None
+
+
+def recheck(cleaning: Cleaning, *, allow_unsealed: bool = False) -> Rechecked:
+    """The profile and the suite run again on the data version with the roles the record holds
+    now (after ``dictionary.confirm_role``), its seal and its outcome as they stand. ``stale``: the
+    library findings of the version, in their latest versions, that this run did not give again;
+    the Workspace marks them stale, as it does what old thresholds made."""
+    record, version = cleaning.record, cleaning.version
+    before = [f for f in cleaning.findings() if f.source == "library"]
+    prof = profile(cleaning.ingested, cleaning.outcome, cleaning.p, roles_of(record, version.id))
+    _append_new(record, prof.columns)
+    gate = SealGate(cleaning.frame, cleaning.seal, record, allow_unsealed=allow_unsealed)
+    positive = _positive(record, version.id)
+    findings = suite.run(prof, version, gate, positive=positive, p=cleaning.p)
+    _append_new(record, findings)
+    if cleaning.seal is not None:
+        limited = unit_limitation(cleaning.seal, prof.findings, version)
+        if limited is not None:
+            _append_new(record, [limited])
+    made = {f.id for f in findings}
+    stale = [f.id for f in before if f.id not in made and not made & set(f.based_on)]
+    return Rechecked(prof, findings, stale)
 
 
 def _short(value: object) -> str:

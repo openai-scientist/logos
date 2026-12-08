@@ -134,12 +134,12 @@ def test_an_entry_needs_a_quote_of_the_document_and_a_meaning_is_then_sourced(ba
     with pytest.raises(CleaningError, match="not in the document"):
         add_extract(
             record, cleaning, kind="column_meaning", content="The job", columns=["job"],
-            role="feature", quote="job: the occupation of the client", **asked,
+            role="measure", quote="job: the occupation of the client", **asked,
         )  # fmt: skip
     assert meanings(cleaning) == []
     made, meant = add_extract(
         record, cleaning, kind="column_meaning", content="Type of job", columns=["job"],
-        role="feature", quote="job:  Type of job", **asked,
+        role="measure", quote="job:  Type of job", **asked,
     )  # fmt: skip
     assert [m.sourced for m in meant] == [True] and meanings(cleaning) == meant
     assert made.start == TEXT.index("job: type of job")

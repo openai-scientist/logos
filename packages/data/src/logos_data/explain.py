@@ -307,6 +307,71 @@ def _noise_reference(f: Finding) -> tuple[str, str]:
     )
 
 
+def _time_gaps(f: Finding) -> tuple[str, str]:
+    c = f.counts
+    return (
+        f"{f.columns[0]} misses {count(c.get('n_missing_times'))} times of its own step in "
+        f"{count(c.get('n_gaps'))} gaps, and {count(c.get('n_off_step'))} of its steps fall off "
+        f"that step, over {count(c.get('n_times'))} distinct times.",
+        "A method that reads the rows as evenly spaced counts a gap as no time at all; whether "
+        "nothing was observed then or nothing was meant to be is for the source to say.",
+    )
+
+
+def _unit_time_duplicate(f: Finding) -> tuple[str, str]:
+    return (
+        f"{count(f.counts.get('n_rows_repeating'))} rows share their unit and their time "
+        f"({names(f.columns)}) with another row.",
+        "A unit observed twice at one time is a copy, a correction or two records; the analysis "
+        "counts it twice unless someone says which.",
+    )
+
+
+def _unit_time_unordered(f: Finding) -> tuple[str, str]:
+    c = f.counts
+    return (
+        f"In {count(c.get('n_units_unordered'))} of {count(c.get('n_units'))} units the rows go "
+        "back in time along the file.",
+        "A step that reads a unit's rows in file order (a lag, a change since last time) is then "
+        "wrong: sort by the time within each unit first.",
+    )
+
+
+def _attrition(f: Finding) -> tuple[str, str]:
+    c = f.counts
+    after = ", ".join(
+        f"{count(n)} after {t}" for t, n in (f.statistics.get("left_after") or {}).items()
+    )
+    return (
+        f"{count(c.get('n_units_left'))} of {count(c.get('n_units'))} units are last seen before "
+        f"the last time: {after}.",
+        "Units that leave are seldom like those that stay: an estimate over the later times "
+        "describes the stayers unless the leaving is accounted for.",
+    )
+
+
+def _unit_attribute_varies(f: Finding) -> tuple[str, str]:
+    c = f.counts
+    unit = ", ".join(f.columns[1:])
+    return (
+        f"{f.columns[0]} is constant within {share(f.statistics.get('constant_share'))} of the "
+        f"units of {unit}, but varies within {count(c.get('n_units_varying'))} of them.",
+        "An attribute of the unit that changes inside it is an error of entry or a real change; "
+        "a model of the unit's level reads only one value.",
+    )
+
+
+def _invalid_weights(f: Finding) -> tuple[str, str]:
+    c = f.counts
+    return (
+        f"{count(c.get('n_invalid'))} of {count(c.get('n_rows'))} rows of {f.columns[0]} cannot "
+        f"weigh a row: {count(c.get('n_zero'))} zero, {count(c.get('n_negative'))} negative, "
+        f"{count(c.get('n_empty'))} empty.",
+        "A weight of zero or below drops or reverses a row in every weighted estimate; whether "
+        "the row is out of scope or the weight is wrong is for the survey's documents to say.",
+    )
+
+
 def _clear(f: Finding) -> tuple[str, str]:
     return (
         f"The check {f.check} read {names(f.columns) or 'the table'} and found nothing.",
@@ -348,6 +413,12 @@ SENTENCES: dict[str, Sentence] = {
     "outcome_profile": _outcome_profile,
     "outcome_association": _outcome_association,
     "noise_reference": _noise_reference,
+    "time_gaps": _time_gaps,
+    "unit_time_duplicate": _unit_time_duplicate,
+    "unit_time_unordered": _unit_time_unordered,
+    "attrition": _attrition,
+    "unit_attribute_varies": _unit_attribute_varies,
+    "invalid_weights": _invalid_weights,
     "clear": _clear,
     "skipped": _skipped,
 }
@@ -434,6 +505,14 @@ READINGS: dict[str, tuple[str, ...]] = {
     ),
     "exact_duplicates": ("The rows are copies of one case.", "They are two cases that agree."),
     "sorted_by_outcome": ("The file was sorted by the outcome.", "The outcome changed over time."),
+    "time_gaps": ("Nothing was observed at those times.", "Nothing was meant to be (the design)."),
+    "unit_time_duplicate": ("The rows are copies or corrections.", "They are two real records."),
+    "attrition": ("The units dropped out.", "Their part of the study ended by design."),
+    "unit_attribute_varies": (
+        "Some units hold an error of entry.",
+        "The attribute really changed.",
+    ),
+    "invalid_weights": ("The weights are wrong.", "The rows are out of scope on purpose."),
     "outcome_association": (
         "The column carries information known before the outcome.",
         "It is recorded after, or because of, the outcome.",

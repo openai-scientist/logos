@@ -9,11 +9,18 @@
   every row filter with why. A view that holds the outcome may not hold a forbidden column, and no
   filter reads the outcome.
 - **Readiness**: exploration, analysis or confirmation, each level by conditions code checks; the
-  level is the highest one every condition below it reaches, so the worst problem sets it. A
+  level is the highest one every condition below it reaches, so the worst problem sets it. The
+  conditions of analysis follow the Workspace's purpose: ``predict_or_test`` needs the outcome;
+  ``describe`` (a population, maybe weighted) needs the unit settled and the weights checked;
+  ``explore`` and ``prepare_for_others`` need the outcome's conditions only once one is declared. A
   limitation of some columns (an unknown the researcher could not answer about them) lowers only
   those columns, and the purpose views that hold them, to exploration (``scoped``).
 - **The label** counts the unknown findings that touch the views as they are now
   (``coverage.columns_in_use``), also those made after the verification.
+- **Constraints from the roles**: a column of role ``unit`` hands on ``split_by_group``, one of role
+  ``time`` ``keep_row_order`` and ``time_index``, one of role ``weight`` ``weights`` and those of
+  roles ``stratum`` and ``cluster`` ``survey_design``, whatever the seal; they follow the roles as
+  they stand now, so a role changed hands on the new one only.
 - **The handoff document**: the data version, the clean version, the constraints, the views, the
   readiness, the verification, the open timing questions and the candidate questions the
   patterns raised (each with its source, generated after looking), valid against ``SCHEMA``
@@ -32,6 +39,7 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 from logos_data.cleaning import LATE_OUTCOME, Cleaning, CleaningError
 from logos_data.coverage import touches
+from logos_data.dictionary import confirmed_roles, one_row_per_case, role_meanings
 from logos_data.eda import OUTCOME_LOOK
 from logos_data.explore import Exploration
 from logos_data.layers import frame_sha256
@@ -70,6 +78,9 @@ RULES: dict[str, str] = {
     "sealed_part": "the sealed rows are read once, for confirmation",
     "exploratory_only": "no rows are sealed: every result is exploratory",
     "learn_in_fold": "fit this step inside each fold, not on all rows",
+    "weights": "weigh every estimate of the population by this column",
+    "survey_design": "estimate variances with the survey's strata and clusters",
+    "time_index": "the time of each row: order by it, and validate on later times",
 }
 #: Kinds the design stage must enforce; the others inform.
 BINDING = {
@@ -80,7 +91,13 @@ BINDING = {
     "split_by_group",
     "sealed_part",
     "exploratory_only",
+    "weights",
+    "survey_design",
+    "time_index",
 }
+#: The purposes of a Workspace whose analysis level the readiness reads differently.
+PREDICT = "predict_or_test"
+DESCRIBE = "describe"
 
 PHASES = (
     ("choose", "Chọn dữ liệu"),
@@ -142,6 +159,9 @@ ConstraintKind = Literal[
     "sealed_part",
     "exploratory_only",
     "learn_in_fold",
+    "weights",
+    "survey_design",
+    "time_index",
 ]
 Level = Literal["exploration", "analysis", "confirmation"]
 Operator = Literal["==", "!=", "<", "<=", ">", ">=", "in", "not_in", "not_missing"]
@@ -573,8 +593,45 @@ def _limits(cleaning: Cleaning, version: CleanVersion, checked: Verification) ->
     return {"limitations": limitations, "label": label}
 
 
-def readiness(cleaning: Cleaning, version: CleanVersion) -> dict[str, Any]:
-    """The levels the clean version reaches, each by its conditions."""
+def _described(cleaning: Cleaning, verified: dict[str, Any]) -> list[dict[str, Any]]:
+    """The conditions of analysis for a description of a population: verified clean, the unit
+    settled (a confirmed role ``unit``, or each row one case) and, with a weight, the weights
+    checked."""
+    version_id = cleaning.version.id
+    units = [c for c, r in confirmed_roles(cleaning.record, version_id).items() if r == "unit"]
+    single = one_row_per_case(cleaning.record, version_id)
+    conditions = [
+        verified,
+        {
+            "name": "unit_settled",
+            "holds": bool(units) or single,
+            "why": f"the unit is {', '.join(units)}"
+            if units
+            else "each row is one case"
+            if single
+            else "no unit is settled, nor that each row is one case",
+        },
+    ]
+    weights = [
+        c for c, m in role_meanings(cleaning.record, version_id).items() if m.role == "weight"
+    ]
+    if weights:
+        ran = any(f.check == "weights" and f.kind != "skipped" for f in cleaning.findings())
+        conditions.append(
+            {
+                "name": "weights_checked",
+                "holds": ran,
+                "why": f"the weights of {', '.join(weights)} were checked"
+                if ran
+                else f"the weights of {', '.join(weights)} are not checked yet",
+            }
+        )
+    return conditions
+
+
+def readiness(cleaning: Cleaning, version: CleanVersion, purpose: str = PREDICT) -> dict[str, Any]:
+    """The levels the clean version reaches, each by its conditions; those of analysis by the
+    Workspace's ``purpose``."""
     checked = _verification(cleaning, version)
     open_questions = [q for q in timing_questions(cleaning) if q["answer"] is None]
     seal = cleaning.seal
@@ -604,6 +661,13 @@ def readiness(cleaning: Cleaning, version: CleanVersion) -> dict[str, Any]:
         outcome_why = "the relation to the outcome was not checked again since the seal"
     else:
         outcome_why = "the check of the relation to the outcome was skipped"
+    verified = {
+        "name": "verified_clean",
+        "holds": bool(checked and checked.clean),
+        "why": _limits(cleaning, version, checked)["label"]
+        if checked
+        else "this clean version is not verified",
+    }
     levels = [
         {
             "level": "exploration",
@@ -625,13 +689,7 @@ def readiness(cleaning: Cleaning, version: CleanVersion) -> dict[str, Any]:
                     if cleaning.outcome
                     else "no outcome is declared",
                 },
-                {
-                    "name": "verified_clean",
-                    "holds": bool(checked and checked.clean),
-                    "why": _limits(cleaning, version, checked)["label"]
-                    if checked
-                    else "this clean version is not verified",
-                },
+                verified,
                 {
                     "name": "outcome_checked",
                     "holds": checked_outcome,
@@ -682,6 +740,10 @@ def readiness(cleaning: Cleaning, version: CleanVersion) -> dict[str, Any]:
             ],
         },
     ]
+    if purpose == DESCRIBE:
+        levels[1]["conditions"] = _described(cleaning, verified)
+    elif purpose != PREDICT and cleaning.outcome is None:
+        levels[1]["conditions"] = [verified]  # no outcome is asked for: none to check
     reached = "exploration"
     still = True
     for level in levels:
@@ -740,10 +802,55 @@ def constraints(cleaning: Cleaning, version: CleanVersion | None = None) -> list
                 "based_on": list(c.based_on),
             }
         )
+    given_kinds = {(c["kind"], tuple(c["columns"])) for c in out}
+    for kind, columns, value, based_on in _from_roles(cleaning):
+        if (kind, tuple(columns)) in given_kinds:
+            continue
+        out.append(
+            {
+                "kind": kind,
+                "columns": columns,
+                "value": value,
+                "binding": kind in BINDING,
+                "rule": RULES[kind],
+                "based_on": based_on,
+            }
+        )
     return out
 
 
-def handoff(cleaning: Cleaning, *, gated: bool = False) -> dict[str, Any]:
+def _from_roles(cleaning: Cleaning) -> list[tuple[str, list[str], Any, list[str]]]:
+    """The constraints the roles of the columns hand on: (kind, columns, value, based on)."""
+    meant = {
+        c: m
+        for c, m in role_meanings(cleaning.record, cleaning.version.id).items()
+        if c != cleaning.outcome and c in cleaning.frame.columns
+    }
+    order = [str(c) for c in cleaning.frame.columns]
+
+    def having(*roles: str) -> list[str]:
+        return [c for c in order if c in meant and meant[c].role in roles]
+
+    def based(columns: list[str]) -> list[str]:
+        return [cleaning.version.id, *(meant[c].id for c in columns)]
+
+    out: list[tuple[str, list[str], Any, list[str]]] = []
+    units, times, weights = having("unit"), having("time"), having("weight")
+    strata, clusters = having("stratum"), having("cluster")
+    if units:
+        out.append(("split_by_group", units, None, based(units)))
+    if times:
+        out.append(("keep_row_order", times[:1], None, based(times[:1])))
+        out.append(("time_index", times, None, based(times)))
+    if weights:
+        out.append(("weights", weights, None, based(weights)))
+    if strata or clusters:
+        design = {"stratum": strata, "cluster": clusters}
+        out.append(("survey_design", [*strata, *clusters], design, based([*strata, *clusters])))
+    return out
+
+
+def handoff(cleaning: Cleaning, *, gated: bool = False, purpose: str = PREDICT) -> dict[str, Any]:
     """The handoff document of the clean version now, valid against ``SCHEMA``.
     ``gated``: until ``outcome_open``, the open questions are left out (their number is in the
     readiness)."""
@@ -788,7 +895,7 @@ def handoff(cleaning: Cleaning, *, gated: bool = False) -> dict[str, Any]:
             }
             for v in views(cleaning, version)
         ],
-        "readiness": readiness(cleaning, version),
+        "readiness": readiness(cleaning, version, purpose),
         "verification": None
         if checked is None
         else {

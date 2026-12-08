@@ -147,11 +147,11 @@ async def test_meanings_of_several_columns_in_one_call_each_checked_alone(harnes
             Actor("user", None, None),
         )
         items = [
-            {"column": "age", "meaning": "Age of the client", "role": "feature",
+            {"column": "age", "meaning": "Age of the client", "role": "measure",
              "unit": "years", "document": doc.sha256, "quote": "the age of the client, in years"},
-            {"column": "pdays", "meaning": "Days since contact", "role": "feature",
+            {"column": "pdays", "meaning": "Days since contact", "role": "measure",
              "document": doc.sha256, "quote": "number of days that passed by"},
-            {"column": "no_such_column", "meaning": "Nothing", "role": "feature"},
+            {"column": "no_such_column", "meaning": "Nothing", "role": "measure"},
             {"column": "y", "meaning": "Subscribed", "role": "outcome", "document": "f" * 64,
              "quote": "y"},
         ]  # fmt: skip

@@ -145,7 +145,7 @@ def test_quotes_pass_only_when_found_word_for_word_up_to_spaces_and_case(bank):
         cleaning,
         column="pdays",
         meaning="Days since the last contact; 999 means never contacted",
-        role="feature",
+        role="measure",
         by="agent",
         document_sha256=doc.sha256,
         quote="999 MEANS client   was not previously contacted",
@@ -156,14 +156,14 @@ def test_quotes_pass_only_when_found_word_for_word_up_to_spaces_and_case(bank):
         column="age",
         meaning="Age of the client",
         unit="years",
-        role="feature",
+        role="measure",
         by="agent",
         document_sha256=doc.sha256,
         quote="age of the client in years",
     )
     assert not bad.sourced and label(bad) == UNSOURCED
     ranged = propose_meaning(
-        cleaning, column="age", meaning="Age, 18 to 77", role="feature", by="agent"
+        cleaning, column="age", meaning="Age, 18 to 77", role="measure", by="agent"
     )
     warnings = {w.about: w.numbers for w in cleaning.record.items(NumberWarning)}
     assert set(warnings[ranged.id]) <= {"18", "77"} and warnings[ranged.id]

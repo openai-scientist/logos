@@ -687,11 +687,11 @@ async def test_the_dictionary_shows_unsourced_columns_and_an_outsider_is_refused
             w,
             [
                 [function_call("data_propose_meaning", {"items": [{
-                    "column": "age", "meaning": "Age of the client", "role": "feature",
+                    "column": "age", "meaning": "Age of the client", "role": "measure",
                     "unit": "years", "document": doc.sha256,
                     "quote": "The AGE of the client,   in years"}]}, call_id="good")],
                 [function_call("data_propose_meaning", {"items": [{
-                    "column": "previous", "meaning": "Earlier contacts", "role": "feature",
+                    "column": "previous", "meaning": "Earlier contacts", "role": "measure",
                     "document": doc.sha256, "quote": "number of contacts performed before"}]},
                     call_id="bad")],
                 [assistant_message("done")],
@@ -705,7 +705,7 @@ async def test_the_dictionary_shows_unsourced_columns_and_an_outsider_is_refused
         assert labels == {"age": "có nguồn", "previous": "chưa có nguồn"}
         assert book["documents"][0]["sha256"] == doc.sha256
         confirmed = await client.post(
-            f"{w.base}/dictionary/age/confirm", json={"role": "feature"}, headers=w.s.headers
+            f"{w.base}/dictionary/age/confirm", json={"role": "measure"}, headers=w.s.headers
         )
         assert confirmed.status_code == 200 and confirmed.json()["data"]["confirmed_by"]
 

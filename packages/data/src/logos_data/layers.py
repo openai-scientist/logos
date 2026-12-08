@@ -196,7 +196,9 @@ def _cell_text(value: Any, form: str) -> str:
     return str(value)
 
 
-def read_text(data: bytes, suffix: str) -> Readable:
+def read_text(data: bytes, suffix: str, header: bool | None = None) -> Readable:
+    """A CSV or TSV file. ``header``: whether its first row names the columns; None guesses
+    (``_has_header``). The choice is kept in the options, so every reading again makes it."""
     encoding = _encoding(data)
     text = data.decode(encoding)
     delimiter = _delimiter(text, suffix)
@@ -211,7 +213,7 @@ def read_text(data: bytes, suffix: str) -> Readable:
         raise ReadError("the file holds no row")
     width = max(len(row) for row in rows)
     rows = [row if row else [""] * width for row in rows]
-    header_row = _has_header(rows)
+    header_row = _has_header(rows) if header is None else bool(header)
     header = rows[0] if header_row else None
     body = rows[1:] if header_row else rows
     ragged = sum(1 for row in body if len(row) != width)
@@ -333,10 +335,11 @@ def read_stat(path: Path) -> Readable:
     )
 
 
-def read_file(path: Path) -> Readable:
+def read_file(path: Path, header: bool | None = None) -> Readable:
+    """``header`` is read by a text file only (``read_text``)."""
     suffix = path.suffix.lower()
     if suffix in TEXT_SUFFIXES or suffix == "":
-        return read_text(path.read_bytes(), suffix)
+        return read_text(path.read_bytes(), suffix, header)
     if suffix in EXCEL_SUFFIXES:
         return read_excel(path)
     if suffix in STAT_SUFFIXES:
@@ -430,14 +433,16 @@ def ingest(
     record: StudyRecord,
     source: str | None = None,
     license: str | None = None,
+    header: bool | None = None,
 ) -> Ingested:
     """Keep the file as layer 0, read it into layer 1, check layer 1 against the file cell by cell,
-    and record the data version (once: the same file and settings give the same version)."""
+    and record the data version (once: the same file and settings give the same version).
+    ``header``: whether a text file's first row names its columns (None guesses)."""
     path = Path(path)
     data = path.read_bytes()
     raw_sha = hashlib.sha256(data).hexdigest()
     record.keep_raw(raw_sha, path)
-    readable = read_file(path)
+    readable = read_file(path, header)
     options = {
         **readable.options,
         "file_name": path.name,

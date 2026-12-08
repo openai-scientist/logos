@@ -75,6 +75,15 @@ class Params(BaseModel):
     irv_max: float = 0.35  # standard deviation of one person's answers at or below which
     careless_alpha: float = 0.001  # chi-square tail of a response pattern's distance
     max_change_breaks: int = 10  # change points listed in a finding
+    # checks of the structure the roles name (suite: time_grid, attrition, unit_attributes)
+    # a time column is read on a grid when at least this share of the steps between its distinct
+    # times equal their median step: the median step is then the most common one, the series' own
+    # step (a log of events has none, and its gaps are not read)
+    time_grid_share: float = 0.5
+    # a column constant within at least this share of the units is read as an attribute of the
+    # unit, and the units it varies in are reported (a unit's attribute is constant within it:
+    # Snijders and Bosker, Multilevel Analysis, ch. 2); the count is given, not judged
+    unit_constant_share: float = 0.9
     # outcome relation
     permutations: int = 200
     noise_level: float = 0.05

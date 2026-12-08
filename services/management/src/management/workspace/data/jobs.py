@@ -110,6 +110,7 @@ class DataJobs:
                     record.steps = [dict(s) for s in latest.steps]
                     record.opened_from = str(latest.opened_from_version_id)
                     record.outcome = latest.outcome
+                    record.purpose = latest.purpose
                     if not any(
                         v.source == f"{SOURCE_PREFIX}{record.opened_from}"
                         for v in record.items(CoreVersion)

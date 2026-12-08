@@ -15,6 +15,17 @@ the row order (PELT) and careless answers to a block of questions (longstring, I
 Every read of the outcome passes ``SealGate``, which refuses before a seal and otherwise gives the
 exploration rows only and records a ``Look``.
 
+The roles of the columns (``dictionary.ROLES``) name the structure some checks read
+(``findings.NEEDS``): a time column's gaps and off-step times (``time_grid``); within each unit,
+the order of its times and its repeated times (``unit_time_order``), and the units that leave
+before the last time (``attrition``); a column constant within almost every unit that varies in a
+few (``unit_attributes``); and the weights of a survey (``weights``): the cells that cannot weigh a
+row, the largest over the smallest weight and Kish's effective sample size. Without its roles a
+check is skipped as not applicable. The columns of the survey's design (weight, stratum, cluster)
+are no part of the checks of far values, a unit's codes and a time no part of the structured
+text, and with a unit declared no change point is looked for
+along the row order, where the rows of several units follow each other.
+
 A check that raises is recorded as skipped with the name of the error, never silently dropped."""
 
 from __future__ import annotations
@@ -30,14 +41,14 @@ from scipy import stats
 from logos_data import detectors, leads, structured_text
 from logos_data.cross_rules import cross_rule_candidates
 from logos_data.fdr import benjamini_hochberg
-from logos_data.findings import CLEAR, from_found, make, skipped
-from logos_data.masks import MISSING_WORDS
+from logos_data.findings import CLEAR, NEEDS, from_found, make, no_role, skipped
+from logos_data.masks import MISSING_WORDS, date_format
 from logos_data.numeric_anomalies import NINES, extreme_values, suspect_codes
 from logos_data.objects import DatasetVersion, Finding
 from logos_data.params import Params, screening_args, screening_table
-from logos_data.profile import Profile, View, declared_mask
+from logos_data.profile import SEVERAL_UNITS, Profile, View, declared_mask
 from logos_data.screening import cells, completeness, distribution, structure
-from logos_data.seal import NotSealed, SealGate, rows_digest, seed_of
+from logos_data.seal import NotSealed, SealGate, group_codes, rows_digest, seed_of
 
 _NEGATIVE_CODE = re.compile(r"^(1|9+)$")
 ZERO_AT_END = "zero_at_end"
@@ -48,6 +59,8 @@ NO_SUPPRESSION = 1
 NOT_SEALED = "not_sealed"
 NO_OUTCOME = "no_outcome"
 CHECK_FAILED = "check_failed"
+#: The skip of a check of time on a column whose times keep no grid (a log of events).
+NO_GRID = "no_regular_step"
 
 
 def _guarded(check: str, run: Callable[[], list[Finding]]) -> list[Finding]:
@@ -162,11 +175,28 @@ def _end_codes(view: View, p: Params, based_on: list[str]) -> list[Finding]:
     return found
 
 
+#: The roles of the survey's design: no part of the checks of far values.
+DESIGN = ("weight", "stratum", "cluster")
+
+
+def _texts(view: View) -> list[str]:
+    """The columns read for a structure in their text: not a unit's codes nor a time, whose role
+    already says what they are."""
+    named = set(view.having("unit", "time"))
+    return [c for c in view.features if c not in named]
+
+
+def _measured_numbers(view: View) -> list[str]:
+    """The numeric measured columns but those of the survey's design."""
+    design = set(view.having(*DESIGN))
+    return [c for c in view.numeric if c not in design]
+
+
 def _extremes(view: View, p: Params, based_on: list[str]) -> list[Finding]:
     params = {"outlier_distance": p.outlier_distance, "skew_max": p.skew_max}
     found = extreme_values(
         view.typed,
-        view.numeric,
+        _measured_numbers(view),
         view.declared,
         p.outlier_distance,
         p.skew_max,
@@ -329,7 +359,7 @@ def _flagged(
 
 
 def _multivariate(view: View, p: Params, seed: int, based_on: list[str]) -> list[Finding]:
-    columns = detectors.outlier_columns(view.typed, view.numeric, p.max_columns, p=p)
+    columns = detectors.outlier_columns(view.typed, _measured_numbers(view), p.max_columns, p=p)
     mcd = detectors.mcd_outliers(view.typed, columns, seed=seed, alpha=p.outlier_alpha, p=p)
     return [
         _flagged("mcd", "multivariate_outlier", mcd, {"alpha": p.outlier_alpha}, seed, based_on)
@@ -337,7 +367,7 @@ def _multivariate(view: View, p: Params, seed: int, based_on: list[str]) -> list
 
 
 def _isolation(view: View, p: Params, seed: int, based_on: list[str]) -> list[Finding]:
-    columns = detectors.outlier_columns(view.typed, view.numeric, p.max_columns, p=p)
+    columns = detectors.outlier_columns(view.typed, _measured_numbers(view), p.max_columns, p=p)
     found = detectors.isolation_outliers(
         view.typed, columns, seed=seed, score_max=p.isolation_score_max, p=p
     )
@@ -346,6 +376,8 @@ def _isolation(view: View, p: Params, seed: int, based_on: list[str]) -> list[Fi
 
 
 def _change_points(view: View, p: Params, based_on: list[str]) -> list[Finding]:
+    if view.having("unit"):
+        raise detectors.NotApplicable(SEVERAL_UNITS)
     columns = detectors.outlier_columns(view.typed, view.numeric, p.max_columns, p=p)
     if not columns:
         raise detectors.NotApplicable("too_few_columns")
@@ -395,6 +427,261 @@ def _careless(view: View, p: Params, based_on: list[str]) -> list[Finding]:
         _flagged("careless", f"careless_{index}", flagged, params, None, based_on)
         for index, flagged in found.items()
     ]
+
+
+# ---- the structure the roles name ---------------------------------------------------------------
+
+
+def time_axis(cells: pd.Series) -> pd.Series:
+    """A time column as numbers on its own scale, empty where a cell is no time: dates as days,
+    or as months (years) when every date is the first of a month (of January) at midnight;
+    whole numbers ``yyyymm`` (six digits, a month from 1 to 12) as months; other numbers (a
+    year, a wave) as they are."""
+    numbers = pd.to_numeric(cells, errors="coerce")
+    filled = numbers.dropna()
+    text = cells.astype("string").str.strip()
+    if len(filled) and len(filled) == int(text.notna().sum()):
+        whole = bool((filled == np.round(filled)).all())
+        months = filled % 100
+        if whole and filled.between(100000, 999999).all() and months.between(1, 12).all():
+            return (numbers // 100) * 12 + numbers % 100 - 1
+        return numbers.astype(float)
+    found = date_format(text.dropna())
+    times = pd.to_datetime(text, errors="coerce", format=found or "mixed")
+    held = times.dropna()
+    if len(held) and (held == held.dt.normalize()).all() and (held.dt.day == 1).all():
+        if (held.dt.month == 1).all():
+            return times.dt.year.astype(float)
+        return (times.dt.year * 12 + times.dt.month - 1).astype(float)
+    return (times - pd.Timestamp(0)) / pd.Timedelta(days=1)
+
+
+def _grid(axis: pd.Series, p: Params) -> float | None:
+    """The step of a time axis: the median step between its distinct times, when at least
+    ``time_grid_share`` of the steps equal it; None when the times keep no grid."""
+    distinct = np.unique(axis.dropna().to_numpy(dtype=float))
+    if len(distinct) < 3:
+        return None
+    steps = np.diff(distinct)
+    step = float(np.median(steps))
+    if step <= 0 or float(np.isclose(steps, step).mean()) < p.time_grid_share:
+        return None
+    return step
+
+
+def _shown_time(cells: pd.Series, axis: pd.Series, value: float) -> str:
+    """A time of the axis as the column writes it (its first cell at that time)."""
+    at = axis.index[axis.to_numpy() == value]
+    return str(cells.loc[at[0]]) if len(at) else repr(value)
+
+
+def _time_grid(view: View, p: Params, based_on: list[str]) -> list[Finding]:
+    """For each time column on a grid (``_grid``), the gaps between its distinct times (a step
+    that is a whole number of the column's own step, more than one) with the steps they miss,
+    and the steps off the grid."""
+    params = {"time_grid_share": p.time_grid_share}
+    found: list[Finding] = []
+    for column in view.having("time"):
+        axis = time_axis(view.raw[column])
+        step = _grid(axis, p)
+        if step is None:
+            found.append(skipped("time_grid", [column], NO_GRID, params=params))
+            continue
+        distinct = np.unique(axis.dropna().to_numpy(dtype=float))
+        ratios = np.diff(distinct) / step
+        whole = np.isclose(ratios, np.round(ratios))
+        gaps = whole & (np.round(ratios) > 1)
+        off = int((~whole).sum())
+        after = [_shown_time(view.raw[column], axis, t) for t in distinct[:-1][gaps]]
+        found.append(
+            make(
+                "time_grid",
+                "time_gaps" if gaps.any() or off else CLEAR,
+                [column],
+                counts={
+                    "n_times": len(distinct),
+                    "n_gaps": int(gaps.sum()),
+                    "n_missing_times": int((np.round(ratios[gaps]) - 1).sum()),
+                    "n_off_step": off,
+                },
+                statistics={"gaps_after": after[: p.max_change_breaks]},
+                params=params,
+                based_on=based_on,
+            )
+        )
+    return found
+
+
+def _units_and_times(view: View) -> tuple[np.ndarray, str, pd.Series]:
+    """The unit of each row (its code over the unit columns), the first time column and its
+    axis."""
+    time = view.having("time")[0]
+    return group_codes(view.raw, view.having("unit")), time, time_axis(view.raw[time])
+
+
+def _unit_time_order(view: View, p: Params, based_on: list[str]) -> list[Finding]:
+    """Within each unit: the rows that repeat a time of their unit, and the units whose rows go
+    back in time along the file."""
+    codes, time, axis = _units_and_times(view)
+    units = view.having("unit")
+    rows = pd.DataFrame({"unit": codes, "time": axis.to_numpy()}).dropna()
+    repeated = int(rows.duplicated(["unit", "time"], keep=False).sum())
+    back = rows.groupby("unit")["time"].diff() < 0
+    unordered = int(rows.loc[back, "unit"].nunique())
+    n_units = int(pd.Series(codes).nunique())
+    common = {"based_on": based_on}
+    found = []
+    if repeated:
+        found.append(
+            make(
+                "unit_time_order",
+                "unit_time_duplicate",
+                [*units, time],
+                counts={"n_rows": len(rows), "n_rows_repeating": repeated},
+                **common,
+            )
+        )
+    if unordered:
+        found.append(
+            make(
+                "unit_time_order",
+                "unit_time_unordered",
+                [*units, time],
+                counts={"n_units": n_units, "n_units_unordered": unordered},
+                **common,
+            )
+        )
+    if not found:
+        found.append(
+            make("unit_time_order", CLEAR, [*units, time], counts={"n_units": n_units}, **common)
+        )
+    return found
+
+
+def _attrition(view: View, p: Params, based_on: list[str]) -> list[Finding]:
+    """On a time grid, the units whose last time comes before the last time of the table, by the
+    time they were last seen, and the units present at each time (for at most ``max_levels``
+    times)."""
+    codes, time, axis = _units_and_times(view)
+    units = view.having("unit")
+    params = {"time_grid_share": p.time_grid_share}
+    if _grid(axis, p) is None:
+        return [skipped("attrition", [*units, time], NO_GRID, params=params)]
+    rows = pd.DataFrame({"unit": codes, "time": axis.to_numpy()}).dropna()
+    last = rows.groupby("unit")["time"].max()
+    final = float(rows["time"].max())
+    left = last[last < final]
+    cells = view.raw[time]
+    statistics: dict = {
+        "left_after": {
+            _shown_time(cells, axis, t): int(n) for t, n in left.value_counts().sort_index().items()
+        }
+    }
+    present = rows.groupby("time")["unit"].nunique()
+    if len(present) <= p.max_levels:
+        statistics["units_at"] = {_shown_time(cells, axis, t): int(n) for t, n in present.items()}
+    return [
+        make(
+            "attrition",
+            "attrition" if len(left) else CLEAR,
+            [*units, time],
+            counts={"n_units": int(len(last)), "n_units_left": int(len(left))},
+            statistics=statistics,
+            params=params,
+            based_on=based_on,
+        )
+    ]
+
+
+def _unit_attributes(view: View, p: Params, based_on: list[str]) -> list[Finding]:
+    """Each column constant within at least ``unit_constant_share`` of the units of two filled
+    rows or more (an attribute of the unit) that varies within some: the units it varies in."""
+    units = view.having("unit")
+    codes = group_codes(view.raw, units)
+    skip = {*units, *view.having("time")}
+    params = {"unit_constant_share": p.unit_constant_share}
+    found: list[Finding] = []
+    for column in view.features:
+        if column in skip:
+            continue
+        rows = pd.DataFrame({"unit": codes, "value": view.typed[column].to_numpy()}).dropna()
+        sizes = rows.groupby("unit")["value"].size()
+        levels = rows.groupby("unit")["value"].nunique()[sizes >= 2]
+        if len(levels) < p.min_cell:
+            continue
+        varying = int((levels > 1).sum())
+        constant = 1 - varying / len(levels)
+        if varying and constant >= p.unit_constant_share:
+            found.append(
+                make(
+                    "unit_attributes",
+                    "unit_attribute_varies",
+                    [column, *units],
+                    counts={"n_units": int(len(levels)), "n_units_varying": varying},
+                    statistics={"constant_share": round(constant, 6)},
+                    params=params,
+                    based_on=based_on,
+                )
+            )
+    return found or [make("unit_attributes", CLEAR, units, params=params, based_on=based_on)]
+
+
+def _weights(view: View, p: Params, based_on: list[str]) -> list[Finding]:
+    """For each weight column: the rows it cannot weigh (empty, zero or negative), the largest
+    over the smallest positive weight and Kish's effective sample size, (sum w)^2 / sum w^2 over
+    the positive weights (Kish 1965, Survey Sampling)."""
+    found: list[Finding] = []
+    for column in view.having("weight"):
+        w = pd.to_numeric(view.typed[column], errors="coerce")
+        positive = w[w > 0].to_numpy(dtype=float)
+        empty, zero, negative = int(w.isna().sum()), int((w == 0).sum()), int((w < 0).sum())
+        statistics: dict = {}
+        if len(positive):
+            kish = float(positive.sum() ** 2 / (positive**2).sum())
+            statistics = {
+                "max_over_min": round(float(positive.max() / positive.min()), 6),
+                "kish_effective_n": round(kish, 3),
+                "kish_share": round(kish / len(positive), 6),
+            }
+        invalid = empty + zero + negative
+        found.append(
+            make(
+                "weights",
+                "invalid_weights" if invalid else CLEAR,
+                [column],
+                counts={
+                    "n_rows": len(w),
+                    "n_invalid": invalid,
+                    "n_empty": empty,
+                    "n_zero": zero,
+                    "n_negative": negative,
+                },
+                statistics=statistics,
+                based_on=based_on,
+            )
+        )
+    return found
+
+
+#: The checks of the structure the roles name, each run only when its roles are declared.
+STRUCTURE: dict[str, Callable[[View, Params, list[str]], list[Finding]]] = {
+    "time_grid": _time_grid,
+    "unit_time_order": _unit_time_order,
+    "attrition": _attrition,
+    "unit_attributes": _unit_attributes,
+    "weights": _weights,
+}
+
+
+def _structure(view: View, p: Params, based_on: list[str]) -> list[Finding]:
+    declared = {view.column_roles[c] for c in view.having(*{r for n in NEEDS.values() for r in n})}
+    found: list[Finding] = []
+    for check, run_check in STRUCTURE.items():
+        if not set(NEEDS[check]) <= declared:
+            found.append(skipped(check, [], no_role(check)))
+            continue
+        found += _guarded(check, lambda r=run_check: r(view, p, based_on))
+    return found
 
 
 # ---- checks that read the outcome, through the gate ---------------------------------------------
@@ -766,13 +1053,14 @@ def run(
     found += _guarded("scale_spread", lambda: _scale_spread(view, p, based_on))
     found += _guarded(
         "structured_text",
-        lambda: structured_text.candidates(view.raw, view.features, p, based_on),
+        lambda: structured_text.candidates(view.raw, _texts(view), p, based_on),
     )
     seed = seed_of(version.raw_sha256)
     found += _guarded("mcd", lambda: _multivariate(view, p, seed, based_on))
     found += _guarded("isolation_forest", lambda: _isolation(view, p, seed, based_on))
     found += _guarded("change_points", lambda: _change_points(view, p, based_on))
     found += _guarded("careless", lambda: _careless(view, p, based_on))
+    found += _structure(view, p, based_on)
     if view.outcome is None:
         found += [skipped(c, [], NO_OUTCOME) for c in OUTCOME_CHECKS]
     else:

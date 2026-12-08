@@ -40,10 +40,11 @@ def recipe_sha256(recipe: list[dict[str, Any]]) -> str:
     return digest(recipe)
 
 
-def readable_from_bytes(data: bytes, file_name: str) -> Readable:
+def readable_from_bytes(data: bytes, file_name: str, header: bool | None = None) -> Readable:
+    """``header``: whether a text file's first row names its columns (None guesses)."""
     suffix = Path(file_name).suffix.lower()
     if suffix in TEXT_SUFFIXES or suffix == "":
-        return read_text(data, suffix)
+        return read_text(data, suffix, header)
     with tempfile.TemporaryDirectory() as folder:
         path = Path(folder) / file_name
         path.write_bytes(data)
@@ -51,9 +52,12 @@ def readable_from_bytes(data: bytes, file_name: str) -> Readable:
 
 
 def tier1(record: StudyRecord, version: DatasetVersion) -> Ingested:
-    """Layer 1 of ``version`` read again from its raw bytes; refused when its hash differs."""
+    """Layer 1 of ``version`` read again from its raw bytes, with the header it was read with;
+    refused when its hash differs."""
     readable = readable_from_bytes(
-        record.raw(version.raw_sha256), str(version.reader_options["file_name"])
+        record.raw(version.raw_sha256),
+        str(version.reader_options["file_name"]),
+        version.reader_options.get("header"),
     )
     if frame_sha256(readable.frame) != version.tier1_sha256:
         raise RebuildError("layer 1 read again differs from the data version")
