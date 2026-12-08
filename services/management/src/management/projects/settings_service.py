@@ -36,6 +36,7 @@ SUPPORTED_FIELDS = frozenset(
         "access.reviewers_see_data",
         "data.types",
         "data.same_name",
+        "data.approval",
         "data.pii",
         "data.mask",
         "spending.capped",

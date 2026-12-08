@@ -206,9 +206,21 @@ class _RoleUsage:
         self._role = role
 
     def add(
-        self, role: str, input_tokens: int, output_tokens: int, cached_tokens: int = 0, *, to=None
+        self,
+        role: str,
+        input_tokens: int,
+        output_tokens: int,
+        cached_tokens: int = 0,
+        *,
+        to=None,
+        measured: bool = True,
     ) -> None:
-        self._usage.add(self._role, input_tokens, output_tokens, cached_tokens, to=to)
+        if measured:
+            self._usage.add(self._role, input_tokens, output_tokens, cached_tokens, to=to)
+        else:
+            self._usage.add(
+                self._role, input_tokens, output_tokens, cached_tokens, to=to, measured=False
+            )
 
     def assume(self, role: str, tokens: int, bound: str, *, to=None) -> None:
         assume = getattr(self._usage, "assume", None)

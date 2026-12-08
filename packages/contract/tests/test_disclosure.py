@@ -83,3 +83,6 @@ def test_a_categorical_level_under_the_floor_is_named_and_a_measurement_has_no_l
     many = {str(i): 3 for i in range(30)}
     assert small_level("glucose", many, MIN_CELL, numeric=True) is None  # a measured exposure
     assert small_level("glucose", many, MIN_CELL, numeric=False) is not None
+    coarse = {"0": 120, "8.5": 3}  # a measured exposure on a coarse grid, recorded as measured
+    assert small_level("hours", coarse, MIN_CELL, numeric=True, measured=True) is None
+    assert small_level("hours", coarse, MIN_CELL, numeric=True) is not None  # a code: still refused

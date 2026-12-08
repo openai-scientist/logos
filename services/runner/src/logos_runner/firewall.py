@@ -11,8 +11,8 @@ import sys
 import typing
 
 from logos_contract import JobRequest, JobResult
-from logos_contract.artifacts import Variable
-from logos_contract.disclosure import small_cells
+from logos_contract.artifacts import Summary, Variable
+from logos_contract.disclosure import binary_ones_small, small_cells, zero_count_shown
 from logos_contract.jobs import BundleAsk, BundleError, BundleErrorType, RefusalCause, input_columns
 from logos_tables.firewall import (
     TABLE_WORDS,
@@ -193,7 +193,33 @@ def _check_profile(result: JobResult, request: JobRequest) -> JobResult:
                 raise FirewallError("a recomputed summary names a variable that was not asked")
             if not set(item.absent_codes) <= set(known[item.name].missing_values):
                 raise FirewallError("an absent code is not a missing code of the request")
+        result = result.model_copy(
+            update={
+                "recomputed": [
+                    item.model_copy(
+                        update={"summary": _zeros_shown(item.summary, ask.options.min_cell)}
+                    )
+                    for item in result.recomputed
+                ]
+            }
+        )
     return result
+
+
+def _zeros_shown(summary: Summary, min_cell: int) -> Summary:
+    """``summary`` with no zero count that names few rows, or the few that are left of the filled
+    ones, and no mean or sd of a 0/1 column that gives back such a count; the runner counts zeros
+    of the whole table and states no other scope."""
+    shown = zero_count_shown(summary.n_zero, summary.n_valid, min_cell)
+    update: dict = {}
+    if shown != summary.n_zero or summary.n_zero_of is not None:
+        update |= {"n_zero": shown, "n_zero_of": None}
+    ones = binary_ones_small(
+        summary.mean, summary.min, summary.max, summary.n_valid, min_cell, summary.n_distinct
+    )
+    if ones:
+        update |= {"mean": None, "sd": None}
+    return summary.model_copy(update=update) if update else summary
 
 
 def _shown_values(v: Variable, min_cell: int) -> Variable:
@@ -201,6 +227,9 @@ def _shown_values(v: Variable, min_cell: int) -> Variable:
     rows: that level is itself the small cell, so none of its levels is named."""
     if v.values and (v.kind in ("identifier", "free_text") or "possible_pii" in v.flags):
         raise FirewallError(f"{v.name} lists values but holds free text, an id or personal data")
+    summary = _zeros_shown(v.summary, min_cell)
+    if summary is not v.summary:
+        v = v.model_copy(update={"summary": summary})
     if small_cells([x.model_dump(mode="json") for x in v.values], min_cell):
         return v.model_copy(update={"values": [], "flags": [*v.flags, VALUES_WITHHELD]})
     return v

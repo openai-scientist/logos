@@ -23,7 +23,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any
 
-from logos_writing.style import FUNCTION_WORDS, plain, stem, stems, title_cased, words
+from logos_writing.style import FUNCTION_WORDS, PEOPLE, plain, stem, stems, title_cased, words
 from logos_writing.tokens import CITE, TOKEN
 
 REVERSE_OUTLINE, FLOW, SENTENCE, CONSISTENCY = 2, 3, 4, 5
@@ -901,7 +901,7 @@ def _subject(text: str) -> str | None:
 
 #: Words that describe people by a deficit ("weak students", "failing students").
 PEOPLE_LABEL = re.compile(
-    r"\b(?:weak|failing|poor|bad|struggling|problem|at-risk) (?:students|learners|pupils)\b",
+    rf"\b(?:weak|failing|poor|bad|struggling|problem|at-risk) (?:{PEOPLE})\b",
     re.I,
 )
 #: "a" or "an" before an abbreviation of capitals.

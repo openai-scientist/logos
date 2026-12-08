@@ -42,10 +42,11 @@ tasks:
       - cd services/management && uv run lint-imports
 
   ruff:
-    desc: Ruff on every project (each file uses its project's ruff config), and the code-text check
+    desc: Ruff on every project (each file uses its project's ruff config), the code-text check and the check of word lists in the writing code
     cmds:
       - uv run ruff check services stages packages eval scripts
       - python scripts/check_text.py
+      - python scripts/check_writing_words.py
 
   test:
     desc: "Quick tests of one project (not slow, second_loop, db, live or bench): task test P=<project> (extra pytest args after --)"

@@ -106,10 +106,11 @@ def profile_from_frame(frame: Any) -> JournalProfile:
                 sources[f"words.{section_id}"] = (
                     f"{journal.get('name', journal['id'])} (Writing Bank)"
                 )
-        # Related work is written from the literature cards, as logos writes it; a venue that
-        # requires it is told at the checklist (Q-B16).
+        # Related work is required where the venue's template requires it (logos spec 15, W19,
+        # in place of Q-B16): the outline gives it the background on prior studies when the run
+        # has literature cards, and a run without cards has none to give (``outline_problems``).
         if section_id == "related_work":
-            update["required"] = False
+            update["required"] = bool((bank or {}).get("required"))
         sections.append(base.model_copy(update=update))
     limits = blueprint.get("wordLimits") or {}
     abstract = limits.get("abstract")

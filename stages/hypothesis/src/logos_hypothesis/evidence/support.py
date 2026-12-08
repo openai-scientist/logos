@@ -24,7 +24,9 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from logos_hypothesis.framing import RULE, frame, nonce_for
 
-from .models import Card, EffectSupport, Protocol, QuoteSupport
+from . import construct
+from .models import Card, EffectSupport, Protocol, QuoteSupport, concept_direction
+from .reading import reading_options
 
 #: The longest reason a judgment may give, in characters.
 MAX_REASON = 200
@@ -118,18 +120,40 @@ async def judge(
         return _problems(answer, ids)
 
     return await run_call(
-        ctx, name, role=role, system=SYSTEM, task=task, finish=Finish(_Answer, check)
+        ctx,
+        name,
+        role=role,
+        system=SYSTEM,
+        task=task,
+        finish=Finish(_Answer, check),
+        call_options=reading_options(ctx),
     )
+
+
+def _side(protocol: Protocol, side: str, key: str) -> str:
+    """One side of the claim as the review defines it (``construct.definition``): the PECO line
+    and the concept, with its terms, never the column label alone."""
+    defined = construct.definition(protocol)[side]
+    concept = next((c for c in defined["concepts"] if c["key"] == key), None)
+    if concept is None:
+        return repr(key)
+    named = ", ".join([concept["label"], *concept["also"]])
+    return f"{defined['peco']!r} ({named})"
 
 
 def claim_text(effect_index: int, card: Card, protocol: Protocol) -> str:
     """What the card says about one effect, written by code from the stored fields."""
     effect = card.effects[effect_index]
-    labels = {c.key: c.label for c in [*protocol.exposures, *protocol.outcomes]}
     parts = [
-        f"exposure {labels.get(effect.exposure, effect.exposure)!r}, "
-        f"outcome {labels.get(effect.outcome, effect.outcome)!r}",
-        f"direction {effect.direction}",
+        f"exposure {_side(protocol, 'exposure', effect.exposure)}, "
+        f"outcome {_side(protocol, 'outcome', effect.outcome)}",
+        f"direction {effect.direction}"
+        + (
+            f" for {effect.exposure_text!r}, the low end of the exposure, so "
+            f"{concept_direction(effect)} as the exposure rises"
+            if effect.exposure_low_end
+            else ""
+        ),
         f"measure {effect.measure}",
     ]
     for label, number in (

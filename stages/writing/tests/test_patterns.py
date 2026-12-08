@@ -144,6 +144,19 @@ def test_a_sentence_that_carries_only_what_came_before_is_said_again():
     assert patterns.restated_problems("discussion-4", thrice, types)[0].startswith(
         "paragraph discussion-4.s3"
     )
+    # The sentence that bounds a comparison cites its one source again, and code writes how far
+    # that study is like this one: it says something of its own (v138's discussion-4.s3 was
+    # held to say it again, so the paragraph lost its third sentence).
+    compared = [
+        ("topic", ["F1"], [], []),
+        ("evidence", ["CMP1"], [], ["caldwell2015"]),
+        ("qualification", [], [], ["caldwell2015"]),
+    ]
+    assert patterns.restated_problems("discussion-4", compared, {"CMP1": "comparison"})
+    assert (
+        patterns.restated_problems("discussion-4", compared, {"CMP1": "comparison"}, written={3})
+        == []
+    )
     # A finding the study could not settle is its result, then what that result means; any
     # other finding said twice is said again.
     read = [("topic", ["F2"], [], []), ("qualification", ["F2"], [], [])]

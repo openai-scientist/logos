@@ -12,18 +12,20 @@ from logos_writing.frame import (
 )
 
 from .support.data import erp_bytes
+from .test_bank_frame import _release
 
 PKG = ExperimentResultPackage.model_validate_json(erp_bytes())
+METRICS = _release()["collections"]["metrics"]
 FULL = {f.id: f"value of {f.id}" for f in FIELDS}
 
 
 def _profile(**change) -> StudyProfile:
-    facts = derive_profile(PKG, cite_only=0).facts
+    facts = derive_profile(PKG, cite_only=0, metrics=METRICS).facts
     return StudyProfile(**{**facts, "time": False, **change})
 
 
 def test_the_profile_is_read_from_the_package():
-    facts = derive_profile(PKG, cite_only=6).facts
+    facts = derive_profile(PKG, cite_only=6, metrics=METRICS).facts
     assert facts == {
         "task": "classification",
         "claim": "predictive",
@@ -162,3 +164,11 @@ def test_a_planned_interval_that_resamples_whole_groups_respects_them():
     assert derive_profile(PKG.model_copy(update={"results": unit}), 0).facts["uncertainty"] == (
         "unit"
     )
+
+
+def test_the_kind_of_the_primary_metric_is_the_family_of_its_bank_entry():
+    why = derive_profile(PKG, 0, METRICS).why["metric"]
+    assert "met.recall-at-k (ranking_retrieval)" in why
+    # with no entry naming the metric, it is an estimate, and the reason says so
+    alone = derive_profile(PKG, 0)
+    assert alone.facts["metric"] == "estimate" and "no metric entry" in alone.why["metric"]

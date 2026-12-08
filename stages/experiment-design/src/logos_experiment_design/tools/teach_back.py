@@ -16,6 +16,7 @@ from logos_engine.agent import Finish, run_call_blocking
 from logos_engine.harness import Actor, Workspace
 from pydantic import BaseModel
 
+from logos_experiment_design import derived
 from logos_experiment_design.workbench import state
 from logos_experiment_design.workbench.gap_words import say
 from logos_experiment_design.workspace import hypotheses_of, mapping
@@ -28,8 +29,12 @@ CHECK = "teach_back_check"
 NOT_COMPARED = "teach_back_not_compared"
 
 SYSTEM = """You compare one sentence a researcher typed about their study with the plan the study \
-is locked with. The plan lists, for each hypothesis, its exposure, its outcome and the columns it \
-adjusts for. Name a difference only where the sentence states a different exposure, a different \
+is locked with. The plan lists, for each hypothesis, its exposure and its outcome (each column \
+with its meaning, so a sentence may name a column by what it means rather than by its name), the \
+levels of the outcome the test compares where it compares some (compares: a sentence that names \
+them, or the first against the others, names the plan's outcome) and the columns it adjusts for. \
+A sentence about several hypotheses at once may name their exposures together. \
+Name a difference only where the sentence states a different exposure, a different \
 outcome or a different set of adjusted columns than every hypothesis of the plan holds (an empty \
 list of adjusted columns is no adjustment, and a sentence that speaks of the plan's adjustment \
 without naming columns states no different set): the part, \
@@ -48,17 +53,49 @@ class _Compared(BaseModel):
     differences: list[_Difference]
 
 
-def _plan_of(ws: Workspace) -> list[dict[str, Any]]:
-    programs = mapping(ws, "programs")
+def _columns(names: Any, known: dict[str, dict[str, Any]]) -> list[dict[str, str]]:
+    """Each column with the meaning the dictionary gives it, so a sentence that names a column by
+    what it means is read as naming it."""
     return [
         {
-            "id": h["id"],
-            "exposure": h.get("exposure") or [],
-            "outcome": h.get("outcome") or [],
-            "adjusts_for": (programs.get(h["id"]) or {}).get("covariates") or [],
+            "column": str(c),
+            **({"meaning": str(m)} if (m := (known.get(c) or {}).get("meaning")) else {}),
         }
-        for h in hypotheses_of(ws)
+        for c in names or []
     ]
+
+
+def _compares(program: dict[str, Any], outcome: Any) -> str | None:
+    """The levels of the outcome the test compares, from the program's binarize of it: "Dropout
+    against Graduate", or against every other level; None when the test reads the outcome whole."""
+    for t in program.get("transforms") or []:
+        if t.get("kind") != "binarize" or not set(t.get("variables") or []) & set(outcome or []):
+            continue
+        levels = ", ".join(str(v) for v in t.get("levels") or [])
+        against = ", ".join(str(v) for v in t.get("against") or []) or "every other level"
+        return f"{levels} against {against}" if levels else None
+    return None
+
+
+def _plan_of(ws: Workspace) -> list[dict[str, Any]]:
+    programs = mapping(ws, "programs")
+    known = derived.known_of(ws)
+    out = []
+    for h in hypotheses_of(ws):
+        program = programs.get(h["id"]) or {}
+        outcome = h.get("outcome") or []
+        row = {
+            "id": h["id"],
+            "exposure": _columns(h.get("exposure"), known),
+            "outcome": _columns(outcome, known),
+            "adjusts_for": program.get("covariates") or [],
+        }
+        # the levels the test compares, so a sentence that names them ("dropout rather than
+        # graduation") is read as the plan's outcome and not as another one than the column
+        if compares := _compares(program, outcome):
+            row["compares"] = compares
+        out.append(row)
+    return out
 
 
 def differences(ctx: Any, ws: Workspace, said: str) -> list[str] | None:

@@ -517,3 +517,27 @@ def test_a_split_by_a_unit_the_table_lacks_answers_that_call_alone_with_an_error
     missing, kept = answer_calls(frame, calls)
     assert missing == {"error": UNKNOWN_COLUMN}
     assert "error" not in kept  # positive control: a unit the table holds is read
+
+
+@pytest.mark.parametrize(
+    ("zeros", "kept"), [(40, True), (3, False)], ids=["many_zeros", "few_zeros"]
+)
+def test_marginals_count_the_zeros_of_the_stored_mask_with_no_outcome_named(zeros, kept):
+    rows = 600
+    spec = {
+        "seed_sha256": "ab" * 32,
+        "fractions": {"exploration": 0.5, "confirmation": 0.5},
+        "unit_column": None,
+        "outcomes": [],
+        "parts": ["exploration"],
+    }
+    labels = split_labels(rows, spec["seed_sha256"], spec["fractions"])
+    explored = np.flatnonzero(labels == 0)  # the exploration rows, by the part label
+    values = np.ones(rows)
+    values[explored[:zeros]] = 0.0
+    values[np.flatnonzero(labels != 0)[:9]] = 0.0  # a confirmation row never counts
+    frame = pd.DataFrame({"y": values, "id": np.arange(rows)})
+    asked = {"columns": ["y"], "outcomes": [], "min_cell": 5, "rows": spec}
+    shown = OPS["marginals"](frame, asked)["marginals"]["y"]
+    assert shown["n_zero"] == (zeros if kept else None)
+    assert shown["n"] == len(explored)  # the filled cells of the exploration rows alone

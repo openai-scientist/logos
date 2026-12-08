@@ -1025,15 +1025,27 @@ def _computations(result: Mapping[str, Any]) -> tuple[str, int | None, int | Non
 
 
 def _question(
-    snapshot: Mapping[str, Any], hypothesis: Mapping[str, Any], given: str | None
+    snapshot: Mapping[str, Any],
+    hypothesis: Mapping[str, Any],
+    given: str | None,
+    given_by: str | None = None,
 ) -> tuple[str, str]:
-    """The researcher's question: the words the run was started with, else the question the
-    snapshot's question map holds; the hypothesis statement only when neither is held."""
-    asked = given or next(
+    """The question and who wrote it. The words the researcher typed when the run started are
+    theirs (``given_by`` is None for a caller that does not say, kept as theirs). A question the
+    dataset stage proposed, and one in the snapshot's question map, are the model's: the map's
+    question is the later of the two and holds the columns the researcher confirmed, so it stands
+    before a proposed one. A question the hypothesis stage pinned is the model's too, and it is the
+    one the run answers, so it stands before the map. The hypothesis statement only when none is
+    held."""
+    mapped = next(
         (q.get("question") for q in _list(snapshot.get("question_map")) if q.get("question")), None
     )
-    if asked:
-        return str(asked), "researcher"
+    if given and given_by in (None, "researcher"):
+        return str(given), "researcher"
+    if given and given_by == "hypothesis_proposed":
+        return str(given), "model"
+    if mapped or given:
+        return str(mapped or given), "model"
     return str(hypothesis.get("statement") or ""), "model"
 
 
@@ -1615,6 +1627,7 @@ def build_findings(
     reviews: Sequence[FindingReview] = (),
     records: Sequence[Decision] = (),
     question: str | None = None,
+    question_by: str | None = None,
 ) -> list[ResearchFinding]:
     """One finding per hypothesis of the plan whose main program has a verdict in ``bundle``. The
     claim, its codes and its next step are the main verdict's ``assessment`` and ``next_step``;
@@ -1725,11 +1738,12 @@ def build_findings(
             group_estimates(bundle, hid, str(outcome)) if kind in ("describes", "compares") else []
         )
         others = {str(h.get("id")) for h in _list(plan.get("hypotheses"))} - {hid}
+        said = _question(snapshot, hypothesis, question, question_by)
         found.append(
             ResearchFinding(
                 hypothesis_id=hid,
-                question=_question(snapshot, hypothesis, question)[0],
-                question_by=_question(snapshot, hypothesis, question)[1],  # type: ignore[arg-type]
+                question=said[0],
+                question_by=said[1],  # type: ignore[arg-type]
                 claim=claim,
                 codes=codes,
                 reason=_withheld_reason(assessment),

@@ -350,6 +350,14 @@ async def build_admin_overview(
             )
             or 0
         )
+        review_queue = int(
+            await db.scalar(
+                select(func.count())
+                .select_from(ResearchRun)
+                .where(ResearchRun.status == "awaiting_review")
+            )
+            or 0
+        )
         current_runs = await _run_status_counts(db, start, end)
         previous_runs = await _run_status_counts(db, previous_start, previous_end)
         current_terminal = await _terminal_status_counts(db, start, end)
@@ -410,7 +418,7 @@ async def build_admin_overview(
                     desirable_direction="up",
                 ),
                 "active_runs": _count_metric(active_runs, scope="snapshot"),
-                "review_queue": _count_metric(0, scope="snapshot"),
+                "review_queue": _count_metric(review_queue, scope="snapshot"),
                 "queued_research_runs": _count_metric(
                     current_runs.get("queued", 0),
                     scope="window",

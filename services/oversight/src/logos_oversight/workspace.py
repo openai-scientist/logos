@@ -121,6 +121,10 @@ class Workspace:
             return _records(
                 doc, ledger_lines(every, self.alpha, unreadable), await self.next_step()
             )
+        if name == "experiment_design.plan" and isinstance(doc, dict) and not section:
+            body = json.dumps(doc, indent=1, ensure_ascii=False)
+            head = f"Top-level keys: {_keys_with_sizes(doc)}\n"
+            return _analysis_roles(doc) + head + _page(body, offset)
         if isinstance(doc, dict) and section:
             if section not in doc:
                 return f"No key {section!r}. Keys: {', '.join(doc)}"
@@ -255,8 +259,27 @@ class Workspace:
         return None if found is None else (found[0], set(found[1]))
 
     async def review_status(self, stage_key: str | None) -> str | None:
-        """One line on what the latest review blocks, for the briefing; None without a review
-        or when an artifact cannot be read (the agent can still read them itself)."""
+        """What the latest review blocks, for the briefing; None without a review or when an
+        artifact cannot be read (the agent can still read them itself). A review that did not run
+        to its end says so first: no finding then is not a clean stage."""
+        blocks = await self._review_blocks(stage_key)
+        doc = await self._latest_review_or_none(stage_key)
+        why = doc.get("incomplete") if isinstance(doc, dict) else None
+        if not why:
+            return blocks
+        line = (
+            f"Latest independent review: NOT DONE ({why}). Findings below are only those it "
+            "reached; no finding is not evidence that the stage is clean."
+        )
+        return f"{line}\n{blocks}" if blocks else line
+
+    async def _latest_review_or_none(self, stage_key: str | None):
+        try:
+            return await self._latest_review(stage_key)
+        except ArtifactError:
+            return None
+
+    async def _review_blocks(self, stage_key: str | None) -> str | None:
         try:
             blocked = await self.blocked(stage_key)
             if blocked is None:
@@ -381,6 +404,40 @@ def _hypotheses(doc: dict[str, Any], section: str | None) -> str:
     if extra:
         lines.append(f"Other sections (read with section=<name>): {', '.join(extra)}")
     return "\n".join(lines)
+
+
+def _analysis_roles(doc: dict[str, Any]) -> str:
+    """Per hypothesis, which analysis the verdict reads and which analyses of chosen findings run
+    beside it, from the plan's own fields, so a covariate list of one is not read as the other's."""
+    lines = []
+    for h in doc.get("hypotheses") or []:
+        program = h.get("program") if isinstance(h, dict) else None
+        if not isinstance(program, dict) or not program:
+            continue
+        covs = ", ".join(program.get("covariates") or []) or "none"
+        main = program.get("experiment_id") or "the main program"
+        lines.append(
+            f"- {h.get('id')}: the verdict reads {main} (covariates: {covs}, computed twice)"
+        )
+        for a in h.get("chosen_analyses") or []:
+            if a.get("approach") == "code":
+                lines.append(
+                    f"  beside it: {a.get('analysis_id')} (the researcher's own code "
+                    f"{str((a.get('method') or {}).get('code_sha256') or '')[:12]}, its covariates "
+                    "are in its code, computed once, never raises the claim)"
+                )
+            elif a.get("differs"):
+                ran = (a.get("method") or {}).get("program") or {}
+                lines.append(
+                    f"  beside it: {a.get('node_id')} ({ran.get('family')}, covariates: "
+                    f"{', '.join(ran.get('covariates') or []) or 'none'}, differs in "
+                    f"{', '.join(a['differs'])})"
+                )
+    if not lines:
+        return ""
+    return "Analyses per hypothesis (the verdict reads one; the others run beside it):\n" + (
+        "\n".join(lines) + "\n"
+    )
 
 
 def _findings(doc: dict[str, Any]) -> str:

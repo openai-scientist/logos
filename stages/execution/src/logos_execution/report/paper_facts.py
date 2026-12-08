@@ -166,19 +166,59 @@ def timing_item(
 ) -> dict[str, Any]:
     """When the columns of an input group became known, with who said it: confirmed only when
     the researcher or a document confirmed every column; proposed when each column has a reading
-    that no one confirmed; unknown when one has none."""
+    that no one confirmed; unknown when one has none. A column with no time of its own that the
+    researcher placed against another column (``measurement_timing``) has that placement, and so
+    does a column whose own time only a proposal gives: the researcher's answer outranks it."""
     scope = str(group["group_id"])
-    claims = [
-        ((timeline or {}).get("columns") or {}).get(c) for c in group.get("column_names") or []
+    names = list(group.get("column_names") or [])
+    claims = [((timeline or {}).get("columns") or {}).get(c) for c in names]
+    placed = [
+        _placements(timeline, c)
+        if claim is None or claim.get("value") is None or claim.get("status") != "confirmed"
+        else []
+        for c, claim in zip(names, claims, strict=True)
     ]
-    if not claims or any(c is None or c.get("value") is None for c in claims):
+    if not claims or any(
+        (claim is None or claim.get("value") is None) and not found
+        for claim, found in zip(claims, placed, strict=True)
+    ):
         return _item("timing", scope, None, "unknown", "nobody")
-    tiers = [t for t in (timeline or {}).get("tiers") or [] if t in {c["value"] for c in claims}]
-    value = tiers[0] if len(tiers) == 1 else known_range.format(first=tiers[0], last=tiers[-1])
-    state = "confirmed" if all(c["status"] == "confirmed" for c in claims) else "proposed"
-    sources = {c["source"] for c in claims}
+    own = [c for c, found in zip(claims, placed, strict=True) if not found]
+    relative = list(dict.fromkeys(p for found in placed for p in found))
+    parts = []
+    if own:
+        tiers = [t for t in (timeline or {}).get("tiers") or [] if t in {c["value"] for c in own}]
+        parts.append(
+            tiers[0] if len(tiers) == 1 else known_range.format(first=tiers[0], last=tiers[-1])
+        )
+    value = "; ".join([*parts, *relative])
+    state = "confirmed" if all(c["status"] == "confirmed" for c in own) else "proposed"
+    sources = {c["source"] for c in own} | ({"researcher"} if relative else set())
     said = "agent" if "model" in sources else "document" if "document" in sources else "researcher"
     return _item("timing", scope, value, state, said)
+
+
+def _placements(timeline: Mapping[str, Any] | None, column: str) -> list[str]:
+    """The times the researcher gave ``column`` against another column, each as the words
+    ``before <column>``, ``after <column>`` or ``concurrent <column>``."""
+    reverse = {"before": "after", "after": "before", "concurrent": "concurrent"}
+    found: list[str] = []
+    for inquiry in (timeline or {}).get("measurement_timing") or []:
+        reference, columns = inquiry.get("reference"), inquiry.get("columns") or {}
+        pairs = (
+            [(columns[column], reference)]
+            if column in columns
+            else [(c, other) for other, c in columns.items()]
+            if column == reference
+            else []
+        )
+        for claim, other in pairs:
+            value = claim.get("value")
+            if claim.get("source") == "researcher" and claim.get("status") == "confirmed" and value:
+                value = value if column in columns else reverse.get(value)
+                if value:
+                    found.append(f"{value} {other}")
+    return found
 
 
 def timing_words(item: Mapping[str, Any]) -> str:

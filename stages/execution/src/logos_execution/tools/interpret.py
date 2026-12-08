@@ -30,11 +30,21 @@ from dataclasses import dataclass
 from typing import Any, Literal, get_args
 
 from logos_contract.artifacts.story import MARK
+from logos_contract.handoff_decisions import ADJUSTMENT_SET, in_force
 from logos_contract.handoff_finding import CLAIM_WORDS
 from logos_engine import Finish, Tool
 from logos_engine.context import RunContext
+from logos_engine.decisions import of_workspace
 from logos_engine.framing import frame, nonce_for
-from logos_engine.harness import Actor, CallSpec, HarnessRule, Workspace
+from logos_engine.harness import (
+    VISUALS_HELP,
+    Actor,
+    CallSpec,
+    HarnessRule,
+    VisualChoice,
+    Workspace,
+    keep_visuals,
+)
 from logos_engine.harness.calls import call, system_of
 from logos_engine.harness.rules import violations
 from pydantic import BaseModel, Field, ValidationError
@@ -147,7 +157,8 @@ The parts of a reading:
 - rests_on: the one or two assumptions that would change the conclusion if they were wrong (for
   example whether an adjusted column comes before the exposure and the outcome, or is shaped by
   them). For each: who made it (made_by: the researcher, code, the agent, or no_one when nobody
-  stated it; the records of the kind decision say who decided the adjustment); at least two
+  stated it; the records of the kind decision say who decided the adjustment; code sets it from
+  the actor of the records you cite, so cite the record that states the assumption); at least two
   alternatives, each the case and what the result means in that case, citing the specification
   that shows it (the main result, a fork, a test after the unseal); and settles: the observation or
   the researcher's answer that would decide it.
@@ -159,7 +170,9 @@ The parts of a reading:
   ruled_out names, in a line each, a kind the records of
   the run rule out, with the record that does.
 - size: how big the effect is in practice, in the practical-scale fact when the task holds one,
-  against the margin the researcher set (the fact v.<id>.margin).
+  against the margin the researcher set (the fact v.<id>.margin). A fact's unit is its scale: a
+  log-odds or other model coefficient is not a change in the outcome column, so name its scale,
+  and for a change in the outcome use the average marginal effect fact when the task holds one.
 - against_known: the records of the kind study are the evidence cards on the same pair. Say where
   the direction agrees or differs and, where the scale is the same, how the size compares; give a
   candidate reason for a difference. Where the cards cannot be compared, say so.
@@ -358,6 +371,16 @@ class NoArgs(BaseModel):
     pass
 
 
+class InterpretArgs(BaseModel):
+    visuals: list[VisualChoice] = Field(
+        default_factory=list,
+        max_length=12,
+        description=f"{VISUALS_HELP} Ids: finding_cards, estimates, effect, verdicts, "
+        "diagnostics, robustness_plot, robustness, second_computation, research_tree, "
+        "table_one; a second figure of a kind ends in .2.",
+    )
+
+
 # -- what the task shows -------------------------------------------------------------------------
 
 
@@ -444,6 +467,70 @@ def _study_text(card: dict[str, Any]) -> str:
     return "; ".join(parts)
 
 
+#: The parts of a program that make it another analysis, other than its covariates.
+_PROGRAM_PARTS = (
+    "family",
+    "outcome",
+    "exposure",
+    "rows",
+    "population",
+    "drop_rows",
+    "transforms",
+    "reference_level",
+    "event_level",
+    "missing_codes",
+    "alpha",
+)
+
+
+def difference_from(main: dict[str, Any] | None, program: dict[str, Any] | None) -> str:
+    """What ``program`` changes against the main program, read from the two programs: the
+    covariates it keeps, drops and adds, and each other part that differs. A covariate left out is
+    one the main program adjusts for, so a result without it says nothing about the covariates it
+    keeps."""
+    if not main or not program:
+        return ""
+    base, own = list(main.get("covariates") or []), list(program.get("covariates") or [])
+    parts = []
+    if set(base) != set(own):
+        dropped, added = [c for c in base if c not in own], [c for c in own if c not in base]
+        kept = [c for c in own if c in base]
+        parts.append(
+            f"covariates kept from the main program: {', '.join(kept) or 'none'}; "
+            f"dropped: {', '.join(dropped) or 'none'}; added: {', '.join(added) or 'none'}"
+        )
+    for key in _PROGRAM_PARTS:
+        if main.get(key) != program.get(key):
+            parts.append(
+                f"{key} is {json.dumps(program.get(key))} where the main has "
+                f"{json.dumps(main.get(key))}"
+            )
+    return "; ".join(parts) or "the same covariates and parts as the main program"
+
+
+def _leave_one_out(hid: str, result: dict[str, Any], main_id: str) -> str | None:
+    """The main program refit without each covariate in turn, the others kept, with the facts
+    that carry the numbers; None when the result holds no such fit."""
+    fits = ((result.get("unmeasured_confounding") or {}).get("without") or {}).get("fits") or []
+    lines = []
+    for i, fit in enumerate(fits):
+        if not isinstance(fit, dict):
+            continue
+        left = fit.get("left_out") or fit.get("covariate")
+        kept = ", ".join(fit.get("kept") or []) or "none"
+        if "gap" in fit:
+            lines.append(f"without {left} (kept: {kept}): not computed, {fit['gap']}")
+            continue
+        key = f"v.{hid}.r.{main_id}.without.w{i}"
+        lines.append(
+            f"without {left} (kept: {kept}): facts {key}.value, {key}.ci_low, {key}.ci_high"
+        )
+    if not lines:
+        return None
+    head = "the main program refit with one covariate left out, the others kept: "
+    return head + "; ".join(lines)
+
+
 def records_of(
     ws: Workspace, studies: dict[str, list[dict[str, Any]]] | None = None
 ) -> dict[str, dict[str, dict[str, str]]]:
@@ -493,8 +580,12 @@ def records_of(
                 kind = FORK if slot.kind == programs.FORK else RESULT
                 covariates = ", ".join((slot.program or {}).get("covariates") or []) or "none"
                 text = f"the {slot.kind} program; adjusted for: {covariates}"
+                if kind == FORK and (
+                    diff := difference_from(hypothesis.get("program"), slot.program)
+                ):
+                    text += f"; against the main program: {diff}"
                 if change := changes.get(slot.entry_id):
-                    text += f"; it changes the main program: {change}"
+                    text += f"; the plan's words for the change: {change}"
                 if purpose := purposes.get(slot.entry_id):
                     text += f"; sealed purpose: {purpose[0]} (stated by {purpose[1] or 'the plan'})"
                 if reason := reasons.get(slot.entry_id):
@@ -502,7 +593,10 @@ def records_of(
                 if said := verdicts.get(slot.entry_id):
                     text += f"; code's verdict: {said}"
                 own[slot.entry_id] = {"kind": kind, "text": text}
-        main_result = results.get(hypothesis["program"]["experiment_id"]) or {}
+        main_id = hypothesis["program"]["experiment_id"]
+        main_result = results.get(main_id) or {}
+        if loo := _leave_one_out(hid, main_result, main_id):
+            own[f"{hid}.leave_one_out"] = {"kind": RESULT, "text": loo}
         if second := (main_result.get("second_path") or {}).get("status"):
             own[f"{hid}.second_path"] = {
                 "kind": RESULT,
@@ -517,35 +611,57 @@ def records_of(
                     "kind": CARD,
                     "text": f"an exploratory lead: {lead.column} relates to {lead.target} on the "
                     f"exploration rows; {lead.why or 'no reason recorded'}",
+                    "by": "agent",
                 }
         for i, note in enumerate(hypothesis.get("covariate_notes") or []):
-            own[f"{hid}.decision{i}"] = {"kind": DECISION, "text": str(note)}
+            own[f"{hid}.decision{i}"] = {"kind": DECISION, "text": str(note), "by": "code"}
+        # the adjustment set in force, with the actor its own record names
+        adjusted = in_force(of_workspace(ws, plan.decisions), ADJUSTMENT_SET, hid)
+        if adjusted is not None:
+            own[f"{hid}.adjustment_set"] = {
+                "kind": DECISION,
+                "text": f"the adjustment set of the main program, set by the {adjusted.by}: "
+                f"{', '.join(adjusted.value or []) or 'no column'}. {adjusted.reason}".strip(),
+                "by": adjusted.by,
+            }
         decided = (robustness.get(hid) or {}).get("code_decided") or []
         for i, entry in enumerate(d for d in decided if isinstance(d, dict)):
             own[f"{hid}.code{i}"] = {
+                "by": "code",
                 "kind": DECISION,
                 "text": f"code decided: {entry.get('decision')} Why: {entry.get('reason')} "
                 f"{entry.get('reopen') or ''}".strip(),
             }
         for name in flags.get(hid) or []:
-            own[f"{hid}.{name}"] = {"kind": FLAG, "text": f"code raised the flag {name}"}
+            own[f"{hid}.{name}"] = {
+                "kind": FLAG,
+                "text": f"code raised the flag {name}",
+                "by": "code",
+            }
         grade = grades.get(verdict["experiment_id"]) or {}
         for i, reason in enumerate(grade.get("reasons", [])):
             own[f"{hid}.limit{i}"] = {
                 "kind": LIMIT,
                 "text": f"a limit that bears on the claim: {reason}",
+                "by": "code",
             }
         for i, note in enumerate(grade.get("notes") or []):
             own[f"{hid}.note{i}"] = {
                 "kind": LIMIT,
                 "text": f"a limit that leaves the claim: {note}",
+                "by": "code",
             }
     for entry in listing(ws, rivals.KEY):
         if entry["hypothesis_id"] in found:
+            # the author is the record's own ``by``; a rival the record gives no author was named
+            # by the agent of the hypothesis stage, and the researcher did not put it forward
+            by = entry["rival"].get("by")
+            author = f"the {by}" if by else "the agent of the hypothesis stage, not the researcher"
             found[entry["hypothesis_id"]][entry["id"]] = {
                 "kind": RIVAL,
-                "text": f"the rival {name_of(entry['rival'])}, put forward by "
-                f"{entry['rival'].get('by') or 'the hypothesis stage'}; its test: {finding(entry)}",
+                "text": f"the rival {name_of(entry['rival'])}, put forward by {author}; "
+                f"its test: {finding(entry)}",
+                "by": str(by or "agent"),
             }
     for hid, cards in (studies or {}).items():
         if hid in found:
@@ -659,7 +775,12 @@ def task_of(task: Task, nonce: str) -> dict[str, Any]:
     for hypothesis, verdict in task.hypotheses:
         hid = hypothesis["id"]
         own = [
-            {"id": rid, "kind": r["kind"], "text": frame(r["text"], nonce)}
+            {
+                "id": rid,
+                "kind": r["kind"],
+                "text": frame(r["text"], nonce),
+                **({"by": r["by"]} if r.get("by") else {}),
+            }
             for rid, r in list(task.records.get(hid, {}).items())[:MAX_RECORDS]
         ]
         hypotheses.append(
@@ -944,6 +1065,28 @@ def _quoted(texts: Iterator[str], facts: dict[str, dict[str, Any]]) -> list[dict
     return [{"key": k, **facts[k]} for k in keys if k in facts]
 
 
+def _made_by(a: _Assumption, records: dict[str, dict[str, str]]) -> MadeBy:
+    """Who made an assumption, from the actor of the records it cites, not from the model's word:
+    the assumption's own refs only, not those of its alternatives. The researcher only when every
+    cited record that names an actor is theirs; a mix of actors is the agent's composite reading;
+    only code's records make it code's. A record with no actor (a result, a study) says nothing.
+    When no cited record names an actor the model's word cannot be checked: ``agent`` and
+    ``no_one`` stand, and ``researcher`` or ``code`` becomes ``no_one``. The model's own
+    ``no_one`` always stands, since it says nobody stated the assumption."""
+    if a.made_by == "no_one":
+        return "no_one"
+    actors = {
+        str(by) for ref in set(a.refs) if (by := (records.get(ref) or {}).get("by")) is not None
+    }
+    if actors == {"researcher"}:
+        return "researcher"
+    if actors == {"code"}:
+        return "code"
+    if actors:
+        return "agent"
+    return "agent" if a.made_by == "agent" else "no_one"
+
+
 def published(task: Task, answer: _Answer) -> dict[str, Any]:
     """The object: each unit that passed every blocking check, each that did not named in its
     reading's ``not_published`` and in the findings, and each word to review as a finding."""
@@ -991,7 +1134,7 @@ def published(task: Task, answer: _Answer) -> dict[str, Any]:
         out: dict[str, Any] = {
             "hypothesis_id": hid,
             "rests_on": [
-                a.model_dump(mode="json")
+                {**a.model_dump(mode="json"), "made_by": _made_by(a, task.records.get(hid, {}))}
                 for i, a in enumerate(reading.rests_on)
                 if kept(RESTS_ON, i)
             ],
@@ -1027,6 +1170,10 @@ def published(task: Task, answer: _Answer) -> dict[str, Any]:
 
 def _nothing(findings: list[str]) -> dict[str, Any]:
     return {"readings": [], "findings": findings}
+
+
+#: A finding about one hypothesis starts with its id.
+_HID = re.compile(r"^H\w* ")
 
 
 def _blocking(interpretation: dict[str, Any]) -> list[str]:
@@ -1147,9 +1294,58 @@ async def interpret(ctx: RunContext, ws: Workspace) -> dict[str, Any]:
         return {"ok": False, "findings": stored["findings"]}
     task = task_for(ctx, ws)
     nonce = nonce_for(ctx, "interpretation")
+    frozen = accepted_ids(ws)
+    # one call per hypothesis: a reading of every hypothesis in one answer is long enough that the
+    # model is silent past the proxy's limit in front of the provider, and the call fails whole
+    pieces = []
+    for one in _each(task):
+        hid = one.hypotheses[0][0]["id"]
+        if hid in frozen and previous.get("readings"):
+            continue  # the reading of an accepted claim stays as it is
+        pieces.append(await _read(ctx, one, nonce, previous))
+    stored = _joined(pieces)
+    if not (previous.get("readings") or frozen):
+        put(ws, KEY, stored, Actor.agent)
+    elif stored["readings"]:
+        stored = _merged(task, previous, stored, frozen)
+        put(ws, KEY, stored, Actor.agent)
+    return {"ok": not _blocking(stored), "findings": stored["findings"]}
+
+
+def _each(task: Task) -> list[Task]:
+    """``task`` cut into one task per hypothesis, each with that hypothesis's records and facts."""
+    return [
+        Task(
+            [pair],
+            {hid: task.records.get(hid, {})},
+            {hid: task.facts.get(hid, {})},
+            task.columns,
+        )
+        for pair in task.hypotheses
+        for hid in [pair[0]["id"]]
+    ]
+
+
+def _joined(pieces: list[dict[str, Any]]) -> dict[str, Any]:
+    """The interpretations of single hypotheses as one: readings and findings in order, each fact
+    once."""
+    facts = {f["key"]: f for piece in pieces for f in piece.get("facts") or []}
+    return {
+        "readings": [r for piece in pieces for r in piece["readings"]],
+        "findings": [f for piece in pieces for f in piece["findings"]],
+        **({"facts": list(facts.values())} if facts else {}),
+    }
+
+
+async def _read(
+    ctx: RunContext, task: Task, nonce: str, previous: dict[str, Any]
+) -> dict[str, Any]:
+    """The checked interpretation of the one hypothesis of ``task``, from one model call."""
+    hid = task.hypotheses[0][0]["id"]
     request = task_of(task, nonce)
-    if problems := _blocking(previous):
-        request["previous_findings"] = [frame(problem, nonce) for problem in problems]
+    own = [p for p in _blocking(previous) if not _HID.match(p) or p.startswith(f"{hid} ")]
+    if own:
+        request["previous_findings"] = [frame(problem, nonce) for problem in own]
 
     def validate(args: dict[str, Any], trace: Any) -> tuple[_Answer | None, list[str]]:
         """The rules check each try but the last: the last try is kept and each part that still
@@ -1181,20 +1377,12 @@ async def interpret(ctx: RunContext, ws: Workspace) -> dict[str, Any]:
     )
     if result is None or result.output is None:
         why = result.reason if result is not None else "the call ran out of time"
-        stored = _nothing([f"the model gave no interpretation: {why}"])
-    else:
-        stored = published(task, result.output)
-    frozen = accepted_ids(ws)
-    if not (previous.get("readings") or frozen):
-        put(ws, KEY, stored, Actor.agent)
-    elif stored["readings"]:
-        stored = _merged(task, previous, stored, frozen)
-        put(ws, KEY, stored, Actor.agent)
-    return {"ok": not _blocking(stored), "findings": stored["findings"]}
+        return _nothing([f"{hid} reading: the model gave no interpretation: {why}"])
+    return published(task, result.output)
 
 
 def interpret_tool(ws: Workspace) -> Tool[Any]:
-    async def run(ctx: RunContext, args: NoArgs) -> dict[str, Any]:
+    async def run(ctx: RunContext, args: InterpretArgs) -> dict[str, Any]:
         if ws.get("unseal") is None:
             return {"error": "the results are sealed until request_unseal succeeds"}
         if accepted_ids(ws) and not open_hypotheses(ws):
@@ -1202,7 +1390,8 @@ def interpret_tool(ws: Workspace) -> Tool[Any]:
         previous = mapping(ws, KEY)
         if previous.get("readings") and not _blocking(previous):
             return {"error": "the interpretation is written already"}
-        return await interpret(ctx, ws)
+        written = await interpret(ctx, ws)
+        return {**written, **keep_visuals(ws, args.visuals, build_story)}
 
     return Tool(
         TOOL,
@@ -1213,7 +1402,7 @@ def interpret_tool(ws: Workspace) -> Tool[Any]:
         "rival tests. Call it again if its checks left blocking findings: each part that "
         "passes replaces the held one and a part that fails keeps it; the reading of an "
         "accepted claim stays as it is. It changes no verdict, grade or tier.",
-        NoArgs,
+        InterpretArgs,
         run,
         mutates=True,
     )

@@ -113,6 +113,8 @@ def validation_program(
                 variables=[mapped(v) for v in t.variables],
                 levels=labels(t.variables[0], t.levels),
                 into=t.into,
+                cut=t.cut,
+                against=labels(t.variables[0], t.against),
             )
             for t in program.transforms
         ],

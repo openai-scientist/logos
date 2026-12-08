@@ -110,6 +110,20 @@ async def test_preview_masks_personal_data_when_the_project_asks(harness: Harnes
         assert (data["masking_applied"], data["detection_status"]) == (True, "ready")
         assert (data["masked_cells"], data["truncated"]) == (8, False)
         assert b"ann@example.com" not in masked.content
+        assert data["masking_available"] is True
+
+        # A reveal shows the original values and says so; the audit log records it.
+        revealed = (await client.get(url, params={"reveal": "true"})).json()["data"]
+        assert revealed["rows"][0][:3] == ["Ann Lee", "ann@example.com", "+84 912 345 678"]
+        assert (revealed["masking_applied"], revealed["masked_cells"]) == (False, 0)
+        assert revealed["masking_available"] is True
+        audit = await client.get("/api/v1/audit", params={"project_id": pid})
+        unmasked = [
+            event
+            for event in audit.json()["data"]
+            if event["action"] == "data.delivered" and event["details"].get("unmasked")
+        ]
+        assert len(unmasked) == 1
 
         one = (await client.get(url, params={"limit": 1})).json()["data"]
         assert (len(one["rows"]), one["truncated"]) == (1, True)
@@ -119,6 +133,7 @@ async def test_preview_masks_personal_data_when_the_project_asks(harness: Harnes
         raw = (await client.get(url)).json()["data"]
         assert raw["rows"][0][1] == "ann@example.com"
         assert (raw["masking_applied"], raw["detection_status"]) == (False, "off")
+        assert raw["masking_available"] is False
 
         # Turned back on after a raw preview: the next preview is masked again.
         await save(client, session, pid, "data", pii=True)

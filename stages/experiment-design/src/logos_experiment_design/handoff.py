@@ -11,7 +11,9 @@ import hashlib
 from typing import Any
 
 from logos_contract.artifacts import ExperimentIndex, IndexedExperiment
+from logos_contract.erp import DESIGN, PROTOCOL, ErpSection, section_key
 from logos_contract.handoff import AnalysisPlan, Lock
+from logos_engine.erp import ledger_of
 from logos_engine.harness import Workspace
 
 from logos_experiment_design import items
@@ -48,4 +50,39 @@ def build_lock(ws: Workspace) -> Lock | None:
     stored = ws.get("lock")
     if stored is None or not items.check_lock(ws).ok:
         return None
-    return Lock.model_validate(stored)
+    lock = Lock.model_validate(stored)
+    return lock.model_copy(update={"erp_sections": _sections(ws, lock)})
+
+
+def _sections(ws: Workspace, lock: Lock) -> list[ErpSection]:
+    """The sections of the result package this stage owns, as locked: the protocol (what is
+    tested and how it is judged) and the design (how the study was shaped and diagnosed)."""
+    plan = build_analysis_plan(ws)
+    held = plan.model_dump(mode="json")
+    inputs = ws.get("inputs") or {}
+    sections = [
+        *((ws.get("snapshot") or {}).get("erp_sections") or []),
+        *((inputs.get("set") or {}).get("sections") or []),
+    ]
+    built_from = {
+        **{section_key(s["key"]): s["sha256"] for s in sections},
+        **ledger_of(plan.decisions),
+    }
+    protocol = {
+        key: held.get(key)
+        for key in (
+            "row_mode", "hypotheses", "robustness", "set_aside", "not_studied", "premortem",
+            "if_then", "open_gaps", "external_validation",
+        )
+        if held.get(key)
+    }  # fmt: skip
+    protocol["lock"] = lock.model_dump(mode="json", exclude={"erp_sections"})
+    design = {
+        key: held.get(key)
+        for key in ("design", "threat_readings", "design_diagnosis", "family_structure")
+        if held.get(key)
+    }
+    return [
+        ErpSection.build(PROTOCOL, protocol, built_from),
+        ErpSection.build(DESIGN, design, built_from),
+    ]

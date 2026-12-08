@@ -1,4 +1,3 @@
-
 import pytest
 
 from management.identity.bootstrap_admin import bootstrap_admin
@@ -8,7 +7,9 @@ from tests.helpers.projects import PROJECTS, add_member, code, create_project
 
 
 @pytest.mark.asyncio
-async def test_manager_and_admin_read_a_safe_feed_and_others_cannot(harness: Harness) -> None:
+async def test_manager_researcher_and_admin_read_a_safe_feed_and_others_cannot(
+    harness: Harness,
+) -> None:
     async with (
         harness.client() as manager_client,
         harness.client() as researcher_client,
@@ -78,10 +79,21 @@ async def test_manager_and_admin_read_a_safe_feed_and_others_cannot(harness: Har
         assert page["meta"]["pagination"]["total"] == 4
 
         assert code(await admin_client.get(url)) == (404, "NOT_FOUND")
-        assert code(await researcher_client.get(url)) == (403, "ROLE_REQUIRED")
+        assert (await researcher_client.get(url)).status_code == 200
         assert code(await outsider_client.get(url)) == (404, "NOT_FOUND")
 
         archived = await manager_client.post(f"{PROJECTS}/{project['id']}/archive", headers=headers)
         assert archived.status_code == 200, archived.text
         after = (await manager_client.get(url)).json()["data"]
         assert after[0]["action"] == "project.archived"
+
+
+@pytest.mark.asyncio
+async def test_reviewer_cannot_read_the_feed(harness: Harness) -> None:
+    async with harness.client() as manager_client, harness.client() as reviewer_client:
+        manager = await login(harness, manager_client, uid="manager", email="manager@example.com")
+        await login(harness, reviewer_client, uid="reviewer", email="reviewer@example.com")
+        project = await create_project(manager_client, manager)
+        await add_member(manager_client, manager, project["id"], "reviewer@example.com", "reviewer")
+        url = f"{PROJECTS}/{project['id']}/activity"
+        assert code(await reviewer_client.get(url)) == (403, "ROLE_REQUIRED")

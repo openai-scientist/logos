@@ -141,6 +141,26 @@ async def test_a_queued_pinned_action_returns_its_outcome_to_the_agent():
     assert any('"outcome": "queued"' in r and "do not call it again" in r for r in replies)
 
 
+async def test_a_queued_action_runs_the_agents_part_and_leaves_the_question_in_the_inbox():
+    def agents_part(ctx, args):
+        ws.put("agent_pick", {"ids": args.ids}, Actor.agent)
+        return {"held_for_you": args.ids}
+
+    ctx = ToyCtx(PINNED_REPLIES)
+    ws = Workspace(ctx)
+    tools = [
+        replace(ht, when_queued=agents_part) if ht.action == "toy.select_set" else ht
+        for ht in TOY_WITH_PINNED.tools
+    ]
+    pipeline = _pipeline(ctx, ws, Preset.milestones, Presence.away)
+    await work(ctx, replace(TOY_WITH_PINNED, tools=tools), ws, pipeline)
+    assert ws.get("selection") is None  # the call itself waits for the researcher
+    assert ws.get("agent_pick") == {"ids": ["a"]}
+    assert pipeline.inbox()[0].kind is InboxKind.question
+    replies = [m["content"] for sent, _ in ctx.llm.sent for m in sent if m.get("role") == "tool"]
+    assert any('"outcome": "queued"' in r and '"held_for_you": ["a"]' in r for r in replies)
+
+
 async def test_an_exhausted_run_budget_stops_the_loop():
     ctx = ToyCtx(GOOD_REPLIES, budget=0)
     ws = Workspace(ctx)
@@ -159,6 +179,21 @@ def test_an_agent_view_is_what_read_object_shows_and_code_keeps_the_stored_value
     assert read.run(toy_ctx, _ReadArgs(name="secret"))["value"] == '{"answer": null}'
     assert "Hello" in read.run(toy_ctx, _ReadArgs(name="greeting"))["value"]  # no view declared
     assert ws.get("secret") == {"answer": 42}
+
+
+def test_several_entries_of_an_object_read_in_one_call_through_its_agent_view(toy_ctx):
+    from logos_engine.harness.loop import _builtins, _ReadArgs
+
+    def shown(ws, value):
+        return [{**row, "hidden": None} for row in value]
+
+    spec = replace(TOY, agent_views={"cards": shown})
+    ws = Workspace(toy_ctx)
+    ws.put("cards", [{"card_id": "c1", "hidden": 7}, {"card_id": "c2", "hidden": 8}], Actor.code)
+    read = next(t for t in _builtins(spec, ws, []) if t.name == "read_object")
+    got = read.run(toy_ctx, _ReadArgs(name="cards", keys=["c1", "c2", "c3"]))["entries"]
+    assert '"hidden": null' in got["c1"]["value"] and '"card_id": "c2"' in got["c2"]["value"]
+    assert "7" not in got["c1"]["value"] and "error" in got["c3"]  # the view holds; a miss is named
 
 
 def test_with_views_only_an_object_with_no_view_cannot_be_read_and_is_not_listed(toy_ctx):

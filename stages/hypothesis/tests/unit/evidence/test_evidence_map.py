@@ -8,6 +8,8 @@ from logos_contract.handoff import ContributionType
 from logos_hypothesis.evidence.evidence_map import (
     build_map,
     contribution_type,
+    indirect_card_ids,
+    indirect_cards,
     literature_summary,
     placed_effects,
     prior_effect_range,
@@ -135,6 +137,32 @@ def test_a_card_judged_another_construct_stays_related_and_counts_in_no_vote():
     assert cell.related_card_ids == ["c6"]  # c7's quote does not support its claim: not related
 
 
+def test_an_indirect_effect_is_placed_with_its_label_and_lowers_the_certainty():
+    cards = [
+        card("c8", [effect("remote", "satisfaction", "positive")]),
+        card("c9", [effect("remote", "satisfaction", "positive")]),
+        card("c10", [effect("remote", "satisfaction", "negative")]),
+    ]
+    concepts = [_judged("c8", "indirect"), _judged("c9", "indirect"), _judged("c10", "same")]
+    cell = cell_of(
+        build_map(
+            PROTOCOL,
+            placed_effects(cards, None, concepts),
+            [appraisal(i, Design.cohort) for i in ("c8", "c9", "c10")],
+            None,
+            indirect=indirect_cards(cards, None, concepts),
+        ),
+        "remote",
+        "satisfaction",
+    )
+    assert sorted(cell.card_ids) == ["c10", "c8", "c9"]
+    assert cell.study_count == 3 and cell.related_card_ids == []
+    assert cell.indirect_card_ids == ["c8", "c9"]
+    assert any(r.startswith("indirectness") for r in cell.certainty_reasons)
+    # the effect range names the cards as indirect
+    assert indirect_card_ids(None, concepts) == {"c8", "c9"}
+
+
 def _log(*entries: tuple[str, str, str], hits: int = 5, limit: int = 20) -> list[dict[str, Any]]:
     return [
         {"round": 1, "query": query, "source": source, "error": error, "hits": hits, "limit": limit}
@@ -191,7 +219,16 @@ def test_the_prior_effect_range_is_the_numbers_the_cited_cards_quote_in_one_meas
         "low": 0.12,
         "high": 0.30,
         "card_ids": ["c1", "c2"],
+        "smallest": {"value": 0.12, "card_id": "c1", "indirect": False},
     }
+    # the smallest effect keeps the id and the standing of its own card, not of the first card
+    swapped = [_numbered("c1", 0.30), _numbered("c2", 0.12)]
+    for indirect, own in (({"c2"}, True), ({"c1"}, False)):
+        flagged = prior_effect_range(
+            swapped, ["c1", "c2"], "remote", "satisfaction", indirect_ids=indirect
+        )
+        assert flagged is not None and flagged["indirect"] is False
+        assert flagged["smallest"] == {"value": 0.12, "card_id": "c2", "indirect": own}
 
 
 def _directed(card_id: str, direction: str, exposure: str = "remote") -> dict[str, Any]:
@@ -261,3 +298,31 @@ def test_the_certainty_ceiling_equals_the_hand_scored_cell(
 ):
     cell = _cell_of(directions, risks, design)
     assert cell.certainty == level and len(cell.certainty_reasons) == reasons
+
+
+def test_a_card_worded_on_the_low_end_of_the_exposure_counts_for_the_concept_rising():
+    # "high remote work lowers burnout" and "no remote work lowers burnout" disagree on the concept
+    high = effect("remote", "satisfaction", "negative", outcome_good="down")
+    low = effect("remote", "satisfaction", "negative", outcome_good="down", exposure_low_end=True)
+    cards = [card("high", [high]), card("low", [low])]
+    built = build_map(PROTOCOL, cards, [appraisal("high", Design.cohort)], None)
+    assert cell_of(built, "remote", "satisfaction").directions == {"positive": 1, "negative": 1}
+
+
+def test_a_cell_whose_outcome_side_the_agent_cannot_name_claims_no_share_in_a_direction():
+    cards = [card("c1", [effect("remote", "satisfaction", "negative", outcome_good="down")])]
+    appraisals = [appraisal("c1", Design.cohort)]
+    for sides, unclear in (({}, False), ({"satisfaction": "neither"}, True)):
+        built = build_map(PROTOCOL, cards, appraisals, None, outcome_sides=sides)
+        cell = cell_of(built, "remote", "satisfaction")
+        assert cell.direction_unclear is unclear
+        assert cell.falling_is_good is not unclear
+        shown = literature_summary(
+            [c.model_dump(mode="json") for c in cards],
+            "remote",
+            "satisfaction",
+            "> 0",
+            cell.falling_is_good,
+            cell.direction_unclear,
+        )
+        assert (shown["share_in_planned_direction"] is None) is unclear

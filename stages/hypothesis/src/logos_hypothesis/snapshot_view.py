@@ -52,6 +52,9 @@ def leakage_judged(snapshot: dict[str, Any]) -> bool:
     """Whether the dataset stage could look for leakage. It reads the exploration rows only, so a
     snapshot with no split, or a split that leaves no exploration part, has no leakage flag because
     nothing was read, not because every column is clean."""
+    checks = (snapshot.get("ida_summary") or {}).get("checks") or []
+    if leakage := next((check for check in checks if check.get("check_id") == "leakage"), None):
+        return leakage.get("result") in ("found", "none_found")
     fractions = (snapshot.get("split") or {}).get("fractions") or {}
     return float(fractions.get("exploration") or 0) > 0
 
@@ -166,23 +169,59 @@ def _pair_row(row: dict[str, Any]) -> dict[str, Any]:
     """What the dataset stage says of a pair: the status and the reason of each dimension, and
     the strongest claim the pair can carry. The dataset stage wrote each reason with a count below
     the minimum cell left unsaid; the effect the rows detect (``mde``) is not shown."""
-    shown = {k: row[k] for k in ("exposure", "outcome", "claim_ceiling") if k in row}
+    shown = {
+        k: row[k]
+        for k in ("exposure", "outcome", "claim_ceiling", "exploratory_lead_id")
+        if k in row
+    }
     for side in _PAIR_SIDES:
         if isinstance(row.get(side), dict):
             shown[side] = {k: row[side][k] for k in ("status", "reason") if k in row[side]}
     return shown
 
 
+def _validity_rows(snapshot: dict[str, Any]) -> list[dict[str, Any]]:
+    """Agent-stated range limits and the outcomes of checks known to use exploration rows."""
+    rows = []
+    for check in snapshot.get("data_checks") or []:
+        run = check.get("run") or {}
+        shown = {k: check[k] for k in ("id", "kind", "columns", "source_mark") if k in check}
+        if check.get("kind") == "no_bound":
+            rows.append({**shown, "reason": check.get("reason", "")})
+        elif run.get("rows") == "exploration":
+            counts = {k: run[k] for k in ("rows", "status", "rows_checked", "failing") if k in run}
+            rows.append({**shown, "run": counts})
+    return rows
+
+
 def agent_view(ws: Workspace, snapshot: dict[str, Any]) -> dict[str, Any]:
-    """The snapshot as a model reads it. It holds no value of a column; the leads the dataset
-    stage recorded carry the p value of an exploratory relation, which is the only statistic."""
+    """The snapshot as a model reads it, with exploration results and no individual cell values."""
+    timeline = current_timeline(ws, snapshot)
     view = {
-        "dictionary": dictionary_rows(snapshot, current_timeline(ws, snapshot)),
+        "dictionary": dictionary_rows(snapshot, timeline),
         "question_map": [_question_row(row) for row in snapshot.get("question_map") or []],
         "table_limits": list(snapshot.get("table_limits") or []),
     }
+    if reading := snapshot.get("question_reading"):
+        view["question_reading"] = reading
+    if audit := snapshot.get("dataset_review"):
+        view["dataset_review"] = audit
     if pairs := snapshot.get("pair_fitness"):
         view["pair_fitness"] = [_pair_row(row) for row in pairs if isinstance(row, dict)]
+    if timeline.measurement_timing:
+        view["measurement_timing"] = [
+            {
+                "reference": item.reference,
+                "asked": item.asked,
+                "columns": {
+                    name: claim.model_dump(mode="json", exclude={"evidence"})
+                    for name, claim in item.columns.items()
+                },
+            }
+            for item in timeline.measurement_timing
+        ]
+    if checks := _validity_rows(snapshot):
+        view["data_checks"] = checks
     if found := snapshot.get("findings"):
         # which check found something on which columns, by id, so a rival or a claim can cite it
         # as its ground; the statistic and the counts stay out
@@ -193,7 +232,7 @@ def agent_view(ws: Workspace, snapshot: dict[str, Any]) -> dict[str, Any]:
         ]
     if leads := snapshot.get("leads"):
         view["leads"] = [
-            {k: v for k, v in lead.items() if k != "call"}
+            {k: v for k, v in lead.items() if k not in ("call", "given_call")}
             for lead in leads
             if isinstance(lead, dict)
         ]

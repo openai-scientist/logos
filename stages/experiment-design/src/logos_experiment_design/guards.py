@@ -54,7 +54,12 @@ def _reminded(ws: Workspace) -> list[str]:
 def _unasked(ws: Workspace) -> dict[str, str]:
     """What can still be put right before the lock (``task.still_open``) and the agent was not
     yet reminded of, by name. The reminder comes once for each, and the next lock_plan passes."""
-    return {name: text for name, text in still_open(ws).items() if name not in _reminded(ws)}
+    reminded = _reminded(ws)
+    return {
+        name: text
+        for name, text in still_open(ws).items()
+        if name not in reminded and name != "timing" and not name.startswith("margin ")
+    }
 
 
 def design_guard(action: ActionType, args: dict[str, Any]) -> str | None:

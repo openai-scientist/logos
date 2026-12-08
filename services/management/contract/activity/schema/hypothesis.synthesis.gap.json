@@ -3,6 +3,11 @@
     "Gap": {
       "additionalProperties": true,
       "properties": {
+        "cell": {
+          "default": "",
+          "title": "Cell",
+          "type": "string"
+        },
         "from": {
           "items": {
             "type": "string"

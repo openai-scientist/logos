@@ -64,6 +64,9 @@ async def locked_stage(db, engine_key, stage_run_id, *, allow_closed=False):
         .with_for_update()
         .execution_options(populate_existing=True)
     )
+    # the project may be deleted between the two reads: its run and stage rows are then gone
+    if run is None or stage is None:
+        raise APIError(404, "NOT_FOUND", "Stage run was not found")
     if stage.status in CLOSED_STAGE and not allow_closed:
         raise APIError(409, "STAGE_CLOSED", "Stage run is closed")
     return run, stage

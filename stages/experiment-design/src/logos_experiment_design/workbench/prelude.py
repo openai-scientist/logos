@@ -40,7 +40,13 @@ def prelude_workbench(ctx: RunContext, ws: Workspace) -> None:
         for g in state.stored_gaps(ws)
         if g["kind"] in (state.FAMILY_NOT_CHOSEN, state.FAMILY_REPLACED)
     }
-    chosen_by = {hid: {"by": "code", "words": by_code[hid]} for hid in chosen if hid in by_code}
+    reasons = ws.get(families.REASONS) or {}
+    chosen_by = {
+        hid: {"by": "code", "words": by_code[hid]}
+        if hid in by_code
+        else {"by": "agent", "words": reasons.get(hid, "")}
+        for hid in chosen
+    }
     ws.put(state.KEY, {"families": chosen, "chosen_by": chosen_by}, Actor.code)
     # the family of each design is the pick once it is stored
     ledger.sync_all(ws)

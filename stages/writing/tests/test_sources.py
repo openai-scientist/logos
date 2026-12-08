@@ -318,8 +318,8 @@ def test_a_work_crossref_holds_no_abstract_of_takes_it_from_openalex():
     assert not found.unreadable
 
 
-def test_a_lookup_a_busy_service_failed_is_asked_once_more_after_a_pause():
-    from logos_writing.sources import BUSY_PAUSE, Source, looked_up_again
+def test_a_lookup_a_busy_service_failed_is_asked_again_in_rounds_after_longer_pauses():
+    from logos_writing.sources import BUSY_PAUSES, Source, looked_up_again
 
     refs = [Reference(citation=f"Ref {n}.") for n in range(3)]
     found = [
@@ -340,7 +340,64 @@ def test_a_lookup_a_busy_service_failed_is_asked_once_more_after_a_pause():
         return Source(citation=ref.citation, note="", status="verified", title="Zero")
 
     out = looked_up_again(found, refs, look, waits.append)
-    assert asked == ["Ref 0."] and waits == [BUSY_PAUSE]
+    assert asked == ["Ref 0."] and waits == [BUSY_PAUSES[0]]
     assert [s.status for s in out] == ["verified", "unresolved", "verified"]
     # Nothing busy: nothing is asked again, and nobody waits.
-    assert looked_up_again(out, refs, look, waits.append) == out and waits == [BUSY_PAUSE]
+    assert looked_up_again(out, refs, look, waits.append) == out and waits == [BUSY_PAUSES[0]]
+
+    # A service down through the first rounds (v143: Crossref, 16 of 24 sources) is waited out.
+    down = [
+        Source(
+            citation="Ref 0.", note="", status="unresolved", reason="Crossref could not be reached"
+        )
+    ]
+    tries: list[float] = []
+
+    def later(ref: Reference) -> Source:
+        if len(tries) < len(BUSY_PAUSES):
+            return down[0]
+        return Source(citation=ref.citation, note="", status="verified", title="Back")
+
+    out = looked_up_again(down, refs[:1], later, tries.append)
+    assert tries == list(BUSY_PAUSES) and out[0].status == "verified"
+    tries.clear()
+    out = looked_up_again(down, refs[:1], lambda ref: down[0], tries.append)
+    assert tries == list(BUSY_PAUSES) and out[0].status == "unresolved"
+
+
+def test_sources_a_service_did_not_answer_are_the_researchers_to_settle():
+    """v143: an outage at intake left 16 of 24 sources unchecked and the paper went on with two
+    prior studies. Now the researcher is asked; the paper goes on without them only when told."""
+    from logos_writing.sources import Source
+    from logos_writing.steps.intake import LOOKUP_ASKS, lookups_settled
+
+    refs = [Reference(citation=f"Ref {n}.") for n in range(2)]
+    down = Source(
+        citation="Ref 0.", note="", status="unresolved", reason="Crossref could not be reached"
+    )
+    found = [down, Source(citation="Ref 1.", note="", status="verified", title="One")]
+
+    class Ctx:
+        def __init__(self, answers):
+            self.answers, self.asked = list(answers), []
+
+        def ask(self, question, options, recommended, why, **kw):
+            self.asked.append((question, [o.id for o in options], recommended, kw.get("held")))
+            return type("A", (), {"option_id": self.answers.pop(0)})()
+
+    back = Source(citation="Ref 0.", note="", status="verified", title="Zero")
+    ctx = Ctx(["again"])
+    out = lookups_settled(ctx, found, refs, lambda ref: back, lambda s: None)
+    assert out[0].status == "verified" and len(ctx.asked) == 1
+    question, options, recommended, held = ctx.asked[0]
+    assert "1 of the 2 sources" in question and "Crossref could not be reached" in question
+    assert options == ["again", "without"] and recommended == "again" and held == ["1", "2"]
+
+    ctx = Ctx(["without"])
+    out = lookups_settled(ctx, found, refs, lambda ref: down, lambda s: None)
+    assert out[0].status == "unresolved" and len(ctx.asked) == 1
+
+    # Asked again every time and the service never answers: the asks stop.
+    ctx = Ctx(["again"] * LOOKUP_ASKS)
+    out = lookups_settled(ctx, found, refs, lambda ref: down, lambda s: None)
+    assert out[0].status == "unresolved" and len(ctx.asked) == LOOKUP_ASKS

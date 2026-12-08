@@ -21,6 +21,7 @@ from logos_engine.harness.tool_rules import accepted, describe, observation, vio
 from pydantic import BaseModel, Field
 
 from logos_experiment_design import ledger, timing
+from logos_experiment_design.programs import ORDERS, agent_order_scores, ordered_numbers
 from logos_experiment_design.tools import mediated
 from logos_experiment_design.tools.common import ask_researcher, refuse
 from logos_experiment_design.tools.dag import barred_reason, order_is_open
@@ -59,6 +60,26 @@ class FamilyArgs(BaseModel):
         description="Why this family fits this outcome, exposure and question, in the run "
         "language, as the researcher reads it in the plan.",
     )
+    against: list[str] | None = Field(
+        None,
+        description="Only for a family of an event on an outcome of more than two labels: the "
+        "labels the event is compared with when the hypothesis compares it with some of them only "
+        "('A rather than B' compares A with B); rows of any other label are left out of the "
+        "comparison and the plan says so. An empty list compares it with all the other labels "
+        "together; left out, the current comparison stays.",
+    )
+
+
+def _against_problem(ws: Any, hid: str, against: list[str]) -> str | None:
+    """Why ``against`` cannot be the comparison of the event of ``hid``, or None."""
+    labels = (ws.get(state.EVENT_OPTIONS) or {}).get(hid) or []
+    event = (ws.get(state.EVENTS) or {}).get(hid)
+    others = [x for x in labels if x != event]
+    if event is None or len(labels) <= 2:
+        return f"{hid}: the outcome has no event read against several labels; leave against out"
+    if not set(against) <= set(others):
+        return f"{hid}: against names other outcome labels than the event: {', '.join(others)}"
+    return None
 
 
 def _change(ctx: RunContext, args: FamilyArgs) -> dict[str, Any]:
@@ -66,6 +87,8 @@ def _change(ctx: RunContext, args: FamilyArgs) -> dict[str, Any]:
     if found := violations(FAMILY_RULES, call_of(ws, args)):
         return observation(found)
     hid = args.hypothesis_id
+    if args.against is not None and (why := _against_problem(ws, hid, args.against)):
+        return refuse(why)
     menu = (ws.get(state.MENU) or {}).get(hid) or []
     hypothesis = hypothesis_of(ws, hid)
     assert hypothesis is not None
@@ -83,6 +106,14 @@ def _change(ctx: RunContext, args: FamilyArgs) -> dict[str, Any]:
         Actor.code,
     )
     ledger.settle_objection(ws, FAMILY, hid)
+    if args.against is not None:
+        held_against = {k: v for k, v in (ws.get(state.AGAINST) or {}).items() if k != hid}
+        others = set((ws.get(state.EVENT_OPTIONS) or {}).get(hid) or []) - {
+            (ws.get(state.EVENTS) or {}).get(hid)
+        }
+        if args.against and set(args.against) < others:
+            held_against[hid] = list(dict.fromkeys(args.against))
+        ws.put(state.AGAINST, held_against, Actor.code)
     build.clear(ws, hid)
     build.build_hypothesis(ctx, ws, hypothesis, args.family, kept)
     answer = (ws.get(state.FIRST_ANSWERS) or {}).get(hid)
@@ -310,6 +341,9 @@ def _set(ctx: RunContext, args: SetArgs) -> dict[str, Any]:
     hid, columns = args.hypothesis_id, list(dict.fromkeys(args.covariates))
     if found := violations(ADJUSTMENT_RULES, call_of(ws, args)):
         return observation(found)
+    family = mapping(ws, "programs")[hid]["family"]
+    if reason := build.adjustment_problem(ws, hid, family, columns):
+        return refuse(reason)
     who = ledger.decider(ws, ADJUSTMENT_SET, hid)
     dropped = ledger.left_out_by_researcher(ws, hid)
     if owed := [c for c in ledger.owed_columns(ws, hid) if c not in columns and c not in dropped]:
@@ -336,7 +370,8 @@ def _set(ctx: RunContext, args: SetArgs) -> dict[str, Any]:
         return refuse(refusal)
     if (kept := _beside_approved(ctx, ws, hid, columns, who, args.reason)) is not None:
         return kept
-    family = mapping(ws, "programs")[hid]["family"]
+    if reason := build.adjustment_problem(ws, hid, family, columns):
+        return refuse(reason)
     hypothesis = hypothesis_of(ws, hid)
     assert hypothesis is not None
     stated = _open_reasons(ws, hid, columns, order_reasons(args.order_parts))
@@ -441,6 +476,13 @@ class ComparisonArgs(BaseModel):
     reference: str = Field(
         "", description="With two_levels: the group it is compared with, as the data names it."
     )
+    order: list[str] = Field(
+        default_factory=list,
+        description="With per_step on an ordered exposure of words whose card gives no order: its "
+        "levels from lowest to highest, every level once, as the data names them; the code "
+        "scores them 1, 2, 3 and the plan shows the order and your reason for the researcher to "
+        "edit by id at the Lock. Leave empty when the levels are numbers or the card has an order.",
+    )
     reason: str = Field(
         min_length=10,
         description="Why this form and order, read from the hypothesis: for example 'the "
@@ -458,6 +500,22 @@ def _compare(ctx: RunContext, args: ComparisonArgs) -> dict[str, Any]:
     contrast = PER_UNIT if per_step else [args.reference, args.compared]
     choices = dict(ws.get(state.COMPARISON) or {})
     who = ledger.decider(ws, EXPOSURE_FORM, hid)
+    exposure = (mapping(ws, "programs").get(hid) or {}).get("exposure") or [""]
+    if per_step and args.order and not ordered_numbers(ws, exposure[0]):
+        scored = agent_order_scores(ws, exposure[0], args.order)
+        assert isinstance(scored, dict)  # the STEPS rule refused any other
+        ws.put(
+            ORDERS,
+            {
+                **(ws.get(ORDERS) or {}),
+                exposure[0]: {
+                    "labels": [{"label": k, "value": v} for k, v in scored.items()],
+                    "reason": args.reason.strip(),
+                    **who,
+                },
+            },
+            Actor.code,
+        )
     ws.put(
         state.COMPARISON,
         {**choices, hid: {"contrast": contrast, "reason": args.reason.strip(), **who}},

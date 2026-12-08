@@ -88,7 +88,24 @@ async def lease_pi_models(db: AsyncSession, settings, consultation, run, models)
     )
 
 
+def _with_effort(settings, models, roles):
+    """The roles' configs carry the Platform's reasoning effort in ``extra``; a profile's own
+    value stays."""
+    effort = settings.model_reasoning_effort
+    if effort is None:
+        return models
+    changed = {}
+    for field in roles:
+        config = getattr(models, field, None)
+        if config is not None:
+            changed[field] = config.model_copy(
+                update={"extra": {"reasoning_effort": effort} | config.extra}
+            )
+    return models.model_copy(update=changed)
+
+
 async def _lease(db, settings, run, models, roles, *, as_role=None, **owner):
+    models = _with_effort(settings, models, roles)
     if not settings.model_gateway_enabled:
         return models
     expires = datetime.now(UTC) + timedelta(seconds=settings.model_gateway_lease_ttl_seconds)
@@ -241,6 +258,85 @@ async def book_call(db: AsyncSession, lease_id, usage: dict | None):
     if stage.status == "RUNNING":
         return await pause_running_stage_over_budget(db, run)
     return None
+
+
+STREAM_ASKED = {"stream": True, "stream_options": {"include_usage": True}}
+
+
+def whole_answer(text: str) -> dict:
+    """A streamed ``chat/completions`` answer put back together as the one JSON answer a call
+    without ``stream`` gets: the text, the tool calls by index with their arguments joined, the
+    reason it finished and the usage. A chunk that carries an ``error`` is that error."""
+    head: dict = {}
+    content: list[str] = []
+    reasoning: list[str] = []
+    calls: dict[int, dict] = {}
+    finish = None
+    usage = None
+    for line in text.splitlines():
+        data = line[5:].strip() if line.startswith("data:") else ""
+        if data in ("", "[DONE]"):
+            continue
+        try:
+            chunk = json.loads(data)
+        except ValueError:
+            continue
+        if not isinstance(chunk, dict):
+            continue
+        if chunk.get("error"):
+            return {"error": chunk["error"]}
+        for key in ("id", "created", "model"):
+            if chunk.get(key) is not None:
+                head.setdefault(key, chunk[key])
+        usage = chunk.get("usage") or usage
+        for choice in chunk.get("choices") or []:
+            delta = choice.get("delta") or {}
+            content.append(delta.get("content") or "")
+            reasoning.append(delta.get("reasoning_content") or "")
+            for part in delta.get("tool_calls") or []:
+                call = calls.setdefault(
+                    part.get("index", 0),
+                    {"id": None, "type": "function", "function": {"name": "", "arguments": ""}},
+                )
+                call["id"] = part.get("id") or call["id"]
+                call["type"] = part.get("type") or call["type"]
+                function = part.get("function") or {}
+                call["function"]["name"] = call["function"]["name"] or function.get("name") or ""
+                call["function"]["arguments"] += function.get("arguments") or ""
+            finish = choice.get("finish_reason") or finish
+    message: dict = {"role": "assistant", "content": "".join(content) or None}
+    if "".join(reasoning):
+        message["reasoning_content"] = "".join(reasoning)
+    if calls:
+        message["tool_calls"] = [calls[i] for i in sorted(calls)]
+    answer = {
+        **head,
+        "object": "chat.completion",
+        "choices": [{"index": 0, "message": message, "finish_reason": finish}],
+    }
+    if usage is not None:
+        answer["usage"] = usage
+    return answer
+
+
+async def post_to_provider(
+    client: httpx.AsyncClient, url: str, body: dict, headers: dict, *, stream: bool
+) -> httpx.Response:
+    """The provider's answer to ``body``. With ``stream`` and a call that asked for the whole
+    answer, the provider is asked to stream and its chunks are put back together, so the engine
+    gets what it asked for. A provider that answers whole anyway, or with an error, is passed on
+    as it answered."""
+    if not stream or body.get("stream"):
+        return await client.post(url, json=body, headers=headers)
+    async with client.stream("POST", url, json=body | STREAM_ASKED, headers=headers) as sent:
+        raw = await sent.aread()
+        kept = {k: v for k, v in sent.headers.items() if k.lower() == "retry-after"}
+        ctype = sent.headers.get("content-type", "")
+        if not sent.is_success or "text/event-stream" not in ctype:
+            as_sent = kept | ({"content-type": ctype} if ctype else {})
+            return httpx.Response(sent.status_code, content=raw, headers=as_sent)
+    answer = whole_answer(raw.decode("utf-8", errors="replace"))
+    return httpx.Response(502 if "error" in answer else 200, json=answer, headers=kept)
 
 
 def response_usage(response: httpx.Response) -> dict | None:

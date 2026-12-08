@@ -12,6 +12,7 @@ from logos_contract.handoff import (
     DatasetSnapshot,
     HypothesisSet,
     LiteratureBase,
+    Lock,
     NextStepKind,
 )
 
@@ -55,6 +56,8 @@ class PiFacts:
     open_orders: tuple[str, ...] = ()
     #: Every column name of the dataset dictionary and the plan, lower case.
     columns: frozenset[str] = frozenset()
+    #: The spec hash of the plan lock the researcher made, when the run holds one.
+    locked_spec: str | None = None
 
 
 def _included(literature: LiteratureBase | None) -> int | None:
@@ -126,6 +129,7 @@ async def load_facts(req: ConsultationRequest, ws: Workspace) -> PiFacts:
     computed_step = await ws.next_step()
     literature = await ws.handoff(LiteratureBase)
     open_orders, plan_columns = _plan_orders(await ws.handoff(AnalysisPlan))
+    lock = await ws.handoff(Lock)
     dictionary = {
         str(row.get("column") or row.get("name") or "")
         for row in (snapshot.dictionary if snapshot else [])
@@ -134,6 +138,7 @@ async def load_facts(req: ConsultationRequest, ws: Workspace) -> PiFacts:
         literature_included=_included(literature),
         open_orders=tuple(sorted(open_orders)),
         columns=frozenset(c.lower() for c in (dictionary | plan_columns) if c),
+        locked_spec=lock.spec_hash if lock else None,
         question=req.case.problem.text if req.case.problem else "",
         claim_keys=frozenset(keys),
         supported=frozenset(supported),

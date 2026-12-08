@@ -8,6 +8,10 @@ struck. What two rounds leave undecided goes to the researcher."""
 
 from __future__ import annotations
 
+import hashlib
+import json
+from collections.abc import Callable
+
 from logos_contract import InteractionMode
 from logos_engine import AskOption, RunContext, StepResult
 from pydantic import BaseModel, Field
@@ -20,6 +24,7 @@ from logos_writing.argument import (
     questions_of,
     scheme_of,
 )
+from logos_writing.bank.threats import frame_threats, record_design
 from logos_writing.evidence import default_rule, fmt, judge
 from logos_writing.paper import (
     Frame,
@@ -28,6 +33,7 @@ from logos_writing.paper import (
     qualifier_problems,
     source_spans,
 )
+from logos_writing.parallel import in_order
 from logos_writing.prompts import CRITIC, JUDGE, REPLY
 from logos_writing.steps.common import (
     DEBATE,
@@ -35,8 +41,10 @@ from logos_writing.steps.common import (
     DECISIONS,
     RULINGS,
     ask,
+    bank_frame_of,
     frame_of,
     ledger_lines,
+    package_of,
     show_draft,
     sources_brief,
     stage_event,
@@ -379,6 +387,23 @@ def restated_problems(
     ]
 
 
+def upheld_on_result_problems(r: Ruling, x: Exchange | None, frame: Frame) -> list[str]:
+    """A finding of a hypothesis is a result of the record, which stands above any judgement of
+    it: a challenge the record does not meet limits how far it holds (a concession), and only
+    the record itself, by a ledger key or a check it names, can show the result wrong."""
+    claim = frame.statements.get(x.claim_id) if x is not None else None
+    if claim is None or claim.type != "finding" or not claim.hypothesis_id:
+        return []
+    checks = {c.check_id for c in frame.evidence.pkg.results.checks}
+    if any(g in frame.ledger or g in checks for g in r.grounds):
+        return []
+    return [
+        f"{r.exchange_id}: {claim.statement_id} is a result of the record; a challenge the record "
+        "does not meet is conceded with the qualifier it needs, and upheld only when a ledger key "
+        "or a check of the record, named in grounds, shows the result wrong"
+    ]
+
+
 def check_rulings(
     o: JudgeOut, open_: list[Exchange], exchanges: dict[str, Exchange], frame: Frame
 ) -> list[str]:
@@ -397,6 +422,8 @@ def check_rulings(
             problems.append(f"{r.exchange_id}: outcome is answered, conceded, upheld or undecided")
         if r.outcome == "conceded" and not r.qualifier.strip():
             problems.append(f"{r.exchange_id}: a concession gives its qualifier")
+        if r.outcome == "upheld":
+            problems += upheld_on_result_problems(r, asked.get(r.exchange_id), frame)
         if r.outcome == "answered" and r.qualifier.strip():
             problems.append(
                 f"{r.exchange_id}: an answered challenge adds no qualifier: the claim stands as "
@@ -578,6 +605,23 @@ def run(ctx: RunContext) -> StepResult:
             x.model_dump(mode="json") for x in exchanges.values() if x.by == "record"
         ],
     }
+    # Where a claim of this design can be wrong, as the Writing Bank knows it for this paper:
+    # the threats of the researcher's design and of the paper's steps. A critic argues from the
+    # record whether one applies; the judge rules.
+    # Read against the record at the statements: each with whether it applies, on what ground,
+    # and the analysis that checks it.
+    from logos_writing.steps.axis import THREAT_TABLE
+    from logos_writing.threat_signals import study_facts
+
+    threats = (
+        ctx.read_json("axis", THREAT_TABLE).get("threats")
+        if ctx.exists("axis", THREAT_TABLE)
+        else None
+    ) or frame_threats(
+        bank_frame_of(ctx), record_design(package_of(ctx)), study_facts(package_of(ctx))
+    )
+    if threats:
+        context["threats"] = threats
     compared = [c for c in claims if c.type == "comparison"]
     if compared:
         # A comparison is argued on what the two studies measured, on whom and how: this study's
@@ -588,11 +632,32 @@ def run(ctx: RunContext) -> StepResult:
         ]
         context["prior_results"] = [a.as_json() for a in frame.atoms if a.key in keys and a.quoted]
     gaps: list[str] = []
-    for critic in ("method", "statistics", "scope", "sources"):
-        mine = [x for x in open_ if x.critic == critic]
-        if not mine:
-            continue
-        out, left = ask(
+    # A claim argued on an earlier pass of this run, on the same record, with the same words and
+    # the same questions, keeps what was ruled then: a comment at the lock sends the argument
+    # back for the claims it names, not for all of them (v144: one comment argued every claim
+    # again, thirty minutes). The record is everything the critics read but the statements.
+    basis = basis_of(claims, context)
+    carried = carried_exchanges(ctx, basis)
+    for exchange_id, x in carried.items():
+        if exchange_id in exchanges:
+            exchanges[exchange_id] = x
+    open_ = [x for x in open_ if x.exchange_id not in carried]
+    if carried:
+        stage_event(
+            ctx,
+            "debate_carried",
+            {"claims": sorted({x.claim_id for x in carried.values()}), "exchanges": len(carried)},
+            summary=f"Kept the rulings of {len({x.claim_id for x in carried.values()})} claims "
+            "argued before on the same record and words",
+        )
+    critics = [
+        (critic, mine)
+        for critic in ("method", "statistics", "scope", "sources")
+        if (mine := [x for x in open_ if x.critic == critic])
+    ]
+
+    def critique(critic: str, mine: list) -> Callable[[], tuple[CriticOut, list[str]]]:
+        return lambda: ask(
             ctx,
             f"critic-{critic}",
             role="review",
@@ -607,8 +672,12 @@ def run(ctx: RunContext) -> StepResult:
                 **context,
             },
             schema=CriticOut,
-            check=lambda o, final, mine=mine: _ids(mine, [c.exchange_id for c in o.challenges]),
+            check=lambda o, final: _ids(mine, [c.exchange_id for c in o.challenges]),
         )
+
+    # Each critic reads its own questions of the same record, never another critic's: at once.
+    heard_out = in_order(ctx, [critique(c, m) for c, m in critics])
+    for (critic, _), (out, left) in zip(critics, heard_out, strict=True):
         gaps += [f"critic {critic}: {p}" for p in left]
         for c in out.challenges:
             if c.exchange_id not in exchanges:
@@ -772,12 +841,55 @@ def run(ctx: RunContext) -> StepResult:
                 "claims": rows,
                 "exchanges": [x.model_dump(mode="json") for x in exchanges.values()],
                 "refused_objections": refused,
+                "basis": basis,
             },
             RULINGS: {"claims": list(by_claim.values())},
             DECISIONS: {"decisions": decisions},
         },
         gaps=gaps,
     )
+
+
+#: What the critics read besides the statements: a change in it argues every claim again.
+NOT_RECORD = ("claims", "statements", "settled_by_record")
+
+
+def json_digest(value: object) -> str:
+    return hashlib.sha256(
+        json.dumps(value, sort_keys=True, default=str, ensure_ascii=False).encode()
+    ).hexdigest()
+
+
+def basis_of(claims: list[Statement], context: dict) -> dict[str, str]:
+    """For each claim, the digest of what its argument rests on: its own words, its critical
+    questions and the record the critics read (``context`` without the statements)."""
+    record = json_digest({k: v for k, v in context.items() if k not in NOT_RECORD})
+    return {
+        c.statement_id: json_digest(
+            {
+                "claim": statements_brief({c.statement_id: c}),
+                "questions": [[q.cq_id, q.text, q.critic] for q in questions_of(c)],
+                "record": record,
+            }
+        )
+        for c in claims
+    }
+
+
+def carried_exchanges(ctx: RunContext, basis: dict[str, str]) -> dict[str, Exchange]:
+    """The exchanges of the claims this step argued before, in this run, on the same basis.
+    The step's output of the earlier pass stays in place when a later step sends the run back
+    (the engine archives a copy and drops only the step's logs), so it is read here; on the
+    first pass there is none, and every claim is argued."""
+    if not ctx.exists("debate", DEBATE):
+        return {}
+    before = ctx.read_json("debate", DEBATE)
+    same = {cid for cid, d in (before.get("basis") or {}).items() if basis.get(cid) == d}
+    return {
+        x.exchange_id: x
+        for x in (Exchange.model_validate(e) for e in before.get("exchanges") or [])
+        if x.claim_id in same and x.outcome != "undecided"
+    }
 
 
 def exchanges_of(ctx: RunContext) -> list[Exchange]:

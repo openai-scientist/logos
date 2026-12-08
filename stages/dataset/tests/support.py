@@ -141,7 +141,12 @@ class StubCtx:
         self.emit_checks.append(check)
 
     def assume(self, question: str, options: list[str], default: str, reason: str) -> str:
-        self.assumed.append(question)
+        # The engine's own bound (``RunContext.assume``): one record per question,
+        # as the store keeps it.
+        if options and default not in options:
+            raise ValueError("default must be one of the options")
+        if question not in self.assumed:
+            self.assumed.append(question)
         return default
 
 

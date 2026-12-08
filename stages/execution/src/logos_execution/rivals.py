@@ -84,6 +84,8 @@ def _rival_test(
             **entry,
             "test": NOT_TESTABLE,
             "reason": told["none"],
+            # absent when the design stage's own agent gave the reason
+            **({"by": told["by"]} if told.get("by") else {}),
             **({"evalue": found} if found and "gap" not in found else {}),
         }
     if unmeasured:

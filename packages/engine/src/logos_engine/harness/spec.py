@@ -24,7 +24,7 @@ from logos_contract.base import ContractModel, Severity
 from pydantic import BaseModel, Field, create_model
 
 from ..budget import StageCapReached
-from ..context import AskOption, RunContext
+from ..context import Answer, AskOption, RunContext
 from ..spec import EngineSpec, OutputValue, SpecError, Step, StepResult
 from . import requests
 from .account import writer as account_writer
@@ -36,7 +36,7 @@ from .checkpoint import Checkpoint
 from .contract import Actor, ContractItem, ContractOutcome, ItemState, Workspace
 from .derive import Derivations, Derive, check_derives
 from .guard import no_fix
-from .journal import SNAPSHOT, HarnessState, Journal
+from .journal import SNAPSHOT, HarnessState, Journal, new_pass, recover_checkpoint
 from .loop import (
     BUILTIN_TOOLS,
     LIMITS,
@@ -59,6 +59,7 @@ from .review import (
     return_blocking,
     review_before,
     review_loop,
+    review_not_done,
     review_words,
     reviewed_record,
     stable_findings,
@@ -101,6 +102,20 @@ def capped_lines(lines: Sequence[str], shown: int, hidden_extra: int, language: 
     left_out = max(len(lines) - shown, 0) + hidden_extra
     kept = list(lines[:shown])
     return [*kept, f"- {_more_line(left_out, language)}"] if left_out else kept
+
+
+def challenge_block(found: Sequence[tuple[bool, str]], language: str) -> str:
+    """The challenges of the review as the question shows them: the opening line, then every
+    challenge still standing (the agent changed no record for it) whole, then the settled ones cut
+    to ``ASK_REVIEW_SHOWN``. A finding that is still open is never cut from what is shown or
+    kept."""
+    if not found:
+        return ""
+    standing = [line for settled, line in found[1:] if not settled]
+    settled = [line for settled, line in found[1:] if settled]
+    return "\n".join(
+        [found[0][1], *standing, *capped_lines(settled, ASK_REVIEW_SHOWN, 0, language)]
+    )
 
 
 def _unshown_decided(ws: Workspace, journal: Any, engine_key: str) -> list[str]:
@@ -147,13 +162,14 @@ class HarnessSettings(BaseModel):
     """Settings every harness engine has, merged into the engine's own settings model."""
 
     #: The share of the stage token budget one contract item may spend before it goes to the
-    #: researcher.
-    item_budget_share: float = Field(0.2, gt=0, le=1)
+    #: researcher. The default is the whole budget: the researcher's ceiling is the run's, and the
+    #: agent decides how much of it a task needs. A lower share is a cap on research.
+    item_budget_share: float = Field(1.0, gt=0, le=1)
     #: The share of the stage token budget one open request of the researcher adds to the budget
     #: of the revision that answers it, on top of ``item_budget_share``.
     revise_request_share: float = Field(0.04, ge=0, le=1)
     #: The most share of the stage token budget a revision may spend, whatever the requests.
-    revise_budget_cap: float = Field(0.4, gt=0, le=1)
+    revise_budget_cap: float = Field(1.0, gt=0, le=1)
     #: The most repair tasks one contract item gets before it goes to the researcher.
     item_max_attempts: int = Field(3, ge=1)
     #: The most rounds of the independent review.
@@ -161,11 +177,9 @@ class HarnessSettings(BaseModel):
     #: The most times the researcher may send a stage back with a note at its end. After that a
     #: note stays an open gap and the run goes on. Zero keeps every note as a gap.
     stage_review_max_rounds: int = Field(2, ge=0)
-    #: The most turns a reviewer may spend reading stored records before it answers; 0 turns off
-    #: reading, so a review is one call.
-    review_read_turns: int = Field(5, ge=0)
-    #: The most tokens one review that reads may spend.
-    review_read_tokens: int = Field(150_000, ge=10_000)
+    #: The most turns a reviewer may spend reading stored records before it answers; ``None`` sets
+    #: no cap (the run budget ends it), 0 turns off reading, so a review is one call.
+    review_read_turns: int | None = Field(None, ge=0)
     #: Whether the independent review runs. Off, the run records that it was not reviewed.
     review_enabled: bool = True
     #: Whether a red contract item or a blocking review finding gets repair tasks. Off, the item
@@ -184,8 +198,8 @@ class HarnessSettings(BaseModel):
     localize_timeout_per_kchar_s: float = Field(20, ge=0)
     localize_timeout_max_s: float = Field(180, gt=0)
     #: The most turns of one repair task of an outcome (a group of contract items); below it, the
-    #: task gets the spec's turns of one item for each red item of the group.
-    outcome_max_turns: int = Field(36, ge=1)
+    #: task gets the spec's turns of one item for each red item of the group. ``None``: no cap.
+    outcome_max_turns: int | None = Field(None, ge=1)
     #: The context window of the stage model, in tokens. Set, an agent task folds its old turns
     #: into a summary when its prompt passes ``compact_at`` of it; ``None`` never folds.
     context_window_tokens: int | None = Field(None, ge=1)
@@ -195,7 +209,7 @@ class HarnessSettings(BaseModel):
     compact_keep_turns: int = Field(4, ge=1)
     #: The most of the stage token budget one outcome may spend; below it, an outcome may spend
     #: ``item_budget_share`` for each of its items.
-    outcome_budget_share: float = Field(0.5, gt=0, le=1)
+    outcome_budget_share: float = Field(1.0, gt=0, le=1)
     #: How many units of work run at once. 1 runs them one at a time in the declared order; above
     #: it, independent units of the prelude, derived objects, calls by code of items on different
     #: objects and the reads of one agent turn run together.
@@ -243,8 +257,10 @@ class HarnessSpec:
     settings_model: type[BaseModel] | None = None
     #: The activity events the stage emits itself, beside those of the harness.
     activity_types: Sequence[str] = ()
-    #: The most turns of one repair task of a contract item.
-    repair_turns: int = 12
+    #: The most turns of one repair task of a contract item; ``None``: no cap. A task then ends
+    #: when the agent finishes, when the run budget is spent, or by the guards against a loop
+    #: (the same call repeated, the same answer refused again and again).
+    repair_turns: int | None = None
     #: Workspace objects an agent cannot read: ``read_object`` answers as if they did not exist and
     #: no list of object names shows them. Code reads them with ``Workspace.get``.
     hidden: frozenset[str] = frozenset()
@@ -266,6 +282,7 @@ class HarnessSpec:
     #: The words of each question about an action (action name to checkpoint). An action without
     #: one is shown as its name and arguments.
     checkpoints: Mapping[str, Checkpoint] = field(default_factory=dict)
+    researcher_decisions: frozenset[str] = frozenset()
     #: Pinned action name to the workspace object it commits. Before the pipeline asks about such
     #: an action, the reviewers judge the current version of that object once, with no fix, and the
     #: confirmed findings join the question. Needs ``reviewers``.
@@ -278,6 +295,10 @@ class HarnessSpec:
     #: stage's agent answers each challenge before the question that commits the records: before
     #: a reviewed action is asked, and after the review of the stage's end.
     review_records: Callable[[Workspace], Sequence[Any]] | None = None
+    #: Set, says by its anchor whether a finding names a record the hand-off leaves out (a
+    #: candidate the researcher did not pick): such a finding is published closed, as it no
+    #: longer bears on what the next stage receives; it stays in the review for the trail.
+    left_out: Callable[[Workspace], Callable[[str], bool]] | None = None
     #: Whether the agent that answers the challenges has the stage's tools that ask no researcher,
     #: to change a record before it answers; off, it can only keep a record (or restate the
     #: parts of a role).
@@ -318,6 +339,24 @@ class HarnessSpec:
     #: The column names this stage holds in its workspace, for a stage that builds the data's
     #: description itself: the rewrite of a question keeps them as written.
     column_names: Callable[[Workspace], list[str]] | None = None
+    #: Where the stage stands, counted by code from the workspace, as lines of text. Every task
+    #: after the first opens with it and with what the earlier tasks reported, so an agent that
+    #: starts cold does not read the workspace again to learn what was done. Empty or ``None``:
+    #: the task carries only the notes of the earlier tasks.
+    stage_digest: Callable[[Workspace], str] | None = None
+    #: Why an agent task may not finish yet, from the workspace: work a tool left running beside
+    #: the agent, or a result of it the agent has not read. The finish is refused with this text
+    #: while it is not empty. ``None``: nothing runs beside the agent.
+    unfinished: Callable[[Workspace], str] | None = None
+    #: Waits for the work ``unfinished`` speaks of when an agent task ends, however it ended and
+    #: before the contract is checked, so no object changes under a check; with ``cancel`` true
+    #: (the task was interrupted) it stops that work instead, which a rerun continues from the
+    #: stored state. ``None``: nothing runs beside the agent.
+    background: Callable[[RunContext, Workspace, bool], Awaitable[None]] | None = None
+    #: What the stage knows that a question put to the researcher does not hold: its plan and its
+    #: hypotheses, as a JSON-able mapping. When the researcher asks about something the question
+    #: does not name, the answer to them reads it.
+    ask_context: Callable[[Workspace], dict[str, Any]] | None = None
     #: Whether a present researcher at ``milestones`` gets one question at the end of the stage,
     #: with the choice to send it back with a note. Set it only for a stage whose ``fix`` can act
     #: on a note; a note that can only become a gap is a question that changes nothing.
@@ -360,10 +399,11 @@ class HarnessSpec:
     #: What code records when the researcher accepts the stage at that question.
     on_stage_accepted: Callable[[Workspace], None] | None = None
     #: What code does with a researcher's note at the end of the stage, given the context, the
-    #: workspace and the note: it runs right after the note is stored (``RESEARCHER_NOTES``) and
-    #: before the stage revises, off the event loop, so code acts on the words before the agent
-    #: reads them. It must change nothing when the note says nothing it reads.
-    on_note: Callable[[RunContext, Workspace, str], None] | None = None
+    #: workspace, the note and the answer that carried it, so what code writes cites that gate: it
+    #: runs right after the note is stored (``RESEARCHER_NOTES``) and before the stage revises, off
+    #: the event loop, so code acts on the words before the agent reads them. It must change
+    #: nothing when the note says nothing it reads.
+    on_note: Callable[[RunContext, Workspace, str, Answer], None] | None = None
     #: True makes each numbered part or line of a researcher's note at the stage review its own
     #: request, and a send-back with no second question replies once for each of them.
     split_note: bool = False
@@ -468,6 +508,10 @@ def _check(h: HarnessSpec) -> None:
             raise SpecError(f"item {item.key!r} requires unknown items: {', '.join(unknown)}")
     if problems := outcome_problems(h.contract, h.outcomes):
         raise SpecError("; ".join(problems))
+    tool_names = {ht.tool.name for ht in h.tools}
+    for o in h.outcomes:
+        if unknown := sorted(set(o.withheld) - tool_names):
+            raise SpecError(f"outcome {o.key!r} withholds unknown tools: {', '.join(unknown)}")
     prefix = h.engine_key + "."
     for name, action in h.actions.items():
         if not name.startswith(prefix) or not action.name.startswith(prefix):
@@ -584,28 +628,7 @@ def resumed_state(ctx: RunContext, h: HarnessSpec) -> HarnessState | None:
     state = HarnessState.model_validate(prior.read_json(step, SNAPSHOT))
     if not _ended_without_handoff(state, h.engine_key):
         return None
-    status = {
-        key: s.model_copy(
-            update={"spent_tokens": 0}
-            | ({"state": ItemState.red} if s.state is ItemState.needs_you else {})
-        )
-        for key, s in state.status.items()
-    }
-    return state.model_copy(
-        update={
-            "status": status,
-            "allowance": None,
-            "attempts": {},
-            "spent": {},
-            "pending": None,
-            "waiting": {},
-            "limited": {},
-            "cannot_repair": "",
-            "review": None,
-            "stage_review": None,
-            "active_s": 0.0,
-        }
-    )
+    return new_pass(state)
 
 
 def _refused_gaps(state: HarnessState) -> list[str]:
@@ -682,23 +705,63 @@ def _write_records(ctx: RunContext, state: HarnessState, ws: Workspace, stage: s
         ctx.write("stage_review.json", state.stage_review.model_dump(mode="json"))
 
 
+def _changed_by_answer(h: HarnessSpec, ws: Workspace) -> Callable[[str, str], bool]:
+    """Whether the stage's agent answered the challenge a review finding made by changing the
+    record: the finding is then no longer open."""
+    if h.review_records is None:
+        return lambda anchor, evidence: False
+    # the decisions module imports the harness, hence here
+    from ..decisions import challenge_id, of_workspace
+
+    done = {
+        c.id
+        for r in of_workspace(ws, h.review_records(ws))
+        for c in r.challenges
+        if c.state == "changed"
+    }
+    return lambda anchor, evidence: challenge_id(h.engine_key, anchor, evidence) in done
+
+
 async def _publish_findings(
-    ctx: RunContext, h: HarnessSpec, state: HarnessState, handoff: OutputValue
+    ctx: RunContext, h: HarnessSpec, state: HarnessState, handoff: OutputValue, ws: Workspace
 ) -> None:
     """Publish the stage's review as one ``ReviewFindings``, so the Platform counts its findings,
-    carries the blocking ones as obligations and tells the PI. A review with no findings that a
-    limit cut short says nothing, so it publishes nothing."""
+    carries the blocking ones as obligations and tells the PI. An incomplete review with no
+    findings publishes an error event. A finding whose challenge the stage's agent answered by
+    changing the record is published closed."""
     review = state.review
-    if review is None or (review.get("stopped") and not review.get("findings")):
+    if review is None:
         return
+    answered = _changed_by_answer(h, ws)
+    left_out = h.left_out(ws) if h.left_out is not None else (lambda anchor: False)
     findings = wire_findings(
-        review, can_fix=h.fix is not None and h.fix is not no_fix and ctx.settings.repair_enabled
+        review,
+        can_fix=h.fix is not None and h.fix is not no_fix and ctx.settings.repair_enabled,
+        changed=lambda anchor, evidence: answered(anchor, evidence) or left_out(anchor),
     )
+    error = review.get("stopped")
+    if ws.get(REVIEWERS_FAILED) and not error:
+        error = "The independent review did not receive every answer."
+    round_no = max(int(review.get("rounds") or 1), 1)
+    # ``passed`` of the wire follows blocking findings only; a major finding nobody resolved is
+    # not a pass, so the event says so in its error field and names how many stay open; a
+    # blocking finding fails the review first, so it is named first
+    still = [
+        f"{count} {severity.value}"
+        for severity in (Severity.blocking, Severity.major)
+        if (count := sum(1 for f in findings if f.severity is severity and f.open))
+    ]
+    if still and not error:
+        error = f"{' and '.join(still)} finding(s) of the review are still open at hand-off"
+    # A review that did not run to its end is published too, with its reason: no artifact at all
+    # reads as a stage nobody reviewed, and an empty one as a clean review.
     await ctx.publish_review(
-        max(int(review.get("rounds") or 1), 1),
+        round_no,
         ("reviewed.json", f"{h.engine_key}.reviewed/v1", handoff),
         findings,
         not any(f.severity is Severity.blocking for f in findings),
+        error=error,
+        incomplete=review_not_done(ws, review),
     )
 
 
@@ -747,7 +810,7 @@ def to_engine_spec(h: HarnessSpec) -> EngineSpec:
                     ctx.write(out_name, _body(built))
                 else:
                     absent.add(out_name)
-            await _publish_findings(ctx, h, state, handoff)
+            await _publish_findings(ctx, h, state, handoff, ws)
         missing = _missing_handoff(h, state, absent, ws)
         if h.handoff_items:
             _mark_handoff(ws, h.engine_key, missing)
@@ -817,11 +880,9 @@ def to_engine_spec(h: HarnessSpec) -> EngineSpec:
     def _challenge_words(ws: Workspace, language: str) -> str:
         if h.review_records is None:
             return ""
-        from ..challenges import challenge_lines
+        from ..challenges import challenge_entries
 
-        found = challenge_lines(h.review_records(ws), h.engine_key)
-        # the opening line stays; at most ASK_REVIEW_SHOWN challenges follow it
-        return "\n".join([*found[:1], *capped_lines(found[1:], ASK_REVIEW_SHOWN, 0, language)])
+        return challenge_block(challenge_entries(h.review_records(ws), h.engine_key), language)
 
     async def before_ask(
         ctx: RunContext,
@@ -908,14 +969,22 @@ def to_engine_spec(h: HarnessSpec) -> EngineSpec:
             record = reviewed_record(ws, obj_name) or {}
             words = (
                 review_words({**record, "found": rest}, dict(ws.get(REVIEWERS_FAILED) or {}))
-                if rest or not found
+                if rest or not found or ws.get(REVIEWERS_FAILED)
                 else ""
             )
         return "\n".join(w for w in (words, challenged) if w)
 
     async def run_work(ctx: RunContext) -> StepResult:
         # a step that saved its own state continues from it; the seed is only for its first start
-        journal = Journal.open(ctx, resumed_state(ctx, h))
+        seed = resumed_state(ctx, h)
+        journal = Journal.open(ctx, seed)
+        revision = getattr(ctx, "revision", None)
+        if seed is not None and revision is not None and not revision.reused:
+            # the revision goes on from the prior workspace: say so once, as copied steps do
+            ctx.note_revision_reused(
+                revision.prior.engine_run_id if revision.prior is not None else "",
+                len(seed.versions),
+            )
         ctx.bind_answer_log(
             answer_logger(
                 ctx,
@@ -927,6 +996,8 @@ def to_engine_spec(h: HarnessSpec) -> EngineSpec:
         ws = Workspace(ctx, journal)
         if h.column_names is not None:
             ctx.bind_own_columns(lambda: h.column_names(ws))
+        if h.ask_context is not None:
+            ctx.bind_ask_context(lambda: h.ask_context(ws))
 
         def send_back(action: ActionType) -> str:
             obj_name = h.reviewed_actions.get(action.name)
@@ -1007,6 +1078,8 @@ def to_engine_spec(h: HarnessSpec) -> EngineSpec:
         ws = Workspace(ctx, journal)
         if h.column_names is not None:
             ctx.bind_own_columns(lambda: h.column_names(ws))
+        if h.ask_context is not None:
+            ctx.bind_ask_context(lambda: h.ask_context(ws))
         if h.before_handoff is not None:
             await asyncio.to_thread(h.before_handoff, ctx, ws)
         if h.reviewers and state.review is None and not ctx.settings.review_enabled:
@@ -1115,7 +1188,7 @@ def to_engine_spec(h: HarnessSpec) -> EngineSpec:
                     summary=with_challenges if h.review_records is not None else summary,
                     header=h.stage_review_header,
                     on_accepted=h.on_stage_accepted,
-                    on_note=(lambda w, n: h.on_note(ctx, w, n)) if h.on_note else None,
+                    on_note=(lambda w, n, a: h.on_note(ctx, w, n, a)) if h.on_note else None,
                     reads=h.review_reads,
                     once=owed_request(ctx.request),
                     split_note=h.split_note,
@@ -1153,6 +1226,7 @@ def to_engine_spec(h: HarnessSpec) -> EngineSpec:
         # a stage that names its hand-off can be revised: the work step goes on from the
         # workspace of the run that ended without it (``resumed_state``)
         revise_entry=WORK if h.handoff_items else None,
+        recover_checkpoint=recover_checkpoint,
         reads_from_previous=h.reads_from_previous,
         activity_types=[
             f"{key}.item",
@@ -1163,4 +1237,5 @@ def to_engine_spec(h: HarnessSpec) -> EngineSpec:
             *h.activity_types,
         ],
         settings_model=_settings_model(h),
+        researcher_decisions=h.researcher_decisions,
     )

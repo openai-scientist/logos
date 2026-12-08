@@ -103,3 +103,10 @@ def part_rows(labels: np.ndarray, part: str) -> np.ndarray:
     if part not in _PART_CODES:
         raise ValueError(f"unknown part {part!r}; the parts are {', '.join(PART_NAMES.values())}")
     return labels == _PART_CODES[part]
+
+
+def locked_rows(labels: np.ndarray, program: Any) -> np.ndarray:
+    """The rows a locked program reads after the lock: every row when the plan chose every row
+    (the program's ``rows`` is ``all``), else the confirmation part. The second computation reads
+    the same rows from the same field, so both computations see one population."""
+    return part_rows(labels, "all" if getattr(program, "rows", None) == "all" else "confirmation")

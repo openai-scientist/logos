@@ -32,6 +32,8 @@ from logos_engine.harness import Workspace
 QUESTION_POPULATION = "question_population"
 #: The kinds of difference after which the result speaks for every row the question names and more.
 EVERY_ROW = ("unconfirmed", "no_levels", "not_filtered")
+#: The workspace object of the labels of each outcome, written by the workbench.
+_EVENT_OPTIONS = "event_options"
 #: The requirement words the dataset stage writes when the researcher answered who the question is
 #: about: the levels then say who they are.
 _GENERIC = "who the question is about"
@@ -144,6 +146,43 @@ def measure_words(construct: dict[str, Any]) -> str:
     )
 
 
+def outcome_comparison(ws: Workspace, program: dict[str, Any], hid: str | None) -> dict | None:
+    """The labels of the outcome the program compares when a binarize transform reads the event
+    against some of the other labels only (``against``): the rows of any other label are left out
+    of the comparison. None when the program reads the event against all the others."""
+    outcome = set(program.get("outcome") or [])
+    for t in program.get("transforms") or []:
+        if t.get("kind") != "binarize" or not t.get("against"):
+            continue
+        if (t.get("into") or t["variables"][0]) not in outcome:
+            continue
+        column, kept = t["variables"][0], [*t.get("levels", []), *t["against"]]
+        labels = ((ws.get(_EVENT_OPTIONS) or {}).get(hid) or []) if hid else []
+        return {
+            "column": column,
+            "event": list(t.get("levels") or []),
+            "against": list(t["against"]),
+            "left_out": [x for x in labels if x not in kept],
+            "filter": {"variable": column, "levels": kept},
+        }
+    return None
+
+
+def comparison_words(compared: dict[str, Any]) -> str:
+    """The outcome comparison in words: what the event is read against and the rows left out."""
+    words = (
+        f"The outcome {compared['column']} is read as {', '.join(compared['event'])} against "
+        f"{', '.join(compared['against'])}"
+    )
+    left = compared["left_out"]
+    if not left:
+        return words + "; rows of any other label are left out of the comparison."
+    return (
+        f"{words}; rows whose {compared['column']} is {', '.join(left)} are left out of the "
+        "comparison, so the result says nothing about them."
+    )
+
+
 def rows_words(filters: list[dict[str, Any]]) -> str:
     """The rows a program keeps, in words."""
     if not filters:
@@ -173,16 +212,19 @@ def speaks_for(
     measures = [
         dict(c) for c in (hypothesis or {}).get("construct_fit") or [] if c.get("fit") != "direct"
     ]
-    if not asked and not filters and not measures:
+    compared = outcome_comparison(ws, program, (hypothesis or {}).get("id"))
+    if not asked and not filters and not measures and compared is None:
         return None
     differs = _differences(asked, filters, set(outcome) | set(exposure))
-    said = rows_words(filters)
+    said = rows_words([*filters, *([compared["filter"]] if compared else [])])
     sentence = f"The result speaks for {said}"
     if differs:
         sentence += ": " + "; ".join(d["words"] for d in differs)
         if reason:
             sentence += f". The agent chose the rows because: {reason}"
-    measured = " ".join(measure_words(c) for c in measures)
+    measured = " ".join(
+        [*([comparison_words(compared)] if compared else []), *map(measure_words, measures)]
+    )
     return {
         "rows": filters,
         "rows_words": said,
@@ -193,5 +235,6 @@ def speaks_for(
         "reason": reason,
         "measures": measures,
         "measures_words": measured,
+        **({"outcome_comparison": compared} if compared else {}),
         "words": sentence + "." + (f" {measured}" if measured else ""),
     }

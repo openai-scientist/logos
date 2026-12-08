@@ -27,6 +27,7 @@ from logos_analysis.frame import writes
 from logos_analysis.program import outcome_sources
 from logos_contract import JobRequest, JobResult
 from logos_contract.artifacts import DropRows, MissingCodes, RowFilter, Transform
+from logos_contract.artifacts.dataset import NUMERIC_MEASURES
 from logos_contract.envelope import CommitRecord, EnvelopeEntry, result_sha256
 from logos_contract.jobs import (
     DERIVE_KINDS,
@@ -42,6 +43,7 @@ from logos_engine.context import RunInterrupted
 from logos_engine.harness import Workspace, requests
 from logos_engine.narrate import add as add_sentences
 from logos_engine.narrate import narrate
+from logos_tables.split import split_copy_rule
 
 from logos_execution.data import tables
 from logos_execution.names import ENGINE_KEY
@@ -229,7 +231,8 @@ def researcher_approaches(ws: Workspace) -> list[dict[str, Any]]:
 def eligible(node: dict[str, Any], settings: ExecutionSettings) -> bool:
     """Whether the locked bounds let the approach be committed: it scored, every fold fitted, the
     held-out exposure odds stay inside the overlap bounds and the weighted imbalance is small. A
-    measure that does not apply (a continuous exposure) is no bound; one that was not computed,
+    measure that does not apply (a continuous exposure, a text exposure of more than two levels)
+    is no bound; one that was not computed,
     failed or cannot be judged never passes, and its approach stays listed with that state."""
     diag = node.get("diagnostics")
     if node["status"] != SCORED or not diag:
@@ -246,6 +249,12 @@ def eligible(node: dict[str, Any], settings: ExecutionSettings) -> bool:
     ):
         state_of = _measure_state(diag, measure)
         if state_of == "not_applicable":
+            continue
+        if state_of == "not_computed" and (diag.get("status_reason") or {}).get(measure) == (
+            "exposure_levels"
+        ):
+            # a text exposure that is not two levels has no overlap or balance to measure: the
+            # measure does not apply, which is no failure of the fit
             continue
         value = diag.get(measure)
         if state_of != "computed" or value is None or value > limit:
@@ -285,7 +294,9 @@ def _first(value: Any) -> str | None:
 def _written(step: dict[str, Any]) -> list[str]:
     """The new columns ``step`` writes, as the analysis frame writes them: ``into`` when it is a
     name the step does not read."""
-    made = Transform(kind=step["kind"], variables=step["variables"], into=step.get("into"))
+    made = Transform(
+        kind=step["kind"], variables=step["variables"], into=step.get("into"), cut=step.get("cut")
+    )
     return [n for n, _ in writes(made) if n not in step["variables"]]
 
 
@@ -308,7 +319,17 @@ def derivations(program: dict[str, Any]) -> list[dict[str, Any]]:
     needed, kept = set(roles), []
     for step in reversed(steps):
         if step["into"] in needed:
-            kept.append({k: step[k] for k in ("kind", "variables", "levels", "into")})
+            kept.append(
+                {
+                    **{k: step[k] for k in ("kind", "variables", "levels", "into")},
+                    # the recipe's own numbers and labels travel with it
+                    **{
+                        k: step[k]
+                        for k in ("cut", "against", "scores")
+                        if step.get(k) not in (None, [], {})
+                    },
+                }
+            )
             needed |= set(step["variables"])
     return kept[::-1]
 
@@ -407,6 +428,23 @@ def input_sha256(
     return input_digest(ask)
 
 
+#: The sources of a measure that the agent did not set: code's profile, the file's own label, the
+#: researcher (at this run or an earlier one). A measure the model set stays a proposal.
+_MEASURE_BY_OTHERS = ("code", "file", "researcher", "researcher_earlier_run")
+
+
+def measured_columns(snapshot: Any) -> list[str]:
+    """The numeric columns whose measure rests on a source the agent cannot set: the runner treats
+    only these as measurements, so a category code the agent relabelled is counted by level."""
+    return [
+        str(row["column"])
+        for row in snapshot.dictionary
+        if row.get("column")
+        and row.get("measure") in NUMERIC_MEASURES
+        and ((row.get("source_marks") or {}).get("measure") or "code") in _MEASURE_BY_OTHERS
+    ]
+
+
 def _request(
     ctx: RunContext,
     ws: Workspace,
@@ -443,12 +481,14 @@ def _request(
             fractions=fractions,
             unit_column=tables.split_unit(snapshot),
             outcomes=list(snapshot.split.get("outcomes") or []),
+            copy_rule=split_copy_rule(snapshot.split),
         ),
         purpose=purpose,  # type: ignore[arg-type]  # one of the three purposes
         folds=settings.search_folds,
         outcome=outcome,
         exposure=exposure,
         min_cell=settings.min_cell,
+        measured=measured_columns(snapshot),
     )
     return JobRequest(
         kind="bundle",
@@ -756,10 +796,16 @@ def post_commit(
         ) from None
 
 
+def program_of(ws: Workspace, node: dict[str, Any]) -> dict[str, Any]:
+    """The program whose frame a node's code is handed: the one the node ran in when it was
+    chosen, else the hypothesis's main program."""
+    return node.get("program") or hypothesis_of(plan_of(ws), node["hypothesis_id"])["program"]
+
+
 def _commit(ctx: RunContext, ws: Workspace, node: dict[str, Any]) -> dict[str, Any]:
     """Post the commit entry of ``node`` (its id and the hash of its code, no number), then run
     its code once on the confirmation rows. ``Refused`` when the Platform refuses the commit."""
-    program = hypothesis_of(plan_of(ws), node["hypothesis_id"])["program"]
+    program = program_of(ws, node)
     bound = input_sha256(
         ctx, ws, program, tuple(node.get("extra_columns") or ()), node.get("input_version")
     )
@@ -784,11 +830,10 @@ def confirm(ctx: RunContext, ws: Workspace, node_id: str) -> dict[str, Any]:
     found = state(ws)
     commit = next(c for c in found["commits"] if c["node_id"] == node_id)
     node = node_of(ws, node_id)
-    hypothesis = hypothesis_of(plan_of(ws), node["hypothesis_id"])
     commit["confirm"] = run_confirm(
         ctx,
         ws,
-        hypothesis["program"],
+        program_of(ws, node),
         node["code"],
         tuple(node.get("extra_columns") or ()),
         node.get("input_version"),
@@ -849,6 +894,7 @@ def chosen_code(plan: Any) -> list[dict[str, Any]]:
                     "extra_columns": list(method.get("columns") or []),
                     "input_version": method.get("input_version"),
                     "imports": list(method.get("imports") or []),
+                    "program": method.get("program") or None,
                 }
             )
     return out
@@ -863,7 +909,10 @@ def confirm_chosen(ctx: RunContext, ws: Workspace) -> None:
         if node_of(ws, planned["node_id"]) is None:
             found = state(ws)
             digest = sha256_of(planned["code"]) if planned["code"] else None
-            program = hypothesis_of(plan_of(ws), planned["hypothesis_id"])["program"]
+            program = (
+                planned.get("program")
+                or hypothesis_of(plan_of(ws), planned["hypothesis_id"])["program"]
+            )
             found["nodes"].append(
                 {
                     **planned,

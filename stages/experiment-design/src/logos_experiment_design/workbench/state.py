@@ -21,6 +21,7 @@ FIRST_ANSWERS = "first_answers"
 #: The designs tried on the exploration rows beside the design of the plan, by hypothesis: each
 #: ``{covariates, by, ...}`` with the estimate and interval of a first answer.
 TRIED = "tried_designs"
+PENDING_MARGINS = "pending_margin_questions"
 #: The families each hypothesis may use, each with the state of its second path.
 MENU = "family_menu"
 
@@ -30,6 +31,10 @@ MENU = "family_menu"
 EVENT_OPTIONS = "event_options"
 EVENTS = "event_levels"
 EVENT_NOT_CHOSEN = "event_level_not_chosen"
+#: The labels each event is read against when the hypothesis compares it with some of the other
+#: labels only, by hypothesis. Absent: all the others together. A row of a label neither the event
+#: nor one of these is left out of the comparison, and the plan says so.
+AGAINST = "event_against"
 #: Families of an event: on the menu only when the outcome has two labels or more, one the event.
 NEEDS_EVENT = frozenset({"logistic_regression"})
 

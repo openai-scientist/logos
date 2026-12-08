@@ -218,6 +218,12 @@ def _facts_lines(facts: PiFacts) -> str | None:
         )
     if facts.computed_step is not None:
         lines.append(f"The evidence bundle computed the next step: {facts.computed_step.value}.")
+    if facts.locked_spec:
+        lines.append(
+            f"The researcher has locked the plan (spec {facts.locked_spec[:8]}). The test on the "
+            "sealed confirmation rows is run by the execution stage after the plan is accepted, "
+            "so a plan that is locked and has not been run is complete as it stands."
+        )
     if facts.blocking_gaps:
         lines.append(
             "Open blocking findings to list as known risks: " + ", ".join(facts.blocking_gaps) + "."

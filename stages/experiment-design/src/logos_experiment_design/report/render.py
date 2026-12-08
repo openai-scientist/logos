@@ -4,6 +4,7 @@ The labels and the fact templates are in the language of the run (``sap_words``)
 that judges the design is the agent's own reason from the plan's records."""
 
 import hashlib
+import re
 from typing import Any
 
 from logos_contract.artifacts.experiment_design import PAIR_KINDS
@@ -12,11 +13,12 @@ from logos_contract.handoff_decisions import ADJUSTMENT_SET, EXPOSURE_FORM, FAMI
 
 from logos_experiment_design import adjustment, collinearity
 from logos_experiment_design.families import EFFECT_MEASURES, measure_words
-from logos_experiment_design.report.sap_words import language, t
+from logos_experiment_design.report.sap_words import language, plain, t
 from logos_experiment_design.science.diagnosis import AT_SESOI
 from logos_experiment_design.timing import ceiling_words, timing_words
 
 _SIGNIFICANT_DIGITS = 4
+_REF = re.compile(r"\{\{ref:[^}]*\}\}")
 
 
 def render_hash(text: str) -> str:
@@ -99,6 +101,12 @@ def _transform_words(item: dict[str, Any]) -> str:
     )
     if item.get("levels"):
         text += t("transform_levels", levels=", ".join(item["levels"]))
+    if item.get("against"):
+        text += t("transform_against", levels=", ".join(item["against"]))
+    if scores := item.get("scores"):
+        text += t(
+            "transform_levels", levels=", ".join(f"{label} = {v:g}" for label, v in scores.items())
+        )
     if item.get("into"):
         text += t("transform_into", into=item["into"])
     return text
@@ -139,7 +147,7 @@ def _condition_words(condition: dict[str, Any]) -> str:
 def _program_lines(program: dict[str, Any]) -> list[str]:
     nothing = t("none")
     lines = [
-        t("p_family", v=fmt(program.get("family"))),
+        t("p_family", v=plain(fmt(program.get("family")))),
         t("p_outcome", v=fmt(program.get("outcome"))),
         t("p_exposure", v=fmt(program.get("exposure"))),
         t("p_reference", v=fmt(program.get("reference_level"))),
@@ -160,13 +168,13 @@ def _program_lines(program: dict[str, Any]) -> list[str]:
             )
         )
     fallbacks = [
-        t("fallback_when", use=item.get("use"), when=item.get("when"))
+        t("fallback_when", use=plain(item.get("use")), when=plain(item.get("when")))
         for item in program.get("fallbacks") or []
     ]
     lines.append(t("p_fallbacks", v="; ".join(fallbacks) if fallbacks else nothing))
     lines.append(t("p_alpha", v=fmt(program.get("alpha"))))
     lines.append(t("p_sesoi", v=fmt(program.get("sesoi"))))
-    lines.append(t("p_rows", v=fmt(program.get("rows"))))
+    lines.append(t("p_rows", v=plain(fmt(program.get("rows")))))
     return lines
 
 
@@ -195,10 +203,12 @@ def _protocol_lines(item: dict[str, Any]) -> list[str]:
     return [f"- {key}: {_cell(value)}" for key, value in sorted(protocol.items())]
 
 
-def _effect_measure(measure: Any) -> str:
-    if measure in EFFECT_MEASURES:
-        return f"{measure} ({measure_words(measure)})"
-    return fmt(measure)
+def _effect_measure(measure: Any, summary: Any = None) -> str:
+    """The effect measure by name; its meaning when no summary measure states it for this
+    program."""
+    if measure in EFFECT_MEASURES and not summary:
+        return f"{plain(measure)} ({measure_words(measure)})"
+    return plain(fmt(measure))
 
 
 def _estimand_lines(estimand: dict[str, Any]) -> list[str]:
@@ -212,14 +222,23 @@ def _estimand_lines(estimand: dict[str, Any]) -> list[str]:
             else []
         ),
         t("e_population", v=fmt(estimand.get("population"))),
+        *(
+            [t("e_population_described", v=fmt(estimand["population_described"]))]
+            if estimand.get("population_described")
+            and estimand["population_described"] != estimand.get("population")
+            else []
+        ),
         t("e_exposure", v=fmt(exposure.get("variable")), contrast=_contrast(exposure)),
         t("e_outcome", v=fmt(outcome.get("variable")), transform=fmt(outcome.get("transform"))),
         t(
             "e_intercurrent",
-            strategy=fmt(intercurrent.get("strategy")),
+            strategy=plain(fmt(intercurrent.get("strategy"))),
             note=fmt(intercurrent.get("note")),
         ),
-        t("e_measure", v=_effect_measure(estimand.get("effect_measure"))),
+        t(
+            "e_measure",
+            v=_effect_measure(estimand.get("effect_measure"), estimand.get("summary_measure")),
+        ),
         t("e_summary", v=fmt(estimand.get("summary_measure"))),
     ]
 
@@ -227,16 +246,22 @@ def _estimand_lines(estimand: dict[str, Any]) -> list[str]:
 def _interpretation_lines(item: dict[str, Any]) -> list[str]:
     rows = [
         [
-            row.get("verdict"),
+            plain(row.get("verdict")),
             _condition_words(row.get("condition") or {}),
             row.get("statement"),
-            row.get("next_step"),
+            plain(row.get("next_step")),
         ]
         for row in item.get("interpretation") or []
     ]
     if not rows:
         return [t("interpretation_none")]
     return _table([t("th_verdict"), t("th_condition"), t("th_statement"), t("th_next")], rows)
+
+
+def _direction(direction: Any) -> str:
+    """The predicted sign in words, with the rule as the plan holds it."""
+    words = {"< 0": "d_negative", "> 0": "d_positive"}.get(str(direction))
+    return t(words) if words else fmt(direction)
 
 
 def _decision_lines(item: dict[str, Any]) -> list[str]:
@@ -247,8 +272,8 @@ def _decision_lines(item: dict[str, Any]) -> list[str]:
         return [
             t("d_alpha", v=fmt(rule.get("alpha"))),
             t("d_no_sesoi"),
-            t("d_direction", v=fmt(rule.get("direction"))),
-            t("d_metric", v=fmt(rule.get("metric"))),
+            t("d_direction", v=_direction(rule.get("direction"))),
+            t("d_metric", v=plain(fmt(rule.get("metric")))),
         ]
     return [
         t("d_alpha", v=fmt(rule.get("alpha"))),
@@ -262,14 +287,16 @@ def _decision_lines(item: dict[str, Any]) -> list[str]:
             if rule.get("mde") is not None
             else []
         ),
-        t("d_source_kind", v=fmt(rule.get("sesoi_source_kind")))
+        t("d_source_kind", v=plain(fmt(rule.get("sesoi_source_kind"))))
         + (t("d_card", v=rule["sesoi_card_id"]) if rule.get("sesoi_card_id") else ""),
-        t("d_direction", v=fmt(rule.get("direction"))),
-        t("d_metric", v=fmt(rule.get("metric"))),
+        t("d_direction", v=_direction(rule.get("direction"))),
+        t("d_metric", v=plain(fmt(rule.get("metric")))),
         *(
             [
                 t(
-                    "d_unconfirmed_convention"
+                    "d_unconfirmed_agent"
+                    if rule.get("sesoi_source_kind") == "agent"
+                    else "d_unconfirmed_convention"
                     if rule.get("sesoi_source_kind") == "convention"
                     else "d_unconfirmed_scale",
                     v=fmt(rule.get("sesoi")),
@@ -305,7 +332,7 @@ def _workbench_lines(item: dict[str, Any]) -> list[str]:
         lines.append(
             t(
                 "w_first",
-                metric=fmt(answer["metric"]),
+                metric=plain(fmt(answer["metric"])),
                 estimate=fmt(answer["estimate"]),
                 low=fmt(answer["ci_low"]),
                 high=fmt(answer["ci_high"]),
@@ -335,13 +362,28 @@ def _workbench_lines(item: dict[str, Any]) -> list[str]:
     return lines
 
 
+_CLAUSES = re.compile(r"(?<=[;.])\s+")
+
+
+def for_reader(text: str) -> str:
+    """A gap as the researcher reads it: the clauses that name a tool of the agent (how the agent
+    would close it) are left out; the first clause, which says what is open, always stays."""
+    from logos_experiment_design.tools import TOOL_NAMES  # noqa: PLC0415  (tools import the plan)
+
+    named = re.compile(r"\b(" + "|".join(sorted(TOOL_NAMES, key=len, reverse=True)) + r")\b")
+    text = re.sub(r"\s*\([^()]*\)", lambda m: "" if named.search(m.group(0)) else m.group(0), text)
+    parts = _CLAUSES.split(text)
+    kept = [parts[0], *(p for p in parts[1:] if not named.search(p))]
+    return re.sub(r"[;,]\s*$", ".", " ".join(kept).strip())
+
+
 def _gap_lines(plan: AnalysisPlan) -> list[str]:
     """The parts of a design that are open when it is locked, and the risks the reviewer raised."""
     reviewer = [g for g in plan.open_gaps if g["kind"] == "review_finding_open"]
     undone = [g for g in plan.open_gaps if g["kind"] != "review_finding_open"]
     lines: list[str] = []
     if undone:
-        lines += [t("h_undone"), "", *[f"- {g['text']}" for g in undone], ""]
+        lines += [t("h_undone"), "", *[f"- {for_reader(g['text'])}" for g in undone], ""]
     if reviewer:
         lines += [
             t("h_reviewer"),
@@ -350,6 +392,41 @@ def _gap_lines(plan: AnalysisPlan) -> list[str]:
             "",
         ]
     return lines
+
+
+#: How the plan's reading of a threat to validity is said.
+_APPLIES_WORDS = {"yes": "applies", "no": "does not apply", "unclear": "may apply"}
+
+
+def _design_lines(plan: AnalysisPlan) -> list[str]:
+    """The study's design among the Writing Bank's, why, and each of its threats to validity as
+    the plan read it: whether it applies, on what ground, and the fork of the plan that checks
+    it. What the researcher and the reviewer weigh at the lock, before any result is seen."""
+    if not (design := (plan.design or {}).get("design")):
+        return []
+    lines = [
+        "## Design and its threats to validity",
+        "",
+        f"- Design: {design} (Writing Bank {fmt(plan.design.get('release'))}). "
+        f"{fmt(plan.design.get('reason'))}",
+        "",
+    ]
+    readings = plan.threat_readings or {}
+    if not readings:
+        return [*lines, "No threat of the design is read against the plan.", ""]
+    lines += _table(
+        ["Threat", "Reading", "Ground", "Checked by"],
+        [
+            [
+                tid,
+                _APPLIES_WORDS.get(r.get("applies"), r.get("applies")),
+                r.get("ground"),
+                r.get("fork") or "no fork",
+            ]
+            for tid, r in sorted(readings.items())
+        ],
+    )
+    return [*lines, ""]
 
 
 def _robustness_lines(plan: AnalysisPlan, hid: str) -> list[str]:
@@ -370,12 +447,12 @@ def _robustness_lines(plan: AnalysisPlan, hid: str) -> list[str]:
             ],
             [
                 [
-                    fork.get("name"),
-                    fork.get("purpose"),
-                    fork.get("purpose_by"),
+                    plain(fork.get("name")),
+                    plain(fork.get("purpose")),
+                    plain(fork.get("purpose_by")),
                     fork.get("change"),
-                    fork.get("reason"),
-                    (fork.get("program") or {}).get("family"),
+                    fork.get("reason") or "",
+                    plain((fork.get("program") or {}).get("family")),
                 ]
                 for fork in forks
             ],
@@ -398,19 +475,24 @@ def _robustness_lines(plan: AnalysisPlan, hid: str) -> list[str]:
     control = entry.get("negative_control") or {}
     if control.get("variable"):
         lines.append(t("r_control", v=control["variable"], reason=fmt(control.get("reason"))))
-    else:
+    elif control.get("none_reason"):
         lines.append(t("r_no_control", reason=fmt(control.get("none_reason"))))
+    else:
+        lines.append(t("r_no_control_bare"))
     sensitivity = entry.get("sensitivity")
     lines.append(t("r_sensitivity", v=fmt((sensitivity or {}).get("method"))))
     missing = entry.get("missing_data") or {}
-    lines.append(
-        t(
-            "r_missing",
-            strategy=fmt(missing.get("strategy")),
-            note=fmt(missing.get("mechanism_note")),
-            anomalies=fmt(missing.get("anomaly_ids")),
+    if any(missing.get(k) for k in ("strategy", "mechanism_note", "anomaly_ids")):
+        lines.append(
+            t(
+                "r_missing",
+                strategy=plain(fmt(missing.get("strategy"))),
+                note=fmt(missing.get("mechanism_note")),
+                anomalies=fmt(missing.get("anomaly_ids")),
+            )
         )
-    )
+    else:
+        lines.append(t("r_missing_bare"))
     lines.append(t("r_missing_sensitivity"))
     return lines
 
@@ -526,7 +608,7 @@ def _diagnosis_lines(diagnosis: dict[str, Any] | None) -> list[str]:
         lines.append(
             t(
                 "g_split",
-                kind=fmt(split.get("kind")),
+                kind=plain(fmt(split.get("kind"))),
                 n=fmt(split.get("n_confirmation")),
                 agrees=fmt(split.get("agrees")),
                 reason=fmt(split.get("reason")),
@@ -658,15 +740,17 @@ def _reasoned_lines(plan: AnalysisPlan, hid: str) -> list[str]:
         record = in_force(plan.decisions, kind, hid)
         if record is None:
             continue
+        if kind == ADJUSTMENT_SET and record.by != "code" and record.stage == "experiment_design":
+            continue  # the covariates lines state this set, its reason and each column's order
         value = record.value
         shown = (", ".join(map(str, value)) or t("none")) if isinstance(value, list) else fmt(value)
         found.append(
             t(
-                "reasoned",
-                kind=kind,
-                shown=shown,
-                by=record.by,
-                status=record.status,
+                "reasoned" if str(record.reason or "").strip() else "reasoned_bare",
+                kind=plain(kind),
+                shown=plain(shown) if kind == FAMILY else shown,
+                by=plain(record.by),
+                status=plain(record.status),
                 reason=fmt(record.reason),
             )
         )
@@ -694,9 +778,24 @@ def _population_limit(r: dict[str, Any]) -> str:
 
 
 def render_sap(plan: AnalysisPlan, lang: str = "en") -> str:
-    """The plan as markdown in the language ``lang`` (``vi``, else English)."""
+    """The plan as markdown in the language ``lang`` (``vi``, else English). A ``{{ref:...}}``
+    mark names a number the execution stage fills; the plan as written says so in its place."""
+    known = _known_refs(plan)
     with language(lang):
-        return _render_sap(plan)
+        return _REF.sub(
+            lambda m: known.get(m.group(0)) or t("computed_after_lock"), _render_sap(plan)
+        )
+
+
+def _known_refs(plan: AnalysisPlan) -> dict[str, str]:
+    """The marks whose value the plan already fixes: the SESOI of each hypothesis is set before
+    the lock, so the plan states it; every result is computed after the lock."""
+    found = {}
+    for item in _hypotheses(plan):
+        sesoi = (item.get("decision_rule") or {}).get("sesoi")
+        if isinstance(sesoi, int | float):
+            found["{{ref:" + f"{item['id']}.sesoi" + "}}"] = fmt(float(sesoi))
+    return found
 
 
 def _render_sap(plan: AnalysisPlan) -> str:
@@ -715,12 +814,13 @@ def _render_sap(plan: AnalysisPlan) -> str:
     rows: list[list[Any]] = []
     for item in _hypotheses(plan):
         diagnosis = _diagnosis(plan, item["id"]) or {}
-        split = diagnosis.get("split") or {}
+        # the rows the split drew are the run's; a diagnosis's count is the size of its twin
+        split = plan.design_diagnosis.get("split") or diagnosis.get("split") or {}
         rows.append(
             [
                 item["id"],
                 (item.get("program") or {}).get("rows"),
-                split.get("kind", t("not_diagnosed")),
+                plain(split["kind"]) if split.get("kind") else t("not_diagnosed"),
                 split.get("n_confirmation"),
             ]
         )
@@ -736,11 +836,11 @@ def _render_sap(plan: AnalysisPlan) -> str:
         out += [
             f"### {hid}: {item.get('statement', '')}",
             "",
-            t("hy_claim", v=fmt(item.get("claim_type"))),
-            t("hy_role", v=fmt(item.get("role"))),
+            t("hy_claim", v=plain(fmt(item.get("claim_type")))),
+            t("hy_role", v=plain(fmt(item.get("role")))),
             t(
                 "hy_label",
-                label=fmt(item.get("label")),
+                label=plain(fmt(item.get("label"))),
                 reason=fmt(item.get("label_reason")),
                 scope=t("label_scope"),
             ),
@@ -784,7 +884,13 @@ def _render_sap(plan: AnalysisPlan) -> str:
                 for b in item.get("break_limitations") or []
             ],
             *[
-                t("hy_outcome_req", column=r["column"], what=r["what"])
+                t(
+                    "hy_outcome_req_compared"
+                    if (item.get("speaks_for") or {}).get("outcome_comparison")
+                    else "hy_outcome_req",
+                    column=r["column"],
+                    what=r["what"],
+                )
                 for r in item.get("outcome_requirements") or []
             ],
             *[
@@ -799,7 +905,7 @@ def _render_sap(plan: AnalysisPlan) -> str:
                 t(
                     "hy_sensitivity",
                     id=r["id"],
-                    kind=r["kind"],
+                    kind=plain(r["kind"]),
                     column=r["column"],
                     reason=r["reason"],
                 )
@@ -841,6 +947,7 @@ def _render_sap(plan: AnalysisPlan) -> str:
     out += [t("h_family"), "", *_family_lines(plan), "", t("h_robustness"), ""]
     for item in _hypotheses(plan):
         out += [f"### {item['id']}", "", *_robustness_lines(plan, item["id"]), ""]
+    out += _design_lines(plan)
     if decided := _code_decided_lines(plan):
         out += [t("h_decided"), "", *decided, ""]
     out += [t("h_diagnosis"), ""]

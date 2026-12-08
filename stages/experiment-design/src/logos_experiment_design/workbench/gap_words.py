@@ -240,15 +240,31 @@ TEMPLATES: dict[str, tuple[str, str]] = {
         "{hid}: chưa viết quy trình, nên kế hoạch không nêu thời điểm gốc hay tiêu chí đủ điều "
         "kiện cho kết luận",
     ),
+    "negative_control_none": (
+        "{hid}: 0 negative controls: {reason}, so nothing in the result checks the design "
+        "against a column the exposure should not change",
+        "{hid}: 0 đối chứng âm: {reason}, nên kết quả không có gì kiểm tra thiết kế bằng một "
+        "cột mà yếu tố nghiên cứu không nên làm đổi",
+    ),
+    "external_validation_none": (
+        "0 validation sources were supplied, so no second source checks the result on the same "
+        "columns",
+        "0 nguồn kiểm chứng được cung cấp, nên không có nguồn thứ hai kiểm tra kết quả trên "
+        "cùng các cột",
+    ),
     "student_forecast_missing": (
-        "{hid}: no forecast from the student before the lock",
-        "{hid}: học sinh chưa dự đoán trước khi khóa",
+        "{hid}: no forecast from the researcher before the lock",
+        "{hid}: nhà nghiên cứu chưa dự đoán trước khi khóa",
     ),
     "comparison_not_asked": (
         "nobody asked the researcher whom to compare with whom, so the comparison is the "
         "agent's proposal",
         "chưa ai hỏi người nghiên cứu so nhóm nào với nhóm nào, nên phép so sánh là đề xuất của "
         "agent",
+    ),
+    "prior_look_not_asked": (
+        "the researcher has not said whether they saw results before the plan",
+        "người nghiên cứu chưa khai báo đã xem kết quả trước hay chưa",
     ),
     "robustness_not_done": (
         "code added its comparison designs to each plan (the same design with no "
@@ -297,6 +313,55 @@ TEMPLATES: dict[str, tuple[str, str]] = {
         "chỉ điều chỉnh theo các cột mà dòng thời gian hoặc câu trả lời của họ đã xếp "
         "trước nó",
     ),
+    "facts_head": (
+        "What code computed before you start:\n",
+        "Những gì code đã tính trước khi bạn bắt đầu:\n",
+    ),
+    "facts_estimates": (
+        "Estimates on the exploration rows, one for each adjustment tried",
+        "Ước lượng trên các dòng khám phá, mỗi cách điều chỉnh đã thử một ước lượng",
+    ),
+    "facts_support": (
+        "Support the dataset stage found against this comparison",
+        "Điều bước dữ liệu tìm thấy chống lại phép so sánh này",
+    ),
+    "facts_rivals": (
+        "Rivals, each with its own prediction",
+        "Các giả thuyết đối thủ, mỗi giả thuyết có dự đoán riêng",
+    ),
+    "facts_limits": ("Limits of the table:", "Giới hạn của bảng dữ liệu:"),
+    "facts_own": (
+        "adjusting for {covs} (the plan's own)",
+        "điều chỉnh theo {covs} (của chính kế hoạch)",
+    ),
+    "facts_tried": ("adjusting for {covs}", "điều chỉnh theo {covs}"),
+    "facts_nothing": ("nothing", "không cột nào"),
+    "facts_estimate": (
+        "{who}: {value} [{low}, {high}], {n} rows",
+        "{who}: {value} [{low}, {high}], {n} dòng",
+    ),
+    "facts_not_computed": ("not computed", "chưa tính"),
+    "facts_rival": (
+        "{statement} (it predicts: {said}; {tested})",
+        "{statement} (dự đoán: {said}; {tested})",
+    ),
+    "facts_no_prediction": ("no prediction stated", "chưa nêu dự đoán"),
+    "facts_tested": (
+        "a test or a reason is in the plan",
+        "kế hoạch có phép thử hoặc lý do",
+    ),
+    "facts_untested": ("no test and no reason yet", "chưa có phép thử và chưa có lý do"),
+    "facts_tail": (
+        "\nA jump between two estimates asks which adjustment makes it (try_adjustment fits any "
+        "set on these rows). A rival is told from the hypothesis by a fit whose result differs "
+        "from the plan's own, or by a reason none can (set_fork gives either). "
+        "run_diagnosis rehearses the design on the twin before the lock.\n\n",
+        "\nMột bước nhảy giữa hai ước lượng đặt câu hỏi cách điều chỉnh nào gây ra nó "
+        "(try_adjustment khớp bất kỳ bộ nào trên các dòng này). Một giả thuyết đối thủ được phân "
+        "biệt với giả thuyết bằng một mô hình cho kết quả khác với của kế hoạch, hoặc bằng lý do "
+        "không mô hình nào phân biệt được (set_fork cho cả hai). run_diagnosis chạy thử thiết kế "
+        "trên bản sao trước khi khóa.\n\n",
+    ),
 }
 
 
@@ -329,7 +394,9 @@ KIND_LABELS = {
     "population_after_exposure": "chọn dòng theo cột sau yếu tố nghiên cứu",
     "few_rows_per_parameter": "ít dòng cho mỗi tham số",
     "protocol_missing": "thiếu quy trình",
-    "student_forecast_missing": "thiếu dự đoán của học sinh",
+    "negative_control_none": "không có đối chứng âm",
+    "external_validation_none": "không có nguồn kiểm chứng",
+    "student_forecast_missing": "thiếu dự đoán của nhà nghiên cứu",
     "question_not_asked": "câu hỏi chưa được hỏi",
     "robustness_not_done": "chưa làm độ vững",
     "forecasts_not_done": "chưa ghi dự đoán",

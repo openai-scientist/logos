@@ -102,6 +102,22 @@ def with_zero_answer(f: Entry, status: str | None) -> Entry:
     return {**f, "text": text + zero_reading(outcome, status)}
 
 
+#: What the researcher said a suspect code is, as the sentence after its finding.
+_CODE_READING = {
+    "missing": "You read it as a code for a missing answer.",
+    "keep": "You read it as a real value.",
+}
+
+
+def with_code_answer(f: Entry, status: str | None) -> Entry:
+    """The finding ``f`` of a suspect code with the researcher's reading of it after its text, so
+    the card and the snapshot never say a value they read is still only a possible code; any
+    other finding, or one with no answer, is unchanged."""
+    if f["check_id"] != "suspect_code" or status not in _CODE_READING:
+        return f
+    return {**f, "text": f"{f['text'].rstrip('.')}. {_CODE_READING[status]}"}
+
+
 def _order_unconfirmed(f: Entry) -> str:
     outcome, column = f["columns"]
     return (

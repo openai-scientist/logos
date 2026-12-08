@@ -25,6 +25,7 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
+from logos_analysis.twin import release_kind
 from logos_contract import PLATFORM_DATASET, JobRequest, TableAsk, TableCall, TableRecipe
 from logos_contract.artifacts.dataset import NUMERIC_MEASURES
 from logos_contract.jobs import TableOp
@@ -36,6 +37,7 @@ from logos_tables.masks import as_missing
 from logos_tables.ops import stored
 from logos_tables.reading import TableError, read_dataset
 from logos_tables.recipe import kept_words
+from logos_tables.split import split_copy_rule
 from logos_tables.tiers import tier_of
 
 from logos_experiment_design import programs
@@ -138,6 +140,7 @@ def rows_arg(ws: Workspace) -> dict[str, Any] | None:
         "seed_sha256": _primary_source(ws).get("sha256"),
         "fractions": dict(split["fractions"]),
         "parts": released_parts(ws),
+        "copy_rule": split_copy_rule(split),
         **({"unit_column": unit} if unit else {}),
         **({"outcomes": list(split["outcomes"])} if split.get("outcomes") else {}),
     }
@@ -188,7 +191,7 @@ def relations_args(ws: Workspace, program: dict[str, Any]) -> dict[str, Any]:
         "columns": [
             {
                 "name": name,
-                "kind": "numeric" if known[name].get("type") == "numeric" else "categorical",
+                "kind": release_kind(known[name]),
                 "levels": [],
                 "missing": list(known[name].get("missing_values") or []),
             }
@@ -233,7 +236,7 @@ def unit_icc_args(ws: Workspace, name: str, unit: str) -> dict[str, Any]:
     args = {
         "column": {
             "name": name,
-            "kind": "numeric" if row.get("type") == "numeric" else "categorical",
+            "kind": release_kind(row),
             "levels": [],
             "missing": list(row.get("missing_values") or []),
         },
@@ -256,12 +259,15 @@ def spread_args(ws: Workspace, name: str) -> dict[str, Any]:
 
 
 def _numeric_column(ws: Workspace, name: str) -> dict[str, Any]:
-    return {
-        "name": name,
-        "kind": "numeric",
-        "levels": [],
-        "missing": list(variables_of(ws)[name].get("missing_values") or []),
-    }
+    """A numeric column as a spread reads it: the dictionary's missing values and the codes a
+    program of the plan reads as missing in it (a 0 the researcher called no grade), so the spread
+    is that of the values a test reads and not one widened by a code."""
+    codes: list[Any] = list(variables_of(ws)[name].get("missing_values") or [])
+    for program in mapping(ws, "programs").values():
+        for rule in (program or {}).get("missing_codes") or []:
+            if rule.get("variable") == name:
+                codes += [c for c in rule.get("codes") or [] if c not in codes]
+    return {"name": name, "kind": "numeric", "levels": [], "missing": codes}
 
 
 def released_sd(ws: Workspace, name: str) -> float | None:
@@ -295,6 +301,20 @@ def released_tail_ratio(ws: Workspace, name: str) -> float | None:
         return None
     column = (mapping(ws, "release_answers").get(entry["id"]) or {}).get("columns", {}).get(name)
     return tail_ratio(column or {})
+
+
+def released_iqr(ws: Workspace, name: str) -> float | None:
+    """The interquartile range of ``name`` that the marginal release of its spread holds; None
+    when that release was not made or holds no quantiles to tell."""
+    entry = find_release(ws, spread_args(ws, name))
+    if entry is None:
+        return None
+    column = (mapping(ws, "release_answers").get(entry["id"]) or {}).get("columns", {}).get(name)
+    quantiles = (column or {}).get("quantiles") or {}
+    if (column or {}).get("kind") != "numeric" or not quantiles.get("levels"):
+        return None
+    q1, q3 = np.interp([0.25, 0.75], quantiles["levels"], quantiles["values"])
+    return float(q3 - q1) if q3 > q1 else None
 
 
 def released_quantile(ws: Workspace, name: str, level: int) -> float | None:

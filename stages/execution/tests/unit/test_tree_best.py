@@ -3,7 +3,7 @@
 import pytest
 
 from logos_execution import explore, tree
-from logos_execution.workspace import limits_of, put
+from logos_execution.workspace import limits_of, plan_of, put
 from tests.support import world
 
 SCORED = {"status": "scored"}
@@ -95,15 +95,22 @@ def test_the_tree_names_a_best_node_only_for_a_computed_held_out_fit(
     w, own_code_fit, best, reasons
 ):
     ctx, ws = world.prepared(w)
+    plan = plan_of(ws).model_dump(mode="json")
+    plan["hypotheses"][0]["claim_type"] = "prediction"
+    put(ws, "plan", plan)
     tried(ws, own_code_fit)
     assert [n["reason_code"] for n in tree.resolved(ws)] == reasons
     assert [b["node_id"] for b in tree.best_nodes(ws)] == [best]
 
 
-def test_a_node_that_loses_only_on_held_out_fit_is_still_offered_to_the_researcher(w):
+@pytest.mark.parametrize("claim_type", ["prediction", "causal", "association"])
+def test_a_node_that_loses_only_on_held_out_fit_is_still_offered_to_the_researcher(w, claim_type):
     """The loss ranks prediction, not the estimand: the losers stay kept and listed, and a
     sensitivity check forks the planned analysis, not the node with the lowest loss."""
     ctx, ws = world.prepared(w)
+    plan = plan_of(ws).model_dump(mode="json")
+    plan["hypotheses"][0]["claim_type"] = claim_type
+    put(ws, "plan", plan)
     found = {"nodes": [], "stages": {}, "rows": {}, "language": "en", "chosen": [], "limits": []}
     for approach, loss in ((tree.REGISTRY, None), (tree.CODE, 9.73), (tree.CODE, 9.31)):
         scored = {"diagnostics": {**FITTED, "outcome_cv_loss": loss}, **SCORED}
@@ -123,10 +130,11 @@ def test_a_node_that_loses_only_on_held_out_fit_is_still_offered_to_the_research
             )
         )
     put(ws, tree.KEY, found)
-    assert [(n["status"], n["reason_code"]) for n in tree.resolved(ws)] == [
+    stored = tree.research_tree(ws)
+    assert [(n["status"], n["reason_code"]) for n in stored["nodes"]] == [
         ("good", "baseline"),
-        ("good", "outranked:n03"),
-        ("good", "best:held_out_fit"),
+        ("good", "outranked:n03" if claim_type == "prediction" else None),
+        ("good", "best:held_out_fit" if claim_type == "prediction" else None),
     ]
     assert [n["node_id"] for n in tree.tree_summary(ws)["kept"]] == ["n01", "n02", "n03"]
     assert tree.robust_anchor(found, "H1", limits_of(ws))["node_id"] == "n01"

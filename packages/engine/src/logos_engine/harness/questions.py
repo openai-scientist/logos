@@ -112,6 +112,8 @@ class Question:
     #: The agent chose to ask it (its words, not a question code puts): it counts against the
     #: questions an agent may ask in a step (``ask_limit``). A stage checks the room left first.
     counted: bool = False
+    #: Apply the text checks to agent-written questions that do not use the ask quota.
+    agent_written: bool = False
 
 
 def _no_words(ask: Ask) -> str | None:
@@ -254,7 +256,7 @@ def asked_problems(ctx: Any, ws: Workspace, question: Question, ask: Ask) -> lis
     language when nothing translates them (``RunContext.text_problems``)."""
     found = problems(ask, question.rules)
     check = getattr(ctx, "text_problems", None)
-    if found or not question.counted or check is None:
+    if found or not (question.counted or question.agent_written) or check is None:
         return found
     held = [_dumped(ws.get(name)) for name in ws.names()]
     held += [str(f.value) for o in ask.options for f in o.facts if f.value is not None]

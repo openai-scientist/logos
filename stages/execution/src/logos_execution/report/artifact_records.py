@@ -27,6 +27,38 @@ _PUBLISHED = frozenset(
 _MEDIA = {".json": "application/json", ".md": "text/markdown"}
 
 
+#: The file name of the plan as the design stage wrote it.
+PLAN_FILE = "exp_plan.md"
+
+
+def plan_document(ctx: RunContext) -> dict[str, Any] | None:
+    """The record of the plan as written, from the design stage's file the run received; None when
+    it received none. ``checksum_verified`` is true when the bytes read hash to the digest the
+    Platform sent with the file."""
+    file = ctx.input(names.EXP_PLAN) if hasattr(ctx, "input") else None
+    if file is None:
+        return None
+    try:
+        stored = file.path.read_bytes()
+    except OSError:
+        return None
+    digest = hashlib.sha256(stored).hexdigest()
+    return {
+        "artifact_id": f"ART-{PLAN_FILE}",
+        "kind": "protocol",
+        "uri": PLAN_FILE,
+        "sha256": digest,
+        "size_bytes": len(stored),
+        "media_type": _MEDIA[".md"],
+        "run_id": None,
+        "deviation_id": None,
+        "access": "open",
+        "included": True,
+        "withheld_reason": None,
+        "checksum_verified": digest == file.ref.sha256.lower(),
+    }
+
+
 def artifact_records(ctx: RunContext, own_file: str) -> list[dict[str, Any]]:
     """One record per published output this step wrote before the package. A file
     that cannot be read back is left out, so the package never lists a digest it did not check;

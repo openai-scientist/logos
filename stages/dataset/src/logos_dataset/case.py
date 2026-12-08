@@ -1,7 +1,6 @@
 """The run's research case, read from ``inputs.params.case``.
 
-The dataset stage runs while the case is still a draft: the problem may be missing, because the
-questions this stage proposes become the problem.
+The dataset stage can start from a topic and a table. The hypothesis stage forms the question.
 """
 
 from __future__ import annotations
@@ -54,4 +53,8 @@ def earlier_outcome(ctx: RunContext, objective: str | None) -> dict[str, Any] | 
 def earlier_outcome_of(ws: Workspace) -> dict[str, Any] | None:
     """The outcome the researcher approved earlier for this question on this file, as the prelude
     found it (``earlier_outcome``)."""
-    return (ws.get("intent") or {}).get("earlier_outcome")
+    intent = ws.get("intent") or {}
+    working = (ws.get("question_reading") or {}).get("question")
+    if working and not same_question(working, intent.get("objective") or ""):
+        return None
+    return intent.get("earlier_outcome")

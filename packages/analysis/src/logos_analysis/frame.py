@@ -133,13 +133,21 @@ def _texts(series: pd.Series) -> pd.Series:
 
 
 def card_bounds(variable: Variable) -> tuple[float | None, float | None] | None:
-    """The bounds a numeric ``reverse`` recodes between when the card shows them; None when it
-    does not (a top-coded or hidden extreme is not the column's own), and the observed cells are
-    used: the transform then learns its bounds from the rows."""
-    summary = variable.summary
-    if summary.min is None or "top_coded" in variable.flags:
+    """The bounds a numeric ``reverse`` recodes between: the lowest and highest code of a scale a
+    codebook or the researcher declared, without its missing codes: the same for every part of the
+    table. A file's value labels are not one: the profile lists only the codes the rows hold, so a
+    rare end of the scale is missing from them. None when no scale is declared (the extremes of
+    the cells are the rows' own, and differ between parts); the observed cells are then used and
+    the transform learns its bounds from the rows."""
+    if variable.values_source not in ("codebook", "researcher"):
         return None
-    return summary.min, summary.max
+    codes: list[float] = []
+    for value in card_levels(variable):
+        try:
+            codes.append(float(value))
+        except ValueError:
+            return None
+    return (min(codes), max(codes)) if codes else None
 
 
 def card_levels(variable: Variable) -> list[str]:
@@ -335,7 +343,7 @@ def writes(transform: Transform) -> list[tuple[str, list[str]]]:
     which writes ``into`` from all of them (none without ``into``). ``collapse`` and ``binarize``
     read the first variable only."""
     names = transform.variables
-    if transform.kind in ("scale_sum", "scale_mean", *PAIR_KINDS):
+    if transform.kind in ("scale_sum", "scale_mean", "at_least", *PAIR_KINDS):
         return [(transform.into, list(names))] if transform.into else []
     if transform.kind in ("collapse", "binarize"):
         return [(transform.into or names[0], names[:1])]
@@ -381,6 +389,9 @@ def _apply(transform: Transform, columns: _Columns, variables: dict[str, Variabl
         name = names[0]
         text = columns.text(name)
         out = text.where(text.isna(), np.where(text.isin(transform.levels), "1", "0"))
+        if transform.against:
+            # a row of a label neither named nor compared against is left out of the comparison
+            out = out.where(text.isin([*transform.levels, *transform.against]))
         target = written[0]
         columns.series[target] = out
         columns.levels[target] = list(BINARY_LEVELS)
@@ -389,9 +400,12 @@ def _apply(transform: Transform, columns: _Columns, variables: dict[str, Variabl
         if not written:
             raise NotComputedError("unsupported")
         target = written[0]
-        parts = pd.concat([columns.numeric(n) for n in names], axis=1)
-        total = parts.sum(axis=1, skipna=False)
-        columns.series[target] = total / len(names) if kind == "scale_mean" else total
+        if transform.scores:
+            columns.series[target] = columns.text(names[0]).map(transform.scores)
+        else:
+            parts = pd.concat([columns.numeric(n) for n in names], axis=1)
+            total = parts.sum(axis=1, skipna=False)
+            columns.series[target] = total / len(names) if kind == "scale_mean" else total
         columns.levels.pop(target, None)
     elif kind in PAIR_KINDS:
         if not written:
@@ -409,6 +423,11 @@ def _apply(transform: Transform, columns: _Columns, variables: dict[str, Variabl
             values = columns.numeric(name)
             columns.series[target] = np.log(values.where(values > 0))
             columns.levels.pop(target, None)
+    elif kind == "at_least":
+        values = columns.numeric(names[0])
+        # 1 at or above the cut the plan fixed, 0 below it; an empty cell stays empty
+        columns.series[written[0]] = (values >= transform.cut).astype(float).where(values.notna())
+        columns.levels.pop(written[0], None)
     elif kind == "zscore":
         for name, target in zip(names, written, strict=True):
             values = columns.numeric(name)
@@ -665,9 +684,22 @@ def build_analysis(
                 }
             )
     binarized: set[str] = set()
+    # a row whose label a binarize neither names nor compares against is outside the comparison
+    # by design (Dropout against Graduate leaves Enrolled out): it is left out as its own step,
+    # never counted as a missing value. The mask is read before the transform, which may write
+    # over its column.
+    outside = pd.Series(False, index=kept.index)
+    left_out: list[str] = []
     for transform in row.transforms:
         if lacking := tuple(n for n in transform.variables if n not in columns.series):
             raise NotComputedError("missing_variable", lacking)
+        if transform.kind == "binarize" and transform.against:
+            text = columns.text(transform.variables[0])
+            out = text.notna() & ~text.isin([*transform.levels, *transform.against])
+            if out.any():
+                outside |= out.reindex(outside.index, fill_value=False)
+                labels = ", ".join(sorted(str(v) for v in text[out].unique()))
+                left_out.append(f"{transform.variables[0]} = {labels}")
         made = _apply(transform, columns, variables)
         if made:
             binarized.add(made)
@@ -686,6 +718,16 @@ def build_analysis(
     if lacking := tuple(n for n in names if n not in columns.series):
         raise NotComputedError("missing_variable", lacking)
     frame = pd.DataFrame({n: columns.series[n] for n in names})
+    if left_out:
+        frame = frame.loc[~outside.loc[frame.index].to_numpy()]
+        if steps is not None:
+            steps.append(
+                {
+                    "step": f"leave out {'; '.join(left_out)} (not in the comparison)",
+                    "rows": len(frame),
+                    "missing": {},
+                }
+            )
     missing = {n: int(frame[n].isna().sum()) for n in names}
     if prepared is not None:
         prepared.append(frame.copy())

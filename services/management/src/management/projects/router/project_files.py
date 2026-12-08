@@ -1,5 +1,6 @@
 import codecs
 import logging
+import zipfile
 from datetime import datetime
 from pathlib import PurePosixPath
 from typing import Literal
@@ -38,20 +39,31 @@ logger = logging.getLogger("management.project_files")
 
 router = APIRouter(prefix="/projects/{project_id}/files", tags=["project files"])
 
-FileKind = Literal["pdf", "csv", "excel", "text"]
+FileKind = Literal["pdf", "docx", "csv", "excel", "text"]
 
 # Extension -> (kind, content type sent on download). The client's own content type is ignored.
 FILE_TYPES: dict[str, tuple[FileKind, str]] = {
     ".pdf": ("pdf", "application/pdf"),
+    ".docx": (
+        "docx",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    ),
     ".txt": ("text", "text/plain; charset=utf-8"),
     ".md": ("text", "text/markdown; charset=utf-8"),
+    ".rst": ("text", "text/x-rst; charset=utf-8"),
+    ".tex": ("text", "application/x-tex; charset=utf-8"),
+    ".json": ("text", "application/json; charset=utf-8"),
+    ".yaml": ("text", "application/yaml; charset=utf-8"),
+    ".yml": ("text", "application/yaml; charset=utf-8"),
     ".csv": ("csv", "text/csv; charset=utf-8"),
+    ".tsv": ("csv", "text/tab-separated-values; charset=utf-8"),
     ".xlsx": ("excel", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
     ".xls": ("excel", "application/vnd.ms-excel"),
 }
 # Leading bytes every file of the format starts with; CSV and plain text have none.
 SIGNATURES = {
     ".pdf": b"%PDF-",
+    ".docx": b"PK\x03\x04",
     ".xlsx": b"PK\x03\x04",
     ".xls": b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1",
 }
@@ -67,7 +79,10 @@ UPLOAD_ERRORS = {
     413: {"model": ErrorResponse, "description": "The file is larger than the upload limit"},
     415: {
         "model": ErrorResponse,
-        "description": "Only PDF, CSV, Excel, .txt and .md files are accepted",
+        "description": (
+            "Only PDF, Word (.docx), Text/Markdown (.txt, .md, .rst, .tex, .json, .yaml, .yml), "
+            "CSV/TSV and Excel (.xlsx, .xls) files are accepted"
+        ),
     },
     422: {"model": ErrorResponse, "description": "The file is empty or is not what its name says"},
 }
@@ -124,6 +139,17 @@ def _is_utf8_text(handle) -> bool:
     return True
 
 
+def _is_valid_docx(handle) -> bool:
+    """Whether the file is a valid ZIP containing word/document.xml; the file is rewound."""
+    try:
+        with zipfile.ZipFile(handle) as archive:
+            return "word/document.xml" in archive.namelist()
+    except (zipfile.BadZipFile, OSError):
+        return False
+    finally:
+        handle.seek(0)
+
+
 async def _check_upload(upload: UploadFile) -> tuple[str, str]:
     """Return the cleaned file name and its extension, or refuse the upload."""
     filename = safe_filename(upload.filename, "")
@@ -132,7 +158,8 @@ async def _check_upload(upload: UploadFile) -> tuple[str, str]:
         raise APIError(
             415,
             "UNSUPPORTED_FILE_TYPE",
-            "Only .pdf, .csv, .xlsx, .xls, .txt and .md files are accepted",
+            "Only .pdf, .docx, .txt, .md, .rst, .tex, .json, .yaml, .yml, .csv, .tsv, .xlsx "
+            "and .xls files are accepted",
         )
     head = await run_in_threadpool(upload.file.read, HEAD_BYTES)
     await run_in_threadpool(upload.file.seek, 0)
@@ -143,6 +170,8 @@ async def _check_upload(upload: UploadFile) -> tuple[str, str]:
     looks_right = head.startswith(signature) if signature else b"\x00" not in head
     if looks_right and FILE_TYPES[extension][0] == "text":
         looks_right = await run_in_threadpool(_is_utf8_text, upload.file)
+    elif looks_right and extension == ".docx":
+        looks_right = await run_in_threadpool(_is_valid_docx, upload.file)
     if not looks_right:
         raise APIError(422, "INVALID_FILE", f"The file content is not a valid {extension} file")
     return filename, extension
@@ -159,6 +188,12 @@ async def list_project_files(
     project_id: UUID,
     q: SearchTerm = None,
     kind: FileKind | None = None,
+    documentation_only: bool = Query(
+        default=False,
+        description=(
+            "Only return files that can be attached as dataset documentation (pdf, docx, text)."
+        ),
+    ),
     limit: int = Query(default=50, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
     principal: Principal = Depends(require_active_principal),
@@ -168,6 +203,8 @@ async def list_project_files(
     filters = [ProjectFile.project_id == project_id]
     if kind is not None:
         filters.append(ProjectFile.kind == kind)
+    elif documentation_only:
+        filters.append(ProjectFile.kind.in_(("pdf", "docx", "text")))
     if q:
         filters.append(matches(q, ProjectFile.original_filename))
     total = int(await db.scalar(select(func.count()).select_from(ProjectFile).where(*filters)) or 0)
@@ -189,8 +226,9 @@ async def list_project_files(
     status_code=201,
     summary="Upload a file to the project",
     description=(
-        "Send a multipart form with one `file`: PDF, CSV, Excel (`.xlsx`, `.xls`) or UTF-8 text "
-        "(`.txt`, `.md`). "
+        "Send a multipart form with one `file`: PDF, Word (`.docx`), CSV/TSV, Excel "
+        "(`.xlsx`, `.xls`) or UTF-8 text "
+        "(`.txt`, `.md`, `.rst`, `.tex`, `.json`, `.yaml`, `.yml`). "
         "Project Manager or Researcher only. To give a run data, upload a dataset."
     ),
     responses=UPLOAD_ERRORS,
@@ -198,7 +236,12 @@ async def list_project_files(
 async def upload_project_file(
     project_id: UUID,
     request: Request,
-    file: UploadFile = File(description="A .pdf, .csv, .xlsx, .xls, .txt or .md file"),
+    file: UploadFile = File(
+        description=(
+            "A .pdf, .docx, .txt, .md, .rst, .tex, .json, .yaml, .yml, .csv, .tsv, "
+            ".xlsx or .xls file"
+        )
+    ),
     principal: Principal = Depends(require_active_csrf),
     db: AsyncSession = Depends(get_db, scope="function"),
     store: FileStore = Depends(get_file_store),

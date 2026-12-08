@@ -5,7 +5,7 @@ import pytest
 from management.identity.bootstrap_admin import bootstrap_admin
 from tests.helpers.harness import Harness
 from tests.helpers.identity import login
-from tests.helpers.projects import create_project
+from tests.helpers.projects import add_member, create_project, invite_member, remove
 from tests.helpers.research import RUN_BUDGET, ready_project, report, start_run
 
 USAGE = "/api/v1/admin/usage/projects"
@@ -63,3 +63,50 @@ async def test_platform_admin_sees_runs_and_tokens_per_project(harness: Harness)
         assert [item["run_count"] for item in later] == [0, 0]
         naive = await admin_client.get(USAGE, params={"from": "2026-01-01T00:00:00"})
         assert naive.status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_each_project_lists_its_active_managers_and_nobody_else(harness: Harness) -> None:
+    async with (
+        harness.client() as admin_client,
+        harness.client() as owner_client,
+        harness.client() as amy_client,
+        harness.client() as bob_client,
+        harness.client() as pending_client,
+        harness.client() as researcher_client,
+        harness.client() as reviewer_client,
+    ):
+        await login(harness, admin_client, uid="admin", email="admin@example.com")
+        await bootstrap_admin(
+            "admin@example.com", settings=harness.settings, session_factory=harness.factory
+        )
+        owner = await login(harness, owner_client, uid="zed", email="zed@example.com")
+        await login(harness, amy_client, uid="amy", email="amy@example.com")
+        await login(harness, bob_client, uid="bob", email="bob@example.com")
+        await login(harness, pending_client, uid="pat", email="pat@example.com")
+        await login(harness, researcher_client, uid="rae", email="rae@example.com")
+        await login(harness, reviewer_client, uid="rex", email="rex@example.com")
+        project = await create_project(owner_client, owner, name="Managed")
+        alone = await create_project(owner_client, owner, name="Alone")
+
+        await add_member(owner_client, owner, project["id"], "amy@example.com", "project_manager")
+        gone = await add_member(
+            owner_client, owner, project["id"], "bob@example.com", "project_manager"
+        )
+        assert (await remove(owner_client, owner, project["id"], gone["id"])).status_code == 200
+        # Invited, not yet accepted: not a manager of anything.
+        await invite_member(
+            owner_client, owner, project["id"], "pat@example.com", "project_manager"
+        )
+        await add_member(owner_client, owner, project["id"], "rae@example.com", "researcher")
+        await add_member(owner_client, owner, project["id"], "rex@example.com", "reviewer")
+
+        items = {
+            item["project_id"]: item for item in (await admin_client.get(USAGE)).json()["data"]
+        }
+        managers = items[project["id"]]["managers"]
+        # The owner first, then by name: amy sorts before zed but the owner leads.
+        assert [m["display_name"] for m in managers] == ["Zed", "Amy"]
+        assert set(managers[0]) == {"user_id", "display_name", "avatar_url"}
+        assert managers[0]["avatar_url"] is None
+        assert [m["display_name"] for m in items[alone["id"]]["managers"]] == ["Zed"]

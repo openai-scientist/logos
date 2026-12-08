@@ -9,7 +9,7 @@ from typing import Any
 import logos_recompute.core as recompute_core
 import pytest
 from logos_contract import StageModelUse
-from logos_contract.artifacts import ExperimentResultPackage, check_result_package
+from logos_contract.artifacts import ExperimentResultPackage, ValueLabel, check_result_package
 from logos_contract.handoff import (
     AnalysisPlan,
     DatasetSnapshot,
@@ -135,12 +135,15 @@ def test_a_reverse_is_preprocessing_only_when_the_card_shows_no_bounds(done, bou
     hypothesis = plan.hypotheses[0]
     card = cards_of(ctx, ws)[hypothesis["id"]]
     variable = next(v for v in card.variables if v.type == "numeric" and v.summary.min is not None)
-    if not bounds_shown:
-        hidden = variable.model_copy(
-            update={"summary": variable.summary.model_copy(update={"min": None})}
-        )
-        swapped = [hidden if v.name == variable.name else v for v in card.variables]
-        card = card.model_copy(update={"variables": swapped})
+    scale = [ValueLabel(value=str(code)) for code in range(1, 6)]
+    declared = variable.model_copy(
+        update={
+            "values": scale if bounds_shown else [],
+            "values_source": "codebook" if bounds_shown else None,
+        }
+    )
+    swapped = [declared if v.name == variable.name else v for v in card.variables]
+    card = card.model_copy(update={"variables": swapped})
     program = dict(hypothesis["program"])
     program["transforms"] = [
         *(program.get("transforms") or []),
@@ -256,9 +259,15 @@ def test_a_fork_that_crosses_zero_or_a_second_path_that_differs_fails_its_gate(d
             ),
         )
 
-    assert "holds zero" in gate_of(moved(-1.0, 6.0), "QG07").rationale
-    assert gate_of(moved(-1.0, 6.0), "QG07").status == "failed"
-    assert "holds zero" not in gate_of(moved(4.5, 5.5), "QG07").rationale
+    crossed = moved(-1.0, 6.0)
+    warned = {f.flag_id.removesuffix("-fork_crosses_zero") for f in crossed.results.flags}
+    warned = {h for h in warned if h in {v.hypothesis_id for v in crossed.results.verdicts}}
+    assert warned
+    # the warning sits on its hypothesis; the claim is lowered by the assessment (see
+    # test_claim_assessment), and no package gate fails
+    assert gate_of(crossed, "QG07").status == "passed"
+    clear = moved(4.5, 5.5)
+    assert not [f for f in clear.results.flags if f.flag_id.endswith("-fork_crosses_zero")]
     confirmatory = {h["id"] for h in plan.hypotheses if h.get("label") == "confirmatory"}
     for second, failed in (
         ({"status": "differs", "reason": "x"}, True),
@@ -270,6 +279,38 @@ def test_a_fork_that_crosses_zero_or_a_second_path_that_differs_fails_its_gate(d
         ]
         held = built(ws, bundle=bundle.model_copy(update={"confirmatory_results": results}))
         assert ("second computation" in gate_of(held, "QG08").rationale) is failed
+
+
+def test_an_empty_deviation_record_passes_and_a_finding_about_one_result_fails_no_gate(done):
+    _, ws = done
+    _, _, _, bundle, _ = parts(ws)
+    assert not bundle.deviation_log
+    assert gate_of(built(ws), "QG05").status == "passed"
+    unread = bundle.model_copy(update={"deviation_log": [{"kind": "next_step"}]})
+    assert gate_of(built(ws, bundle=unread), "QG05").status == "pending"
+
+    def flagged(flag: str) -> ExperimentResultPackage:
+        verdicts = [
+            {**v, "flags": [*(v.get("flags") or []), flag]}
+            if v.get("experiment_id") == "H1-main"
+            else v
+            for v in bundle.verdicts
+        ]
+        return built(ws, bundle=bundle.model_copy(update={"verdicts": verdicts}))
+
+    for warning in (
+        "adjustment_dependent",
+        "not_robust",
+        "bad_diagnostic",
+        "negative_control_associated",
+        "adjustment_flips",
+    ):
+        shown = flagged(warning)
+        assert f"H1-{warning}" in [f.flag_id for f in shown.results.flags]
+        assert gate_of(shown, "QG07").status == "passed"
+    # the gate says whether a robustness fork was computed; with none it stays pending
+    bare = bundle.model_copy(update={"robustness": []})
+    assert gate_of(built(ws, bundle=bare), "QG07").status == "pending"
 
 
 @pytest.mark.parametrize("method", ["cluster_cr1", None])
@@ -735,6 +776,11 @@ def test_the_figures_repeat_cited_values_and_a_missing_interval_makes_no_figure(
         ("balance", None),
         ("sensitivity", "spec_curve"),
     }
+    # the writing stage reads the y field of a bar as its number
+    for figure in body["figures"]:
+        if figure["chart"] == "bar":
+            field = figure["y"]["field"]
+            assert all(isinstance(r.get(field), int | float) for r in figure["rows"]), figure
     drawn = [f for f in body["figures"] if f["chart"] in ("bar", "interval") and f not in sets]
     intervals = [f for f in drawn if f["chart"] == "interval"]
     assert intervals and [f for f in drawn if f["chart"] == "bar"]
@@ -1003,31 +1049,50 @@ def test_each_analysis_says_how_it_was_made_apart_from_its_reporting_class(
 
 
 @pytest.mark.parametrize(
-    "estimate, computation",
+    "estimate, state, computation",
     [
         # positive control: an own-code analysis with an estimate was computed once
-        ({"value": 0.4, "ci_low": 0.1, "ci_high": 0.7, "n_used": 90}, "computed once"),
-        (None, "not computed"),
-        ({"value": None}, "not computed"),
+        ({"value": 0.4, "ci_low": 0.1, "ci_high": 0.7, "n_used": 90}, None, "computed once"),
+        ({"value": 0.4, "ci_low": 0.1, "ci_high": 0.7, "n_used": 90}, "agreed", "agreed"),
+        (
+            {"value": 0.4, "ci_low": 0.1, "ci_high": 0.7, "n_used": 90},
+            "computations_differ",
+            "differs",
+        ),
+        (None, None, "not computed"),
+        ({"value": None}, None, "not computed"),
     ],
 )
-def test_an_own_code_analysis_without_an_estimate_is_not_computed(done, estimate, computation):
+def test_an_own_code_analysis_without_an_estimate_is_not_computed(
+    done, estimate, state, computation
+):
     _, ws = done
     plan, _, _, bundle, _ = parts(ws)
     code = {"analysis_id": "H-code", "approach": "code", "node_id": "n77", "method": {}}
     held = [{**h, "chosen_analyses": [code]} for h in plan.hypotheses]
     released = {"estimate": estimate, "reason": "the sandbox wrote no estimate"}
-    search = [{"node_id": "H-code", "chosen": True, "confirm": {"released": released}}]
+    search = [
+        {
+            "node_id": "H-code",
+            "chosen": True,
+            "confirm": {"released": released},
+            **({"computation": state} if state else {}),
+        }
+    ]
+    # the package keeps the search under the replication package, where the stage stores it
+    kept = {**bundle.replication_package, "search": search}
     body = built(
         ws,
         plan=plan.model_copy(update={"hypotheses": held}),
-        bundle=bundle.model_copy(update={"search": search}),
+        bundle=bundle.model_copy(update={"replication_package": kept}),
     ).model_dump(mode="json")
     rows = [
         a for a in body["protocol"]["specification"]["analyses"] if a["analysis_id"] == "H-code"
     ]
     assert rows
     assert {a["computation"] for a in rows} == {computation}
+    # the estimation method of the main program is not cited for an analysis it did not compute
+    assert not any(a.get("reference") for a in rows)
 
 
 def earlier_stages(plan: AnalysisPlan) -> tuple[dict[str, Any], dict[str, Any]]:
@@ -1131,7 +1196,17 @@ def earlier_stages(plan: AnalysisPlan) -> tuple[dict[str, Any], dict[str, Any]]:
 
 
 @pytest.mark.parametrize(
-    "case", ["full", "none", "missing_card", "by_columns", "other_columns", "no_synthesis"]
+    "case",
+    [
+        "full",
+        "none",
+        "missing_card",
+        "by_columns",
+        "other_columns",
+        "no_synthesis",
+        "related_only",
+        "no_studies",
+    ],
 )
 def test_the_package_carries_what_the_earlier_stages_knew_or_names_what_it_did_not_get(done, case):
     _, ws = done
@@ -1143,6 +1218,10 @@ def test_the_package_carries_what_the_earlier_stages_knew_or_names_what_it_did_n
     [cell_in] = [c for c in given["literature"]["evidence_map"]["cells"] if c["exposure"] != "x"]
     if case == "missing_card":
         cell_in["card_ids"] = ["c1", "c9"]
+    if case == "related_only":
+        cell_in.update(card_ids=[], study_count=0, related_card_ids=["c1"], search_capped=True)
+    if case == "no_studies":
+        cell_in.update(card_ids=[], study_count=0, unscreened=7, sources_answered=3)
     over: dict[str, Any] = {}
     if case in ("by_columns", "other_columns"):
         # the plan of a design stage lists the columns of each hypothesis; the test world does not
@@ -1185,6 +1264,19 @@ def test_the_package_carries_what_the_earlier_stages_knew_or_names_what_it_did_n
     [cell] = found.pair_evidence
     assert cell.hypothesis_ids == [hid] and cell.certainty == "low"
     assert cell.matched_by == {hid: "columns" if case == "by_columns" else "claim_key"}
+    if case == "related_only":
+        # an indirect study is carried apart from the direct ones, with its reference
+        assert (cell.studies, cell.study_count) == ([], 0)
+        [related] = cell.related_studies
+        assert (related.card_id, related.comparable_as, len(related.effects)) == ("c1", None, 2)
+        assert [r.card_ids for r in found.references] == [["c1"]]
+        assert found.not_available == {}
+        return
+    if case == "no_studies":
+        # no study at all: the search record says why, as data of the cell
+        assert [k for k in found.not_available if k.startswith("pair_studies:")]
+        assert (cell.studies, cell.related_studies) == ([], [])
+        return
     if case == "no_synthesis":
         assert set(found.not_available) == {"syntheses", "research_ideas"}
         assert (found.syntheses, found.research_ideas) == ([], [])
@@ -1217,4 +1309,76 @@ def test_the_package_carries_what_the_earlier_stages_knew_or_names_what_it_did_n
     assert (found.gaps[0].text, found.not_studied) == (
         "Not in students.",
         [{"target": "sleep", "reason": "no column"}],
+    )
+
+
+def test_a_diagnostic_check_carries_the_number_it_measured_as_a_number(done):
+    _ctx, ws = done
+    bundle = parts(ws)[3]
+    measured = {
+        f"{d['experiment_id']}-{d['check']}": d.get("value")
+        for d in bundle.diagnostics
+        if d.get("check")
+    }
+    checks = built(ws).results.checks
+    numbers = [
+        c
+        for c in checks
+        if isinstance(measured.get(c.check_id), int | float)
+        and not isinstance(measured.get(c.check_id), bool)
+    ]
+    assert numbers, "the world holds no diagnostic with a number"
+    assert all(c.value == float(measured[c.check_id]) for c in numbers)
+    assert all(c.value is None for c in checks if c.check_id not in measured)
+
+
+def test_the_design_the_plan_chose_among_the_banks_reaches_the_package(done):
+    _, ws = done
+    plan = plan_of(ws)
+    assert built(ws).protocol.specification.classification.design is None
+    chosen = plan.model_copy(
+        update={"design": {"design": "rd.retrospective-records-study", "reason": "r"}}
+    )
+    package = built(ws, plan=chosen)
+    assert package.protocol.specification.classification.design == "rd.retrospective-records-study"
+    assert check_result_package(package) == []
+
+
+def test_a_column_the_researcher_placed_against_another_has_that_time_not_an_unknown():
+    from logos_execution.report.paper_facts import timing_item
+
+    answer = {"source": "researcher", "status": "confirmed", "value": "before"}
+    timeline = {
+        "tiers": ["before", "after"],
+        "columns": {},
+        "measurement_timing": [
+            {"reference": "hours", "columns": {"age": answer, "tenure": answer}}
+        ],
+    }
+    adjusters = timing_item(
+        {"group_id": "H1-adjusters", "column_names": ["age", "tenure"]}, timeline
+    )
+    exposure = timing_item({"group_id": "H1-exposure", "column_names": ["hours"]}, timeline)
+    assert (adjusters["state"], adjusters["said_by"]) == ("confirmed", "researcher")
+    assert adjusters["value"] == "before hours"
+    assert (exposure["state"], exposure["value"]) == ("confirmed", "after age; after tenure")
+    # a time an agent proposed gives way to the researcher's placement; one nobody placed stays
+    proposed = {"source": "model", "status": "proposed", "value": "after"}
+    with_proposal = {**timeline, "columns": {"age": proposed, "plant": proposed}}
+    held = timing_item({"group_id": "H1-adjusters", "column_names": ["age"]}, with_proposal)
+    assert (held["state"], held["said_by"], held["value"]) == (
+        "confirmed",
+        "researcher",
+        "before hours",
+    )
+    kept = timing_item({"group_id": "H1-other", "column_names": ["plant"]}, with_proposal)
+    assert (kept["state"], kept["said_by"]) == ("proposed", "agent")
+    # positive control: a column nobody placed stays unknown
+    none = timing_item({"group_id": "H1-other", "column_names": ["plant"]}, timeline)
+    assert (none["state"], none["value"]) == ("unknown", None)
+    unknown = {**answer, "status": "unknown", "value": None}
+    said = {**timeline, "measurement_timing": [{"reference": "hours", "columns": {"age": unknown}}]}
+    assert (
+        timing_item({"group_id": "H1-adjusters", "column_names": ["age"]}, said)["state"]
+        == "unknown"
     )

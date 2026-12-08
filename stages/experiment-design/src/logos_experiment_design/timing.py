@@ -293,13 +293,16 @@ def impact_of(ws: Workspace, hid: str) -> dict[str, float]:
     column to both ends, or the role is contested or cannot tell) or by the ground the exploration
     rows give it (``premises``), each with the p value of its relation with the exposure, which
     ranks the question and is shown as evidence (1.0 when no screen tested it). A p value picks no
-    column."""
+    column. A column the main program adjusts for on an order only an agent proposed, with no
+    ground a reader can see, is open too: the adjustment rests on that order, so the answer
+    under each order is locked beside it, whatever role the agent gave the column."""
     seen = p_values(ws, hid)
     entered = premises.entering(ws, hid)
+    proposed = _agent_ordered(ws, hid)
     return {
         n: seen.get(n, 1.0)
         for n in candidates_of(ws, hid)
-        if n in entered or ledger.bears_on_both(ws, hid, n)
+        if n in entered or n in proposed or ledger.bears_on_both(ws, hid, n)
     }
 
 
@@ -424,7 +427,7 @@ def unsettled(ws: Workspace, hid: str) -> list[str]:
         return []
     impact, done = impact_of(ws, hid), settled(ws, hid)
     if ws.get(KEY) is None:
-        entered = premises.entering(ws, hid)
+        entered = {*premises.entering(ws, hid), *_agent_ordered(ws, hid)}
         impact = {n: p for n, p in impact.items() if n in entered}
     return sorted((n for n in impact if n not in done), key=lambda n: (impact[n], n))
 
@@ -470,15 +473,24 @@ def open_orders(ws: Workspace) -> list[Ranked]:
     return sorted(found.values(), key=lambda r: r.column)
 
 
+def told_dataset_cannot_tell(ws: Workspace, first: str, second: str) -> bool:
+    """Whether the researcher said at the data step that they cannot tell which of the two columns
+    was recorded first (the timeline holds their ``unknown`` for the pair, whichever column the
+    question was put against). It is an answer: the order stays open, a stated limit, and the
+    columns are not asked again."""
+    claim = dataset_timeline(ws).relative_time(first, second)
+    return claim is not None and claim.source == "researcher" and claim.status == "unknown"
+
+
 def cannot_place_orders(ws: Workspace) -> set[str]:
-    """The open orders whose outcome the researcher said they cannot place: each stays open, a
-    stated limit, and is not asked again."""
+    """The open orders whose outcome the researcher said they cannot place, in this stage or at
+    the data step: each stays open, a stated limit, and is not asked again."""
     held = ledger.records(ws)
     return {
         order_key(exposure, outcome)
         for h in hypotheses_of(ws)
         for exposure, outcome in product(h["exposure"], h["outcome"])
-        if answered_cannot_tell(held, outcome)
+        if answered_cannot_tell(held, outcome) or told_dataset_cannot_tell(ws, exposure, outcome)
     }
 
 
@@ -494,8 +506,11 @@ def ranked_columns(ws: Workspace) -> list[Ranked]:
         # a column the plan adjusts for on nobody's confirmed order is asked too, after the ones
         # the screen ranks: ``1.0`` is no p value, it only puts them last
         unconfirmed = dict.fromkeys(_agent_ordered(ws, hid), 1.0)
+        exposure = hypothesis_of(ws, hid)["exposure"]
         for name, p in {**unconfirmed, **impact_of(ws, hid)}.items():
-            if answered_cannot_tell(held, name):
+            if answered_cannot_tell(held, name) or any(
+                told_dataset_cannot_tell(ws, name, e) for e in exposure
+            ):
                 continue
             old = found.get(name)
             found[name] = Ranked(
@@ -508,7 +523,11 @@ def ranked_columns(ws: Workspace) -> list[Ranked]:
         if h["id"] in adjusting:
             continue
         for name, p in impact_of(ws, h["id"]).items():
-            if name in asked or answered_cannot_tell(held, name):
+            if (
+                name in asked
+                or answered_cannot_tell(held, name)
+                or any(told_dataset_cannot_tell(ws, name, e) for e in h["exposure"])
+            ):
                 continue
             old = found.get(name)
             held_by = [*(old.hypotheses if old else []), h["id"]]

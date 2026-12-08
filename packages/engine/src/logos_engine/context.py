@@ -7,7 +7,6 @@ import functools
 import inspect
 import json
 import logging
-import re
 import threading
 import time
 from collections.abc import Awaitable, Callable, Collection, Coroutine, Mapping, Sequence
@@ -146,6 +145,9 @@ class UsageMeter:
             role: dict(counts) for role, counts in (start or {}).items()
         }
         self.budget = budget
+        #: Tokens charged on a call the provider reported no usage for (``assume``): in the usage
+        #: the Platform meters, never in a budget, so a failed call cannot use up a part's room.
+        self.assumed = 0
         #: Called after every ``add`` (any thread); the runner reports usage to the Platform.
         self.on_add: Callable[[], None] | None = None
         #: Called after ``assume`` with (role, tokens, bound); the run context records the activity.
@@ -159,19 +161,27 @@ class UsageMeter:
         cached_tokens: int = 0,
         *,
         to: TokenBudget | None = None,
+        measured: bool = True,
     ) -> None:
+        """Count one call. The budget is charged the fresh input and the output: input the
+        provider served from its cache (``cached_tokens``) is part of the usage but not a new
+        spend. ``measured=False`` is usage the provider did not report: the usage keeps it, no
+        budget is charged, and ``assumed`` counts it apart."""
         name = ModelRole(role).value
         tokens_in, tokens_out = max(0, int(input_tokens)), max(0, int(output_tokens))
+        cached = max(0, int(cached_tokens))
         with self._lock:
             counts = self._by_role.setdefault(
                 name, {"input_tokens": 0, "output_tokens": 0, "cached_tokens": 0}
             )
             counts["input_tokens"] += tokens_in
             counts["output_tokens"] += tokens_out
-            counts["cached_tokens"] = counts.get("cached_tokens", 0) + max(0, int(cached_tokens))
+            counts["cached_tokens"] = counts.get("cached_tokens", 0) + cached
+            if not measured:
+                self.assumed += tokens_in + tokens_out
         target = to or self.budget
-        if target is not None:
-            target.charge(tokens_in + tokens_out)
+        if target is not None and measured:
+            target.charge(max(0, tokens_in - cached) + tokens_out)
         if self.on_add is not None:
             self.on_add()
 
@@ -180,7 +190,7 @@ class UsageMeter:
     ) -> None:
         """Charge tokens the provider did not report (``bound``: how they were bounded)."""
         name = ModelRole(role).value
-        self.add(name, tokens, 0, to=to)
+        self.add(name, tokens, 0, to=to, measured=False)
         if self.on_assumed is not None:
             self.on_assumed(name, tokens, bound)
 
@@ -463,8 +473,10 @@ class RunContext:
         inputs: list[InputFile],
         history: list[InputFile] | None = None,
         max_loops: dict[tuple[str, str], int] | None = None,
+        researcher_decisions: frozenset[str] = frozenset(),
     ):
         self._engine_key = engine_key
+        self.researcher_decisions = researcher_decisions
         self._max_loops = max_loops or {}
         self._store = store
         self._secrets = secrets
@@ -492,6 +504,7 @@ class RunContext:
         self._asker: Asker | None = None
         self._presenter: Presenter = AsWritten()
         self._own_columns: Callable[[], list[str]] | None = None
+        self._ask_context: Callable[[], dict[str, Any]] | None = None
         self._ask_close: Callable[[], None] | None = None
         #: The id of the gate the last answered ask was put through; the runner sets it.
         self.last_gate_id = ""
@@ -547,6 +560,15 @@ class RunContext:
         """Harness steps: where a stage that builds the data's description reads the column names
         it holds in its own workspace, which no input of the run carries."""
         self._own_columns = names
+
+    def bind_ask_context(self, context: Callable[[], dict[str, Any]] | None) -> None:
+        """Harness steps: where the answer to a question the researcher types at a gate reads what
+        the stage holds beyond that one question (its plan and its hypotheses)."""
+        self._ask_context = context
+
+    def ask_context(self) -> dict[str, Any]:
+        """The plan and hypotheses the stage binds; empty when it binds none."""
+        return {} if self._ask_context is None else dict(self._ask_context())
 
     def own_columns(self) -> list[str]:
         """The column names the stage holds in its workspace; empty when it binds none."""
@@ -826,6 +848,14 @@ class RunContext:
         if self._loop is None:
             call.close()
             raise RuntimeError("upload is only available while a run is being driven")
+        try:
+            running = asyncio.get_running_loop()
+        except RuntimeError:
+            running = None
+        if running is self._loop:
+            # waiting here would hold the very loop the call needs: the run would hang for ever
+            call.close()
+            raise RuntimeError("a blocking call was made on the run's own event loop")
         return asyncio.run_coroutine_threadsafe(call, self._loop).result()
 
     def _require_uploader(self) -> Uploader:
@@ -890,6 +920,30 @@ class RunContext:
             self._content_sent = sent
         return self._content_sent
 
+    def note_revision_reused(self, prior_id: str, objects: int) -> None:
+        """The step goes on from the workspace of the run this revision answers, not from a copy
+        of its finished steps: the record says the work was reused and one event tells the
+        researcher, as it does when finished steps are copied. ``objects`` counts what was kept."""
+        self._store.update(revision_reused=True)
+        findings = sum(len(item.findings) for item in self.request.inputs.feedback)
+        self._record_activity(
+            f"{self._engine_key}.run_revising",
+            {
+                "prior_engine_run_id": prior_id,
+                "steps": [],
+                "workspace_objects": objects,
+                "findings": findings,
+            },
+            narrate(
+                self,
+                "run_revising_workspace",
+                f"Revising from run {prior_id}: its workspace is reused; "
+                f"{findings} finding(s) to address",
+                count=objects,
+                findings=findings,
+            ),
+        )
+
     def _usage_assumed(self, role: str, tokens: int, bound: str) -> None:
         """Tell the researcher that unreported usage was charged (from any client thread)."""
         self._record_activity(
@@ -944,11 +998,14 @@ class RunContext:
         findings: Sequence[Finding],
         passed: bool,
         error: str | None = None,
+        incomplete: str | None = None,
     ) -> str:
         """Publish one review: upload the draft ``(name, schema id, body)``, the findings that
         name it (``reviewed_artifact_id``; an anchor without an artifact gets the draft) and the
         ``review.completed`` event. Returns the id of the findings artifact. ``error`` marks a
-        review that could not be completed; the findings then say what was inspected."""
+        review that could not be completed; the findings then say what was inspected.
+        ``incomplete`` is why the review did not run to its end, carried on the findings so an
+        empty list is not read as a clean review."""
         draft_id = await self.upload(*draft)
         report = ReviewFindings(
             round=round,
@@ -963,11 +1020,12 @@ class RunContext:
                 for f in findings
             ],
             passed=passed,
+            incomplete=incomplete,
         )
         findings_id = await self.upload(
             REVIEW_FINDINGS_FILE, REVIEW_FINDINGS, report.model_dump(mode="json")
         )
-        self.review_completed(round, passed, findings_id, error)
+        self.review_completed(round, passed and error is None, findings_id, error)
         return findings_id
 
     async def publish_revision(
@@ -1053,10 +1111,12 @@ class RunContext:
         counted: bool = True,
         sealed: bool = False,
         header: str = "",
+        data: dict[str, Any] | None = None,
         action: str = "",
         yours: bool = False,
         held: Sequence[str] | None = None,
         as_written: bool = False,
+        preserve_prompt: bool = False,
         cite_ids: Collection[str] = (),
     ) -> Answer:
         """``ask_async`` for sync steps (run in a worker thread); never call it from async code."""
@@ -1069,10 +1129,12 @@ class RunContext:
                 counted=counted,
                 sealed=sealed,
                 header=header,
+                data=data,
                 action=action,
                 yours=yours,
                 held=held,
                 as_written=as_written,
+                preserve_prompt=preserve_prompt,
                 cite_ids=cite_ids,
             )
         )
@@ -1122,6 +1184,7 @@ class RunContext:
         yours: bool = False,
         held: Sequence[str] | None = None,
         as_written: bool = False,
+        preserve_prompt: bool = False,
         cite_ids: Collection[str] = (),
     ) -> Answer:
         """Ask the researcher to pick one of 2 or 3 ``options`` (the engine adds ``other`` and
@@ -1136,13 +1199,17 @@ class RunContext:
         what the gate carries beside the words (``Gate.data``); ``action`` names what the
         question decides (``Gate.action``).
 
+        ``preserve_prompt`` keeps every line of a code-built review visible. Only catalog
+        translations apply, with no model rewrite or display length limit.
+
         A ``sealed`` ask keeps ``recommended`` from the researcher so the answer is independent of
         it: the question event and the gate carry no recommendation (the gate default is
         ``other``), and the pick is stored by code and shown only in the event and journal line
-        written after the answer is stored. An auto run still applies it.
+        written after the answer is stored.
 
         In light mode a question gate opens inside the step and the call waits for the answer. In
-        auto mode no gate opens: the recommended option is applied and an assumption recorded.
+        auto mode researcher decisions still open gates. Other questions use the recommended
+        option and record an assumption.
         Questions and answers are stored in the step directory, so a rerun of the step gets the
         stored answer and never asks twice. Raises ``ValueError`` for bad options and
         ``AskLimitReached`` after ``MAX_ASKS`` counted asks in the step. ``MAX_ASKS`` bounds the
@@ -1184,6 +1251,11 @@ class RunContext:
                 ]
                 self._write_asked(entries)
             entry = entries[n]
+            required = action in self.researcher_decisions
+            if required and (entry.get("answer") or {}).get("by") != "researcher":
+                entry["answer"] = None
+            if self.mode == InteractionMode.auto and not required and entry.get("assumption"):
+                return Answer.model_validate(entry["assumption"])
             if entry["answer"] is None:
                 asked_at = time.monotonic()
                 try:
@@ -1199,9 +1271,16 @@ class RunContext:
                         action,
                         yours,
                         as_written,
+                        preserve_prompt,
                     )
                 finally:
                     self.gate_wait_s += time.monotonic() - asked_at
+                if self.mode == InteractionMode.auto and not required:
+                    entry["assumption"] = answer.model_dump()
+                    self._write_asked(entries)
+                    if self._answer_log is not None:
+                        self._answer_log(question, options, recommended, why, answer)
+                    return answer
                 entry["answer"] = answer.model_dump()
                 self._write_asked(entries)
                 if answer.by == "researcher" and self._ask_close is not None:
@@ -1238,6 +1317,7 @@ class RunContext:
         action: str = "",
         yours: bool = False,
         as_written: bool = False,
+        preserve_prompt: bool = False,
     ) -> Answer:
         labels = {o.id: o.label for o in options}
         if fresh:
@@ -1252,7 +1332,7 @@ class RunContext:
                 },
                 summary=narrate(self, "ask_user", f"Asking: {question}", question=question),
             )
-        if self.mode == InteractionMode.auto:
+        if self.mode == InteractionMode.auto and action not in self.researcher_decisions:
             self.assume(question, list(labels.values()), labels[recommended], why)
             return Answer(option_id=recommended, label=labels[recommended], text="", by="agent")
         if self._asker is None:
@@ -1262,17 +1342,22 @@ class RunContext:
         # the writer of the prompt reads the background and the agent's own reason; neither is
         # shown, both stay in the event and the stored question
         # words the agent wrote in the run's language go out as written: nothing rewrites them
+        presenter = self._presenter
+        if preserve_prompt:
+            from .i18n import presenter_for  # noqa: PLC0415 - i18n imports the context types
+
+            presenter = presenter_for(self.language)
         shown = (
             Shown(body, [*options, OTHER_OPTION], header)
             if as_written
-            else await self._presenter.present(
+            else await presenter.present(
                 self, body, options, "\n".join(x for x in (background, why) if x), header
             )
         )
         more = self._engine_key not in NO_ASK_MORE
         reply = ""
         for round_ in range(ASK_MORE_ROUNDS + 1):
-            prompt = self._prompt_of(shown.prompt, yours, reply)
+            prompt = self._prompt_of(shown.prompt, yours, reply, preserve_prompt=preserve_prompt)
             # the option that types an answer also takes a question: it says so
             offered = [self._typing(o) if more else o for o in shown.options]
             given = await self._asker(
@@ -1319,7 +1404,9 @@ class RunContext:
             update={"label": gate(TYPE_OR_ASK_LABEL), "description": gate(TYPE_OR_ASK_DOES)}
         )
 
-    def _prompt_of(self, prompt: str, yours: bool, reply: str) -> str:
+    def _prompt_of(
+        self, prompt: str, yours: bool, reply: str, *, preserve_prompt: bool = False
+    ) -> str:
         """What the gate shows: the prompt within ``ASK_MAX_CHARS``, the mark of a decision that is
         the researcher's alone, and the answer to the question they just asked."""
         gate = self._presenter.gate
@@ -1327,7 +1414,11 @@ class RunContext:
         if reply:
             tail.append(reply)
         room = ASK_MAX_CHARS - sum(len(x) + 2 for x in tail)
-        head = capped(without_repeated_why(prompt), room, gate(IN_REPORT))
+        head = (
+            prompt
+            if preserve_prompt
+            else capped(without_repeated_why(prompt), room, gate(IN_REPORT))
+        )
         return "\n\n".join([head, *tail])
 
     async def _answer_more(
@@ -1380,8 +1471,7 @@ class RunContext:
         return claim(self._keys, self._keys_lock, key)
 
     def _agent_state_path(self, agent: str) -> Path:
-        safe = re.sub(r"[^A-Za-z0-9_.~-]", "_", agent)  # ``~`` marks a repeat, as in safe_key
-        return self._store.step_dir(self.step_key) / f"agent-{safe}.json"
+        return self._store.agent_state_path(self.step_key, agent)
 
     @property
     def asks_used(self) -> int:
@@ -1402,11 +1492,7 @@ class RunContext:
     def load_step_state(self, name: str) -> dict[str, Any] | None:
         """What a step saved (``save_agent_state``) before it asked: a rerun after a pause starts
         from it instead of calling the model again. A back edge's archive deletes it."""
-        try:
-            state = json.loads(self._agent_state_path(name).read_bytes())
-        except (OSError, ValueError):
-            return None
-        return state if isinstance(state, dict) else None
+        return self._store.load_step_state(self.step_key, name)
 
     def checkpoint(self) -> None:
         """Call between slow units of work: raises when the run is paused or cancelled."""

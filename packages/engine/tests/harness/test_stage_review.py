@@ -9,6 +9,7 @@ from datetime import UTC, datetime
 import pytest
 from logos_contract.actions import ActionGroup, ActionType, Level, Presence
 from logos_contract.handoff_decisions import Decision
+from pydantic import BaseModel
 
 from logos_engine.harness import (
     Actor,
@@ -20,14 +21,15 @@ from logos_engine.harness import (
 )
 from logos_engine.harness.actions import DecisionEntry, Outcome
 from logos_engine.harness.review import Revision
-from logos_engine.harness.stage_review import pass_words
-from logos_engine.testing import EngineHarness, FakeLLMFactory
+from logos_engine.harness.stage_review import STAGE_REVIEW_POINTS, pass_words
+from logos_engine.testing import EngineHarness, FakeLLMFactory, tool_reply
 from logos_engine.testing.backoff import Backoff
 
 from .toy_engine import (
     GOOD_REPLIES,
     STUBBORN_REPLIES,
     TOY,
+    TOY_SPEC_PRELUDE_ONLY,
     TOY_WITH_REVIEW,
     published,
     set_greeting_tool,
@@ -186,6 +188,62 @@ async def test_the_summary_of_the_stage_shows_in_the_question_and_only_a_researc
     tmp, spec = _with_summary(tmp_path / "away", accepted=lambda ws: silent.append("yes"))
     await _run(tmp, spec, [], policy={"presets": {"toy": "milestones"}, "presence": "away"})
     assert silent == []  # no researcher, nothing accepted
+
+
+@pytest.mark.parametrize("own_account", [False, True])
+async def test_stage_review_gate_keeps_every_grounded_point_before_acceptance(
+    tmp_path, own_account
+):
+    class ReviewSettings(BaseModel):
+        outcome_tasks: bool = False
+
+    points = [
+        f"{name}: " + "The table leaves this limitation open for the researcher to consider. " * 4
+        for name in (
+            "population",
+            "exposure",
+            "outcome",
+            "timing",
+            "missingness",
+            "measurement",
+            "confounding",
+            "selection",
+            "precision",
+            "generalisability",
+            "replication",
+        )
+    ]
+    kept: list = []
+    spec = to_engine_spec(
+        replace(
+            TOY_SPEC_PRELUDE_ONLY,
+            settings_model=ReviewSettings,
+            stage_review=True,
+            stage_review_summary=lambda ws: points,
+            on_stage_accepted=lambda ws: kept.append(ws.get(STAGE_REVIEW_POINTS)),
+        )
+    )
+    factory = FakeLLMFactory(
+        tool_replies={
+            "stage": [tool_reply(("finish", {"account": "The greeting is ready for your review."}))]
+        }
+    )
+    async with EngineHarness(
+        spec, tmp_path, client_factory=factory, settings={"outcome_tasks": own_account}
+    ) as h:
+        run_id = await h.create(mode="light", permission_policy=MILESTONES)
+        gate = await _next_gate(h, run_id)
+        assert [line[2:] for line in gate["prompt"].splitlines() if line.startswith("- ")] == points
+        assert [option["option_id"] for option in gate["options"]] == [
+            "approve",
+            "send_back",
+            "other",
+        ]
+        response = await h.answer(run_id, gate["gate_id"], action="answer", option_id="approve")
+        assert response.status_code == 200, response.text
+        await _finish(h, run_id)
+    # the next stage gets the whole list, not the few the gate had room for
+    assert kept == [points]
 
 
 @pytest.mark.parametrize(
@@ -778,3 +836,32 @@ async def test_every_request_of_a_typed_note_is_carried_with_its_state_and_reaso
     # what the next stage's first screen carries: one line for the request, with its reason
     carried = [x for x in _latest(tmp_path, "agent_changes") if TYPED[part] in x]
     assert len(carried) == 1 and reason in carried[0]
+
+
+def test_a_request_another_stage_raised_reaches_the_ledger_of_the_stage_and_is_not_carried_on(ws):
+    from logos_contract.artifacts import ProjectRecordView, ProjectViews
+
+    from logos_engine import research_ledger
+
+    def asked(to):
+        return ProjectRecordView(
+            record_id=f"rec-{to}",
+            kind="request",
+            run_id="r1",
+            recorded_at="2026-12-01T00:00:00Z",
+            source="model",
+            from_scope="execution",
+            to=to,
+            request_kind="change_design",
+            reasons=["the finding is an ordered trend"],
+            request_state="open",
+        )
+
+    views = ProjectViews(run_id="r1", requests=[asked("experiment_design"), asked("dataset")])
+    research_ledger.seed(ws, [], asked=research_ledger.asked_of(views, "experiment_design"))
+    found = [e for e in research_ledger.entries(ws) if e.id.startswith(research_ledger.ASKED)]
+    assert [(e.kind, e.stage, e.request_state, e.value["reasons"]) for e in found] == [
+        ("open_question", "execution", "open", ["the finding is an ordered trend"])
+    ]
+    # the request addressed to another scope is not seeded, and the next stage reads the project
+    assert research_ledger.carry(ws) == []

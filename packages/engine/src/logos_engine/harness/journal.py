@@ -2,15 +2,17 @@
 inbox. It is saved after every change, so a step that runs again after a pause, a crash or a
 restart continues from it instead of redoing finished work."""
 
+import json
 import threading
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from typing import Any
 
 from pydantic import BaseModel, Field
 
+from ..store import RunStore, write_atomic
 from .actions import DecisionEntry, InboxItem
-from .contract import ItemStatus
+from .contract import ItemState, ItemStatus
 from .host import HarnessHost
 
 STATE = "harness"  # the name the step saves its state under
@@ -63,7 +65,12 @@ class StageReview(BaseModel):
 
 
 class HarnessState(BaseModel):
+    #: Every version of every workspace object. The step's saved state leaves it out: each put
+    #: has its own file (``Journal.record_version``), counted by ``put_seq``. The final snapshot
+    #: keeps it whole, for a step or a run that reads it.
     versions: dict[str, list[Any]] = Field(default_factory=dict)
+    #: The number of puts whose version files the saved state counts.
+    put_seq: int = 0
     user_puts: list[str] = Field(default_factory=list)
     status: dict[str, ItemStatus] = Field(default_factory=dict)
     entries: list[DecisionEntry] = Field(default_factory=list)
@@ -94,6 +101,8 @@ class HarnessState(BaseModel):
     #: The reason of the agent's latest ``cannot_repair`` call in this stage; empty when its latest
     #: repair task did not give up. The next question to the researcher shows it.
     cannot_repair: str = ""
+    #: Met items that held nothing and got their one task to fill them (or say why not).
+    emptied: list[str] = Field(default_factory=list)
     review: dict[str, Any] | None = None
     stage_review: StageReview | None = None
     #: The scheduled unit that made each version, by object name and version number, for the
@@ -115,6 +124,70 @@ class HarnessState(BaseModel):
     #: What the agent decided in place of a question the researcher was not owed, one line each
     #: (what, why, how to reverse); the stage review lists them.
     decided: list[str] = Field(default_factory=list)
+
+
+def _put_name(seq: int) -> str:
+    """The name of the file of the ``seq``-th put. Not ``<name>.v<n>``: that is the name of a
+    workspace object's own version file, which readers of a step's objects scan."""
+    return f"{STATE}-put{seq}"
+
+
+def _read_versions(load: Callable, state: HarnessState) -> bool:
+    """Fill ``state.versions`` from the first ``state.put_seq`` version files; False when one is
+    missing or unreadable (the state then cannot be trusted, as with an unreadable state file)."""
+    versions: dict[str, list[Any]] = {}
+    for seq in range(1, state.put_seq + 1):
+        row = load(_put_name(seq))
+        if row is None or "name" not in row:
+            return False
+        versions.setdefault(row["name"], []).append(row.get("value"))
+    state.versions = versions
+    return True
+
+
+def new_pass(state: HarnessState) -> HarnessState:
+    """Keep the workspace and completed decisions. A new run has its own attempts and gates."""
+    status = {
+        key: item.model_copy(
+            update={"spent_tokens": 0}
+            | ({"state": ItemState.red} if item.state is ItemState.needs_you else {})
+        )
+        for key, item in state.status.items()
+    }
+    return state.model_copy(
+        update={
+            "status": status,
+            "allowance": None,
+            "attempts": {},
+            "spent": {},
+            "pending": None,
+            "waiting": {},
+            "limited": {},
+            "inbox": [],
+            "later": {},
+            "cannot_repair": "",
+            "review": None,
+            "stage_review": None,
+            "active_s": 0.0,
+        }
+    )
+
+
+def recover_checkpoint(prior: RunStore, current: RunStore, step: str) -> bool:
+    """Seed a rerun from a complete journal checkpoint, with a fresh action and agent pass."""
+    saved = prior.load_step_state(step, STATE)
+    if saved is None:
+        return False
+    state = HarnessState.model_validate(saved)
+    if "versions" not in saved and not _read_versions(
+        lambda name: prior.load_step_state(step, name), state
+    ):
+        return False
+    if not state.versions:
+        return False
+    data = new_pass(state).model_dump(mode="json")
+    write_atomic(current.agent_state_path(step, STATE), json.dumps(data).encode("utf-8"))
+    return True
 
 
 class Journal:
@@ -143,16 +216,53 @@ class Journal:
 
     @classmethod
     def open(cls, ctx: HarnessHost, seed: HarnessState | None = None) -> "Journal":
-        """The state this step saved before it stopped, else ``seed``, else an empty one."""
+        """The state this step saved before it stopped, else ``seed``, else an empty one.
+
+        The versions of the workspace are not in the saved state but in one file per put (see
+        ``record_version``); the saved state counts them, so a file written after the last save
+        is not read. A state saved with its versions inline (an earlier format), a ``seed`` and a
+        state whose version files are missing keep their versions in memory and are written to
+        version files here."""
         saved = ctx.load_step_state(STATE)
+        state: HarnessState | None = None
+        in_files = False
         if saved is not None:
-            return cls(ctx, HarnessState.model_validate(saved))
-        return cls(ctx, seed.model_copy(deep=True) if seed is not None else HarnessState())
+            state = HarnessState.model_validate(saved)
+            in_files = "versions" not in saved and _read_versions(ctx.load_step_state, state)
+            if not in_files and "versions" not in saved:
+                state = None
+        if state is None:
+            state = seed.model_copy(deep=True) if seed is not None else HarnessState()
+        journal = cls(ctx, state)
+        if not in_files:
+            journal._write_versions()
+        return journal
+
+    def _write_versions(self) -> None:
+        """Write every version held in memory to version files and count them."""
+        seq = 0
+        for name, versions in self.state.versions.items():
+            for value in versions:
+                seq += 1
+                self._ctx.save_agent_state(_put_name(seq), {"name": name, "value": value})
+        self.state.put_seq = seq
+
+    def record_version(self, name: str, value: Any) -> None:
+        """Write one put to its own file before the state that counts it is saved: a save is
+        then never ahead of its versions, and its cost does not grow with the history. Call it
+        under ``lock``, after the value was added to ``state.versions``."""
+        self.state.put_seq += 1
+        if self._persist:
+            self._ctx.save_agent_state(
+                _put_name(self.state.put_seq), {"name": name, "value": value}
+            )
 
     def save(self) -> None:
         if self._persist:
             with self.lock:
-                self._ctx.save_agent_state(STATE, self.state.model_dump(mode="json"))
+                self._ctx.save_agent_state(
+                    STATE, self.state.model_dump(mode="json", exclude={"versions"})
+                )
 
     @contextmanager
     def changing(self) -> Iterator[HarnessState]:

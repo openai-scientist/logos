@@ -27,6 +27,7 @@ from logos_dataset.finding_text import sentence
 from logos_dataset.settings import DatasetSettings
 from logos_dataset.workspace import (
     PRIMARY,
+    anomalies_of,
     columns_of,
     declared_outcomes,
     dictionary_of,
@@ -48,6 +49,8 @@ SKIPPED_CHECKS = "skipped_checks"
 READ_CLEAR = "read_clear"
 #: The workspace object that names what the last answered screening read; None when none answered.
 SCREENED_INPUTS = "screened_inputs"
+#: The workspace object of the columns the last recorded screening read as numbers.
+SCREENED_NUMBERS = "screened_numbers"
 #: What ``SCREENED_INPUTS`` starts with while a screening is due; what the last screening read
 #: follows it, so a screening of the very same inputs is not done again.
 _DUE = "due:"
@@ -160,6 +163,13 @@ def screening_call(
         threads=settings.screening_threads,
         **{name: getattr(settings, name) for name in _SAME_NAME},
     )
+
+
+def read_as_numbers(variables: Sequence[Mapping[str, Any]]) -> list[str]:
+    """The columns the checks read as numbers: stored as numbers and not a nominal code. The number
+    of a code names a group and has no size, so the ends of a scale, far values, rounding or a
+    linear combination say nothing about it: the checks read it as a category."""
+    return [v["name"] for v in variables if v["type"] == "numeric" and v["measure"] != "nominal"]
 
 
 def groupings_of(ws: Workspace) -> list[str]:
@@ -426,17 +436,18 @@ def _last_read(ws: Workspace) -> str | None:
 
 
 #: The screening of the prelude while it runs next to the first description of the columns, by
-#: run. It is a future of the answer; ``settle`` joins it and records it.
-_BACKGROUND: dict[str, Future[dict[str, Any]]] = {}
+#: run. It is a future of the answer and the columns it read as numbers; ``settle`` joins it and
+#: records it.
+_BACKGROUND: dict[str, tuple[Future[dict[str, Any]], list[str]]] = {}
 #: The workspace object that holds True from the prelude until its screening is recorded, so a run
 #: that restarted before that screens again.
 BACKGROUND_PENDING = "screening_pending"
 
 
-def start_background(ws: Workspace, compute: Any) -> None:
-    """Run ``compute`` (the screening answer of the prelude) on a thread now and leave its record
-    to ``settle``: the description of the columns, which does not read the findings, runs at the
-    same time."""
+def start_background(ws: Workspace, compute: Any, numbers: Sequence[str]) -> None:
+    """Run ``compute`` (the screening answer of the prelude, which reads ``numbers`` as numbers) on
+    a thread now and leave its record to ``settle``: the description of the columns, which does not
+    read the findings, runs at the same time."""
     future: Future[dict[str, Any]] = Future()
 
     def run() -> None:
@@ -445,7 +456,7 @@ def start_background(ws: Workspace, compute: Any) -> None:
         except BaseException as exc:  # noqa: BLE001 - the joining thread raises it
             future.set_exception(exc)
 
-    _BACKGROUND[_slot(ws)] = future
+    _BACKGROUND[_slot(ws)] = (future, list(numbers))
     put(ws, BACKGROUND_PENDING, True, Actor.code)
     threading.Thread(target=run, name="prelude-screening", daemon=True).start()
 
@@ -463,7 +474,7 @@ def _join_background(ctx: RunContext, ws: Workspace, may_wait: bool) -> bool:
     True when nothing is left to join."""
     if not ws.get(BACKGROUND_PENDING):
         return True
-    future = _BACKGROUND.get(_slot(ws))
+    future, numbers = _BACKGROUND.get(_slot(ws)) or (None, [])
     if future is not None and may_wait and not future.done():
         return False
     _BACKGROUND.pop(_slot(ws), None)
@@ -477,18 +488,75 @@ def _join_background(ctx: RunContext, ws: Workspace, may_wait: bool) -> bool:
         refresh(ctx, ws)
     else:
         record(ws, answer)
+        put(ws, SCREENED_NUMBERS, numbers, Actor.code)
     put(ws, BACKGROUND_PENDING, False, Actor.code)
     return True
+
+
+def _card_numbers(ws: Workspace) -> list[str]:
+    """The columns of the table the recipe leaves that a screening now reads as numbers."""
+    present = set(columns_of(ws))
+    variables = (ws.get("data_card") or {}).get("variables", [])
+    return read_as_numbers([v for v in variables if v["name"] in present])
+
+
+#: The anomalies that read the values of a column as amounts: far values, a near copy, a shift of
+#: scale or of unit. They say nothing about a nominal code.
+_AMOUNT_READINGS = ("extreme_values", NEAR_COPY, SCALE_SHIFT, UNIT_BREAK, MIXED_UNIT)
+
+
+def _withdraw_code_readings(ws: Workspace) -> None:
+    """Withdraw each anomaly that read a column the card now reads as a nominal code as amounts.
+    The prelude finds them before the columns are described, from the values alone. One that a
+    recipe step, a plan requirement or a reason to leave it as it is cites stays: a decision stands
+    on it."""
+    present = set(columns_of(ws))
+    codes = {
+        v["name"]
+        for v in (ws.get("data_card") or {}).get("variables", [])
+        if v["name"] in present and v["type"] == "numeric" and v["measure"] == "nominal"
+    }
+    steps = (ws.get("cleaning_recipe") or {}).get("steps", [])
+    cited = (
+        {s.get("cites") for s in steps}
+        | {p.get("anomaly_id") for p in ws.get("plan_requirements") or []}
+        | {w.get("cites") for w in ws.get("check_waivers") or []}
+    )
+    gone = {
+        a["id"]
+        for a in anomalies_of(ws)
+        if a["kind"] in _AMOUNT_READINGS
+        and codes & set(a.get("columns") or [])
+        and a["id"] not in cited
+    }
+    if not gone:
+        return
+    with ws.exclusive():
+        put(ws, "anomalies", [a for a in anomalies_of(ws) if a["id"] not in gone], Actor.code)
+        kept = [f for f in ws.get("findings") or [] if f["id"] not in gone]
+        put(ws, "findings", kept, Actor.code)
+
+
+def _numbers_moved(ws: Workspace) -> bool:
+    """Whether the card now reads other columns as numbers than the last screening did: the
+    description or the agent read a column of numbers as a nominal code, or back."""
+    read = ws.get(SCREENED_NUMBERS)
+    return read is not None and set(read) != set(_card_numbers(ws))
 
 
 def settle(ctx: RunContext, ws: Workspace, may_wait: bool = False) -> None:
     """Do the screening that ``defer`` left; nothing when none is due, or while no outcome is
     chosen: choosing one changes what is screened, so this screening would be done twice. The
     screening of the prelude is recorded here too; with ``may_wait`` it stays out while it still
-    runs."""
+    runs. A screening that read a column as numbers that the card now reads as a nominal code, or
+    the other way, is done again at once: its findings read the column wrongly, and so do the
+    anomalies that read a code as amounts."""
     if not _join_background(ctx, ws, may_wait):
         return
-    if is_due(ws) and outcome_column(ws):
+    moved = _numbers_moved(ws)
+    if moved:
+        _withdraw_code_readings(ws)
+    if (is_due(ws) and outcome_column(ws)) or moved:
         refresh(ctx, ws)
 
 
@@ -509,11 +577,12 @@ def refresh(ctx: RunContext, ws: Workspace) -> None:
         {"exposure": exposure, "covariates": covariates}
         for exposure in dict.fromkeys(named("exposure"))
     ]
-    # the types on the data card are those the profile read; the agent edits the dictionary's
+    # the types on the data card are those the profile read; the agent edits the dictionary's. Its
+    # measures are the latest reading of the columns: the description's or the agent's
     variables = [v for v in ws.get("data_card")["variables"] if v["name"] in present]
     call = screening_call(
         ctx.settings,
-        [v["name"] for v in variables if v["type"] == "numeric"],
+        read_as_numbers(variables),
         [v["name"] for v in variables if v["type"] == "date"],
         [c for c in (ws.get("identifiers") or {}).get(PRIMARY, []) if c in present],
         _declared_codes(ws, present),
@@ -536,6 +605,7 @@ def refresh(ctx: RunContext, ws: Workspace) -> None:
     inputs = _inputs(call, ws)
     if _last_read(ws) == inputs:  # the same inputs give the same findings
         put(ws, SCREENED_INPUTS, inputs, Actor.code)
+        put(ws, SCREENED_NUMBERS, call.args["numeric"], Actor.code)
         return
     recipe = TableRecipe(steps=_steps(ws), checks=(ws.get("data_checks") or {}).get("checks", []))
     try:
@@ -547,11 +617,13 @@ def refresh(ctx: RunContext, ws: Workspace) -> None:
         # goes on; a runner that is away or holds another file stops the step after the record.
         record(ws, {"error": _RUNNER_STOPPED if error.code == _RUNNER_FAILED else _NOT_ANSWERED})
         put(ws, SCREENED_INPUTS, None, Actor.code)
+        put(ws, SCREENED_NUMBERS, None, Actor.code)  # no reading stands to be screened again
         if error.code != _RUNNER_FAILED:
             raise
         return
     record(ws, answer)
     put(ws, SCREENED_INPUTS, inputs if not_run_reason(answer) is None else None, Actor.code)
+    put(ws, SCREENED_NUMBERS, call.args["numeric"], Actor.code)
 
 
 def _inputs(call: TableCall, ws: Workspace) -> str:

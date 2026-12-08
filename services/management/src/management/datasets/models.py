@@ -5,6 +5,7 @@ from uuid import UUID, uuid4
 from sqlalchemy import (
     JSON,
     BigInteger,
+    Boolean,
     CheckConstraint,
     DateTime,
     ForeignKey,
@@ -24,6 +25,12 @@ from management.db.base import Base
 
 class Dataset(Base):
     __tablename__ = "datasets"
+    __table_args__ = (
+        CheckConstraint(
+            "approval_status IN ('pending', 'approved', 'rejected')",
+            name="ck_datasets_approval_status",
+        ),
+    )
 
     id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
     project_id: Mapped[UUID] = mapped_column(
@@ -42,6 +49,15 @@ class Dataset(Base):
         default=lambda: datetime.now(UTC),
         onupdate=lambda: datetime.now(UTC),
     )
+    # A dataset uploaded by a member who is not a Project Manager waits for a manager's decision.
+    approval_status: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="approved", server_default="approved"
+    )
+    approval_decided_by_user_id: Mapped[UUID | None] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL")
+    )
+    approval_decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    approval_note: Mapped[str | None] = mapped_column(Text)
 
 
 Index("uq_datasets_project_name", Dataset.project_id, func.lower(Dataset.name), unique=True)
@@ -169,6 +185,32 @@ def same_data_as(sha256: str, content_sha256: str | None):
     if content_sha256:
         same.append(DatasetVersion.content_sha256 == content_sha256)
     return or_(*same)
+
+
+class DatasetColumnClassification(Base):
+    """A person's decision that one column of a dataset holds personal data, or does not.
+
+    Kept per dataset, by column name, so it carries over to the next version. A column without a
+    row is still judged from its header and its cells when a preview is masked.
+    """
+
+    __tablename__ = "dataset_column_classifications"
+    __table_args__ = (
+        UniqueConstraint("dataset_id", "column_name", name="uq_dataset_column_classifications"),
+    )
+
+    id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
+    dataset_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("datasets.id", ondelete="CASCADE"), nullable=False
+    )
+    column_name: Mapped[str] = mapped_column(String(255), nullable=False)
+    personal: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    decided_by_user_id: Mapped[UUID | None] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL")
+    )
+    decided_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(UTC)
+    )
 
 
 CLASSIFICATIONS = ("public", "internal", "confidential", "restricted")

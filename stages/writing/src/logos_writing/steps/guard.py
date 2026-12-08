@@ -7,9 +7,8 @@ from logos_engine import RunContext
 from logos_writing.edits import Faults, paper_faults
 from logos_writing.exhibits import tables
 from logos_writing.paper import Frame
-from logos_writing.steps.common import glossary, headings, skeletons_of, tree_of
+from logos_writing.steps.common import glossary, record_sections, skeletons_of, tree_of
 from logos_writing.steps.draft import figure_titles
-from logos_writing.verbalize import code_sections
 
 
 def faults_of(ctx: RunContext, frame: Frame) -> Faults:
@@ -19,5 +18,5 @@ def faults_of(ctx: RunContext, frame: Frame) -> Faults:
         define=list(glossary(frame.evidence.pkg)["define"]),
         skeletons=skeletons_of(ctx, frame),
         exhibits=[*figure_titles(frame), *tables(frame.evidence)],
-        core=code_sections(frame.evidence, frame.sources, headings(frame.profile)),
+        core=record_sections(ctx, frame.evidence, frame.sources, frame.profile),
     )

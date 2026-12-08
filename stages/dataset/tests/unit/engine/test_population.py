@@ -5,11 +5,12 @@ from types import SimpleNamespace
 
 import pytest
 from logos_contract.actions import Level, PermissionPolicy, Presence, Preset
+from logos_contract.handoff_decisions import COLUMN_ROLE
 from logos_engine.answering import under_answer
 from logos_engine.harness import Actor, bound_workspace
 from logos_engine.harness.permissions import effective_level
 
-from logos_dataset import handoff
+from logos_dataset import handoff, ledger
 from logos_dataset.tools.roles import CONFIRM_ROLES
 from tests.fakes import ScriptedLLM, give_model
 from tests.fixtures import pair
@@ -189,10 +190,19 @@ def test_approving_the_outcome_confirms_the_outcome_and_the_exposure_of_the_map(
     call(ctx, ws, "define_outcome", column="JobSat", question_id=None)
     by_kind = {r["kind"]: r["coverage_by"] for r in ws.get("question_map")}
     assert (by_kind["outcome"], by_kind["exposure"]) == ("agent", "agent")  # control
+    assert _role_by(ws) == ("agent", "agent")  # control
     with as_researcher():
         call(ctx, ws, "define_outcome", column="JobSat", question_id=None)
     by_kind = {r["kind"]: r["coverage_by"] for r in ws.get("question_map")}
     assert (by_kind["outcome"], by_kind["exposure"]) == ("researcher", "researcher")
+    # the record of each column's role names the researcher too, as the map does
+    assert _role_by(ws) == ("researcher", "researcher")
+
+
+def _role_by(ws):
+    """Who the record in force of the role of the outcome and of the exposure names."""
+    held = ledger.held(ws)
+    return tuple(ledger.in_force(held, COLUMN_ROLE, c).by for c in ("JobSat", "RemoteWork"))
 
 
 def test_an_answer_that_is_not_the_researchers_leaves_the_exposure_unconfirmed(state):

@@ -51,8 +51,10 @@ def test_methods_states_what_the_package_holds_and_leaves_the_rest_to_the_author
         "In the runs as first made, gradient boosting used the model's own categorical" in methods
     )
     assert "H1 states that GB-ES1 has higher recall at 20% flagged than GB-E" in methods
-    assert "Secure Hash Algorithm 256 (SHA-256) checksums" in methods
-    assert "SHA-256 a37d93bca804…" in methods and "record does not" not in methods.lower()
+    assert "Secure Hash Algorithm 256 checksums" in methods  # said once: written out
+    # The checksums themselves are the supplement's (S6); the Methods says where they are.
+    assert "a37d93bca804" not in methods and "Supplementary Table S6 lists each" in methods
+    assert "record does not" not in methods.lower()
     assert "the area under the receiver operating characteristic curve on the test set (AUROC)" in (
         methods
     )
@@ -165,9 +167,15 @@ def test_the_data_name_the_outcome_classes_and_the_columns_of_each_input_group()
     assert "The outcome analysed is dropout against graduate." in text
     # A count of none prints as words.
     assert "no impossible rows" in render(text, evidence.ledger, {}, lambda k: "")
-    # The package names the columns of each group the models drew on.
-    assert "Group S1 holds Curricular units 1st sem (credited)" in text
-    assert "Group E holds Marital status" in text
+    # The package names the columns of each group the models drew on: the Data says where, and
+    # the supplementary table of the inputs lists them, never a sentence of twenty names.
+    from logos_writing.package.supplement import s3
+
+    assert "Supplementary Table S3 names the columns of each group." in text
+    assert "Marital status" not in text
+    listed = "\n".join(s3(evidence.pkg))
+    assert "Column names" in listed and "Curricular units 1st sem (credited)" in listed
+    assert "Marital status, Application mode" in listed
     # A package that only counts them leaves the list to the authors.
     doc = json.loads(erp_bytes())
     for g in doc["protocol"]["specification"]["inputs"]:
@@ -362,3 +370,30 @@ def test_the_results_print_every_part_of_a_difference_and_how_far_an_unsettled_o
     assert said and {k.rsplit(".", 1)[0] for k in said} <= unsettled
     assert all(not t.startswith("Its ") and "cannot be ruled out" in t for t in said.values())
     assert set(said.values()) <= result_sentences(EVIDENCE)
+
+
+def test_an_estimand_recorded_with_its_article_is_said_with_one():
+    # v138's package records "the log odds ratio …": the core sentence of the result and the
+    # Methods once said "The the log odds ratio" and "estimated the the log odds ratio".
+    doc = json.loads(erp_bytes())
+    for a in doc["protocol"]["specification"]["analyses"]:
+        if a["analysis_class"] == "confirmatory":
+            a["estimand"] = "the " + a["estimand"][:1].lower() + a["estimand"][1:]
+    evidence = build_evidence(ExperimentResultPackage.model_validate(doc))
+    said = [
+        t
+        for c in evidence.pkg.results.comparisons
+        if (t := result_sentence(evidence, c.comparison_id, False))
+    ]
+    methods = " ".join(p.text for p in methods_section(evidence))
+    assert said and all(not re.search(r"\bthe the\b", t, re.I) for t in [*said, methods])
+    assert all(t.startswith(("The ", "Under ")) for t in said)
+
+
+def test_a_phrase_that_opens_on_an_identifier_keeps_its_case_inside_a_sentence():
+    from logos_writing.verbalize import _lower
+
+    assert _lower("A1 with its interval corrected") == "A1 with its interval corrected"
+    assert _lower("AUROC on the test set") == "AUROC on the test set"
+    assert _lower("Mean gain in recall") == "mean gain in recall"
+    assert _lower("A flag can only be early") == "a flag can only be early"

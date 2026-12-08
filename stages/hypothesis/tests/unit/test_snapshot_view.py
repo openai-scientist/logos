@@ -96,6 +96,45 @@ def test_the_view_holds_each_dimension_of_a_pair_its_ceiling_and_the_findings_wi
     ]
 
 
+def test_an_open_snapshot_shows_scoped_timing_and_exploration_evidence():
+    snapshot = _snapshot()
+    snapshot["question_map"] = []
+    snapshot["pair_fitness"][0]["exploratory_lead_id"] = "lead:pay:remote"
+    snapshot["timeline"] = {
+        "tiers": ["before", "concurrent", "after"],
+        "measurement_timing": [
+            {
+                "reference": "remote",
+                "asked": True,
+                "columns": {
+                    "pay": {"value": "after", "source": "researcher", "status": "confirmed"}
+                },
+                "answer_ref": "gate:42",
+            }
+        ],
+    }
+    snapshot["data_checks"] = [
+        {
+            "id": "no_bound:pay",
+            "kind": "no_bound",
+            "columns": ["pay"],
+            "source_mark": "model",
+            "reason": "The score scale is undocumented.",
+        }
+    ]
+    view = snapshot_view.agent_view(None, snapshot)
+    assert view["pair_fitness"][0]["exploratory_lead_id"] == "lead:pay:remote"
+    assert view["measurement_timing"] == [
+        {
+            "reference": "remote",
+            "asked": True,
+            "columns": {"pay": {"value": "after", "source": "researcher", "status": "confirmed"}},
+        }
+    ]
+    assert view["data_checks"] == snapshot["data_checks"]
+    assert snapshot_view.feasibility(snapshot, "pay", "remote")[0] == snapshot_view.NOT_ANSWERABLE
+
+
 def test_the_engine_shows_a_model_the_view_and_not_the_stored_snapshot():
     assert build_harness().agent_views["snapshot"] is snapshot_view.agent_view
 
@@ -104,3 +143,27 @@ def test_the_agent_reads_only_objects_that_have_a_view():
     spec = build_harness()
     assert spec.views_only
     assert {"question", "research_ledger", "cards", "brief"} <= set(spec.agent_views)
+
+
+def test_the_dictionary_view_carries_the_measure_and_the_order_the_dataset_stage_coded():
+    snapshot = _snapshot()
+    snapshot["dictionary"].append(
+        {
+            "column": "age_band",
+            "type": "string",
+            "measure": "nominal",
+            "semantic_type": "ordered_labels",
+            "order_coding": {
+                "status": "proposed",
+                "labels": [
+                    {"label": "old", "value": 3.0},
+                    {"label": "new", "value": 1.0},
+                    {"label": "mid", "value": 2.0},
+                ],
+                "range": {"min": 1.0, "max": 3.0},
+            },
+        }
+    )
+    row = next(r for r in snapshot_view.dictionary_rows(snapshot) if r["column"] == "age_band")
+    assert (row["measure"], row["semantic_type"]) == ("nominal", "ordered_labels")
+    assert row["order_coding"] == {"status": "proposed", "levels_in_order": ["new", "mid", "old"]}

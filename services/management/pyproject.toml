@@ -21,6 +21,8 @@ dependencies = [
     "logos-data",
     # The same split and table reading as the pipeline, so an exploration reads only its rows.
     "logos-tables",
+    # Shipped as source in a research package: the second computation a reader runs outside LOGOS.
+    "logos-recompute",
     # The data agent's sandbox: SandboxAgent on Docker (the SDK's docker extra).
     "openai-agents[docker]==0.26.2",
     # Search and metadata of public datasets for the data agent (OpenML, UCI).
@@ -38,6 +40,7 @@ dependencies = [
     "sqlalchemy[asyncio]>=2.0,<3",
     "tzdata>=2025.1; sys_platform == 'win32'",
     "uvicorn[standard]>=0.30,<1",
+    "vl-convert-python>=1.6,<2",
 ]
 
 [tool.uv.sources]
@@ -46,6 +49,7 @@ logos-contract = { workspace = true }
 logos-connectors = { workspace = true }
 logos-data = { workspace = true }
 logos-tables = { workspace = true }
+logos-recompute = { workspace = true }
 
 [build-system]
 requires = ["uv_build>=0.11.8,<0.12.0"]

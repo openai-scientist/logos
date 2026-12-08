@@ -38,11 +38,13 @@ def run_world(folder, monkeypatch=None, bend=None):
     return world.prepared(world.build(folder))
 
 
-@pytest.mark.parametrize("require_site", [False, True])
+@pytest.mark.parametrize(
+    ("require_site", "rows"), [(False, "confirmation"), (True, "confirmation"), (False, "all")]
+)
 def test_linear_and_mean_difference_mains_agree_with_their_second_computation(
-    tmp_path, require_site
+    tmp_path, require_site, rows
 ):
-    fixture = world.build(tmp_path, h1_complete_on_site=require_site)
+    fixture = world.build(tmp_path, h1_complete_on_site=require_site, rows=rows)
     ctx, ws = world.prepared(fixture)
     for entry_id in ("H1-main", "H2-main"):
         found = posted(ctx, entry_id)["second_path"]
@@ -51,7 +53,7 @@ def test_linear_and_mean_difference_mains_agree_with_their_second_computation(
         assert ws.get("envelope")[entry_id]["second_path"] == EQUAL
 
     # A known site controls eligibility of the main fit. It contributes no model coefficient.
-    frame = fixture.frame.iloc[part_rows(fixture.labels, "confirmation")]
+    frame = fixture.frame.iloc[part_rows(fixture.labels, rows)]
     if require_site:
         assert frame["site"].isna().any()
         frame = frame[frame["site"].notna()]
@@ -191,3 +193,11 @@ def test_two_paths_with_one_coefficient_differ_when_one_counts_measurements_and_
         _estimate(120), _estimate(120), 1e-6, {"n_rows": 120}, {"n_rows": 120}
     )
     assert plain["status"] == EQUAL and "unit" not in {f["field"] for f in plain["fields"]}
+
+
+def test_two_codes_with_one_estimate_and_interval_agree_whatever_test_gave_each_p():
+    # a t test against a normal test: the same value, intervals and rows, a different p
+    t_test = {**_estimate(120), "p_value": 0.0412}
+    normal_test = {**_estimate(120), "p_value": 0.0391}
+    facts = {"n_rows": 120}
+    assert compare_estimates(t_test, normal_test, 1e-3, facts, facts)["status"] == EQUAL

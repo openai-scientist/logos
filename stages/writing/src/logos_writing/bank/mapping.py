@@ -34,18 +34,35 @@ MOVE_STEPS: dict[tuple[str, str], tuple[str, ...]] = {
     ("methods", "design"): ("methods.m1.s1", "methods.m1.s5"),
     ("methods", "models"): ("methods.m2.s4",),
     ("methods", "evaluation"): ("methods.m2.s5", "methods.m2.s3"),
-    ("methods", "analysis"): ("methods.m3.s2", "methods.m3.s4"),
+    # The analysis paragraph also says why each procedural choice was made, and by whom.
+    ("methods", "analysis"): ("methods.m3.s2", "methods.m3.s4", "methods.m2.s6"),
     ("methods", "lock_and_deviations"): ("methods.m1.s4",),
     ("methods", "reproducibility"): ("methods.m3.s5",),
     ("results", "overview"): ("results.m1.s1", "results.m1.s2"),
-    ("results", "hypotheses"): ("results.m2.s1", "results.m2.s3", "results.m2.s4"),
+    # A result is commented where it is reported: its effect on the reader's scale (the brief
+    # interpretation) and a caveat the record names.
+    ("results", "hypotheses"): (
+        "results.m2.s1",
+        "results.m2.s3",
+        "results.m2.s4",
+        "results.m3.s2",
+        "results.m3.s3",
+    ),
     ("results", "robustness"): ("results.m2.s2",),
     ("results", "exploratory"): ("results.m2.s2",),
-    ("discussion", "answer"): ("discussion.m1.s2", "discussion.m2.s1", "discussion.m2.s2"),
+    # Making sense of a finding is interpreting it, explaining why, addressing what was not
+    # expected and weighing the other explanations: the four steps of the bank's move.
+    ("discussion", "answer"): (
+        "discussion.m1.s2",
+        "discussion.m2.s1",
+        "discussion.m2.s2",
+        "discussion.m2.s3",
+        "discussion.m2.s4",
+    ),
     ("discussion", "comparison"): ("discussion.m3.s1", "discussion.m3.s2"),
     ("discussion", "implications"): ("discussion.m5.s1", "discussion.m5.s2"),
     ("discussion", "strengths"): ("discussion.m4.s3",),
-    ("discussion", "open_questions"): ("discussion.m2.s4", "discussion.m5.s3"),
+    ("discussion", "open_questions"): ("discussion.m5.s3",),
     ("discussion", "so_what"): ("discussion.m5.s1", "discussion.m5.s2"),
     ("limitations", "scope"): ("discussion.m4.s4",),
     ("limitations", "data"): ("discussion.m4.s1",),
@@ -94,6 +111,79 @@ def steps_of(section_id: str, move: str, blueprint: dict[str, Any]) -> list[str]
     return own
 
 
+#: How much the venue's genre expects a step: an obligatory one is always written; the others
+#: are taken where the paper has something for them, and the plan says why or why not.
+TAKEN_ALWAYS = "obligatory"
+
+
+def _step_entries(blueprint: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    return {
+        st["id"]: st
+        for s in blueprint.get("sections") or []
+        for st in s.get("steps") or []
+        if isinstance(st, dict)
+    }
+
+
+def _brief(st: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "step": st["id"],
+        "name": st.get("name"),
+        "expectation": st.get("expectation"),
+        "purpose": st.get("purpose"),
+    }
+
+
+def section_steps(section_id: str, moves: list[str], blueprint: dict[str, Any]) -> list[dict]:
+    """The venue's steps a logos section can do, through its moves, each with what it is for and
+    how much the genre expects it, in the order the moves draw on them."""
+    entries = _step_entries(blueprint)
+    ids = dict.fromkeys(s for m in moves for s in steps_of(section_id, m, blueprint))
+    return [_brief(entries[s]) for s in ids if s in entries]
+
+
+def abstract_moves(blueprint: dict[str, Any]) -> list[dict[str, Any]]:
+    """The venue's moves of the abstract, each with its steps, in order."""
+    entries = _step_entries(blueprint)
+    for s in blueprint.get("sections") or []:
+        if s.get("section") == "abstract":
+            return [
+                {
+                    "move": m["id"],
+                    "name": m.get("name"),
+                    "expectation": m.get("expectation"),
+                    "steps": [_brief(entries[x]) for x in m.get("steps") or [] if x in entries],
+                }
+                for m in s.get("moves") or []
+            ]
+    return []
+
+
+def step_choice_problems(venue: list[dict[str, Any]], choices: list[Any]) -> list[str]:
+    """What a section's plan still owes of the venue's steps: a choice, with its reason, for each
+    step that is not obligatory; none for a step the section cannot do, and one each."""
+    ids = {v["step"]: v for v in venue}
+    said = [c.step for c in choices]
+    out = [
+        f"step {c.step} is not one of venue_steps; choose only among them"
+        for c in choices
+        if c.step not in ids
+    ]
+    out += [f"step {x} is chosen more than once" for x in dict.fromkeys(said) if said.count(x) > 1]
+    out += [
+        f"step {c.step} is obligatory: the section always takes it, so leave it out of steps"
+        for c in choices
+        if c.step in ids and ids[c.step]["expectation"] == TAKEN_ALWAYS and not c.take
+    ]
+    out += [
+        f"step {v['step']} ({v['name']}, {v['expectation']}): say in steps whether this section "
+        "takes it, and why, from what this paper has for it"
+        for v in venue
+        if v["expectation"] != TAKEN_ALWAYS and v["step"] not in said
+    ]
+    return out
+
+
 def unplaced_moves(profile: Any, blueprint: dict[str, Any]) -> list[tuple[str, str]]:
     """The logos moves with no step in the venue's outline: told at the checklist, never dropped
     (WB-304)."""
@@ -125,4 +215,23 @@ def move_plan(
                 "frames": pick_frames(wording["frames"], wording["frameCap"]),
             }
         )
+    return out
+
+
+def abstract_step_problems(moves: list[dict[str, Any]], steps: list[str], sentences: int):
+    """What the abstract owes of the venue's moves: one step for each of its sentences, each a
+    step of the abstract's moves, and every step the genre makes obligatory."""
+    known = {st["step"]: st for m in moves for st in m["steps"]}
+    out = []
+    if len(steps) != sentences:
+        out.append(
+            f"abstract_steps names {len(steps)} steps for {sentences} sentences: one per sentence"
+        )
+    out += [f"abstract step {x} is not a step of abstract_moves" for x in steps if x not in known]
+    out += [
+        f"the abstract does not do step {st['step']} ({st['name']}), which the genre expects of "
+        "every abstract"
+        for st in known.values()
+        if st["expectation"] == TAKEN_ALWAYS and st["step"] not in steps
+    ]
     return out

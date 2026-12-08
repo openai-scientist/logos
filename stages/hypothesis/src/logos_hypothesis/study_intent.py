@@ -34,7 +34,7 @@ _INTENT_VI = {
 def _said_vi(m: re.Match[str]) -> str:
     first, second = (_INTENT_VI.get(m[n], m[n]) for n in (2, 3))
     return (
-        f'{m[1]}Mục đích: lời bạn nói cho biết đây là {first}, nên các giả thuyết được chuyển '
+        f"{m[1]}Mục đích: lời bạn nói cho biết đây là {first}, nên các giả thuyết được chuyển "
         f'tiếp là {second} (bạn viết: "{m[4]}"). Muốn đổi, hãy nói trong ghi chú ở bước duyệt này.'
     )
 
@@ -57,9 +57,7 @@ add_words(
 def stated(ws: Workspace) -> str | None:
     """The intent the researcher's words state: the one all their statements agree on."""
     found = {
-        said
-        for text in researcher_additions.words(ws)
-        if (said := intent_of(text)) is not None
+        said for text in researcher_additions.words(ws) if (said := intent_of(text)) is not None
     }
     return next(iter(found)) if len(found) == 1 else None
 

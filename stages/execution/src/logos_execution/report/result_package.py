@@ -20,6 +20,7 @@ from importlib.metadata import PackageNotFoundError, version
 from typing import Any
 
 from logos_analysis.frame import card_bounds, merged_label
+from logos_analysis.planned_power import planned_power
 from logos_analysis.program import outcome_sources
 from logos_analysis.registry.contract import CONTRACTS, differs_in_outcome_units
 from logos_analysis.registry.core import CI_LEVEL
@@ -31,6 +32,15 @@ from logos_contract.artifacts import (
     check_result_package,
 )
 from logos_contract.artifacts.experiment_result import AddedAnalysis, Interpretation
+from logos_contract.erp import (
+    DATA_INTELLIGENCE,
+    DESIGN,
+    PROTOCOL,
+    SCIENTIFIC_FOUNDATION,
+    ErpSection,
+    execution_contents,
+    section_key,
+)
 from logos_contract.handoff import (
     AnalysisPlan,
     DatasetSnapshot,
@@ -40,15 +50,21 @@ from logos_contract.handoff import (
 )
 from logos_contract.handoff_decisions import MARGIN, Decision, in_force
 from logos_engine.ask_text import show_marks
+from logos_engine.erp import (
+    data_intelligence,
+    data_intelligence_for,
+    scientific_foundation,
+    scientific_foundation_for,
+)
 from logos_engine.harness import Actor, Workspace
 from logos_tables.split import split_seed
 
-from logos_execution import handoff, search
+from logos_execution import handoff, search, tree
 from logos_execution.data.lockcheck import program_hash
 from logos_execution.data.tables import column_facts, primary_source
 from logos_execution.names import HYPOTHESIS_SET, LITERATURE
 from logos_execution.programs import MAIN, slots
-from logos_execution.report.artifact_records import artifact_records
+from logos_execution.report.artifact_records import PLAN_FILE, artifact_records, plan_document
 from logos_execution.report.assessment import (
     computed_once,
     second_path_differs,
@@ -71,14 +87,13 @@ from logos_execution.report.figure_rows import (
     set_figures,
     tree_figures,
 )
-from logos_execution.report.flags import NEXT_STEP_FLAGS, ROBUSTNESS_FLAGS, words_of
+from logos_execution.report.flags import NEXT_STEP_FLAGS, words_of
 from logos_execution.report.judge import (
     ADJUSTMENT_FLIPS,
     FORK_REPORTED_ONLY,
     SCALES_DISAGREE,
     fork_purposes,
 )
-from logos_execution.report.knowledge import data_intelligence, scientific_foundation
 from logos_execution.report.paper_facts import (
     comparison_rows,
     data_status,
@@ -279,7 +294,8 @@ def _chosen_rows(
     main program names itself on the main analysis (``node_ids``); an own-code node is its own
     analysis of the class of the main one, run once in the sandbox, so its ``computation`` is
     computed once when it has an estimate and not computed when it has none, it has no decision
-    and its ``result`` is the released estimate or why there is none."""
+    and its ``result`` is the released estimate or why there is none. ``searched`` is the search
+    as the replication package holds it."""
     rows = []
     released = {r["node_id"]: r for r in searched if r.get("chosen")}
     for a in h.get("chosen_analyses") or []:
@@ -296,6 +312,11 @@ def _chosen_rows(
                 **main,
                 "analysis_id": a["analysis_id"],
                 "analysis_class": main["analysis_class"],
+                # the estimand, comparison and interval are the main program's: the own code
+                # states none of its own
+                "estimand": say("own_code_not_stated", lang),
+                "comparison": say("own_code_not_stated", lang),
+                "interval": say("own_code_not_stated", lang),
                 # its own record, not the main analysis's: this one is judged on its own estimate
                 "design_class": design(estimate),
                 "method": say(
@@ -308,7 +329,13 @@ def _chosen_rows(
                 "multiplicity": None,
                 "decision": None,
                 "node_ids": [a["node_id"]],
-                "computation": "computed once" if computed else "not computed",
+                "computation": (
+                    {"agreed": "agreed", "computations_differ": "differs"}.get(
+                        (released.get(a["analysis_id"]) or {}).get("computation"), "computed once"
+                    )
+                    if computed
+                    else "not computed"
+                ),
                 "result": (
                     {k: estimate.get(k) for k in ("value", "ci_low", "ci_high", "n_used")}
                     if computed
@@ -616,22 +643,18 @@ def _merge_rule(plan: AnalysisPlan, cards: Mapping[str, DataCard] | None) -> dic
 
 
 def _known_at(snapshot: DatasetSnapshot, columns: Sequence[str], lang: str = "en") -> str | None:
-    """When the columns became known, from the timeline's confirmed tiers: the tier when they
-    share one, else the tiers in order from the earliest to the latest. None when the timeline
-    leaves one column unconfirmed (a model's reading is not a record)."""
-    timeline = snapshot.timeline
-    if timeline is None or not columns:
+    """When the columns became known, from the confirmed record: the tier when they share one,
+    else the tiers in order from the earliest to the latest, and the order the researcher gave a
+    column against another. None when one column has no confirmed time (a model's reading is not
+    a record)."""
+    if snapshot.timeline is None or not columns:
         return None
-    tiers: set[str] = set()
-    for column in columns:
-        claim = timeline.columns.get(column)
-        if claim is None or claim.status != "confirmed" or claim.value is None:
-            return None
-        tiers.add(str(claim.value))
-    ordered = [t for t in timeline.tiers if t in tiers]
-    if len(ordered) == 1:
-        return ordered[0]
-    return say("known_range", lang, first=ordered[0], last=ordered[-1])
+    found = timing_item(
+        {"group_id": "", "column_names": list(columns)},
+        snapshot.timeline.model_dump(mode="json"),
+        say("known_range", lang, first="{first}", last="{last}"),
+    )
+    return str(found["value"]) if found["state"] == "confirmed" else None
 
 
 def _input_groups(
@@ -886,6 +909,7 @@ def _specification(
     requests: Sequence[Mapping[str, Any]] = (),
     results: Mapping[str, Mapping[str, Any]] | None = None,
     receipts: Mapping[str, Any] | None = None,
+    document: str | None = None,
 ) -> dict[str, Any]:
     lang = missing.language
     results, receipts = results or {}, receipts or {}
@@ -1080,7 +1104,8 @@ def _specification(
             )
         )
     rules.append(say("rule_verdict_by_code", lang))
-    missing.note("missing_plan_as_written", "protocol.specification", "missing_plan_action")
+    if document is None:
+        missing.note("missing_plan_as_written", "protocol.specification", "missing_plan_action")
     outcome = _outcome_definition(snapshot, lead, lang)
     if outcome is None:
         missing.note(
@@ -1093,7 +1118,7 @@ def _specification(
         "ees_id": plan.id,
         "version": plan.version,
         "sha256": sha256,
-        "document_artifact_id": None,
+        "document_artifact_id": document,
         "title": question,
         "question": question,
         "objective": lead["statement"],
@@ -1109,6 +1134,8 @@ def _specification(
             "strategy": labels.pop() if len(labels) == 1 else "confirmatory",
             "result_kinds": ["empirical_finding"],
             "templates": [],
+            # the study's design among the Writing Bank's, as the plan chose it before the lock
+            **({"design": design} if (design := (plan.design or {}).get("design")) else {}),
         },
         "assurance_target": None,  # set from the bundle once the results are read
         "units": [],
@@ -1322,6 +1349,13 @@ def _other_estimates(
     return found
 
 
+def _power_at_sesoi(hypothesis: Mapping[str, Any]) -> float | None:
+    """The planned power at the stated smallest effect of interest; None when none is stated or
+    the plan computed none (the candidate points stay in ``planned_power``)."""
+    found = planned_power(hypothesis)
+    return found["points"][0]["power"] if found and found["kind"] == "at_sesoi" else None
+
+
 def _trust(
     plan: AnalysisPlan,
     comparisons: Sequence[Mapping[str, Any]],
@@ -1345,7 +1379,8 @@ def _trust(
             "exclude_zero": sum(
                 c["ci_low"] is not None and not c["ci_low"] <= 0 <= c["ci_high"] for c in own
             ),
-            "power_at_sesoi": (h.get("split_choice") or {}).get("power"),
+            "power_at_sesoi": _power_at_sesoi(h),
+            "planned_power": planned_power(h),
             "failed_checks": [
                 c["check_id"]
                 for c in checks
@@ -1368,7 +1403,7 @@ def _next_step_of(
     for name, step, why in NEXT_STEP_FLAGS:
         if name in flags:
             return step, why
-    power = (hypothesis.get("split_choice") or {}).get("power")
+    power = _power_at_sesoi(hypothesis)
     wanted = (hypothesis.get("decision_rule") or {}).get("mde_power")
     if power is not None and wanted is not None and power < wanted:
         return (
@@ -1653,6 +1688,40 @@ def _deviations(bundle: EvidenceBundle, run_ids: Sequence[str]) -> list[dict[str
     return found
 
 
+def _composed(
+    snapshot: DatasetSnapshot,
+    plan: AnalysisPlan,
+    lock: Lock | None,
+    hypothesis_set: Mapping[str, Any] | None,
+    literature: Mapping[str, Any] | None,
+    lang: str,
+) -> dict[str, Any]:
+    """What the earlier stages own in the package: their published sections narrowed to the plan,
+    with the version of each. An object saved before a stage published its section is read by the
+    same builder."""
+    held = [
+        *snapshot.erp_sections,
+        *(ErpSection.model_validate(s) for s in (hypothesis_set or {}).get("erp_sections") or []),
+        *(lock.erp_sections if lock else []),
+    ]
+    published = {s.key: s for s in held}
+    data = published.get(DATA_INTELLIGENCE)
+    found = published.get(SCIENTIFIC_FOUNDATION)
+    return {
+        "data_intelligence": data_intelligence_for(data.content, plan)
+        if data
+        else data_intelligence(snapshot, plan, lang),
+        "scientific_foundation": scientific_foundation_for(found.content, plan, lang)
+        if found
+        else scientific_foundation(hypothesis_set, literature, plan, lang),
+        **(
+            {"sections": [s.model_dump(mode="json", exclude={"content"}) for s in held]}
+            if held
+            else {}
+        ),
+    }
+
+
 def result_package(
     plan: AnalysisPlan,
     lock: Lock | None,
@@ -1700,7 +1769,7 @@ def result_package(
         missing,
         warnings,
         cards,
-        searched=bundle.search,
+        searched=bundle.search or bundle.replication_package.get("search") or [],
         records=bundle.decisions,
         requests=[
             e
@@ -1711,6 +1780,7 @@ def result_package(
         ],
         results={r["experiment_id"]: r for r in bundle.confirmatory_results},
         receipts=bundle.replication_package.get("envelope_result_sha256") or {},
+        document=next((a["artifact_id"] for a in artifacts if a.get("uri") == PLAN_FILE), None),
     )
     hid_of = {s.entry_id: s.hypothesis_id for s in slots(plan, sensitivity=True)}
     flows, groups = flows_and_groups(bundle.tables_and_figures)
@@ -1952,15 +2022,18 @@ def result_package(
             evidence = say("check_value", lang, value=d.get("value"))
             if d["check"] == "heteroscedasticity" and d.get("bad") and se_of.get(eid) == "hc3":
                 evidence += say("check_hc3", lang, value=d.get("value"))
-            checks.append(
-                {
-                    "check_id": f"{eid}-{d['check']}",
-                    "analysis_id": f"{hypothesis_of[eid]}-analysis",
-                    "assumption": str(d["check"]).replace("_", " "),
-                    "status": "violated" if d.get("bad") else "met",
-                    "evidence": evidence,
-                }
-            )
+            check = {
+                "check_id": f"{eid}-{d['check']}",
+                "analysis_id": f"{hypothesis_of[eid]}-analysis",
+                "assumption": str(d["check"]).replace("_", " "),
+                "status": "violated" if d.get("bad") else "met",
+                "evidence": evidence,
+            }
+            # the measured number as a number, so a reader of the package cites it from here
+            value = d.get("value")
+            if isinstance(value, int | float) and not isinstance(value, bool):
+                check["value"] = float(value)
+            checks.append(check)
     for entry in bundle.robustness:
         if entry.get("kind") == "negative_control":
             estimate = entry.get("estimate")
@@ -2011,9 +2084,12 @@ def result_package(
     estimates = {r["experiment_id"]: r for r in bundle.confirmatory_results}
     acceptances = {
         a.hypothesis_id: a.model_dump(mode="json", exclude={"hypothesis_id"})
-        for a in bundle.claim_acceptances
+        for a in [*bundle.claim_rejections, *bundle.claim_acceptances]
     }
     by_id = {h["id"]: h for h in plan.hypotheses}
+    crossing: dict[str, list[str]] = {}
+    for crossed, sentence in _forks_crossing_zero(plan, comparisons, lang):
+        crossing.setdefault(crossed, []).append(sentence)
     for v in bundle.verdicts:
         hid = v["hypothesis_id"]
         if main_of.get(hid) != v["experiment_id"]:
@@ -2085,6 +2161,15 @@ def result_package(
                 finding=finding,
             )
         verdicts.append(entry)
+        for sentence in crossing.get(hid, []):
+            flags.append(
+                {
+                    "flag_id": f"{hid}-fork_crosses_zero",
+                    "affected_ids": [f"{hid}-analysis"],
+                    "severity": "warning",
+                    "rationale": sentence,
+                }
+            )
         for flag in v.get("flags") or []:
             flags.append(
                 {
@@ -2261,6 +2346,9 @@ def result_package(
         ]
 
     for analysis in spec["analyses"]:
+        if "computation" in analysis:
+            # an own-code analysis: the main program's estimation method is not its method
+            continue
         hid = analysis["hypothesis_ids"][0]
         cited = _reference_of(plan, estimates.get(main_of.get(hid, "")))
         if cited is None:
@@ -2402,8 +2490,7 @@ def result_package(
                 (a["artifact_id"] for a in artifacts if a.get("kind") == "trace"), None
             ),
         },
-        "data_intelligence": data_intelligence(snapshot, plan, lang),
-        "scientific_foundation": scientific_foundation(hypothesis_set, literature, plan, lang),
+        **_composed(snapshot, plan, lock, hypothesis_set, literature, lang),
     }
     if not artifacts:
         missing.note("missing_artifacts", "artifacts", "missing_artifacts_action")
@@ -2562,10 +2649,6 @@ def _gates(
     violated = [c for c in independence if c["status"] == "violated"]
     unchecked = [c for c in independence if c["status"] == "not_checked"]
     forks = [c["comparison_id"] for c in results["comparisons"] if c["role"] == "robustness"]
-    weak = [
-        f for f in flags if any(f["flag_id"].endswith(x) for x in (*ROBUSTNESS_FLAGS, *_FORK_FLAGS))
-    ]
-    crossing = _forks_crossing_zero(plan, results["comparisons"], lang)
     deviations = package["protocol"]["deviations"]
     replicator = bundle.replicator_report
     diagnosed = plan.design_diagnosis.get("hypotheses") or {}
@@ -2646,18 +2729,20 @@ def _gates(
         ),
         gate(
             5,
-            not major if deviations else None,
+            not major if deviations else (True if not bundle.deviation_log else None),
             [d["deviation_id"] for d in deviations],
-            say("gate_5_pass", lang, count=len(deviations)),
-            say("gate_5_fail", lang) if deviations else say("gate_5_none", lang),
+            say("gate_5_pass", lang, count=len(deviations))
+            if deviations
+            else say("gate_5_clean", lang),
+            say("gate_5_fail", lang) if deviations else say("gate_5_unread", lang),
         ),
         _gate(_GATES[5][0], say("gate_QG06", lang), "not_applicable", [], say("gate_6", lang)),
         gate(
             7,
-            False if weak or crossing else (True if forks else None),
+            True if forks else None,
             forks,
             say("gate_7_pass", lang),
-            "; ".join([*(f["rationale"] for f in weak), *crossing]) or say("gate_7_none", lang),
+            say("gate_7_none", lang),
         ),
         gate(
             8,
@@ -2686,18 +2771,14 @@ def _gates(
     ]
 
 
-#: Flags a comparison fork raises when it moves the answer; the gate counts them as weak.
-_FORK_FLAGS = ("adjustment_dependent", ADJUSTMENT_FLIPS)
-
-
 def _forks_crossing_zero(
     plan: AnalysisPlan, comparisons: Sequence[Mapping[str, Any]], lang: str = "en"
-) -> list[str]:
+) -> list[tuple[str, str]]:
     """The robustness forks whose interval holds zero while the interval of the main result of the
-    same hypothesis does not, as a sentence each. ``no_adjustment`` is left out: it shows the
-    confounding the planned set removes and never bears on the claim. A fork that moves the answer
-    against the margin is the flag ``adjustment_flips``."""
-    found: list[str] = []
+    same hypothesis does not, as the hypothesis id and a sentence each. ``no_adjustment`` is left
+    out: it shows the confounding the planned set removes and never bears on the claim. A fork that
+    moves the answer against the margin is the flag ``adjustment_flips``."""
+    found: list[tuple[str, str]] = []
     main = {
         c["analysis_id"]: c
         for c in comparisons
@@ -2713,12 +2794,15 @@ def _forks_crossing_zero(
             continue
         if not base["ci_low"] <= 0 <= base["ci_high"] and c["ci_low"] <= 0 <= c["ci_high"]:
             found.append(
-                say(
-                    "fork_crosses_zero",
-                    lang,
-                    label=c["label"],
-                    low=f"{c['ci_low']:.3g}",
-                    high=f"{c['ci_high']:.3g}",
+                (
+                    hid,
+                    say(
+                        "fork_crosses_zero",
+                        lang,
+                        label=c["label"],
+                        low=f"{c['ci_low']:.3g}",
+                        high=f"{c['ci_high']:.3g}",
+                    ),
                 )
             )
     return found
@@ -3021,7 +3105,10 @@ def assemble(
             question,
             models=ws.ctx.request.inputs.stage_models,
             cards=_cards(ws),
-            artifacts=artifact_records(ws.ctx, PACKAGE_FILE),
+            artifacts=[
+                *artifact_records(ws.ctx, PACKAGE_FILE),
+                *([found] if (found := plan_document(ws.ctx)) else []),
+            ],
             language=ws.ctx.language,
             hypothesis_set=upstream_of(ws.ctx, HYPOTHESIS_SET),
             literature=upstream_of(ws.ctx, LITERATURE),
@@ -3056,7 +3143,20 @@ def assemble(
         package["quality"]["assurance"]["conditions"].append(line)
         if package["status"] == "complete":
             package["status"] = "partial"
+    _own_sections(package)
     return package, bundle
+
+
+def _own_sections(package: dict[str, Any]) -> None:
+    """Add the versions of the sections this stage builds, each on the earlier sections it read."""
+    earlier = {section_key(s["key"]): s["sha256"] for s in package.get("sections") or []}
+    reads = (PROTOCOL, DESIGN, DATA_INTELLIGENCE, SCIENTIFIC_FOUNDATION)
+    built_from = {k: v for k, v in earlier.items() if k.partition(":")[2] in reads}
+    own = [
+        ErpSection.build(key, content, built_from).model_dump(mode="json", exclude={"content"})
+        for key, content in execution_contents(package).items()
+    ]
+    package["sections"] = [*(package.get("sections") or []), *own]
 
 
 def build_package(ws: Workspace) -> dict[str, Any] | None:
@@ -3074,10 +3174,9 @@ def published(built: ExperimentResultPackage, ws: Workspace) -> dict[str, Any]:
     proposal = choice.get("proposal") or {}
     if proposal and not choice.get("chosen"):
         # a study that ends at exploration still says what was learned and what would add to it;
-        # a reference mark names a value the tree holds and is no quoted fact of the package
+        # a reference mark is filled with the value the tree computed for it
         why, test = (
-            re.sub(r"\{\{ref:([^}]*)\}\}", r"\1", str(proposal.get(key) or ""))
-            for key in ("reasons", "next_step")
+            tree.fill_refs(ws, str(proposal.get(key) or "")) for key in ("reasons", "next_step")
         )
         package["results"]["next_steps"].append(
             {"what": say("x_next_what", lang), "why": why, "test": test}

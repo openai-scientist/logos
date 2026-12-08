@@ -19,6 +19,7 @@ from logos_contract.artifacts import IndexedExperiment
 from logos_contract.handoff import AnalysisPlan, Forecast, Lock, content_hash
 from logos_contract.handoff_dataset import FLOOR_CEILING
 from logos_contract.handoff_decisions import (
+    CHOSEN_EXPLORATION_ONLY,
     Decision,
     unmeasured_causes,
 )
@@ -35,7 +36,7 @@ from logos_experiment_design import (
     programs,
     rival_tests,
 )
-from logos_experiment_design.chosen import INTENT_GAP, intent_limit
+from logos_experiment_design.chosen import INTENT_GAP, exploratory_findings, intent_limit
 from logos_experiment_design.chosen import analyses_of as chosen_analyses_of
 from logos_experiment_design.families import metric_of
 from logos_experiment_design.pairing import unpaired
@@ -58,6 +59,7 @@ from logos_experiment_design.workbench.choices import (
     not_filtered,
 )
 from logos_experiment_design.workspace import (
+    ALL_ROWS,
     aside_of,
     dated_before,
     diagnosis_alpha,
@@ -71,11 +73,13 @@ from logos_experiment_design.workspace import (
     label_limits_of,
     limits_of,
     mapping,
+    part_rows,
     prior_knowledge_of,
     row_mode_of,
     seen_limits,
     sensitivity_requests_of,
     split_choice_of,
+    split_kind,
     timeline_of,
     validation_sources_of,
     variables_of,
@@ -159,6 +163,12 @@ def _rule(ws: Workspace, hid: str) -> dict[str, Any] | None:
         "direction": rule["direction"],
         "metric": (diagnosis or {}).get("metric", ""),
     }
+    if rule.get("sesoi_range"):
+        shown["sesoi_range"] = rule["sesoi_range"]
+    if rule.get("power_curve"):
+        shown["power_curve"] = rule["power_curve"]
+    if rule.get("sesoi_range_gap"):
+        shown["sesoi_range_gap"] = rule["sesoi_range_gap"]
     if unit := margin_unit(ws, hid):
         shown["sesoi_unit"] = unit
     if rule.get("sesoi_carried"):
@@ -188,14 +198,19 @@ def _rule(ws: Workspace, hid: str) -> dict[str, Any] | None:
     if rule.get("sesoi_revisions"):
         shown["sesoi_revisions"] = rule["sesoi_revisions"]
     stated = typed.get("sesoi")
-    if rule["sesoi_source_kind"] in ("instrument", "convention") and stated != rule["sesoi"]:
+    if rule["sesoi_source_kind"] == "agent" or (
+        rule["sesoi_source_kind"] in ("instrument", "convention") and stated != rule["sesoi"]
+    ):
         shown["sesoi_unconfirmed"] = True
+    if rule.get("sesoi_set_by"):
+        shown["sesoi_set_by"] = rule["sesoi_set_by"]
+        shown["sesoi_reason"] = rule["sesoi_reason"]
     return shown
 
 
 def label_reason(ws: Workspace, hid: str, rule: dict[str, Any] | None) -> str:
-    """Why the label holds: the diagnosed power against min_power and any limit of the diagnosis,
-    written by code; without a current diagnosis, the sentence that says it has not run."""
+    """Why the label holds: any limit of the diagnosis, and the diagnosed power as a fact that sets
+    no label, written by code; without a current diagnosis, the sentence saying it has not run."""
     if rule is None:
         return ""
     if (intent := intent_ceiling(ws, hid)) is not None:
@@ -220,44 +235,48 @@ def _power_reason(ws: Workspace, hid: str, rule: dict[str, Any]) -> str:
             f"The power is not measured {when}. The design diagnosis is light: it holds the twin "
             "and the golden output, so nothing here shows the design can detect the SESOI."
         )
-    power, needed = diagnosis["power"]["value"], limits_of(ws).min_power
-    side = "below" if power < needed else "at or above"
-    # a power just under min_power must not print as equal to it
-    digits = 3
-    while digits < 8 and power != needed and float(f"{power:.{digits}f}") == needed:
-        digits += 1
-    reason = f"The diagnosed power at the SESOI is {power:.{digits}f}, {side} min_power {needed}"
+    power = diagnosis["power"]["value"]
+    reason = f"The diagnosed power at the SESOI is {power:.3f}; it does not set the label"
     limits = label_limits_of(ws, hid, diagnosis)
     if limits:
         return f"{reason}, but a limit keeps the label exploratory: {'; '.join(limits)}."
     return f"{reason}."
 
 
+def _binarized(ws: Workspace, hid: str) -> set[str]:
+    """The columns the main program of ``hid`` binarizes: it places every level of each, as the
+    event, the level compared against or a row left out of the comparison, so a requirement that
+    the question leaves levels of the column unplaced is met."""
+    program = mapping(ws, "programs").get(hid) or {}
+    return {
+        t["variables"][0]
+        for t in program.get("transforms") or []
+        if t.get("kind") == "binarize" and t.get("variables")
+    }
+
+
 def exploratory_why(ws: Workspace, hid: str) -> str:
-    """Why a test planned before the confirmation rows were opened is still labelled exploratory,
-    in words with no digit, for the sentence the researcher reads with the result."""
+    """Why a test is labelled exploratory, in words with no digit, for the sentence the researcher
+    reads with the result. A reason the result may already be known comes first: it holds
+    whatever the design check found."""
+    # a reason the result may already be known; its count of earlier runs stays in the plan
+    reasons = [re.sub(r"\b\d+\s+", "", text) for text in seen_limits(ws, hid)]
     diagnosis = current_diagnosis(ws, hid)
     if diagnosis is None:
-        return "the design was never checked on the twin"
-    if diagnosis.get("light"):
+        reasons.append("the design was never checked on the twin")
+    elif diagnosis.get("light"):
         if (mapping(ws, "decision_rules").get(hid) or {}).get("sesoi") is not None:
-            return (
+            reasons.append(
                 "whether the design can detect the smallest effect that matters is measured for "
                 "the design that is locked, and is not measured yet"
             )
-        return (
-            "no smallest effect that matters was stated, so nobody measured whether the design "
-            "could detect one"
-        )
-    reasons = []
-    if diagnosis["power"]["value"] < limits_of(ws).min_power:
-        reasons.append(
-            "its chance of detecting the smallest effect that matters was below the plan's minimum"
-        )
-    if diagnosis.get("label_limits"):
+        else:
+            reasons.append(
+                "no smallest effect that matters was stated, so nobody measured whether the "
+                "design could detect one"
+            )
+    elif diagnosis.get("label_limits"):
         reasons.append("the design check found a limit of the twin it ran on")
-    # a reason the result may already be known; its count of earlier runs stays in the plan
-    reasons += [re.sub(r"\b\d+\s+", "", text) for text in seen_limits(ws, hid)]
     return "; ".join(reasons)
 
 
@@ -348,7 +367,8 @@ def rivals_of(
     the one rule of ``logos_analysis.rivals.closed_by``: a confounder is handled when every column
     it names is a covariate of the program; a reverse order when the decision records in force
     settle that each exposure came before each outcome; a selection when no row rule of the
-    program filters on a column of it; a confounder or a reverse order also when the records hold
+    program filters or requires a value on a column of it (``complete_on``); a confounder or a
+    reverse order also when the records hold
     the exposure as assigned at random. ``settled_by`` says on what ground. A confounder with no
     column stays open unless the exposure was assigned at random: such a cause is named by the
     causes the records hold (``unmeasured_causes``). A mediator, a direct effect and a measurement
@@ -364,7 +384,14 @@ def rivals_of(
     adjusted = set((program or {}).get("covariates") or [])
     # the rows record is written from this program (its chosen filter is one of the population's),
     # so the program's population is every row rule that record could hold
-    rows_kept = {"population": program.get("population") or []} if program is not None else None
+    rows_kept = (
+        {
+            "population": program.get("population") or [],
+            "complete_on": program.get("complete_on") or [],
+        }
+        if program is not None
+        else None
+    )
     pairs = [(e, o) for e in h.get("exposure") or [] for o in h.get("outcome") or []]
     named_causes = list(
         dict.fromkeys(str(c.value) for pair in pairs for c in unmeasured_causes(records, *pair))
@@ -393,7 +420,13 @@ def rivals_of(
             late = [str(c) for c in rival.get("after_exposure") or []]
         statement = str(rival.get("statement") or "")
         extra: dict[str, Any] = {"settled_by": why} if why else {}
-        told = rival_tests.test_of(rival, forks, untested or {})
+        told = rival_tests.test_of(rival, forks, untested or {}, named=by is None)
+        # what the hypothesis stage judged of a rival it named: kept beside the plan's own test
+        said = {
+            k: rival[k]
+            for k in ("distinguishable", "distinguishing_note", "prediction")
+            if k in rival
+        }
         if confounder and not named and named_causes:
             statement = (
                 "A cause of both that no column of the table measures, such as "
@@ -410,6 +443,7 @@ def rivals_of(
                 # absent unless the records settle a reverse order
                 **extra,
                 **({"test": told} if told else {}),
+                **(said if by is None else {}),
                 # absent for a rival the hypothesis stage named, so such a plan keeps its hash
                 **({"by": by} if by else {}),
             }
@@ -443,14 +477,28 @@ def _changed_by_exposure(ws: Workspace, h: dict[str, Any]) -> frozenset[str]:
 
 def _estimand(ws: Workspace, hid: str, said: dict[str, Any] | None) -> dict[str, Any]:
     """The estimand of ``hid``. When code states what the result speaks for, its population is
-    those words; the words the hypothesis gave are kept beside them as ``population_described``,
-    since they explain and are not the source."""
+    the rows the program reads, in code's words (every row when it filters none), so the estimand
+    never names rows the program does not read; the words the hypothesis gave are kept beside them
+    as ``population_described``, since they explain and are not the source."""
     estimand = dict(mapping(ws, "estimands").get(hid) or {})
-    if said is None or not estimand or not (said["asked"] or said["rows"]):
+    if said is None or not estimand:
         return estimand
     described = estimand.get("population")
     population = said["rows_words"][0].upper() + said["rows_words"][1:]
     return {**estimand, "population": population, "population_described": described}
+
+
+def _protocol(ws: Workspace, hid: str, said: dict[str, Any] | None) -> dict[str, Any]:
+    """The protocol of ``hid``; who it is about is the rows the program reads, as the estimand
+    states them, when code states what the result speaks for."""
+    protocol = dict(mapping(ws, "protocols").get(hid) or {})
+    if said is None:
+        return protocol
+    rows = said["rows_words"][0].upper() + said["rows_words"][1:]
+    for key in ("population", "eligibility"):
+        if key in protocol:
+            protocol[key] = rows
+    return protocol
 
 
 def _hypothesis(ws: Workspace, h: dict[str, Any]) -> dict[str, Any]:
@@ -475,6 +523,7 @@ def _hypothesis(ws: Workspace, h: dict[str, Any]) -> dict[str, Any]:
         "claim_key": h["claim_key"],
         "statement": h["statement"],
         "claim_type": h["claim_type"],
+        **({"stratifiers": h["stratifiers"]} if h.get("stratifiers") else {}),
         "role": "primary" if h["primary"] else "secondary",
         "contribution_type": h["contribution_type"],
         # absent when no card covers the claim, so such a plan keeps its hash
@@ -491,7 +540,7 @@ def _hypothesis(ws: Workspace, h: dict[str, Any]) -> dict[str, Any]:
         "outcome_requirements": [
             {"column": r["column"], "what": r["what"]}
             for r in ws.get("plan_requirements") or []
-            if r["column"] in h["outcome"]
+            if r["column"] in h["outcome"] and r["column"] not in _binarized(ws, hid)
         ],
         # a population the question names and the program does not filter: the result speaks for
         # every row, and the plan says so (the plan may lock such a design)
@@ -506,7 +555,7 @@ def _hypothesis(ws: Workspace, h: dict[str, Any]) -> dict[str, Any]:
         # what the result speaks for, stated by code from the program; left out when the question
         # names no population and the program keeps every row, so those plans keep their hash
         **({"speaks_for": said} if said else {}),
-        "protocol": mapping(ws, "protocols").get(hid) or {},
+        "protocol": _protocol(ws, hid, said),
         "dag": mapping(ws, "dags").get(hid),
         "tail_choices": mapping(ws, "tail_choices").get(hid) or {},
         "waived_covariates": programs.waived_of(ws, hid),
@@ -630,20 +679,28 @@ def _can_share_rows(
     ws: Workspace, hid: str, main: IndexedExperiment, comparison: IndexedExperiment
 ) -> bool:
     """A sensitivity fit on another population or with a barred adjustment has its own rows.
-    Requiring a value in a later measurement in the main fit would itself select on that variable.
-    """
+    So has a fit that adds a column the timeline does not settle as before the exposure: requiring
+    a value in it in the main fit would select the main fit's rows on a variable that the
+    exposure may have changed."""
     if comparison.population != main.population:
         return False
     extra = set(comparison.covariates) - set(main.covariates)
     if not extra:
         return True
+    return not (_not_before_exposure(ws, hid, main, extra) or _barred(ws, hid, extra))
+
+
+def _barred(ws: Workspace, hid: str, columns: set[str]) -> bool:
+    return any(ledger.barred_by_role(ws, hid, column) for column in columns)
+
+
+def _not_before_exposure(
+    ws: Workspace, hid: str, main: IndexedExperiment, columns: set[str]
+) -> list[str]:
+    """The ``columns`` the timeline does not settle as before every exposure of ``hid``."""
     timeline = timeline_of(ws)
     exposures = (hypothesis_of(ws, hid) or {}).get("exposure") or main.exposure
-    return not any(
-        ledger.barred_by_role(ws, hid, column)
-        or any(timeline.precedes(exposure, column) for exposure in exposures)
-        for column in extra
-    )
+    return sorted(c for c in columns if not dated_before(timeline, c, exposures))
 
 
 def _used_columns(ws: Workspace, hid: str, main: IndexedExperiment) -> set[str]:
@@ -669,10 +726,32 @@ def robustness_forks(ws: Workspace, hid: str) -> list[dict[str, Any]]:
     columns = _used_columns(ws, hid, main)
     return [
         f
-        if _is_wide(f) or not _can_share_rows(ws, hid, main, f["program"])
+        if _is_wide(f)
         else {**f, "program": _common_rows(f["program"], columns)}
+        if _can_share_rows(ws, hid, main, f["program"])
+        else _own_rows(ws, hid, main, f)
         for f in forks
     ]
+
+
+def _own_rows(
+    ws: Workspace, hid: str, main: IndexedExperiment, fork: dict[str, Any]
+) -> dict[str, Any]:
+    """``fork`` that says why it reads its own complete cases, when the reason is a column the
+    timeline does not settle as before the exposure: the main program's rows are not selected on
+    it."""
+    program = fork["program"]
+    extra = set(program.covariates) - set(main.covariates)
+    if program.population != main.population or not extra:
+        return fork
+    late = _not_before_exposure(ws, hid, main, extra)
+    if not late:
+        return fork
+    return {
+        **fork,
+        "own_rows": f"{', '.join(late)} not settled as before the exposure: this fit reads the "
+        "rows complete on its own columns, and the main program's rows are not selected on them",
+    }
 
 
 def _forks(ws: Workspace, hid: str) -> list[dict[str, Any]]:
@@ -760,6 +839,14 @@ def _diagnosis(ws: Workspace) -> dict[str, Any]:
     return {
         "releases": [{k: r[k] for k in RELEASE_KEYS} for r in ws.get("releases") or []],
         "hypotheses": found,
+        # the split is the run's, not a hypothesis's: a hypothesis with no diagnosis still keeps
+        # the confirmation part, so the plan's table reads it here
+        "split": {
+            "kind": (kind := split_kind(ws)),
+            "n_confirmation": None
+            if kind in ("none", ALL_ROWS)
+            else part_rows(ws, "confirmation", complete=True),
+        },
         # how far the first round tries directions (narrow, wide or free), as the researcher
         # approved it; the execution stage reads it for the tree of that round
         **({"explore_scope": scope} if scope and exploring(ws) else {}),
@@ -767,6 +854,8 @@ def _diagnosis(ws: Workspace) -> dict[str, Any]:
 
 
 def assemble(ws: Workspace) -> AnalysisPlan:
+    from logos_experiment_design.tools import bank_design  # noqa: PLC0415  (tools import plan)
+
     inputs = mapping(ws, "inputs")
     hypotheses = [_hypothesis(ws, h) for h in hypotheses_of(ws)]
     external = {
@@ -790,8 +879,23 @@ def assemble(ws: Workspace) -> AnalysisPlan:
         set_aside=[{"id": hid, **record} for hid, record in aside_of(ws).items()],
         not_studied=list(ws.get("not_studied") or []),
         if_then=if_then.build(limits_of(ws)),
+        design=design_of(ws),
+        threat_readings=mapping(ws, bank_design.THREAT_READINGS),
         open_gaps=[
             *workbench.gaps_of(ws),
+            *(
+                {"kind": CHOSEN_EXPLORATION_ONLY, "field": aid, "text": reason}
+                for aid, reason in exploratory_findings(ws).items()
+            ),
+            # what the plan owes the question asked and the bank's design of the study
+            *(
+                {"kind": "question", "field": "question", "text": t}
+                for t in bank_design.question_gaps(ws)
+            ),
+            *(
+                {"kind": "design_threat", "field": "design", "text": t}
+                for t in bank_design.threat_gaps(ws)
+            ),
             # the first-round intent a chosen finding no longer lets cap the label, kept as a limit
             *(
                 {"kind": INTENT_GAP, "field": h["id"], "text": text}
@@ -802,7 +906,22 @@ def assemble(ws: Workspace) -> AnalysisPlan:
         # the set's records with their present status, then the design's own
         decisions=ledger.records(ws),
         ledger=research_ledger.carry(ws),
+        earlier_judgements=research_ledger.earlier_judgements(ws),
     )
+
+
+def design_of(ws: Workspace) -> dict[str, Any] | None:
+    """The study's design as the plan chose it among the bank's, with the bank's release."""
+    from logos_experiment_design.tools import bank_design  # noqa: PLC0415  (tools import plan)
+
+    chosen = bank_design.chosen_design(ws)
+    if chosen is None:
+        return None
+    return {
+        "design": chosen["design"],
+        "reason": chosen["reason"],
+        "release": mapping(ws, bank_design.BANK_DESIGN).get("release"),
+    }
 
 
 def program_hashes(ws: Workspace) -> list[str]:

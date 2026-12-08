@@ -243,6 +243,9 @@ def _unit_ids(units: pd.Series) -> tuple[np.ndarray, int]:
 CHANCE_SHUFFLES = 20
 CHANCE_SPREADS = 3.0
 CHANCE_SEED = 20240501
+#: A split that names no copy rule was drawn with the legacy one: the columns that read as an id,
+#: the unit column and every column that differs on every row took no part in telling a copy.
+LEGACY_COPY_RULE = "pattern"
 ID_WORDS = ("id", "uuid", "key")
 
 
@@ -255,13 +258,16 @@ def _is_id_name(name: str) -> bool:
     return len(name) > 2 and name[-2:] in ("Id", "ID") and "a" <= name[-3] <= "z"
 
 
-def _pattern_codes(frame: pd.DataFrame, skip: set[str]) -> np.ndarray | None:
-    """The pattern of every row as integer codes, one column per compared column. A column that is
-    skipped, or that differs on every row, takes no part; None when no column is compared."""
+def _pattern_codes(frame: pd.DataFrame, skip: set[str], legacy: bool) -> np.ndarray | None:
+    """The pattern of every row as integer codes, one column per compared column. A skipped column
+    takes no part; None when no column is compared. A column that differs on every row is
+    compared: rows with distinct ids are distinct records, and only an exact duplicate is a copy.
+    The legacy rule drops such a column."""
     names = [
         c
         for c in frame.columns
-        if c not in skip and not (len(frame) > 1 and frame[c].nunique(dropna=False) == len(frame))
+        if c not in skip
+        and not (legacy and len(frame) > 1 and frame[c].nunique(dropna=False) == len(frame))
     ]
     if not names or len(frame) < 2:
         return None
@@ -272,10 +278,10 @@ def _repeats(codes: np.ndarray) -> int:
     return int(pd.DataFrame(codes).duplicated().sum())
 
 
-def _copy_classes(frame: pd.DataFrame, skip: set[str]) -> np.ndarray | None:
+def _copy_classes(frame: pd.DataFrame, skip: set[str], legacy: bool) -> np.ndarray | None:
     """The class of every row among the rows identical in every compared column, numbered in order
     of first appearance; None when the rows repeat only by chance."""
-    codes = _pattern_codes(frame, skip)
+    codes = _pattern_codes(frame, skip, legacy)
     if codes is None:
         return None
     observed = _repeats(codes)
@@ -297,14 +303,17 @@ def _shared_draws(
     frame: pd.DataFrame,
     units: pd.Series | None,
     outcomes: Sequence[str],
+    legacy: bool,
 ) -> np.ndarray:
     """The draw of each row when rows that are copies of each other share one: the units (or rows)
     holding copies of one row are joined, and each joined set draws as its lowest number. The
     values of ``outcomes`` take no part in telling a copy."""
-    skip = {str(c) for c in frame.columns if _is_id_name(str(c))} | set(outcomes)
-    if units is not None and units.name is not None:
-        skip.add(str(units.name))
-    classes = _copy_classes(frame, skip)
+    skip = set(outcomes)
+    if legacy:
+        skip |= {str(c) for c in frame.columns if _is_id_name(str(c))}
+        if units is not None and units.name is not None:
+            skip.add(str(units.name))
+    classes = _copy_classes(frame, skip, legacy)
     if classes is None:
         return ids
     lowest = pd.Series(ids).groupby(classes).transform("min").to_numpy()
@@ -330,13 +339,15 @@ def part_labels(
     units: pd.Series | None = None,
     frame: pd.DataFrame | None = None,
     outcomes: Sequence[str] = (),
+    copy_rule: str | None = None,
 ) -> np.ndarray:
     """A part per row (0 exploration, 1 confirmation, 2 reserve), drawn from the file's digest:
     the first eight hex digits seed a generator; the exploration rows are the first draw; the
     reserve rows are a second draw, seeded with the pair (seed, 1), among the rest. With ``units``
     (the unit column of every row) each unit is drawn once, in the sorted order of its text, and
     every row of the unit gets its part. With ``frame`` (the table) rows that are copies of each
-    other in every column but ``outcomes`` are drawn once too."""
+    other in every column but ``outcomes`` are drawn once too: with ``copy_rule`` "identity" every
+    other column, with none (a split stored before the rule) the legacy columns only."""
     seed = int(sha256[:8], 16)
     explore = float(fractions.get("exploration", 0.0))
     reserve = float(fractions.get("reserve", 0.0))
@@ -344,7 +355,11 @@ def part_labels(
         ids, draws = np.arange(n_rows), n_rows
     else:
         ids, draws = _unit_ids(units)
-    shared = ids if frame is None else _shared_draws(ids, draws, frame, units, outcomes)
+    shared = (
+        ids
+        if frame is None
+        else _shared_draws(ids, draws, frame, units, outcomes, copy_rule != "identity")
+    )
     labels = np.full(draws, CONFIRMATION, dtype=np.int8)
     is_exploration = np.zeros(draws, dtype=bool)
     if explore:
@@ -503,6 +518,7 @@ class Release:
                 _units_of(frame, asked.get("unit_column")),
                 frame,
                 asked.get("outcomes") or (),
+                asked.get("copy_rule"),
             )
             read = frame[np.isin(labels, [codes[p] for p in asked["parts"]])]
         rows = read[_in_population(read, args.get("population") or [])]
@@ -585,9 +601,15 @@ def _apply_transform(cols: dict[str, pd.Series], t: dict[str, Any]) -> str | Non
     if kind in ("scale_sum", "scale_mean"):
         if not into:
             raise Unproven(f"the {kind} transform names no output column")
-        parts = pd.concat([_numeric(cols[n], n) for n in names], axis=1)
-        total = parts.sum(axis=1, skipna=False)
-        cols[into] = total / len(names) if kind == "scale_mean" else total
+        if scores := t.get("scores"):
+            aliases = {_alias(label): score for label, score in scores.items()}
+            if any(aliases[_alias(label)] != score for label, score in scores.items()):
+                raise Unproven("the ordered score labels collapse to conflicting numeric aliases")
+            cols[into] = cols[names[0]].map(aliases)
+        else:
+            parts = pd.concat([_numeric(cols[n], n) for n in names], axis=1)
+            total = parts.sum(axis=1, skipna=False)
+            cols[into] = total / len(names) if kind == "scale_mean" else total
     elif kind in _PAIR_KINDS:
         if not into or len(names) != 2:
             raise Unproven(f"the {kind} transform needs two columns and an output name")
@@ -601,6 +623,12 @@ def _apply_transform(cols: dict[str, pd.Series], t: dict[str, Any]) -> str | Non
         for n in names:
             values = _numeric(cols[n], n)
             cols[into if into and len(names) == 1 else n] = np.log(values.where(values > 0))
+    elif kind == "at_least":
+        if not into or len(names) != 1 or t.get("cut") is None:
+            raise Unproven("the at_least transform needs one column, a cut and an output name")
+        values = _numeric(cols[names[0]], names[0])
+        # 1 at or above the cut the plan fixed, 0 below it; an empty cell stays empty
+        cols[into] = (values >= float(t["cut"])).astype(float).where(values.notna())
     elif kind == "zscore":
         for n in names:
             values = _numeric(cols[n], n)
@@ -616,7 +644,11 @@ def _apply_transform(cols: dict[str, pd.Series], t: dict[str, Any]) -> str | Non
     elif kind == "binarize":
         n = names[0]
         text = cols[n]
-        cols[into or n] = text.where(text.isna(), np.where(text.isin(t["levels"]), "1", "0"))
+        out = text.where(text.isna(), np.where(text.isin(t["levels"]), "1", "0"))
+        if against := t.get("against"):
+            # a row of a label neither named nor compared against is left out of the comparison
+            out = out.where(text.isin([*t["levels"], *against]))
+        cols[into or n] = out
         return into or n
     else:
         raise Unproven(f"the {kind} transform is not reproduced by this script")
@@ -662,7 +694,9 @@ def analysed_frame(
     adjusting = {*program["covariates"], *shared} - roles
     # a column a scale transform sums is read as numbers, as an ordinal covariate is: a score the
     # release never showed is still a score
-    scales = [t for t in transforms if t["kind"] in ("scale_sum", "scale_mean", *_PAIR_KINDS)]
+    scales = [
+        t for t in transforms if t["kind"] in ("scale_sum", "scale_mean", "at_least", *_PAIR_KINDS)
+    ]
     summed = {n for t in scales for n in t["variables"]}
     # the outcome of a family that fits a number is read as numbers when its measure is ordinal,
     # unless the exposure or a transform reads the same column
@@ -1485,6 +1519,7 @@ class Recomputation:
             _units_of(self.table, _snapshot_unit(snapshot.get("split") or {})),
             self.table,
             (snapshot.get("split") or {}).get("outcomes") or (),
+            (snapshot.get("split") or {}).get("copy_rule"),
         )
         digest = labels_digest(self.labels)
         self.checks.append(_check("split_digest", lock.get("split_digest"), digest))

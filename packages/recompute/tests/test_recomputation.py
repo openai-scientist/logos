@@ -106,6 +106,35 @@ def test_a_program_reads_the_rows_complete_on_the_columns_its_forks_use():
     assert same.index.equals(analysed_frame(fork, table, labels, release)[0].index)
 
 
+def test_a_locked_ordered_label_score_recovers_the_planted_slope():
+    import numpy as np
+    import pandas as pd
+
+    from logos_recompute.core import CONFIRMATION, Release, analysed_frame
+
+    table = pd.DataFrame({"y": [3.0, 6.0, 12.0, 99.0] * 6, "x": ["low", "2.0", "high", "?"] * 6})
+    labels = np.full(len(table), CONFIRMATION)
+    columns = [{"name": "y", "kind": "numeric"}, {"name": "x", "kind": "categorical"}]
+    release = Release(table, {"columns": columns, "min_cell": 1, "max_levels": 10})
+    program = {
+        "outcome": ["y"],
+        "exposure": ["x"],
+        "covariates": [],
+        "transforms": [
+            {
+                "kind": "scale_mean",
+                "variables": ["x"],
+                "into": "x",
+                "scores": {"low": 1.0, "2.0": 2.0, "high": 4.0},
+            }
+        ],
+    }
+    frame, _, _ = analysed_frame(program, table, labels, release)
+    assert len(frame) == 18
+    assert set(frame["x"]) == {1.0, 2.0, 4.0}
+    np.testing.assert_allclose(np.polyfit(frame["x"], frame["y"], 1)[0], 3.0)
+
+
 def test_a_zero_read_as_unmeasured_goes_only_where_an_earlier_column_is_above_zero():
     import numpy as np
     import pandas as pd

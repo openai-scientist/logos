@@ -21,7 +21,9 @@ from logos_contract.artifacts.hypothesis import (
     HypothesisVariables,
     Quantity,
 )
+from logos_contract.erp import DATA_INTELLIGENCE, SCIENTIFIC_FOUNDATION, ErpSection, section_key
 from logos_contract.handoff import (
+    DatasetReviewStatus,
     DatasetSnapshot,
     ExplorationTrace,
     HypothesisEntry,
@@ -30,16 +32,31 @@ from logos_contract.handoff import (
     Origin,
     PopulationScope,
     ResearchIdea,
+    ResearchQuestion,
     content_hash,
 )
 from logos_contract.handoff_decisions import DIRECTION, GAP, MECHANISM, Decision
 from logos_engine import research_ledger
+from logos_engine.erp import ledger_of, scientific_foundation_whole
 from logos_engine.harness import Workspace
 
-from logos_hypothesis import exposure_listing, gaps, ideas, ledger, study_intent
+from logos_hypothesis import (
+    candidates,
+    exposure_listing,
+    gaps,
+    ideas,
+    ledger,
+    question_pin,
+    study_intent,
+)
 from logos_hypothesis.evidence import brief, findings, synthesis
 from logos_hypothesis.evidence.concept import CONCEPT_MATCH
-from logos_hypothesis.evidence.evidence_map import literature_summary, placed_effects
+from logos_hypothesis.evidence.evidence_map import (
+    literature_summary,
+    placed_effects,
+    set_aside_cards,
+    thin_cells,
+)
 from logos_hypothesis.evidence.models import (
     Card,
     EvidenceMap,
@@ -49,6 +66,7 @@ from logos_hypothesis.evidence.models import (
     Record,
     ReviewMethod,
 )
+from logos_hypothesis.evidence.review_round import unextracted_gaps
 from logos_hypothesis.evidence.screening import (
     agreement_restrictions,
     limit_line,
@@ -58,14 +76,17 @@ from logos_hypothesis.evidence.search import (
     RATE_LIMIT,
     build_prisma,
     failed_sources,
+    not_searched,
+    not_searched_line,
+    source_cost,
     unsent_sources,
 )
 from logos_hypothesis.hypotheses import (
     EXPLORATION_SCANS,
     EXPOSURE_LISTING,
-    check_selected_set,
+    direction_unclear,
     falling_is_good,
-    handover_selection,
+    handed_over,
     map_label,
     prior_support,
 )
@@ -74,20 +95,14 @@ from logos_hypothesis.inquiry import inquiry_of
 LITERATURE_BASE_ID = "literature-base"
 HYPOTHESIS_SET_ID = "hypothesis-set"
 RESEARCHER_REASON = "proposed by the researcher"
-_QUOTED = ("population", "setting", "design", "sample_size")
+_QUOTED = ("population", "setting", "design", "sample_size", "theory")
 #: The quoted fields that say what data a study used.
 _DATA_FIELDS = ("population", "setting", "sample_size")
 
 
-def _handed_over(ws: Workspace) -> dict[str, Any] | None:
-    """The selection every hand-off publishes: the valid selection, or else the best set the stage
-    holds (see ``handover_selection``); ``None`` with no hypothesis."""
-    return ws.get("selected_set") if check_selected_set(ws).ok else handover_selection(ws)
-
-
 def _selected(ws: Workspace) -> list[dict[str, Any]]:
     """The hypotheses of the hand-off in the order of its selection."""
-    selection = _handed_over(ws)
+    selection = handed_over(ws)
     if selection is None:
         return []
     by_id = {h["id"]: h for h in ws.get("hypotheses") or []}
@@ -130,9 +145,11 @@ def _label(protocol: Protocol | None, key: str) -> str:
 
 
 def _estimand_text(estimand: dict[str, str]) -> str:
+    # the agent often ends a part with its own period; one sentence end each, not two
+    part = {k: str(v).strip().rstrip(".").rstrip() for k, v in estimand.items()}
     return (
-        f"Population: {estimand['population']}. Contrast: {estimand['exposure_contrast']}. "
-        f"Outcome: {estimand['outcome']}. Summary measure: {estimand['summary_measure']}."
+        f"Population: {part['population']}. Contrast: {part['exposure_contrast']}. "
+        f"Outcome: {part['outcome']}. Summary measure: {part['summary_measure']}."
     )
 
 
@@ -203,6 +220,17 @@ def _gap_of(ws: Workspace, h: dict[str, Any]) -> str | None:
     return next((g["id"] for g in chosen_gaps_of(ws) if on(g)), None)
 
 
+def theory_refs(ws: Workspace, card_ids: list[str]) -> list[str]:
+    """The cards the hypothesis rests on that state a theory or mechanism: the theory it was
+    drawn from before any result, which the paper tells apart from a reading after the results."""
+    stated = {
+        raw["card_id"]
+        for raw in ws.get("cards") or []
+        if ((raw.get("theory") or {}).get("quote") or "").strip()
+    }
+    return [c for c in card_ids if c in stated]
+
+
 def _hypothesis(ws: Workspace, h: dict[str, Any], protocol: Protocol | None) -> Hypothesis:
     variables = h["variables"]
     by_researcher = h["origin"] == "user"
@@ -220,6 +248,7 @@ def _hypothesis(ws: Workspace, h: dict[str, Any], protocol: Protocol | None) -> 
         ),
         falsify=Falsify(**h["falsify"]),
         evidence_refs=list(h["card_ids"]),
+        theory_refs=theory_refs(ws, h["card_ids"]),
         quantities=_margin(h),
         gap_id=_gap_of(ws, h),
         claim_type=h["claim_type"],
@@ -302,7 +331,9 @@ def build_evidence(ws: Workspace) -> EvidenceArtifact:
     records = {r["record_id"]: Record.model_validate(r) for r in ws.get("records") or []}
     citing: dict[str, list[str]] = {}
     for h in _selected(ws):
-        for card_id in h["card_ids"]:
+        for card_id in dict.fromkeys(
+            i for step in h["evidence_trail"] for i in step.get("card_ids") or []
+        ):
             citing.setdefault(card_id, []).append(h["id"])
     cards: list[EvidenceCard] = []
     for raw in ws.get("cards") or []:
@@ -328,6 +359,7 @@ def build_evidence(ws: Workspace) -> EvidenceArtifact:
                 abstract=findings.source_of(card, record, ws.get("fulltext")) if record else None,
                 findings=_sentences(quotes.get("effects", [])),
                 data=_sentences([q for name in _DATA_FIELDS for q in quotes.get(name, [])]),
+                theory=_sentences(quotes.get("theory", [])),
                 quotes=quotes,
                 hypothesis_ids=citing.get(card.card_id, []),
             )
@@ -521,8 +553,11 @@ def review_restrictions(ws: Workspace) -> list[str]:
     external = failed_sources(log, rate_limited=True)
     unsent = unsent_sources(log)
     limited = {s: len(external.get(s, [])) - len(unsent.get(s, [])) for s in hits}
+    never = not_searched(log)
     searched = [
-        f"{source} returned {hits[source]} records for {queries[source]} queries"
+        f"{not_searched_line(source, never[source])}: what it holds is missing from the review"
+        if source in never
+        else f"{source} returned {hits[source]} records for {queries[source]} queries"
         + (f", {len(failed[source])} of them failed" if source in failed else "")
         + (
             f" (the source answered HTTP {RATE_LIMIT}, a rate limit, for {limited[source]} "
@@ -559,6 +594,9 @@ def review_restrictions(ws: Workspace) -> list[str]:
         restrictions.append(
             "Named in the protocol but not searched: " + ", ".join(unsearched) + "."
         )
+    restrictions.extend(
+        f"Search cost by cell: {line}." for line in source_cost(ws.get("protocol") or {}, log)
+    )
     if unnamed:
         restrictions.append("Searched but not named in the protocol: " + ", ".join(unnamed) + ".")
     designs = Counter(str(a["design"]) for a in ws.get("appraisals") or [])
@@ -583,7 +621,16 @@ def build_literature_base(ws: Workspace) -> LiteratureBase:
     records = ws.get("records") or []
     screening = ws.get("screening") or []
     included = {s["record_id"] for s in screening if s["include"]}
-    cards = [{**c, "reference_key": c["record_id"]} for c in cards_with_support(ws)]
+    aside = set_aside_cards(ws)
+    # a card whose findings the researcher set aside stays in the base, marked with their note
+    cards = [
+        {
+            **c,
+            "reference_key": c["record_id"],
+            **({"set_aside_by_researcher": aside[c["card_id"]]} if c["card_id"] in aside else {}),
+        }
+        for c in cards_with_support(ws)
+    ]
     cited = [Record.model_validate(r) for r in records if r["record_id"] in included]
     return LiteratureBase(
         id=LITERATURE_BASE_ID,
@@ -628,24 +675,29 @@ def review_method(ws: Workspace) -> ReviewMethod:
         f"{source} did not answer every query ({error}), so what it holds is missing"
         for source, error in sorted(failed.items())
     ]
+    not_done.extend(
+        f"{not_searched_line(source, why)}, so what it holds is missing"
+        for source, why in sorted(not_searched(log).items())
+    )
     if screeners == 1:
         not_done.append(limit_line("one_screener"))
     rounds_run = max((e["round"] for e in log), default=0)
-    if depth == "brief":
-        not_done.append(
-            f"{rounds_run} of {rounds} allowed search rounds ran: the review did not search until "
-            "a round found nothing new"
-        )
+    not_done.append(
+        f"The review ran {rounds_run} search rounds. Its planning reference was {rounds}. "
+        "The relevance of additional evidence to the hypotheses determines whether to continue."
+    )
+    not_done.extend(unextracted_gaps(ws))
     not_done.extend(
         unscreened_lines([NotScreenedReason(n["reason"]) for n in ws.get("not_screened") or []])
     )
     return ReviewMethod(
         depth=depth,  # type: ignore[arg-type]
         screeners=screeners,
-        rounds_allowed=rounds,
+        rounds_allowed=max(rounds, rounds_run),
         rounds_run=rounds_run,
         sources_asked=sorted({e["source"] for e in log}),
         sources_failed=failed,
+        coverage_gaps=thin_cells(ws),
         not_done=not_done,
     )
 
@@ -709,7 +761,13 @@ def _entry(
     """One hypothesis of the set; its prediction, mechanism and confounders are the records in
     force."""
     variables = h["variables"]
-    columns = [*variables["exposure"], *variables["outcome"], *variables["covariates"]]
+    stratifiers = list(variables.get("stratifiers") or [])
+    columns = [
+        *variables["exposure"],
+        *variables["outcome"],
+        *variables["covariates"],
+        *stratifiers,
+    ]
     cited = [c for c in cards if c["card_id"] in h["card_ids"]]
     prediction = ledger.value_of(records, DIRECTION, h["id"], h["prediction"])
     return HypothesisEntry(
@@ -724,6 +782,7 @@ def _entry(
         exposure=list(variables["exposure"]),
         outcome=list(variables["outcome"]),
         covariates=list(variables["covariates"]),
+        stratifiers=stratifiers,
         prediction=prediction,
         constructs=[c["concept"] for c in h["constructs"]],
         construct_fit=[dict(c) for c in h["constructs"]] or None,
@@ -734,7 +793,12 @@ def _entry(
             ws,
             h,
             literature_summary(
-                cited, h["exposure"], h["outcome"], prediction, falling_is_good(ws, h)
+                cited,
+                h["exposure"],
+                h["outcome"],
+                prediction,
+                falling_is_good(ws, h),
+                direction_unclear(ws, h),
             )
             if cited
             else None,
@@ -782,6 +846,7 @@ def _cited_cards(
             "design": c.get("design") or {},
             "population": c.get("population") or {},
             "effects": [{k: e.get(k) for k in kept} for e in c.get("effects") or []],
+            **({"reading_purpose": c["extraction_reason"]} if c.get("extraction_reason") else {}),
         }
         for c in ws.get("cards") or []
         if c["card_id"] in ids
@@ -789,9 +854,9 @@ def _cited_cards(
 
 
 def build_hypothesis_set(ws: Workspace) -> HypothesisSet | None:
-    """The set of ``_handed_over``, its failed checks recorded as gaps; ``None`` with no
+    """The set of ``handed_over``, its failed checks recorded as gaps; ``None`` with no
     hypothesis."""
-    selection = _handed_over(ws)
+    selection = handed_over(ws)
     if selection is None:
         return None
     by_id = {h["id"]: h for h in ws.get("hypotheses") or []}
@@ -802,14 +867,25 @@ def build_hypothesis_set(ws: Workspace) -> HypothesisSet | None:
         _entry(ws, by_id[i], selection["primary"], ws.get("cards") or [], appraisals, records)
         for i in selection["ids"]
     ]
-    return HypothesisSet(
+    question = ws.get(question_pin.OBJECT)
+    if question and question.get("refines") and selection.get("approved_by") == "researcher":
+        question = {**question, "approval_gate_id": selection.get("gate_id")}
+    audit = (ws.get("snapshot") or {}).get("dataset_review")
+    built = HypothesisSet(
         id=HYPOTHESIS_SET_ID,
         version=1,
         pinned={**_pinned(ws), base.id: content_hash(base)},
+        question=ResearchQuestion.model_validate(question) if question else None,
+        dataset_review=DatasetReviewStatus.model_validate(audit) if audit else None,
         hypotheses=entries,
         evidence_cards=_cited_cards(ws, entries, records),
         not_studied=list(selection.get("not_studied") or []),
         research_ideas=[ResearchIdea.model_validate(i) for i in ws.get(ideas.OBJECT) or []],
+        candidate_dispositions=candidates.dispositions(ws),
+        origin_readiness=[
+            *candidates.readiness(ws, selection["ids"]),
+            *([row] if (row := candidates.question_row(ws)) else []),
+        ],
         decisions=records,
         ledger=research_ledger.carry(
             ws,
@@ -817,4 +893,24 @@ def build_hypothesis_set(ws: Workspace) -> HypothesisSet | None:
                 [by_id[i] for i in selection["ids"]], "hypothesis"
             ),
         ),
+    )
+    return built.model_copy(update={"erp_sections": [_foundation(ws, built, base)]})
+
+
+def _foundation(ws: Workspace, held: HypothesisSet, base: LiteratureBase) -> ErpSection:
+    """The section of the result package this stage owns: the whole of what it knew of the field,
+    built on the data intelligence it was given."""
+    upstream = {
+        section_key(s["key"]): s["sha256"]
+        for s in (ws.get("snapshot") or {}).get("erp_sections") or []
+        if s["key"] == DATA_INTELLIGENCE
+    }
+    return ErpSection.build(
+        SCIENTIFIC_FOUNDATION,
+        scientific_foundation_whole(
+            held.model_dump(mode="json"),
+            base.model_dump(mode="json"),
+            getattr(ws.ctx, "language", "en"),
+        ),
+        {**upstream, **ledger_of(held.decisions)},
     )

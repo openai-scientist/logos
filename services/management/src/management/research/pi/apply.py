@@ -400,9 +400,7 @@ async def apply_decision(
             mode = "revise" if caps.revises and stage_run.engine_run_id else "redo"
         # A revision carries the reviewer's own findings the decision names, as a researcher's
         # send-back carries its findings, so the repairing agent reads the exact words.
-        cited = (
-            await _cited_findings(db, app_state, stage_run, result) if mode == "revise" else []
-        )
+        cited = await _cited_findings(db, app_state, stage_run, result) if mode == "revise" else []
         row = await send_back(
             db,
             app_state,

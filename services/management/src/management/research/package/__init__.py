@@ -34,6 +34,7 @@ from management.research.package.manifest import manifest
 from management.research.package.references import references_bib
 from management.research.package.render import to_html, to_markdown
 from management.research.package.report import build
+from management.research.package.tables import package_readme, table_files
 
 __all__ = [
     "BUNDLE",
@@ -51,10 +52,12 @@ __all__ = [
     "exploratory_label_missing",
     "figure_files",
     "manifest",
+    "package_readme",
     "references_bib",
     "report_html",
     "report_md",
     "sha256_of",
+    "table_files",
 ]
 
 TITLE = "Research report"
@@ -68,10 +71,12 @@ def report_md(
     pkg: Mapping[str, Any],
     answers: Answers = (),
     premises: Premises = (),
+    case: Mapping[str, Any] | None = None,
 ) -> str:
     """The report in Markdown, top to bottom, with no model call. Text a model wrote is marked
-    ``Model-written:``; the figures are referenced as the files ``figure_files`` returns."""
-    return to_markdown(build(objects, pkg, answers, premises), TITLE)
+    ``Model-written:``; the figures are referenced as the files ``figure_files`` returns. ``case``
+    is the run's question as the researcher set it: its words, bounds and references."""
+    return to_markdown(build(objects, pkg, answers, premises, case), TITLE)
 
 
 def report_html(
@@ -79,9 +84,10 @@ def report_html(
     pkg: Mapping[str, Any],
     answers: Answers = (),
     premises: Premises = (),
+    case: Mapping[str, Any] | None = None,
 ) -> str:
     """The same report as one page with its figures inline: no script, no external request."""
-    return to_html(build(objects, pkg, answers, premises), TITLE)
+    return to_html(build(objects, pkg, answers, premises, case), TITLE)
 
 
 def figure_files(

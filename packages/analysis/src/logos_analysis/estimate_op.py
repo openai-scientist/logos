@@ -20,7 +20,7 @@ import pandas as pd
 from logos_contract.artifacts import DataCard, IndexedExperiment
 from logos_tables.relations import UNKNOWN_COLUMN, Rows
 from logos_tables.split import EXPLORATION as EXPLORATION_CODE
-from logos_tables.split import split_labels
+from logos_tables.split import LEGACY_COPY_RULE, split_labels
 from pydantic import BaseModel, Field
 
 from logos_analysis.program import prepare, run_program
@@ -41,6 +41,7 @@ class Split(BaseModel):
     fractions: dict[str, float]
     unit_column: str | None = None
     outcomes: list[str] = []
+    copy_rule: str | None = None  # the rule that drew the split; absent: the legacy rule
 
 
 class EstimateArgs(BaseModel):
@@ -78,7 +79,13 @@ def estimate_exploration(frame: pd.DataFrame, args: dict[str, Any]) -> dict[str,
         return {"error": UNKNOWN_COLUMN}
     units = None if unit is None else frame[unit]
     labels = split_labels(
-        len(frame), a.split.seed_sha256, a.split.fractions, units, frame, a.split.outcomes
+        len(frame),
+        a.split.seed_sha256,
+        a.split.fractions,
+        units,
+        frame,
+        a.split.outcomes,
+        a.split.copy_rule or LEGACY_COPY_RULE,
     )
     keep = labels == EXPLORATION_CODE
     n_rows = int(keep.sum())

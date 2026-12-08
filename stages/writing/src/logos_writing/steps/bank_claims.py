@@ -27,7 +27,13 @@ from logos_writing.bank.claims import (
 from logos_writing.bank.data import Bank
 from logos_writing.bank.strength import matrix_for
 from logos_writing.prompts import BANK_CLAIMS, BANK_CLAIMS_CHECK
-from logos_writing.steps.common import ask, bank_frame_of, case_of, ledger_lines
+from logos_writing.steps.common import (
+    ask,
+    bank_frame_of,
+    beside_table_one,
+    case_of,
+    reading_lines,
+)
 
 #: The output of the lock that holds the claims as the bank reads them.
 BANK_CLAIMS_FILE = "BankClaims.json"
@@ -192,6 +198,22 @@ def questions(
     return asked
 
 
+def claims_record(pkg: ExperimentResultPackage) -> dict[str, Any]:
+    """The record a reader of the claims' evidence reads: the plan, the design, the results
+    without their observations and without the cells of Table 1 (its group counts stay), the
+    provenance and the quality of the run."""
+    record = pkg.model_dump(
+        mode="json",
+        include={"protocol", "design", "results", "provenance", "quality"},
+        exclude={"results": {"observations"}},
+    )
+    results = record.get("results") or {}
+    results["descriptives"] = [
+        d for d in results.get("descriptives") or [] if beside_table_one(d["descriptive_id"])
+    ]
+    return record
+
+
 def read_claims(
     ctx: RunContext,
     evidence: Any,
@@ -242,12 +264,8 @@ def read_claims(
             if any(t["id"] in a["options"] for a in asked.values())
         ],
         "designs": [d.model_dump(mode="json") for d in first.designs],
-        "record": pkg.model_dump(
-            mode="json",
-            include={"protocol", "design", "results", "provenance", "quality"},
-            exclude={"results": {"observations"}},
-        ),
-        "ledger": ledger_lines(evidence),
+        "record": claims_record(pkg),
+        "ledger": reading_lines(evidence),
         "case": case_of(ctx).intent.text,
     }
 

@@ -41,6 +41,8 @@ MARKER = 0.123456789
 DESIGN = EXPERIMENT_DESIGN_EXP_PLAN.split(".")[0]
 #: The question gate of the execution stage that the researcher answered with approve.
 APPROVED_GATE = "ask_user-1"
+#: The results the researcher was shown at that gate.
+SHOWN = ("H1-main", "H2-main", "H1-fork")
 
 
 @pytest.fixture
@@ -73,7 +75,8 @@ async def envelope(tmp_path):
                     gate_id=gate_id,
                     action="answer_gate",
                     payload={"option_id": option_id}
-                    | ({"gate_action": gate_action} if gate_action else {}),
+                    | ({"gate_action": gate_action} if gate_action else {})
+                    | {"shown_lock_id": "lock-1", "shown_entry_ids": sorted(SHOWN)},
                     actor=actor,
                     decided_by_user_id=user,
                 )
@@ -224,6 +227,36 @@ async def test_an_unseal_the_user_approves_releases_the_results_and_records_who_
     # nothing showed the value before the approval, and the release does
     assert not any(marker in response.text for response in posted)
     assert marker in released.text
+
+
+async def test_an_approval_covers_only_the_results_that_were_shown(envelope):
+    harness, db, run, stage = envelope
+    shown = (*SHOWN, "H3-main")
+    db.add(
+        StageDecision(
+            stage_run_id=stage.id,
+            gate_id="ask_user-6",
+            action="answer_gate",
+            payload={
+                "option_id": "approve",
+                "gate_action": "execution.unseal",
+                "shown_lock_id": "lock-1",
+                "shown_entry_ids": sorted(shown),
+            },
+            actor="user",
+            decided_by_user_id=run.created_by_user_id,
+        )
+    )
+    await db.commit()
+    async with harness.client() as client:
+        await post_all(client, stage)
+        await post(client, stage, entry("H3-main"))
+        # the researcher saw three results at this gate; the envelope holds a fourth
+        refused = await unseal(client, stage, unseal_body(shown))
+        # positive control: the gate that showed all four releases them
+        released = await unseal(client, stage, unseal_body(shown, approval_gate_id="ask_user-6"))
+    assert refused.status_code == 409 and refused.json()["code"] == "UNSEAL_NOT_APPROVED"
+    assert released.status_code == 200, released.text
 
 
 @pytest.mark.parametrize(

@@ -87,6 +87,8 @@ bind_sentence(
 )
 
 SEARCH_PUBLIC_DATA = ActionType(name="dataset.search_public_data", group=ActionGroup.read_compute)
+PUBLIC_SEARCH_EVENT = "dataset.public_search"
+PUBLIC_IMPORT_EVENT = "dataset.public_import"
 IMPORT_PUBLIC_DATA = ActionType(
     name="dataset.import_public_data", group=ActionGroup.content_judgment
 )
@@ -458,6 +460,12 @@ def _search_public_data(ctx: RunContext, raw: Any) -> dict[str, Any]:
         "error": None,
     }
     note = " ".join(x for x in (NOTES.get(args.reason, ""), args.note.strip()) if x) or None
+    ctx.emit(
+        PUBLIC_SEARCH_EVENT,
+        {"search_id": record["id"], "outcome": "started"},
+        "Searching public repositories for a dataset.",
+        check=False,
+    )
     try:
         found = discover(
             ctx,
@@ -486,7 +494,20 @@ def _search_public_data(ctx: RunContext, raw: Any) -> dict[str, Any]:
     put(ws, "public_data", {**state, "searches": [*state["searches"], record]}, Actor.agent)
     _show(ctx, ws)
     if record["error"]:
+        ctx.emit(
+            PUBLIC_SEARCH_EVENT,
+            {"search_id": record["id"], "outcome": "failed"},
+            "The public dataset search could not finish.",
+            check=False,
+        )
         return {"search": record["id"], "recorded": True, "error_of_search": record["error"]}
+    count = len(found.candidates)
+    ctx.emit(
+        PUBLIC_SEARCH_EVENT,
+        {"search_id": record["id"], "outcome": "completed", "candidate_count": count},
+        f"Found {count} public dataset {'candidate' if count == 1 else 'candidates'}.",
+        check=False,
+    )
     importable = args.reason == "no_dataset"
     nonce = nonce_for(ctx, f"dataset.search_public_data.{record['id']}")
     return accepted(
@@ -816,6 +837,12 @@ def _import_public_dataset(ctx: RunContext, raw: Any) -> dict[str, Any]:
     }
     put(ws, "public_data", {**state, "imported": imported}, Actor.agent)
     (source,) = [s for s in sources_of(ws) if s["id"] == PRIMARY]
+    ctx.emit(
+        PUBLIC_IMPORT_EVENT,
+        {"candidate_id": cid, "search_id": pending["search"], "outcome": "completed"},
+        "Imported the selected public dataset as the primary source.",
+        check=False,
+    )
     return accepted(
         imported=candidate.candidate_id,
         rows=source["rows"],

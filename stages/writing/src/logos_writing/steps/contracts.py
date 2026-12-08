@@ -8,35 +8,47 @@ section (the Conclusion) restates claims the other sections carry."""
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+import re
+from collections.abc import Callable, Iterable
 from typing import Any, Literal
 
-from logos_engine import RunContext, StepResult
+from logos_engine import AskOption, RunContext, StepResult
+from logos_engine.context import OptionFact
 from pydantic import BaseModel, Field
 
-from logos_writing import checkpoints, craft, patterns
+from logos_writing import checkpoints, craft, patterns, scaffold
 from logos_writing.argument_plan import ArgumentPlan
+from logos_writing.bank.mapping import step_choice_problems
 from logos_writing.blueprint import skeleton, skeleton_problems, slots_of
+from logos_writing.cards import theories
 from logos_writing.checkpoints import Option, Row, Scorecard, rows_from, run_checkpoint
 from logos_writing.desk import editor_comments, kept_plan
 from logos_writing.feedback import Feedback
+from logos_writing.limit_weighing import ASIDE_TABLE
 from logos_writing.paper import (
     OutlineSection,
     ParagraphContract,
     SectionContracts,
+    StepChoice,
     contract_problems,
     crowded_cite_problems,
+    main_point_places,
     obligation_brief,
     printable,
+    reading_little,
     reviewed_keys,
+    shared_spans,
+    shared_values,
     source_spans,
     uncrowded,
 )
-from logos_writing.prompts import CONTRACTS, OUTLINE_READ, SYNTHESIS
+from logos_writing.parallel import in_order
+from logos_writing.prompts import CONTRACTS, OUTLINE_READ, PLAN_WORDS, SYNTHESIS
 from logos_writing.steps import bank_writing
 from logos_writing.steps.common import (
     ARGUMENT_PLAN,
     BLUEPRINT,
+    DECISIONS,
     JOURNAL_CONTRACT,
     MANUSCRIPT_TREE,
     MANUSCRIPT_TREE_DRAFT,
@@ -44,12 +56,17 @@ from logos_writing.steps.common import (
     STORY_PLAN,
     ask,
     brief,
+    cards_of,
     case_of,
     erp_snapshot,
     frame_of,
     glossary,
     ledger_lines,
+    out_of_time,
+    reading_lines,
+    research_decision,
     show_draft,
+    side_by_side,
     sources_brief,
     stage_event,
     statements_brief,
@@ -59,6 +76,7 @@ from logos_writing.story import StoryPlan, story_brief
 from logos_writing.synthesis import (
     SYNTHESIS_PLAN,
     SynthesisPlan,
+    annotate,
     attributes_of_study,
     locked_comparisons,
     mixed_stance_plan_problems,
@@ -146,6 +164,38 @@ def recalls(
     ]
 
 
+def sections_named(note: str, section_ids: list[str]) -> set[str]:
+    """The sections a researcher's note names: by one of their paragraphs ("results-3") or by
+    their own name as a word ("the Related work")."""
+    text = note.lower()
+    out = set()
+    for sid in section_ids:
+        by_id = re.escape(sid) + r"(?:-\d+)?"
+        by_name = re.escape(sid.replace("_", " "))
+        if re.search(rf"\b(?:{by_id}|{by_name})\b", text):
+            out.add(sid)
+    return out
+
+
+def dropped_by_mend(before: list[dict], after: list, told: list[str]) -> list[str]:
+    """What a plan sent back to be changed no longer carries though nothing it was told names
+    it: a statement, or a figure or table, of the plan as it was. A mend changes what it was
+    told to and keeps the rest; a plan made anew in its place loses what was right."""
+    said = " ".join(told)
+    was: set[str] = set()
+    for p in before:
+        for s in p.get("sentences", []):
+            was |= set(s.get("statements", []))
+            was |= {k for k in s.get("keys", []) if k.startswith(("fig:", "tab:"))}
+    now = {x for p in after for x in [*p.statements, *p.keys]}
+    return [
+        f"the plan no longer carries {x}, which it carried and nothing you were told names: "
+        "keep it where it was, and change only what you were told to"
+        for x in sorted(was - now)
+        if x not in said
+    ]
+
+
 def story_recalls(section_id: str, frame) -> list[str]:
     """What the story asks a section to restate from elsewhere: the Introduction ends on the
     main point; the Discussion's answer may recall the question it answers; the Conclusion
@@ -230,6 +280,28 @@ FIX_ROUNDS = 2
 #: How many times the whole plan is read and mended before a sentence is written.
 OUTLINE_ROUNDS = 2
 OUTLINE_READ_JSON = "OutlineRead.json"
+#: Each section's choice of the venue's steps that are not obligatory, with its reason.
+STEP_PLAN = "StepPlan.json"
+
+
+class ParagraphWords(BaseModel):
+    paragraph_id: str
+    job: str = Field(description="What the paragraph does, in one sentence")
+    adds: str = Field(
+        description="What the reader knows after this paragraph that the paper has not yet "
+        "said, in one sentence"
+    )
+
+
+class SectionWords(BaseModel):
+    """What each paragraph of a plan code built is for, and the section's choice of the venue's
+    steps."""
+
+    paragraphs: list[ParagraphWords] = Field(min_length=1)
+    steps: list[StepChoice] = Field(
+        default_factory=list,
+        description="With venue_steps: one choice for each step that is not obligatory",
+    )
 
 
 class OutlineFinding(BaseModel):
@@ -308,6 +380,12 @@ class Planner:
             StoryPlan.model_validate(ctx.read_json("outline", STORY_PLAN)), frame.statements
         )
         self.skeletons = {}
+        #: Each section's choice of the venue's steps that are not obligatory, with its reason.
+        self.step_choices: dict[str, list[dict[str, Any]]] = {}
+        #: The scientific decisions of the plan, as a stage records them.
+        self.decisions: list[dict[str, Any]] = []
+        self._limit_order: list[str] | None = None
+        self._alternatives: list[dict[str, Any]] | None = None
         self.done: list[str] = []  # the sections planned so far, in the order planned
         self.outline_read: list[dict] = []  # what the reader of the whole plan found
 
@@ -327,13 +405,32 @@ class Planner:
         restated = recalls(
             plan, self.sections, frame, [x for s in skeleton_of.slots for x in s.statements]
         ) + story_recalls(plan.section_id, frame)
-        prints = printable(plan.section_id, plan.statements, sec["obligations"], frame)
+        prints = printable(
+            plan.section_id, plan.statements, sec["obligations"], frame, reading_little(frame)
+        )
         slotted = {x for s in skeleton_of.slots for x in s.statements}
         mine = {
             k: v
             for k, v in frame.statements.items()
             if k in plan.statements or k in restated or k in slotted
         }
+        venue = (
+            bank_writing.venue_steps_brief(ctx, plan.section_id, plan.moves)
+            if ctx.settings.plan_by_moves
+            else None
+        )
+        order = self.limit_order(plan.statements) if plan.section_id == "limitations" else []
+        weigh = (
+            self.alternatives()
+            if plan.section_id == "discussion" and ctx.settings.discussion_alternatives
+            else []
+        )
+        held = (
+            theories(frame.atoms, cards_of(ctx))
+            if plan.section_id == "discussion" and frame.atoms and ctx.settings.discussion_theories
+            else []
+        )
+        restated = [*restated, *(a["statement"] for a in weigh if a["statement"] not in restated)]
         task = {
             "kind": "contracts",
             "section": {
@@ -354,7 +451,7 @@ class Planner:
                 obligation_brief(frame.obligations[o], frame) for o in sec["obligations"]
             ],
             "exhibits": [e for e in exhibits(frame) if e["key"] in plan.exhibits],
-            "ledger": ledger_lines(frame.evidence),
+            "ledger": ledger_lines(frame.evidence, prints),
             "sources": sources_brief(frame.sources, frame.atoms),
             # The prior studies the paper read: a gap is open among these, and cites them all.
             **({"reviewed": reviewed_keys(frame)} if frame.cards else {}),
@@ -363,10 +460,22 @@ class Planner:
             "sentence_rules": self.contract["sentence_rules"],
             **(
                 {"bank_plan": bank_plan}
-                if (bank_plan := bank_writing.plan_brief(ctx, plan.section_id, plan.moves))
+                if ctx.settings.plan_by_moves
+                and (bank_plan := bank_writing.plan_brief(ctx, plan.section_id, plan.moves))
                 else {}
             ),
             "skeleton": skeleton_of.as_json(),
+            # Statements of the section that rest on one source sentence: only one of them is
+            # planned as evidence, which the planner is told before it plans.
+            **({"shared_sources": shared} if (shared := shared_spans(mine)) else {}),
+            **({"shared_values": values} if (values := shared_values(mine)) else {}),
+            # Where the main point may be carried is a count code checks: the planner is given
+            # it, not left to find it by a plan sent back.
+            **(
+                {"main_point": places}
+                if (places := main_point_places(plan.section_id, frame))
+                else {}
+            ),
             "patterns": {
                 x.name: {
                     "pattern": (pat := pattern_of(plan.section_id, x.name, x.moves, x.pattern)),
@@ -384,6 +493,25 @@ class Planner:
                 if frame.synthesis and plan.section_id == "discussion"
                 else {}
             ),
+            **({"venue_steps": venue} if venue else {}),
+            **({"limit_order": order} if order else {}),
+            **(
+                {"limit_weights": weights}
+                if plan.section_id == "limitations" and (weights := limit_weights(ctx))
+                else {}
+            ),
+            **(
+                {
+                    "aside_table": {
+                        "table": ASIDE_TABLE,
+                        "limits": [e["statement_id"] for e in frame.aside],
+                    }
+                }
+                if plan.section_id == "limitations" and frame.aside
+                else {}
+            ),
+            **({"weigh": weigh} if weigh else {}),
+            **({"theories": held} if held else {}),
             **({"strategy": strategy} if strategy else {}),
             **({"researcher_comments": [note]} if note else {}),
             **({"editor_comments": edited} if (edited := self.editor(plan.section_id)) else {}),
@@ -395,27 +523,55 @@ class Planner:
         }
 
         def check(c, final, plan=plan, sec=sec, restated=restated, sk=skeleton_of):
-            return self.problems(c, plan, sec, restated, sk) + [
-                f"paragraph {p.paragraph_id}: say in adds what the reader knows after it that "
-                "the paper has not yet said"
-                for p in c.paragraphs
-                if not p.adds.strip()
-            ]
+            return (
+                self.problems(c, plan, sec, restated, sk)
+                + (dropped_by_mend(revise[0], c.paragraphs, revise[1]) if revise else [])
+                + (step_choice_problems(venue, c.steps) if venue else [])
+                + [
+                    f"paragraph {p.paragraph_id}: say in adds what the reader knows after it that "
+                    "the paper has not yet said"
+                    for p in c.paragraphs
+                    if not p.adds.strip()
+                ]
+            )
 
-        result, left = ask(
-            ctx,
-            call,
-            role="stage",
-            system=CONTRACTS + (bank_writing.BANK_PLAN if "bank_plan" in task else ""),
-            task=task,
-            schema=SectionContracts,
-            check=check,
-        )
+        # What code can place it places: where the skeleton and the record give the section a
+        # plan that breaks no rule, the planner says only what each paragraph is for. A note, a
+        # plan to revise, another way to plan it or the editor's comments are the model's.
+        built = None
+        if (
+            ctx.settings.plan_from_record
+            and note is None
+            and revise is None
+            and not strategy
+            and not self.editor(plan.section_id)
+        ):
+            built, why = self.from_record(plan, sec, restated, skeleton_of, prints)
+            stage_event(
+                ctx,
+                "plan_source",
+                {"section": plan.section_id, "by": "code" if built else "model", "why": why},
+                summary=f"{plan.section_id}: planned by code"
+                if built
+                else f"{plan.section_id}: planned by the model ({why})",
+            )
+        if built is not None:
+            result, left = self.worded(built, task, call, check)
+        else:
+            result, left = ask(
+                ctx,
+                call,
+                role="stage",
+                system=CONTRACTS + (bank_writing.BANK_PLAN if "bank_plan" in task else ""),
+                task=task,
+                schema=SectionContracts,
+                check=check,
+            )
         # A plan that still breaks a hard rule goes back to the planner with what it breaks, as a
         # section's writing goes back to its writers: it keeps the plan and fixes only that.
         for n in range(1, FIX_ROUNDS + 1):
             hard = [g for g in left if not _authors(g)]
-            if not hard:
+            if not hard or out_of_time(ctx):
                 break
             fixed, still = ask(
                 ctx,
@@ -451,6 +607,8 @@ class Planner:
                 )
             ]
         slot = slots_of(result, skeleton_of)
+        if venue:
+            self.step_choices[plan.section_id] = [c.model_dump(mode="json") for c in result.steps]
         planned = [
             {
                 "section_id": plan.section_id,
@@ -461,6 +619,112 @@ class Planner:
             for p in result.paragraphs
         ]
         return planned, [f"{plan.section_id}: {p}" for p in left]
+
+    def from_record(
+        self, plan: OutlineSection, sec: dict, restated: list[str], sk, prints: set[str] | None
+    ) -> tuple[list[dict] | None, str]:
+        """The section's paragraphs as code plans them from its skeleton and the record, when
+        that plan breaks no rule a plan is held to. None, with why, when code has no plan for
+        the section or its plan breaks a rule: the model plans it."""
+        frame = self.frame
+        made = scaffold.Scaffold(frame, plan, sk, sec["obligations"], prints, restated)
+        built = made.paragraphs()
+        if built is None:
+            return None, made.why or "no part of the section is code's to plan"
+        held = SectionContracts.model_validate(
+            {"paragraphs": [{**p, "job": "-", "adds": "-"} for p in built]}
+        )
+        most = frame.profile.cites_per_bracket
+        held = held.model_copy(update={"paragraphs": uncrowded(held.paragraphs, most, frame)})
+        broken = [g for g in self.problems(held, plan, sec, restated, sk) if not _authors(g)]
+        if broken:
+            return None, f"code's plan breaks {len(broken)} rule(s): {broken[0][:200]}"
+        return [
+            p.model_dump(mode="json", exclude={"job", "adds", "single_sentence"})
+            for p in held.paragraphs
+        ], ""
+
+    def worded(
+        self, built: list[dict], task: dict, call: str, check: Callable[[Any, bool], list[str]]
+    ) -> tuple[SectionContracts, list[str]]:
+        """The plan code built, with what each paragraph is for in the planner's words, and the
+        section's choice of the venue's steps: the model is asked for those alone, and the plan
+        with them is held to every rule of a plan."""
+        ids = [p["paragraph_id"] for p in built]
+        slot = slots_of(
+            SectionContracts.model_validate(
+                {"paragraphs": [{**p, "job": "-", "adds": "-"} for p in built]}
+            ),
+            self.skeletons[task["section"]["section_id"]],
+        )
+
+        def with_words(w: SectionWords) -> SectionContracts:
+            said = {x.paragraph_id: x for x in w.paragraphs}
+            return SectionContracts.model_validate(
+                {
+                    "paragraphs": [
+                        {
+                            **p,
+                            "job": said[p["paragraph_id"]].job if p["paragraph_id"] in said else "",
+                            "adds": said[p["paragraph_id"]].adds
+                            if p["paragraph_id"] in said
+                            else "",
+                        }
+                        for p in built
+                    ],
+                    "steps": [c.model_dump() for c in w.steps],
+                }
+            )
+
+        def held(w: SectionWords, final: bool) -> list[str]:
+            if [x.paragraph_id for x in w.paragraphs] != ids:
+                return [f"say job and adds for exactly these paragraphs, in this order: {ids}"]
+            # What the plan leaves to the authors is in the plan code built: the planner's words
+            # cannot fill it, so it is recorded with the answer and never sent back for it.
+            return [
+                f"paragraph {x.paragraph_id}: say in job what the paragraph does"
+                for x in w.paragraphs
+                if not x.job.strip()
+            ] + [g for g in check(with_words(w), final) if final or not _authors(g)]
+
+        words, left = ask(
+            self.ctx,
+            call,
+            role="stage",
+            system=PLAN_WORDS + (bank_writing.VENUE_STEPS if "venue_steps" in task else ""),
+            task={
+                "kind": "plan_words",
+                **{
+                    k: task[k]
+                    for k in (
+                        "section",
+                        "storyline",
+                        "story",
+                        "contributions",
+                        "statements",
+                        "obligations",
+                        "venue_steps",
+                    )
+                    if k in task
+                },
+                "paragraphs": [
+                    {
+                        "paragraph_id": p["paragraph_id"],
+                        "slot": slot.get(p["paragraph_id"]),
+                        "moves": p["moves"],
+                        "sentences": [
+                            {k: v for k, v in x.items() if k != "spans" and (v or k == "role")}
+                            for x in p["sentences"]
+                        ],
+                    }
+                    for p in built
+                ],
+            },
+            schema=SectionWords,
+            check=held,
+        )
+        contracts = with_words(words)
+        return contracts, left or check(contracts, True)
 
     def recheck(self, section_id: str, paragraphs: list[dict]) -> tuple[list[dict], list[str]]:
         """A section's paragraphs as the researcher edited them, held to the rules the writer's
@@ -487,11 +751,33 @@ class Planner:
         ]
         return planned, [f"{section_id}: {p}" for p in problems]
 
+    def written_free(self, section_id: str) -> bool:
+        """The section is written free: its writer divides its own paragraphs (the Results are
+        planned in every mode, and code writes the record's sections)."""
+        return (
+            self.ctx.settings.section_writing == "free"
+            and section_id != "results"
+            and section_id not in CODE_SECTIONS
+        )
+
     def problems(self, c, plan, sec: dict, restated: list[str], sk) -> list[str]:
         """What a section's paragraphs break, as the checkpoint will score them: the planner is
         told every hard rule P4 holds the plan to, so it can fix them first."""
         frame = self.frame
         slots = slots_of(c, sk)
+        if self.written_free(plan.section_id):
+            # Its writer divides the paragraphs and places the citations: the plan holds what the
+            # section must carry, and the written text is held to the rest by the writer's checks.
+            return contract_problems(
+                c,
+                plan,
+                frame,
+                sec["obligations"],
+                [*restated, *(x for s in sk.slots for x in s.statements)],
+                slots,
+                {m for s in sk.slots for m in s.moves} if sk.slots else None,
+                placement=False,
+            )
         types = {k: v.type for k, v in frame.statements.items()}
         declared = {x.name: x.pattern for x in sk.slots} if sk else {}
         pattern = {
@@ -559,6 +845,13 @@ class Planner:
                     if plan.section_id == "conclusion" and frame.story is not None
                     else None
                 ),
+                # The sentence that bounds a comparison cites its source again; code writes
+                # how far that study is like this one, which no sentence before it says.
+                written={
+                    n
+                    for n, x in enumerate(p.sentences, start=1)
+                    if frame.bounds_comparison(x, p.paragraph_id)
+                },
             )
         ]
         comparisons = {k for k, t in types.items() if t == "comparison"}
@@ -639,6 +932,7 @@ class Planner:
                 # The statements the skeleton places in the section are its own too.
                 [*restated, *(x for s in sk.slots for x in s.statements)],
                 slots,
+                {m for s in sk.slots for m in s.moves} if sk.slots else None,
             )
             + skeleton_problems(c, sk)
             + idle_problems(plan.section_id, c.paragraphs, slots, sk, types)
@@ -703,30 +997,51 @@ class Planner:
     def editor(self, section_id: str) -> list[str]:
         return editor_comments(self.feedback, self.ctx, section_id) if self.feedback else []
 
-    def all(self, note: str | None = None) -> tuple[list[dict], list[str]]:
+    def all(
+        self, note: str | None = None, before: list[dict] | None = None
+    ) -> tuple[list[dict], list[str]]:
+        """Every section's paragraphs. With the researcher's ``note`` on the plan they saw
+        (``before``), the plan is changed, not made anew: a section the note names is planned
+        again from its paragraphs as they were, told the note, and the sections it does not
+        name stand as they were, held to the rules again. A note that names no section is told
+        to each, each planned again from its own paragraphs."""
         out, gaps = [], []
         self.done = []
-        for sec in self.sections:
-            self.ctx.checkpoint()
-            if sec["section_id"] in CODE_SECTIONS:
-                continue  # code writes these from the package: there is nothing to plan
-            kept = kept_plan(self.feedback, self.ctx, sec["section_id"]) if self.feedback else None
-            if kept is not None and note is None:
-                # The editor sent the plan back for other sections: this one stands as it was,
-                # held to the rules again.
-                self.skeletons[sec["section_id"]] = skeleton(
-                    OutlineSection.model_validate(sec), self.frame
-                )
-                planned, left = self.recheck(sec["section_id"], kept)
-                out += planned
-                gaps += left
-                self.done.append(sec["section_id"])
-                self.show(out)
-                continue
-            suffix = "" if note is None else "-note"
-            planned, left = self.section(
-                sec, call=f"contracts-{sec['section_id']}{suffix}", note=note
+        self.ctx.checkpoint()
+        suffix = "" if note is None else "-note"
+        named = (
+            sections_named(note, [s["section_id"] for s in self.sections])
+            if note is not None and before
+            else set()
+        )
+
+        def plan(sec: dict) -> Callable[[], tuple[list[dict], list[str]]]:
+            sid = sec["section_id"]
+            kept = kept_plan(self.feedback, self.ctx, sid) if self.feedback else None
+            was = [p for p in before or [] if p["section_id"] == sid] if note is not None else []
+            if (kept is not None and note is None) or (was and named and sid not in named):
+                # The editor sent the plan back for other sections, or the researcher's note
+                # names other sections: this one stands as it was, held to the rules again.
+                stands = kept if note is None else was
+
+                def again() -> tuple[list[dict], list[str]]:
+                    self.skeletons[sid] = skeleton(OutlineSection.model_validate(sec), self.frame)
+                    return self.recheck(sid, stands)
+
+                return again
+            return lambda: self.section(
+                sec,
+                call=f"contracts-{sid}{suffix}",
+                note=note,
+                revise=(was, [note]) if was else None,
             )
+
+        # Each section is planned from the outline, the story and the record, never from the
+        # plan of another, so the sections are planned at once.
+        todo = [sec for sec in self.sections if sec["section_id"] not in CODE_SECTIONS]
+        for sec, (planned, left) in zip(
+            todo, in_order(self.ctx, [plan(sec) for sec in todo]), strict=True
+        ):
             out += planned
             gaps += left
             self.done.append(sec["section_id"])
@@ -735,12 +1050,221 @@ class Planner:
             out, gaps = self.read_outline(out, gaps)
         return out, gaps
 
+    def alternatives(self) -> list[dict[str, Any]]:
+        """The threats the record shows apply and no analysis checks, which the Discussion weighs
+        as other explanations of its findings beside the record's reading (or which stay among
+        the limitations only, as the researcher chooses in a guided run). Asked once."""
+        if self._alternatives is not None:
+            return self._alternatives
+        from logos_writing.steps.axis import THREAT_TABLE
+        from logos_writing.threat_reading import bearing, stated_in, strongest
+
+        hypotheses = [
+            s.hypothesis_id
+            for s in self.frame.statements.values()
+            if getattr(s, "type", None) == "finding" and getattr(s, "hypothesis_id", None)
+        ]
+        table = (
+            self.ctx.read_json("axis", THREAT_TABLE).get("threats") or []
+            if self.ctx.exists("axis", THREAT_TABLE)
+            else []
+        )
+        found = [
+            {
+                "statement": sid,
+                "threat_id": t["threat"],
+                "threat": t["name"],
+                "mechanism": t["mechanism"],
+                "direction": t.get("direction", ""),
+                "checked_in_part": t.get("checks", []),
+                "bears_on": t.get("bears_on", []),
+                # The finding's other explanation to meet first: the gravest threat on it.
+                "strongest_for": [
+                    h
+                    for h in hypotheses
+                    if (top := strongest(table, h)) is not None and top["threat"] == t["threat"]
+                ],
+            }
+            for t in bearing(table, set(hypotheses))
+            if (sid := stated_in(t)) in self.frame.statements
+        ]
+        self._alternatives = []
+        if not found:
+            return self._alternatives
+        names = ", ".join(a["threat"] for a in found)
+        explain_facts = [
+            OptionFact(
+                name="threats that apply and no check tests fully",
+                value=len(found),
+                ref=", ".join(t["threat_id"] for t in found),
+            ),
+            OptionFact(
+                name="of them tested in part by a check of the record",
+                value=sum(bool(t["checked_in_part"]) for t in found),
+                ref="axis/ThreatTable.json",
+            ),
+        ]
+        decided = research_decision(
+            self.ctx,
+            "D-explain",
+            "The record shows threats no analysis checks. How should the Discussion explain the "
+            "findings?",
+            [
+                AskOption(
+                    id="weigh",
+                    label=f"Weigh {names} as other explanations of the findings, beside the "
+                    "reading the record gives",
+                    description="The Discussion sets each threat beside the record's reading of "
+                    "the finding it bears on, with which way it would move the result",
+                    source_refs=[t["threat_id"] for t in found],
+                    facts=explain_facts,
+                ),
+                AskOption(
+                    id="limits_only",
+                    label=f"State {names} among the limitations only",
+                    description="The Discussion explains the findings by the record's reading "
+                    "alone; the threats are stated only in the Limitations",
+                    source_refs=[t["threat_id"] for t in found],
+                    facts=explain_facts,
+                ),
+            ],
+            "weigh",
+            "a finding another mechanism could produce is explained only when that mechanism is "
+            "weighed against it",
+        )
+        self.decisions.append(decided)
+        if decided["answer"] == "weigh":
+            self._alternatives = found
+        return self._alternatives
+
+    def limit_order(self, statements: list[str]) -> list[str]:
+        """The order the Limitations take their limits in: by how gravely each bears on the
+        claims, as code reads the record (a threat that applies and nothing checks first, then
+        one a check tests only in part; then a claim the producer withholds; then the part of
+        the question the study does not answer; then the rest as planned). Asked once, of the
+        researcher in a guided run; empty when the plan's own order stands."""
+        if self._limit_order is not None:
+            return self._limit_order
+        from logos_writing.steps.axis import THREAT_TABLE
+        from logos_writing.threat_reading import stated_in
+        from logos_writing.threat_reading import unchecked as open_threats
+
+        table = (
+            self.ctx.read_json("axis", THREAT_TABLE).get("threats") or []
+            if self.ctx.exists("axis", THREAT_TABLE)
+            else []
+        )
+        # A limitation that states several threats is as grave as the least checked of them.
+        grave: dict[str, str] = {}
+        for t in open_threats(table):
+            sid = stated_in(t)
+            grave[sid] = "none" if "none" in (grave.get(sid), t["coverage"]) else t["coverage"]
+
+        def rank(sid: str) -> int:
+            if grave.get(sid) == "none":
+                return 0
+            if grave.get(sid) == "partial":
+                return 1
+            if sid.startswith("LIM-claim-"):
+                return 2
+            if sid == "LIM-question-scope":
+                return 3
+            return 4
+
+        limits = [x for x in statements if x.startswith("LIM-")]
+        ranked = sorted(limits, key=lambda x: (rank(x), limits.index(x)))
+        self._limit_order = []
+        if len(limits) < 2 or ranked == limits:
+            return self._limit_order
+        order_facts = [
+            OptionFact(
+                name="limits no check of the record tests",
+                value=sum(rank(x) == 0 for x in limits),
+                ref=", ".join(x for x in limits if rank(x) == 0),
+            ),
+            OptionFact(
+                name="limits tested only in part",
+                value=sum(rank(x) == 1 for x in limits),
+                ref=", ".join(x for x in limits if rank(x) == 1),
+            ),
+            OptionFact(name="limits in all", value=len(limits)),
+        ]
+        decided = research_decision(
+            self.ctx,
+            "D-limits",
+            "In what order should the Limitations take their limits?",
+            [
+                AskOption(
+                    id="by_threat",
+                    label="The gravest first: " + ", ".join(ranked),
+                    description="First the threats no check of the record tests, then those "
+                    "tested only in part, then the claims the record withholds, then the part of "
+                    "the question the study does not answer, then the rest",
+                    source_refs=ranked,
+                    facts=order_facts,
+                ),
+                AskOption(
+                    id="as_planned",
+                    label="As the plan has them: " + ", ".join(limits),
+                    description="The order the outline gave them",
+                    source_refs=limits,
+                    facts=order_facts,
+                ),
+            ],
+            "by_threat",
+            "a limit that bears on the main claim and that no analysis checks is what a reader "
+            "must meet first",
+        )
+        self.decisions.append(decided)
+        if decided["answer"] == "by_threat":
+            self._limit_order = ranked
+        return self._limit_order
+
+    def mend(
+        self, out: list[dict], gaps: list[str], failing: list[dict[str, Any]]
+    ) -> tuple[list[dict], list[str]] | None:
+        """The plan built again where its hard rules fail (``failing``, the scorecard's rows):
+        each section a failing rule names is planned again from its paragraphs, told what fails,
+        and the rest stands as it was. A section is taken again only if that breaks no more
+        rules. None when a failing rule names no section of the plan."""
+        ids = [s["section_id"] for s in self.sections]
+        by_section: dict[str, list[str]] = {}
+        for r in failing:
+            where = str(r.get("locator") or "")
+            sid = where if where in ids else where.split("-", 1)[0]
+            if sid not in ids or sid in CODE_SECTIONS:
+                return None
+            told = f"{r.get('rule')}: {r.get('note')}" if r.get("note") else str(r.get("rule"))
+            by_section.setdefault(sid, []).append(told)
+        self.ctx.checkpoint()
+
+        def again(sid: str, told: list[str]) -> Callable[[], tuple[list[dict], list[str]]]:
+            sec = next(s for s in self.sections if s["section_id"] == sid)
+            before = [p for p in out if p["section_id"] == sid]
+            return lambda: self.section(
+                sec, call=f"contracts-{sid}-mend", revise=(before, list(dict.fromkeys(told)))
+            )
+
+        # Each section is mended from its own paragraphs and what fails in them: at once.
+        mended = side_by_side(self.ctx, [again(sid, told) for sid, told in by_section.items()])
+        for sid, (planned, left) in zip(by_section, mended, strict=True):
+            had = [g for g in gaps if g.startswith(f"{sid}: ") and not _authors(g)]
+            if len([g for g in left if not _authors(g)]) > len(had):
+                continue
+            out = [*[p for p in out if p["section_id"] != sid], *planned]
+            out.sort(key=lambda p: ids.index(p["section_id"]))
+            gaps = [*[g for g in gaps if not g.startswith(f"{sid}: ")], *left]
+        self.show(out)
+        return out, gaps
+
     def read_outline(self, out: list[dict], gaps: list[str]) -> tuple[list[dict], list[str]]:
         """The whole plan read before a sentence is written: a paragraph that adds nothing is
         cheapest to mend here. A section is planned again only if that breaks no more rules."""
         self.outline_read = []
         earlier: list[dict] = []
         for n in range(1, OUTLINE_ROUNDS + 1):
+            if n > 1 and out_of_time(self.ctx):
+                break  # the plan was read once; it is not read again past the stage's time
             self.ctx.checkpoint()
             ids = {p["paragraph_id"] for p in out}
 
@@ -764,7 +1288,15 @@ class Planner:
                 schema=OutlineRead,
                 check=known,
             )
-            found = [f for f in read.findings if f.paragraph_id in ids]
+            sections_of_paragraph = {p["paragraph_id"]: p["section_id"] for p in out}
+            # A section written free is divided by its writer: what the reader of the plan finds
+            # of its paragraphs is the writer's to answer when it writes.
+            found = [
+                f
+                for f in read.findings
+                if f.paragraph_id in ids
+                and not self.written_free(sections_of_paragraph[f.paragraph_id])
+            ]
             if not found:
                 break
             by_section: dict[str, list] = {}
@@ -1168,6 +1700,18 @@ def sentences_card(tree: ManuscriptTree, define: list[str]) -> Scorecard:
     return Scorecard(checkpoint="P5", rows=rows)
 
 
+def indirect_studies(pkg, keys: dict[str, str]) -> list[dict[str, str]]:
+    """The cards of the plan that the record calls indirect studies: each with how far it may be
+    compared, or "level not recorded" when no stage recorded it, which is never comparable."""
+    foundation = pkg.scientific_foundation
+    return [
+        {"card_id": s.card_id, "comparable_as": s.comparable_as or "level not recorded"}
+        for cell in (foundation.pair_evidence if foundation else [])
+        for s in cell.related_studies
+        if s.card_id in keys
+    ]
+
+
 def plan_synthesis(ctx: RunContext, frame) -> tuple[SynthesisPlan | None, list[str]]:
     """With literature cards, one structured call plans how the Discussion compares the
     findings with the cards' studies; code checks each comparison, and one it rejects is left
@@ -1182,6 +1726,11 @@ def plan_synthesis(ctx: RunContext, frame) -> tuple[SynthesisPlan | None, list[s
     ids = {h.hypothesis_id for h in planned}
     # Only the comparisons the argument locked set a prior result beside this study's.
     locked = locked_comparisons(frame.statements, keys)
+
+    def classed(plan: SynthesisPlan) -> SynthesisPlan:
+        # Code, not the model, records whether two results share a measure and a data set.
+        return annotate(plan, frame.atoms, frame.evidence.pkg, frame.bank_metrics)
+
     task = {
         "kind": "synthesis",
         "atoms": [a.as_json() for a in atoms],
@@ -1195,6 +1744,7 @@ def plan_synthesis(ctx: RunContext, frame) -> tuple[SynthesisPlan | None, list[s
             }
             for (card, h), sid in locked.items()
         ],
+        "indirect_studies": indirect_studies(frame.evidence.pkg, keys),
         "hypotheses": [
             {
                 "hypothesis_id": h.hypothesis_id,
@@ -1220,21 +1770,128 @@ def plan_synthesis(ctx: RunContext, frame) -> tuple[SynthesisPlan | None, list[s
         system=SYNTHESIS,
         task=task,
         schema=SynthesisPlan,
-        check=lambda plan, final: plan_problems(plan, atoms, keys, ids, locked),
+        check=lambda plan, final: plan_problems(classed(plan), atoms, keys, ids, locked),
     )
     kept: list = []
-    for c in result.comparisons:
+    for c in classed(result).comparisons:
         c = c.model_copy(update={"statement_id": locked.get((c.card_id, c.hypothesis_id), "")})
         if not plan_problems(SynthesisPlan(comparisons=[*kept, c]), atoms, keys, ids, locked):
             kept.append(c)
     return SynthesisPlan(comparisons=kept), [f"synthesis: {p}" for p in left]
 
 
+def limit_weights(ctx: RunContext) -> list[dict[str, Any]]:
+    """How each limitation the Limitations discuss was weighed at the lock: the claims it could
+    change, which way, how much, and what would resolve it."""
+    from logos_writing.steps.evaluate import LIMIT_PLAN
+
+    if not ctx.exists("evaluate", LIMIT_PLAN):
+        return []
+    plan = ctx.read_json("evaluate", LIMIT_PLAN)
+    keep = ("statement", "changes", "bears_on", "direction", "size", "remedy", "threat")
+    return [
+        {k: w.get(k) for k in keep if w.get(k) not in (None, "", [])}
+        for w in plan.get("weights") or []
+        if w.get("place") != "supplement"
+    ]
+
+
+def stance_decision(ctx: RunContext, synthesis):
+    """How the paper stands against the prior studies it can compare with: as the plan reads
+    each one (agreeing, differing, extending), or setting each beside this study as another
+    perspective, its direction said and no stance taken. The plan is the recommended way; the
+    researcher chooses in a guided run."""
+    from logos_writing.comparability import COMPARED
+
+    if synthesis is None:
+        return synthesis, None
+    compared = [c for c in synthesis.comparisons if c.comparability in COMPARED]
+    if not compared:
+        return synthesis, None
+    way = {"same": "the same direction", "opposite": "the opposite direction"}
+    planned = "; ".join(
+        f"{c.card_id} on {c.hypothesis_id}: {c.relation.replace('_', ' ')}, "
+        f"{way.get(c.direction, 'direction not reported')}"
+        for c in compared
+    )
+    refs = list(
+        dict.fromkeys(
+            x for c in compared for x in (c.card_id, c.hypothesis_id, c.statement_id) if x
+        )
+    )
+    stance_facts = [
+        OptionFact(
+            name="prior studies compared on a comparable measure",
+            value=len(compared),
+            ref="contracts/SynthesisPlan.json",
+        ),
+        OptionFact(
+            name="of them on the same measure, comparable in size",
+            value=sum(c.comparability == "size" for c in compared),
+        ),
+        OptionFact(
+            name="of them in the same direction as this study",
+            value=sum(c.direction == "same" for c in compared),
+        ),
+    ]
+    decided = research_decision(
+        ctx,
+        "D-stance",
+        "How should the paper stand against the prior studies it can compare with?",
+        [
+            AskOption(
+                id="as_planned",
+                label=f"As the plan reads them: {planned}",
+                description="Each prior study is said to agree with, differ from or extend this "
+                "one, as far as the comparability class of its measure allows",
+                source_refs=refs,
+                facts=stance_facts,
+            ),
+            AskOption(
+                id="beside",
+                label="Set each beside this study as another perspective: what it measured and "
+                "found, with no claim that they agree or differ",
+                description="No stance is taken: the Discussion sets each study's measure and "
+                "finding beside this one",
+                source_refs=refs,
+                facts=stance_facts,
+            ),
+        ],
+        "as_planned",
+        "each comparison is on a measure code classed as comparable from the bank's metrics",
+    )
+    if decided["answer"] == "beside":
+        ids = {id(c) for c in compared}
+        synthesis = synthesis.model_copy(
+            update={
+                "comparisons": [
+                    c.model_copy(update={"relation": "perspective", "warrant": "none"})
+                    if id(c) in ids
+                    else c
+                    for c in synthesis.comparisons
+                ]
+            }
+        )
+    return synthesis, decided
+
+
+#: The decisions of the plan in the order their sections come: the stance first.
+DECISION_ORDER = ("D-stance", "D-explain", "D-limits")
+
+
+def _decision_order(d: dict[str, Any]) -> int:
+    stop = d.get("stop")
+    return DECISION_ORDER.index(stop) if stop in DECISION_ORDER else len(DECISION_ORDER)
+
+
 def run(ctx: RunContext, feedback: Feedback) -> StepResult:
     frame = frame_of(ctx)
     synthesis, synthesis_gaps = plan_synthesis(ctx, frame)
+    synthesis, stance = stance_decision(ctx, synthesis)
     frame.synthesis = synthesis
     planner = Planner(ctx, frame, feedback)
+    if stance is not None:
+        planner.decisions.append(stance)
     define = list(glossary(frame.evidence.pkg)["define"])
 
     def with_bank(card: Scorecard, tree: ManuscriptTree) -> Scorecard:
@@ -1244,15 +1901,25 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
         card.rows += bank_writing.plan_rows(ctx, planned)
         return card
 
-    def paragraph_options(note: str | None):
-        out, gaps = planner.all(note)
+    built_last: dict[str, tuple[list[dict], list[str]]] = {}
+
+    def paragraph_options(note: str | None, mended: tuple[list[dict], list[str]] | None = None):
+        before = built_last["plan"][0] if note is not None and "plan" in built_last else None
+        out, gaps = mended if mended is not None else planner.all(note, before)
+        built_last["plan"] = (out, gaps)
         tree = planner.tree(out)
         options = [
             (
                 Option(
                     option_id="built",
                     label="The paragraphs as planned",
-                    strategy="as planned" if note is None else "with your note",
+                    strategy=(
+                        "its failing rules mended"
+                        if mended is not None
+                        else "as planned"
+                        if note is None
+                        else "with your note"
+                    ),
                     scorecard=with_bank(
                         paragraphs_card(tree, gaps, *planner.card_inputs(), short=planner.short()),
                         tree,
@@ -1263,10 +1930,25 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
         ]
         discussion = next((s for s in planner.sections if s["section_id"] == "discussion"), None)
         shown: dict[str, Any] = {}
-        for n, (name, steer) in enumerate(DISCUSSION_STRATEGIES if discussion else ()):
-            planned, left = planner.section(
-                discussion, call=f"contracts-discussion-option-{n + 1}", strategy=steer
-            )
+        # The other Discussions were shown with the plan being mended and none was taken: a
+        # mend builds again only what its failing rules name.
+        # A Discussion written free is not planned other ways: its writer divides it.
+        others = (
+            DISCUSSION_STRATEGIES
+            if discussion and mended is None and not planner.written_free("discussion")
+            else ()
+        )
+        # Each other Discussion is planned from the same outline and record: at once.
+        ways = side_by_side(
+            ctx,
+            [
+                lambda n=n, steer=steer: planner.section(
+                    discussion, call=f"contracts-discussion-option-{n + 1}", strategy=steer
+                )
+                for n, (_, steer) in enumerate(others)
+            ],
+        )
+        for n, ((name, _), (planned, left)) in enumerate(zip(others, ways, strict=True)):
             alt_out = [p for p in out if p["section_id"] != "discussion"] + planned
             alt_out.sort(
                 key=lambda p: [s["section_id"] for s in planner.sections].index(p["section_id"])
@@ -1330,6 +2012,11 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
             {MANUSCRIPT_TREE: ("writing.manuscript_tree/v1", tree.model_dump(mode="json"))},
         )
 
+    def paragraph_mend(failing: list[dict[str, Any]]):
+        plan = built_last.get("plan")
+        mended = planner.mend(*plan, failing) if plan is not None else None
+        return paragraph_options(None, mended) if mended is not None else None
+
     (out, gaps, tree), p4 = run_checkpoint(
         ctx,
         feedback,
@@ -1337,6 +2024,7 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
         "Do these paragraphs, each with its pattern, shape, point and data, make each section?",
         paragraph_options,
         edit=paragraph_edit,
+        mend=paragraph_mend,
     )
 
     def sentence_options(note: str | None):
@@ -1425,10 +2113,28 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
             },
             summary=f"Outline of {len(tree.sections)} sections and {len(nodes)} paragraphs",
         )
+    # The bank's techniques of the steps the plan took, read against the plan and the record:
+    # a section's writer is given only those that apply, each with its ground.
+    from logos_writing.technique_reading import TECHNIQUE_TABLE, read_techniques
+
+    techniques = read_techniques(
+        ask,
+        ctx,
+        bank_writing.technique_items(ctx, out, planner.step_choices),
+        [{k: p.get(k) for k in ("paragraph_id", "section_id", "job", "moves")} for p in out],
+        brief(frame.evidence, case_of(ctx)),
+        frame.evidence.ledger,
+        reading_lines(frame.evidence),
+    )
     return StepResult(
         outputs={
             MANUSCRIPT_TREE: tree.model_dump(mode="json"),
+            TECHNIQUE_TABLE: {"techniques": techniques},
             OUTLINE_READ_JSON: {"rounds": planner.outline_read},
+            STEP_PLAN: {"sections": planner.step_choices},
+            # The sections are planned at once, so their decisions are kept in the order of the
+            # sections that take them, the same on every run.
+            DECISIONS: {"decisions": sorted(planner.decisions, key=_decision_order)},
             **({SYNTHESIS_PLAN: synthesis.model_dump(mode="json")} if synthesis else {}),
             **checkpoints.outputs(ctx, feedback, [p4, p5]),
         },

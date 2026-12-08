@@ -436,9 +436,8 @@ def test_code_bounds_a_comparison_that_agrees_from_what_the_synthesis_plan_recor
     )
     bounds = frame.bounds_of(["kemper2020"])
     assert bounds == (
-        "That study and this one share the data set and metric but differ in population, and "
-        "that study does not report its split procedure, so the two results are compared in "
-        "direction, not in size [@kemper2020]."
+        "That study and this one share the data set and metric but differ in population, so "
+        "the two results are compared in direction, not in size [@kemper2020]."
     )
     plan = SentencePlan(role="qualification", cites=["kemper2020"])
     assert frame.core_of(plan, "discussion-3") == bounds

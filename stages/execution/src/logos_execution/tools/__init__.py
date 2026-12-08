@@ -13,7 +13,7 @@ from logos_execution.tools.analysis import deviate_tool, post_hoc_tool
 from logos_execution.tools.analyze import analyze_tool, run_locked_tool
 from logos_execution.tools.ask import ask_researcher_tool
 from logos_execution.tools.choose import choose_findings_tool
-from logos_execution.tools.describe import describe_tool
+from logos_execution.tools.describe import describe_tool, diagnose_tool
 from logos_execution.tools.finding import record_finding_tool
 from logos_execution.tools.interpret import interpret_tool
 from logos_execution.tools.look import (
@@ -37,7 +37,7 @@ def session_tools(ws: Workspace) -> list[Tool]:
         note_tool(),
     ]
     if tree.explore_round(ws):
-        return [*common, describe_tool(ws), choose_findings_tool(ws)]
+        return [*common, describe_tool(ws), diagnose_tool(ws), choose_findings_tool(ws)]
     return [
         *common,
         run_locked_tool(ws),

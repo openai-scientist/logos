@@ -86,6 +86,25 @@ def test_no_acceptance_is_made_without_the_researchers_approval_and_sentence(
     }
 
 
+def test_a_rejected_claim_is_published_apart_from_the_acceptances(opened):
+    ctx, ws = opened
+    ctx.reply, ctx.said = ("agent", "reject"), SENTENCE
+    accept(ctx, ws)
+    assert handoff.build_bundle(ws).claim_rejections == []  # control: no researcher said it
+    ctx.reply = ("researcher", "reject")
+    accept(ctx, ws, "H2")
+    bundle = handoff.build_bundle(ws)
+    (kept,) = bundle.claim_rejections
+    assert (kept.hypothesis_id, kept.teach_back, kept.by, kept.accepted) == (
+        "H2",
+        SENTENCE,
+        "user",
+        False,
+    )
+    assert bundle.claim_acceptances == []
+    assert len(assembly.open_claims(ws)) == 2
+
+
 def test_a_prior_look_declared_after_the_lock_limits_the_claim_and_keeps_the_plan(opened):
     from logos_analysis.verdict import weak_confirmation
     from logos_contract.handoff_decisions import PRIOR_LOOK, PRIOR_LOOK_SUBJECT
@@ -207,3 +226,20 @@ def test_a_change_to_the_lock_or_the_unseal_needs_the_researchers_approval(
         assert entry["approval"] == ("approved by the researcher" if approved else "not approved")
     if not approved:
         assert "not approved" in done["error"] or "researcher" in done["error"]
+
+
+def test_the_question_prints_each_number_mark_of_the_explanation_and_refuses_one_that_names_none(
+    opened,
+):
+    from logos_execution.tools import acceptance, finding
+    from logos_execution.tools.acceptance import AcceptArgs
+
+    _, ws = opened
+    said = "It rests on {{ref:H1.estimate}} within {{ref:H1.interval}}."
+    asked = acceptance._question(ws, AcceptArgs(hypothesis_id="H1", explanation=said))
+    assert "{{ref:" not in asked
+    filled, unresolved = finding.fill_marks(ws, said)
+    assert unresolved == [] and filled in asked and filled != said
+    # control: a mark that names no number of a result is refused before the question is asked
+    bad = AcceptArgs(hypothesis_id="H1", explanation="It rests on {{ref:H9.estimate}}.")
+    assert "H9.estimate" in (acceptance._precheck(ws, bad) or "")

@@ -1,6 +1,9 @@
 """The default adjustment set of each hypothesis, built by code before the agent starts.
 
-The agent no longer proposes covariates. For each hypothesis code lists the dictionary columns that
+The agent no longer proposes covariates. The covariates the hypothesis stage states, the columns its
+claim is conditional on, start the set of each hypothesis unless the table or a confirmed answer of
+the researcher bars one (``held_out_reason``); the agent keeps or drops each with a reason, and
+nothing is dropped unsaid. For each hypothesis code lists the dictionary columns that
 may adjust and keeps the columns the timeline confirms before the exposure that are not a key, not
 the exposure or outcome of this hypothesis, not a near copy of its outcome, and not flagged as
 recorded in another unit (a ``scale_shift`` or a
@@ -26,6 +29,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from logos_analysis.twin import release_kind
 from logos_engine import RunContext, StepError
 from logos_engine.harness import Actor, Workspace
 
@@ -62,7 +66,7 @@ def _column(ws: Workspace, name: str) -> dict[str, Any]:
     row = variables_of(ws)[name]
     return {
         "name": name,
-        "kind": "numeric" if row.get("type") == "numeric" else "categorical",
+        "kind": release_kind(row),
         "levels": [],
         "missing": list(row.get("missing_values") or []),
     }
@@ -156,20 +160,84 @@ def screen_args(ws: Workspace, exposure: str, candidates: list[str]) -> dict[str
     )
 
 
+def stated_of(ws: Workspace, hypothesis: dict[str, Any]) -> list[str]:
+    """The columns the hypothesis stage stated as the ones its claim is conditional on, as they
+    were handed over: kept in the record of the first screen, because the workspace holds the set
+    chosen from them afterwards."""
+    held = record_of(ws, hypothesis.get("id", "")).get("stated")
+    return list(hypothesis.get("covariates") or []) if held is None else list(held)
+
+
+def held_out_reason(ws: Workspace, hypothesis: dict[str, Any], name: str) -> str | None:
+    """Why code cannot start the adjustment set from the stated covariate ``name``; None when it
+    can. Only what the table or the researcher's confirmed answers settle bars a column here: a
+    column the timeline does not place is not barred, and the agent may still keep or drop it."""
+    row = variables_of(ws).get(name)
+    if row is None:
+        return "it is not a column of the table"
+    ends = {*hypothesis["exposure"], *hypothesis["outcome"]}
+    if name in ends:
+        return "it is the exposure or the outcome of this hypothesis"
+    if row.get("role") == "key":
+        return "it is a key"
+    if name in adjustment.near_copies_of(ws, set(hypothesis["outcome"])):
+        return "it is a near copy of the outcome"
+    if name in adjustment.exposure_copies_of(ws, hypothesis["exposure"]):
+        return "it is a copy of the exposure"
+    if name in flagged_columns(ws):
+        return "it is flagged as recorded in another unit"
+    if (bad := ledger.barred_by_role(ws, hypothesis.get("id", ""), name)) is not None:
+        return bad
+    timeline = timeline_of(ws)
+    if timeline.after_any(name, hypothesis["exposure"]) or any(
+        timeline.precedes(o, name) for o in hypothesis["outcome"]
+    ):
+        return "the timeline places it after the exposure, so it may be a mediator or a collider"
+    return None
+
+
+def _split_stated(
+    ws: Workspace, hypothesis: dict[str, Any]
+) -> tuple[list[str], list[dict[str, str]]]:
+    """The stated covariates that start the set, and each one that cannot with why."""
+    usable, held = [], []
+    for name in stated_of(ws, hypothesis):
+        if (why := held_out_reason(ws, hypothesis, name)) is None:
+            usable.append(name)
+        else:
+            held.append({"column": name, "why": why})
+    return usable, held
+
+
 def _record(
-    ws: Workspace, hypothesis: dict[str, Any], answer: dict[str, Any] | None, failed: str | None
+    ws: Workspace,
+    hypothesis: dict[str, Any],
+    answer: dict[str, Any] | None,
+    failed: str | None,
+    held_out: list[dict[str, str]],
 ) -> dict[str, Any]:
-    """What the screen of one hypothesis found, as the workspace keeps it."""
-    named = list(hypothesis["covariates"])
+    """What the screen of one hypothesis found, as the workspace keeps it. ``stated`` is what the
+    hypothesis stage handed over; ``held_out`` lists each stated column that did not start the set,
+    with why."""
+    named = stated_of(ws, hypothesis)
     record: dict[str, Any] = {
         "exposure": (hypothesis["exposure"] or [""])[0],
         "chosen": [],
         "tested": {},
         "left_out": [],
-        "ignored": named,
+        "stated": named,
+        "held_out": held_out,
         "failed": failed,
     }
     if answer is None:
+        record["held_out"] = [
+            *held_out,
+            *(
+                {"column": n, "why": failed or _UNSEEN}
+                for n in named
+                if n not in {h["column"] for h in held_out}
+            ),
+        ]
         return record
     found = answer["covariate_screen"]
     tested = {t["column"]: t["p_value"] for t in found["tests"]}
@@ -180,7 +248,16 @@ def _record(
     record["left_out"] = [
         {"column": s["column"], "why": SKIPPED[s["reason"]]} for s in found["skipped"]
     ]
-    record["ignored"] = [n for n in named if n not in chosen]
+    why = {item["column"]: item["why"] for item in record["left_out"]}
+    barred = {item["column"] for item in held_out}
+    record["held_out"] = [
+        *held_out,
+        *(
+            {"column": n, "why": why.get(n, "the screen did not test it")}
+            for n in named
+            if n not in chosen and n not in barred
+        ),
+    ]
     return record
 
 
@@ -252,20 +329,28 @@ def _unanswered(
 
 
 def not_before_problems(ws: Workspace, hid: str) -> list[str]:
-    """One line per column the dictionary says is not measured before the exposure of ``hid`` and
-    that is related to the exposure: the estimate is confounded by it if the dictionary is wrong.
-    The default, the labels and the verdicts do not change."""
+    """One line for the columns the dictionary says are not measured before the exposure of
+    ``hid`` and that are related to the exposure: the estimate is confounded by one if the
+    dictionary is wrong. The default, the labels and the verdicts do not change."""
     exposure = record_of(ws, hid).get("exposure") or "the exposure"
     program = mapping(ws, "programs").get(hid) or {}
     dag = mapping(ws, "dags").get(hid) or {}
     adjusted = {*(program.get("covariates") or []), *(dag.get("adjustment_set") or [])}
     # a column the researcher placed before the exposure is adjusted for now: no note says it is not
     names = [n for n in record_of(ws, hid).get("not_before") or [] if n not in adjusted]
+    if not names:
+        return []
+    if len(names) == 1:
+        return [
+            f"{hid}: the timeline does not confirm that {names[0]} came before {exposure}, and "
+            f"{names[0]} is related to {exposure}, so the plan does not adjust for it unless the "
+            "researcher places it. If it did come first, the estimate is confounded by it."
+        ]
     return [
-        f"{hid}: the timeline does not confirm that {name} came before {exposure}, and {name} "
-        f"is related to {exposure}, so the plan does not adjust for it unless the researcher "
-        f"places it. If it did come first, the estimate is confounded by it."
-        for name in names
+        f"{hid}: the timeline does not confirm that these {len(names)} columns came before "
+        f"{exposure}, and each is related to {exposure}: {', '.join(names)}. The plan does not "
+        "adjust for them unless the researcher places them; if one did come first, the estimate "
+        "is confounded by it."
     ]
 
 
@@ -286,7 +371,8 @@ def untested_problems(ws: Workspace, hid: str) -> list[str]:
 
 def apply_defaults(ctx: RunContext, ws: Workspace) -> None:
     """Screen every hypothesis, write the default over its ``covariates`` and keep what was found
-    (and what an agent named that is ignored) under ``default_covariates``."""
+    (and each stated covariate that did not start the set, with why) under
+    ``default_covariates``."""
     hypotheses = list(ws.get("hypotheses") or [])
     calls: dict[str, dict[str, Any]] = {}
     wanted: dict[str, str] = {}
@@ -294,7 +380,8 @@ def apply_defaults(ctx: RunContext, ws: Workspace) -> None:
     for h in hypotheses:
         if len(h["exposure"]) != 1 or len(h["outcome"]) != 1:
             continue
-        candidates = candidates_of(ws, h)
+        usable, _ = _split_stated(ws, h)
+        candidates = list(dict.fromkeys([*candidates_of(ws, h), *usable]))
         if candidates:
             args = screen_args(ws, h["exposure"][0], candidates)
             wanted[h["id"]] = releases.sha256_of(args)
@@ -327,7 +414,7 @@ def apply_defaults(ctx: RunContext, ws: Workspace) -> None:
             # a timeline leaves no column to screen for the default, so only the late screens ran
             why = next(iter(unanswered.values()))
         records[h["id"]] = {
-            **_record(ws, h, answer, why),
+            **_record(ws, h, answer, why, _split_stated(ws, h)[1]),
             "not_before": _related_late(ws, asked_late, answers),
             "not_before_tested": _late_p_values(asked_late, answers),
             "not_before_failed": unanswered,
@@ -342,7 +429,9 @@ def apply_defaults(ctx: RunContext, ws: Workspace) -> None:
         Actor.code,
     )
     named = {
-        v for h in ws.get("hypotheses") for v in (*h["exposure"], *h["outcome"], *h["covariates"])
+        v
+        for h in ws.get("hypotheses")
+        for v in (*h["exposure"], *h["outcome"], *h["covariates"], *h.get("stratifiers", []))
     }
     body = ws.get("snapshot")["dictionary"]
     put(
@@ -428,18 +517,18 @@ def left_out_by_diagram(ws: Workspace, hid: str) -> list[str]:
 
 def question_tag(ws: Workspace, hid: str) -> str:
     """The short note the lock question puts after what the estimate adjusts for: how many
-    candidates code left out and how many names an agent gave that it ignored; nothing when it left
-    out and ignored none. The plan holds the full text (see ``limitation_texts``)."""
+    candidates code left out and how many stated covariates did not start the set; nothing when
+    none. The plan holds the full text (see ``limitation_texts``)."""
     record = record_of(ws, hid)
     if not record:
         return ""
     if record.get("failed"):
         return " (the screen failed)"
-    left, ignored = len(record.get("left_out") or []), len(record.get("ignored") or [])
+    left, ignored = len(record.get("left_out") or []), len(record.get("held_out") or [])
     if not left and not ignored:
         return ""
     parts = ["code chose", *([f"{left} left out"] if left else [])]
-    parts += [f"{ignored} ignored"] if ignored else []
+    parts += [f"{ignored} stated held out"] if ignored else []
     return f" ({', '.join(parts)})"
 
 
@@ -481,10 +570,42 @@ def _placed_by_researcher_only(ws: Workspace, chosen: list[str], exposure: list[
     ]
 
 
+def _stated_lines(ws: Workspace, hid: str, record: dict[str, Any]) -> list[str]:
+    """What became of each covariate the hypothesis stage stated: the ones that started the set and
+    are still in the program, the ones code could not start from (with why), and the ones the agent
+    took out (with the reason it gave for the column, or that it gave none). Nothing is silent."""
+    stated = record.get("stated") or []
+    if not stated:
+        return []
+    held = {item["column"]: item["why"] for item in record.get("held_out") or []}
+    program = (mapping(ws, "programs").get(hid) or {}).get("covariates")
+    roles = ((ws.get(ADJUSTMENT_CHOICES) or {}).get(hid) or {}).get("roles") or {}
+    lines = []
+    for name in stated:
+        if name in held:
+            lines.append(
+                f"The hypothesis stage stated {name} as a covariate; it did not start the set: "
+                f"{held[name]}."
+            )
+        elif program is not None and name not in program:
+            said = ((roles.get(name) or {}).get("reason") or "").strip()
+            lines.append(
+                f"The hypothesis stage stated {name} as a covariate and it started the set; the "
+                "design took it out. "
+                + (f"The reason given: {said}" if said else "No reason was recorded for it.")
+            )
+    kept = [n for n in stated if n not in held and (program is None or n in program)]
+    if kept:
+        lines.append(
+            f"The hypothesis stage stated {', '.join(kept)} as covariates: they started the set."
+        )
+    return lines
+
+
 def limitation_texts(ws: Workspace, hid: str) -> list[str]:
     """What the plan says of the covariates of ``hid``, written by code: the columns code chose and
-    why, the candidates left out and why, what an agent named that was ignored, and what the
-    diagram adds beyond the default."""
+    why, the candidates left out and why, what became of each covariate the hypothesis stage
+    stated, and what the diagram adds beyond the default."""
     record = record_of(ws, hid)
     hypothesis = hypothesis_of(ws, hid)
     if not record or hypothesis is None:
@@ -497,15 +618,15 @@ def limitation_texts(ws: Workspace, hid: str) -> list[str]:
             f"Code could not screen the columns related to {exposure} ({record['failed']}), so "
             "the plan has no default covariates for this hypothesis."
         )
-    elif chosen:
+    elif by_code := [c for c in chosen if c not in (record.get("stated") or [])]:
         lines.append(
-            f"Code chose the covariates {', '.join(chosen)}: each is placed before {exposure} (or "
+            f"Code chose the covariates {', '.join(by_code)}: each is placed before {exposure} (or "
             "is called a common cause by the researcher) and is not a key or a near copy of the "
             f"outcome. Neither the relation with {exposure} nor the relation with the outcome "
             "picked a column."
         )
         lines += _placed_by_researcher_only(ws, chosen, hypothesis["exposure"])
-    else:
+    elif not chosen:
         lines.append(
             f"Code found no column placed before {exposure} that the table can use, so the plan "
             "has no default covariates."
@@ -558,11 +679,7 @@ def limitation_texts(ws: Workspace, hid: str) -> list[str]:
                 else f" The timeline places each before {exposure}."
             )
         )
-    if record.get("ignored"):
-        lines.append(
-            f"The hypothesis stage named {', '.join(record['ignored'])} as covariates; the design "
-            "stage ignores covariates an agent names and uses only the default."
-        )
+    lines += _stated_lines(ws, hid, record)
     if dropped := left_out_by_diagram(ws, hid):
         lines.append(
             f"The diagram leaves {', '.join(dropped)} out of the adjustment set: each is a default "

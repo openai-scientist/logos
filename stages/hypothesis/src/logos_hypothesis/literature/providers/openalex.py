@@ -40,6 +40,9 @@ _SELECT = (
 
 class OpenAlexProvider:
     name = "openalex"
+    #: Requests in flight at once. OpenAlex documents 10 requests a second and no limit on
+    #: concurrent ones; the spacer keeps the rate under half of that.
+    concurrency = 4
     LOOKUP_BATCH = LOOKUP_BATCH
 
     def __init__(
@@ -120,6 +123,22 @@ class OpenAlexProvider:
             filters.append(f"to_publication_date:{published_before.isoformat()}")
         if filters:
             params["filter"] = ",".join(filters)
+        return self._parse_results(await self._get(BASE_URL, params))
+
+    async def related(self, doi: str, direction: str, limit: int) -> list[Paper]:
+        """The works this work cites (``references``) or the works that cite it (``cited_by``),
+        most cited first. The DOI is resolved to the OpenAlex id first; an unknown DOI gives
+        none."""
+        work = await self._get(f"{BASE_URL}/doi:{quote(doi, safe='')}", {"select": "id"})
+        found = str(work.get("id") or "").rsplit("/", 1)[-1] if isinstance(work, dict) else ""
+        if not found:
+            return []
+        params = {
+            "filter": (f"cited_by:{found}" if direction == "references" else f"cites:{found}"),
+            "per_page": str(min(limit, MAX_PER_REQUEST)),
+            "sort": "cited_by_count:desc",
+            "select": _SELECT,
+        }
         return self._parse_results(await self._get(BASE_URL, params))
 
     async def lookup(self, doi: str) -> list[Paper]:

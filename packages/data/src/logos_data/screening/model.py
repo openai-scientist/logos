@@ -29,6 +29,7 @@ MAJOR: Severity = "major"
 MINOR: Severity = "minor"
 TOO_FEW_ROWS = "too_few_rows"
 NO_EXPLORATION_ROWS = "no_exploration_rows"  # the split leaves no row for a check to read
+NO_OUTCOME = "no_outcome_named"  # a check that relates columns to an outcome has none to read
 NOT_READ = "not_read"  # a column the check is not given the values of, or cannot read
 CHECK_FAILED = "check_failed"  # the check raised; its message may quote a cell, so it stays here
 NOT_FINITE = "not_finite"  # the number a finding rests on is not a finite number

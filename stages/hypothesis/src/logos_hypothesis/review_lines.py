@@ -24,6 +24,8 @@ from logos_hypothesis.evidence.search import (
     build_prisma,
     coverage_line,
     failed_sources,
+    not_searched,
+    not_searched_line,
     source_causes,
     unsent_sources,
 )
@@ -66,17 +68,22 @@ def _source_lines(log: list[dict[str, Any]]) -> list[str]:
     mistaken for a source with nothing to say."""
     unsent = unsent_sources(log)
     causes = source_causes(log)
+    never = not_searched(log)
     failed = []
     for source, queries in sorted(failed_sources(log).items()):
         sent = len(queries) - len(unsent.get(source, []))
         failed.append((source, len(queries), sent, len(unsent.get(source, [])), causes[source]))
+    lines = [
+        f"{not_searched_line(source, why)}; what it holds is missing from the review."
+        for source, why in sorted(never.items())
+    ]
     if not failed:
-        return []
+        return lines
     # one line for every failed source, each with its first real cause, not the breaker's last error
     cases = "; ".join(
         f"{s} ({n} queries: {a} asked, {u} not sent): {c}" for s, n, a, u, c in failed
     )
-    return [f"Failed sources: {cases}."]
+    return [*lines, f"Failed sources: {cases}."]
 
 
 _COVERAGE = re.compile(

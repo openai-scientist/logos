@@ -118,5 +118,8 @@ def test_little_statistic_keeps_the_values_it_had_before_its_index_grids_were_bu
     x = rng.normal(size=(400, 6))
     x[rng.random((400, 6)) < 0.15] = np.nan
     statistic, df, p, patterns = little_statistic(x)
-    # the numbers the code gave before the grids were cached: the output is bit for bit the same
-    assert (statistic, df, p, patterns) == (115.11299724831592, 120, 0.6089731650463178, 33)
+    # the numbers the code gave before the grids were cached; the floats may differ in the last bit
+    # between BLAS builds (seen on Apple Silicon), so they are compared to 1e-12
+    assert (df, patterns) == (120, 33)
+    assert statistic == pytest.approx(115.11299724831592, rel=1e-12)
+    assert p == pytest.approx(0.6089731650463178, rel=1e-12)

@@ -18,6 +18,11 @@ _CLUSTERED = (
     "intervals may be too narrow, and a column that varies within a unit is not modelled as a "
     "change over time; keep one row per unit or read those results with care"
 )
+#: The note when no column has the units a cluster-robust error needs: no analysis clusters.
+_UNCLUSTERED = (
+    "no column has enough units for a cluster-robust error, so every method treats the rows as "
+    "independent and its intervals may be too narrow; read those results with care"
+)
 _DECLARED_REPEATS = (
     "the source is {}: rows of one unit are not independent; when the table has an id column "
     "that repeats, " + _CLUSTERED
@@ -44,13 +49,28 @@ _STATED = ("measurement", "design", "sampling", "represents")
 def _repeat_reason(repeated: Mapping[str, Any]) -> str:
     """The note on rows that repeat a unit. It names the number of units and not the filled rows
     of the column: those are the card's counts again, which it may withhold."""
-    named = "; ".join(f"{u['column']} ({u['n_units']} units)" for u in repeated["units"])
-    shape = (
-        "with a time column, so the table looks longitudinal"
-        if repeated.get("time_columns")
-        else "so the table is in long or panel format"
-    )
-    return f"rows repeat one unit: {named}, {shape}; {_CLUSTERED}"
+    units = repeated["units"]
+    if all(u.get("found") for u in units):
+        # a column found from the data, not named like an id: its rows are different units that
+        # share its value, as people of one year share that year's figures, not one unit again
+        # commas, not semicolons: a semicolon already parts the clauses of this reason
+        named = ", ".join(f"{u['column']} ({u['n_units']} groups)" for u in units)
+        lead = (
+            f"rows fall into groups by {named}: the rows of one group share those values and may "
+            "not be independent"
+        )
+    else:
+        named = "; ".join(f"{u['column']} ({u['n_units']} units)" for u in units)
+        shape = (
+            "with a time column, so the table looks longitudinal"
+            if repeated.get("time_columns")
+            else "so the table is in long or panel format"
+        )
+        lead = f"rows repeat one unit: {named}, {shape}"
+    # the analyses cluster only by the column with enough units (``analysis_unit``); a caller that
+    # does not say which keeps the note on clustering
+    clustered = repeated.get("cluster", True)
+    return f"{lead}; {_CLUSTERED if clustered else _UNCLUSTERED}"
 
 
 _SHOWN = 4  # pairs or columns named in one reason
@@ -110,10 +130,12 @@ def limit_records(
     attributes: Mapping[str, Any],
     pairs: Sequence[Any] = (),
     arms: Sequence[int] | None = None,
+    plan_requirements: Sequence[Mapping[str, Any]] = (),
 ) -> list[DataLimit]:
     """The limits a later record can settle, from the rules that fired (``rules`` and ``reasons``
-    run in step) and the pairs whose positivity waits for the covariates of a plan. The other
-    limits stay text in ``table_limits``."""
+    run in step) and the pairs whose positivity waits for the covariates of a plan. A requirement
+    recorded on a column of the question is settled by the programs that place its levels. The
+    other limits stay text in ``table_limits``."""
     found: list[DataLimit] = []
     for rule, text in zip(rules, reasons, strict=True):
         if rule == "self_report":
@@ -136,6 +158,20 @@ def limit_records(
                     text=text,
                     settled_by="split.allocation",
                     arms=None if arms is None else [int(a) for a in arms],
+                )
+            )
+        elif rule == "plan_requirement":
+            question_columns = {r.get("column") for r in question_map} - {None}
+            columns = sorted(
+                {str(c) for p in plan_requirements if (c := p.get("column")) in question_columns}
+            )
+            found.append(
+                DataLimit(
+                    rule=rule,
+                    kind="plan_requirement",
+                    subject=",".join(columns),
+                    text=text,
+                    settled_by="plan.programs",
                 )
             )
     found += [
@@ -393,9 +429,18 @@ def fitness(
     )
     if needing:
         rules.append("plan_requirement")
+        # the requirement itself, so the limit says what the plan must do, not only where
+        said = sorted(
+            {
+                str(p["what"]).strip().rstrip(".")
+                for p in plan_requirements
+                if p.get("column") in needing and str(p.get("what") or "").strip()
+            }
+        )
         reasons.append(
-            f"{'a question column needs' if len(needing) == 1 else 'question columns need'} a "
-            f"plan requirement: {', '.join(needing)}"
+            "the analysis plan must follow "
+            f"{'a requirement' if len(needing) == 1 else 'requirements'} recorded on "
+            f"{', '.join(needing)}" + (f": {'; '.join(said)}" if said else "")
         )
     lowering = [rule for rule in rules if rule not in _STATED_ONLY]
     # the smallest difference the confirming rows detect is the number a reader needs first, so it

@@ -23,10 +23,11 @@ from logos_engine import RunContext, StepResult
 from logos_engine.decisions import of_workspace
 from logos_engine.harness import Actor, Workspace
 
-from logos_execution import explore, handoff, names, prelude, story, tree
+from logos_execution import explore, handoff, live_events, names, prelude, story, tree
 from logos_execution.report import result_package
-from logos_execution.tools.acceptance import open_hypotheses
-from logos_execution.workspace import mapping, put, sealed
+from logos_execution.tools.acceptance import REJECTED, open_hypotheses
+from logos_execution.tools.unseal import UNSEAL_DECLINED
+from logos_execution.workspace import listing, mapping, put, sealed
 
 logger = logging.getLogger(__name__)
 
@@ -105,10 +106,17 @@ def open_claims(ws: Workspace) -> list[str]:
     code computed them, and the package says the claim is still open."""
     if sealed(ws) or ws.get("blind_end") or tree.explore_round(ws) or ws.get("verdicts") is None:
         return []
-    return [
-        f"the final claim of {hid} is not accepted by the researcher; it stays open"
-        for hid in open_hypotheses(ws)
-    ]
+    rejected = {r["hypothesis_id"]: r["teach_back"] for r in listing(ws, REJECTED)}
+    found = []
+    for hid in open_hypotheses(ws):
+        if hid not in rejected:
+            said = "is not accepted by the researcher; it stays open"
+            found.append(f"the final claim of {hid} {said}")
+            continue
+        words = " ".join(rejected[hid].split())
+        said = f' and wrote: "{words}"' if words else ""
+        found.append(f"the researcher rejected the final claim of {hid}{said}; it stays open")
+    return found
 
 
 def kept_blocking_points(records: list[Decision]) -> list[StatedLimit]:
@@ -139,9 +147,20 @@ def assemble(ctx: RunContext, ws: Workspace, end: SessionEnd) -> StepResult:
         for gap in gaps
     ]
     limits += kept_blocking_points(of_workspace(ws))
+    if sealed(ws) and (words := ws.get(UNSEAL_DECLINED)):
+        limits.append(
+            StatedLimit(
+                stage=names.ENGINE_KEY,
+                item="unseal",
+                label="opening the results",
+                reason=f'the researcher did not open the results and said: "{words}"',
+            )
+        )
     ctx.write(STATED_LIMITS_FILE, [x.model_dump(mode="json") for x in limits])
     name, _, build = PRIMARY
-    ctx.write(name, _body(build(ws)))
+    body = _body(build(ws))
+    ctx.write(name, body)
+    live_events.after_output(ws, name, body)
     for out_name, _, build in OUTPUTS:
         try:
             built = build(ws)
@@ -150,7 +169,9 @@ def assemble(ctx: RunContext, ws: Workspace, end: SessionEnd) -> StepResult:
             gaps.append(f"{out_name} was not made ({type(error).__name__}: {error})")
             continue
         if built is not None:
-            ctx.write(out_name, _body(built))
+            body = _body(built)
+            ctx.write(out_name, body)
+            live_events.after_output(ws, out_name, body)
     if not tree.explore_round(ws) or not mapping(ws, "finding_choice").get("chosen"):
         # the package is built last: it lists the files written before it and points at the trace.
         # An explore round whose researcher chose findings hands over none: the round that tests

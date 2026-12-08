@@ -1,5 +1,6 @@
 """The published artifacts built from a small review workspace."""
 
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -16,8 +17,15 @@ from logos_engine.context import Answer
 from logos_engine.harness import Actor, Workspace, bound_workspace
 from pydantic import ValidationError
 
-from logos_hypothesis import gaps, ledger
-from logos_hypothesis.evidence.evidence_map import build_map
+from logos_hypothesis import gaps, ledger, question_pin
+from logos_hypothesis.evidence.evidence_map import (
+    BuildMapArgs,
+    OutcomeSide,
+    _build_map_tool,
+    build_map,
+    check_map,
+    keep_partial_map,
+)
 from logos_hypothesis.evidence.models import (
     Appraisal,
     Card,
@@ -40,7 +48,18 @@ from logos_hypothesis.handoff import (
     build_hypothesis_set,
     build_literature_base,
 )
-from logos_hypothesis.hypotheses import ProposeArgs, SupportArgs, _judge_support, record_hypothesis
+from logos_hypothesis.hypotheses import (
+    ProposeArgs,
+    SelectArgs,
+    SupportArgs,
+    _judge_support,
+    _select_set,
+    _unstated_conditioning,
+    approve_handed_set,
+    check_selected_set,
+    record_hypothesis,
+)
+from logos_hypothesis.settings import HypothesisSettings
 
 _ADDED = Answer(option_id="add", label="add", text="", by="researcher", gate_id="added")
 _SELECTION = Answer(
@@ -438,11 +457,18 @@ def test_a_reference_keeps_what_its_source_gave_and_its_card_points_to_it():
 # -- hypothesis_set.json --------------------------------------------------------------------------
 
 
-def test_the_set_is_built_from_a_valid_selection_and_validates():
-    ws = selected(with_hypotheses(workspace()), ["H1", "H2"], "H2")
+@pytest.mark.parametrize(
+    "audit",
+    [None, {"review_complete": False, "gaps": {"the Data Auditor": "temporary outage"}}],
+)
+def test_the_set_is_built_from_a_valid_selection_and_validates(audit):
+    snapshot = {**SNAPSHOT, "dataset_review": audit} if audit else SNAPSHOT
+    ws = selected(with_hypotheses(workspace(snapshot)), ["H1", "H2"], "H2")
     result = build_hypothesis_set(ws)
     assert result is not None
-    HypothesisSet.model_validate(result.model_dump(mode="json"))
+    body = result.model_dump(mode="json")
+    HypothesisSet.model_validate(body)
+    assert body.get("dataset_review") == audit
     first, other = result.hypotheses
     assert (first.primary, other.primary) == (False, True)
     assert first.claim_key == "remote|satisfaction|>0"
@@ -475,7 +501,7 @@ def test_the_set_is_built_from_a_valid_selection_and_validates():
     assert result.evidence_cards[0]["population"]["value"] == "developers"
     assert result.evidence_cards[0]["effects"][0]["quote"] == "were related"
     base = build_literature_base(ws)
-    assert result.pinned == {"snap": content_hash(DatasetSnapshot.model_validate(SNAPSHOT)),
+    assert result.pinned == {"snap": content_hash(DatasetSnapshot.model_validate(snapshot)),
                              base.id: content_hash(base)}  # fmt: skip
     # a common cause that only the researcher's record names still reaches the hand-off
     assert [c["name"] for c in first.confounders] == ["age"]
@@ -491,6 +517,91 @@ def test_the_set_is_built_from_a_valid_selection_and_validates():
     assert refused is None
     reached = build_hypothesis_set(ws).hypotheses[0].confounders
     assert [(c["name"], c["by"]) for c in reached] == [("age", "agent"), ("Tenure", "researcher")]
+
+
+@pytest.mark.parametrize("refinement", [False, True])
+def test_a_changed_question_reopens_the_existing_selection(refinement):
+    ws = selected(with_hypotheses(workspace()), ["H1", "H2"], "H2")
+    leads = [
+        {
+            "id": "lead:JobSat:Age",
+            "target": "JobSat",
+            "column": "Age",
+            "p_value": 0.01,
+            "noise_bar": 0.02,
+            "n": 80,
+            "candidates": 6,
+        },
+        {
+            "id": "lead:JobSat:Tenure",
+            "target": "JobSat",
+            "column": "Tenure",
+            "p_value": 0.02,
+            "noise_bar": 0.02,
+            "n": 80,
+            "candidates": 6,
+        },
+    ]
+    ws.put("snapshot", {**SNAPSHOT, "leads": leads}, Actor.code)
+    original = "I am using our table to understand what drives satisfaction at work."
+    if refinement:
+        ws.put("entry", {"problem": original, "problem_by": "researcher"}, Actor.code)
+    ws.put(
+        question_pin.OBJECT,
+        {"text": "How does working remotely relate to satisfaction?", "proposed_by": "agent"},
+        Actor.agent,
+    )
+    approve_handed_set(ws, "first")
+    assert check_selected_set(ws).ok
+    changed = question_pin.PinQuestionArgs(
+        question="How does age relate to job satisfaction?",
+        refs=["lead:JobSat:Age", "lead:JobSat:Tenure"],
+        reason="The survey reports age and satisfaction in the same population.",
+    )
+    with bound_workspace(ws):
+        assert "error" in question_pin._pin(
+            None, changed.model_copy(update={"question": " Why is BMI? "})
+        )
+        assert check_selected_set(ws).ok
+        # a call put to the researcher under the first question, answered after the pin changed
+        waiting = SelectArgs(ids=["H1", "H2"], primary="H2")
+        reply = question_pin._pin(None, changed)
+        assert "error" in _select_set(None, waiting)
+    assert reply["ok"]
+    assert not check_selected_set(ws).ok
+    if refinement:
+        assert build_hypothesis_set(ws).question.approval_gate_id is None
+    with bound_workspace(ws):
+        assert "error" not in _select_set(None, SelectArgs(ids=["H1", "H2"], primary="H2"))
+    ws.put("selected_set", None, Actor.code)
+    approve_handed_set(ws, "second")
+    assert check_selected_set(ws).ok
+    with bound_workspace(ws):  # the same sources in another order are the same question
+        question_pin._pin(None, changed.model_copy(update={"refs": list(reversed(changed.refs))}))
+    assert check_selected_set(ws).ok
+    result = build_hypothesis_set(ws)
+    assert result is not None and result.question is not None
+    assert result.question.text == changed.question
+    assert result.question.refs == changed.refs
+    if refinement:
+        assert result.question.refines == original
+        assert result.question.reason == changed.reason
+        assert result.question.approval_gate_id == "second"
+
+
+def test_a_map_kept_after_a_cut_is_open_until_the_outcome_sides_are_given():
+    ws = workspace()
+    ws.put("evidence_map", None, Actor.code)
+    keep_partial_map(ws)
+    assert ws.get("evidence_map") is not None
+    assert not check_map(ws).ok
+    sides = [OutcomeSide(outcome="satisfaction", good="up"), OutcomeSide(outcome="pay", good="up")]
+    with bound_workspace(ws):  # the positive control: a build that carries the sides is met
+        built = _build_map_tool(
+            SimpleNamespace(settings=HypothesisSettings()), BuildMapArgs(outcome_sides=sides)
+        )
+    assert "error" not in built
+    assert check_map(ws).ok
 
 
 def _agreeing_mismatched() -> Workspace:
@@ -535,6 +646,143 @@ def test_prior_support_is_set_only_by_a_judgement_that_cites_stored_cards():
     assert entry.prior_support.cited_card_ids == ["card-p-1"]
 
 
+def test_a_hypothesis_with_only_related_cards_can_cite_them_as_prior_support():
+    ws = _agreeing_mismatched()
+    held = ws.get("evidence_map")
+    for cell in held["cells"]:
+        if cell["card_ids"]:
+            cell.update(card_ids=[], study_count=0, related_card_ids=["card-p-1"], pairs=[])
+    ws.put("evidence_map", held, Actor.code)
+    with bound_workspace(ws):
+        said = _judge_support(None, SupportArgs(
+            hypothesis_id="H1", judgement="mixed", reason="a neighbouring construct only",
+            card_ids=["card-p-1"]))  # fmt: skip
+    assert "error" not in said
+    support = _entry(ws).prior_support
+    assert (support.facts.studies, support.facts.related_card_ids) == (0, ["card-p-1"])
+    assert support.cited_card_ids == ["card-p-1"]
+    # a cell with no study has none that disagree, so it is not called contested
+    assert _entry(ws).map_label == MapLabel.no_prior
+
+
+@pytest.mark.parametrize(
+    ("judgement", "label"), [("unsupported", MapLabel.contested), ("mixed", MapLabel.contested)]
+)
+def test_a_judgement_cites_cards_of_the_cell_when_the_hypothesis_pair_holds_none(judgement, label):
+    ws = _agreeing_mismatched()
+    held = ws.get("evidence_map")
+    for cell in held["cells"]:
+        if cell["card_ids"]:  # the cell holds the card, its column pair for this claim holds none
+            cell["pairs"] = [
+                {"exposure_column": "RemoteWork", "outcome_column": "JobSat", "study_count": 0}
+            ]
+    ws.put("evidence_map", held, Actor.code)
+    with bound_workspace(ws):
+        said = _judge_support(None, SupportArgs(
+            hypothesis_id="H1", judgement=judgement, reason="the cell studies bear on this claim",
+            card_ids=["card-p-1"]))  # fmt: skip
+        none_found = _judge_support(
+            None,
+            SupportArgs(
+                hypothesis_id="H1", judgement="supported", reason="no study found for the claim"
+            ),
+        )
+    assert "error" not in said and said["prior_study"] == "cited"
+    assert none_found["prior_study"] == "none found" and "error" not in none_found
+    support = _entry(ws).prior_support
+    assert support.judgement is None and support.cited_card_ids == []
+    assert _entry(ws).map_label == MapLabel.no_prior
+    with bound_workspace(ws):
+        _judge_support(None, SupportArgs(
+            hypothesis_id="H1", judgement=judgement, reason="the cell studies bear on this claim",
+            card_ids=["card-p-1"]))  # fmt: skip
+    assert (_entry(ws).prior_support.judgement, _entry(ws).map_label) == (judgement, label)
+
+
+def test_the_hand_off_carries_the_covariates_the_claim_states_and_a_named_column_left_out_is_told():
+    ws = workspace()
+    stated = args(statement="Remote work goes with satisfaction within Age groups.")
+    assert record_hypothesis(ws, stated)["id"] == "H1"
+    assert build_hypothesis_set(selected(ws, ["H1"], "H1")).hypotheses[0].covariates == ["Age"]
+    left_out = args(
+        statement="Remote work goes with satisfaction within Age groups.",
+        variables={"exposure": ["RemoteWork"], "outcome": ["JobSat"], "covariates": []},
+    )
+    assert _unstated_conditioning(ws, left_out)  # the sentence names Age, the fields do not
+    assert _unstated_conditioning(ws, stated) == ""  # positive control: the field holds it
+
+    separate = workspace(
+        {**SNAPSHOT, "dictionary": [*SNAPSHOT["dictionary"], {"column": "OrgSize"}]}
+    )
+    stratified = args(
+        statement="The relationship of remote work and satisfaction varies across OrgSize.",
+        variables={
+            "exposure": ["RemoteWork"],
+            "outcome": ["JobSat"],
+            "covariates": ["Age"],
+            "stratifiers": ["OrgSize"],
+        },
+    )
+    made = record_hypothesis(separate, stratified)
+    assert made.get("id") == "H1", made
+    entry = build_hypothesis_set(selected(separate, ["H1"], "H1")).hypotheses[0]
+    assert entry.model_dump()["stratifiers"] == ["OrgSize"]
+    assert entry.covariates == ["Age"]
+
+
+def test_a_round_says_per_hypothesis_which_cards_it_added_and_nothing_when_it_added_none():
+    from logos_hypothesis.evidence.round_synthesis import round_synthesis
+
+    ws = workspace()
+    cards = ws.get("cards")
+    ws.put("evidence_map", None, Actor.code)
+    ws.put("cards", cards[:1], Actor.code)
+    first = round_synthesis(ws, {}, set(), [])
+    first_card = next(c["new_cards"][0]["card_id"] for c in first["cells"] if c.get("new_cards"))
+    proposed = record_hypothesis(
+        ws,
+        args(basis="theory", mechanism="Autonomy improves satisfaction.", card_ids=[first_card]),
+    )
+    assert proposed["id"] == "H1"
+    ws.put("cards", cards, Actor.code)
+    added = round_synthesis(ws, {}, {first_card}, ["H1"])
+    row = added["hypotheses"][0]
+    assert (row["id"], row["named_by_this_round"], row["new_cards_on_its_cell"]) == (
+        "H1",
+        True,
+        ["card-p-2"],
+    )
+    assert sum(row["new_directions"].values()) == 1
+    assert {c["cell"] for c in added["cells"] if c.get("new_cards")} == {"remote x satisfaction"}
+    quiet = round_synthesis(ws, {}, {"card-p-1", "card-p-2"}, [])["hypotheses"][0]
+    assert (quiet["named_by_this_round"], quiet["new_cards_on_its_cell"]) == (False, [])  # control
+    ws.put(
+        "quote_support",
+        [{"card_id": "card-p-1", "effects": [{"effect": 1, "verdict": "no"}]}],
+        Actor.code,
+    )
+    checked = round_synthesis(ws, {}, {"card-p-2"}, ["H1"])
+    assert checked["hypotheses"][0]["new_cards_on_its_cell"] == []
+    assert [c["card_id"] for c in checked["new_cards_without_placed_effect"]] == ["card-p-1"]
+    with bound_workspace(ws):
+        judged = _judge_support(
+            None,
+            SupportArgs(
+                hypothesis_id="H1",
+                judgement="mixed",
+                reason="The two readings do not establish the proposed mechanism.",
+                card_ids=[first_card, "card-p-2"],
+            ),
+        )
+    assert judged["prior_study"] == "cited"
+    entry = _entry(ws)
+    assert (entry.origin, entry.prediction) == ("literature", "> 0")
+    assert (entry.prior_support.judgement, entry.prior_support.cited_card_ids) == (
+        "mixed",
+        [first_card, "card-p-2"],
+    )
+
+
 def test_a_second_hypothesis_on_one_pair_names_its_difference_and_the_first_stays():
     ws = workspace()
     assert "id" in record_hypothesis(ws, args(), Actor.user, answer=_ADDED)
@@ -567,3 +815,87 @@ def test_a_second_hypothesis_on_one_pair_names_its_difference_and_the_first_stay
     del plain["hypotheses"][1]["difference"]
     with pytest.raises(ValidationError):
         HypothesisSet.model_validate(plain)
+
+
+def test_a_card_that_states_a_theory_carries_it_and_the_hypotheses_drawn_on_it_name_it():
+    ws = with_hypotheses(workspace())
+    cards = ws.get("cards")
+    cards[0]["theory"] = {"value": "integration", "quote": "were related"}
+    ws.put("cards", cards, Actor.code)
+    first, second = build_evidence(ws).cards
+    assert first.theory == "were related." and second.theory is None
+    assert first.quotes["theory"] == ["were related"]
+    drawn = [h for h in build_hypotheses(ws).hypotheses if first.card_id in h.evidence_refs]
+    assert drawn and all(h.theory_refs == [first.card_id] for h in drawn)
+    others = [h for h in build_hypotheses(ws).hypotheses if first.card_id not in h.evidence_refs]
+    assert all(h.theory_refs == [] for h in others)
+
+
+class _Asked:
+    """A run context that answers each check with ``answers`` in turn."""
+
+    def __init__(self, *answers: Answer):
+        self.settings = HypothesisSettings()
+        self.request = None
+        self.answers = list(answers)
+        self.data: list[dict[str, Any]] = []
+
+    async def ask_async(self, question, options, recommended, why, **kwargs):
+        del question, options, recommended, why
+        self.data.append(kwargs["data"])
+        return self.answers.pop(0)
+
+
+def _check(option: str, by: str, gate: str, text: str = "", **params: Any) -> Answer:
+    return Answer(option_id=option, label=option, text=text, by=by, gate_id=gate, params=params)
+
+
+@pytest.mark.parametrize("by", ["researcher", "agent"])
+def test_only_the_researchers_checks_change_the_literature_base(by):
+    """The literature base experiment design reads carries the researcher's checks: a record
+    they kept against the screener, a card whose findings they set aside and a downgrade they
+    lifted with a reason. The same marks in an answer that is not theirs change nothing."""
+    import asyncio
+
+    from logos_hypothesis.evidence import researcher_checks
+
+    ws = workspace()
+    ctx = _Asked(
+        _check("change", by, "screen", reversed=["p-3", "p-unknown"]),
+        _check("change", by, "findings", "the quote says the opposite", set_aside=["card-p-2"]),
+        _check("change", by, "certainty", "one study is enough here", lifted=[]),
+    )
+    sides = [OutcomeSide(outcome="satisfaction", good="up"), OutcomeSide(outcome="pay", good="up")]
+    with bound_workspace(ws):
+        asyncio.run(researcher_checks.screening_check(ctx, ws, ["p-1", "p-2", "p-3"]))
+        asyncio.run(researcher_checks.findings_check(ctx, ws, ["card-p-1", "card-p-2"]))
+        _build_map_tool(
+            SimpleNamespace(settings=HypothesisSettings()), BuildMapArgs(outcome_sides=sides)
+        )
+        rows = researcher_checks.certainty_rows(ws)
+        imprecision = next(r["id"] for r in rows if r["domain"] == "imprecision")
+        ctx.answers[0] = ctx.answers[0].model_copy(update={"params": {"lifted": [imprecision]}})
+        asyncio.run(researcher_checks.certainty_check(ctx, ws))
+        _build_map_tool(SimpleNamespace(settings=HypothesisSettings()), BuildMapArgs())
+    base = build_literature_base(ws)
+    screening = {s["record_id"]: s for s in base.screening}
+    cards = {c["card_id"]: c for c in base.evidence_cards}
+    cell = next(c for c in base.evidence_map["cells"] if c["outcome"] == "satisfaction")
+    assert [r["id"] for r in ctx.data[0]["rows"]] == ["p-1", "p-2", "p-3"]
+    if by == "agent":
+        assert screening["p-3"]["include"] is False
+        assert "included_by_researcher" not in base.prisma_flow
+        assert "set_aside_by_researcher" not in cards["card-p-2"]
+        assert cell["card_ids"] == ["card-p-1", "card-p-2"]
+        assert "certainty_lifted" not in cell
+        return
+    assert screening["p-3"]["include"] is True
+    assert screening["p-3"]["decisions"][-1]["screener"] == "user"
+    assert base.prisma_flow["included_by_researcher"] == 1
+    assert cards["card-p-2"]["set_aside_by_researcher"] == "the quote says the opposite"
+    assert cell["card_ids"] == ["card-p-1"]
+    assert cell["certainty_lifted"] == [
+        {"reason": next(r["reason"] for r in rows if r["id"] == imprecision),
+         "note": "one study is enough here"}
+    ]  # fmt: skip
+    assert not any(r.startswith("imprecision") for r in cell["certainty_reasons"])

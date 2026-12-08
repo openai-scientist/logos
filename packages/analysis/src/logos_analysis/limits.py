@@ -8,6 +8,8 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
+from logos_analysis.planned_power import planned_power
+
 Record = Mapping[str, Any]
 Programs = Sequence[Mapping[str, Any]]
 
@@ -58,19 +60,18 @@ def _allocation(
     record: Record, snapshot: Mapping[str, Any], programs: Programs, hypotheses: Programs = ()
 ) -> str | None:
     """The allocation limit, once the researcher answered the split question: the plan holds the
-    confirmation power the diagnosis measured (``split_choice.power``). The limit then states the
-    real groups of the weakest comparison and that power, or drops when the power meets
+    power at the smallest effect of interest the design computed (``planned_power``; the weakest
+    point when none is stated). The limit then states the real groups of the weakest comparison,
+    that power and how much a significant estimate would exaggerate, or drops when the power meets
     ``min_power`` (the plan's ``decision_rule.mde_power``, the threshold the diagnosis uses). With
     no power or no recorded groups it stays as the record states it."""
     arms = record.get("arms")
-    powers = [
-        float(p)
-        for h in hypotheses
-        if isinstance(p := (h.get("split_choice") or {}).get("power"), int | float)
-    ]
-    if not arms or len(arms) != 2 or not powers:
+    held = [found["points"] for h in hypotheses if (found := planned_power(h)) is not None]
+    points = [p for each in held for p in each]
+    if not arms or len(arms) != 2 or not points:
         return str(record["text"])
-    power = min(powers)
+    weakest = min(points, key=lambda p: p["power"])
+    power = weakest["power"]
     needed = [
         float(m)
         for h in hypotheses
@@ -78,10 +79,61 @@ def _allocation(
     ]
     if needed and power >= max(needed):
         return None
+    ratio = weakest["type_m"]
+    exaggerated = (
+        f" and a significant estimate would exaggerate a true effect of that size by about "
+        f"{ratio:.1f}x"
+        if ratio is not None
+        else ""
+    )
     return (
         f"the groups of the weakest comparison are {arms[0]} and {arms[1]} rows; the confirmation "
-        f"power is {power:g}, so a test may miss a real effect"
+        f"power is {power:g} at an effect of {weakest['value']:g}, so a test may miss a real "
+        "effect" + exaggerated
     )
+
+
+def _placement(column: str, program: Mapping[str, Any]) -> str | None:
+    """How one program places the levels of ``column``: through a filter of its rows or a binarize
+    of the column, as the words a reader needs; None when the program reads the column as it is,
+    and empty when it does not read the column at all."""
+    if any(f.get("variable") == column for f in program.get("population") or []):
+        return f"the plan keeps the rows of chosen levels of {column}"
+    for t in program.get("transforms") or []:
+        if column not in (t.get("variables") or []):
+            continue
+        levels = ", ".join(str(v) for v in t.get("levels") or [])
+        if t.get("kind") == "binarize" and levels:
+            against = [str(v) for v in t.get("against") or []]
+            return (
+                f"the plan compares {levels} of {column} against {', '.join(against)} and leaves "
+                "the rows of any other level out"
+                if against
+                else f"the plan compares {levels} of {column} against every other level"
+            )
+        return f"the plan recodes {column} before the test reads it"
+    read = {str(c) for key in ("exposure", "outcome", "covariates") for c in program.get(key) or []}
+    return None if column in read else ""
+
+
+def _plan_requirement(
+    record: Record, snapshot: Mapping[str, Any], programs: Programs, hypotheses: Programs = ()
+) -> str | None:
+    """A requirement recorded on a column of the question: once every program that reads the column
+    places its levels (a filter or a binarize), the limit states how the plan placed them; a program
+    that reads the column as it is keeps the requirement as the record states it."""
+    columns = [c for c in str(record["subject"]).split(",") if c]
+    if not columns or not programs:
+        return str(record["text"])
+    said: list[str] = []
+    for column in columns:
+        for program in programs:
+            placed = _placement(column, program)
+            if placed is None:
+                return str(record["text"])
+            if placed:
+                said.append(placed)
+    return "; ".join(dict.fromkeys(said)) or None
 
 
 #: The settler of each kind of limit record: the new text, or None when the limit no longer holds.
@@ -89,6 +141,7 @@ _SETTLERS: dict[str, Callable[[Record, Mapping[str, Any], Programs, Programs], s
     "measurement": _measurement,
     "covariates": _covariates,
     "allocation": _allocation,
+    "plan_requirement": _plan_requirement,
 }
 
 

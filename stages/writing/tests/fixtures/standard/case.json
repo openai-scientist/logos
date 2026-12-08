@@ -1,0 +1,77 @@
+{
+  "version": 1,
+  "status": "settled",
+  "intent": {
+    "kind": "test",
+    "text": "Decide whether the tutoring team can rely on a first-semester early warning list."
+  },
+  "problem": {
+    "text": "At the end of a student's first semester, how well can dropout be predicted, and does the first semester's record add to what is known at enrolment?",
+    "source": "researcher"
+  },
+  "context": "The data come from one Portuguese polytechnic, whose tutoring team is given an estimate of each student's risk of dropout. The plan takes 20% of students as roughly the number the advisers can contact after the first semester. The study compares candidate models on the open data before any of them is adopted.",
+  "constraints": [
+    "Use only inputs known at the end of the first semester",
+    "Make no causal claim"
+  ],
+  "references": [
+    {
+      "citation": "Realinho, Machado, Baptista and Martins (2022). Predicting Student Dropout and Academic Success. Data 7(11), 146. doi:10.3390/data7110146",
+      "note": "The data descriptor of the dataset used here: UCI record 697, students of one Portuguese polytechnic.",
+      "role": "data",
+      "by": "researcher"
+    },
+    {
+      "citation": "Pedregosa et al. (2011). Scikit-learn: Machine Learning in Python. Journal of Machine Learning Research 12, 2825-2830. https://jmlr.org/papers/v12/pedregosa11a.html",
+      "note": "The software of the models.",
+      "role": "literature",
+      "by": "researcher"
+    },
+    {
+      "citation": "Efron and Tibshirani (1993). An Introduction to the Bootstrap. Chapman and Hall. doi:10.1201/9780429246593",
+      "note": "The method of the planned intervals.",
+      "role": "literature",
+      "by": "researcher"
+    },
+    {
+      "citation": "Nadeau and Bengio (2003). Inference for the Generalization Error. Machine Learning 52(3), 239-281. doi:10.1023/A:1024068626366",
+      "note": "The correction of an interval for the overlap of repeated train and test splits.",
+      "role": "literature",
+      "by": "researcher"
+    },
+    {
+      "citation": "Early Detection of Students at Risk - Predicting Student Dropouts Using Administrative Student Data from German Universities and Machine Learning Methods (2019). doi:10.5281/zenodo.3594771",
+      "note": "Given by the researcher; read as a literature card.",
+      "role": "literature",
+      "by": "researcher"
+    },
+    {
+      "citation": "Predicting Student Dropout in Higher Education (2016). doi:10.48550/arxiv.1606.06364",
+      "note": "Given by the researcher; read as a literature card.",
+      "role": "literature",
+      "by": "researcher"
+    },
+    {
+      "citation": "Why do tree-based models still outperform deep learning on tabular data? (2022). doi:10.48550/arxiv.2207.08815",
+      "note": "Given by the researcher; read as a literature card.",
+      "role": "literature",
+      "by": "researcher"
+    },
+    {
+      "citation": "Leakage in data mining: Formulation, detection, and avoidance (2012). doi:10.1145/2382577.2382579",
+      "note": "Given by the researcher; read as a literature card.",
+      "role": "literature",
+      "by": "researcher"
+    },
+    {
+      "citation": "Leakage and the reproducibility crisis in machine-learning-based science (2023). doi:10.1016/j.patter.2023.100804",
+      "note": "Given by the researcher; read as a literature card.",
+      "role": "literature",
+      "by": "researcher"
+    }
+  ],
+  "domains": [
+    "education",
+    "machine learning"
+  ]
+}

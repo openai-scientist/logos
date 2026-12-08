@@ -192,14 +192,16 @@ async def put_run_frame(
     if not run_active(run):
         raise APIError(409, "RUN_FINISHED", "This run has already finished")
     keys = await _frame_stage_keys(request, run)
-    started = await db.scalar(
+    # A stage that takes a frame but ran before any was chosen did not start on one: the frame
+    # stays open until the first stage that starts on it.
+    started = await frames.run_frame(db, run.id) is not None and await db.scalar(
         select(StageRun.id).where(
             StageRun.research_run_id == run.id,
             StageRun.stage_key.in_(keys),
             StageRun.engine_run_id.is_not(None),
         )
     )
-    if started is not None:
+    if started:
         raise APIError(
             409,
             "WRITING_FRAME_LOCKED",

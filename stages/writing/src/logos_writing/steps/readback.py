@@ -21,6 +21,7 @@ from logos_writing.paper import (
     Frame,
     Paper,
     ParagraphContract,
+    free_paragraph,
     paper_said_once_problems,
     paragraph_problems,
     unify_scales,
@@ -111,6 +112,12 @@ def rewrite(
     paragraph stands in, so that a rewrite never prints again a result another sentence states.
     ``guard``: why the caller would not take a rewrite (a rule of its section or of the paper it
     breaks), told to the writer while it can still write again, never only after."""
+    if free_paragraph(para.paragraph_id) and paper is not None:
+        # A paragraph written free has no contract and is never rewritten from one: its own
+        # editor says it again on what was found, judged as it was written (spec 15, 5.6).
+        from logos_writing.free import revise_paragraph
+
+        return revise_paragraph(ctx, frame, paper, para, problems, name, guard=guard)
     once = set(paper_said_once_problems(paper, frame)) if paper is not None else set()
 
     def check(out: Rewritten, final: bool) -> list[str]:
@@ -191,10 +198,45 @@ def as_code_wrote(
     )
 
 
-def run(ctx: RunContext) -> StepResult:
-    frame = frame_of(ctx)
-    paper = latest_paper(ctx, "draft")
-    contracts = contracts_of(ctx)
+def derived_only(said, frame) -> bool:
+    """The sentence reports, without a claim verb, only values the record holds or code computed
+    from results its statements carry: each value mark is one of those results (or a part of
+    one) or a ledger value whose inputs are."""
+    from logos_writing.tokens import token_keys
+
+    if strength_of(said.text) != "none":
+        return False
+    carried = {
+        k.split(".", 1)[0]
+        for x in said.statements
+        for k in getattr(frame.statements.get(x), "keys", [])
+    }
+    values = [k for k, _ in token_keys(said.text) if not k.endswith(".verdict")]
+    values = [k for k in values if not k.startswith(("tab:", "fig:"))]
+
+    def from_carried(key: str) -> bool:
+        if key.split(".", 1)[0] in carried:
+            return True
+        entry = frame.ledger.get(key)
+        return (
+            bool(entry and entry.inputs)
+            and all(
+                i.split(".", 1)[0] in carried or i.split(".", 1)[0] not in frame.ledger
+                for i in entry.inputs
+            )
+            and any(i.split(".", 1)[0] in carried for i in entry.inputs)
+        )
+
+    return bool(carried) and bool(values) and all(from_carried(k) for k in values)
+
+
+def read_back(
+    ctx: RunContext, frame, paper, call: str = "readback"
+) -> tuple[dict[str, list[dict]], dict[str, list[str]], list[dict], list[str]]:
+    """The paper read back against the frozen claims: each claim a sentence makes, matched to a
+    locked statement, the record or nothing, with whether it is wider or stronger than the
+    locked claim and whether the sentence that first states a claim in a section keeps its
+    qualifier. Returns the delta, what to fix by paragraph, the widened claims and the gaps."""
     cards = {c["claim_id"]: c for c in ctx.read_json("evaluate", FROZEN)["cards"]}
     # The limit a claim's own sentence carries (the card's main qualifier), as the claim was
     # approved with it; the other concessions are acknowledged where the paper discusses them.
@@ -218,7 +260,7 @@ def run(ctx: RunContext) -> StepResult:
 
     read, left = ask(
         ctx,
-        "readback",
+        call,
         role="review",
         system=READBACK,
         task={
@@ -258,6 +300,11 @@ def run(ctx: RunContext) -> StepResult:
         if c.match == "record" and strength_of(sentences[c.sentence_id].text) == "none":
             delta["record"].append(c.model_dump())
             continue
+        # A value code computed from a result the sentence's statement carries (the gain as
+        # dropouts found at the test set's size) is the record's, not a claim to lock (v142).
+        if c.match in ("new", "record") and derived_only(said, frame):
+            delta["record"].append(c.model_dump())
+            continue
         if c.match in ("new", "record"):
             delta["new"].append(c.model_dump())
             to_fix.setdefault(pid, []).append(
@@ -279,10 +326,20 @@ def run(ctx: RunContext) -> StepResult:
             to_fix.setdefault(pid, []).append(
                 f"{c.sentence_id} states {c.match} without its qualifier: {qualifiers[c.match]}"
             )
+    return delta, to_fix, widened, gaps
+
+
+def run(ctx: RunContext) -> StepResult:
+    frame = frame_of(ctx)
+    paper = latest_paper(ctx, "draft")
+    contracts = contracts_of(ctx)
+    delta, to_fix, widened, gaps = read_back(ctx, frame, paper)
     for sec in paper.sections:
         if sec.section_id in CODE_SECTIONS:
             continue  # written by code from the package; no contract slip to fix
         for p in sec.paragraphs:
+            if free_paragraph(p.paragraph_id):
+                continue  # written free: held to the paper's checks, not to a contract
             slips = [
                 x
                 for x in paragraph_problems(p, contracts.get(p.paragraph_id), frame)

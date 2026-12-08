@@ -92,7 +92,9 @@ class ApprovalRequest(Base):
     close_reason: Mapped[str | None] = mapped_column(Text)
     version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
     due_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=True, default=_now
+    )
     closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
@@ -113,7 +115,9 @@ class ApprovalVote(Base):
     subject_digest: Mapped[str] = mapped_column(String(64), nullable=False)
     outcome: Mapped[str] = mapped_column(String(20), nullable=False)
     reason: Mapped[str | None] = mapped_column(Text)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=True, default=_now
+    )
 
 
 class ApprovalPolicy(Base):
@@ -137,7 +141,9 @@ class ApprovalPolicy(Base):
     #: The name written on each request and receipt made under it: `project-v<version>`.
     policy_version: Mapped[str] = mapped_column(String(40), nullable=False)
     rules: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=True, default=_now
+    )
 
 
 class AuthorityReceipt(Base):
@@ -175,7 +181,9 @@ class AuthorityReceipt(Base):
     previous_receipt_id: Mapped[UUID | None] = mapped_column(Uuid(as_uuid=True))
     #: sha256 of the receipt's own fields, so a copy can be checked against it.
     receipt_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=True, default=_now
+    )
 
 
 APPEND_ONLY_TRIGGERS = (

@@ -31,6 +31,7 @@ from logos_writing.paper import (
     Frame,
     Paper,
     Sentence,
+    free_paragraph,
     one_sentence_problems,
     own_words,
     restated_elsewhere,
@@ -338,7 +339,13 @@ def revise_pass(
     current = dict(paper.sentences())
     reasons: dict[str, list[str]] = {}
     for i in issues:
-        if i.sentence_id in current and not frame.trusted(current[i.sentence_id]):
+        # A sentence of a section written free is never rewritten alone: its paragraph was
+        # edited for its reader and judged as it was written (spec 15, 5.6).
+        if (
+            i.sentence_id in current
+            and not frame.trusted(current[i.sentence_id])
+            and not free_paragraph(i.sentence_id.rsplit(".s", 1)[0])
+        ):
             reasons.setdefault(i.sentence_id, []).append(i.why)
     if not reasons:
         return paper, [], []

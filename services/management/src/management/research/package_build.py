@@ -7,6 +7,7 @@ members from the run's accepted artifacts and reads their bytes and the research
 import json
 from typing import Any
 
+from logos_contract import EXPERIMENT_DESIGN_EXP_PLAN
 from logos_contract.artifacts import StatedLimit
 from logos_contract.handoff_decisions import ANSWER_SELECTED
 from sqlalchemy import select
@@ -14,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.core.errors import APIError
 from management.infra.file_store import FileStore, safe_filename
+from management.research.admission import run_language
 from management.research.case import run_posture
 from management.research.models import ResearchRun, RunArtifact, StageDecision, StageRun
 from management.research.package import (
@@ -21,9 +23,12 @@ from management.research.package import (
     RECORDS,
     RESULT,
     STORY,
+    erp,
     exploratory_label_missing,
     manifest,
 )
+from management.research.package.common import EXPLORATORY_LABEL
+from management.research.package.erp_sections import Handoff
 from management.research.project_record import run_premises
 from management.research.seal import latest_seal
 
@@ -32,6 +37,9 @@ EXECUTION_STAGE = "execution"
 #: one of them, whatever a stage stored under the run.
 MEMBER_SUFFIXES = (".json", ".md")
 REPORT_SCHEMAS = (RECORDS, STORY)
+#: The documents an earlier accepted stage wrote that the package carries as they are: the design
+#: stage's plan as written and the dataset stage's data card. Each is the newest accepted one.
+DOCUMENT_SCHEMAS = (EXPERIMENT_DESIGN_EXP_PLAN, "dataset.data_card_markdown/v1")
 
 
 def member_path(artifact: RunArtifact) -> str:
@@ -130,8 +138,9 @@ async def build_package(
 ) -> tuple[dict[str, Any], list[dict[str, Any]], dict[str, bytes]]:
     """The objects, the file rows and the bytes of every member of the run's package.
 
-    The members are the newest accepted object of each schema and the report files of the
-    accepted Execution stage; nothing else of the run, and never a dataset. With `release` the
+    The members are the newest accepted object of each schema, the documents of
+    ``DOCUMENT_SCHEMAS`` and the report files of the accepted Execution stage; nothing else of
+    the run, and never a dataset. With `release` the
     transaction ends before the files are read; without it the caller's locks stay held."""
     found = await newest_accepted(db, run)
     execution = [s for _, s in found if s.stage_key == EXECUTION_STAGE]
@@ -142,7 +151,7 @@ async def build_package(
     last_execution = execution[-1].id
     chosen: dict[str, RunArtifact] = {}
     for artifact, stage in found:
-        if artifact.schema_id in OBJECT_ROLES:
+        if artifact.schema_id in OBJECT_ROLES or artifact.schema_id in DOCUMENT_SCHEMAS:
             chosen[artifact.schema_id] = artifact
         elif stage.id == last_execution and (
             artifact.schema_id in REPORT_SCHEMAS or artifact.filename.endswith(".md")
@@ -175,6 +184,78 @@ async def build_package(
         for path, a in members.items()
     ]
     return objects, files, blobs
+
+
+async def stage_stories(db: AsyncSession, store: FileStore, run: ResearchRun) -> dict[str, Any]:
+    """The story of each accepted stage of the run, by stage key, in the order of the stages; the
+    newest of a stage counts. The transaction ends before the files are read."""
+    chosen: dict[str, RunArtifact] = {}
+    for artifact, stage in await newest_accepted(db, run):
+        if artifact.schema_id == STORY:
+            chosen[stage.stage_key] = artifact
+    held = {k: a for k, a in chosen.items() if await store.exists(a.storage_key)}
+    await db.commit()
+    return {
+        stage: json.loads(b"".join([chunk async for chunk in store.open(a.storage_key)]))
+        for stage, a in held.items()
+    }
+
+
+#: A stage run in one of these has not handed its work over.
+WORKING_STATUSES = ("PENDING", "RUNNING", "COMPLETED")
+
+
+async def erp_run(db: AsyncSession, store: FileStore, run: ResearchRun) -> erp.Run:
+    """What the experiment result package is built from: the objects of every accepted and
+    superseded stage run, oldest first, and the stages still working. It reads before Execution
+    is accepted. The transaction ends before the files are read."""
+    said = await answered(db, run)
+    limits = await stated_limits(db, run)
+    language = await run_language(db, run)
+    newest: dict[str, str] = {}
+    for stage in await db.scalars(
+        select(StageRun)
+        .where(StageRun.research_run_id == run.id)
+        .order_by(StageRun.iteration, StageRun.created_at)
+    ):
+        newest[stage.stage_key] = stage.status
+    rows = [
+        (a, s)
+        for a, s in await _stage_artifacts(db, run)
+        if (a.schema_id in OBJECT_ROLES or a.schema_id == STORY)
+        and a.filename.endswith(MEMBER_SUFFIXES)
+        and await store.exists(a.storage_key)
+    ]
+    if not rows:
+        raise APIError(404, "NOT_FOUND", "No stage of this run has handed over its work")
+    await db.commit()
+    handoffs: dict[Any, tuple[StageRun, dict[str, Any]]] = {}
+    stories: dict[str, Any] = {}
+    raw: dict[str, bytes] = {}
+    for artifact, stage in rows:
+        body = b"".join([chunk async for chunk in store.open(artifact.storage_key)])
+        held = handoffs.setdefault(stage.id, (stage, {}))[1]
+        accepted = stage.status == "ACCEPTED"
+        if artifact.schema_id == STORY:
+            if accepted:
+                stories[stage.stage_key] = json.loads(body)
+            continue
+        held[artifact.schema_id] = json.loads(body)
+        if accepted:
+            raw[artifact.schema_id] = body
+    return erp.Run(
+        handoffs=[
+            Handoff(stage.stage_key, stage.iteration, stage.status == "ACCEPTED", objects)
+            for stage, objects in handoffs.values()
+        ],
+        working=[key for key, status in newest.items() if status in WORKING_STATUSES],
+        language=language,
+        label=EXPLORATORY_LABEL if run_posture(run) == "exploratory" else None,
+        stories=stories,
+        raw=raw,
+        limits=limits,
+        **said,
+    )
 
 
 def _answer_words(payload: dict[str, Any]) -> str | None:

@@ -9,7 +9,7 @@ provider error, an outage (``ProviderUnavailable``) too, propagates, and the run
 from __future__ import annotations
 
 from dataclasses import replace
-from typing import Any
+from typing import Any, Literal
 
 import httpx
 from logos_engine import LLMConfig, OpenAIClient, Reply, UsageMeter
@@ -82,7 +82,12 @@ class OpenAICompatibleLLM:
         tool_choice: str | dict | None = "auto",
         response_format: dict[str, Any] | None = None,
         max_tokens: int | None = None,
+        max_output_tokens: int | None = None,
+        reasoning_effort: Literal["minimal", "low", "medium", "high"] | None = None,
         temperature: float | None = None,
+        max_attempts: int | None = None,
+        deadline_sec: float | None = None,
+        deadline_at: float | None = None,
     ) -> Reply:
         """``logos_engine.ToolCallingLLM``; the agent loop runs it in a thread and charges every
         attempt itself, of a reply and of a failure (the client charges none). Provider errors
@@ -102,7 +107,12 @@ class OpenAICompatibleLLM:
             metered=False,
             response_format=response_format,
             max_tokens=max_tokens,
+            max_output_tokens=max_output_tokens,
+            reasoning_effort=reasoning_effort,
             temperature=temperature,
+            max_attempts=max_attempts,
+            deadline_sec=deadline_sec,
+            deadline_at=deadline_at,
         )
         if not tools and self.strip_thinking:
             reply = replace(reply, content=strip_thinking_tags(reply.content))

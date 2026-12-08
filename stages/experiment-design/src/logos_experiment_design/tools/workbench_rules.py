@@ -14,7 +14,7 @@ from logos_engine.harness.tool_rules import ToolRule
 
 from logos_experiment_design import ledger
 from logos_experiment_design.families import takes_number
-from logos_experiment_design.programs import ordered_numbers
+from logos_experiment_design.programs import agent_order_scores, ordered_numbers
 from logos_experiment_design.tools.common import unknown_hypothesis
 from logos_experiment_design.tools.dag import NOT_PLACED, barred_reason, order_is_open
 from logos_experiment_design.workbench import state
@@ -44,6 +44,8 @@ class Call:
     form: str = ""
     column: str = ""
     levels: tuple[str, ...] = ()
+    #: The levels of an ordered text exposure, lowest first, as ``set_comparison`` gave them.
+    order: tuple[str, ...] = ()
     low: float | None = None
     high: float | None = None
     #: The role and the reason the agent gave each candidate column: ``(column, role, reason)``.
@@ -193,10 +195,15 @@ def _steps(call: Call) -> str | None:
         return None
     program = mapping(call.ws, "programs")[call.hypothesis_id]
     exposure = program["exposure"][0]
-    if not ordered_numbers(call.ws, exposure):
+    if call.order and not ordered_numbers(call.ws, exposure):
+        scored = agent_order_scores(call.ws, exposure, call.order)
+        if isinstance(scored, str):
+            return scored
+    elif not ordered_numbers(call.ws, exposure):
         return (
             f"{exposure} is not an ordered scale of numbers with three or more levels, so it has "
-            "no trend per step to read"
+            "no trend per step to read; for an ordered column of words, give its levels lowest "
+            "first in order"
         )
     if not takes_number(program.get("family")):
         return (
@@ -324,8 +331,9 @@ DIFFER = ToolRule(
     "name two different groups",
 )
 STEPS = ToolRule(
-    "The form per_step reads an ordered exposure whose levels are numbers (three or more) as one "
-    "step per level over every row, with a family that takes a number; it names no group.",
+    "The form per_step reads an ordered exposure whose levels are numbers (three or more), or "
+    "whose words you list lowest first in order (every level once), as one step per level over "
+    "every row, with a family that takes a number; it names no group.",
     _steps,
     "name two groups with the form two_levels",
 )
@@ -402,6 +410,7 @@ def call_of(ws: Workspace, args: Any) -> Call:
         form=getattr(args, "form", ""),
         column=getattr(args, "column", "") or "",
         levels=tuple(dict.fromkeys(getattr(args, "levels", ()))),
+        order=tuple(getattr(args, "order", None) or ()),
         low=getattr(args, "min", None),
         high=getattr(args, "max", None),
         roles=tuple(

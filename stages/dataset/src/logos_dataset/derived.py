@@ -8,6 +8,7 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Collection
+from dataclasses import replace
 from typing import Any
 
 from logos_contract import TableRecipe
@@ -29,7 +30,7 @@ from logos_tables.checks import CROSS_KINDS, DataCheck, compile_dictionary, leve
 from logos_tables.power import normal_two_group_mde
 from logos_tables.quality import names_small, suppress_counts
 from logos_tables.recipe import KEEP_WORD, RecipeStep, kept_words
-from logos_tables.split import PART_NAMES, coarsest_unit
+from logos_tables.split import COPY_RULE, PART_NAMES, coarsest_unit
 
 from logos_dataset import ledger, outcome_floor, screen, table_profile, tables
 from logos_dataset.card import after_recipe, columns_recounted, listed_levels
@@ -37,6 +38,7 @@ from logos_dataset.data.fitness import fitness
 from logos_dataset.data.pair_fitness import (
     PairFacts,
     covariates_of,
+    exploratory_pair_fitness,
     incomplete_reason,
     pair_fitness,
     pairs_of,
@@ -52,26 +54,35 @@ from logos_dataset.data.recipe import (
     UNPLACED_PREFIX,
 )
 from logos_dataset.data.split import SplitDecision, decide_split
-from logos_dataset.finding_text import with_zero_answer
+from logos_dataset.finding_text import with_code_answer, with_zero_answer
 from logos_dataset.workspace import (
     CODE_KEEP,
+    CODE_KIND,
     CODE_MISSING,
     CROSS_PREFIX,
+    NAMED_SUSPECT_CODES,
     PRIMARY,
     anomalies_of,
     code_answers,
     complete_columns,
+    current_leads,
     declared_outcomes,
     dictionary_of,
+    explored_columns,
     findings_of,
     is_exploring,
     limits_of,
+    outcome_column,
+    published_split,
     put,
     put_anomalies,
     put_findings,
     question_columns,
+    question_outcomes,
     question_rows,
+    scope_columns,
     sources_of,
+    with_exploration_statistics,
 )
 
 #: The anomaly kind of each kind of data check.
@@ -139,16 +150,24 @@ def reads_outcome(ws: Workspace, entry: dict[str, Any]) -> bool:
 
 
 def _runs_of(ctx: RunContext, ws: Workspace, checks: list[dict[str, Any]]) -> dict[str, Any]:
-    """The runs of ``checks``, by id. A check that reads an outcome with another column counts the
-    exploration rows only, and none while no split is drawn."""
-    recipe = kept_words_only((ws.get("cleaning_recipe") or {}).get("steps", []))
-    joint = [c for c in checks if reads_outcome(ws, c)]
+    """Open-case checks use the cleaned table on which the exploration mask was drawn."""
+    open_case = is_exploring(ws)
+    stored_recipe = ws.get("cleaning_recipe") or {}
+    recipe = recipe_of(ws) if open_case else kept_words_only(stored_recipe.get("steps", []))
+    joint = [c for c in checks if open_case or reads_outcome(ws, c)]
     runs: dict[str, Any] = {}
     if rest := [c for c in checks if c not in joint]:
-        runs.update(tables.ask_one(ctx, ws, PRIMARY, "checks", recipe, checks=rest)["runs"])
+        runs.update(tables.ask_one(ctx, ws, PRIMARY, "checks", recipe, checks=rest).get("runs", {}))
     if joint and (rows := screen.exploration_rows(ws)) is not None:
+        mask = (ws.get("split") or {}).get("mask_digest") if open_case else None
+        call = tables.call("checks", checks=joint, rows=rows)
+        (answer,) = tables.ask(ctx, ws, PRIMARY, [call], recipe, mask)
+        basis = {"recipe_hash": stored_recipe.get("hash"), "mask_digest": mask} if open_case else {}
         runs.update(
-            tables.ask_one(ctx, ws, PRIMARY, "checks", recipe, checks=joint, rows=rows)["runs"]
+            {
+                key: {**run, "rows": "exploration", **basis}
+                for key, run in answer.get("runs", {}).items()
+            }
         )
     return runs
 
@@ -194,6 +213,8 @@ def run_checks(
     entries = _per_answer(ws, entries)
     before = ws.get("data_checks") or {}
     old = {c["id"]: c for c in before.get("checks", [])}
+    mask = (ws.get("split") or {}).get("mask_digest")
+    recipe_hash = (ws.get("cleaning_recipe") or {}).get("hash")
     runs: dict[str, Any] = {}
     fresh = []
     for entry in entries:
@@ -205,7 +226,13 @@ def run_checks(
             prior is not None
             and old.get(entry["id"]) == entry
             and not changed
-            and not reads_outcome(ws, entry)
+            and (
+                prior.get("rows") == "exploration"
+                and prior.get("mask_digest") == mask
+                and prior.get("recipe_hash") == recipe_hash
+                if is_exploring(ws)
+                else not reads_outcome(ws, entry)
+            )
         ):
             runs[entry["id"]] = prior
         else:
@@ -276,7 +303,7 @@ def sensitivity_requests(ws: Workspace) -> list[SensitivityRequest]:
     levels where no row has a value; a statistical doubt about values has one per anomaly that
     names rows to leave out and that no recipe step answered. A cell is empty in the table after
     the recipe: a value the recipe cut counts, and a word the recipe keeps as an answer does not."""
-    asked = question_columns(ws)
+    asked = explored_columns(ws)
     answered = {step.cites for step in recipe_steps(ws)}
     counted = ws.get("pair_complete") or {}
     filled = counted.get("columns") or {}
@@ -367,6 +394,40 @@ def sensitivity_requests(ws: Workspace) -> list[SensitivityRequest]:
         if anomaly["kind"] == UNCONFIRMED_RULE
         for column in anomaly["columns"]
         if column in asked
+    ]
+    # a value the agent named that no screening flagged and that nobody read (the researcher did
+    # not know, or was not asked to the end): it stays, and a later stage analyses it both ways
+    covered = {(r.column, r.value) for r in requests if r.value is not None}
+    read = {
+        (a["column"], str(value))
+        for a in (ws.get("confirmations") or {}).get("answers") or []
+        if a["kind"] == CODE_KIND
+        for value, status in (a["answer"].get("values") or {}).items()
+        if status in (CODE_MISSING, CODE_KEEP)
+    }
+    named = [
+        key.removeprefix(f"{CODE_KIND}:").rpartition(":")
+        for key in dict.fromkeys(
+            [
+                *((ws.get("confirmations") or {}).get("asked") or []),
+                *(ws.get(NAMED_SUSPECT_CODES) or []),
+            ]
+        )
+        if key.startswith(f"{CODE_KIND}:")
+    ]
+    named_scope = set(scope_columns(ws))
+    requests += [
+        SensitivityRequest(
+            id=f"named:{column}:{value}",
+            column=column,
+            kind="suspect_code",
+            reason=f"{column} holds the value {value}, which may stand for a measure nobody took; "
+            "nobody confirmed a reading, so the values stay in the table and a later stage "
+            "analyses the column both ways",
+            value=value,
+        )
+        for column, _, value in named
+        if column in named_scope and (column, value) not in covered and (column, value) not in read
     ]
     requests += [
         SensitivityRequest(
@@ -516,14 +577,20 @@ def bounds_from_data(ws: Workspace, check: dict[str, Any]) -> list[str]:
     found = next(
         (v for v in (ws.get("data_card") or {}).get("variables") or [] if v["name"] == column), {}
     )
-    summary = found.get("summary") or {}
     params = check.get("params") or {}
+    if not found:
+        return []
+    seen = [with_exploration_statistics(ws, found)["summary"]]
+    if not is_exploring(ws):
+        seen.append(found.get("summary") or {})
     return [
         bound
         for bound in ("min", "max")
         if params.get(bound) is not None
-        and summary.get(bound) is not None
-        and float(f"{float(params[bound]):.6g}") == summary[bound]
+        and any(
+            s.get(bound) is not None and float(f"{float(params[bound]):.6g}") == s[bound]
+            for s in seen
+        )
     ]
 
 
@@ -888,17 +955,37 @@ def analysis_unit(ws: Workspace) -> str | None:
     return coarsest_unit(ws.get("repeated_units") or [], limits_of(ws).split_min_units)
 
 
+def _working_outcome(ws: Workspace) -> list[str]:
+    """The working outcome the split of an open case is drawn with. Once a split stands, the
+    agent has read exploration rows on it: the outcome named afterwards never redraws it, so no
+    row the agent read can turn into a confirmation row."""
+    if not is_exploring(ws):
+        return []
+    stored = ws.get("split") or {}
+    if stored.get("mask_digest") and "working_outcome" in stored:
+        return list(stored["working_outcome"])
+    outcome = outcome_column(ws)
+    return [outcome] if outcome else []
+
+
+def _drawn_outcomes(ws: Workspace) -> list[str]:
+    """The outcomes whose values take no part in telling copies when the split is drawn: the
+    working outcome in force when it was drawn, else the question map's, and in a closed case the
+    outcome the researcher approved too."""
+    return _working_outcome(ws) or question_outcomes(ws)
+
+
 def split_inputs(ws: Workspace) -> dict[str, Any]:
     """What the split depends on; a stored split with other inputs is stale."""
     recipe = ws.get("cleaning_recipe") or {}
     return {
-        "columns": sorted(question_columns(ws)),
+        "columns": _working_outcome(ws) or sorted(question_columns(ws)),
         "exploring": is_exploring(ws),
         "keeps_exploration": limits_of(ws).split_keeps_exploration,
         "recipe": recipe.get("hash"),
         "unit": split_unit(ws),
         "analysis_unit": analysis_unit(ws),
-        "outcomes": sorted(declared_outcomes(ws)),
+        "outcomes": sorted(_drawn_outcomes(ws)),
     }
 
 
@@ -999,19 +1086,21 @@ def _population_levels(
 def refresh_split(ctx: RunContext, ws: Workspace) -> str | None:
     """Count the filled cells and the levels of the cleaned table for the columns of the question
     map and of the recipe, decide the split again and store it with the digest of its mask; the
-    reason when the table could not answer. No split is stored while the question map names no
-    column, and with no column to count, no counts of an earlier recipe stay."""
-    columns = question_columns(ws)
+    reason when the table could not answer. An open case's split stands from the table and its
+    unit alone; a working outcome, once declared, draws it again with that column left out of the
+    copies. With no column to count in a closed case, no counts of an earlier recipe stay."""
+    working = _working_outcome(ws)
+    columns = list(dict.fromkeys([*question_columns(ws), *working]))
     stepped = {s.column for s in recipe_steps(ws)} - set(columns)
     counted_columns = [*columns, *sorted(stepped)]
-    if not counted_columns:
+    if not counted_columns and not is_exploring(ws):
         if ws.get("pair_complete") is not None:
             put(ws, "pair_complete", None, Actor.code)
         return None
     rows = question_rows(ws)
     pairs = pairs_of(rows)
     groups = [
-        complete_columns(ws),
+        working or complete_columns(ws),
         *([e, o, *covariates_of(rows, e, o)] for e, o in pairs),
         *([c] for c in counted_columns),
     ]
@@ -1053,24 +1142,29 @@ def refresh_split(ctx: RunContext, ws: Workspace) -> str | None:
         },
         Actor.code,
     )
-    if not columns:
+    if not columns and not is_exploring(ws):
         return None
-    arms = weakest_arms(sorted({e for e, _ in pairs}), variables, counted.get("per_level", {}))
+    arms = (
+        None
+        if working
+        else weakest_arms(sorted({e for e, _ in pairs}), variables, counted.get("per_level", {}))
+    )
     decision = decide(ws, n_rows, n_complete, arms)
     sha = next(s["sha256"] for s in sources_of(ws) if s["id"] == PRIMARY)
-    outcomes = declared_outcomes(ws)
+    outcomes = _drawn_outcomes(ws)
     split = tables.ask_one(
         ctx,
         ws,
         PRIMARY,
         "complete",
         recipe_of(ws),
-        groups=[columns],
+        groups=[working or columns],
         split={
             "seed_sha256": sha,
             "fractions": decision.fractions,
             "unit_column": decision.unit_column,
             "outcomes": outcomes,
+            "copy_rule": COPY_RULE,
         },
     )
     if "error" in split:
@@ -1089,6 +1183,13 @@ def refresh_split(ctx: RunContext, ws: Workspace) -> str | None:
             "mask_digest": mask,
             "overlap": split.get("overlap"),
             "outcomes": outcomes,
+            "working_outcome": working,
+            "copy_rule": COPY_RULE,
+            # the sampling unit the draw kept whole (a row, with exact duplicates drawn together,
+            # when no column is a unit), and how many rows repeat a covariate pattern: a fact for
+            # the agent to weigh, since distinct ids make a shared pattern no proof of a copy
+            "draw_unit": decision.unit_column or "row",
+            "pattern_repeats": ((ws.get("profile") or {}).get(PRIMARY) or {}).get("duplicate_rows"),
             "analysis_unit": analysis_unit(ws),
             "inputs": split_inputs(ws),
         },
@@ -1102,8 +1203,14 @@ def refresh_split(ctx: RunContext, ws: Workspace) -> str | None:
             listed_levels,
         )
         ws.note_decided(lowered_share_line(decision, arms, n_complete, limits_of(ws), arm_name))
-    if any(reads_outcome(ws, c) for c in (ws.get("data_checks") or {}).get("checks", [])):
+    if any(
+        is_exploring(ws) or reads_outcome(ws, c)
+        for c in (ws.get("data_checks") or {}).get("checks", [])
+    ):
         run_checks(ctx, ws)  # a check that reads an outcome with another column follows the split
+    from logos_dataset import zero_counts  # it reads this module
+
+    zero_counts.refresh(ctx, ws)
     table_profile.refresh(
         ctx,
         ws,
@@ -1176,7 +1283,7 @@ def verdict(ws: Workspace) -> tuple[Fitness, list[str], list[str]] | None:
         attributes,
         ws.get("plan_requirements") or [],
         decision_of(split),
-        repeated_of(ws.get("repeated_units"), dictionary_of(ws)),
+        repeated_of(ws.get("repeated_units"), dictionary_of(ws), analysis_unit(ws)),
         anomalies_of(ws),
         wide_failures(ws),
         incomplete_reason(ws.get("pair_complete") or {}, limits_of(ws)),
@@ -1201,7 +1308,11 @@ def timeline_of(ws: Workspace) -> Timeline | None:
         return None
     records = ledger.held(ws)
     columns = {r["column"]: time_claim(records, r["column"]) for r in rows}
-    return Timeline(tiers=list(TIME_TIERS), columns=columns)
+    return Timeline(
+        tiers=list(TIME_TIERS),
+        columns=columns,
+        measurement_timing=ws.get("measurement_timing") or [],
+    )
 
 
 def drawn_confirmation_share(ws: Workspace) -> float | None:
@@ -1216,8 +1327,38 @@ def drawn_confirmation_share(ws: Workspace) -> float | None:
 
 
 def pair_fitness_of(ws: Workspace) -> list[PairFitness]:
-    """How far each exposure and outcome pair of the question map can carry a claim."""
-    return pair_fitness(pair_facts(ws), limits_of(ws))
+    """Fitness of mapped pairs, or fitness scoped to the leads of a still-open question."""
+    limits = limits_of(ws)
+    facts = pair_facts(ws)
+    mapped = pair_fitness(facts, limits)
+    if not is_exploring(ws):
+        return mapped
+    mapped_pairs = {(pair.exposure, pair.outcome) for pair in mapped}
+    split = published_split(ws.get("split") or {}, limits.min_cell)
+    exploration_n = (split.get("parts") or {}).get("exploration")
+    timeline = timeline_of(ws)
+    for lead in current_leads(ws):
+        exposure, outcome = lead["column"], lead["target"]
+        if (exposure, outcome) in mapped_pairs:
+            continue
+        timing = timeline.relative_time(outcome, exposure) if timeline else None
+        mapped.append(
+            exploratory_pair_fitness(
+                exposure,
+                outcome,
+                lead["id"],
+                lead["n"],
+                exploration_n,
+                replace(
+                    facts,
+                    question_map=[],
+                    times={outcome: timing} if timing is not None else {},
+                    timing_reference=exposure,
+                ),
+                limits,
+            )
+        )
+    return mapped
 
 
 def pair_facts(ws: Workspace) -> PairFacts:
@@ -1227,6 +1368,7 @@ def pair_facts(ws: Workspace) -> PairFacts:
 
     counted = ws.get("pair_complete") or {}
     said_zero = outcome_floor.answers(ws)
+    codes = code_answers(ws)
     return PairFacts(
         question_map=[
             {
@@ -1243,7 +1385,12 @@ def pair_facts(ws: Workspace) -> PairFacts:
         n_rows=counted.get("rows"),
         confirmation_share=drawn_confirmation_share(ws),
         findings=[
-            Finding.model_validate(with_zero_answer(f, said_zero.get(f["columns"][0])))
+            Finding.model_validate(
+                with_code_answer(
+                    with_zero_answer(f, said_zero.get((f["columns"] or [""])[0])),
+                    codes.get(f["id"]),
+                )
+            )
             for f in findings_of(ws)
         ],
         attributes=ws.get("source_attributes") or {},
@@ -1255,14 +1402,21 @@ def pair_facts(ws: Workspace) -> PairFacts:
         groupings=screen.groupings_of(ws),
         ordered=confirmations.confirmed_orders(ws),
         times=timeline.columns if (timeline := timeline_of(ws)) else {},
+        timing_reference=next(
+            (r["column"] for r in question_rows(ws) if r["kind"] == "exposure" and r["column"]),
+            None,
+        ),
     )
 
 
 def repeated_of(
-    units: list[dict[str, Any]] | None, dictionary: list[dict[str, Any]]
+    units: list[dict[str, Any]] | None,
+    dictionary: list[dict[str, Any]],
+    cluster: str | None = None,
 ) -> dict[str, Any]:
-    """Which columns repeat a unit, and which columns carry time: column names and counts only.
-    A time axis says whether an exposure could have changed a column, not when it was measured,
-    so only a date column carries time."""
+    """Which columns repeat a unit, which columns carry time, and ``cluster``, the column the
+    analyses cluster by (``analysis_unit``; None when none has enough units): column names and
+    counts only. A time axis says whether an exposure could have changed a column, not when it was
+    measured, so only a date column carries time."""
     time_columns = [r["column"] for r in dictionary if r.get("type") == "date"]
-    return {"units": list(units or []), "time_columns": time_columns}
+    return {"units": list(units or []), "time_columns": time_columns, "cluster": cluster}

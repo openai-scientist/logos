@@ -139,7 +139,10 @@ def changed_by_exposure(ws: Workspace, program: dict[str, Any]) -> list[str]:
 
     said = column_orders(ws)[1]
     exposure = set(program.get("exposure") or [])
-    later = {column for first, column in said if first in exposure}
+    # the outcome comes after the exposure by design and is never a covariate: it is no column
+    # the plan leaves out
+    outcomes = set(programs.outcome_names(ws, program))
+    later = {column for first, column in said if first in exposure and column not in outcomes}
     return [name for name in variables_of(ws) if name in later]
 
 

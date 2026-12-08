@@ -103,6 +103,8 @@ def candidates(
         for pair in pairs:
             columns = (pair.exposure_column, pair.outcome_column) if pair else None
             view = pair_view(cell, pair) if pair else cell
+            pair_cards = set(view.card_ids)
+            concept_only = [card_id for card_id in cell.card_ids if card_id not in pair_cards]
             student = of_student and (
                 student_columns is None or columns is None or columns == student_columns
             )
@@ -131,7 +133,7 @@ def candidates(
                     "kind": contribution_type(view).value,
                     **(
                         {"not_read": why}
-                        if not view.study_count and (why := not_read(view))
+                        if not view.study_count and not concept_only and (why := not_read(view))
                         else {}
                     ),
                     "studies": view.study_count,
@@ -141,6 +143,7 @@ def candidates(
                     "magnitude_shape": GapType.magnitude_shape in view.gaps,
                     "student": student,
                     "card_ids": list(view.card_ids),
+                    **({"concept_only_card_ids": concept_only} if concept_only else {}),
                 }
             )
     found.sort(
@@ -152,8 +155,24 @@ def candidates(
             g["kind"] == "replication",
         )
     )
-    ranked = [{"id": f"G{n}", **g} for n, g in enumerate(found, start=1)]
-    return {"ranked": ranked, "left_out": left_out}
+    return {"ranked": _with_ids(ws, found), "left_out": left_out}
+
+
+def _gap_key(gap: dict[str, Any]) -> tuple[str, ...]:
+    return tuple(
+        gap.get(k, "") for k in ("exposure", "outcome", "exposure_column", "outcome_column")
+    )
+
+
+def _with_ids(ws: Workspace, found: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The gaps with their ids. A gap keeps the id it had when the list was last built, so the
+    choice and the sentences stored under an id stay with their cell when the map is built again
+    and the order changes; a new gap takes a number no earlier gap used."""
+    before = (ws.get(CANDIDATES) or {}).get("ranked") or []
+    kept = {_gap_key(g): g["id"] for g in before}
+    used = {int(i[1:]) for i in kept.values() if i[1:].isdigit()}
+    free = iter(n for n in range(1, len(used) + len(found) + 1) if n not in used)
+    return [{"id": kept.get(_gap_key(g)) or f"G{next(free)}", **g} for g in found]
 
 
 def _feasibility_words(gap: dict[str, Any]) -> str:
@@ -173,6 +192,8 @@ def line(gap: dict[str, Any]) -> str:
     """One gap for the question, from its stored fields."""
     studies = f"{gap['studies']} stud{'y' if gap['studies'] == 1 else 'ies'}"
     text = f"- {gap['id']}: {gap['label']}; {studies}; {kind_words(gap)}."
+    if concept_only := gap.get("concept_only_card_ids"):
+        text += f" The broader concept pair has {len(concept_only)} additional study card(s)."
     if words := _feasibility_words(gap):
         text += f" {words}"
     if reasons := gap.get("reasons"):
@@ -230,17 +251,16 @@ def chosen_cells(ws: Workspace) -> set[tuple[str, str]] | None:
 
 
 def outside_refusal(ws: Workspace, exposure: str, outcome: str) -> str | None:
-    """Why a hypothesis with basis gap on this cell is refused: the researcher chose other gaps.
-    The choice binds only that basis."""
+    """A confirmed gap choice is a source a gap-based hypothesis may claim."""
+    if not (ws.get(SELECTED) or {}).get("confirmed"):
+        return None
     cells = chosen_cells(ws)
     if cells is None or (exposure, outcome) in cells:
         return None
     allowed = ", ".join(f"{e} x {o}" for e, o in sorted(cells))
     return (
         f"the cell {exposure} x {outcome} is not a gap the researcher chose; propose on one of: "
-        f"{allowed}; or give basis question when the hypothesis reads an exposure or outcome "
-        "column the question names, or basis theory with a mechanism and a falsification that "
-        "names its exposure and outcome columns"
+        f"{allowed}; or use basis question or theory to give the source of this proposal"
     )
 
 
@@ -271,6 +291,12 @@ def check_selected_gaps(ws: Workspace) -> CheckResult:
 def _known(gap: dict[str, Any]) -> str:
     studies = gap["studies"]
     if not studies:
+        if concept_only := gap.get("concept_only_card_ids"):
+            cards = ", ".join(concept_only[:_CITED_CARDS])
+            return (
+                f"The broader concept pair has placed cards ({cards}); the exact column "
+                "pair has no matched study."
+            )
         return f"No included study reports {gap['label']}."
     counts = gap.get("directions") or {}
     return (

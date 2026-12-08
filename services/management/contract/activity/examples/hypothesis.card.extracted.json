@@ -1,5 +1,7 @@
 {
   "card": {
+    "check": "",
+    "check_note": "",
     "citation": "Liu et al., 2023",
     "data": "NaturalQuestions multi-document QA",
     "evidence_scope": "abstract",
@@ -15,6 +17,8 @@
         "performance is often highest when relevant information"
       ]
     },
+    "read_for": "",
+    "read_for_kind": "",
     "title": "Lost in the Middle",
     "unknown_fields": [
       "limitations"

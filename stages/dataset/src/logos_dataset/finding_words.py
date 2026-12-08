@@ -353,15 +353,18 @@ _CONSEQUENCES_VI = {
     "mixed_unit": "Các lượng được tính bằng nhiều loại tiền hoặc đơn vị: chúng không so sánh được "
     "cho đến khi được quy đổi.",
 }
-CONSEQUENCES: Templates = [
-    (impact.CONSEQUENCES[key], vi) for key, vi in _CONSEQUENCES_VI.items()
-]
+CONSEQUENCES: Templates = [(impact.CONSEQUENCES[key], vi) for key, vi in _CONSEQUENCES_VI.items()]
 
 _CLUSTERED_VI = (
     "các hồi quy tuyến tính và logistic gom sai số chuẩn theo đơn vị, nên khoảng tin cậy của "
     "chúng tính đến việc lặp; các họ mô hình khác coi các dòng là độc lập, nên khoảng tin cậy "
     "có thể quá hẹp, và một cột thay đổi trong cùng một đơn vị không được mô hình hóa như thay "
     "đổi theo thời gian; hãy giữ một dòng cho mỗi đơn vị hoặc đọc những kết quả đó thận trọng"
+)
+
+_UNCLUSTERED_VI = (
+    "không cột nào có đủ đơn vị cho sai số chuẩn theo cụm, nên mọi phương pháp coi các dòng là "
+    "độc lập và khoảng tin cậy của chúng có thể quá hẹp; hãy đọc những kết quả đó thận trọng"
 )
 
 _LIMITS: Templates = [
@@ -495,6 +498,31 @@ _LIMITS: Templates = [
         + _CLUSTERED_VI,
     ),
     ("({k_n} units)", "({k_n} đơn vị)"),
+    ("({k_n} groups)", "({k_n} nhóm)"),
+    (
+        "rows repeat one unit: {u}, with a time column, so the table looks longitudinal; "
+        + _fitness._UNCLUSTERED,
+        "các dòng lặp lại một đơn vị: {u}, cùng một cột thời gian, nên bảng trông như dữ liệu "
+        "theo dõi dọc; " + _UNCLUSTERED_VI,
+    ),
+    (
+        "rows repeat one unit: {u}, so the table is in long or panel format; "
+        + _fitness._UNCLUSTERED,
+        "các dòng lặp lại một đơn vị: {u}, nên bảng ở dạng dài hoặc dạng bảng (panel); "
+        + _UNCLUSTERED_VI,
+    ),
+    (
+        "rows fall into groups by {u}: the rows of one group share those values and may not be "
+        "independent; " + _fitness._CLUSTERED,
+        "các dòng chia thành nhóm theo {u}: các dòng của một nhóm có chung các giá trị đó và có "
+        "thể không độc lập; " + _CLUSTERED_VI,
+    ),
+    (
+        "rows fall into groups by {u}: the rows of one group share those values and may not be "
+        "independent; " + _fitness._UNCLUSTERED,
+        "các dòng chia thành nhóm theo {u}: các dòng của một nhóm có chung các giá trị đó và có "
+        "thể không độc lập; " + _UNCLUSTERED_VI,
+    ),
     (
         "the sample is stated as {s}, which would lift the limit on the larger set, but the "
         "researcher has not confirmed it, so the limit stays",
@@ -525,8 +553,7 @@ _LIMITS: Templates = [
     (
         "it is not shown that the sample stands for the larger set (sampling: not stated, "
         "represents: not stated)",
-        "chưa chứng tỏ được mẫu đại diện cho nhóm lớn hơn (chọn mẫu: chưa nêu, đại diện: chưa "
-        "nêu)",
+        "chưa chứng tỏ được mẫu đại diện cho nhóm lớn hơn (chọn mẫu: chưa nêu, đại diện: chưa nêu)",
     ),
     (
         "how the source was collected and sampled is stated but not confirmed by the "
@@ -575,12 +602,12 @@ _LIMITS: Templates = [
     ),
     ("a covariate has no column", "một biến điều chỉnh chưa có cột"),
     (
-        "a question column needs a plan requirement: {c}",
-        "một cột của câu hỏi cần một yêu cầu của kế hoạch: {c}",
+        "the analysis plan must follow a requirement recorded on {c}",
+        "kế hoạch phân tích phải tuân theo một yêu cầu đã ghi trên {c}",
     ),
     (
-        "question columns need a plan requirement: {c}",
-        "các cột của câu hỏi cần một yêu cầu của kế hoạch: {c}",
+        "the analysis plan must follow requirements recorded on {c}",
+        "kế hoạch phân tích phải tuân theo các yêu cầu đã ghi trên {c}",
     ),
     (
         "{where}, and you read those 0s as missing: the table keeps them, but the main analysis "
@@ -652,10 +679,8 @@ _PAIRS: Templates = [
         "kiểm tra {k} báo có vấn đề với {c_item}",
     ),
     (
-        "; {c} was recorded after {x}, so it is a possible mediator and not a column to adjust "
-        "for",
-        "; {c} được ghi sau {x}, nên nó có thể là biến trung gian chứ không phải cột để điều "
-        "chỉnh",
+        "; {c} was recorded after {x}, so it is a possible mediator and not a column to adjust for",
+        "; {c} được ghi sau {x}, nên nó có thể là biến trung gian chứ không phải cột để điều chỉnh",
     ),
     *[
         (
@@ -897,9 +922,7 @@ _MEASURE_MEANS_VI = {
 def _anomalies() -> Templates:
     from logos_dataset import anomalies
 
-    found: Templates = [
-        (anomalies._COLUMN_REASONS[k], v) for k, v in _COLUMN_REASONS_VI.items()
-    ]
+    found: Templates = [(anomalies._COLUMN_REASONS[k], v) for k, v in _COLUMN_REASONS_VI.items()]
     found += [(anomalies._MEASURE_MEANS[k], v) for k, v in _MEASURE_MEANS_VI.items()]
     found += [
         (
@@ -983,8 +1006,10 @@ def _anomalies() -> Templates:
         "; một giá trị trung bình hoặc một hồi quy trên nó có thể chạy theo vài dòng, nên hãy đọc "
         "nó bằng một thước đo vững hoặc nêu giới hạn"
     )
-    far = ("{n_c} values lie very far from the middle of the column", "{n_c} giá trị nằm rất xa "
-           "giữa của cột")
+    far = (
+        "{n_c} values lie very far from the middle of the column",
+        "{n_c} giá trị nằm rất xa giữa của cột",
+    )
     for side, side_vi in (("left", "trái"), ("right", "phải")):
         lopsided = (
             f"its middle is lopsided, with a long {side} tail",

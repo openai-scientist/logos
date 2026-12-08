@@ -29,7 +29,7 @@ from logos_execution.report.bundle import (
     names_id,
 )
 from logos_execution.report.flags import FLAGS
-from logos_execution.report.judge import claim_inputs, fork_verdict
+from logos_execution.report.judge import claim_inputs, fork_verdict, forks_crossing_zero
 from logos_execution.report.rivals import name_of
 
 NOT_POSTED = "not_posted"
@@ -118,6 +118,34 @@ def computed_once(result: Mapping[str, Any] | None) -> bool:
     return second_path_unproven(result) is not None
 
 
+def _lowering(
+    flags: Sequence[str], identification: Mapping[str, Any] | None, crossing: Sequence[str]
+) -> list[tuple[str, str]]:
+    """The ``(code, reason)`` of each warning that lowers a supported claim. ``not_robust`` lowers
+    it only when the sensitivity evidence is given and does not say ``robust``; the others
+    (``crossing`` is the forks whose interval holds zero, under the code ``not_robust``: the
+    wire holds no other code for it) always do."""
+    found: list[tuple[str, str]] = []
+    if crossing:
+        found.append(("not_robust", "; ".join(crossing)))
+    if (
+        "not_robust" in flags
+        and identification is not None
+        and identification.get("status") != "robust"
+    ):
+        found.append(
+            (
+                "not_robust",
+                "a robustness fork reaches another verdict and the sensitivity to an unmeasured "
+                f"confounder does not carry the claim ({identification.get('reason')})",
+            )
+        )
+    for flag in ("negative_control_associated", "adjustment_flips"):
+        if flag in flags:
+            found.append((flag, FLAGS[flag].words))
+    return found
+
+
 def assess(
     status: Mapping[str, Any],
     verdict: str,
@@ -134,8 +162,16 @@ def assess(
     exposure_outcome: Sequence[tuple[str, str]] = (),
     evalue_computed: bool = False,
     weak: str | None = None,
+    identification: Mapping[str, Any] | None = None,
+    crossing: Sequence[str] = (),
 ) -> dict[str, Any]:
     """Layer 3 of the claim of one main program, as ``ClaimAssessment`` holds it.
+
+    ``identification`` is the sensitivity of the main result to an unmeasured confounder
+    (``report.grade.identification``; None when the caller has none). A ``not_robust`` flag
+    lowers a supported claim to exploratory only when it is given and does not say ``robust``:
+    a robustness fork that reaches another verdict, with no sensitivity evidence that carries the
+    claim.
 
     ``status`` is layer 1 of the program and ``verdict`` its layer 2 word (the judge's words).
     ``not_fresh`` says
@@ -177,6 +213,7 @@ def assess(
         ],
         all_rows=all_rows,
         weak=weak,
+        lowered=_lowering(flags, identification, crossing),
     )
     return {
         key: found[key]
@@ -227,6 +264,8 @@ def with_layers(
                 ),
                 evalue_computed=bool(evalue) and "gap" not in evalue,
                 weak=weak_confirmation(hypothesis, unsealed_before(verdict)),
+                identification=verdict.get("identification"),
+                crossing=forks_crossing_zero(plan, verdict["hypothesis_id"], results),
                 unproven=second_path_unproven(results.get(experiment_id)),
                 differs=second_path_differs(results.get(experiment_id)),
                 # the researcher chose every row with no confirmation part: the claim is exploratory

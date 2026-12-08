@@ -131,7 +131,17 @@ def identification(
     estimate of a linear regression carries an HC3 interval; ``estimate`` and ``se_method`` let the
     reason say which standard error each reads and, when they disagree about zero, say that."""
     if not block or block.get("status") != "computed":
-        return _not_assessed("the sensitivity block of the result was not computed")
+        # the block states why each of its two parts was not computed: say it, once when both agree
+        why = list(
+            dict.fromkeys(
+                r
+                for part in ("robustness", "benchmark_evalue")
+                if (r := ((block or {}).get(part) or {}).get("reason"))
+            )
+        )
+        return _not_assessed(
+            "; ".join(why) if why else "the sensitivity block of the result was not computed"
+        )
     robustness = block.get("robustness") or {}
     if robustness.get("status") != "computed":
         reason = robustness.get("reason") or "no robustness value was recorded"

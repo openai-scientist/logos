@@ -148,6 +148,7 @@ class PairFacts:
     # the tier of each column on the timeline, relative to the exposure (the researcher's word
     # once confirmed, else a proposal)
     times: Mapping[str, Claim] = field(default_factory=dict)
+    timing_reference: str | None = None
 
 
 def _skip_reaches(check_id: str, columns: set[str], read: set[str]) -> bool:
@@ -510,6 +511,10 @@ def _tier(facts: PairFacts, column: str) -> tuple[str, bool] | None:
 
 
 def _timing(exposure: str, outcome: str, facts: PairFacts) -> PairDimension:
+    if facts.timing_reference is not None and exposure != facts.timing_reference:
+        return PairDimension(
+            status="unknown", reason=f"no timing relative to {exposure} is recorded"
+        )
     placed = _tier(facts, outcome)
     after = [
         c
@@ -934,3 +939,48 @@ def pair_fitness(facts: PairFacts, limits: DatasetSettings) -> list[PairFitness]
             )
         )
     return found
+
+
+def exploratory_pair_fitness(
+    exposure: str,
+    outcome: str,
+    lead_id: str,
+    n: int,
+    exploration_n: int | None,
+    facts: PairFacts,
+    limits: DatasetSettings,
+) -> PairFitness:
+    """Assess the pair described by the lead using exploration counts and recorded limitations."""
+    measurement = _measurement(exposure, outcome, facts, limits)
+    if measurement.status == "ok":
+        measurement = PairDimension(
+            status="unknown", reason="the measurements have not been assessed for a mapped question"
+        )
+    missing = PairDimension(status="unknown", reason="no exploration denominator is recorded")
+    if exploration_n and n <= exploration_n:
+        missing = PairDimension(
+            status="limited"
+            if (exploration_n - n) / exploration_n >= limits.pair_missing_share_max
+            else "ok",
+            reason=f"{_lost_said(exploration_n, n, limits.min_cell)} exploration rows "
+            "are not complete on the pair used in the lead",
+        )
+    copied = any(
+        f.check_id in _RELATION_CHECKS and _touches(f, exposure, outcome) for f in facts.findings
+    )
+    return PairFitness(
+        exposure=exposure,
+        outcome=outcome,
+        exploratory_lead_id=lead_id,
+        timing=_timing(exposure, outcome, facts),
+        measurement=measurement,
+        sample_strength=PairDimension(
+            status="unknown",
+            reason=f"the lead used {n} exploration rows; confirmation fitness awaits a design",
+        ),
+        missing=missing,
+        positivity=_positivity(exposure, outcome, facts, limits.min_cell),
+        cluster=_cluster(exposure, outcome, facts, limits),
+        generalisation=_generalisation(outcome, facts),
+        claim_ceiling=DESCRIPTIVE if copied else ASSOCIATION,
+    )

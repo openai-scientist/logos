@@ -26,14 +26,14 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
-from logos_contract.artifacts import DataCard
+from logos_contract.artifacts import DataCard, IndexedExperiment
 from logos_contract.data_content import content_sha256
 from logos_contract.handoff import AnalysisPlan, DatasetSnapshot, Lock, SplitKind
 from logos_engine import RunContext
 from logos_engine.harness import Actor, Workspace
 from logos_tables.reading import TableError
 
-from logos_execution import names
+from logos_execution import live_events, names
 from logos_execution.data import rehearsal, tables
 from logos_execution.settings import ExecutionSettings
 
@@ -66,6 +66,7 @@ class Held:
 def put(ws: Workspace, name: str, value: Any, actor: Actor = Actor.code, **given: Any) -> None:
     """``Workspace.put``; ``given`` is the answer a write as the researcher rests on."""
     ws.put(name, json.loads(json.dumps(value, default=str)), actor, **given)
+    live_events.after_put(ws, name)
 
 
 def _as_stored(ws: Workspace, value: Any) -> Any:
@@ -96,6 +97,20 @@ def _search_shown(ws: Workspace, record: Any) -> Any:
         "limits": search.gaps(ws),
         "researcher_approaches": search.researcher_approaches(ws),
     }
+
+
+def _investigation_shown(ws: Workspace) -> dict[str, Any]:
+    from logos_execution import investigation  # noqa: PLC0415  # it imports this module
+
+    return investigation.view(ws)
+
+
+def _without_sections(ws: Workspace, value: Any) -> Any:
+    """The snapshot or the lock as a model reads it: without the package sections it carries,
+    which repeat what the rest of the object says."""
+    if not isinstance(value, dict):
+        return value
+    return {k: v for k, v in value.items() if k != "erp_sections"}
 
 
 #: The one owner of what a model reads of an object of the workspace, by ``read_object``, in a
@@ -133,6 +148,7 @@ AGENT_VIEWS = {
             "redesigns",
             "interpretation",
             "claim_acceptances",
+            "claim_rejections",
             "finding_choice",
             "table_one",
             "exposure_shape",
@@ -147,8 +163,12 @@ AGENT_VIEWS = {
         ),
         _as_stored,
     ),
+    "snapshot": _without_sections,
+    "lock": _without_sections,
     "run_record": _run_record_shown,
     "search": _search_shown,
+    # computed from the tree and the plan as they stand; the stored value is not read
+    "investigation": lambda ws, _stored: _investigation_shown(ws),
 }
 
 #: What the independent rewrite of an analysis reads of the locked plan: the claim and its estimand,
@@ -396,3 +416,11 @@ def card_for(ctx: RunContext, ws: Workspace, hid: str, columns: list[str]) -> Da
             log_event(ws, release)
     found.extended[hid, wanted] = card
     return card
+
+
+def card_for_program(
+    ctx: RunContext, ws: Workspace, hid: str, program: IndexedExperiment
+) -> DataCard:
+    """Extend the rehearsal card with columns that determine the program's model or rows."""
+    columns = [*program.covariates, *program.complete_on, *(f.variable for f in program.population)]
+    return card_for(ctx, ws, hid, columns)

@@ -30,8 +30,8 @@ from logos_dataset.workspace import (
     limits_of,
     put,
     put_findings,
-    question_columns,
     roles_of,
+    scope_columns,
 )
 
 #: The workspace object of the kinds: ``{column: record}``.
@@ -234,7 +234,7 @@ def sensitivity(ws: Workspace) -> list[SensitivityRequest]:
     """For an exposure or an outcome whose values lie outside the limits of its kind: the values
     stay, and a later stage analyses the column with them and without them."""
     roles = roles_of(ws)
-    asked = set(question_columns(ws))
+    asked = set(scope_columns(ws))
     runs = (ws.get("data_checks") or {}).get("runs") or {}
     found = []
     for column, record in records(ws).items():

@@ -34,6 +34,18 @@ def step_of(bank: Bank, step_id: str) -> tuple[dict[str, Any], dict[str, Any]]:
     raise BankQueryError("unknown_id", "step", step_id, f"Unknown step: {step_id}")
 
 
+def declaration_purposes(bank: Bank) -> dict[str, str]:
+    """What each declaration of the back matter states, by the declaration type its step lists:
+    the words an author is asked in when the declaration is theirs alone to give."""
+    out: dict[str, str] = {}
+    for move in bank.entries("moves"):
+        for step in move.get("steps") or []:
+            for kind in step.get("declarationTypes") or []:
+                if step.get("purpose"):
+                    out.setdefault(kind, step["purpose"])
+    return out
+
+
 def home_steps(bank: Bank, claim_type: str) -> set[str]:
     """The steps whose ``claimTypes`` list the claim type (``derived.ts`` ``homeStepsOf``)."""
     return {

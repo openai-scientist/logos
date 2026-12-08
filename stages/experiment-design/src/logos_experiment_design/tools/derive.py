@@ -17,7 +17,7 @@ from logos_engine.harness import Actor, HarnessTool, current_workspace
 from logos_engine.harness.tool_rules import accepted
 from pydantic import BaseModel, Field
 
-from logos_experiment_design import derived, ledger
+from logos_experiment_design import derived, ledger, releases
 from logos_experiment_design.tools.common import refuse, unknown_hypothesis
 from logos_experiment_design.workbench import build, families, state
 from logos_experiment_design.workbench.gap_words import say
@@ -33,9 +33,12 @@ NOT_BUILT = ("design_not_built", "protocol_not_built")
 
 class DeriveArgs(BaseModel):
     hypothesis_id: str
-    kind: Literal["ratio", "difference", "product", "log", "zscore"] = Field(
+    kind: Literal["ratio", "difference", "product", "log", "zscore", "at_least"] = Field(
         description="How the column is made: ratio (first over second), difference (first minus "
-        "second), product, log or zscore of one column."
+        "second), product, log or zscore of one column, or at_least: 1 where one column is at "
+        "or above its at_percent percentile on the exploration rows, else 0 (a top group against "
+        "the rest; with floor_percent, against the band from that percentile up to the cut, such "
+        "as the top third against the middle third: at_percent 67, floor_percent 33)."
     )
     variables: list[str] = Field(
         description="The numeric columns it reads, in order: two for a ratio, difference or "
@@ -50,6 +53,19 @@ class DeriveArgs(BaseModel):
         "one plain sentence the researcher reads in the lock question. Never a reason about the "
         "size of an estimate.",
     )
+    at_percent: int | None = Field(
+        None,
+        ge=1,
+        le=99,
+        description="at_least only: the percentile of the exploration rows the 1s start at.",
+    )
+    floor_percent: int | None = Field(
+        None,
+        ge=1,
+        le=98,
+        description="at_least only, optional: the rows under this percentile are left out, so "
+        "the 0s are the band between it and at_percent.",
+    )
     remove: bool = Field(
         False, description="True takes the derived column away: the exposure is the raw column."
     )
@@ -61,6 +77,42 @@ def _gaps(ws: Any, hid: str) -> list[str]:
         for g in state.gaps_of(ws)
         if g["field"] == hid or g["field"].startswith(f"{hid}.")
     ]
+
+
+def _cuts(ctx: RunContext, ws: Any, args: DeriveArgs) -> dict[str, Any] | str:
+    """The cut and the floor of an ``at_least`` column: the percentiles of its source that the
+    release of its spread on the exploration rows holds, fixed now so the confirmation rows never
+    set them. Empty for another kind; the reason when they cannot be read."""
+    percents = (args.at_percent, args.floor_percent)
+    if args.kind != derived.AT_LEAST:
+        if any(p is not None for p in percents):
+            return "at_percent and floor_percent belong to at_least only"
+        return {}
+    if args.at_percent is None:
+        return "at_least needs at_percent: the percentile the 1s start at"
+    if args.floor_percent is not None and args.floor_percent >= args.at_percent:
+        return "floor_percent is below at_percent"
+    source = args.variables[0]
+    if failed := releases.release_missing(ctx, ws, [releases.spread_args(ws, source)]):
+        return f"the spread of {source} on the exploration rows was not released: {failed}"
+    cut = releases.released_quantile(ws, source, args.at_percent)
+    floor = (
+        releases.released_quantile(ws, source, args.floor_percent)
+        if args.floor_percent is not None
+        else None
+    )
+    if cut is None or (args.floor_percent is not None and floor is None):
+        return f"the release of {source} shows no percentiles, so no cut can be fixed"
+    if floor is not None and floor >= cut:
+        return (
+            f"{source} has the same value ({cut:g}) at percentiles {args.floor_percent} and "
+            f"{args.at_percent}: the band between them is empty; choose percentiles further apart"
+        )
+    return {
+        "cut": cut,
+        "at_percent": args.at_percent,
+        **({"floor": floor, "floor_percent": args.floor_percent} if floor is not None else {}),
+    }
 
 
 def _put(ws: Any, hid: str, value: dict[str, Any] | None) -> None:
@@ -131,6 +183,9 @@ def _derive(ctx: RunContext, args: DeriveArgs) -> dict[str, Any]:
             return refuse("reason is due: why the hypothesis is about this derived quantity")
         if found := derived.problems(ws, hid, args.kind, args.variables, args.into.strip()):
             return refuse("; ".join(found))
+        cuts = _cuts(ctx, ws, args)
+        if isinstance(cuts, str):
+            return refuse(cuts)
         who = ledger.decider(ws, EXPOSURE_FORM, hid)
         _put(
             ws,
@@ -140,6 +195,7 @@ def _derive(ctx: RunContext, args: DeriveArgs) -> dict[str, Any]:
                 "variables": list(args.variables),
                 "into": args.into.strip(),
                 "reason": reason,
+                **cuts,
                 **who,
             },
         )

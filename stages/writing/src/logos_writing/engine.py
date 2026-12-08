@@ -57,9 +57,10 @@ from logos_engine import (
     Step,
 )
 
-from logos_writing import checkpoints, decisions, gate_words, words_vi  # noqa: F401
+from logos_writing import checkpoints, decisions, gate_words, reopen, words_vi  # noqa: F401
 from logos_writing import desk as editor
 from logos_writing.feedback import Feedback
+from logos_writing.question_reading import QUESTION_TABLE
 from logos_writing.settings import WritingSettings
 from logos_writing.steps import (
     axis,
@@ -90,6 +91,7 @@ from logos_writing.steps.bank_claims import BANK_CLAIMS_FILE
 from logos_writing.steps.intake import FetchFactory, live_fetch
 from logos_writing.steps.whole import WHOLE_READ_JSON
 from logos_writing.synthesis import SYNTHESIS_PLAN
+from logos_writing.technique_reading import TECHNIQUE_TABLE
 
 ENGINE_KEY = "writing"
 #: Where the editor may send a draft back: the claims, the plan, a section, the front matter.
@@ -140,6 +142,10 @@ OUTPUTS = {
     c.MANUSCRIPT_TREE_DRAFT: "manuscript_tree_draft",
     SYNTHESIS_PLAN: "synthesis_plan",
     contracts.OUTLINE_READ_JSON: "outline_read",
+    contracts.STEP_PLAN: "step_plan",
+    axis.THREAT_TABLE: "threat_table",
+    QUESTION_TABLE: "question_table",
+    TECHNIQUE_TABLE: "technique_table",
     WHOLE_READ_JSON: "whole_read",
     draft.SECTION_JSON: "section",
     draft.SECTION_DRAFT: "section_draft",
@@ -241,6 +247,19 @@ def _comments(answer: GateAnswer) -> list[dict]:
     return out
 
 
+#: The feedback key of the findings the researcher gave at the claims lock when no send-back was
+#: left: kept, and shown at the lock and at the sign-off.
+OPEN_AT_LOCK = "lock_open_findings"
+
+
+def _open_lines(found: list[dict]) -> str:
+    """The researcher's findings that no send-back was left for, as lines under their heading."""
+    if not found:
+        return ""
+    lines = [f"{f['locator']}: {f['issue']}" for f in found]
+    return f"\n{gate_words.OPEN_AT_LOCK}\n- " + "\n- ".join(lines)
+
+
 def _who(answer: GateAnswer) -> str:
     return answer.decided_by or answer.actor
 
@@ -249,6 +268,7 @@ def build_spec(runs_root: Path, *, fetch_factory: FetchFactory = live_fetch) -> 
     """``runs_root`` is the engine's runs root: gate answers are kept beside each run.
     ``fetch_factory`` builds the HTTP lookup of references (tests pass a fake one)."""
     feedback = Feedback(runs_root)
+    reopen.FEEDBACK = feedback
 
     def record(ctx: RunContext, gate: str, answer: GateAnswer) -> None:
         feedback.save(
@@ -272,13 +292,33 @@ def build_spec(runs_root: Path, *, fetch_factory: FetchFactory = live_fetch) -> 
             for r in c.package_of(ctx).quality.readiness
             if r.status == "missing"
         ]
-        return (
-            gate_words.lock_prompt(ctx.read_json("evaluate", c.LABELS), lacks),
-            [c.CLAIMS_VIEW, c.ARGUMENT_PLAN, c.LABELS],
-        )
+        prompt = gate_words.lock_prompt(ctx.read_json("evaluate", c.LABELS), lacks)
+        if not ctx.passes_left("axis"):
+            # a comment can no longer send the claims back: say so before the researcher writes
+            prompt = prompt.replace(gate_words.LOCK_REFUSE, gate_words.LOCK_NO_SEND_BACK)
+        prompt += _open_lines(feedback.load(ctx, OPEN_AT_LOCK) or [])
+        from logos_writing.steps.export import research_decisions
+
+        prompt += gate_words.reopen_lines(research_decisions(ctx))
+        return prompt, [c.CLAIMS_VIEW, c.ARGUMENT_PLAN, c.LABELS]
+
+    def reopened(ctx: RunContext, answer: GateAnswer) -> str | None:
+        """The step to go back to for the decisions the answer opens again, when an edge to it
+        has a pass left; the refused ones are kept with why."""
+        from logos_writing.steps.export import research_decisions
+
+        given = reopen.asked(answer.params)
+        if not given:
+            return None
+        standing = reopen.record(ctx, feedback, given, research_decisions(ctx), _who(answer))
+        target = reopen.earliest(standing, [s.key for s in spec.steps])
+        return target if target is not None and ctx.passes_left(target) else None
 
     def lock_apply(ctx: RunContext, answer: GateAnswer) -> str | None:
         record(ctx, "G1", answer)
+        back = reopened(ctx, answer)
+        if back is not None:
+            return back
         # Decisions on parts of the argument plan: the plan is built again with them and shown
         # before it is locked.
         decided = answer.params.get("plan") if answer.action == "approve" else None
@@ -288,10 +328,51 @@ def build_spec(runs_root: Path, *, fetch_factory: FetchFactory = live_fetch) -> 
                 ctx, evaluate.PLAN_GATE, rounds + [{"by": _who(answer), "decisions": decided}]
             )
             return "evaluate"
+        # A gap a source the paper read already answers breaks a rule of every paper, so it goes
+        # back to be worded again whatever the answer, while a send-back is left.
+        answered = [
+            {
+                "locator": a["statement_id"],
+                "issue": f"{a['source']} already reports what this gap says is not known: "
+                f"“{a['sentence']}”",
+                "suggestion": "Word the gap from what the reviewed studies leave open.",
+            }
+            for a in (ctx.read_json("evaluate", c.LABELS).get("answered_gaps") or [])
+        ]
+        if answered and ctx.passes_left("axis"):
+            comments = _comments(answer) if answer.action == "comment" else []
+            feedback.save(
+                ctx, axis.GATE, (feedback.load(ctx, axis.GATE) or []) + comments + answered
+            )
+            return "axis"
+        if answered:
+            # No send-back is left: the answered gaps stay open findings, shown at sign-off.
+            kept = feedback.load(ctx, OPEN_AT_LOCK) or []
+            feedback.save(ctx, OPEN_AT_LOCK, kept + [a for a in answered if a not in kept])
         if answer.action == "approve":
-            checkpoints.answered(ctx, feedback, "P1", "researcher")
-        if answer.action != "comment" or not ctx.passes_left("axis"):
+            locked = checkpoints.answered(
+                ctx, feedback, "P1", "researcher", keep_failing=not ctx.passes_left("axis")
+            )
+            fails = ctx.read_json("evaluate", c.LABELS).get("plan_fails") or []
+            if not locked and fails and ctx.passes_left("axis"):
+                # A plan that breaks a hard rule is never written from: it goes back to the
+                # statements with what fails, now, rather than stopping the draft hours later.
+                feedback.save(
+                    ctx,
+                    axis.GATE,
+                    (feedback.load(ctx, axis.GATE) or [])
+                    + [{"locator": "argument plan", "issue": f, "suggestion": None} for f in fails],
+                )
+                return "axis"
+        if answer.action != "comment":
             return None
+        if not ctx.passes_left("axis"):
+            # No send-back is left: the comment is kept as the researcher's open finding, never
+            # dropped, and the lock is asked again with it, since only the researcher locks the
+            # claims. With no pass left to ask again, the draft stops on the unapproved lock.
+            kept = feedback.load(ctx, OPEN_AT_LOCK) or []
+            feedback.save(ctx, OPEN_AT_LOCK, kept + _comments(answer))
+            return "evaluate" if ctx.passes_left("evaluate") else None
         feedback.save(ctx, axis.GATE, (feedback.load(ctx, axis.GATE) or []) + _comments(answer))
         return "axis"
 
@@ -301,6 +382,10 @@ def build_spec(runs_root: Path, *, fetch_factory: FetchFactory = live_fetch) -> 
         prompt = gate_words.SIGN_ASK
         if todo:
             prompt += f"\n{gate_words.STILL_OPEN}\n- " + "\n- ".join(todo)
+        prompt += _open_lines(feedback.load(ctx, OPEN_AT_LOCK) or [])
+        from logos_writing.steps.export import research_decisions
+
+        prompt += gate_words.reopen_lines(research_decisions(ctx))
         by_policy = checkpoints.policy_lines(checkpoints.load_state(ctx, feedback))
         if by_policy:
             prompt += f"\n{gate_words.BY_POLICY}\n- "
@@ -327,6 +412,9 @@ def build_spec(runs_root: Path, *, fetch_factory: FetchFactory = live_fetch) -> 
 
     def sign_apply(ctx: RunContext, answer: GateAnswer) -> str | None:
         record(ctx, "G3", answer)
+        back = reopened(ctx, answer)
+        if back is not None:
+            return back
         given = answer.params.get("issues")
         accepted, contests = [], []
         if isinstance(given, dict) and given and ctx.exists("review", c.ISSUES):
@@ -341,7 +429,25 @@ def build_spec(runs_root: Path, *, fetch_factory: FetchFactory = live_fetch) -> 
                     e["decision_class"] == "scientific"
                 ):
                     contests.append(e["issue_id"])
-        if answer.action != "comment" and not accepted and not contests:
+        # A sentence the checker refused, kept for the researcher to rule on, stands on the
+        # researcher's ruling: the words of the sentence as printed and why they stand. It is
+        # recorded as ruled, never as passed, and the paper is checked again with it.
+        ruled = [
+            {
+                "sentence": str(x["sentence"]).strip(),
+                "why": str(x["why"]).strip(),
+                "by": _who(answer),
+            }
+            for x in answer.params.get("rulings") or []
+            if isinstance(x, dict)
+            and str(x.get("sentence", "")).strip()
+            and str(x.get("why", "")).strip()
+        ]
+        if ruled:
+            from logos_writing.steps.revision import RULINGS
+
+            feedback.save(ctx, RULINGS, (feedback.load(ctx, RULINGS) or []) + ruled)
+        if answer.action != "comment" and not accepted and not contests and not ruled:
             return None
         if not ctx.passes_left("revision"):
             return None
@@ -366,10 +472,12 @@ def build_spec(runs_root: Path, *, fetch_factory: FetchFactory = live_fetch) -> 
     def step(key: str, label: str, phase: Phase, fn, **kw) -> Step:
         return Step(key, label, phase, fn, **kw)
 
-    return EngineSpec(
+    spec = EngineSpec(
         engine_key=ENGINE_KEY,
         version=_version(),
         settings_model=WritingSettings,
+        # A step sent back to reruns with the step that sent back; a step between them reruns
+        # only when a product it read changed, by the hashes its manifest recorded.
         steps=[
             step(
                 "intake",
@@ -490,12 +598,20 @@ def build_spec(runs_root: Path, *, fetch_factory: FetchFactory = live_fetch) -> 
             ),
         ],
         edges={
-            "evaluate": ["axis", "evaluate"],
+            "evaluate": ["data_report", "axis", "evaluate"],
             # The editor sends the draft back to where its fault was made, or past the reviewers
             # to sign-off when it holds the paper.
             "review": [*DESK_BACK, "signoff"],
             "revision": ["review"],
-            "signoff": ["revision"],
+            # The researcher may open a decision again at sign-off: back to the step taking it.
+            "signoff": [
+                "revision",
+                "data_report",
+                "axis",
+                "evaluate",
+                "contracts",
+                "draft_conclusion",
+            ],
         },
         max_loops={
             ("evaluate", "axis"): 2,
@@ -505,6 +621,9 @@ def build_spec(runs_root: Path, *, fetch_factory: FetchFactory = live_fetch) -> 
             **{("review", target): DESK_PASSES for target in DESK_BACK},
             ("revision", "review"): 2,
             ("signoff", "revision"): 1,
+            ("evaluate", "data_report"): 1,
+            **{("signoff", s): 1 for s in ("data_report", "axis", "evaluate", "contracts")},
+            ("signoff", "draft_conclusion"): 1,
         },
         gates=[
             GateSpec(
@@ -557,3 +676,4 @@ def build_spec(runs_root: Path, *, fetch_factory: FetchFactory = live_fetch) -> 
         # The researcher follows the paper being built: each output goes up when its step is done.
         deliver_each_step=True,
     )
+    return spec

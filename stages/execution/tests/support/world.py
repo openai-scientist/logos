@@ -7,8 +7,10 @@ Remote work (``group`` b) adds 0.5 to ``y`` and 0.4 to ``z``; in site ``s`` it a
 
 from __future__ import annotations
 
+import asyncio
 import copy
 import hashlib
+import inspect
 import itertools
 import json
 from dataclasses import dataclass
@@ -21,6 +23,7 @@ import pandas as pd
 from logos_analysis.program import golden
 from logos_analysis.twin import draw_twin, twin_card
 from logos_contract import AnalysisPlan, DatasetSnapshot, Forecast, Lock
+from logos_contract.artifacts import RowFilter
 from logos_contract.base import InteractionMode
 from logos_contract.envelope import EnvelopeEntry, EnvelopeReceipt, UnsealRequest, UnsealResult
 from logos_contract.handoff import content_hash
@@ -293,6 +296,8 @@ def build(
     masked: bool = False,
     h1_covariates: tuple[str, ...] = ("age",),
     h1_complete_on_site: bool = False,
+    h1_fork_site: str | None = None,
+    rows: str = "confirmation",
 ) -> World:
     """The world; ``reserve`` is the share of rows held back (0 gives a split with no reserve) and
     ``exploration`` the share the scan reads (0 with no reserve gives a split of kind none).
@@ -302,7 +307,8 @@ def build(
     comparison that adds ``severity``, whose order nobody stated; H4, ``hours`` on ``r`` adjusted
     for ``need``, whose order an agent stated, and a comparison that takes it out; H5, ``dose``
     on ``m`` on rows no row matches, so it computes no estimate. With ``h1_complete_on_site``,
-    every seventh row lacks the site and H1 requires a known site to include a row."""
+    every seventh row lacks the site and H1 requires a known site to include a row. ``rows`` is the
+    part the programs of H1 and H2 read (``all`` when the plan chose every row)."""
     folder.mkdir(parents=True, exist_ok=True)
     frame = make_frame(extra=extra, masked=masked)
     if h1_complete_on_site:
@@ -360,7 +366,7 @@ def build(
             covariates=list(h1_covariates),
             complete_on=["site"] if h1_complete_on_site else [],
             hypothesis_ids=["H1"],
-            rows="confirmation",
+            rows=rows,
         ),
         "H2": make_program(
             "H2-main",
@@ -368,7 +374,7 @@ def build(
             family="mean_difference",
             outcome=["z"],
             role="secondary",
-            rows="confirmation",
+            rows=rows,
         ),
     }
     forks = {
@@ -377,7 +383,7 @@ def build(
             hypothesis_ids=["H1"],
             family="mean_difference",
             role="exploratory",
-            rows="confirmation",
+            rows=rows,
         ),
         "H2": make_program(
             "H2-fork-1",
@@ -385,9 +391,18 @@ def build(
             family="rank_difference",
             outcome=["z"],
             role="exploratory",
-            rows="confirmation",
+            rows=rows,
         ),
     }
+    if h1_fork_site is not None:
+        forks["H1"] = forks["H1"].model_copy(
+            update={
+                "population": [
+                    *forks["H1"].population,
+                    RowFilter(variable="site", levels=[h1_fork_site]),
+                ]
+            }
+        )
     comparisons: dict[str, dict[str, Any]] = {}
     if masked:
         for hid, exposure, outcome, column, adjusted in (
@@ -748,6 +763,12 @@ class StubCtx:
 
     def ask(self, question: str, options: list[Any], recommended: str, why: str, **more: Any):
         """The researcher's answer to a question: ``self.reply`` is ``(who, option id)``."""
+        # The engine's own bound on a question's options (``RunContext.ask_async``).
+        ids = [o.id for o in options]
+        if not 2 <= len(ids) <= 3 or len(set(ids)) != len(ids) or "other" in ids:
+            raise ValueError(f"options out of the engine's bound: {ids}")
+        if recommended not in ids:
+            raise ValueError("recommended must be the id of one of the options")
         self.asked.append({"question": question, "options": options, **more})
         who, option_id = self.reply
         label = next(o.label for o in options if o.id == option_id)
@@ -778,7 +799,8 @@ def prepared(
 def call(ctx: StubCtx, ws: Workspace, name: str, **args: Any) -> Any:
     """Run the tool ``name`` of the session on the workspace, as the agent does."""
     held = next(t for t in session_tools(ws) if t.name == name)
-    return held.run(ctx, held.args(**args))  # type: ignore[operator, misc]
+    found = held.run(ctx, held.args(**args))  # type: ignore[operator, misc]
+    return asyncio.run(found) if inspect.iscoroutine(found) else found  # an async tool is awaited
 
 
 def keys(value: Any):

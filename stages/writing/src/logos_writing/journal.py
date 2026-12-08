@@ -63,6 +63,10 @@ class SectionSpec(BaseModel):
     slots: list[SlotTemplate] = Field(default_factory=list)
     #: The section is one paragraph.
     single_paragraph: bool = False
+    #: The section says what the results mean and does not report them: it names a result in
+    #: words and prints no value another section reports (Gastel and Day, ch. 13: "you
+    #: discuss—you do not recapitulate—the results"). A Conclusion says what the findings show.
+    recalls_results: bool = False
     #: The most sentences of a role the section holds; what goes beyond is said where its own
     #: section says it.
     most: dict[str, int] = Field(default_factory=dict)
@@ -299,6 +303,7 @@ GENERIC = JournalProfile(
             section_id="discussion",
             heading="Discussion",
             required=True,
+            recalls_results=True,
             words=(300, 800),
             guidance="An inverted funnel: answer the question the Introduction asked, compare with "
             "prior work and why it differs, the implications, the strengths, open questions, and "
@@ -369,6 +374,7 @@ GENERIC = JournalProfile(
             section_id="limitations",
             heading="Limitations",
             required=True,
+            recalls_results=True,
             words=(150, 500),
             # The hypotheses the protocol put off are no limit of the Limitations: the Methods say
             # why each waited, the Conclusion asks each again (a "deferred" move here asked the
@@ -382,6 +388,7 @@ GENERIC = JournalProfile(
             section_id="conclusion",
             heading="Conclusion",
             required=True,
+            recalls_results=True,
             words=(100, 300),
             guidance="One paragraph a reader can take alone: what was done, what was found, what "
             "it means, and the next step.",

@@ -40,6 +40,7 @@ from logos_writing.steps.common import (
     statements_brief,
 )
 from logos_writing.steps.debate import exchanges_of, grounds_of
+from logos_writing.verbalize import works_of
 
 
 class CardOut(BaseModel):
@@ -119,7 +120,11 @@ def backing_of(
             out[c.check_id] = "check"
     for a in analyses:
         for s in sources:
-            if a.reference and s.key and names_source(a.reference, s):
+            if (
+                a.reference
+                and s.key
+                and any(names_source(work, s) for work in works_of(a.reference))
+            ):
                 out[s.key] = "method"
     return out
 
@@ -156,6 +161,49 @@ def repeated_warrant_problems(
         "warrant says why such findings answer the research question, not again why the values "
         "show them"
     ]
+
+
+def claim_threats(ctx: RunContext, statements: dict, sid: str) -> list[dict]:
+    """The threats that apply and no check tests fully that bear on a claim: on the hypotheses of
+    the findings it is, or is drawn from."""
+    from logos_writing.steps.axis import THREAT_TABLE
+    from logos_writing.threat_reading import bearing
+
+    if not ctx.exists("axis", THREAT_TABLE):
+        return []
+    table = ctx.read_json("axis", THREAT_TABLE).get("threats") or []
+    hypotheses: set[str] = set()
+    seen: set[str] = set()
+    todo = [sid]
+    while todo:
+        x = todo.pop()
+        st = statements.get(x)
+        if x in seen or st is None:
+            continue
+        seen.add(x)
+        if st.type == "finding" and st.hypothesis_id:
+            hypotheses.add(st.hypothesis_id)
+        todo += list(st.links_from or [])
+    return bearing(table, hypotheses) if hypotheses else []
+
+
+def threat_rebuttals(threats: list[dict], said: list[str]) -> list[str]:
+    """A rebuttal for each threat the card's rebuttals do not name: the claim fails if it holds."""
+    told = " ".join(said).lower()
+    out = []
+    for t in threats:
+        if t["name"].lower() in told:
+            continue
+        direction = (t.get("direction") or "").strip().rstrip(".")
+        out.append(
+            f"{t['name']}: "
+            + (
+                f"if it holds, {direction[0].lower()}{direction[1:]}"
+                if direction and direction.lower() != "unknown"
+                else "it applies, and no check of the record rules it out"
+            )
+        )
+    return out
 
 
 def run(ctx: RunContext) -> StepResult:
@@ -258,6 +306,9 @@ def run(ctx: RunContext) -> StepResult:
                 ]
         return problems
 
+    # The threats that apply to each claim, with no check testing them fully: a claim fails under
+    # them, so each is among its rebuttals.
+    threats = {sid: claim_threats(ctx, frame.statements, sid) for sid in claims}
     out, left = ask(
         ctx,
         "toulmin",
@@ -270,6 +321,17 @@ def run(ctx: RunContext) -> StepResult:
             "statements": statements_brief(frame.statements),
             "ledger": ledger_lines(frame.evidence),
             "sources": sources_brief(frame.sources),
+            "threats": [
+                {
+                    "claim_id": sid,
+                    "threats": [
+                        {k: t.get(k) for k in ("name", "mechanism", "direction", "coverage")}
+                        for t in found
+                    ],
+                }
+                for sid, found in threats.items()
+                if found
+            ],
         },
         schema=CardsOut,
         check=check,
@@ -287,6 +349,7 @@ def run(ctx: RunContext) -> StepResult:
         rebuttals = list(c.rebuttals) + [
             x.challenge for x in mine if x.outcome == "upheld" and x.challenge not in c.rebuttals
         ]
+        rebuttals += threat_rebuttals(threats.get(c.claim_id, []), rebuttals)
         source = c.warrant_source if c.warrant_source in frame.keys else None
         given: dict[str, BackingKind] = {
             b: "lock" if b == "lock" else "source" if b in frame.keys else "check"
@@ -396,9 +459,10 @@ def review_warrants(
         },
         summary=f"{len(open_)} warrants no source states, for you to decide",
     )
+    listed = "\n".join(f"- {c.claim_id}: {c.warrant}" for c in open_)
     answer = ctx.ask(
         f"{len(open_)} warrant{'s' if len(open_) != 1 else ''} no source states. Do you hold "
-        "them as the study's own assumptions?",
+        f"them as the study's own assumptions?\n{listed}",
         [
             AskOption(id="keep", label="Keep them marked as reconstructed"),
             AskOption(id="endorse", label="Endorse them as our assumptions"),
@@ -407,6 +471,8 @@ def review_warrants(
         "keep",
         "No source states these principles; readers must grant them for the reasons to count. "
         + "; ".join(f"{c.claim_id}: {c.warrant}" for c in open_),
+        # the researcher decides on these warrants, so every one of them is shown whole
+        preserve_prompt=True,
     )
     if answer.option_id == "endorse":
         return [

@@ -78,7 +78,6 @@ _STRATA_MAX_LEVELS = 100
 _OPEN_TAIL_SHARE = 0.2
 _OPEN_WORDS = 2
 _MEASURE_ASSUMED_MIN_LEVELS = 3  # two levels are the same on every scale
-_EVEN_RUNS = 2.0  # most times the rows of a common value may outnumber those of a rare one
 _TAIL_PERCENTILES = (1, 99)
 
 
@@ -124,6 +123,8 @@ def _summary(cells: Cells, n_rows: int, n_distinct: int | None, floor: int) -> S
         "n_distinct": n_distinct,
     }
     numbers = cells.numbers
+    if numbers is not None:
+        base["n_zero"] = int((numbers == 0).sum())
     if numbers is None or numbers.empty or len(numbers) < floor:
         return Summary(**base)
     return Summary(**base, **number_statistics(numbers))
@@ -451,18 +452,6 @@ def _label_scale(cells: Cells, kind: str, measure: str, measure_source: str) -> 
     return read_scale(list(cells.text.value_counts().index))
 
 
-def _numbers_the_file(numbers: pd.Series) -> bool:
-    """True when whole numbers climb through the file by one step size and the values hold about
-    as many rows each: a position or a period in the order of the file. A running total climbs by
-    uneven steps, and in a file sorted by a count the rows pile up around its usual values."""
-    if not numbers.is_monotonic_increasing:
-        return False
-    if numbers.drop_duplicates().diff().dropna().nunique() != 1:
-        return False
-    rare, common = np.percentile(numbers.value_counts().to_numpy(), [25, 75])
-    return bool(common <= _EVEN_RUNS * rare)
-
-
 def _measure(
     name: str,
     cells: Cells,
@@ -482,9 +471,9 @@ def _measure(
         integers = bool((cells.numbers % 1 == 0).all())
         if integers and (n_distinct or 0) <= settings.ordinal_max_levels:
             return "ordinal", "code"
-        from_start = float(cells.numbers.min()) in (0.0, 1.0)
-        if integers and from_start and not _numbers_the_file(cells.numbers):
-            return "count", "code"  # whole numbers from 0 or 1 with many values: a count
+        # whole numbers with many values are not a count by that fact: a concentration or a
+        # thickness is recorded in whole units too. Code proposes a number scale; what the numbers
+        # are is the agent's reading of the meaning.
         return "scale", "code"
     return "nominal", "code"
 

@@ -19,6 +19,7 @@ from logos_contract import PLATFORM_EXPERIMENT_RESULT
 from logos_contract.artifacts.writing_bank import (
     CHOSEN_DESIGN,
     FRAME_COLLECTIONS,
+    FRAME_OPTIONAL,
     PLATFORM_WRITING_BANK_FRAME,
     WritingBankFrame,
     design_options,
@@ -141,6 +142,14 @@ async def capture(
     reads = [venue, context, checks]
     for name in FRAME_COLLECTIONS:
         read = await bank.read(library_path(name))
+        reads.append(read)
+        collections[name] = read.body.get("items", [])
+    for name in FRAME_OPTIONAL:
+        # Taken when the bank serves it; a bank without it frames the paper all the same.
+        try:
+            read = await bank.read(library_path(name))
+        except APIError:
+            continue
         reads.append(read)
         collections[name] = read.body.get("items", [])
     if {r.release["release"] for r in reads} != {release["release"]}:

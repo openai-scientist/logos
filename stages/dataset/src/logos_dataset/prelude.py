@@ -26,6 +26,7 @@ from logos_contract.artifacts import AccessRecord, Disclosure, Split, Variable
 from logos_contract.case import IntentKind
 from logos_contract.handoff_decisions import QUESTION_COLUMN
 from logos_engine import RunContext, StepError
+from logos_engine.decisions import HYPOTHESIS_KINDS
 from logos_engine.harness import Actor, Workspace, load_views, policy_for
 from logos_engine.harness.schedule import Unit
 from logos_tables.harmonise import is_numeric, level_set
@@ -41,10 +42,9 @@ from logos_dataset import (
     documents,
     ledger,
     local,
-    population,
-    population_ask,
     progress,
     screen,
+    table_profile,
     tables,
 )
 from logos_dataset.anomalies import (
@@ -56,12 +56,20 @@ from logos_dataset.anomalies import (
 from logos_dataset.card import build_card, split_of
 from logos_dataset.case import earlier_outcome, objective_of, read_case
 from logos_dataset.data.sources import Location, Origin, Role, SourceInfo, file_sha256
-from logos_dataset.derived import digest
+from logos_dataset.derived import digest, refresh_split
 from logos_dataset.jsonsafe import to_jsonable
 from logos_dataset.reading import read_dataset
 from logos_dataset.sensitive import code_marks
 from logos_dataset.words import leave_open_words
-from logos_dataset.workspace import LIMIT_FIELDS, PRIMARY, anomalies_of, put, put_anomalies
+from logos_dataset.workspace import (
+    LIMIT_FIELDS,
+    PRIMARY,
+    ZERO_COUNTS,
+    anomalies_of,
+    is_exploring,
+    put,
+    put_anomalies,
+)
 
 NORMALISATION = "straight quotes, plain spaces, single spacing, no edge whitespace"
 #: Why the anomalies of measurement were not looked for in some numeric columns.
@@ -109,7 +117,7 @@ def prelude_intent(ctx: RunContext, ws: Workspace) -> None:
         "intent",
         {
             "kind": case.intent.kind.value,
-            "exploring": case.intent.kind == IntentKind.explore_dataset,
+            "exploring": case.intent.kind == IntentKind.explore_dataset and objective is None,
             "language": ctx.language,
             "intent_text": case.intent.text,
             "objective": objective,
@@ -129,7 +137,9 @@ def carry_earlier(ctx: RunContext, ws: Workspace) -> None:
     """What the researcher settled on this same file in earlier runs: their records, before any
     record of this run. Facts of the file, and an order only when it was settled against the
     exposure the researcher confirmed for this file (the exposure is not known to this stage
-    before its question map; another exposure's order is Design's to apply)."""
+    before its question map; another exposure's order is Design's to apply). A record whose
+    subject is a hypothesis id of the earlier run is Design's too: it reads it for the hypothesis
+    of this run with the same pair of columns, and the id alone may name another pair here."""
     views = load_views(ctx)
     premises = views.premises if views is not None else []
     exposures = {
@@ -141,7 +151,14 @@ def carry_earlier(ctx: RunContext, ws: Workspace) -> None:
         and isinstance(p.record.value, dict)
         and p.record.value.get("column")
     }
-    ledger.carry(ws, [p.record for p in premises if set(p.exposure) <= exposures])
+    ledger.carry(
+        ws,
+        [
+            p.record
+            for p in premises
+            if set(p.exposure) <= exposures and p.record.kind not in HYPOTHESIS_KINDS
+        ],
+    )
     from logos_dataset.tools.provenance import carry_provenance  # noqa: PLC0415 - tools import us
 
     carry_provenance(ws)
@@ -438,20 +455,6 @@ def _step_ask(ctx: RunContext, ws: Workspace, held: _Held) -> None:
         held.early = confirmations.ask_early(ctx, ws, items)
 
 
-def _step_population(ctx: RunContext, ws: Workspace, held: _Held) -> None:
-    """Ask who the question is about right after the card about the words, from the labels of the
-    columns and the researcher's own question: no map and no model are needed. The answer is
-    stored for the map to take. A run with no question, or that looks for its own, asks nothing;
-    an answer already stored for these offers is not asked for again."""
-    read = held.done.get(PRIMARY)
-    question = population.question_of(ws)
-    if read is None or question is None:
-        return
-    offered = population.offers_in([v.model_dump(mode="json") for v in read.variables], question)
-    if offered and not population.stands(ws.get(population.ANSWER), offered):
-        population_ask.ask_before_the_map(ctx, ws, offered)
-
-
 def _step_apply(ctx: RunContext, ws: Workspace, held: _Held) -> None:
     """Write the answers of the card asked beside the reading."""
     if held.early is not None:
@@ -466,11 +469,21 @@ def _step_documents(ctx: RunContext, ws: Workspace, held: _Held) -> None:
     _read_documents(ctx, ws, held.planned)
 
 
+def _step_open_split(ctx: RunContext, ws: Workspace, held: _Held) -> None:
+    """An open case has no question map to wait for: its rows are split from the table and its
+    unit, so that a lead is read on exploration rows from the first step. The researcher's
+    outcome, once declared, draws the split again with that column left out of the copies."""
+    if held.done.get(PRIMARY) is not None and is_exploring(ws) and ws.get("split") is None:
+        refresh_split(ctx, ws)
+
+
 def _step_screening(ctx: RunContext, ws: Workspace, held: _Held) -> None:
     if held.screening is not None:
         screening = held.screening
         # every job of the prelude is done: the screening runs beside what follows
-        screen.start_background(ws, lambda: _optional_answer(ctx, ws, PRIMARY, screening))
+        screen.start_background(
+            ws, lambda: _optional_answer(ctx, ws, PRIMARY, screening), screening.args["numeric"]
+        )
 
 
 def read_sources(
@@ -488,6 +501,7 @@ def read_sources(
     _step_harmonisation(ctx, ws, held)
     _step_documents(ctx, ws, held)
     _step_card_split(ctx, ws, held)
+    _step_open_split(ctx, ws, held)
     _step_screening(ctx, ws, held)
 
 
@@ -598,7 +612,7 @@ def _screening_call(
     codes = {v.name: v.missing_values for v in variables if v.missing_values}
     return screen.screening_call(
         ctx.settings,
-        [v.name for v in variables if v.type == "numeric"],
+        screen.read_as_numbers([v.model_dump() for v in variables]),
         [v.name for v in variables if v.type == "date"],
         identifiers,
         codes,
@@ -653,9 +667,11 @@ def _repeated(variables: list[Variable], quality: dict[str, Any]) -> list[dict[s
 
 def _found_unit_gaps(variables: list[Variable], quality: dict[str, Any]) -> list[str]:
     return [
-        f"{u['column']} repeats and other columns stay constant within its values, so it looks "
-        "like a unit of observation: the rows of one value stay in one part only when the split "
-        "is by this column, and the analyses that treat rows as independent do not account for it"
+        f"{u['column']} may mark groups of rows: the rows that share one of its values also share "
+        "the values of other columns, as the rows of one unit would. Rows of one group are not "
+        "independent cases, so an analysis that counts each row as its own case overstates its "
+        "evidence, and the split keeps a group's rows in one part only when it is drawn by this "
+        "column"
         for u in _found_units(variables, quality)
     ]
 
@@ -1019,20 +1035,21 @@ PRELUDE_UNITS = [
         reads=("sources",),
         writes=("harmonisation",),
     ),
-    _unit("screening", _screening, after=("documents", "card_split", "harmonisation")),
-    _unit("ask", _job(_step_ask), after=("survey",), feeds_question=True, asks=True),
     _unit(
-        "population",
-        _job(_step_population),
-        after=("ask",),
-        writes=(population.ANSWER,),
-        feeds_question=True,
-        asks=True,
+        "open_split",
+        _job(_step_open_split),
+        after=("documents", "card_split"),
+        reads=("data_card",),
+        writes=("split", "pair_complete", ZERO_COUNTS, table_profile.OBJECT),
     ),
+    _unit(
+        "screening", _screening, after=("documents", "card_split", "harmonisation", "open_split")
+    ),
+    _unit("ask", _job(_step_ask), after=("survey",), feeds_question=True, asks=True),
     _unit(
         "apply",
         _applied,
-        after=("ask", "population", "card", "screening"),
+        after=("ask", "card", "screening"),
         writes=("anomalies", "findings", "dictionary", confirmations.OBJECT),
     ),
 ]

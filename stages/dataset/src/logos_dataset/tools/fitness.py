@@ -161,7 +161,15 @@ def end_of_stage_lines(ws: Workspace) -> list[str]:
     head, *limits = verdict_lines(ws) or [""]
     if not head:
         return []
-    return [head, *[f"- {fact}" for fact in population_facts(ws)], *limits]
+    reading = ws.get("question_reading") or {}
+    question = reading.get("question")
+    original = (ws.get("intent") or {}).get("objective")
+    lines = []
+    if question and question != original:
+        lines = [f"Working question for this table (agent's reading): {question}"]
+        if reason := reading.get("reason"):
+            lines.append(f"Why this reading: {reason}")
+    return [*lines, head, *[f"- {fact}" for fact in population_facts(ws)], *limits]
 
 
 def raise_fitness_signal(ws: Workspace, engine_key: str, reasons: list[str]) -> None:

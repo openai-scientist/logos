@@ -23,6 +23,7 @@ from typing import Any, Literal
 from pydantic import AwareDatetime, ConfigDict, Field
 
 from logos_contract.base import PLATFORM_EXPERIMENT_RESULT, ContractModel
+from logos_contract.erp import ErpSectionRef
 from logos_contract.handoff import ClaimAcceptance, NextStepKind
 from logos_contract.handoff_finding import ResearchFinding
 from logos_contract.runs import StageModelUse
@@ -109,6 +110,9 @@ class Classification(_Open):
         ]
     ]
     templates: list[str]  # experiment templates combined, e.g. predictive evaluation + benchmark
+    #: The study's design among the Writing Bank's designs (``rd.*``), as the plan chose it before
+    #: the lock; left out when the plan chose none.
+    design: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class ExperimentalUnit(_Open):
@@ -175,6 +179,10 @@ class PlanRival(_Open):
     columns: list[str] = Field(default_factory=list)
     handled: bool | None = None
     settled_by: str | None = None
+    #: What the hypothesis stage judged of a rival it named: whether the table can tell it from the
+    #: hypothesis, and why. Left out for a rival that stage did not name.
+    distinguishable: bool | None = Field(default=None, exclude_if=lambda value: value is None)
+    distinguishing_note: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class HypothesisPlan(_Open):
@@ -578,6 +586,10 @@ class Comparison(_Open):
     program: ProgramConfig | None = Field(default=None, exclude_if=lambda value: value is None)
     #: How each variable entered the fitted model. Left out for a family that fits no design.
     design: list[VariableEntry] = Field(default_factory=list, exclude_if=lambda value: not value)
+    #: For an analysis added after the lock and computed outside the locked matrix: the code
+    #: (``provenance.code``) that computed it, which then stands in for its runs. Left out for an
+    #: estimate a run of the matrix computed.
+    computed_by: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class Check(_Open):
@@ -586,6 +598,9 @@ class Check(_Open):
     assumption: str
     status: Literal["met", "violated", "not_checked"]
     evidence: str
+    #: The number the check measured (a variance inflation factor, a largest standard error), so
+    #: a reader of the package cites it from the record; None when the check measures none.
+    value: float | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class Flag(_Open):
@@ -658,6 +673,16 @@ class HypothesisEvidenceState(_Open):
     evidence_state: EvidenceState
 
 
+class ClaimAssessment(_Open):
+    """How far the claim of a hypothesis stands, beside the verdict of its decision rule. The rule
+    can read "supported" while the claim stays "inconclusive", for instance when only one
+    computation stands behind the estimate. ``codes`` name why, ``reason`` says it in words."""
+
+    value: str = Field(min_length=1)
+    codes: list[str] = Field(default_factory=list)
+    reason: str = ""
+
+
 class HypothesisVerdict(_Open):
     """The verdict a producer decided for one hypothesis under the rule it locked before the
     outcome was seen. ``reason`` says why in the producer's words; the ids name the analyses and
@@ -676,6 +701,8 @@ class HypothesisVerdict(_Open):
     evidence_state: EvidenceState | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    #: How far the claim stands apart from the verdict; absent when the producer assessed none.
+    assessment: ClaimAssessment | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class ConfoundingSensitivity(_Open):
@@ -1114,13 +1141,18 @@ class TrustBlock(_Open):
     """What a reader weighs a hypothesis with, beside its grade. Every value is read from a
     computed row and none changes a verdict or a grade. ``specifications`` counts the comparisons
     computed, ``same_sign`` those with the sign of the primary estimate and ``exclude_zero``
-    those whose interval excludes zero; ``power_at_sesoi`` is the power of the confirmation part
-    at the smallest effect of interest, None when the plan records none."""
+    those whose interval excludes zero; ``power_at_sesoi`` is the planned power of the
+    confirmation part at the stated smallest effect of interest, None when none is stated or the
+    plan computed none. ``planned_power`` holds the points the plan computed (the stated one, or
+    each candidate when none is stated) with their assumptions and, per point, ``type_m``: the
+    expected exaggeration of a significant estimate of a true effect of that size. It is a
+    warning, never a correction."""
 
     specifications: int = Field(ge=0)
     same_sign: int = Field(ge=0)
     exclude_zero: int = Field(ge=0)
     power_at_sesoi: float | None = None
+    planned_power: dict[str, Any] | None = None
     failed_checks: list[str] = Field(default_factory=list)
 
 
@@ -1285,9 +1317,16 @@ class StudyEffect(_Open):
     value: float | None = None
     ci_low: float | None = None
     ci_high: float | None = None
+    #: What happens to the outcome as the study measured it when ``exposure_text`` rises or is
+    #: present.
     direction: str | None = None
     unit: str | None = None
     quote: str = ""
+    #: The study's own words for the exposure of this effect; empty when the card has none.
+    exposure_text: str = ""
+    #: True when ``exposure_text`` names the low end of the exposure ("low grades"), so the
+    #: exposure of the pair rises as it falls and ``direction`` turns over for the pair.
+    exposure_low_end: bool = False
 
 
 class PairStudy(_Open):
@@ -1306,6 +1345,9 @@ class PairStudy(_Open):
     effects: list[StudyEffect] = Field(default_factory=list)
     #: How many effects of the card are on another pair and so are not listed.
     effects_filtered: int = Field(default=0, ge=0)
+    #: How far a reader may compare this study with the tested pair: ``magnitude``, ``direction``,
+    #: ``context`` or ``not_comparable``. None when no stage recorded it; code does not infer it.
+    comparable_as: str | None = None
 
 
 class PairEvidence(_Open):
@@ -1327,6 +1369,11 @@ class PairEvidence(_Open):
     strongest_design: str | None = None
     gaps: list[str] = Field(default_factory=list)
     studies: list[PairStudy] = Field(default_factory=list)
+    #: Indirect studies the hypothesis stage's concept check placed beside the cell: they measure
+    #: a neighbouring construct, count in no ``study_count`` and no direction, and are not
+    #: evidence on the pair itself. Every effect of the card is listed, since they sit on the
+    #: neighbouring concepts, not on this pair.
+    related_studies: list[PairStudy] = Field(default_factory=list)
 
 
 class FoundationRival(_Open):
@@ -1457,6 +1504,9 @@ class ExperimentResultPackage(_Open):
     figures: list[FigureData]
     provenance: Provenance
     quality: Quality
+    #: The version of each section of the package: those the earlier stages published and those
+    #: this one built, with what each was built from. Left out when the producer kept none.
+    sections: list[ErpSectionRef] = Field(default_factory=list, exclude_if=lambda value: not value)
     #: What the dataset stage understood of the data. Left out when the producer built none.
     data_intelligence: DataIntelligence | None = Field(
         default=None, exclude_if=lambda value: value is None
@@ -1639,13 +1689,24 @@ def check_result_package(pkg: ExperimentResultPackage) -> list[str]:
         known(where, "analysis", [d.analysis_id], analyses)
         known(where, "metric", [d.metric_id], metrics)
         known(where, "run", list(d.run_ids), runs)
+    added = {a.analysis_id for a in res.added_analyses}
+    code_ids = {k.code_id for k in pkg.provenance.code}
     for c in res.comparisons:
         where = f"comparison {c.comparison_id}"
         known(where, "analysis", [c.analysis_id], analyses)
         known(where, "metric", [c.metric_id], metrics)
         known(where, "treatment", [c.target_treatment_id, c.control_treatment_id], treatments)
         known(where, "run", [*c.run_ids, *(e.run_id for e in c.excluded)], runs)
-        if not c.run_ids:
+        if c.computed_by is not None:
+            # Only an analysis added after the lock is computed outside the locked matrix, and
+            # the code that computed it is named, so the estimate stays traceable.
+            if c.analysis_id not in added:
+                problems.append(
+                    f"{where} is computed outside the matrix, which only an analysis added "
+                    "after the lock may be"
+                )
+            known(where, "code", [c.computed_by], code_ids)
+        elif not c.run_ids:
             problems.append(f"{where} names no runs")
         both = [e.run_id for e in c.excluded if e.run_id in c.run_ids]
         if both:

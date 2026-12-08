@@ -13,15 +13,24 @@ from __future__ import annotations
 
 import json
 import math
+import re
 from typing import Any
 
+from logos_analysis.verdict import direction_of, sign_fact
 from logos_engine.harness import Workspace
 from logos_engine.narrate import add as add_sentences
 from logos_engine.narrate import narrate
 from logos_tables.fdr import benjamini_hochberg
 
-from logos_execution import names, search
-from logos_execution.workspace import limits_of, mapping, put
+from logos_execution import names, quantity, search
+from logos_execution.workspace import (
+    hypothesis_ids,
+    hypothesis_of,
+    limits_of,
+    mapping,
+    plan_of,
+    put,
+)
 
 KEY = "tree"
 INITIAL, TUNE, EXPLORE, ROBUST = "initial", "tune", "explore", "robust"
@@ -57,6 +66,8 @@ _WORDS = {
         "robustness": "sensitivity check",
         "estimate": "estimate {v} (95% interval {lo} to {hi}, {n} rows)",
         "p": "adjusted p {p}",
+        "p_from": "p from {basis}",
+        "quantity": "quantity: {what}",
         "failed": "failed: {error}",
         "not_computed": "not computed ({why}): the runner did not compute it, so this is not an "
         "error of the code and the same code is not repaired",
@@ -93,6 +104,8 @@ _WORDS = {
         "robustness": "kiểm tra độ nhạy",
         "estimate": "ước lượng {v} (khoảng 95% từ {lo} đến {hi}, {n} hàng)",
         "p": "p hiệu chỉnh {p}",
+        "p_from": "p từ {basis}",
+        "quantity": "đại lượng: {what}",
         "failed": "lỗi: {error}",
         "not_computed": "chưa tính được ({why}): bộ chạy không tính nó, nên đây không phải lỗi của "
         "mã và không sửa lại cùng mã đó",
@@ -222,6 +235,7 @@ def new_node(found: dict[str, Any], **fields: Any) -> dict[str, Any]:
         "estimate": None,
         "p_raw": None,
         "diagnostics": {},
+        "quantity": None,
         "fit": None,
         "code": None,
         "code_sha256": None,
@@ -357,18 +371,20 @@ def robust_anchor(found: dict[str, Any], hid: str, settings: Any) -> dict[str, A
 
 
 def best_nodes(ws: Workspace) -> list[dict[str, Any]]:
-    """The best node of each hypothesis of the tree and the rule that ranked it, in hypothesis
-    order: ``{hypothesis_id, node_id, rule}``. A hypothesis no node of which has a held-out fit
-    has no best node: its ``node_id`` is None and its rule is ``no_held_out_fit``."""
+    """Held-out rankings for prediction hypotheses, with the rule that ranked each node."""
     found, settings = state(ws), limits_of(ws)
     out = []
-    for hid in sorted({n["hypothesis_id"] for n in found["nodes"] if n["hypothesis_id"]}):
+    for hid in sorted(_predictions(ws).intersection(n["hypothesis_id"] for n in found["nodes"])):
         chosen = best_choice(found, hid, settings)
         if chosen is not None and chosen[1] == HELD_OUT_FIT:
             out.append({"hypothesis_id": hid, "node_id": chosen[0]["node_id"], "rule": chosen[1]})
         else:
             out.append({"hypothesis_id": hid, "node_id": None, "rule": NO_FIT})
     return out
+
+
+def _predictions(ws: Workspace) -> set[str]:
+    return {h["id"] for h in plan_of(ws).hypotheses if h.get("claim_type") == "prediction"}
 
 
 def _debug_children(found: dict[str, Any], node: dict[str, Any]) -> list[dict[str, Any]]:
@@ -399,7 +415,7 @@ def resolved(ws: Workspace) -> list[dict[str, Any]]:
     )
     best = {
         hid: (b[0]["node_id"], b[1])
-        for hid in {n["hypothesis_id"] for n in nodes if n["hypothesis_id"]}
+        for hid in _predictions(ws)
         if (b := best_choice(found, hid, settings)) is not None
     }
     out = []
@@ -425,8 +441,7 @@ def resolved(ws: Workspace) -> list[dict[str, Any]]:
                     reason = "baseline"
                 elif ranked:  # a held-out loss ranks prediction, not the estimand: it stays kept
                     reason = f"outranked:{top[0]}"
-                else:  # no node has a held-out fit to rank by: no best node, and the line says so
-                    held = _held_back_by(node, settings)
+                elif not has_fit(node, settings):
                     held = _held_back_by(node, settings)
                     reason = f"{OUTSIDE_BOUNDS}:{held}" if held else NO_FIT
             elif node["stage"] == ROBUST:
@@ -453,6 +468,7 @@ def resolved(ws: Workspace) -> list[dict[str, Any]]:
                 "p_raw": node["p_raw"],
                 "p_bh": adjusted.get(node["node_id"]),
                 "diagnostics": node["diagnostics"],
+                "quantity": node.get("quantity"),
                 "error": node["error"],
                 "cause": node.get("cause"),
                 "line": "",
@@ -465,6 +481,50 @@ def resolved(ws: Workspace) -> list[dict[str, Any]]:
 
 def _number(value: Any) -> str:
     return f"{value:.3g}" if isinstance(value, float) else str(value)
+
+
+_REF_MARK = re.compile(r"\{\{ref:([^}]*)\}\}")
+
+
+def _ref_value(node: dict[str, Any], field: str) -> str | None:
+    """The computed value a reference names on one resolved node, as the researcher reads it."""
+    estimate = node.get("estimate") or {}
+    found = {
+        "estimate": estimate.get("value"),
+        "p_bh": node.get("p_bh"),
+        "p": node.get("p_bh"),
+        "p_raw": node.get("p_raw"),
+        "p_value": node.get("p_raw"),
+        "n": estimate.get("n_used"),
+        "n_used": estimate.get("n_used"),
+    }
+    if field in ("interval", "ci"):
+        low, high = estimate.get("ci_low"), estimate.get("ci_high")
+        return None if low is None or high is None else f"{_number(low)} to {_number(high)}"
+    value = found.get(field)
+    return None if value is None else _number(value)
+
+
+def fill_refs(ws: Workspace, text: str) -> str:
+    """``text`` with each ``{{ref:<id>.<field>}}`` replaced by the value the tree computed: the id
+    is a node, or a hypothesis read on its planned (baseline) node. A mark that names no computed
+    value keeps only what it names, so no brace reaches the researcher. S1: every number written
+    is one the tree holds."""
+    if "{{ref:" not in text:
+        return text
+    nodes = resolved(ws)
+    by_id = {n["node_id"]: n for n in nodes}
+    for n in nodes:
+        if n["reason_code"] == "baseline" and n.get("hypothesis_id"):
+            by_id.setdefault(n["hypothesis_id"], n)
+
+    def replace(match: re.Match[str]) -> str:
+        owner, _, field = match.group(1).strip().partition(".")
+        node = by_id.get(owner)
+        filled = _ref_value(node, field or "estimate") if node else None
+        return filled if filled is not None else match.group(1).strip()
+
+    return _REF_MARK.sub(replace, text)
 
 
 def _how(node: dict[str, Any], w: dict[str, Any]) -> str:
@@ -480,6 +540,7 @@ def line_of(
     node: dict[str, Any],
     language: str,
     bounds: dict[str, float] | None = None,
+    full: bool = True,
 ) -> str:
     """The one plain sentence of a node: its hypothesis, how it computes and what it found. Every
     number in it is a computed value; the model's note joins it only when it holds no digit."""
@@ -500,8 +561,10 @@ def line_of(
         hi=_number(estimate.get("ci_high")),
         n=estimate.get("n_used"),
     )
-    if public["p_bh"] is not None:
+    if full and public["p_bh"] is not None:
         text += f", {w['p'].format(p=_number(public['p_bh']))}"
+        if basis := quantity.p_basis_words(public.get("quantity"), language):
+            text += f" ({w['p_from'].format(basis=basis)})"
     reason = public["reason_code"] or ""
     if reason.startswith("outranked:"):
         text += f"; {w['outranked'].format(by=reason.split(':', 1)[1])}"
@@ -515,8 +578,13 @@ def line_of(
         text += "; " + w["outside_bounds"].format(
             measure=measure, value=_number(value), limit=_number((bounds or {}).get(measure))
         )
+    # a card keeps the estimate and a few words of the quantity; the test of the p-value, the
+    # Engineer's note and the full clause are in the tree and the background
+    what = (quantity.short if full else quantity.brief)(public.get("quantity"), language)
+    if what:
+        text += f"; {w['quantity'].format(what=what)}"
     note = (node.get("note") or "").strip()
-    if note and not any(c.isdigit() for c in note):
+    if full and note and not any(c.isdigit() for c in note):
         text += f" ({note[:120]})"
     return f"{head}: {text}"
 
@@ -594,6 +662,85 @@ def counts_of(nodes: list[dict[str, Any]]) -> dict[str, int]:
     return {"tried": len(nodes) - by[OPEN], **by, "not_computed": unrun}
 
 
+def contrasts_of(ws: Workspace, nodes: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Per hypothesis and metric, how the estimate moves across its computed nodes, as numbers only:
+    the range, the nodes whose sign is not the planned one, and for each node the covariates it
+    keeps, drops and adds against the main program (a node of code lists the columns it reads
+    beyond the program's). Estimates of different metrics are never put on one range: the first
+    computed node sets the metric the plan's null value and direction apply to, and a group of
+    another metric states its range with no sign check. A node that used other rows than the
+    group's first is listed apart (``sample_changing``), outside the range. Every figure is an
+    estimate already in the tree, computed on the exploration rows."""
+    out = []
+    found = state(ws)
+    stored, language = found["nodes"], found["language"]
+    for hid in hypothesis_ids(plan_of(ws)):
+        hypothesis = hypothesis_of(plan_of(ws), hid) or {}
+        main = hypothesis.get("program") or {}
+        base = list(main.get("covariates") or [])
+        rule = hypothesis.get("decision_rule") or {}
+        planned = direction_of(rule)
+        null = rule.get("null_value")
+        null = float(null) if isinstance(null, int | float) else 0.0
+        rows = []
+        for public, node in zip(nodes, stored, strict=True):
+            estimate = public["estimate"]
+            if public["hypothesis_id"] != hid or public["status"] not in (GOOD, CHOSEN):
+                continue
+            if not isinstance(estimate, dict) or not isinstance(estimate.get("value"), int | float):
+                continue
+            value = float(estimate["value"])
+            row: dict[str, Any] = {
+                "node_id": public["node_id"],
+                "fork": node.get("fork"),
+                "estimate": value,
+                "ci_low": estimate.get("ci_low"),
+                "ci_high": estimate.get("ci_high"),
+                # a registry node reports its family's metric; code returns whatever its analyze
+                # returns, so its metric is that expression: two quantities never share a range
+                "metric": (node.get("quantity") or {}).get("metric") or estimate.get("metric"),
+                "n_used": estimate.get("n_used"),
+                "quantity": quantity.short(node.get("quantity"), language),
+                "p_basis": (node.get("quantity") or {}).get("p_basis"),
+            }
+            if formula := (node.get("quantity") or {}).get("formula"):
+                row["formula"] = formula  # the same expression over another model is another number
+            if node["approach"] == REGISTRY:
+                own = list((node["program"] or main).get("covariates") or [])
+                row["covariates_kept"] = [c for c in own if c in base]
+                row["covariates_dropped"] = [c for c in base if c not in own]
+                row["covariates_added"] = [c for c in own if c not in base]
+            else:
+                row["reads_beyond_program"] = list(node.get("extra_columns") or [])
+            rows.append(row)
+        for metric, formula in dict.fromkeys((r["metric"], r.get("formula")) for r in rows):
+            group = [r for r in rows if (r["metric"], r.get("formula")) == (metric, formula)]
+            same = [r for r in group if r["n_used"] == group[0]["n_used"]]
+            apart = [r for r in group if r not in same]
+            comparable = metric == rows[0]["metric"]
+            for r in group:
+                r["sign"] = (r["estimate"] > null) - (r["estimate"] < null) if comparable else None
+                r["differs_in_sign"] = (
+                    sign_fact(r["estimate"] - null, planned) == "opposite" if comparable else None
+                )
+            values = [r["estimate"] for r in same]
+            out.append(
+                {
+                    "hypothesis_id": hid,
+                    "metric": metric,
+                    **({"formula": formula} if formula else {}),
+                    "null_value": null if comparable else None,
+                    "planned_direction": (planned or None) if comparable else None,
+                    "main_covariates": base,
+                    "range": {"min": min(values), "max": max(values), "nodes": len(values)},
+                    "opposite_to_planned": [r["node_id"] for r in same if r["differs_in_sign"]],
+                    "nodes": same,
+                    "sample_changing": apart,
+                }
+            )
+    return out
+
+
 def research_tree(ws: Workspace) -> dict[str, Any]:
     """The whole tree as the contract's ``ResearchTree`` dump (by alias), or the same keys as a
     plain dict when the contract's model refuses it."""
@@ -606,6 +753,7 @@ def research_tree(ws: Workspace) -> dict[str, Any]:
         "nodes": nodes,
         "counts": counts_of(nodes),
         "multiplicity": {"method": "BH", "tests": tests},
+        "contrasts": contrasts_of(ws, nodes),
     }
     try:
         from logos_contract.tree import ResearchTree
@@ -663,6 +811,19 @@ def tree_summary(ws: Workspace) -> dict[str, Any]:
         "header": header_of(tree, language),
         "limits": gaps(ws),
     }
+
+
+def explanatory(ws: Workspace, offered: list[str]) -> list[dict[str, Any]]:
+    """The nodes that computed an estimate and are not offered for confirmation (a sensitivity
+    check, a crude or partly adjusted contrast): they explain or check the offered findings, so the
+    researcher reads them beside the choice and they stay in the tree and the package."""
+    return [
+        n
+        for n in research_tree(ws)["nodes"]
+        if n["status"] in (GOOD, CHOSEN)
+        and n["estimate"] is not None
+        and n["node_id"] not in offered
+    ]
 
 
 def split_same_estimate(

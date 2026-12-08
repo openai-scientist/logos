@@ -101,7 +101,8 @@ class DescribeArgs(BaseModel):
     columns: list[str] | None = Field(
         None,
         description="Columns to describe; none means every column that lacks a meaning, a time "
-        "axis (a key needs none) or the unit of a numeric column.",
+        "axis (a key needs none) or the unit of a numeric column. A named column that lacks none "
+        "of them is not sent to the model again.",
     )
 
 
@@ -205,14 +206,24 @@ def _describe_columns(ctx: RunContext, raw: Any) -> dict[str, Any]:
     rows = {r["column"]: r for r in dictionary_of(ws)}
     if found := violations(DESCRIBE_RULES, _Described(ws, args.columns or [])):
         return observation(found)
-    wanted = set(args.columns or undescribed(ws))
+    # a column that holds a meaning, a time axis and a unit takes nothing from a second answer
+    # (an answer fills only what is empty), so naming it asks the model for nothing
+    left = set(undescribed(ws))
+    wanted = left & set(args.columns) if args.columns else left
     names = [c for c in rows if c in wanted]  # the order of the file: the same table, same batches
     if not names:
-        return {"described": 0, "note": "every column has a meaning, a time axis and a unit"}
+        return {
+            "described": 0,
+            "note": "every column named has a meaning, a time axis and a unit; correct a row "
+            "with set_dictionary_row",
+        }
     card = copy.deepcopy(ws.get("data_card"))
     log = describe.Log()
     client = ctx.llm("stage")
-    size = ctx.settings.describe_batch
+    # as few batches as ``describe_batch`` allows, of even size: the batches wait side by side, so
+    # the largest one sets the time, and 37 columns go as 19 and 18, not as 30 and 7
+    count = -(-len(names) // ctx.settings.describe_batch)
+    size = -(-len(names) // count)
     notes = with_lead_feedback("", ctx)
     batches = [names[start : start + size] for start in range(0, len(names), size)]
     logs = [describe.Log() for _ in batches]
@@ -317,6 +328,14 @@ class SetRowArgs(BaseModel):
         description="With unit: copy the passage from read_document that states this column's "
         "unit, including any denominator or normalization. Leave out when the source is unknown.",
     )
+    measure: Literal["ordinal", "count", "scale", "nominal"] | None = Field(
+        None,
+        description="What the numbers of a numeric column are, read from its meaning and unit: "
+        "scale for a measured quantity (a concentration, a pressure, a thickness, a score in "
+        "points), count for a count of things or events, ordinal for ordered levels, nominal for "
+        "codes with no order. Whole numbers do not make a count. Needs reason; a measure the "
+        "file or the researcher gave is not changed.",
+    )
     role: Literal["key", "exposure", "outcome", "covariate", "filter", "other"] | None = None
     time_axis: Literal["before", "concurrent", "after", "unknown"] | None = Field(
         None,
@@ -374,7 +393,17 @@ class SetRowArgs(BaseModel):
     )
 
 
-_ATTRIBUTES = ("meaning", "type", "unit", "role", "time_axis", "key_scope", "series", "occasion")
+_ATTRIBUTES = (
+    "meaning",
+    "type",
+    "unit",
+    "measure",
+    "role",
+    "time_axis",
+    "key_scope",
+    "series",
+    "occasion",
+)
 _RULES = ("min", "max", "levels", "unique")
 
 
@@ -401,9 +430,8 @@ def _wide_refusal(
     if not _rules_given(args) or args.rule_source not in UNBACKED_MARKS:
         return None
     checks = [c.model_dump(mode="json") for c in compile_dictionary([_apply_row(ws, args, row)])]
-    runs = derived.trial_runs(ctx, ws, checks)
-    for check in checks:
-        if held := derived.wide_count(ws, runs[check["id"]]):
+    for run in derived.trial_runs(ctx, ws, checks).values():
+        if held := derived.wide_count(ws, run):
             return wide_rule_refusal(held, args.rule_source)
     return None
 
@@ -556,6 +584,29 @@ def _time_quote(call: _Row) -> str | None:
     return _time_refusal(call.ctx, call.ws, call.args)
 
 
+def _card_variable(ws: Workspace, column: str) -> dict[str, Any] | None:
+    return next(
+        (v for v in (ws.get("data_card") or {}).get("variables", []) if v["name"] == column), None
+    )
+
+
+def _measure_reading(call: _Row) -> str | None:
+    """A measure is the agent's reading of a numeric column, with its reason; code proposed one
+    from the values, and only the file or the researcher can state it over the agent."""
+    if call.args.measure is None:
+        return None
+    v = _card_variable(call.ws, call.column)
+    if v is None or v["type"] != "numeric" or v["kind"] != "single":
+        return f"{call.column} is not a single numeric column: its measure is not set here"
+    if v.get("measure_source") not in ("code", "llm"):
+        return f"the measure of {call.column} is stated by {v.get('measure_source')}; it stays"
+    if not call.args.reason.strip():
+        return "a measure needs a reason: what the numbers are, read from the meaning and the unit"
+    if len(call.args.reason.strip()) > _MEANING_MAX:
+        return f"the reason has at most {_MEANING_MAX} characters"
+    return None
+
+
 def _unit_quote(call: _Row) -> str | None:
     quote = call.args.unit_quote
     if quote is None:
@@ -696,6 +747,12 @@ ROW_RULES = (
         "leave the type of the column as the profile gave it",
     ),
     ToolRule(
+        "A measure goes to a single numeric column whose measure code read from the values, "
+        "with a reason that reads what the numbers are from the meaning and the unit.",
+        _measure_reading,
+        "give the reason, or leave measure out",
+    ),
+    ToolRule(
         "A time_quote backs a time_axis of before, concurrent or after, and is the whole label "
         "the file gives the column or a passage of the documentation, copied exactly.",
         _time_quote,
@@ -798,6 +855,9 @@ def _apply_row(ws: Workspace, args: SetRowArgs, row: dict[str, Any]) -> dict[str
     new["reasons"] = {k: v for k, v in reasons.items() if v}
     if args.meaning is not None:
         new["key_confirmed"] = False  # a new meaning is confirmed again
+        new["key_assumed"] = False
+    if args.measure is not None:
+        new["measure_reason"] = args.reason.strip()
     if args.unit_quote:
         new["unit_claim"] = documents.claim_of(ws, args.column, args.unit_quote)
     elif args.unit is not None and new["unit"] != row.get("unit"):
@@ -848,6 +908,8 @@ def _row_line(entry: SetRowArgs) -> str:
         parts.append(f"type {entry.type}")
     if entry.unit:
         parts.append(entry.unit.strip())
+    if entry.measure:
+        parts.append(f"measure {entry.measure}")
     if entry.role:
         parts.append(_ROLE_WORDS.get(entry.role, entry.role))
     if entry.time_axis:
@@ -911,6 +973,9 @@ def _set_dictionary_row(ctx: RunContext, raw: Any) -> dict[str, Any]:
             ruled.append(entry.column)
     if stored:
         put(ws, "dictionary", [rows[r["column"]] for r in dictionary_of(ws)])
+        kept = {r["column"] for r in stored}
+        if measured := [e.column for e in args.rows if e.measure and e.column in kept]:
+            _restate_measures(ws, rows, measured)
         if reorder:
             derived.refresh_cross_rules(ctx, ws)
         if ruled:
@@ -919,6 +984,26 @@ def _set_dictionary_row(ctx: RunContext, raw: Any) -> dict[str, Any]:
                 if item["column"] in ruled:
                     item["checks"] = _runs_of(ws, item["column"])
     return batch_outcome(stored, refused)
+
+
+def _restate_measures(ws: Workspace, rows: dict[str, dict[str, Any]], columns: list[str]) -> None:
+    """The measure the agent set goes onto the card variable, marked the model's, with its reason:
+    the card, the checks and the later stages read the one measure of the column."""
+    named = [c for c in columns if rows[c].get("measure_reason")]
+
+    def mark(held: dict[str, Any] | None) -> dict[str, Any]:
+        card = copy.deepcopy(held or {})
+        for v in card.get("variables", []):
+            if v["name"] in named and v.get("measure_source") in ("code", "llm"):
+                v["measure"] = rows[v["name"]]["measure"]
+                v["measure_source"] = "llm"
+                v["measure_reason"] = rows[v["name"]]["measure_reason"]
+        return card
+
+    ws.update("data_card", mark, Actor.agent)
+    anomalies.restate_measures(
+        ws, [v for v in (ws.get("data_card") or {}).get("variables", []) if v["name"] in named]
+    )
 
 
 def _runs_of(ws: Any, column: str) -> list[dict[str, Any]]:

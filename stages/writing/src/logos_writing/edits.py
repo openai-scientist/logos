@@ -19,6 +19,7 @@ from logos_writing.paper import (
     SectionDraft,
     WrittenSection,
     draft_problems,
+    free_sections,
 )
 from logos_writing.structure import definition_problems, structure_problems
 from logos_writing.tree import ManuscriptTree, contracts_in
@@ -55,10 +56,12 @@ def paper_faults(
         structure = structure_problems(paper, frame, tree) + definition_problems(
             paper, frame, define
         )
+        # A section written free is held to the rules of its text, not to the plan's paragraphs.
+        free = free_sections(paper)
         sections = [
             p
             for sec in paper.sections
-            if sec.section_id in planned and sec.paragraphs
+            if sec.section_id in planned and sec.paragraphs and sec.section_id not in free
             for p in draft_problems(
                 SectionDraft(paragraphs=sec.paragraphs), planned[sec.section_id], frame
             )

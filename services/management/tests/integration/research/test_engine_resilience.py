@@ -241,10 +241,13 @@ async def test_archiving_a_project_with_a_run_in_progress_needs_a_choice_and_sto
     assert engine_run.phase == Phase.cancelled
 
 
-async def test_an_engine_calls_models_through_the_gateway_with_a_lease_never_the_key(api):
+async def test_an_engine_calls_models_through_the_gateway_with_a_lease_never_the_key(
+    api, monkeypatch
+):
     import httpx
 
     from management.research.models import ModelProfile
+    from management.research.router import model_gateway as gateway_router
 
     harness, client, session, project, run, fakes = api
     headers = mutation_headers(session["csrf_token"])
@@ -256,6 +259,10 @@ async def test_an_engine_calls_models_through_the_gateway_with_a_lease_never_the
     assert stage_model.model == "stage"
 
     seen: list[httpx.Request] = []
+    observations = []
+    monkeypatch.setattr(
+        gateway_router, "emit", lambda kind, **fields: observations.append((kind, fields))
+    )
 
     def provider(sent: httpx.Request) -> httpx.Response:
         seen.append(sent)
@@ -281,6 +288,14 @@ async def test_an_engine_calls_models_through_the_gateway_with_a_lease_never_the
     assert str(forwarded.url) == "https://provider.test/v1/chat/completions"
     assert forwarded.headers["authorization"] == "Bearer model-test-secret"
     assert json.loads(forwarded.content)["model"] == "stage"  # the profile's, not the engine's
+    ((kind, fields),) = observations
+    assert kind == "provider.request.completed"
+    assert fields.pop("duration_ms") >= 0
+    assert fields == {
+        "provider_id": "provider.test",
+        "status_code": 200,
+        "attributes": {"model": "stage"},
+    }
     async with harness.factory() as db:
         row = await db.scalar(select(ModelLease).where(ModelLease.role == "stage"))
         assert (row.calls, row.input_tokens, row.output_tokens) == (1, 7, 3)
@@ -342,6 +357,77 @@ async def test_an_engine_calls_models_through_the_gateway_with_a_lease_never_the
     assert (await call()).status_code == 403  # the stage ended: the lease is revoked
     assert (await call()).status_code == 401
     assert len(seen) == 2
+
+
+async def test_the_gateway_streams_from_the_provider_and_hands_the_engine_the_whole_answer(api):
+    import httpx
+
+    from management.research.models import ModelLease, ModelProfile
+
+    harness, client, session, project, run, fakes = api
+    (request,) = fakes["hypothesis"].requests
+    lease = request.models.stage.api_key.get_secret_value()
+    chunks = [
+        {"id": "c1", "model": "stage", "choices": [{"index": 0, "delta": {"content": "Hel"}}]},
+        {
+            "choices": [
+                {
+                    "index": 0,
+                    "delta": {
+                        "content": "lo",
+                        "tool_calls": [
+                            {
+                                "index": 0,
+                                "id": "t1",
+                                "type": "function",
+                                "function": {"name": "answer", "arguments": '{"a":'},
+                            }
+                        ],
+                    },
+                }
+            ]
+        },
+        {
+            "choices": [
+                {
+                    "index": 0,
+                    "delta": {"tool_calls": [{"index": 0, "function": {"arguments": "1}"}}]},
+                    "finish_reason": "tool_calls",
+                }
+            ]
+        },
+        {"choices": [], "usage": {"prompt_tokens": 7, "completion_tokens": 3}},
+    ]
+    asked = []
+
+    def provider(sent: httpx.Request) -> httpx.Response:
+        asked.append(json.loads(sent.content))
+        body = "".join(f"data: {json.dumps(c)}\n\n" for c in chunks) + "data: [DONE]\n\n"
+        return httpx.Response(200, content=body, headers={"content-type": "text/event-stream"})
+
+    harness.app.state.model_gateway_transport = httpx.MockTransport(provider)
+    async with harness.factory() as db:
+        await db.execute(update(ModelProfile).values(base_url="https://provider.test/v1"))
+        await db.commit()
+    answered = await client.post(
+        "/api/v1/model-gateway/stage/chat/completions",
+        json={"model": "stage", "messages": [{"role": "user", "content": "hi"}]},
+        headers={"Authorization": f"Bearer {lease}"},
+    )
+    assert answered.status_code == 200, answered.text
+    ((sent,),) = [asked]
+    assert (sent["stream"], sent["stream_options"]) == (True, {"include_usage": True})
+    answer = answered.json()
+    (choice,) = answer["choices"]
+    assert choice["message"]["content"] == "Hello"
+    assert choice["message"]["tool_calls"] == [
+        {"id": "t1", "type": "function", "function": {"name": "answer", "arguments": '{"a":1}'}}
+    ]
+    assert choice["finish_reason"] == "tool_calls"
+    assert answer["usage"] == {"prompt_tokens": 7, "completion_tokens": 3}
+    async with harness.factory() as db:
+        row = await db.scalar(select(ModelLease).where(ModelLease.role == "stage"))
+        assert (row.calls, row.input_tokens, row.output_tokens) == (1, 7, 3)
 
 
 async def test_a_stop_while_the_engine_is_down_stops_the_run_and_the_cancel_is_sent_later(api):

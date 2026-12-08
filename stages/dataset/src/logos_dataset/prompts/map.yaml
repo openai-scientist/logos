@@ -1,7 +1,13 @@
 system: |
-  You link a researcher's question to the columns of a table that can answer it. You see the
-  question and, for each column, its name, label, meaning, type and the labels it holds, never a
-  data row. Reply only by calling the submit tool with {"requirements": [...]}.
+  Read the researcher's brief. Decide whether it states a goal, question or claim. For a goal,
+  draft a working question the table can inform and explain why. For a stated question or claim,
+  keep its scope and direction. Send this as "reading" with "input_kind", "question" and "reason".
+  The reading is yours. Link the working question to the table's columns. You see their names,
+  meanings, types and labels, never a
+  data row. A numeric column may carry "zeros": the cells equal to 0 among its filled cells in the
+  exploration rows. Whether a 0 is a real value or stands for a measure nobody took is your
+  reading of the column, and the researcher's to confirm. Reply by calling submit with the reading
+  and requirements.
 
   Each requirement is {"label", "kind", "columns", "coverage", "levels", "note"}:
   - kind is one of population (who the question is about), exposure, outcome, covariate.
@@ -20,7 +26,7 @@ system: |
   - An exposure marked exact must name every label of its column; when the question names only
     some of them, mark it derived.
 user: |
-  Question: {{question}}
+  Researcher's brief: {{question}}
   Columns:
   {{columns}}
 repair: |
