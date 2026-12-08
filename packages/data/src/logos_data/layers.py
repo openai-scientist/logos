@@ -17,6 +17,7 @@ import io
 import json
 import platform
 import re
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from importlib import metadata
 from pathlib import Path
@@ -25,6 +26,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from logos_data.facts import FACTS
 from logos_data.objects import DatasetVersion
 from logos_data.record import StudyRecord
 
@@ -352,6 +354,14 @@ def read_file(path: Path, header: bool | None = None) -> Readable:
 # ---- layer 1 ------------------------------------------------------------------------------------
 
 
+def readable_of(
+    raw_sha256: str, suffix: str, header: bool | None, read: Callable[[], Readable]
+) -> Readable:
+    """The table read from the raw file ``raw_sha256`` by the reader of ``suffix``: once per
+    raw file and reader settings (``FACTS``)."""
+    return FACTS.of("readable", (raw_sha256, suffix.lower(), header), read)
+
+
 def frame_sha256(frame: pd.DataFrame) -> str:
     """A sha256 of the table's content: column names, storage types and every cell."""
     head = json.dumps([[str(c), str(frame[c].dtype)] for c in frame.columns]).encode()
@@ -442,7 +452,7 @@ def ingest(
     data = path.read_bytes()
     raw_sha = hashlib.sha256(data).hexdigest()
     record.keep_raw(raw_sha, path)
-    readable = read_file(path, header)
+    readable = readable_of(raw_sha, path.suffix, header, lambda: read_file(path, header))
     options = {
         **readable.options,
         "file_name": path.name,
@@ -460,9 +470,18 @@ def ingest(
         rows=len(readable.frame),
         columns=readable.frame.shape[1],
     )
-    bad = mismatched_cells(readable, record.keep_tier1(version.id, readable.frame))
+    known = any(v.id == version.id for v in record.items(DatasetVersion))
+    stored = None if known else record.keep_tier1(version.id, readable.frame)
+
+    def check() -> int:
+        kept = stored if stored is not None else record.keep_tier1(version.id, readable.frame)
+        return mismatched_cells(readable, kept)
+
+    # layer 1 checked against the file once per data version (its id names the bytes, the
+    # reader and its settings)
+    bad = FACTS.of("tier1_check", version.id, check)
     if bad:
         raise ReadError(f"layer 1 differs from the file in {bad} cells")
-    if not any(v.id == version.id for v in record.items(DatasetVersion)):
+    if not known:
         record.append(version)
     return Ingested(version, readable)

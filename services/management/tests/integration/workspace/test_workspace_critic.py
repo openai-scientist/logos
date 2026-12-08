@@ -420,7 +420,7 @@ def _docker():
 
 
 MEAN = (
-    "python3 -c \"import pandas as pd, json; d = pd.read_csv('features.csv'); "
+    "python3 -c \"import pandas as pd, json; d = pd.read_parquet('features.parquet'); "
     "print(json.dumps({'age': {'n': len(d), 'mean': float(d.age.mean())}}))\""
 )
 SHARE = (

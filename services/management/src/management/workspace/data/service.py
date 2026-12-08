@@ -4,7 +4,9 @@ never a row of data."""
 
 from __future__ import annotations
 
+import copy
 import hashlib
+import json
 import tempfile
 from pathlib import Path
 from typing import Any
@@ -46,6 +48,7 @@ from logos_data.objects import (
     ParamsChange,
     PhaseSummary,
     Run,
+    Seal,
     Step,
     Stored,
 )
@@ -89,10 +92,25 @@ def _opened_version(record: WorkspaceRecord) -> DatasetVersion | None:
 
 def cleaning(record: WorkspaceRecord) -> Cleaning:
     """The cleaning of the version the Workspace was opened from (else the latest data
-    version), with this Workspace's own ``Params`` and the steps of its Working Revision."""
+    version), with this Workspace's own ``Params`` and the steps of its Working Revision. Made
+    once while what it is made of stays: the version, the outcome, the ``Params``, the steps, the
+    seals and the constraints (a ``Cleaning`` reads every other object from the record when
+    asked, so a new one shows)."""
     version = (_opened_version(record) if record.opened_from else None) or latest(record)
-    return Cleaning(
-        record, version, outcome=record.outcome, p=params_of(record), steps=record.steps or []
+    p = params_of(record)
+    made_of = (
+        version.id,
+        record.outcome,
+        p.model_dump_json(),
+        json.dumps(record.steps or [], sort_keys=True, default=str),
+        record.count(Seal),
+        record.count(Constraint),
+    )
+    return record.derived(
+        "cleaning",
+        lambda: Cleaning(record, version, outcome=record.outcome, p=p, steps=record.steps or []),
+        key=made_of,
+        moves_with_lines=False,
     )
 
 
@@ -812,11 +830,24 @@ def phases(
 def progress(
     record: WorkspaceRecord, published: bool = False, critique: dict[str, Any] | None = None
 ) -> dict[str, Any]:
-    """The nine phases, the constraints, the limitations, the coverage card and the label;
+    """A read (nothing it computes is written). The nine phases, the constraints, the
+    limitations, the coverage card and the label;
     ``published``: a version published from the Workspace's recipe is active. ``critique``: the
     state of the independent critique (``critic.latest``): "stale" once the Study Record marked
     it so (a newer revision or data version); a stale one's limitations leave the label. With
     no data version yet, the phases alone (the Workspace is choosing its data)."""
+    return copy.deepcopy(
+        record.derived(
+            "progress",
+            lambda: record.read(lambda: _progress(record, published, critique)),
+            key=(published, json.dumps(critique, sort_keys=True, default=str)),
+        )
+    )
+
+
+def _progress(
+    record: WorkspaceRecord, published: bool, critique: dict[str, Any] | None
+) -> dict[str, Any]:
     state = None if critique is None else critique["state"]
     work = _work_or_none(record)
     if work is None:
@@ -845,7 +876,7 @@ def progress(
         "readiness": document["readiness"],
         "verification": document["verification"],
         "label": label,
-        "coverage": dump(work.coverage()),
+        "coverage": dump(work.coverage(keep=False)),  # a read records nothing
         "clean_version": head_version.id,
     }
 
@@ -897,6 +928,16 @@ def phase_now(
 ) -> dict[str, Any]:
     """The current phase for the agent's instructions: its ``key`` and a ``text`` with its
     goal, its exit conditions met and not met, and what the phase before left open."""
+    return copy.deepcopy(
+        record.derived(
+            "phase_now",
+            lambda: record.read(lambda: _phase_now(record, published, critique)),
+            key=(published, critique),
+        )
+    )
+
+
+def _phase_now(record: WorkspaceRecord, published: bool, critique: str | None) -> dict[str, Any]:
     rows = phases(record, published, critique)
     (now,) = [p for p in rows if p["current"]]
     met = [c["text"] for c in now["exit"] if c["met"]]
