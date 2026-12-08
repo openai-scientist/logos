@@ -988,8 +988,10 @@ def _leakage(
 
     An association, however significant, is no sign of a leak: on many rows almost every column
     is significant, and a strong honest predictor looks the same. A leak shows where holding no
-    value decides the outcome (``pure``, see ``_pure_levels``: the empty cells, or a code such as
-    -1 written for whoever did not come) or where the values separate the outcome completely.
+    value decides the outcome (``pure``: the empty cells, see ``_pure_levels``) or where the
+    values separate the outcome completely. A code that decides it (a sentinel, a top code such
+    as 99999) is kept under ``pure_codes`` for the agent to read: a special value is no leak by
+    itself.
     The Benjamini-Hochberg procedure over those columns at ``p.leakage_q`` names each
     ``leakage_signal``. Whether a column is known before the outcome stays a timing question for
     every column: data alone cannot tell a leak from a strong predictor."""
@@ -1032,9 +1034,15 @@ def _leakage(
             entry["values"] = _separation(cells[filled], is_number, y[filled], kind, pos)
             if entry["values"] is None:
                 entry["values_skipped"] = "no_variation"
-        decided = _pure_levels(cells, y, codes.get(name, set()), p.min_cell)
+        # only empty cells that decide the outcome name a leak: a code (a sentinel, a top code
+        # such as 99999) that decides it is kept for the agent to read, never a signal by itself
+        decided = _pure_levels(cells, y, set(), p.min_cell)
         if decided is not None:
             entry["pure"] = decided
+        if codes.get(name):
+            coded = _pure_levels(cells, y, codes[name], p.min_cell)
+            if coded is not None and coded != decided:
+                entry["pure_codes"] = coded
         if _complete(entry.get("values")):
             entry["pure"] = {**(decided or {}), "complete": True, "p_value": 0.0}
         entry = {k: v for k, v in entry.items() if v is not None}
