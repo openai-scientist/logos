@@ -49,6 +49,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
+import openai
 from agents import (
     Agent,
     FunctionTool,
@@ -391,6 +392,28 @@ def _refs(refs: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
     return [{"kind": r.get("kind"), "id": r.get("id"), "version": r.get("version")} for r in refs]
 
 
+PROVIDER_UNAVAILABLE = "provider_unavailable"
+
+
+def _provider_down(exc: BaseException, model: Any, began: float) -> dict[str, Any] | None:
+    """What a turn says when the model's provider did not answer after the client's own retries
+    (an HTTP error of 500 or above, or no connection): the HTTP code, the attempts and the time;
+    None for any other error."""
+    if isinstance(exc, openai.APIStatusError) and exc.status_code >= 500:
+        code: int | None = exc.status_code
+    elif isinstance(exc, openai.APIConnectionError):
+        code = None
+    else:
+        return None
+    retries = getattr(getattr(model, "_client", None), "max_retries", None)
+    return {
+        "status_code": code,
+        "attempts": None if not isinstance(retries, int) else retries + 1,
+        "elapsed_ms": round((time.monotonic() - began) * 1000),
+        "error": type(exc).__name__,
+    }
+
+
 _END = object()
 _WAKE = object()  # deltas began to gather: the stream must start the window's clock
 
@@ -470,6 +493,7 @@ class _Turn:
     retry_calls: set[str] = field(default_factory=set)
     retry_tool_ms: float = 0.0
     incomplete: bool = False
+    provider: dict[str, Any] | None = None  # the provider did not answer: why the turn stopped
     paused: set[str] = field(default_factory=set)  # calls held for the budget, by call id
     titles: list[str] = field(default_factory=list)
     thoughts: list[Any] = field(default_factory=list)  # reasoning items of the call under way
@@ -677,6 +701,7 @@ class Runtime:
         self.mode = Mode(mode)
         self.role = Role(role)
         self.model_name = _model_name(model)
+        self.model = model
         self.claim = claim or (lambda: "exploratory")
         self.fast_approval_seconds = fast_approval_seconds
         self.delta_window = delta_window
@@ -983,7 +1008,10 @@ class Runtime:
                         await self._translate(turn, item)
                 except Exception as exc:
                     if not turn.cancelled:
-                        turn.error = exc
+                        # the provider down after the client's retries: the turn is interrupted
+                        # and goes on with "continue"; any other error fails it
+                        turn.provider = _provider_down(exc, self.model, turn.began)
+                        turn.error = None if turn.provider else exc
                 if turn.result.run_loop_task is not None:
                     await asyncio.gather(turn.result.run_loop_task, return_exceptions=True)
             await self._close(turn)
@@ -1183,6 +1211,8 @@ class Runtime:
             status = "cancelled"
         elif turn.error is not None:
             status = "failed"
+        elif turn.provider is not None:
+            status = "interrupted"
         elif pending and all(p.reason == "budget" for p in pending):
             status = "paused"
         elif pending:
@@ -1195,6 +1225,10 @@ class Runtime:
         finished["status"] = status
         if turn.error is not None and not turn.cancelled:
             finished["error"] = type(turn.error).__name__
+        if status == "interrupted":
+            finished["reason"] = PROVIDER_UNAVAILABLE
+            finished["provider"] = turn.provider
+            finished["summary"] = ev.provider_text(turn.provider or {})
         await turn.channel.emit(finished)
         state = None
         if pending:

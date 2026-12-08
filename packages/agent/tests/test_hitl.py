@@ -7,11 +7,14 @@ from __future__ import annotations
 
 import json
 
+import httpx
+import openai
 from agents import SQLiteSession
 from agents.testing import ScriptedModel, assistant_message, function_call
 
 from logos_agent import (
     PLAN,
+    PROVIDER_UNAVAILABLE,
     CellDisclosure,
     Change,
     MemoryRecord,
@@ -153,3 +156,40 @@ async def test_a_mode_changed_during_the_turn_holds_from_the_next_tool_call():
     assert ran == ["r1", "i"]  # a format change ran at once in together mode, then waited
     assert outcome.status == "waiting_approval"
     assert [p.call_id for p in outcome.pending] == ["r2"]
+
+
+class DownModel(ScriptedModel):
+    """A provider that answers 503 on every call, after the client's own retries."""
+
+    def __init__(self) -> None:
+        super().__init__([])
+        self._client = type("Client", (), {"max_retries": 5})()
+
+    def _down(self):
+        request = httpx.Request("POST", "http://router.test/v1/chat/completions")
+        return openai.InternalServerError(
+            "Service Unavailable", response=httpx.Response(503, request=request), body=None
+        )
+
+    async def get_response(self, *args, **kwargs):
+        raise self._down()
+
+    async def stream_response(self, *args, **kwargs):
+        raise self._down()
+        yield  # pragma: no cover - an async generator that never yields
+
+
+async def test_a_provider_down_after_its_retries_interrupts_the_turn_and_it_goes_on_after():
+    record = MemoryRecord()
+    rt = make(DownModel(), record)
+    outcome = await rt.run("go")  # no exception
+    assert outcome.status == "interrupted" and outcome.output is None
+    (finished,) = record.of_type("turn.finished")
+    assert finished["status"] == "interrupted" and finished["reason"] == PROVIDER_UNAVAILABLE
+    assert finished["provider"]["status_code"] == 503
+    assert finished["provider"]["attempts"] == 6
+    assert finished["provider"]["elapsed_ms"] >= 0
+    # the same runtime takes the next turn once the provider answers again
+    rt.agent.model = ScriptedModel([[assistant_message("back")]])
+    again = await rt.run("continue")
+    assert again.status == "done" and again.output == "back"

@@ -11,6 +11,8 @@ import asyncio
 import json
 from uuid import UUID
 
+import httpx
+import openai
 from agents.testing import ScriptedModel, assistant_message, function_call
 from logos_agent import Role
 from logos_agent.events import PREDICTION_QUESTION
@@ -345,6 +347,49 @@ async def test_a_mode_changed_and_a_message_sent_during_a_turn_reach_its_next_ca
         (asked,) = _payloads(rows, "approval.requested")
         assert asked["tool"] == "drop_rows" and asked["question"] == PREDICTION_QUESTION
         assert kinds(rows).index("session.mode_changed") < kinds(rows).index("approval.requested")
+
+
+class _DownModel(ScriptedModel):
+    """A provider that answers 503 on every call, after the client's own retries."""
+
+    def __init__(self) -> None:
+        super().__init__([])
+        self._client = type("Client", (), {"max_retries": 5})()
+
+    def _down(self):
+        request = httpx.Request("POST", "http://router.test/v1/chat/completions")
+        return openai.InternalServerError(
+            "Service Unavailable", response=httpx.Response(503, request=request), body=None
+        )
+
+    async def get_response(self, *args, **kwargs):
+        raise self._down()
+
+    async def stream_response(self, *args, **kwargs):
+        raise self._down()
+        yield  # pragma: no cover - an async generator that never yields
+
+
+async def test_a_provider_down_interrupts_the_turn_and_continue_goes_on_from_its_summary(
+    harness: Harness,
+):
+    async with harness.client() as client:
+        s = await study(harness, client)
+        ws = await workspace(client, s)
+        sess = await agent_session(client, s, ws["id"])
+        harness.app.state.workspace_models = lambda role: _DownModel()
+        await turn(harness, client, s, ws["id"], sess["id"], text="Count group a")
+        rows = await records(harness, ws["id"])
+        (finished,) = _payloads(rows, "turn.finished")
+        assert finished["status"] == "interrupted" and finished["reason"] == "provider_unavailable"
+        assert finished["provider"]["status_code"] == 503 and finished["provider"]["attempts"] == 6
+        back = ScriptedModel([[assistant_message("Group a has 120 rows.")]])
+        harness.app.state.workspace_models = lambda role: back
+        await turn(harness, client, s, ws["id"], sess["id"], text="tiếp tục")
+        sent_text = json.dumps(back.last_call.input, ensure_ascii=False, default=str)
+        assert "The turn before ended interrupted" in sent_text and "Count group a" in sent_text
+        ends = [p["status"] for p in _payloads(await records(harness, ws["id"]), "turn.finished")]
+        assert ends == ["interrupted", "done"]
 
 
 # ---- undo, and the researcher's own words before publishing ------------------------------------

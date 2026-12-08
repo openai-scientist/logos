@@ -7,6 +7,7 @@ from .ports import Disclosure, MemoryRecord, MemorySeal, Record, Refused, SealSt
 from .runtime import (
     BLIND_REFUSED,
     PLAN,
+    PROVIDER_UNAVAILABLE,
     RESPONSES,
     SAFETY_NET_TURNS,
     AnswerNotOffered,
@@ -72,6 +73,7 @@ __all__ = [
     "option_labels",
     "response_of",
     "PLAN",
+    "PROVIDER_UNAVAILABLE",
     "RESPONSES",
     "shell",
     "shell_guardrail",

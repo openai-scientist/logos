@@ -99,6 +99,14 @@ def response_text(response: str, text: str | None) -> str:
     return f"Bạn đã {name}: {text}." if text else f"Bạn đã {name}."
 
 
+def provider_text(provider: dict[str, Any]) -> str:
+    code = provider.get("status_code") or "không kết nối"
+    return (
+        f"Nhà cung cấp model không phản hồi ({code}, {provider.get('attempts') or '?'} lần thử); "
+        "lượt dừng lại, gửi 'tiếp tục' để làm tiếp."
+    )
+
+
 def plan_text(done: int, total: int) -> str:
     return f"Kế hoạch: xong {done}/{total} bước."
 

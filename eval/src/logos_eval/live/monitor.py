@@ -151,6 +151,14 @@ class Monitor:
                 )
             else:
                 self.line(f"lời gọi chờ duyệt: {_name(payload.get('tool'))}")
+        elif kind == "turn.finished" and payload.get("reason") == "provider_unavailable":
+            provider = payload.get("provider") or {}
+            code = _name(provider.get("status_code")) if provider.get("status_code") else "-"
+            attempts = int(provider.get("attempts") or 0)
+            seconds = int(provider.get("elapsed_ms") or 0) // 1000
+            self.line(
+                f"lượt dừng: provider_unavailable (mã {code}, {attempts} lần thử, {seconds}s)"
+            )
         elif kind == "turn.finished" and payload.get("status") == "failed":
             self.line(f"lỗi: lượt hỏng ({_name(payload.get('error'))})")
         elif kind.startswith(NOTES):

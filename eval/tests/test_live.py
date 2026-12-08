@@ -625,3 +625,30 @@ def test_a_question_asked_again_after_its_answer_is_caught():
         record("approval.requested", call_id="q3", **{**asked, "question": " mỗi dòng LÀ gì? "}),
     ]
     assert scenarios.asked_again(records) == ["q3"]
+
+
+def test_a_provider_down_shows_its_reason_and_the_turn_is_continued_not_raised(tmp_path):
+    provider = {"status_code": 503, "attempts": 6, "elapsed_ms": 600000}
+    events = [
+        _event("turn.finished", status="interrupted", reason="provider_unavailable",
+               provider=provider),
+    ]  # fmt: skip
+    server = FakePlatform(events)
+    lines = []
+
+    async def go():
+        async with httpx.AsyncClient(
+            base_url="http://platform.test", transport=httpx.MockTransport(server)
+        ) as client:
+            meter = Meter()
+            monitor = Monitor(tmp_path, 1, meter, out=lines.append)
+            live = Live(client, meter, monitor, logs=str, tamper=print)
+            await live.new_project()
+            workspace = await live.workspace("w")
+            session = await live.session(workspace)
+            await live.say(workspace, session, "none", "hãy làm")  # no RuntimeError
+
+    asyncio.run(go())
+    said = [line.split(" | ")[3] for line in lines]
+    assert "lượt dừng: provider_unavailable (mã 503, 6 lần thử, 600s)" in said
+    assert server.turns >= 2  # "continue" was sent
