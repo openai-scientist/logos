@@ -15,9 +15,9 @@ from pydantic import Field
 from logos_data.objects import KINDS, Stored
 from logos_question.families import Claim, Family
 
-#: Who wrote the question's words: the researcher, the researcher editing a proposal, or the
-#: researcher keeping a proposal as it was.
-QuestionSource = Literal["researcher", "researcher_edited", "proposal_kept"]
+#: Who wrote the question's words: the researcher, the researcher editing a proposal, the
+#: researcher keeping a proposal as it was, or an agent whose proposal no person has taken yet.
+QuestionSource = Literal["researcher", "researcher_edited", "proposal_kept", "agent"]
 #: Whether a hypothesis was stated before its columns were looked at, or after.
 Look = Literal["before", "after"]
 

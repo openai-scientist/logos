@@ -202,6 +202,8 @@ async def choose_question(
                 **chosen.model_dump(exclude={"id", "based_on", "version"}),
                 "main": True,
                 "chosen_by": by,
+                # the person keeps the agent's words as they were
+                "source": "proposal_kept" if chosen.source == "agent" else chosen.source,
             },
             version=chosen.version + 1,
             based_on=[chosen.id],
