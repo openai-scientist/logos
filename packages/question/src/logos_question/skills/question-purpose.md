@@ -23,13 +23,22 @@ and the study records "goal not stated".
 
 ## The domain
 
-Read the data core's context. When it is `uncertain` and no person corrected it, ask one plain
-question ("Where did this data come from? What is one row about?") and record the answer as the
+Read what the data stage settled with `question_read_data`. When the domain is not known, ask one
+plain question with `ask_researcher` (stop `domain`) ("Where did this data come from? What is one row about?") and record the answer as the
 `domain` decision. If nobody knows, only describe, explore and structure questions go on, at the
 lowest ceiling; send a request back to the data stage.
 
 ## Ethics
 
-When a column or the question touches a sensitive attribute (health, ethnicity, religion,
-income, a minor, a vulnerable group), show the five questions of `research-ethics` and record the
-answers as the `ethics` decision. Do not block; remind.
+Ask once whether the study touches sensitive data or a vulnerable group (`ask_researcher`, stop
+`sensitive`, "yes" or "no"). "Tôi không biết" counts as yes. When it is yes, or a column or the
+question touches a sensitive attribute (health, ethnicity, religion, income, a minor, a vulnerable
+group), show the five questions of `research-ethics` and record the answers at the `ethics` stop.
+Do not block; remind.
+
+## How each stop is recorded
+
+Every stop (`goal`, `domain`, `sensitive`, `ethics`, `gap`, `theory`, `rivals`) is an
+`ask_researcher` call with options, one recommended, and a safe default; the answer becomes a
+decision on the record, and an answer the researcher leaves to the system is kept as not known.
+Ask one stop at a time, only when the phase needs it.

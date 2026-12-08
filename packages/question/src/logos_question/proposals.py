@@ -11,7 +11,7 @@ from logos_question import cards, rules
 from logos_question.data_view import DataView
 from logos_question.families import HYPOTHESES
 from logos_question.objects import Hypothesis, Question
-from logos_question.phases import THREATENED, latest
+from logos_question.phases import THREATENED, current_hypotheses, latest
 
 
 def questions(record: StudyRecord) -> list[Question]:
@@ -19,7 +19,7 @@ def questions(record: StudyRecord) -> list[Question]:
 
 
 def hypotheses(record: StudyRecord) -> list[Hypothesis]:
-    return latest(list(record.items(Hypothesis)))  # type: ignore[arg-type]
+    return current_hypotheses(record)
 
 
 def find(record: StudyRecord, question_id: str) -> Question:

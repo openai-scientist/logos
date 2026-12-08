@@ -13,7 +13,9 @@ Scope first, then a rapid or systematic review. Search several sources and follo
 Write the screening criteria before you screen and keep every study you set aside with its
 reason. A study enters the review only as a card made from a record the search returned: never
 cite a study from memory. Quote the passage a claim rests on, word for word; code checks it and
-an unchecked card is never cited. A retracted study is set aside.
+an unchecked card is never cited. A retracted study is set aside. Search with
+`question_search_literature`, screen each record with `question_add_source` and name a gap with
+`question_add_gap`, on the cards it rests on.
 
 ## Gaps
 

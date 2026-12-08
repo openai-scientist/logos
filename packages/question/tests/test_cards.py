@@ -73,3 +73,18 @@ def test_a_gap_rests_on_citable_cards_and_a_new_gap_on_the_screened_search():
     assert gap_problems(gap.model_copy(update={"based_on": [dropped.id]}), record) != []
     new = Gap(kind="new", text="Nobody asked it", proposed_by="agent:q", based_on=[dropped.id])
     assert gap_problems(new, record) == []
+
+
+def test_a_quote_from_the_full_text_is_checked_against_it():
+    from logos_data.record import MemoryRecord
+    from logos_question.cards import card, recheck
+
+    record = MemoryRecord()
+    made = record.append(
+        card(_paper(), included=True, reason="on topic", by="agent:q", quote="in chapter three")
+    )
+    assert not made.quote_checked
+    full = "The results, as reported in chapter three, hold for all cohorts."
+    again = recheck(record, made.id, full)
+    assert again.quote_checked and again.based_on == [made.id] and again.version == 2
+    assert not recheck(record, again.id, full, quote="not in the text").quote_checked

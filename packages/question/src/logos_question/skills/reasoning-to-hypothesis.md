@@ -27,10 +27,13 @@ For every association, comparison or effect: confounding, reverse order, selecti
 measurement. A rival theory must predict something different, or it is no rival (weak students
 choose to work: then GPA before the job already differs). Sketch a causal diagram for an effect,
 each arrow with a source or "no source yet"; a causal claim needs a person with the expertise to
-review it (the `rivals` decision).
+review it (the `rivals` decision). Record them with `question_name_threats`, then ask the
+researcher at the `rivals` stop.
 
 ## Hypotheses
 
 One main hypothesis and at most two rivals per question. Code labels each before or after
 looking from the look ledger; never claim a hypothesis was stated before when its columns were
-looked at.
+looked at. Propose each with `question_propose_hypothesis`: say what result would refute it,
+and cite as grounds only kept cards with a checked quote. An independent critic reads them later
+(phase 7); its objections change nothing until the researcher decides.

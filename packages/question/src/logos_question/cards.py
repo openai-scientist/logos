@@ -40,11 +40,18 @@ def card(
     )
 
 
+def current(record: StudyRecord) -> list[SourceCard]:
+    """The latest version of each card: those no newer one is based on."""
+    items: list[SourceCard] = list(record.items(SourceCard))  # type: ignore[arg-type]
+    replaced = {b for c in items for b in c.based_on}
+    return [c for c in items if c.id not in replaced]
+
+
 def citable(record: StudyRecord) -> list[SourceCard]:
     """The cards a question, a gap or a hypothesis may cite: kept, with a checked quote."""
     return [
         c
-        for c in record.items(SourceCard)
+        for c in current(record)
         if c.included and c.quote_checked  # type: ignore[attr-defined]
     ]
 
@@ -68,3 +75,22 @@ def gap_problems(gap: Gap, record: StudyRecord) -> list[str]:
     if bad := uncited(record, gap.based_on):
         return [f"the gap cites what is not a kept card with a checked quote: {bad}"]
     return []
+
+
+def recheck(record: StudyRecord, card_id: str, text: str, quote: str | None = None) -> SourceCard:
+    """A new version of a card whose quote (or a new ``quote``) is checked against the full
+    ``text`` the researcher read; the text itself is not kept."""
+    found = [c for c in record.items(SourceCard) if c.id == card_id]  # type: ignore[attr-defined]
+    if not found:
+        raise ValueError(f"no source card {card_id}")
+    old: SourceCard = found[-1]  # type: ignore[assignment]
+    if old.reason == RETRACTED:
+        raise ValueError("a retracted study is set aside")
+    quote = old.quote if quote is None else quote
+    fields = old.model_dump(exclude={"id", "based_on", "version"})
+    new = SourceCard(
+        **{**fields, "quote": quote, "quote_checked": quoted(quote, text)},
+        version=old.version + 1,
+        based_on=[old.id],
+    )
+    return record.append(new)  # type: ignore[return-value]

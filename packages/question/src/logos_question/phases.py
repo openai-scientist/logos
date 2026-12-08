@@ -13,6 +13,7 @@ from typing import Any
 
 from logos_data.record import StudyRecord
 from logos_question import rules
+from logos_question.cards import current as current_cards
 from logos_question.cards import gap_problems
 from logos_question.data_view import DataView
 from logos_question.families import HYPOTHESES
@@ -24,7 +25,6 @@ from logos_question.objects import (
     Hypothesis,
     Question,
     QuestionPhaseEntered,
-    SourceCard,
 )
 
 PHASES = (
@@ -103,6 +103,25 @@ def latest[T](items: list[T]) -> list[T]:
     return [item for item in items if item.id not in replaced]  # type: ignore[attr-defined]
 
 
+def current_hypotheses(record: StudyRecord) -> list[Hypothesis]:
+    """The latest hypotheses, each with ``question`` the latest version of its question: a new
+    version of a question (its threats named, a person's choice, an edit) keeps its hypotheses."""
+    questions = list(record.items(Question))
+    newer = {b: q.id for q in questions for b in q.based_on}  # type: ignore[attr-defined]
+
+    def now(question_id: str) -> str:
+        seen = set()
+        while question_id in newer and question_id not in seen:
+            seen.add(question_id)
+            question_id = newer[question_id]
+        return question_id
+
+    return [
+        h.model_copy(update={"question": now(h.question)})  # type: ignore[attr-defined]
+        for h in latest(list(record.items(Hypothesis)))
+    ]
+
+
 def current_phase(record: StudyRecord) -> str:
     entered = list(record.items(QuestionPhaseEntered))
     return entered[-1].phase if entered else FIRST  # type: ignore[attr-defined]
@@ -159,9 +178,9 @@ def _rows(
 ) -> dict[str, tuple[dict[str, bool], bool, dict[str, Any]]]:
     """Each phase's exit conditions (key -> holds), whether it started, and its counts."""
     questions: list[Question] = latest(list(record.items(Question)))  # type: ignore[arg-type]
-    hypotheses: list[Hypothesis] = latest(list(record.items(Hypothesis)))  # type: ignore[arg-type]
+    hypotheses = current_hypotheses(record)
     decisions: list[Decision] = list(record.items(Decision))  # type: ignore[arg-type]
-    cards: list[SourceCard] = list(record.items(SourceCard))  # type: ignore[arg-type]
+    cards = current_cards(record)
     kept = [c for c in cards if c.included]
     gaps = [g for g in record.items(Gap) if not gap_problems(g, record)]  # type: ignore[arg-type]
     unframed = [q for q in questions if rules.question_problems(q, data)]

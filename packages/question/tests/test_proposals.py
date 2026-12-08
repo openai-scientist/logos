@@ -93,3 +93,15 @@ def test_a_hypothesis_gets_its_look_from_the_ledger_and_its_family_limit():
         )  # fmt: skip
     with pytest.raises(ValueError, match="at most 3"):
         proposals.new_hypothesis(record, data, question_id=effect.id, proposed_by=BY, **fields)
+
+
+def test_a_hypothesis_follows_its_question_to_a_new_version():
+    record = _record()
+    data = data_view.read(record)
+    effect = _effect(record, data)
+    proposals.new_hypothesis(
+        record, data, question_id=effect.id, form="direction", statement="Lower.",
+        refuted_if="Not lower.", proposed_by=BY,
+    )  # fmt: skip
+    chosen = proposals.revise_question(record, data, effect.id, main=True, chosen_by=BY)
+    assert [h.question for h in proposals.hypotheses(record)] == [chosen.id]

@@ -20,8 +20,8 @@ from jsonschema import Draft202012Validator
 from pydantic import BaseModel, ConfigDict
 
 from logos_data.record import StudyRecord
-from logos_question.objects import Decision, Hypothesis, Question
-from logos_question.phases import latest
+from logos_question.objects import Decision, Question
+from logos_question.phases import current_hypotheses, latest
 from logos_question.rules import set_problems
 
 HANDOFF_VERSION = "1.0.0"
@@ -122,7 +122,7 @@ def _fields(model: type[BaseModel], item: Any) -> dict[str, Any]:
 def handoff(record: StudyRecord, data_version: str | None = None) -> dict[str, Any]:
     """The handoff document of ``record``; refused until exactly one main question is chosen."""
     questions: list[Question] = latest(list(record.items(Question)))  # type: ignore[arg-type]
-    hypotheses: list[Hypothesis] = latest(list(record.items(Hypothesis)))  # type: ignore[arg-type]
+    hypotheses = current_hypotheses(record)
     main = [q for q in questions if q.main and q.chosen_by]
     if len(main) != 1:
         raise HandoffRefused("a person chooses exactly one main question before the handoff")
