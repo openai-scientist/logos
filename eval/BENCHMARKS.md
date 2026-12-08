@@ -42,6 +42,7 @@ file against the key.
     task bench:s1 -- fetch
     task bench:s1 -- run --system library       # no model; the baseline
     task bench:s1 -- run --system logos         # real agent, real models, costs money
+    task bench:s1 -- run --system logos_checks  # the platform's checks alone, no agent turn
     task bench:s1 -- run --system plain_agent   # the same model, only a code interpreter
     task bench:s1 -- report
 
@@ -52,6 +53,7 @@ file against the key.
 | --- | --- | --- |
 | `library` | ydata-profiling 4.18.4 in a process and environment of its own (`uv run --no-project`) | `uv` |
 | `logos` | the public API of a running platform and the event stream of its Workspaces | `BENCH_PLATFORM_URL` (the host, without `/api/v1`), `BENCH_PLATFORM_TOKEN` (the value of the `platform_session` cookie of a signed-in user), `BENCH_PLATFORM_ORIGIN` when the allowed origin is not the URL's own; the platform needs its model and the data sandbox image |
+| `logos_checks` | control arm of `logos`, not a baseline: the same intake, Workspace, checks, findings and handoff, with no session and no agent turn, so what `logos` adds over it is the agent's. Its words are the mapping's, so its findings match by construction | `BENCH_PLATFORM_URL`, `BENCH_PLATFORM_TOKEN`, `BENCH_PLATFORM_ORIGIN` as for `logos`; no model and no prices; the platform needs the data sandbox image |
 | `plain_agent` | `SandboxAgent` of the OpenAI Agents SDK, Docker with the network off | `LOGOS_AGENT_BASE_URL`, `LOGOS_AGENT_API_KEY`, `LOGOS_AGENT_MODEL` (those of the platform), the image `logos-data-sandbox:latest` or `LOGOS_DATA_SANDBOX_IMAGE` |
 
 `logos` and `plain_agent` also need `BENCH_USD_PER_MTOK_INPUT` and `BENCH_USD_PER_MTOK_OUTPUT`
@@ -106,7 +108,9 @@ system code.
 | plain library (ydata-profiling alone) | adapter `library`; runs, no model |
 | a bare agent with a code interpreter | adapter `plain_agent`; not measured |
 
-An earlier stage of this repository is not a baseline.
+An earlier stage of this repository is not a baseline. Nor is `logos_checks`: it is the control
+arm of the platform itself, and "not below the baseline" is still measured against `library`. The
+words of the mapping are those of its checks, so it matches them by construction.
 
 ## Value experiment of the Data workspace
 
