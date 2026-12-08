@@ -8,7 +8,7 @@ the objects of both cores.
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -113,6 +113,20 @@ class QuestionPhaseEntered(Stored):
     number: int
 
 
+class QuestionPhaseSummary(Stored):
+    """What the phase left (``phase``) did and leaves open at a change of phase: the words of
+    who moved (``text``), the exit conditions not met (``open``), those of them carried to the
+    handoff as limitations (``carried``: going forward only) and the counts of the phase left."""
+
+    phase: str
+    text: str = Field(min_length=1)
+    open: list[str]
+    carried: list[str]
+    counts: dict[str, Any]
+    by: str
+    number: int
+
+
 class Objection(BaseModel):
     """One objection of the critique: what it is about (a question or a hypothesis id) and why."""
 
@@ -151,6 +165,7 @@ for _cls in (
     SourceCard,
     Gap,
     QuestionPhaseEntered,
+    QuestionPhaseSummary,
     Critique,
     Handed,
 ):

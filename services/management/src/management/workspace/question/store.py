@@ -15,7 +15,13 @@ from typing import Any
 
 from logos_data.objects import Stored
 from logos_data.record import MemoryRecord
-from logos_question.objects import Decision, Hypothesis, Question, QuestionPhaseEntered
+from logos_question.objects import (
+    Decision,
+    Hypothesis,
+    Question,
+    QuestionPhaseEntered,
+    QuestionPhaseSummary,
+)
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -86,6 +92,9 @@ def _summary(item: Stored) -> str:
             moved = f" from {item.from_phase}" if item.from_phase else ""
             why = f": {item.reason}" if item.reason else ""
             return f"Entered phase {item.phase}{moved} ({item.by}){why}."
+        case QuestionPhaseSummary():
+            left = f"; {len(item.carried)} carried to the handoff" if item.carried else ""
+            return f"Left phase {item.phase} ({item.by}): {item.text}{left}."
         case _:
             return f"{type(item).__name__}."
 

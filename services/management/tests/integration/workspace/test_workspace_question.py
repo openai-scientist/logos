@@ -44,9 +44,23 @@ async def test_a_question_is_proposed_chosen_and_handed_on(harness: Harness):
         assert handed.status_code == 200, handed.text
         assert handed.json()["data"]["question"]["text"] == "What share of clients subscribe?"
 
-        forward = await client.post(f"{base}/phase", json={"to": "literature"}, headers=s.headers)
+        preview = await client.get(f"{base}/phase/preview", params={"to": "literature"})
+        assert preview.status_code == 200, preview.text
+        carried = preview.json()["data"]["carried"]
+        forward = await client.post(
+            f"{base}/phase", json={"to": "literature", "summary": "framed"}, headers=s.headers
+        )
         assert forward.status_code == 201, forward.text
-        back = await client.post(f"{base}/phase", json={"to": "frame"}, headers=s.headers)
+        assert forward.json()["data"]["carried"] == carried
+        progress = (await client.get(f"{base}/progress")).json()["data"]
+        assert progress["current"] == "literature"
+        assert progress["summaries"][-1]["text"] == "framed"
+        assert progress["limitations"] == carried
+        handed = await client.get(f"{base}/handoff")
+        assert handed.json()["data"]["limitations"] == carried
+        back = await client.post(
+            f"{base}/phase", json={"to": "frame", "summary": "back"}, headers=s.headers
+        )
         assert back.status_code == 422, back.text
 
     kinds = [r.object_kind for r in await records(harness, ws["id"]) if r.object_kind]

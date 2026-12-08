@@ -8,6 +8,7 @@
 - **The denominator**: every question and hypothesis considered, the dropped ones too, so the
   design stage can correct for the comparisons the study made.
 - **Requests back**: what the data stage was asked for (a variable, the source of the data).
+- **Limitations**: every exit condition left unmet when the researcher moved on past a phase.
 
 Nothing is handed before a person chose the main question; the stage refuses instead.
 """
@@ -21,7 +22,7 @@ from pydantic import BaseModel, ConfigDict
 
 from logos_data.record import StudyRecord
 from logos_question.objects import Decision, Question
-from logos_question.phases import current_hypotheses, latest
+from logos_question.phases import carried, current_hypotheses, latest
 from logos_question.rules import set_problems
 
 HANDOFF_VERSION = "1.0.0"
@@ -103,6 +104,7 @@ class Handoff(_Strict):
     hypotheses: list[HandedHypothesis]
     considered: list[Considered]
     requests_back: list[RequestBack]
+    limitations: list[str]
 
 
 SCHEMA: dict[str, Any] = Handoff.model_json_schema()
@@ -146,6 +148,7 @@ def handoff(record: StudyRecord, data_version: str | None = None) -> dict[str, A
         hypotheses=[HandedHypothesis(**_fields(HandedHypothesis, h)) for h in mine],
         considered=considered,
         requests_back=requests,
+        limitations=carried(record),
     ).model_dump(mode="json")
     if errors := schema_errors(document):
         raise HandoffRefused(f"the handoff breaks its schema: {errors}")

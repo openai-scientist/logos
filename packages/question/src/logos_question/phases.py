@@ -25,6 +25,7 @@ from logos_question.objects import (
     Hypothesis,
     Question,
     QuestionPhaseEntered,
+    QuestionPhaseSummary,
 )
 
 PHASES = (
@@ -300,21 +301,82 @@ def progress(record: StudyRecord, data: DataView | None) -> list[dict[str, Any]]
     return out
 
 
-def enter(
-    record: StudyRecord, phase: str, by: str, reason: str | None = None
-) -> QuestionPhaseEntered:
-    """Move the stage to ``phase``; going back needs a reason."""
+_NOT_COUNTS = {"phase", "key", "name", "goal", "state", "current", "exit"}
+
+
+def _open(phase: dict[str, Any]) -> list[str]:
+    if phase["state"] == "not_applicable":
+        return []
+    return [f"{phase['name']}: {c['text']}" for c in phase["exit"] if not c["met"]]
+
+
+def phase_change(record: StudyRecord, data: DataView | None, to: str) -> dict[str, Any]:
+    """What moving to ``to`` would record, written nowhere: the phase left, the direction, its
+    counts and the exit conditions not met (of the phase left and of every phase moved past going
+    forward, each to be carried to the handoff as a limitation; none going back)."""
     keys = [k for k, _ in PHASES]
-    if phase not in keys:
-        raise ValueError(f"no phase {phase}")
-    now = current_phase(record)
-    if keys.index(phase) < keys.index(now) and not reason:
+    if to not in keys:
+        raise ValueError(f"no phase {to!r}: one of {', '.join(keys)}")
+    rows = progress(record, data)
+    now = next(p for p in rows if p["current"])
+    if to == now["key"]:
+        raise ValueError(f"the stage is in phase {to} already")
+    back = keys.index(to) < now["phase"]
+    passed = [now] if back else rows[now["phase"] : keys.index(to)]
+    unmet = [text for p in passed for text in _open(p)]
+    return {
+        "from": now["key"],
+        "to": to,
+        "back": back,
+        "counts": {k: v for k, v in now.items() if k not in _NOT_COUNTS},
+        "open": unmet,
+        "carried": [] if back else unmet,
+    }
+
+
+def change_phase(
+    record: StudyRecord,
+    data: DataView | None,
+    to: str,
+    *,
+    by: str,
+    summary: str,
+    reason: str | None = None,
+) -> tuple[QuestionPhaseSummary, QuestionPhaseEntered]:
+    """Move the stage to ``to``: a summary of the phase left (the words of who moved, with the
+    counts and the open conditions code adds), then the phase entered. Going back needs a reason.
+    Going forward with exit conditions not met is allowed: each is carried to the handoff as a
+    limitation, so no one is forced through a phase and nothing left open is lost."""
+    if not summary.strip():
+        raise ValueError("a change of phase needs a summary of what was done")
+    plan = phase_change(record, data, to)
+    reason = (reason or "").strip() or None
+    if plan["back"] and reason is None:
         raise ValueError("going back to an earlier phase needs a reason")
-    entry = QuestionPhaseEntered(
-        phase=phase,
-        from_phase=now,
-        reason=reason,
+    number = record.count(QuestionPhaseEntered)
+    done = QuestionPhaseSummary(
+        phase=plan["from"],
+        text=summary.strip(),
+        open=plan["open"],
+        carried=plan["carried"],
+        counts=plan["counts"],
         by=by,
-        number=record.count(QuestionPhaseEntered),
+        number=number,
     )
-    return record.append(entry)  # type: ignore[return-value]
+    record.append(done)
+    entered = QuestionPhaseEntered(
+        phase=to, from_phase=plan["from"], reason=reason, by=by, number=number,
+        based_on=[done.id],
+    )  # fmt: skip
+    record.append(entered)
+    return done, entered
+
+
+def summaries(record: StudyRecord) -> list[QuestionPhaseSummary]:
+    return list(record.items(QuestionPhaseSummary))  # type: ignore[arg-type]
+
+
+def carried(record: StudyRecord) -> list[str]:
+    """Every exit condition left unmet on a move forward, once each, in order: the limitations
+    the handoff carries."""
+    return list(dict.fromkeys(t for s in summaries(record) for t in s.carried))

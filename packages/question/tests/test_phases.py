@@ -166,10 +166,29 @@ def test_an_uncertain_domain_holds_frame_until_a_person_decides():
 
 def test_phases_of_the_stage_never_move_the_data_stage():
     record = MemoryRecord()
-    phases.enter(record, "question", by="person:dat")
+    phases.change_phase(record, None, "question", by="person:dat", summary="set the goal")
     assert phases.current_phase(record) == "question"
     assert list(record.items(PhaseEntered)) == []
     with pytest.raises(ValueError, match="needs a reason"):
-        phases.enter(record, "frame", by="person:dat")
-    phases.enter(record, "frame", by="person:dat", reason="the goal changed")
+        phases.change_phase(record, None, "frame", by="person:dat", summary="back")
+    with pytest.raises(ValueError, match="needs a summary"):
+        phases.change_phase(record, None, "gaps", by="person:dat", summary="  ")
+    phases.change_phase(
+        record, None, "frame", by="person:dat", summary="back", reason="the goal changed"
+    )
     assert phases.current_phase(record) == "frame"
+
+
+def test_moving_on_with_a_phase_unfinished_carries_its_open_conditions():
+    record = MemoryRecord()
+    plan = phases.phase_change(record, None, "literature")
+    assert plan["from"] == "frame" and plan["back"] is False
+    assert plan["carried"] and all(
+        t.startswith(("Mục tiêu", "Loại câu hỏi")) for t in plan["carried"]
+    )
+    assert record.lines == []  # a preview writes nothing
+    done, _ = phases.change_phase(record, None, "literature", by="person:dat", summary="skip")
+    assert done.carried == plan["carried"]
+    phases.change_phase(record, None, "frame", by="person:dat", summary="b", reason="redo")
+    assert phases.summaries(record)[-1].carried == []  # going back carries nothing
+    assert phases.carried(record) == plan["carried"]

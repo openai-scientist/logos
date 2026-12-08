@@ -106,6 +106,7 @@ class DecisionMade(BaseModel):
 
 class PhaseChange(BaseModel):
     to: str = Field(min_length=1, max_length=40)
+    summary: str = Field(min_length=1, max_length=4000)
     reason: str | None = Field(default=None, max_length=4000)
 
 
@@ -175,6 +176,9 @@ async def read_progress(
     def work(record, data):
         return {
             "phases": phases.progress(record, data),
+            "current": phases.current_phase(record),
+            "summaries": [_dump(x) for x in phases.summaries(record)],
+            "limitations": phases.carried(record),
             "data": {
                 "workspace_id": None
                 if record.data_workspace is None
@@ -413,6 +417,21 @@ async def make_handoff(
     return ok(await _run(request, workspace, principal, work))
 
 
+@router.get("/phase/preview", response_model=Item)
+async def preview_phase(
+    project_id: UUID,
+    workspace_id: UUID,
+    to: str,
+    request: Request,
+    principal: Principal = Depends(require_active_principal),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> Item:
+    """What moving to ``to`` would record, written nowhere: the phase left, the direction, its
+    counts, the exit conditions not met and those that would be carried to the handoff."""
+    workspace = await _question_workspace(db, principal, project_id, workspace_id, write=False)
+    return ok(await _run(request, workspace, principal, lambda r, d: phases.phase_change(r, d, to)))
+
+
 @router.post("/phase", status_code=201, response_model=Item)
 async def change_phase(
     project_id: UUID,
@@ -422,14 +441,15 @@ async def change_phase(
     principal: Principal = Depends(require_active_csrf),
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> Item:
-    """Move the stage to another phase; going back needs a reason."""
+    """Move the stage to another phase with a summary of the phase left; going back needs a
+    reason. Exit conditions not met going forward are carried to the handoff as limitations."""
     workspace = await _question_workspace(db, principal, project_id, workspace_id, write=True)
     by = _by(principal)
-    return ok(
-        await _run(
-            request,
-            workspace,
-            principal,
-            lambda r, d: _dump(phases.enter(r, body.to, by, body.reason)),
+
+    def work(record, data):
+        done, entered = phases.change_phase(
+            record, data, body.to, by=by, summary=body.summary, reason=body.reason
         )
-    )
+        return {"summary": _dump(done), "entered": _dump(entered), "carried": done.carried}
+
+    return ok(await _run(request, workspace, principal, work))
