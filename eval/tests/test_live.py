@@ -368,6 +368,7 @@ def test_each_milestone_is_one_line_as_it_arrives_and_holds_no_value(tmp_path):
         _event("tool.finished", tool="exec_command", call_id="c0", status="ran", duration_ms=2500),
         _object("data.look", "l1", check="eda_outcome"),
         _object("data.finding", "f1", kind="end_code", columns=["pdays"], counts={"x": SECRET}),
+        _object("data.finding", "f2"),  # a later record (stale): no kind, not a new finding
         _event("tool.started", tool="critique", call_id="c1", model="model-b"),
         _event("tool.finished", tool="critique", call_id="c1", model="model-b", status="ran"),
         _event(

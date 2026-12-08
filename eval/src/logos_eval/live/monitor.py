@@ -219,7 +219,8 @@ class Monitor:
             self.looks.add(key)
             self.line("Look")
         elif kind == "data.finding" and key not in self._findings:
-            if data.get("kind") in ("clear", "skipped"):
+            # a later record of a finding (stale, classified) carries no kind: it is not new
+            if not data.get("kind") or data.get("kind") in ("clear", "skipped"):
                 return
             self._findings.add(key)
             columns = ", ".join(str(c) for c in (data.get("columns") or [])[:5])
