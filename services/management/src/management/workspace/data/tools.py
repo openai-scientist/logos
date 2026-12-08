@@ -12,7 +12,8 @@ import json
 from collections import Counter
 from typing import Any, Literal
 
-from logos_agent import Refused, Result, ToolSpec, caller_of, tool
+from logos_agent import Refused, Result, ToolSpec, approved_of, caller_of, tool
+from logos_data.decisions import PROVISIONAL_BY
 from logos_data.findings import CHECKS
 from logos_data.steps import CATALOGUE, catalogue_text
 
@@ -22,6 +23,7 @@ from management.workspace.data.jobs import KNOWN, jobs_of
 from management.workspace.data.store import Actor, core_id, object_id
 
 STATES = ("checked", "not_applicable", "unchecked")
+SEAL_WAITS = "waiting for the researcher's click; go on with work that does not read the outcome"
 #: What a proposal returns of the thing it made, beside its counts.
 MADE = ["id", "kind", "columns", "state"]
 
@@ -54,8 +56,11 @@ def data_toolkit(context) -> list[ToolSpec]:
         return f"agent:{caller_of() or context.role}"
 
     by = f"agent:{context.role}"
-    # a decision runs once a person said yes: that person reviewed it, not the agent
-    reviewer = str(context.user_id)
+
+    def reviewer() -> str:
+        """Who decides a call of a researcher's decision: the researcher when they approved it
+        (guided mode), else the agent's provisional choice, theirs to change."""
+        return str(context.user_id) if approved_of() else PROVISIONAL_BY
 
     async def run(work) -> Any:
         try:
@@ -267,8 +272,10 @@ def data_toolkit(context) -> list[ToolSpec]:
     @tool(
         reads_outcome=False,
         changes_data="value",
-        decision=True,
+        decision=False,
+        guided=True,
         words=[
+            "provisional",
             "approved",
             "learns",
             "rows_changed",
@@ -281,52 +288,60 @@ def data_toolkit(context) -> list[ToolSpec]:
         preview=impact_of,
     )
     async def data_approve_step(step_id: str, reason: str = "") -> Result:
-        """Approve a proposed step once the researcher agrees: the next Working Revision and a new
-        clean version. A step proposed after seeing the outcome needs the researcher's reason. A
+        """Apply a proposed step: the next Working Revision and a new clean version. The step is
+        the researcher's decision: unless they approved this call, it is applied provisionally
+        and they may take it back. A step proposed after seeing the outcome needs a reason. A
         step that learns from the data never enters the clean version: it is handed on to be
         fitted in each fold."""
-        done = await run(lambda r: service.approve(r, step_id, reviewer, reason or None))
+        who = reviewer()
+        done = await run(lambda r: service.approve(r, step_id, who, reason or None))
         learns = int(done["step"]["locality"].get("local") is False)
         refs = []
         if done["version"]:
             refs.append(ref("cleanversion", done["version"]["id"]))
-        return Result({"approved": {"n": 1}, "learns": {"n": learns}}, refs=refs)
+        return Result(
+            {"approved": {"n": 1}, "learns": {"n": learns},
+             "provisional": {"n": int(who == PROVISIONAL_BY)}},
+            refs=refs,
+        )  # fmt: skip
 
     @tool(
         reads_outcome=False,
         changes_data=False,
-        decision=True,
+        decision=False,
+        guided=True,
         words=["rejected"],
         title="Từ chối bước {step_id}",
     )
     async def data_reject_step(step_id: str, reason: str) -> Result:
-        """Reject a proposed step, with why."""
-        await run(lambda r: service.reject(r, step_id, reviewer, reason))
+        """Reject a proposed step, with why (provisional unless the researcher approved it)."""
+        who = reviewer()
+        await run(lambda r: service.reject(r, step_id, who, reason))
         return Result({"rejected": {"n": 1}})
 
     @tool(
         reads_outcome=False,
         changes_data=False,
-        decision=True,
-        words=["sealed", "exploration_rows", "confirmation_rows"],
-        title="Niêm phong theo {method}",
+        decision=False,
+        words=["proposed", "next", SEAL_WAITS],
+        title="Đề xuất niêm phong theo {method}",
     )
     async def data_seal(
         method: str, fraction: float = 0.2, columns: list[str] | None = None
     ) -> Result:
-        """Decide which rows stay aside for confirmation, before any look at the outcome.
-        ``columns``: the group column(s) for by_group (rows of one unit stay together), the time
-        column for by_time, the order column for tail_by_order."""
-        done = await run(lambda r: service.seal(r, method, fraction, list(columns or [])))
-        sealed = done["seal"]
-        return Result(
-            {
-                "sealed": {"n": 1},
-                "exploration_rows": {"n": sealed["exploration_rows"]},
-                "confirmation_rows": {"n": sealed["confirmation_rows"]},
-            },
-            refs=[ref("seal", sealed["id"])],
-        )
+        """Propose which rows stay aside for confirmation, before any look at the outcome. It
+        waits for the researcher's click and never stops your turn: go on with work that does
+        not read the outcome. ``columns``: the group column(s) for by_group (rows of one unit
+        stay together), the time column for by_time, the order column for tail_by_order."""
+        if method == "none":
+            raise Refused("no seal cannot be undone: propose a method that keeps rows aside")
+        from management.workspace.data.agent import propose_seal
+
+        await propose_seal(
+            context.app_state, context.workspace_id, context.user_id,
+            {"method": method, "fraction": fraction, "columns": list(columns or []), "by": by},
+        )  # fmt: skip
+        return Result({"proposed": {"n": 1}, "next": SEAL_WAITS})
 
     @tool(
         reads_outcome=True,
@@ -369,8 +384,14 @@ def data_toolkit(context) -> list[ToolSpec]:
         title="Kiểm chứng phiên bản sạch",
     )
     async def data_verify(version: str = "") -> Result:
-        """The five conditions of a clean version; the label is in the Study Record."""
+        """The five conditions of a clean version; the label is in the Study Record. The
+        independent critique starts after it, as for the researcher's verification."""
+        from management.workspace.data import critic
+
         result = await run(lambda r: service.verify(r, version or None))
+        critic.critics_of(context.app_state).start(
+            context.app_state, context.workspace_id, context.user_id, only_if_needed=True
+        )
         failing = sum(1 for c in result["conditions"] if not c["holds"])
         return Result(
             {
@@ -440,13 +461,15 @@ def data_toolkit(context) -> list[ToolSpec]:
     @tool(
         reads_outcome=False,
         changes_data=False,
-        decision=True,
+        decision=False,
+        guided=True,
         words=["approved", "learn_in_fold"],
         title="Duyệt đặc trưng {feature_id}",
     )
     async def data_approve_feature(feature_id: str) -> Result:
-        """Approve a proposed feature once the researcher agrees."""
-        done = await run(lambda r: service.approve_feature(r, feature_id, reviewer, None))
+        """Apply a proposed feature (provisional unless the researcher approved this call)."""
+        who = reviewer()
+        done = await run(lambda r: service.approve_feature(r, feature_id, who, None))
         fold = int(done["constraint"] is not None)
         return Result(
             {"approved": {"n": 1}, "learn_in_fold": {"n": fold}},
@@ -456,13 +479,15 @@ def data_toolkit(context) -> list[ToolSpec]:
     @tool(
         reads_outcome=False,
         changes_data=False,
-        decision=True,
+        decision=False,
+        guided=True,
         words=["rejected"],
         title="Từ chối đặc trưng {feature_id}",
     )
     async def data_reject_feature(feature_id: str, reason: str) -> Result:
-        """Reject a proposed feature, with why."""
-        await run(lambda r: service.reject_feature(r, feature_id, reviewer, reason))
+        """Reject a proposed feature, with why (provisional unless the researcher approved)."""
+        who = reviewer()
+        await run(lambda r: service.reject_feature(r, feature_id, who, reason))
         return Result({"rejected": {"n": 1}}, refs=[ref("feature", feature_id)])
 
     @tool(

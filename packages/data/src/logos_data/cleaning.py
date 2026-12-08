@@ -80,6 +80,9 @@ NO_OUTCOME = "no_outcome"
 #: The limitation of an outcome declared after code ran on a table that held it.
 LATE_OUTCOME = "outcome_read_before_declared"
 LATE_LOOK = "late_outcome"
+#: The kind of limitation an exit condition not met at a move forward once became. They are
+#: derived now (``decisions.carried``): the old ones are left out of ``limitations``.
+PHASE_EXIT = "phase_exit_unmet"
 AGENT_CHECK_VERSION = "agent"
 
 
@@ -186,35 +189,83 @@ class Cleaning:
     def frame(self) -> pd.DataFrame:
         return self.ingested.frame
 
+    def declarations(self) -> list[Constraint]:
+        """The declarations of this data version's outcome, in the order they were made: each a
+        constraint ``outcome`` (its column) or ``NO_OUTCOME``. The last one holds."""
+        return [
+            c  # type: ignore[misc]
+            for c in self.record.items(Constraint)
+            if c.kind in ("outcome", NO_OUTCOME) and self.version.id in c.based_on  # type: ignore[attr-defined]
+        ]
+
+    def declaration(self) -> Constraint | None:
+        """The declaration of the outcome that holds now, None while none is made."""
+        found = self.declarations()
+        return found[-1] if found else None
+
     def _declared_outcome(self) -> str | None:
-        for c in self.record.items(Constraint):
-            if c.kind == "outcome" and self.version.id in c.based_on:  # type: ignore[attr-defined]
-                return c.columns[0]  # type: ignore[attr-defined]
-        return None
+        last = self.declaration()
+        return last.columns[0] if last is not None and last.kind == "outcome" else None
 
     def declared(self) -> bool:
         """Whether this data version's outcome is declared, or declared to be none."""
-        return self.outcome is not None or any(
-            c.kind == NO_OUTCOME and self.version.id in c.based_on  # type: ignore[attr-defined]
-            for c in self.record.items(Constraint)
-        )
+        return self.declaration() is not None
 
-    def declare_no_outcome(self) -> Constraint:
+    def _declare(
+        self, kind: str, columns: list[str], by: str | None, provisional: bool
+    ) -> Constraint:
+        """A declaration after the ones before it: based on the last, so a declaration made
+        again after a change is a new object. ``by``: who declared; ``provisional``: the agent
+        applied it for the researcher, who has not confirmed it (``decisions``)."""
+        last = self.declaration()
+        value = None if by is None else {"by": by, "provisional": provisional}
+        return self._append(  # type: ignore[return-value]
+            Constraint(
+                kind=kind, columns=columns, value=value,
+                based_on=[self.version.id, *([last.id] if last is not None else [])],
+            )
+        )  # fmt: skip
+
+    def declare_no_outcome(self, by: str | None = None, provisional: bool = False) -> Constraint:
         """The data version has no outcome (yet): code may run on every column."""
         if self.outcome is not None:
             raise CleaningError(f"the outcome is already declared: {self.outcome}")
-        return self._append(Constraint(kind=NO_OUTCOME, based_on=[self.version.id]))  # type: ignore[return-value]
+        return self._declare(NO_OUTCOME, [], by, provisional)
 
-    def declare_outcome(self, column: str) -> tuple[Constraint, list[Look]]:
+    def change_outcome(
+        self, column: str | None, by: str, provisional: bool = False
+    ) -> tuple[Constraint, list[Look]]:
+        """Change the declaration: to another column (``declare_outcome``: what ran before
+        becomes a late look at it) or to no outcome (``column`` None)."""
+        if column is None:
+            self.outcome = None
+            return self._declare(NO_OUTCOME, [], by, provisional), []
+        if column not in self.frame.columns:
+            raise CleaningError(f"no column {column}")
+        if column != self.outcome:
+            self.outcome = None
+        return self.declare_outcome(column, by=by, provisional=provisional)
+
+    def declare_outcome(
+        self, column: str, *, by: str | None = None, provisional: bool = False
+    ) -> tuple[Constraint, list[Look]]:
         """Declare ``column`` the outcome, as the check's declaration does. Every run of code on
         this data version before it read a table that held the column: each becomes a look at
-        the outcome (every row read), and a limitation lowers the claim to exploration."""
+        the outcome (every row read), and a limitation lowers the claim to exploration. Another
+        outcome declared already is changed with ``change_outcome``."""
         if column not in self.frame.columns:
             raise CleaningError(f"no column {column}")
         if self.outcome is not None and self.outcome != column:
             raise CleaningError(f"the outcome is already declared: {self.outcome}")
-        constraint = self._append(
-            Constraint(kind="outcome", columns=[column], based_on=[self.version.id])
+        last = self.declaration()
+        if by is None and last is not None and last.kind == "outcome" and last.columns == [column]:
+            return last, []
+        constraint = (
+            self._declare("outcome", [column], by, provisional)
+            if by is not None or last is not None
+            else self._append(
+                Constraint(kind="outcome", columns=[column], based_on=[self.version.id])
+            )
         )
         if self.outcome == column:
             return constraint, []  # type: ignore[return-value]
@@ -468,10 +519,13 @@ class Cleaning:
         )
 
     def limitations(self) -> list[Limitation]:
+        """The limitations of this data version. One of kind ``PHASE_EXIT`` (written by an older
+        change of phase) is left out: what a phase left open is derived from the items of work
+        as they are now (``decisions.carried``), never stored."""
         return [
             item  # type: ignore[misc]
             for item in self.record.items(Limitation)
-            if self.version.id in item.based_on
+            if self.version.id in item.based_on and item.kind != PHASE_EXIT  # type: ignore[attr-defined]
         ]
 
     def find_label_issues(self) -> LabelIssues:

@@ -1,11 +1,11 @@
-"""The list of work of each phase: every item has an id, a kind and who does it (``DOERS``, one
-source beside ``EXITS``); a list is empty only when the phase's exit conditions hold, in each of
-the nine phases; doing the judgment a phase asks empties it; a prediction with no content states
+"""The list of work of each phase: every item has an id, a kind of ``decisions.DECISIONS`` and who
+decides it; a phase's list is empty only when every item of it has an outcome, in each of the
+nine phases; doing the judgment a phase asks empties it; a prediction with no content states
 nothing."""
 
 import pytest
 
-from logos_data import handoff
+from logos_data import decisions, handoff
 from logos_data.dictionary import propose_meaning
 from logos_data.objects import Prediction
 from logos_data.record import MemoryRecord
@@ -21,19 +21,23 @@ def bank(tmp_path_factory):
 def _check(phases) -> None:
     assert len(phases) == 9
     for phase in phases:
+        own = [i for i in phase["todo"] if i["phase"] == phase["key"]]
         met = all(c["met"] for c in phase["exit"])
-        assert bool(phase["todo"]) or met, phase["key"]
-        if not met:
-            assert phase["todo"], phase["key"]
+        # items without an outcome hold the phase back; a phase ahead with none has not started
+        assert not (own and met), phase["key"]
+        assert met or own or phase["state"] == "not_started", phase["key"]
         for item in phase["todo"]:
-            assert item["id"] and item["doer"] == handoff.DOERS[item["kind"]]
-            assert item["doer"] in ("system", "agent", "researcher")
+            assert item["id"] and item["kind"] in decisions.DECISIONS
+            assert item["doer"] == decisions.DECISIONS[item["kind"]].decider
+            assert item["doer"] in ("system", "agent", "researcher", "critic")
 
 
-def test_every_exit_condition_and_kind_of_item_has_who_does_it():
+def test_every_exit_condition_is_a_kind_of_item_with_who_decides_it():
     keys = {k for exits in handoff.EXITS.values() for k, _ in exits}
-    assert keys <= set(handoff.DOERS)
-    assert set(handoff.ASKED) <= {k for k, v in handoff.DOERS.items() if v == "researcher"}
+    assert keys <= set(decisions.DECISIONS)
+    assert set(handoff.ASKED) <= {
+        k for k, v in decisions.DECISIONS.items() if v.decider == decisions.RESEARCHER
+    }
 
 
 def test_with_no_data_each_phase_lists_its_unmet_conditions():
@@ -46,31 +50,26 @@ def test_the_list_of_each_of_the_nine_phases_is_empty_only_when_it_is_done(bank)
     cleaning = _fresh(bank)
     phases = handoff.progress(cleaning)
     _check(phases)
-    understand = phases[2]["todo"]
-    kinds = [i["kind"] for i in understand]
-    assert kinds[0] == "meaning" and any(k.startswith("timing") for k in kinds)
-    # the meanings and the timing of every column: the phase of understanding is empty
+    kinds = [i["kind"] for i in phases[2]["todo"]]
+    assert kinds[0] == "meaning"
+    # the meaning of every column, the unit, the context: the meanings leave the list
     for column in [str(c) for c in cleaning.frame.columns]:
-        if column != cleaning.outcome:
-            propose_meaning(cleaning, column=column, meaning="a measure", role="measure", by="a")
-            handoff.answer_timing(cleaning, column, True, "asked", "ana")
-    propose_meaning(
-        cleaning, column=cleaning.outcome, meaning="the outcome", role="outcome", by="a"
-    )
+        role = "outcome" if column == cleaning.outcome else "measure"
+        propose_meaning(cleaning, column=column, meaning="a measure", role=role, by="a")
     phases = handoff.progress(cleaning)
     _check(phases)
-    assert phases[2]["todo"] == []
+    assert not [i for i in phases[2]["todo"] if i["kind"] == "meaning"]
     # every unknown finding classified: the diagnosis is empty
     for item in phases[4]["todo"]:
         if item["kind"] == "classify":
-            cleaning.classify(item["id"], "signal", "read", "ana")
+            cleaning.classify(item["finding"], "signal", "read", "ana")
     phases = handoff.progress(cleaning)
     _check(phases)
     assert phases[4]["todo"] == [] and all(c["met"] for c in phases[4]["exit"])
     # a failed entry is an item of its phase, with why
     failed = handoff.progress(cleaning, failed={"verify": "no table"})
-    assert failed[7]["todo"][0]["kind"] == "entry_failed"
-    assert failed[7]["todo"][0]["reason"] == "no table"
+    entry = [i for i in failed[7]["todo"] if i["kind"] == "entry"]
+    assert entry and entry[0]["reason"] == "no table"
 
 
 def test_a_prediction_with_no_content_states_nothing():

@@ -81,9 +81,10 @@ async def test_a_change_of_phase_waits_for_the_researcher_in_every_mode(harness:
     assert entered["phase"] == "explore" and entered["from_phase"] == "intake"
     assert summary["text"] == "The data is sealed and read."
     assert summary["open"] == preview["open"] and summary["counts"] == {"sealed": True}
+    # decision-rights-1: nothing stored; what the phases moved past leave open is derived
     limits = [r.payload["data"] for r in rows if r.object_kind == "data.limitation"]
-    carried = [x for x in limits if x["kind"] == "phase_exit_unmet"]
-    assert len(carried) == len(summary["open"]) and carried
+    assert not [x for x in limits if x["kind"] == "phase_exit_unmet"]
+    assert progress["limitations"]
     # the model call after the approval read the new phase in its instructions
     assert "(intake)" in s.model.calls[0].system_instructions
     # the Skills of the phase head the index: the unit of observation in the intake

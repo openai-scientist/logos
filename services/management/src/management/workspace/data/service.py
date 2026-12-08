@@ -11,6 +11,7 @@ from typing import Any
 from uuid import UUID
 
 from logos_data import charts, structured_text
+from logos_data import decisions as decisions_core
 from logos_data import eda as eda_core
 from logos_data import handoff as handoff_core
 from logos_data.cleaning import Cleaning, CleaningError
@@ -44,7 +45,6 @@ from logos_data.objects import (
     Finding,
     Multiverse,
     ParamsChange,
-    PhaseSummary,
     Run,
     Step,
     Stored,
@@ -193,10 +193,9 @@ def seal(
     """Seal the latest data version and run the suite again, its outcome checks now on the
     exploration rows."""
     version = latest(record)
-    outcome = positive = None
+    outcome = cleaning(record).outcome
+    positive = None
     for c in record.items(Constraint):
-        if version.id in c.based_on and c.kind == "outcome":  # type: ignore[attr-defined]
-            outcome = c.columns[0]  # type: ignore[attr-defined]
         if version.id in c.based_on and c.kind == "positive_class":  # type: ignore[attr-defined]
             positive = c.value  # type: ignore[attr-defined]
     text = method
@@ -657,6 +656,17 @@ async def mark_stale_after_role(
     return await _mark_stale(app_state, workspace_id, cause, computed, why)
 
 
+async def mark_stale_after_outcome(
+    app_state, workspace_id: UUID, declaration: dict[str, Any], computed: list[str]
+) -> int:
+    """Mark stale what the outcome declared before made and the checks did not give again."""
+    if not computed:
+        return 0
+    cause = objects.ref("data.constraint", object_id(declaration["id"], workspace_id), 1)
+    why = f"outcome đã đổi thành {(declaration.get('columns') or ['không có'])[0]}"
+    return await _mark_stale(app_state, workspace_id, cause, computed, why)
+
+
 async def _mark_stale(
     app_state, workspace_id: UUID, cause: dict[str, Any], computed: list[str], why: str
 ) -> int:
@@ -858,19 +868,63 @@ def _work_or_none(record: WorkspaceRecord) -> Cleaning | None:
     return cleaning(record) if any(True for _ in record.items(DatasetVersion)) else None
 
 
+def known_of(
+    record: WorkspaceRecord,
+    published: bool = False,
+    critique: str | None = None,
+    failed: dict[str, str] | None = None,
+    known: decisions_core.Known | None = None,
+) -> decisions_core.Known:
+    """What the platform knows of the items of work (``decisions.Known``): ``known`` when the
+    platform gathered it (``agent.known_of``), else the three inputs alone. A Workspace opened
+    from a dataset version has chosen its data even before the core read it."""
+    import dataclasses
+
+    if known is None:
+        known = decisions_core.Known(
+            published=published, critique=critique, failed=dict(failed or {})
+        )
+    return dataclasses.replace(known, chosen=record.opened_from is not None)
+
+
 def phases(
     record: WorkspaceRecord,
     published: bool = False,
     critique: str | None = None,
     failed: dict[str, str] | None = None,
+    known: decisions_core.Known | None = None,
 ) -> list[dict[str, Any]]:
-    """The nine phases (``handoff.progress``): a Workspace opened from a dataset version has
-    chosen its data even before the core read it. ``failed``: the work of entering a phase that
-    failed (phase -> why), an item of its list of work."""
+    """The nine phases (``handoff.progress``). ``failed``: the work of entering a phase that
+    failed (phase -> why), an item of its list of work; ``known``: all the platform knows."""
     return handoff_core.progress(
-        _work_or_none(record), published, critique, chosen=record.opened_from is not None,
-        failed=failed,
-    )  # fmt: skip
+        _work_or_none(record), known=known_of(record, published, critique, failed, known)
+    )
+
+
+def items(
+    record: WorkspaceRecord, known: decisions_core.Known | None = None
+) -> list[dict[str, Any]]:
+    """Every item of work now (``decisions.items``)."""
+    return decisions_core.items(_work_or_none(record), known_of(record, known=known))
+
+
+#: What the researcher sees in their list of decisions: an item they decide still without their
+#: decision (open, proposed, left for later) or applied provisionally for them.
+WAITING_ON_RESEARCHER = ("open", "proposed", "deferred", "provisional")
+
+
+def for_researcher(found: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The items the researcher decides and has not (``WAITING_ON_RESEARCHER``), each with the
+    kind's default and whether it waits for a click."""
+    return [
+        {
+            **i,
+            "click": decisions_core.DECISIONS[i["kind"]].click,
+            "provisional_choice": decisions_core.DECISIONS[i["kind"]].provisional,
+        }
+        for i in found
+        if i["decider"] == decisions_core.RESEARCHER and i["state"] in WAITING_ON_RESEARCHER
+    ]
 
 
 def progress(
@@ -878,6 +932,7 @@ def progress(
     published: bool = False,
     critique: dict[str, Any] | None = None,
     failed: dict[str, str] | None = None,
+    known: decisions_core.Known | None = None,
 ) -> dict[str, Any]:
     """The nine phases, the constraints, the limitations, the coverage card and the label;
     ``published``: a version published from the Workspace's recipe is active. ``critique``: the
@@ -886,9 +941,13 @@ def progress(
     no data version yet, the phases alone (the Workspace is choosing its data)."""
     state = None if critique is None else critique["state"]
     work = _work_or_none(record)
+    known = known_of(record, published, state, failed, known)
+    found = decisions_core.items(work, known)
     if work is None:
         return {
-            "phases": phases(record, published, state, failed),
+            "phases": phases(record, known=known),
+            "decisions": for_researcher(found),
+            "limitations": [],
             "critique": state,
             "critique_limitations": [],
             "constraints": [],
@@ -899,13 +958,16 @@ def progress(
             "clean_version": None,
         }
     head_version = work.head()
-    document = handoff_core.handoff(work, gated=True, purpose=_purpose(record))
+    document = handoff_core.handoff(work, gated=True, purpose=_purpose(record), known=known)
     limits = list(critique["limitations"]) if critique and state != "stale" else []
     label = document["verification"]["label"] if document["verification"] else None
     if label is not None and limits:
         label += "; " + "; ".join(limits)
+    now = handoff_core.current_phase(record)
     return {
-        "phases": phases(record, published, state, failed),
+        "phases": phases(record, known=known),
+        "decisions": for_researcher(found),
+        "limitations": decisions_core.limits(found, now, dict(handoff_core.PHASES)),
         "critique": state,
         "critique_limitations": limits,
         "constraints": document["constraints"],
@@ -921,10 +983,16 @@ def progress(
 
 
 def phase_preview(
-    record: WorkspaceRecord, to: str, published: bool = False, critique: str | None = None
+    record: WorkspaceRecord,
+    to: str,
+    published: bool = False,
+    critique: str | None = None,
+    known: decisions_core.Known | None = None,
 ) -> dict[str, Any]:
     """What a change to ``to`` would record (``handoff.phase_change``), written nowhere."""
-    return handoff_core.phase_change(cleaning(record), to, published=published, critique=critique)
+    return handoff_core.phase_change(
+        cleaning(record), to, known=known_of(record, published, critique, known=known)
+    )
 
 
 def change_phase(
@@ -936,40 +1004,51 @@ def change_phase(
     reason: str | None = None,
     published: bool = False,
     critique: str | None = None,
+    known: decisions_core.Known | None = None,
 ) -> dict[str, Any]:
-    """Move to phase ``to`` (``handoff.change_phase``): the summary, the phase entered and the
-    limitations the unmet exit conditions became."""
-    done, entered, limits = handoff_core.change_phase(
-        cleaning(record), to, by=by, summary=summary, reason=reason, published=published,
-        critique=critique,
+    """Move to phase ``to`` (``handoff.change_phase``): the summary and the phase entered. What
+    the phases moved past leave open is derived from their items (``limitations`` lists them as
+    they are now), never stored."""
+    work = cleaning(record)
+    done, entered, _ = handoff_core.change_phase(
+        work, to, by=by, summary=summary, reason=reason,
+        known=known_of(record, published, critique, known=known),
     )  # fmt: skip
+    limits = handoff_core.carried(work, known_of(record, published, critique, known=known))
     return {
         "summary": dump(done),
         "entered": dump(entered),
-        "limitations": [dump(x) for x in limits],
+        "limitations": limits,
     }
 
 
 PHASE_GUIDE = (
     "Work on this phase through its list of work, in its order. Items of the agent are yours to "
-    "settle with evidence; items of the system are done by code (they need no call of yours); "
-    "items of the researcher are theirs: a step waiting is decided on its own approval card, "
-    "and you ask a question (ask_researcher, with the item's id) only for an item of the "
-    "researcher it names. What code can check or a document says is no question; a "
-    "contradiction in the data is a limitation or an item of yours. A tool of another phase "
-    "still runs when the work needs it, but say why. When the list is empty code offers the "
-    "researcher the move to the next phase; if they want to go on before, propose it with "
-    "`propose_phase_change` and a plain summary: the researcher approves every change, and an "
-    "exit condition not met becomes an open limitation carried to the handoff. Going back to "
-    "an earlier phase needs a reason. No phase changes by itself."
+    "settle with evidence; items of the system are done by code (they need no call of yours). "
+    "Items of the researcher are theirs to decide, but nothing waits for them: apply the "
+    "recommended choice with its tool and it is recorded provisional (the safe side when "
+    "unsure); the researcher changes it whenever they want, from their list of decisions. Only "
+    "the seal and the publication wait for the researcher's click, and you go on with other "
+    "work meanwhile. Ask a question (ask_researcher, with the item's id) only for an item of the "
+    "researcher it names, always with options and one recommended: it never waits either. What "
+    "code can check or a document says is no question. A tool of another phase still runs when "
+    "the work needs it, but say why. When the list is empty code offers the researcher the move "
+    "to the next phase; to go on before, propose it with `propose_phase_change` and a plain "
+    "summary: an item left open becomes a limitation carried to the handoff until it is "
+    "decided. Going back to an earlier phase needs a reason."
 )
-#: The kinds of item an agent's question may serve (``handoff.ASKED``), by who does them.
-ASKED = handoff_core.ASKED
+#: The kinds of item an agent's question may serve (``decisions.ASKED``).
+ASKED = decisions_core.ASKED
 
 
-def todo_lines(items: list[dict[str, Any]]) -> list[str]:
-    """The list of work as the agent reads it: each item its id, who does it and what."""
-    return [f"- [{i['id']}] ({i['doer']}) {i['text']}" for i in items]
+def todo_lines(found: list[dict[str, Any]]) -> list[str]:
+    """The list of work as the agent reads it: each item its id, who decides it, its state and
+    what (with the phase it comes from when it is an earlier one's)."""
+    return [
+        f"- [{i['id']}] ({i['doer']}, {i['state']}) {i['text']}"
+        + (f" [from phase {i['phase']}]" if i.get("from_earlier") else "")
+        for i in found
+    ]
 
 
 def phase_now(
@@ -977,12 +1056,15 @@ def phase_now(
     published: bool = False,
     critique: str | None = None,
     failed: dict[str, str] | None = None,
+    known: decisions_core.Known | None = None,
 ) -> dict[str, Any]:
     """The current phase for the agent's instructions: its ``key``, its list of work
     (``todo``) and a ``text`` with its goal, its exit conditions met and not met, its list of
     work and what the phase before left open."""
-    rows = phases(record, published, critique, failed)
+    rows = phases(record, published, critique, failed, known)
     (now,) = [p for p in rows if p["current"]]
+    for i in now["todo"]:
+        i["from_earlier"] = i["phase"] != now["key"]
     met = [c["text"] for c in now["exit"] if c["met"]]
     unmet = [c["text"] for c in now["exit"] if not c["met"]]
     lines = [
@@ -998,9 +1080,15 @@ def phase_now(
             "List of work: empty. Code offered the researcher the move to the next phase; tell "
             "them in one plain sentence what this phase did."
         )
-    left = list(record.items(PhaseSummary))
-    if left and left[-1].open:  # type: ignore[attr-defined]
-        lines.append("Open from earlier phases: " + "; ".join(left[-1].open))  # type: ignore[attr-defined]
+    waiting = [
+        i for p in rows for i in p["items"]
+        if i["decider"] == decisions_core.RESEARCHER and i["state"] == "provisional"
+    ]  # fmt: skip
+    if waiting:
+        lines.append(
+            "Applied provisionally, not confirmed by the researcher (they may change them): "
+            + "; ".join(f"[{i['id']}] {i['text']}" for i in waiting)
+        )
     lines.append(PHASE_GUIDE)
     return {
         "key": now["key"],
@@ -1014,16 +1102,13 @@ def researcher_items(
     record: WorkspaceRecord,
     published: bool = False,
     critique: str | None = None,
+    known: decisions_core.Known | None = None,
 ) -> list[dict[str, Any]]:
-    """The researcher's items open in any phase, the current phase's first, each once."""
-    rows = phases(record, published, critique)
-    rows.sort(key=lambda p: not p["current"])
-    seen: dict[str, dict[str, Any]] = {}
-    for phase in rows:
-        for item in phase["todo"]:
-            if item["doer"] == "researcher" and item["id"] not in seen:
-                seen[item["id"]] = item
-    return list(seen.values())
+    """The items the researcher decides and has not (``for_researcher``), the current phase's
+    first, each once."""
+    found = for_researcher(items(record, known_of(record, published, critique, known=known)))
+    now = handoff_core.current_phase(record)
+    return sorted(found, key=lambda i: i["phase"] != now)
 
 
 def enter_survey(record: WorkspaceRecord, allow_unsealed: bool) -> dict[str, Any]:
@@ -1085,3 +1170,244 @@ def correct(record: WorkspaceRecord, object_id: str, run: str) -> dict[str, Any]
 
 def multiverse(record: WorkspaceRecord) -> dict[str, Any]:
     return dump(run_multiverse(cleaning(record)))  # type: ignore[return-value]
+
+
+# ---- the researcher's decisions -----------------------------------------------------------------
+
+#: The responses to an item of work (``POST data/decisions/{id}``): decide it (a choice offered
+#: or a value of their own), hand it to the system, leave it for later, or say it does not arise.
+RESPONSES = ("decide", "delegate", "defer", "not_applicable")
+
+
+class DecisionRefused(CleaningError):
+    """The response does not fit the item (its kind, its state, the table's rules)."""
+
+
+def _yes(value: Any) -> bool:
+    """A yes or no given as a value: ``known_before``, ``true``, ``yes`` and ``approve`` are yes."""
+    if isinstance(value, bool):
+        return value
+    return str(value).strip().lower() in ("true", "yes", "1", "known_before", "before", "approve")
+
+
+def _confirm(work: Cleaning, item: dict[str, Any], by: str, reason: str) -> dict[str, Any]:
+    """The researcher confirms what the agent applied provisionally, as it is."""
+    made = decisions_core.note(
+        work, item["id"], "confirmed", reason or "confirmed", by,
+        applied=decisions_core.shown(item["value"]),
+    )  # fmt: skip
+    return {"confirmed": dump(made)}
+
+
+def decide(
+    record: WorkspaceRecord,
+    item_id: str,
+    response: str,
+    value: Any,
+    reason: str,
+    by: str,
+    known: decisions_core.Known | None = None,
+) -> dict[str, Any]:
+    """The researcher's response to one item of work, through the service of its kind. ``decide``
+    with the value the item holds now confirms it; with another value applies that one.
+    ``delegate`` applies the kind's default (``decisions.DECISIONS``), refused where it has none;
+    ``not_applicable`` only where the table allows the researcher to say so. ``defer`` is the
+    platform's (it writes nothing here). ``stale``: the core ids gone stale (the roles or the
+    outcome changed), for ``mark_stale_after_role``."""
+    if response not in RESPONSES:
+        raise DecisionRefused(f"a response is one of {', '.join(RESPONSES)}")
+    work = cleaning(record)
+    found = {i["id"]: i for i in decisions_core.items(work, known_of(record, known=known))}
+    item = found.get(item_id)
+    if item is None:
+        raise DecisionRefused(f"no item {item_id} now; the items: {', '.join(found)}")
+    kind = decisions_core.DECISIONS[item["kind"]]
+    if kind.decider != decisions_core.RESEARCHER and response in ("delegate", "defer"):
+        raise DecisionRefused(f"{item_id} is the {kind.decider}'s to decide; correct it instead")
+    if response == "delegate" and kind.default is None:
+        raise DecisionRefused(f"{item_id} cannot be handed to the system: it has no default")
+    if response == "defer":
+        return {"item": item_id, "deferred": True}
+    reason = (reason or "").strip()
+    out: dict[str, Any] = {"item": item_id, "stale": []}
+    k = item["kind"]
+    if k == "outcome":
+        if response == "delegate":
+            raise DecisionRefused("the outcome is the researcher's: it has no default")
+        column = None if response == "not_applicable" or value in (None, "", "none") else str(value)
+        if response == "decide" and item["state"] == "provisional" and column == item["value"]:
+            return {**out, **_confirm(work, item, by, reason)}
+        before = roles_of(record, work.version.id)
+        if work.declaration() is None:
+            if column is None:
+                made, late = work.declare_no_outcome(by=by), []
+            else:
+                made, late = work.declare_outcome(column, by=by)
+        else:
+            made, late = work.change_outcome(column, by)
+        out |= {"declaration": dump(made), "late_looks": len(late)}
+        out["stale"] = rerun_after_roles(record, before, force=True)
+        return out
+    if k == "timing":
+        column = str(item["column"])
+        if response == "not_applicable":
+            raise DecisionRefused("whether a column is known before the outcome always applies")
+        if response == "delegate":
+            made = handoff_core.answer_timing(
+                work, column, False, f"delegated: {kind.default}", decisions_core.DELEGATED_BY
+            )
+            decisions_core.note(work, item_id, "delegated", reason, by, applied=kind.default)
+            return {**out, "answer": dump(made[0])}
+        before = _yes(value)
+        if item["state"] == "provisional" and before == item["value"]:
+            return {**out, **_confirm(work, item, by, reason)}
+        made = handoff_core.answer_timing(work, column, before, reason or "the researcher said", by)
+        return {**out, "answer": dump(made[0])}
+    if k == "seal":
+        if response == "not_applicable":
+            raise DecisionRefused("only a Workspace opened without a seal goes without one")
+        chosen = (
+            decisions_core.seal_default(work)
+            if response == "delegate"
+            else value if isinstance(value, dict)
+            else (known.seal_proposed if known is not None and known.seal_proposed else None)
+        )  # fmt: skip
+        if not chosen:
+            raise DecisionRefused("give the seal's method, or click the seal proposed")
+        done = seal(
+            record, chosen["method"], chosen.get("fraction"), list(chosen.get("columns") or [])
+        )
+        if response == "delegate":
+            applied = f"{chosen['method']} on {', '.join(chosen['columns']) or 'no column'}"
+            decisions_core.note(cleaning(record), item_id, "delegated", reason, by, applied=applied)
+        return {**out, "seal": done.get("seal")}
+    if k == "step":
+        step_id = str(item["step"])
+        state = item["value"]
+        if response == "not_applicable":
+            raise DecisionRefused("a step proposed is decided, or handed to the system")
+        if response == "delegate":
+            if state in ("approved", "in_fold"):
+                undo(record, step_id)
+            else:
+                reject(record, step_id, decisions_core.DELEGATED_BY, f"delegated: {kind.default}")
+            step = next(s for s in work.steps() if s.id == step_id)
+            for finding in step.findings:
+                decisions_core.note(
+                    cleaning(record), f"answer:{finding}", "not_applicable",
+                    f"its step {step_id} was handed to the system", decisions_core.DELEGATED_BY,
+                )  # fmt: skip
+            decisions_core.note(
+                cleaning(record), item_id, "delegated", reason, by, applied=kind.default
+            )
+            return {**out, "step": step_id, "delegated": True}
+        keep = _yes(value) if value is not None else True
+        if state == "proposed":
+            done = (
+                approve(record, step_id, by, reason or None)
+                if keep
+                else reject(record, step_id, by, reason or "the researcher rejected it")
+            )
+            return {**out, "step": step_id, "state": "approved" if keep else "rejected"}
+        if item["state"] == "provisional" and keep == (state in ("approved", "in_fold")):
+            return {**out, **_confirm(work, item, by, reason)}
+        if state in ("approved", "in_fold") and not keep:
+            return {**out, "step": step_id, "removed": undo(record, step_id)}
+        raise DecisionRefused(f"step {step_id} is {state}: propose it again to apply it")
+    if k == "feature":
+        feature_id = str(item["id"]).removeprefix("feature:")
+        state = item["value"]
+        explore = exploration(record)
+        if response == "not_applicable":
+            raise DecisionRefused("a feature proposed is decided, or handed to the system")
+        keep = False if response == "delegate" else (_yes(value) if value is not None else True)
+        why = f"delegated: {kind.default}" if response == "delegate" else reason or "the researcher"
+        if state == "proposed":
+            made = (
+                explore.approve_feature(feature_id, by, reason or None)[0]
+                if keep
+                else explore.reject_feature(feature_id, by if response != "delegate"
+                                            else decisions_core.DELEGATED_BY, why)
+            )  # fmt: skip
+        elif item["state"] == "provisional" and keep == (state in ("approved", "in_fold")):
+            return {**out, **_confirm(work, item, by, reason)}
+        elif state in ("approved", "in_fold") and not keep:
+            who = decisions_core.DELEGATED_BY if response == "delegate" else by
+            made = explore.withdraw_feature(feature_id, who, why)
+        else:
+            raise DecisionRefused(f"feature {feature_id} is {state}: propose it again")
+        if response == "delegate":
+            decisions_core.note(work, item_id, "delegated", reason, by, applied=kind.default)
+        return {**out, "feature": shown(made)}
+    if k == "prediction":
+        if response == "not_applicable":
+            made = decisions_core.note(work, item_id, "not_applicable", reason or "skipped", by)
+            return {**out, "note": dump(made)}
+        if response == "delegate" or not str(value or "").strip():
+            raise DecisionRefused("only the researcher states a prediction, in their own words")
+        view = outcome(record, [], str(value), allow_unsealed=record.opened_from is not None)
+        return {**out, "look": view.get("look"), "prediction": view.get("prediction")}
+    if k == "params":
+        name = item_id.removeprefix("params:")
+        changes = [c for c in record.items(ParamsChange) if c.field == name]  # type: ignore[attr-defined]
+        last = changes[-1]
+        if response == "delegate":  # keep the threshold before the agent's change
+            made = change_param(record, name, last.old, f"delegated: {kind.default}",  # type: ignore[attr-defined]
+                                decisions_core.DELEGATED_BY)  # fmt: skip
+            decisions_core.note(cleaning(record), item_id, "delegated", reason, by,
+                                applied=kind.default)  # fmt: skip
+            return {**out, **made}
+        if response == "not_applicable":
+            raise DecisionRefused("a threshold changed is decided, or handed to the system")
+        if item["state"] == "provisional" and (value is None or str(value) == str(item["value"])):
+            return {**out, **_confirm(work, item, by, reason)}
+        return {**out, **change_param(record, name, value, reason or "the researcher", by)}
+    if k == "answer":
+        if response != "not_applicable":
+            raise DecisionRefused("an error is answered by a step, or said to need none")
+        if not reason:
+            raise DecisionRefused("say why the error needs no step")
+        made = decisions_core.note(work, item_id, "not_applicable", reason, by)
+        return {**out, "note": dump(made)}
+    if k == "disagreement":
+        if response == "delegate":
+            made = decisions_core.note(work, item_id, "delegated", reason, by, applied=kind.default)
+            return {**out, "note": dump(made)}
+        raise DecisionRefused("decide a disagreement on its own route, choosing whose treatment")
+    raise DecisionRefused(f"{item_id} is decided on its own route")
+
+
+def quoted_evidence(record: WorkspaceRecord, evidence: list[dict[str, Any]]) -> bool:
+    """Whether an item of ``evidence`` quotes a document of the record word for word."""
+    from logos_data.quotes import quoted
+
+    for e in evidence:
+        doc = document(record, str(e.get("ref") or ""))
+        if doc is not None and e.get("quote") and quoted(str(e["quote"]), doc.text):
+            return True
+    return False
+
+
+def classification_evidence(record: WorkspaceRecord, evidence: list[dict[str, Any]]) -> str | None:
+    """Why the evidence of a classification does not hold, or None: each item a run that ended
+    ok, a finding of the library or an Evidence on this data version (as for a finding of the
+    agent), ``column:<name>`` of a column, or a document's sha256 with a word-for-word quote."""
+    from logos_data.quotes import quoted
+
+    work = cleaning(record)
+    for e in evidence:
+        target = str(e.get("ref") or "")
+        if target.startswith("column:"):
+            if target.removeprefix("column:") not in work.frame.columns:
+                return f"no column {target.removeprefix('column:')}"
+            continue
+        doc = document(record, target)
+        if doc is not None:
+            if not quoted(str(e.get("quote") or ""), doc.text):
+                return f"the quote is not in document {target} word for word"
+            continue
+        try:
+            work._evidences([core_id(target)])
+        except CleaningError as error:
+            return f"{target}: {error}"
+    return None

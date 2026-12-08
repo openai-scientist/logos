@@ -40,7 +40,19 @@ import os
 from typing import Any, Literal
 from uuid import UUID, uuid4
 
-from logos_agent import Option, PhaseNow, Refused, Result, Skill, ToolSpec, answer_of, tool
+from logos_agent import (
+    Option,
+    PhaseNow,
+    Refused,
+    Result,
+    Skill,
+    ToolSpec,
+    answer_of,
+    approved_of,
+    option_value,
+    tool,
+)
+from logos_data import decisions as decisions_core
 from logos_data import handoff as handoff_core
 from logos_data.cleaning import CleaningError
 from logos_data.context import add_range_check
@@ -84,6 +96,14 @@ DEFERRED = "ask.deferred"
 RESOLVED = "ask.resolved"
 CLARIFIED = "ask.clarified"
 METHOD_CHOSEN = "ask.method_chosen"
+#: A question asked: the recommended option applies provisionally until the researcher answers.
+ASK_OPEN = "ask.open"
+#: The researcher's answer to a question, given later from the list of decisions.
+ASK_ANSWERED = "ask.answered"
+PROVISIONAL_NEXT = (
+    "go on now with the recommended option: apply it with its tool, which records it "
+    "provisional; the researcher may answer later from their list of decisions"
+)
 #: where the agent looks before it asks what it could find itself
 SOURCES = (
     "data_documents: the source documents, quoted word for word",
@@ -300,29 +320,33 @@ def question_problem(arguments: dict[str, Any]) -> str | None:
         return _refusal("missing_safe_default", "say what applies if the system decides")
     options = [o for o in arguments.get("options") or [] if isinstance(o, dict)]
     recommended = [o for o in options if o.get("recommended")]
-    if kind == "value" and (
+    if (
         len(options) < 2
         or len(recommended) != 1
         or not all(_text(o.get("label")) and _text(o.get("consequence")) for o in options)
     ):
         return _refusal(
-            "value_needs_recommendation",
-            "a question about a value needs two or more options, each with its consequence, "
-            "and exactly one recommended",
+            "needs_options",
+            "every question offers two or more options, each with its consequence, and exactly "
+            "one recommended: the researcher picks one or writes their own, never has to type",
         )
-    if kind == "method" and not (
-        len(recommended) == 1 and _text(recommended[0].get("consequence"))
-    ):
+    if kind == "fact" and not any(_text(o.get("value")) == UNKNOWN_OPTION for o in options):
         return _refusal(
-            "method_needs_choice", "a method you choose is the one recommended option, with its "
-            "consequence"
-        )  # fmt: skip
+            "fact_needs_unknown",
+            f"a question of fact offers an option with value {UNKNOWN_OPTION!r} (the researcher "
+            "does not know), with its safe consequence",
+        )
     return None
 
 
+#: The value of the option a question of fact offers for "I do not know".
+UNKNOWN_OPTION = "unknown"
+
+
 def waits(arguments: dict[str, Any]) -> bool:
-    """A method the agent chose does not wait: the researcher is told and may change it."""
-    return arguments.get("kind") != "method"
+    """No question waits: the recommended option applies provisionally and the researcher
+    answers whenever they want, from their list of decisions."""
+    return False
 
 
 async def _decisions(app_state, workspace_id: UUID) -> list[dict[str, Any]]:
@@ -358,13 +382,161 @@ async def answer_given(app_state, workspace_id: UUID, question: str) -> str | No
 
 
 async def open_items(app_state, workspace_id: UUID, actor: Actor) -> list[dict[str, Any]]:
-    """The researcher's items open in the list of work of any phase
+    """The items the researcher decides and has not, in any phase
     (``service.researcher_items``)."""
-    published, critique = await phase_inputs(app_state, workspace_id)
+    known = await known_of(app_state, workspace_id)
     return await jobs_of(app_state).run(
-        app_state, workspace_id,
-        lambda r: service.researcher_items(r, published, critique), actor,
+        app_state, workspace_id, lambda r: service.researcher_items(r, known=known), actor,
     )  # fmt: skip
+
+
+quoted_evidence = service.quoted_evidence
+#: The seal the agent proposed, waiting for the researcher's click; an item left for later.
+SEAL_PROPOSED = "seal.proposed"
+DECISION_DEFERRED = "decision.deferred"
+
+
+async def _rows_of(app_state, workspace_id: UUID, kinds: tuple[str, ...]) -> list[Any]:
+    async with study_reads(app_state, workspace_id) as db:
+        return list(
+            await db.scalars(
+                select(StudyRecord)
+                .where(StudyRecord.workspace_id == workspace_id, StudyRecord.kind.in_(kinds))
+                .order_by(StudyRecord.seq.asc())
+            )
+        )
+
+
+async def answer_record(app_state, workspace_id: UUID, call_id: str) -> dict[str, Any] | None:
+    """The researcher's answer by the call id of its question (``approval.decided``), or by the
+    id of an answer given later from the list of decisions (``ask.answered``)."""
+    for r in reversed(await _rows_of(app_state, workspace_id, ("approval.decided", ASK_ANSWERED))):
+        payload = r.payload or {}
+        if call_id in (payload.get("call_id"), payload.get("answer_id")) and payload.get("answer"):
+            return {**payload, "record": r.kind}
+    return None
+
+
+async def answer_binds(app_state, workspace_id: UUID, call_id: str, item: str, value: str) -> bool:
+    """Whether the answer ``call_id`` answers the item ``item`` choosing ``value``: an answer
+    given from the list of decisions names its item and value; one given to a question waiting
+    in a turn counts when the question named the item and the option chosen carries the value."""
+    found = await answer_record(app_state, workspace_id, call_id)
+    if found is None:
+        return False
+    if found["record"] == ASK_ANSWERED:
+        return found.get("item") == item and str(found.get("value")) == value
+    for r in await _rows_of(app_state, workspace_id, ("tool.started",)):
+        payload = r.payload or {}
+        if payload.get("call_id") != call_id or payload.get("tool") != ASK:
+            continue
+        arguments = payload.get("arguments") or {}
+        chosen = option_value(arguments, str(found.get("answer")))
+        return item in (arguments.get("items") or []) and chosen == value
+    return False
+
+
+async def propose_seal(app_state, workspace_id: UUID, user_id: UUID, proposal: dict) -> None:
+    """Record the seal the agent proposes: it waits for the researcher's click."""
+    async with study_writes(app_state, workspace_id) as db:
+        await append_record(
+            db, workspace_id, kind=SEAL_PROPOSED,
+            payload={"summary": f"Agent đề xuất niêm phong theo {proposal['method']}; chờ bạn "
+                     "bấm.", **proposal},
+            actor_kind="agent", actor_user_id=user_id, actor_label=str(proposal.get("by")),
+        )  # fmt: skip
+
+
+async def defer_item(app_state, workspace_id: UUID, user_id: UUID, item: str, on: bool) -> None:
+    """The researcher leaves an item for later (``on``), or takes it back."""
+    async with study_writes(app_state, workspace_id) as db:
+        await append_record(
+            db, workspace_id, kind=DECISION_DEFERRED,
+            payload={"summary": f"Để sau: {item}" if on else f"Bỏ để sau: {item}",
+                     "item": item, "deferred": on},
+            actor_kind="user", actor_user_id=user_id, actor_label=None,
+        )  # fmt: skip
+
+
+def item_of_call(tool_name: str, arguments: dict[str, Any]) -> str | None:
+    """The id of the item of work a call of the agent decides, by the same rules the items
+    take their ids (``decisions``), None for a call that decides none."""
+    a = arguments or {}
+    if tool_name in ("data_approve_step", "data_reject_step"):
+        return f"step:{core_id(str(a.get('step_id')))}"
+    if tool_name in ("data_approve_feature", "data_reject_feature"):
+        return f"feature:{core_id(str(a.get('feature_id')))}"
+    if tool_name == "data_confirm_role" and a.get("role") == "outcome":
+        return "outcome"
+    if tool_name == "data_declare_no_outcome":
+        return "outcome"
+    if tool_name == "data_settle_timing":
+        return f"timing:{a.get('column')}"
+    if tool_name == "data_propose_params":
+        return f"params:{a.get('field')}"
+    if tool_name == "propose_phase_change":
+        return f"phase:{a.get('to')}"
+    if tool_name == "data_choose":
+        return "data_version"
+    return None
+
+
+async def waiting_calls(app_state, workspace_id: UUID) -> dict[str, dict[str, Any]]:
+    """The calls of the agent waiting for the researcher now, by the item they decide: each its
+    ``turn_id`` (its session's waiting turn) and ``call_id``."""
+    rows = await _rows_of(app_state, workspace_id, ("approval.requested", "approval.decided"))
+    asked: dict[str, Any] = {}
+    for r in rows:
+        payload = r.payload or {}
+        call = str(payload.get("call_id"))
+        if r.kind == "approval.requested":
+            asked[call] = r
+        else:
+            asked.pop(call, None)
+    out: dict[str, dict[str, Any]] = {}
+    for call, r in asked.items():
+        payload = r.payload or {}
+        item = item_of_call(str(payload.get("tool")), payload.get("arguments") or {})
+        if item is not None:
+            out[item] = {"turn_id": payload.get("turn_id"), "call_id": call}
+    return out
+
+
+async def known_of(app_state, workspace_id: UUID) -> decisions_core.Known:
+    """What the platform knows of the items of work (``decisions.Known``)."""
+    from management.workspace.data import critic  # it imports this module
+
+    async with study_reads(app_state, workspace_id) as db:
+        workspace = await db.get(Workspace, workspace_id)
+        published = await published_from_recipe(db, workspace)
+        unsealed = await opening(db, workspace) is not None
+        latest = await critic.latest(db, workspace)
+    found = await critic.state_of(app_state, workspace)
+    disagreements = []
+    if latest is not None and latest["state"] == "done":
+        for i, d in enumerate(latest["critique"].get("disagreements", [])):
+            if d.get("status") == critic.OPEN and not d.get("resolved"):
+                disagreements.append({"index": i, "text": d.get("text")})
+    deferred: dict[str, bool] = {}
+    seal = None
+    for r in await _rows_of(app_state, workspace_id, (DECISION_DEFERRED, SEAL_PROPOSED)):
+        payload = r.payload or {}
+        if r.kind == DECISION_DEFERRED:
+            deferred[str(payload.get("item"))] = bool(payload.get("deferred"))
+        else:
+            seal = {k: payload.get(k) for k in ("method", "fraction", "columns", "by")}
+    return decisions_core.Known(
+        published=published,
+        critique=None if found is None else found["state"],
+        deferred=frozenset(k for k, on in deferred.items() if on),
+        waiting={
+            k: v["call_id"] for k, v in (await waiting_calls(app_state, workspace_id)).items()
+        },
+        disagreements=tuple(disagreements),
+        seal_proposed=seal,
+        failed=await entry_failures(app_state, workspace_id),
+        unsealed=unsealed,
+    )
 
 
 def item_problem(asked: list[str], open_: list[dict[str, Any]]) -> str | None:
@@ -557,6 +729,66 @@ def agent_toolkit(context) -> list[ToolSpec]:
             refs=[ref("finding", made.id)],
         )  # fmt: skip
 
+    @tool(
+        reads_outcome=False,
+        changes_data=False,
+        decision=False,
+        words=["classified", "status"],
+        title="Phân loại phát hiện {finding_id}",
+    )
+    async def data_classify_finding(
+        finding_id: str,
+        status: Literal["error", "signal", "unknown"],
+        reason: str,
+        evidence_json: str,
+    ) -> Result:
+        """Classify a finding yourself: an error (a step must answer it), a signal (it is
+        real), or unknown (the evidence leaves it open). ``evidence_json``: a JSON list of items
+        with a ``ref``: a run id of yours that ended ok, a finding id of the library, an
+        Evidence id, ``column:<name>``, or a document's sha256 with a word-for-word ``quote``.
+        Without evidence it is refused. The researcher may correct it."""
+        try:
+            evidence = json.loads(evidence_json or "[]")
+        except ValueError as error:
+            raise Refused("evidence_json is JSON") from error
+        if (
+            not isinstance(evidence, list)
+            or not evidence
+            or not all(isinstance(e, dict) and _text(e.get("ref")) for e in evidence)
+        ):
+            raise Refused("classifying needs evidence: a JSON list of objects, each with a ref")
+
+        def classify(r) -> Any:
+            problem = service.classification_evidence(r, evidence)
+            if problem:
+                raise CleaningError(problem)
+            return service.cleaning(r).classify(core_id(finding_id), status, reason, by)
+
+        made = await run(classify)
+        return Result(
+            {"classified": {"n": 1}, "status": status}, refs=[ref("finding", made.id)],
+            words=[status],
+        )  # fmt: skip
+
+    @tool(
+        reads_outcome=False,
+        changes_data=False,
+        decision=False,
+        words=["recorded"],
+        title="Ghi lý do không cần bước cho {finding_id}",
+    )
+    async def data_no_step(finding_id: str, reason: str) -> Result:
+        """Say why an error needs no cleaning step (its item ``answer:<finding>``): the reason is
+        kept and shown in the handoff."""
+        if not reason.strip():
+            raise Refused("say why the error needs no step")
+        made = await run(
+            lambda r: service.decide(
+                r, f"answer:{core_id(finding_id)}", "not_applicable", None, reason, by
+            )
+        )
+        return Result({"recorded": {"n": 1}}, refs=[ref("decisionnote", made["note"]["id"])])
+
     # ---- the dictionary ---------------------------------------------------------------------
 
     @tool(
@@ -607,6 +839,19 @@ def agent_toolkit(context) -> list[ToolSpec]:
             words=["why_refused", *refused],
         )
 
+    async def by_researcher(evidence: list[dict[str, Any]], item: str, value: str) -> bool:
+        """Whether the evidence holds the researcher's answer to this very item with this very
+        value (``answer_binds``): only then is their word the decision; any other answer quoted
+        leaves the agent's choice provisional."""
+        for e in evidence:
+            target = str(e.get("ref") or "")
+            if target.startswith("answer:") and await answer_binds(
+                context.app_state, context.workspace_id, target.removeprefix("answer:"), item,
+                value,
+            ):  # fmt: skip
+                return True
+        return False
+
     async def evidenced(evidence_json: str) -> list[dict[str, Any]]:
         """The evidence of something the agent settles: a JSON list of items with a ``ref`` (a
         finding id, ``column:<name>``, a document's sha256 with a word-for-word ``quote``, or
@@ -631,7 +876,7 @@ def agent_toolkit(context) -> list[ToolSpec]:
         reads_outcome=False,
         changes_data=False,
         decision=False,
-        words=["settled"],
+        words=["settled", "provisional"],
         title="Chốt vai trò {role} của cột {column}",
     )
     async def data_confirm_role(column: str, role: str, evidence_json: str, reason: str) -> Result:
@@ -644,14 +889,25 @@ def agent_toolkit(context) -> list[ToolSpec]:
         the rows are split and checked, with or without an outcome: the profile and the checks
         run again, and what the old roles made goes stale. Ask them about the context in plain
         words if you need it, never "what is the role of this column"; they may correct your
-        choice. Role outcome declares the outcome, as the check's declaration does."""
+        choice. Role outcome declares the outcome, which is the researcher's decision: without
+        their answer to the item ``outcome`` choosing this column (``answer:<id>``) it is
+        recorded provisional, and they may change it."""
         evidence = await evidenced(evidence_json)
+        decided = role == "outcome" and (
+            approved_of() or await by_researcher(evidence, "outcome", column)
+        )
+        who = str(context.user_id) if decided else decisions_core.PROVISIONAL_BY
 
         def confirm(r) -> tuple[Any, int, list[str]]:
             cleaning = service.cleaning(r)
             before = roles_of(r, cleaning.version.id)
             made = confirm_role(cleaning, column, role, by)
-            late = cleaning.declare_outcome(column)[1] if role == "outcome" else []
+            late = []
+            if role == "outcome":
+                if cleaning.declaration() is None:
+                    late = cleaning.declare_outcome(column, by=who, provisional=not decided)[1]
+                else:
+                    late = cleaning.change_outcome(column, who, provisional=not decided)[1]
             stale = service.rerun_after_roles(r, before, force=role == "outcome")
             return made, len(late), stale
 
@@ -671,13 +927,17 @@ def agent_toolkit(context) -> list[ToolSpec]:
                 column=column,
                 claim="exploratory",
             )
-        return Result({"settled": {"n": 1}}, refs=[ref("columnmeaning", made.id)])
+        provisional = int(role == "outcome" and not decided)
+        return Result(
+            {"settled": {"n": 1}, "provisional": {"n": provisional}},
+            refs=[ref("columnmeaning", made.id)],
+        )
 
     @tool(
         reads_outcome=False,
         changes_data=False,
         decision=False,
-        words=["settled", "forbidden"],
+        words=["settled", "forbidden", "provisional"],
         title="Chốt thời điểm biết cột {column}",
     )
     async def data_settle_timing(
@@ -687,9 +947,25 @@ def agent_toolkit(context) -> list[ToolSpec]:
         data_confirm_role); a column known only after it is handed on as a forbidden predictor.
         Ask the researcher about the context in plain words ("when is this value written down:
         before or after the moment you want to predict?"), never "is this column leakage"; they
-        may correct it."""
+        may correct it. "Known only after" (the safe side) is yours with evidence. "Known before"
+        needs a word-for-word quote of a document or the researcher's answer to this item
+        choosing ``known_before``; without either the column is recorded provisionally as known
+        only after (forbidden), and "known before" is offered to the researcher."""
         evidence = await evidenced(evidence_json)
-        made = await run(lambda r: service.answer_timing(r, column, known_before, reason, by))
+        item = f"timing:{column}"
+        settled_by = by
+        provisional = False
+        if known_before and not (
+            approved_of()
+            or await by_researcher(evidence, item, "known_before")
+            or await run(lambda r: quoted_evidence(r, evidence))
+        ):
+            known_before, provisional = False, True
+            settled_by = decisions_core.PROVISIONAL_BY
+            reason = f"{reason} (proposed: known before; no quote nor answer of the researcher)"
+        made = await run(
+            lambda r: service.answer_timing(r, column, known_before, reason, settled_by)
+        )
         await note(
             "timing.settled",
             f"Agent chốt: cột {column} {'có' if known_before else 'không có'} trước outcome; "
@@ -698,7 +974,11 @@ def agent_toolkit(context) -> list[ToolSpec]:
         )  # fmt: skip
         forbidden = 0 if made["constraint"] is None else 1
         return Result(
-            {"settled": {"n": 1}, "forbidden": {"n": forbidden}},
+            {
+                "settled": {"n": 1},
+                "forbidden": {"n": forbidden},
+                "provisional": {"n": int(provisional)},
+            },
             refs=[ref("timinganswer", made["answer"]["id"])],
         )
 
@@ -724,15 +1004,33 @@ def agent_toolkit(context) -> list[ToolSpec]:
     @tool(
         reads_outcome=False,
         changes_data=False,
-        decision=True,
-        words=["declared"],
+        decision=False,
+        guided=True,
+        words=["declared", "provisional"],
         title="Khai báo dữ liệu chưa có outcome",
     )
-    async def data_declare_no_outcome() -> Result:
-        """Once the researcher says the data has no outcome (yet): code may then run on every
-        column. Declaring an outcome later turns every run before into a look at it."""
-        made = await run(lambda r: service.cleaning(r).declare_no_outcome())
-        return Result({"declared": {"n": 1}}, refs=[ref("constraint", made.id)])
+    async def data_declare_no_outcome(evidence_json: str = "[]") -> Result:
+        """Declare that the data has no outcome (yet): code may then run on every column.
+        Declaring an outcome later turns every run before into a look at it. It is the
+        researcher's decision: without their answer to the item ``outcome`` choosing none
+        (value ``none``, in ``evidence_json`` as ``answer:<id>``) it is recorded provisional."""
+        evidence = json.loads(evidence_json or "[]") if evidence_json.strip() else []
+        if not isinstance(evidence, list):
+            raise Refused("evidence_json is a JSON list")
+        decided = approved_of() or await by_researcher(evidence, "outcome", "none")
+        who = str(context.user_id) if decided else decisions_core.PROVISIONAL_BY
+
+        def declare(r):
+            work = service.cleaning(r)
+            if work.declaration() is None:
+                return work.declare_no_outcome(by=who, provisional=not decided)
+            return work.change_outcome(None, who, provisional=not decided)[0]
+
+        made = await run(declare)
+        return Result(
+            {"declared": {"n": 1}, "provisional": {"n": int(not decided)}},
+            refs=[ref("constraint", made.id)],
+        )
 
     @tool(
         reads_outcome=False,
@@ -847,7 +1145,8 @@ def agent_toolkit(context) -> list[ToolSpec]:
         asks=asks_for(context.app_state, context.workspace_id, actor),
         waits=waits,
         words=["response", "answer", "chosen", "clarify", "safe_default", "blocked", "next",
-               "contradiction", "evidence", "method", "choose", "delegate", "defer", "quotes"],
+               "contradiction", "evidence", "method", "choose", "delegate", "defer", "quotes",
+               "provisional", "value"],
         title="Hỏi bạn",
     )  # fmt: skip
     async def ask_researcher(
@@ -883,11 +1182,25 @@ def agent_toolkit(context) -> list[ToolSpec]:
                        "change it later"],
             )  # fmt: skip
         given = answer_of()
-        if given is None:  # it did not wait: the check of this Workspace refused it
+        if given is None:  # no question waits: the recommended option applies provisionally
             problem = await asks_for(
                 context_of_tool.app_state, context_of_tool.workspace_id, actor
             )(arguments)
-            raise Refused(problem or "the researcher gave no answer")
+            if problem:
+                raise Refused(problem)
+            chosen = next(o for o in options if o.recommended)
+            await note(
+                ASK_OPEN,
+                f"Agent hỏi: {question} Tạm theo gợi ý: {chosen.label}. Bạn trả lời lúc nào cũng "
+                "được, trong danh sách quyết định.",
+                question=question, items=list(items or []), chosen=chosen.label,
+                value=chosen.value, options=[o.model_dump() for o in options],
+            )  # fmt: skip
+            return Result(
+                {"response": "provisional", "chosen": chosen.label, "value": chosen.value,
+                 "next": PROVISIONAL_NEXT},
+                words=[chosen.label, chosen.value, PROVISIONAL_NEXT],
+            )  # fmt: skip
         response, text = given["response"], given.get("text")
         if response == "clarify":
             again = "answer the researcher's question in plain words, then ask your question again"
@@ -1094,7 +1407,8 @@ def agent_toolkit(context) -> list[ToolSpec]:
     @tool(
         reads_outcome=False,
         changes_data=False,
-        decision=True,
+        decision=False,
+        guided=True,
         words=["chosen"],
         title="Chọn dữ liệu {chosen}",
     )
@@ -1103,7 +1417,8 @@ def agent_toolkit(context) -> list[ToolSpec]:
     ) -> Result:
         """Record the choice of a dataset: the criteria (variables, sample size, properties,
         licence) and, for every candidate key, a score per criterion (scores_json:
-        {"openml:1": {"rows": 1, ...}}). It waits for the researcher."""
+        {"openml:1": {"rows": 1, ...}}). In guided mode it waits for the researcher; otherwise
+        the choice stands until they change it."""
         try:
             scores = json.loads(scores_json or "{}")
         except ValueError as error:
@@ -1203,19 +1518,12 @@ def agent_toolkit(context) -> list[ToolSpec]:
     # ---- the context of the data and the thresholds ------------------------------------------
 
     async def answer_text(call_id: str) -> str:
-        """The researcher's answer to a question of this Workspace, by its call id."""
-        async with study_reads(context.app_state, context.workspace_id) as db:
-            rows = await db.scalars(
-                select(StudyRecord).where(
-                    StudyRecord.workspace_id == context.workspace_id,
-                    StudyRecord.kind == "approval.decided",
-                )
-            )
-            for r in rows:
-                payload = r.payload or {}
-                if payload.get("call_id") == call_id and payload.get("answer"):
-                    return str(payload["answer"])
-        raise Refused(f"no answer of the researcher to {call_id}")
+        """The researcher's answer to a question of this Workspace, by its call id (or the id
+        of an answer given later from the list of decisions)."""
+        found = await answer_record(context.app_state, context.workspace_id, call_id)
+        if found is None or not found.get("answer"):
+            raise Refused(f"no answer of the researcher to {call_id}")
+        return str(found["answer"])
 
     @tool(
         reads_outcome=False,
@@ -1329,20 +1637,23 @@ def agent_toolkit(context) -> list[ToolSpec]:
     @tool(
         reads_outcome=False,
         changes_data=False,
-        decision=True,
+        decision=False,
+        guided=True,
         words=["changed", "stale"],
         title="Đổi ngưỡng {field} thành {value}",
     )
     async def data_propose_params(field: str, value: str, reason: str) -> Result:
         """Propose a change of one threshold of this Workspace (a field of Params; ``value`` as
-        JSON, e.g. 10 or 0.05), with why. It waits for the researcher; approved, it is written to
-        the Study Record and what the old threshold made goes stale. The bounds of the integrity
-        rules (min_cell, the false discovery rate of a correction) cannot be crossed."""
+        JSON, e.g. 10 or 0.05), with why. It is the researcher's decision: unless they approved
+        this call it applies provisionally and they may hand it back (the threshold before). It
+        is written to the Study Record and what the old threshold made goes stale. The bounds of
+        the integrity rules (min_cell, the false discovery rate of a correction) cannot be
+        crossed."""
         try:
             parsed = json.loads(value)
         except ValueError:
             parsed = value
-        who = f"{reviewer} (proposed by {by})"
+        who = reviewer if approved_of() else decisions_core.PROVISIONAL_BY
         made = await run(lambda r: service.change_param(r, field, parsed, reason, who))
         stale = await service.mark_stale_after_params(
             context.app_state, context.workspace_id, made["change"], made["computed"]
@@ -1383,9 +1694,9 @@ def agent_toolkit(context) -> list[ToolSpec]:
     async def propose_phase_change(to: str, summary: str, reason: str = "") -> Result:
         """Propose moving the study to another phase (``to``: choose, intake, understand, survey,
         diagnose, treat, explore, verify or handoff), with a plain summary of what this phase
-        did and what stays open. The researcher approves every change, in every mode; code adds
-        the counts and the exit conditions not met, and each one not met becomes an open
-        limitation carried to the handoff. Going back to an earlier phase needs ``reason``."""
+        did and what stays open. The researcher approves every change, in every mode (it changes
+        no data). Code adds the counts; an item left open becomes a limitation carried to the
+        handoff until it is decided. Going back to an earlier phase needs ``reason``."""
         published, critique = await phase_inputs(context.app_state, context.workspace_id)
         who = f"{reviewer} (proposed by {by})"
         made = await run(
@@ -1403,6 +1714,8 @@ def agent_toolkit(context) -> list[ToolSpec]:
     return [
         data_add_finding,
         data_reject_finding,
+        data_classify_finding,
+        data_no_step,
         data_settle_context,
         data_add_range_check,
         data_propose_params,
@@ -1445,6 +1758,9 @@ PHASE_WORDS = [
     ),
     "columns", "findings", "problems", "unclassified", "steps", "pending", "clean_versions",
     "predictions", "outcome_looks", "verifications", "views", "answers",
+    *decisions_core.DECISIONS, *decisions_core.STATES,
+    *(f"{name}: {spec.text}" for _, name in handoff_core.PHASES
+      for spec in decisions_core.DECISIONS.values()),
 ]  # fmt: skip
 
 
@@ -1555,7 +1871,7 @@ def _ready_summary(phase: dict[str, Any]) -> str:
     """The summary of a phase done, from its counts in ``progress``."""
     counts = {
         k: v for k, v in phase.items()
-        if k not in ("phase", "key", "name", "goal", "state", "current", "exit", "todo")
+        if k not in ("phase", "key", "name", "goal", "state", "current", "exit", "todo", "items")
     }  # fmt: skip
     shown = ", ".join(f"{k}: {v}" for k, v in counts.items())
     return (
@@ -1588,11 +1904,9 @@ def phase_of(app_state, workspace_id: UUID, actor: Actor):
     call; with its list of work empty, the card that offers the next phase."""
 
     async def now() -> PhaseNow:
-        published, critique = await phase_inputs(app_state, workspace_id)
-        failed = await entry_failures(app_state, workspace_id)
+        known = await known_of(app_state, workspace_id)
         found = await jobs_of(app_state).run(
-            app_state, workspace_id,
-            lambda r: service.phase_now(r, published, critique, failed), actor,
+            app_state, workspace_id, lambda r: service.phase_now(r, known=known), actor,
         )  # fmt: skip
         await offer_move(app_state, workspace_id, found)
         return PhaseNow(found["key"], found["text"])

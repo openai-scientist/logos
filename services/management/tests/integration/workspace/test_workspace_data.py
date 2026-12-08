@@ -244,10 +244,13 @@ def test_every_tool_of_a_data_workspace_states_its_labels_and_a_vietnamese_title
     for spec in tools.values():
         assert spec.labels.decision is not None and spec.labels.reads_outcome is not None
         assert spec.title and spec.title[0].isupper(), spec.name
-    assert tools["data_approve_step"].labels.decision is True
+    # decision-rights-1: a step is the researcher's, applied provisionally (waits in guided mode
+    # alone); the seal is only proposed by the agent and waits for the researcher's click
+    assert tools["data_approve_step"].labels.decision is False
+    assert tools["data_approve_step"].guided is True
     assert tools["data_approve_step"].labels.changes_data == "value"
     assert tools["data_label_issues"].labels.reads_outcome is True
-    assert tools["data_seal"].labels.decision is True
+    assert tools["data_seal"].labels.decision is False
 
 
 async def test_the_agent_reads_the_findings_as_counts_through_its_tools(harness: Harness):

@@ -37,6 +37,7 @@ import pandas as pd
 from jsonschema import Draft202012Validator
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
+from logos_data import decisions
 from logos_data.cleaning import LATE_OUTCOME, Cleaning, CleaningError
 from logos_data.coverage import touches
 from logos_data.dictionary import confirmed_roles, one_row_per_case, role_meanings
@@ -63,7 +64,7 @@ from logos_data.seal import UNITS_SPLIT, UNSEALED
 from logos_data.steps import apply_recipe
 from logos_data.suite import strengths
 
-HANDOFF_VERSION = "1.2"  # 1.1: candidate_questions; 1.2: readiness.scoped
+HANDOFF_VERSION = "1.3"  # 1.1: candidate_questions; 1.2: readiness.scoped; 1.3: decisions
 SCHEMA_ID = f"https://logos.local/schemas/data-handoff/{HANDOFF_VERSION}.json"
 AFTER_OUTCOME = "known only after the outcome"
 WITHHELD = "withheld until a prediction opens the chart of the outcome (eda/outcome)"
@@ -122,63 +123,20 @@ GOALS: dict[str, str] = {
     "verify": "Rebuild the clean version, verify it and have it critiqued independently.",
     "handoff": "Hand the clean version, its constraints and its limits to the next stage.",
 }
-#: What code checks before a phase is done: (key, condition), every one must hold.
+#: What a phase needs before it is done, from ``decisions.DECISIONS``: one condition per kind of
+#: item of the phase, met when every item of that kind has an outcome. One source.
 EXITS: dict[str, tuple[tuple[str, str], ...]] = {
-    "choose": (("data_version", "a data version is chosen"),),
-    "intake": (("seal_decided", "the seal is decided (rows sealed, or no seal by choice)"),),
-    "understand": (
-        ("columns_read", "the columns of the data version are read"),
-        ("outcome_named", "the outcome is named"),
-    ),
-    "survey": (("findings", "the checks ran and gave findings"),),
-    "diagnose": (("classified", "every problem finding is classified, none left unknown"),),
-    "treat": (
-        ("steps", "the cleaning steps are proposed"),
-        ("none_pending", "no step waits for a decision"),
-    ),
-    "explore": (("outcome_looked", "the outcome was looked at after a prediction"),),
-    "verify": (
-        ("verified_clean", "a clean version passed the verification"),
-        ("critique", "the independent critique is done, or no independent model is set"),
-    ),
-    "handoff": (("published", "a version made from this recipe is published"),),
+    key: tuple(
+        (kind, f"every item has an outcome: {spec.text}")
+        for kind, spec in decisions.DECISIONS.items()
+        if spec.phase == key or (kind == "timing" and key == "explore")
+    )
+    for key in decisions.ORDER
 }
-#: Who does each kind of item of a phase's list of work (``_work``): ``system`` (code does it),
-#: ``agent`` (a judgment from the documents, the data and the Skills) or ``researcher`` (only the
-#: researcher knows or decides it). Every exit condition is a kind too: the item for an exit
-#: condition no finer item serves. One source: the agent's questions and the cards follow it.
-DOERS: dict[str, str] = {
-    # exit conditions
-    "data_version": "researcher",  # which data the study is about: theirs to choose
-    "seal_decided": "researcher",
-    "columns_read": "system",
-    "outcome_named": "researcher",
-    "findings": "system",
-    "classified": "agent",
-    "steps": "agent",
-    "none_pending": "researcher",
-    "outcome_looked": "agent",
-    "verified_clean": "system",
-    "critique": "system",
-    "published": "researcher",
-    # finer items
-    "meaning": "agent",  # what a column means, from the documents and the data
-    "outcome": "researcher",  # what to predict, and at what moment: the purpose
-    "timing": "agent",  # whether a column is known before the outcome, from the documents
-    "timing_suspected": "researcher",  # the same, for a column the data put in doubt
-    "classify": "agent",  # an unknown finding: an error, a signal or unknown
-    "answer_error": "agent",  # an error no step answers yet
-    "decide_step": "researcher",  # a step waiting: on its own approval card
-    "prediction": "researcher",  # what they expect of the outcome, in their words
-    "outcome_look": "agent",  # the chart of the outcome, after the prediction
-    "verify": "system",
-    "entry_failed": "agent",  # the work of entering a phase failed: see why, do it again
-}
-#: The researcher's items an agent's question may serve; the others have their own card (a step's
-#: approval, the seal, a change of phase, the publication).
-ASKED = ("data_version", "outcome", "outcome_named", "timing_suspected", "prediction")
-
-#: The kind of the limitation an exit condition not met at a move forward becomes.
+#: The kinds of item an agent's question may serve.
+ASKED = decisions.ASKED
+#: The kind of the limitation an exit condition not met at a move forward once became (no longer
+#: written: ``decisions.limits`` derives them).
 PHASE_EXIT = "phase_exit_unmet"
 #: The phase a new Workspace starts in, and the one it is in once it has a data version.
 FIRST, WITH_DATA = "choose", "intake"
@@ -310,6 +268,20 @@ class CandidateQuestion(_Strict):
     looks: int = Field(ge=0)
 
 
+class HandedDecision(_Strict):
+    """An item of work as the handoff lists it (``decisions.record_of``): its outcome, who
+    decided, the evidence and the limitation it leaves."""
+
+    id: str
+    kind: str
+    phase: str | None
+    state: str
+    by: str | None
+    value: Any = None
+    evidence: list[str]
+    limitation: str | None
+
+
 class Handoff(_Strict):
     """The handoff document, version ``HANDOFF_VERSION``."""
 
@@ -330,6 +302,7 @@ class Handoff(_Strict):
     verification: HandedVerification | None
     open_questions: list[OpenQuestion]
     candidate_questions: list[CandidateQuestion]
+    decisions: list[HandedDecision]
 
 
 #: The JSON Schema of the handoff document, generated from ``Handoff``.
@@ -664,9 +637,16 @@ def _described(cleaning: Cleaning, verified: dict[str, Any]) -> list[dict[str, A
     return conditions
 
 
-def readiness(cleaning: Cleaning, version: CleanVersion, purpose: str = PREDICT) -> dict[str, Any]:
+def readiness(
+    cleaning: Cleaning,
+    version: CleanVersion,
+    purpose: str = PREDICT,
+    known: decisions.Known | None = None,
+) -> dict[str, Any]:
     """The levels the clean version reaches, each by its conditions; those of analysis by the
-    Workspace's ``purpose``."""
+    Workspace's ``purpose``. A decision that binds the whole study (``decisions.Kind.binding``)
+    the researcher has not confirmed, handed to the system or left open holds the analysis back
+    (``decisions_confirmed``)."""
     checked = _verification(cleaning, version)
     open_questions = [q for q in timing_questions(cleaning) if q["answer"] is None]
     seal = cleaning.seal
@@ -779,6 +759,16 @@ def readiness(cleaning: Cleaning, version: CleanVersion, purpose: str = PREDICT)
         levels[1]["conditions"] = _described(cleaning, verified)
     elif purpose != PREDICT and cleaning.outcome is None:
         levels[1]["conditions"] = [verified]  # no outcome is asked for: none to check
+    lowering = [x for x in carried(cleaning, known) if x["lowers"]]
+    levels[1]["conditions"].append(
+        {
+            "name": "decisions_confirmed",
+            "holds": not lowering,
+            "why": "; ".join(x["text"] for x in lowering)
+            if lowering
+            else "every decision that binds the study is confirmed",
+        }
+    )
     reached = "exploration"
     still = True
     for level in levels:
@@ -808,6 +798,7 @@ def constraints(cleaning: Cleaning, version: CleanVersion | None = None) -> list
     by default), as the stages after this one read them. A forbidden column whose latest answer
     changed, or a step no longer in the Working Revision, is not handed on."""
     given = answers(cleaning)
+    declared = cleaning.declaration()
     version = version or cleaning.head()
     folded = {s.id for s in cleaning.steps() if s.state == "in_fold"}
     own = {cleaning.version.id, *(e["step"] for e in version.recipe), *folded}
@@ -822,8 +813,10 @@ def constraints(cleaning: Cleaning, version: CleanVersion | None = None) -> list
                 continue
         if c.id in seen or c.kind not in RULES:
             continue
+        if c.kind == "outcome" and c.id != getattr(declared, "id", None):
+            continue  # a declaration changed since
         seen.add(c.id)
-        value = c.value
+        value = None if c.kind == "outcome" else c.value
         binding = c.kind in BINDING
         if c.kind == "learn_in_fold" and isinstance(value, dict):
             binding = bool(value.get("binding", False))
@@ -885,10 +878,17 @@ def _from_roles(cleaning: Cleaning) -> list[tuple[str, list[str], Any, list[str]
     return out
 
 
-def handoff(cleaning: Cleaning, *, gated: bool = False, purpose: str = PREDICT) -> dict[str, Any]:
+def handoff(
+    cleaning: Cleaning,
+    *,
+    gated: bool = False,
+    purpose: str = PREDICT,
+    known: decisions.Known | None = None,
+) -> dict[str, Any]:
     """The handoff document of the clean version now, valid against ``SCHEMA``.
     ``gated``: until ``outcome_open``, the open questions are left out (their number is in the
-    readiness)."""
+    readiness). ``decisions``: every item of work with its outcome, who decided, the evidence and
+    the limitation it leaves (``known``: what the platform knows of them)."""
     version = cleaning.head()
     dv = cleaning.version
     checked = _verification(cleaning, version)
@@ -930,7 +930,7 @@ def handoff(cleaning: Cleaning, *, gated: bool = False, purpose: str = PREDICT) 
             }
             for v in views(cleaning, version)
         ],
-        "readiness": readiness(cleaning, version, purpose),
+        "readiness": readiness(cleaning, version, purpose, known),
         "verification": None
         if checked is None
         else {
@@ -944,11 +944,18 @@ def handoff(cleaning: Cleaning, *, gated: bool = False, purpose: str = PREDICT) 
             if q["answer"] is None and not q["withheld"]
         ],
         "candidate_questions": Exploration(cleaning).questions(),
+        "decisions": _decided(cleaning, known),
     }
     errors = schema_errors(document)
     if errors:  # a document of the core that breaks its own schema is a bug, not a refusal
         raise AssertionError("; ".join(errors))
     return document
+
+
+def _decided(cleaning: Cleaning, known: decisions.Known | None) -> list[dict[str, Any]]:
+    found = decisions.items(cleaning, known)
+    limitations = decisions.limits(found, current_phase(cleaning.record), dict(PHASES))
+    return [decisions.record_of(i, limitations) for i in found]
 
 
 # ---- progress -----------------------------------------------------------------------------------
@@ -973,10 +980,8 @@ def current_phase(record: Any, *, has_data: bool = True) -> str:
     return WITH_DATA if has_data else FIRST
 
 
-def _rows(
-    cleaning: Cleaning, published: bool, critique: str | None
-) -> dict[str, tuple[dict[str, bool], bool, dict[str, Any]]]:
-    """Each phase's exit conditions (key -> holds), whether it started, and its counts."""
+def _counts(cleaning: Cleaning, published: bool, critique: str | None) -> dict[str, dict[str, Any]]:
+    """The counts each phase rests on."""
     record = cleaning.record
     findings: list[Finding] = cleaning.findings()
     problems = [f for f in findings if f.kind not in ("clear", "skipped") and not f.reads_outcome]
@@ -985,158 +990,25 @@ def _rows(
     pending = [s for s in steps if s.state == "proposed"]
     columns = [c for c in record.items(Column) if cleaning.version.id in c.based_on]
     clean_ids = {x.id for x in cleaning.versions()}
-    verifications: list[Verification] = [
-        v
-        for v in record.items(Verification)
-        if v.clean_version in clean_ids  # type: ignore[attr-defined]
-    ]
+    verifications = [v for v in record.items(Verification) if v.clean_version in clean_ids]  # type: ignore[attr-defined]
     predictions = record.count(Prediction)
     outcome_looks = [k for k in record.items(Look) if k.check.startswith("eda_")]  # type: ignore[attr-defined]
     views_made = [v for v in record.items(PurposeView) if v.clean_version in clean_ids]  # type: ignore[attr-defined]
     given = answers(cleaning)
-    open_questions = [q for q in timing_questions(cleaning) if q["answer"] is None]
     covered = any(True for _ in record.items(Coverage))
-    sealed = cleaning.seal is not None
     return {
-        "choose": ({"data_version": True}, True, {"data_version": cleaning.version.id}),
-        "intake": ({"seal_decided": sealed}, True, {"sealed": sealed}),
-        "understand": (
-            {"columns_read": bool(columns), "outcome_named": cleaning.outcome is not None},
-            bool(columns),
-            {"columns": len(columns), "outcome": cleaning.outcome},
-        ),
-        "survey": ({"findings": bool(findings)}, bool(columns), {"findings": len(findings)}),
-        "diagnose": (
-            {"classified": bool(findings) and not unknown},
-            bool(findings),
-            {"problems": len(problems), "unclassified": len(unknown), "coverage_card": covered},
-        ),
-        "treat": (
-            {"steps": bool(steps), "none_pending": not pending},
-            bool(steps),
-            {"steps": len(steps), "pending": len(pending), "clean_versions": len(clean_ids)},
-        ),
-        "explore": (
-            {"outcome_looked": bool(outcome_looks)},
-            bool(predictions or outcome_looks),
-            {"predictions": predictions, "outcome_looks": len(outcome_looks)},
-        ),
-        "verify": (
-            {
-                "verified_clean": any(v.clean for v in verifications),
-                "critique": critique in CRITIQUE_DONE,
-            },
-            bool(verifications) or critique is not None,
-            {"verifications": len(verifications), "critique": critique},
-        ),
-        "handoff": (
-            {"published": published},
-            published or bool(views_made or given),
-            {
-                "views": len(views_made),
-                "answers": len(given),
-                "open": len(open_questions),
-                "published": published,
-            },
-        ),
-    }
-
-
-def _item(kind: str, id_: str, exit_: str | None, text: str, **more: Any) -> dict[str, Any]:
-    return {"id": id_, "kind": kind, "doer": DOERS[kind], "exit": exit_, "text": text, **more}
-
-
-def _work(
-    cleaning: Cleaning, met: dict[str, dict[str, bool]], critique: str | None
-) -> dict[str, list[dict[str, Any]]]:
-    """What each phase still needs, item by item, each with the id the agent's tools take, in
-    the order the items depend on each other (a column's meaning before the outcome, the outcome
-    before the timing of the columns). ``exit``: the exit condition an item serves, None for the
-    judgment a phase asks besides its exit conditions. An exit condition not met that no item
-    here names gets one from its text (``progress``)."""
-    record = cleaning.record
-    out: dict[str, list[dict[str, Any]]] = {key: [] for key, _ in PHASES}
-    columns = [str(c) for c in cleaning.frame.columns]
-    meant = role_meanings(record, cleaning.version.id)
-    for column in columns:
-        if column not in meant:
-            out["understand"].append(_item(
-                "meaning", f"meaning:{column}", None,
-                f"say what column {column} means, with its role (data_propose_meaning)",
-                column=column,
-            ))  # fmt: skip
-    if cleaning.outcome is None:
-        out["understand"].append(_item(
-            "outcome", "outcome", "outcome_named",
-            "the researcher's purpose: what to predict and at what moment; then settle the role "
-            "outcome of its column once it has a meaning (data_confirm_role), or declare that "
-            "the data has none",
-        ))  # fmt: skip
-    else:
-        given = answers(cleaning)
-        doubted = {f.columns[0] for f in cleaning.findings() if f.kind in RELATED and f.columns}
-        for column in columns:  # the table's order: the order of the leakage check reads y
-            if column != cleaning.outcome and column not in given:
-                kind = "timing_suspected" if column in doubted else "timing"
-                out["understand"].append(_item(
-                    kind, f"timing:{column}", None,
-                    f"settle whether {column} is known before the outcome (data_settle_timing)"
-                    + ("; the data put it in doubt: ask the researcher" if column in doubted
-                       else ", from the documents"),
-                    column=column,
-                ))  # fmt: skip
-    findings: list[Finding] = cleaning.findings()
-    problems = [f for f in findings if f.kind not in ("clear", "skipped") and not f.reads_outcome]
-    for f in problems:
-        if f.status == "unknown":
-            out["diagnose"].append(_item(
-                "classify", f.id, "classified",
-                f"classify finding {f.id} ({f.kind} on {', '.join(f.columns) or 'the table'}): "
-                "an error, a signal or unknown",
-                finding_kind=f.kind, columns=list(f.columns),
-            ))  # fmt: skip
-    steps: list[Step] = cleaning.steps()
-    answered = {fid for s in steps if s.state != "rejected" for fid in s.findings}
-    for f in problems:
-        if f.status == "error" and f.id not in answered and not set(f.based_on) & answered:
-            out["treat"].append(_item(
-                "answer_error", f.id, None,
-                f"propose a step that answers the error {f.id} ({f.kind} on "
-                f"{', '.join(f.columns) or 'the table'}), or say why none",
-                finding_kind=f.kind, columns=list(f.columns),
-            ))  # fmt: skip
-    for step in steps:
-        if step.state == "proposed":
-            out["treat"].append(_item(
-                "decide_step", step.id, "none_pending",
-                f"step {step.id} ({step.kind} on {', '.join(step.columns) or 'no column'}) waits "
-                "for the researcher's decision",
-                step_kind=step.kind, columns=list(step.columns),
-            ))  # fmt: skip
-    if not met["explore"]["outcome_looked"]:
-        if not stated(record):
-            out["explore"].append(_item(
-                "prediction", "prediction", "outcome_looked",
-                "state what you expect to see of the outcome before any chart of it",
-            ))  # fmt: skip
-        out["explore"].append(_item(
-            "outcome_look", "outcome_look", "outcome_looked",
-            "look at the outcome after the prediction",
-        ))  # fmt: skip
-    # a step left waiting shows again before the handoff: publishing waits on it
-    out["handoff"].extend(i for i in out["treat"] if i["kind"] == "decide_step")
-    if not met["verify"]["verified_clean"]:
-        out["verify"].append(_item(
-            "verify", "verify", "verified_clean",
-            "rebuild the clean version and verify it (data_verify)",
-        ))  # fmt: skip
-    if not met["verify"]["critique"]:
-        out["verify"].append(_item(
-            "critique", "critique", "critique",
-            f"the independent critique is {critique or 'not run'}: it runs after a verification",
-            state=critique,
-        ))  # fmt: skip
-    return out
+        "choose": {"data_version": cleaning.version.id},
+        "intake": {"sealed": cleaning.seal is not None},
+        "understand": {"columns": len(columns), "outcome": cleaning.outcome},
+        "survey": {"findings": len(findings)},
+        "diagnose": {
+            "problems": len(problems), "unclassified": len(unknown), "coverage_card": covered,
+        },
+        "treat": {"steps": len(steps), "pending": len(pending), "clean_versions": len(clean_ids)},
+        "explore": {"predictions": predictions, "outcome_looks": len(outcome_looks)},
+        "verify": {"verifications": len(verifications), "critique": critique},
+        "handoff": {"views": len(views_made), "answers": len(given), "published": published},
+    }  # fmt: skip
 
 
 def stated(record: Any) -> bool:
@@ -1148,11 +1020,18 @@ def stated(record: Any) -> bool:
     )
 
 
-def _completed(work: list[dict[str, Any]], key: str, met: dict[str, bool]) -> list[dict[str, Any]]:
-    """``work`` with one item for each exit condition not met that no item of it serves."""
-    served = {i["exit"] for i in work}
-    own = [_item(k, k, k, text) for k, text in EXITS[key] if not met[k] and k not in served]
-    return [*work, *own]
+def work(
+    cleaning: Cleaning | None,
+    known: decisions.Known | None = None,
+) -> list[dict[str, Any]]:
+    """Every item of work of the study now (``decisions.items``)."""
+    return decisions.items(cleaning, known)
+
+
+def carried(cleaning: Cleaning, known: decisions.Known | None = None) -> list[dict[str, Any]]:
+    """The limitations the items of work leave now (``decisions.limits``), derived each time."""
+    now = current_phase(cleaning.record)
+    return decisions.limits(decisions.items(cleaning, known), now, dict(PHASES))
 
 
 def progress(
@@ -1162,84 +1041,107 @@ def progress(
     *,
     chosen: bool = False,
     failed: dict[str, str] | None = None,
+    known: decisions.Known | None = None,
 ) -> list[dict[str, Any]]:
-    """The nine phases, each with its goal, its exit conditions (each with whether it holds),
-    its state, whether it is the current phase and the counts it rests on. A phase is done when
-    every exit condition holds. ``cleaning``: None for a Workspace the core holds no data
-    version of yet: it is choosing one, or took one in (``chosen``) and has not read it.
-    ``published``: a version published from the Workspace's recipe is active
-    (the platform knows, not the core record); the handoff is done while it is. ``critique``:
-    the state of the independent critique of the current data version and revision (``done``,
-    ``not_independent``, ``running``, ``stale``, None when there is none); the verification is
-    done only with a clean verification and a critique in ``CRITIQUE_DONE``.
+    """The nine phases, each with its goal, its exit conditions (one per kind of item of the
+    phase: every item of it has an outcome), its state, whether it is the current phase and the
+    counts it rests on. A phase is done when every item of it has an outcome
+    (``decisions.done``), computed again each time. ``cleaning``: None for a Workspace the core
+    holds no data version of yet: it is choosing one, or took one in (``chosen``).
+    ``published``, ``critique``, ``failed``: what only the platform knows (``decisions.Known``;
+    ``known`` gives it whole).
 
-    Each phase carries its list of work (``todo``, see ``_work``): empty only when its exit
-    conditions hold and the judgment it asks is done. ``failed``: the work code did on entering
-    a phase that failed (phase -> why), an item of that phase's list."""
+    Each phase carries its list of work (``todo``): its items without an outcome; the current
+    phase's also the ones earlier phases left (each with its own ``phase``). ``items``: every item
+    of the phase, with its outcome."""
+    if known is None:
+        known = decisions.Known(
+            published=published, critique=critique, failed=dict(failed or {}), chosen=chosen
+        )
+    found = decisions.items(cleaning, known)
     if cleaning is None:
-        rows = {key: ({k: False for k, _ in EXITS[key]}, False, {}) for key, _ in PHASES}
-        rows[FIRST] = ({"data_version": chosen}, True, {})
-        now = WITH_DATA if chosen else FIRST
-        work: dict[str, list[dict[str, Any]]] = {key: [] for key, _ in PHASES}
+        now = WITH_DATA if known.chosen else FIRST
+        counts: dict[str, dict[str, Any]] = {key: {} for key, _ in PHASES}
+        started = {FIRST}
     else:
-        rows = _rows(cleaning, published, critique)
         now = current_phase(cleaning.record)
-        work = _work(cleaning, {k: v[0] for k, v in rows.items()}, critique)
-    for phase, why in (failed or {}).items():
-        work[phase].insert(0, _item(
-            "entry_failed", f"entry:{phase}", None,
-            f"the work code does on entering this phase failed: {why}", reason=why,
-        ))  # fmt: skip
+        counts = _counts(cleaning, known.published, known.critique)
+        started = {i["phase"] for i in found if decisions.has_outcome(i)}
+    order = [key for key, _ in PHASES]
     out = []
     for number, (key, name) in enumerate(PHASES):
-        met, started, counts = rows[key]
-        done = all(met.values())
+        mine = [i for i in found if i["phase"] == key]
+        # a phase ahead with no item yet has not started: none of its conditions is met
+        reached = bool(mine) or number <= order.index(now)
+        exits = [
+            {"key": k, "text": text, "met": reached and all(
+                decisions.has_outcome(i) for i in mine if i["kind"] == k)}
+            for k, text in EXITS[key]
+        ]  # fmt: skip
+        todo = [i for i in mine if not decisions.has_outcome(i)]
+        if key == now:
+            earlier = [
+                i for i in found
+                if not decisions.has_outcome(i) and i["phase"] in order
+                and order.index(i["phase"]) < number
+            ]  # fmt: skip
+            todo = [*todo, *earlier]
+        done = decisions.done(found, key)
         out.append(
             {
                 "phase": number,
                 "key": key,
                 "name": name,
                 "goal": GOALS[key],
-                "state": _state(done, started or key == now),
+                "state": _state(done and reached, key in started or key == now),
                 "current": key == now,
-                "exit": [{"key": k, "text": text, "met": met[k]} for k, text in EXITS[key]],
-                "todo": _completed(work[key], key, met),
-                **counts,
+                "exit": exits,
+                "todo": todo,
+                "items": mine,
+                **counts[key],
             }
         )
     return out
 
 
-_NOT_COUNTS = {"phase", "key", "name", "goal", "state", "current", "exit", "todo"}
-
-
-def _open(phase: dict[str, Any]) -> list[str]:
-    return [c["text"] for c in phase["exit"] if not c["met"]]
+_NOT_COUNTS = {"phase", "key", "name", "goal", "state", "current", "exit", "todo", "items"}
 
 
 def phase_change(
-    cleaning: Cleaning, to: str, *, published: bool = False, critique: str | None = None
+    cleaning: Cleaning,
+    to: str,
+    *,
+    published: bool = False,
+    critique: str | None = None,
+    known: decisions.Known | None = None,
 ) -> dict[str, Any]:
     """What moving to ``to`` would record, written nowhere: the phase left, the direction, the
-    counts of the phase left and the exit conditions not met (of the phase left and of every
-    phase moved past going forward, each to become a limitation)."""
+    counts of the phase left and its items without an outcome (``open``). What a phase moved
+    past leaves open is a limitation derived from its items as they are then (``carried``)."""
     keys = [key for key, _ in PHASES]
     if to not in keys:
         raise CleaningError(f"no phase {to!r}: one of {', '.join(keys)}")
-    phases = progress(cleaning, published, critique)
+    phases = progress(cleaning, published, critique, known=known)
     now = next(p for p in phases if p["current"])
     if to == now["key"]:
         raise CleaningError(f"the study is in phase {to} already")
     back = keys.index(to) < now["phase"]
     passed = [now] if back else phases[now["phase"] : keys.index(to)]
-    unmet = [f"{p['name']}: {text}" for p in passed for text in _open(p)]
+    unmet = [f"{now['name']}: {i['text']}" for i in now["items"] if not decisions.has_outcome(i)]
+    later = [
+        f"{p['name']}: {i['text']}"
+        for p in passed
+        if p is not now
+        for i in p["items"]
+        if not decisions.has_outcome(i)
+    ]
     return {
         "from": now["key"],
         "to": to,
         "back": back,
         "counts": {k: v for k, v in now.items() if k not in _NOT_COUNTS},
         "open": unmet,
-        "carried": [] if back else unmet,
+        "carried": [] if back else [*unmet, *later],
     }
 
 
@@ -1252,23 +1154,20 @@ def change_phase(
     reason: str | None = None,
     published: bool = False,
     critique: str | None = None,
+    known: decisions.Known | None = None,
 ) -> tuple[PhaseSummary, PhaseEntered, list[Limitation]]:
     """Move the study to phase ``to``: a ``PhaseSummary`` of the phase left (``summary``, in
-    plain words, with the counts and the open conditions code adds) and a ``PhaseEntered``.
-    Going back needs a ``reason``. Going forward with exit conditions not met is allowed: each
-    becomes a limitation of the data version, carried to the handoff."""
+    plain words, with the counts and the items it left open, a snapshot) and a
+    ``PhaseEntered``. Going back needs a ``reason``. Going forward with items open is allowed:
+    each is a limitation derived from the items as they are now (``carried``), none is stored,
+    so the list returned is empty."""
     if not summary.strip():
         raise CleaningError("a change of phase needs a summary of what was done")
-    plan = phase_change(cleaning, to, published=published, critique=critique)
+    plan = phase_change(cleaning, to, published=published, critique=critique, known=known)
     reason = (reason or "").strip() or None
     if plan["back"] and reason is None:
         raise CleaningError("going back to an earlier phase needs a reason")
     number = cleaning.record.count(PhaseEntered) + 1
-    target = dict(PHASES)[to]
-    limits = [
-        cleaning.add_limitation(PHASE_EXIT, f"{text} (not met when the study moved to {target})")
-        for text in plan["carried"]
-    ]
     done = PhaseSummary(
         phase=plan["from"],
         text=summary.strip(),
@@ -1284,4 +1183,4 @@ def change_phase(
         based_on=[cleaning.version.id, done.id],
     )  # fmt: skip
     cleaning.record.append(entered)
-    return done, entered, limits
+    return done, entered, []

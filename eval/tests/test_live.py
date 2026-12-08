@@ -676,3 +676,16 @@ def test_the_final_table_counts_model_calls_refusals_by_cause_cards_and_phases(t
     assert "Lời gọi model: 3" in text and "| no step latest | 2 |" in text
     assert "| câu hỏi | 1 |" in text and "| phase.ready | 1 |" in text
     assert "| Tiếp nhận |" in text
+
+
+def test_the_simulated_researcher_decides_from_the_list_of_decisions_never_forced():
+    live = Live.__new__(Live)
+    seal = {"id": "seal", "kind": "seal", "state": "proposed", "value": {"method": "random"}}
+    assert live._choice(seal, 0) == {"response": "decide", "value": {"method": "random"}}
+    assert live._choice({**seal, "value": None}, 0) == {"response": "delegate"}
+    timing = {"id": "timing:a", "kind": "timing", "state": "provisional", "value": False}
+    assert live._choice(timing, 0)["value"] is False  # the recommended choice, confirmed
+    assert live._choice(timing, 1)["value"] == "known_before"  # their own answer
+    assert live._choice(timing, 2) == {"response": "defer"}  # left for later
+    open_ = {"id": "outcome", "kind": "outcome", "state": "open", "value": None}
+    assert live._choice(open_, 0) is None  # nothing applied: they are not made to type

@@ -9,7 +9,10 @@ The rules live here, in code around each tool, not in a prompt or a Skill:
 3. A data change or a decision waits for the researcher by its tier and the mode:
    guided asks every tier (and asks for a prediction first), together runs ``format`` alone,
    auto also runs ``value`` when the call carries evidence the Study Record confirms;
-   ``rows``, ``outcome`` and ``decision`` always ask.
+   ``rows``, ``outcome`` and ``decision`` always ask. A tool declared ``guided`` (a decision of the
+   researcher the agent applies provisionally, which the researcher changes later) waits in
+   guided mode alone: in the other two modes it runs at once, and reads with ``approved_of``
+   whether the researcher approved this call.
 4. Every tool result passes ``Disclosure`` before the model sees it (``rule.withheld`` when not).
 5. Every turn, model call, tool call, look and decision is an event in the record, written
    before it is sent; ``message.delta`` alone is sent and not written.
@@ -88,6 +91,10 @@ REFUSED_UNSEALED = (
     "refused: this tool reads the outcome and the seal is not decided yet; "
     "the seal must be decided before any look at the outcome"
 )
+REFUSED_SEAL_WAITING = (
+    "refused: this tool reads the outcome and the seal proposed waits for the researcher's "
+    "click; go on with work that does not read the outcome"
+)
 BUDGET_SPENT = "refused: the budget of this turn is spent; stop and report what you have"
 REJECTED = "rejected: the researcher declined this call; it did not run"
 CANCELLED = "cancelled: the researcher cancelled this turn; the call did not run"
@@ -140,6 +147,13 @@ def answer_of() -> dict[str, Any] | None:
 
 
 _CALLER: contextvars.ContextVar[str | None] = contextvars.ContextVar("caller", default=None)
+_APPROVED: contextvars.ContextVar[bool] = contextvars.ContextVar("approved", default=False)
+
+
+def approved_of() -> bool:
+    """Inside a tool: whether the researcher approved this call (it waited and they said yes),
+    so the tool records them as the one who decided; False when it ran at once."""
+    return _APPROVED.get()
 
 
 def caller_of() -> str | None:
@@ -157,6 +171,17 @@ class Option(BaseModel):
     consequence: str
     recommended: bool
     own_words: bool = False
+    value: str = ""
+
+
+def option_value(arguments: Any, label: str | None) -> str | None:
+    """The structured value of the option with ``label`` (a column name, ``known_before``...),
+    None when it has none."""
+    given = arguments.get("options") if isinstance(arguments, Mapping) else None
+    for o in given or []:
+        if isinstance(o, Mapping) and str(o.get("label")).strip() == (label or "").strip():
+            return str(o.get("value") or "").strip() or None
+    return None
 
 
 def _own_words(arguments: Any) -> set[str]:
@@ -199,6 +224,11 @@ def response_of(arguments: Any, given: Any) -> dict[str, Any] | None:
 
 
 class Mode(StrEnum):
+    """How much the researcher approves. ``guided``: they chose to approve each change of the
+    data, so a change of the data (and a ``guided`` tool) stops the turn until they decide.
+    ``together`` and ``auto``: no decision stops the turn; a ``guided`` tool applies the
+    recommended choice provisionally and the researcher changes it whenever they want."""
+
     GUIDED = "guided"
     TOGETHER = "together"
     AUTO = "auto"
@@ -232,6 +262,8 @@ class ToolSpec:
     # answer, unless ``waits`` says this one does not (it runs at once and informs)
     asks: Callable[[Mapping[str, Any]], Any] | None = None  # str | None, or awaitable of one
     waits: Callable[[Mapping[str, Any]], bool] | None = None
+    # a decision of the researcher applied provisionally: it waits in guided mode alone
+    guided: bool = False
 
 
 @dataclass(frozen=True)
@@ -274,6 +306,7 @@ def tool(
     preview: Callable[..., Any] | None = None,
     asks: Callable[[Mapping[str, Any]], Any] | None = None,
     waits: Callable[[Mapping[str, Any]], bool] | None = None,
+    guided: bool = False,
 ) -> Callable[[Callable[..., Any]], ToolSpec]:
     """Declare a function as an agent tool with its labels; every label must be stated.
 
@@ -284,7 +317,8 @@ def tool(
     call's ``evidence`` must be Findings based on that object's current version. ``preview``
     takes the call's arguments and returns the expected impact, shown with the approval.
     ``asks`` makes it a question to the researcher (see ``ToolSpec.asks``); the tool reads the
-    answer with ``answer_of``."""
+    answer with ``answer_of``. ``guided``: a decision of the researcher the tool applies
+    provisionally; it waits in guided mode alone (``approved_of`` says whether it was approved)."""
 
     def wrap(fn: Callable[..., Any]) -> ToolSpec:
         labels = Labels(reads_outcome, _tier(changes_data), decision)
@@ -298,6 +332,7 @@ def tool(
             preview=preview,
             asks=asks,
             waits=waits,
+            guided=guided,
         )
 
     return wrap
@@ -520,6 +555,7 @@ class _Turn:
     incomplete: bool = False
     provider: dict[str, Any] | None = None  # the provider did not answer: why the turn stopped
     paused: set[str] = field(default_factory=set)  # calls held for the budget, by call id
+    approved: set[str] = field(default_factory=set)  # calls the researcher approved, by call id
     titles: list[str] = field(default_factory=list)
     thoughts: list[Any] = field(default_factory=list)  # reasoning items of the call under way
 
@@ -891,6 +927,7 @@ class Runtime:
             for item in items:
                 if item.call_id in approve:
                     run_state.approve(item)
+                    turn.approved.add(item.call_id or "")
                     decision = "approved"
                 elif item.call_id in reject:
                     run_state.reject(item, rejection_message=REJECTED)
@@ -1482,6 +1519,8 @@ class Runtime:
                 return fit and (spec.waits is None or spec.waits(params or {}))
             if await self._spent(call_id):
                 return True
+            if spec.guided:
+                return self.mode == Mode.GUIDED
             evidence = None
             if self.mode == Mode.AUTO and labels.changes_data == Change.VALUE:
                 evidence = await self._evidenced(spec, params or {})
@@ -1583,6 +1622,9 @@ class Runtime:
             await turn.channel.emit(
                 {**base(ev.SEAL_BLOCKED), **call, "summary": ev.SEAL_BLOCKED_TEXT}
             )
+            waiting = getattr(self.seal, "proposed", None)
+            if waiting is not None and await _settled(waiting()):
+                return await finish("refused", REFUSED_SEAL_WAITING)
             return await finish("refused", REFUSED_UNSEALED)
         try:
             parsed = schema.params_pydantic_model.model_validate_json(arguments or "{}")
@@ -1608,6 +1650,7 @@ class Runtime:
             await turn.channel.emit({**base(ev.LOOK_RECORDED), **call, "summary": ev.LOOK_TEXT})
         token = _ANSWER.set(turn.answers.get(call_id))
         caller = _CALLER.set((who or (str(self.role), ""))[0])
+        approved = _APPROVED.set(call_id in turn.approved)
         try:
             if inspect.iscoroutinefunction(spec.fn):
                 raw = await spec.fn(*args, **kwargs)
@@ -1619,6 +1662,7 @@ class Runtime:
             # the message of an exception may quote data: only its type reaches the model
             return await finish("failed", f"the tool failed ({type(exc).__name__})")
         finally:
+            _APPROVED.reset(approved)
             _CALLER.reset(caller)
             _ANSWER.reset(token)
         refs: Sequence[Mapping[str, Any]] = ()

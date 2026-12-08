@@ -302,6 +302,19 @@ class StudySeal:
         async with study_reads(self.context.app_state, self.context.workspace_id) as db:
             return await study_sealed(db, self.context.study_id)
 
+    async def proposed(self) -> bool:
+        """A seal the agent proposed waits for the researcher's click."""
+        async with study_reads(self.context.app_state, self.context.workspace_id) as db:
+            found = await db.scalar(
+                select(StudyRecord.id)
+                .where(
+                    StudyRecord.workspace_id == self.context.workspace_id,
+                    StudyRecord.kind == "seal.proposed",
+                )
+                .limit(1)
+            )
+        return found is not None
+
 
 async def study_sealed(db, study_id: UUID) -> bool:
     found = await db.scalar(
