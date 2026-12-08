@@ -13,6 +13,7 @@ from typing import Any
 
 from logos_data.record import StudyRecord
 from logos_question import rules
+from logos_question.cards import gap_problems
 from logos_question.data_view import DataView
 from logos_question.families import HYPOTHESES
 from logos_question.objects import (
@@ -63,7 +64,7 @@ EXITS: dict[str, tuple[tuple[str, str], ...]] = {
         ("quotes", "every study kept has its quote checked"),
     ),
     "gaps": (
-        ("named", "the gaps are named"),
+        ("named", "the gaps are named, each on the studies it cites"),
         ("confirmed", "the researcher confirmed which gap is worth the study"),
     ),
     "theory": (("chosen", "the researcher chose a theory and stated the mechanism"),),
@@ -118,7 +119,7 @@ def _rows(
     decisions: list[Decision] = list(record.items(Decision))  # type: ignore[arg-type]
     cards: list[SourceCard] = list(record.items(SourceCard))  # type: ignore[arg-type]
     kept = [c for c in cards if c.included]
-    gaps = list(record.items(Gap))
+    gaps = [g for g in record.items(Gap) if not gap_problems(g, record)]  # type: ignore[arg-type]
     unframed = [q for q in questions if rules.question_problems(q, data)]
     threatened = [q for q in questions if q.family in THREATENED]
     unsettled = [

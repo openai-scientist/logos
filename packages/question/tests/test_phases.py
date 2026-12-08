@@ -80,12 +80,36 @@ def test_only_the_latest_version_of_a_question_counts():
 
 def test_literature_keeps_only_checked_quotes_and_gaps_need_a_person():
     record = MemoryRecord()
-    record.append(
+    unchecked = record.append(
         SourceCard(title="Work and grades", included=True, reason="on topic", proposed_by="agent:q")
     )
     assert _exit(record, "literature") == {"screened": True, "quotes": False}
     record.append(
-        Gap(kind="context", text="No study of Vietnamese students", proposed_by="agent:q")
+        Gap(
+            kind="context",
+            text="No study of Vietnamese students",
+            proposed_by="agent:q",
+            based_on=[unchecked.id],
+        )
+    )
+    assert _exit(record, "gaps")["named"] is False
+    checked = record.append(
+        SourceCard(
+            title="Work in Vietnam",
+            quote="x",
+            quote_checked=True,
+            included=True,
+            reason="on topic",
+            proposed_by="agent:q",
+        )
+    )
+    record.append(
+        Gap(
+            kind="context",
+            text="No study of Vietnamese students",
+            proposed_by="agent:q",
+            based_on=[checked.id],
+        )
     )
     assert _exit(record, "gaps") == {"named": True, "confirmed": False}
 
