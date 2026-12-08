@@ -1,0 +1,119 @@
+"""The integrity rules of the stage, in code. An agent proposes; these decide what stands.
+
+- **Ceiling**: the strongest claim a question may carry, from its family, lowered by what the
+  data lacks (no data, an unknown domain, a readiness of exploration). Each lowering says why. A
+  causal claim needs an ``effect`` question and either a quoted random assignment or a causal
+  diagram a person with the expertise reviewed.
+- **Roles**: a question fills the roles of its family with columns of the data version.
+- **Look**: a hypothesis is ``after`` when the ledger holds a look at any of its columns; it is
+  computed, so it cannot be declared ``before``.
+- **Hypotheses**: as many as the family allows; when there are any, exactly one is not a rival.
+- **Meaning**: a chosen question changed in what it asks needs a person's decision.
+"""
+
+from __future__ import annotations
+
+from logos_question.data_view import DataView
+from logos_question.families import CEILING, HYPOTHESES, REQUIRED_ROLES, WITHOUT_DOMAIN, weaker
+from logos_question.objects import Decision, Hypothesis, Question
+
+#: The stop at which a person approves a change of meaning of a chosen question.
+MEANING_CHANGE = "meaning_change"
+#: The fields whose change changes what a question asks.
+MEANING = ("text", "family", "targets", "population", "unit")
+
+
+def ceiling(
+    family: str,
+    data: DataView | None,
+    *,
+    readiness: str | None = None,
+    randomised: bool = False,
+    dag_reviewed: bool = False,
+) -> tuple[str, list[str]]:
+    """The ceiling of a question of ``family`` and why it is not higher."""
+    claim, why = CEILING[family], []
+    if family == "effect":
+        if randomised or dag_reviewed:
+            claim = "causal"
+        else:
+            why.append(
+                "causal needs a quoted random assignment or a causal diagram a person reviewed"
+            )
+    if data is None or data.version is None:
+        claim = _lower(claim, "explore", why, "no data version: nothing has been checked yet")
+    elif not data.domain_known:
+        claim = _lower(claim, "explore", why, "the domain is not known: confirm it first")
+    if readiness == "exploration":
+        claim = _lower(claim, "explore", why, "the data is ready for exploration only")
+    return claim, why
+
+
+def _lower(claim: str, to: str, why: list[str], reason: str) -> str:
+    lowered = weaker(claim, to)
+    if lowered != claim:
+        why.append(reason)
+    return lowered
+
+
+def question_problems(question: Question, data: DataView | None) -> list[str]:
+    """What keeps ``question`` from standing on ``data``; empty when it stands."""
+    problems = []
+    if data is not None and data.version is not None:
+        for role in REQUIRED_ROLES[question.family]:
+            if not question.targets.get(role):
+                problems.append(f"a {question.family} question names the {role} column(s)")
+        named = {c for cols in question.targets.values() for c in cols}
+        if unknown := sorted(named - data.columns):
+            problems.append(f"these columns are not in the data version: {unknown}")
+        if not data.domain_known and question.family not in WITHOUT_DOMAIN:
+            problems.append(
+                "the domain is not known: only describe, explore or structure questions until "
+                "a person confirms it"
+            )
+    expected, _ = ceiling(question.family, data)
+    if question.ceiling != weaker(question.ceiling, expected):
+        problems.append(f"the ceiling {question.ceiling} is above {expected}")
+    return problems
+
+
+def look_of(columns: dict[str, list[str]], data: DataView | None) -> tuple[str, list[str]]:
+    """``before`` or ``after`` for a hypothesis reading ``columns``, with the looks that make it
+    ``after``."""
+    if data is None:
+        return "before", []
+    looked = data.looks_of({c for cols in columns.values() for c in cols})
+    return ("after" if looked else "before"), looked
+
+
+def hypothesis_problems(hypothesis: Hypothesis, data: DataView | None) -> list[str]:
+    """What keeps ``hypothesis`` from standing; its look must be the computed one."""
+    look, looked = look_of(hypothesis.columns, data)
+    if (hypothesis.look, sorted(hypothesis.looked)) != (look, sorted(looked)):
+        return [f"the look is {look} (looks {looked}), as the ledger records it"]
+    return []
+
+
+def set_problems(question: Question, hypotheses: list[Hypothesis]) -> list[str]:
+    """Whether the hypotheses of ``question`` are as many as its family allows."""
+    mine = [h for h in hypotheses if h.question == question.id]
+    least, most = HYPOTHESES[question.family]
+    problems = []
+    if not least <= len(mine) <= most:
+        problems.append(
+            f"a {question.family} question holds {least} to {most} hypotheses, not {len(mine)}"
+        )
+    if mine and sum(not h.rival for h in mine) != 1:
+        problems.append("one hypothesis is the main one; the others are rivals")
+    return problems
+
+
+def change_problems(old: Question, new: Question, decisions: list[Decision]) -> list[str]:
+    """A chosen question changed in what it asks needs a person's decision on the old one."""
+    if old.chosen_by is None or old.id not in new.based_on:
+        return []
+    changed = [f for f in MEANING if getattr(old, f) != getattr(new, f)]
+    approved = any(d.stop == MEANING_CHANGE and d.subject == old.id and d.known for d in decisions)
+    if changed and not approved:
+        return [f"the chosen question changed {changed}: a person approves it first"]
+    return []

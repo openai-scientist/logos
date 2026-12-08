@@ -32,6 +32,7 @@ members = [
     "logos-experiment-design",
     "logos-hypothesis",
     "logos-oversight",
+    "logos-question",
     "logos-recompute",
     "logos-runner",
     "logos-tables",
@@ -2101,6 +2102,33 @@ dev = [
     { name = "jsonschema", specifier = ">=4" },
     { name = "pytest", specifier = ">=8" },
     { name = "pytest-asyncio", specifier = ">=0.24,<2" },
+    { name = "ruff", specifier = ">=0.5" },
+]
+
+[[package]]
+name = "logos-question"
+version = "0.1.0"
+source = { editable = "packages/question" }
+dependencies = [
+    { name = "logos-data" },
+    { name = "pydantic" },
+]
+
+[package.dev-dependencies]
+dev = [
+    { name = "pytest" },
+    { name = "ruff" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "logos-data", editable = "packages/data" },
+    { name = "pydantic", specifier = ">=2.6" },
+]
+
+[package.metadata.requires-dev]
+dev = [
+    { name = "pytest", specifier = ">=8" },
     { name = "ruff", specifier = ">=0.5" },
 ]
 
