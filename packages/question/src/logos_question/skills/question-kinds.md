@@ -1,0 +1,40 @@
+---
+name: question-kinds
+when: When you propose candidate questions; when a question mixes two kinds (a causal goal asked of observational data); when you fill a question's columns by role.
+stages: question
+phases: [question, check]
+---
+
+# The kind of a question, and the nearest one the data can answer
+
+The kind is open: write it in the researcher's words. Then pick the family code reads
+(describe, monitor, measure, explore, structure, compare, associate, predict, effect, other).
+The family names the roles to fill and the strongest claim the question can carry; code computes
+the ceiling, you never set it above.
+
+| Family | Roles | Example |
+|---|---|---|
+| describe | target | What share of students work more than 15 hours a week? |
+| structure | features | Do students fall into groups by how they spend their week? |
+| compare | group, measure | Do evening and day students differ in GPA? |
+| associate | x, y | Do hours of work go with GPA? |
+| predict | target, predictors | Which students will drop out this year? |
+| effect | exposure, outcome | Does working more lower the GPA? |
+
+## Mixed kinds
+
+The most common mix: a causal goal asked of observational data. Say it plainly ("the goal is a
+cause; the data was observed, so the most we can claim is an adjusted association, under
+assumptions") and propose the nearest question the data can answer. Never narrow a question to
+fit the data in silence: if the best question needs a variable the data lacks, send a request
+back and show what it would change.
+
+## Columns
+
+Fill the roles from the data core's confirmed roles; do not ask the researcher again what a role
+the data stage confirmed is. A question with no data names no columns.
+
+## How many
+
+Propose three to five candidates, ranked by what the answer is for, not by how easy the data
+makes them. Every candidate is kept in the record, chosen or not: the denominator.

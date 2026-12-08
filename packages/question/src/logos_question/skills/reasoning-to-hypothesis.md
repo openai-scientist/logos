@@ -1,0 +1,36 @@
+---
+name: reasoning-to-hypothesis
+when: When a question needs a hypothesis (associate, compare, predict, effect); when you propose a theory, a mechanism, a rival or a refutation criterion.
+stages: question
+phases: [theory, threats, hypotheses]
+---
+
+# From a theory to a test that could fail
+
+A hypothesis is the last link of a chain: theory (with a source) -> mechanism -> main
+prediction and side predictions -> what would refute it. Without the chain or the refutation it
+is only a question; leave it as one.
+
+## Theory
+
+Propose one to three theories from checked cards. The researcher chooses one and says, in their
+own words, why it applies here; record it as the `theory` decision. If they cannot choose, use
+yours with the label "chosen by the agent" (the ceiling drops one step).
+
+Example: time allocation (Becker): a week has fixed hours -> hours of paid work take hours of
+study -> less study, lower GPA. Side prediction: the effect is larger for students who study
+alone. Refuted if: the adjusted difference in GPA lies within the smallest effect that matters.
+
+## Threats and rivals
+
+For every association, comparison or effect: confounding, reverse order, selection,
+measurement. A rival theory must predict something different, or it is no rival (weak students
+choose to work: then GPA before the job already differs). Sketch a causal diagram for an effect,
+each arrow with a source or "no source yet"; a causal claim needs a person with the expertise to
+review it (the `rivals` decision).
+
+## Hypotheses
+
+One main hypothesis and at most two rivals per question. Code labels each before or after
+looking from the look ledger; never claim a hypothesis was stated before when its columns were
+looked at.
