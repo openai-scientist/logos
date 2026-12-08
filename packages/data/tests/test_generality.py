@@ -11,7 +11,8 @@ one fact planted.
 - Concrete as its authors publish it: the strength marked a measure, and no outcome declared,
   gives its repeated mixes (skipped when the file is not fetched, see ``test_eda_real``).
 
-The families follow ``plans/evidence/generality-audit/families_metamorphic.py``."""
+Each family changes one thing the checks must not depend on (names, types, order, time units)
+and states what must stay the same."""
 
 from collections import Counter
 from functools import cache
@@ -37,7 +38,7 @@ ORDER_KINDS = {"drift", "change_point", "sorted_by_outcome", "unit_time_unordere
 
 
 def panel(rng, planted, ids="str", times="wave"):
-    """300 people seen in 5 waves; planted: 60 of them leave after wave 3."""
+    """300 people seen in 5 waves; planted: 60 of them leave after the third."""
     rows = []
     for pid in range(300):
         age, sex, base = int(rng.integers(20, 70)), str(rng.choice(["F", "M"])), rng.normal()

@@ -198,8 +198,11 @@ def test_a_measure_with_fractions_is_no_key_and_a_code_is(tmp_path):
     )
     path = tmp_path / "keys.csv"
     frame.to_csv(path, index=False)
-    keys = [f.columns[0] for f in check(path, MemoryRecord()).profile.findings
-            if f.kind == "key_candidate"]
+    keys = [
+        f.columns[0]
+        for f in check(path, MemoryRecord()).profile.findings
+        if f.kind == "key_candidate"
+    ]
     assert keys == ["id"]
 
 
