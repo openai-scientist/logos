@@ -17,7 +17,8 @@ from typing import Any, Literal
 from uuid import UUID
 
 from logos_agent import Option, Refused, Result, ToolSpec, answer_of, tool
-from logos_question import cards, data_view, phases, proposals
+from logos_question import cards, data_view, ethics, phases, proposals
+from logos_question.data_view import ATTRIBUTE
 from logos_question.literature.models import LiteraturePort, Paper
 from logos_question.literature.search import build_literature
 from logos_question.objects import Decision, Gap
@@ -39,6 +40,8 @@ STOPS = frozenset(
         phases.GAP,
         phases.THEORY,
         phases.RIVALS,
+        ethics.ETHICS_REVIEW,
+        ATTRIBUTE,
     }
 )
 
@@ -347,8 +350,11 @@ def question_toolkit(context) -> list[ToolSpec]:
     ) -> Result:
         """Ask the researcher at a stop of the stage, in plain words for someone new to research:
         ``stop`` is goal (what the answer is for), domain (what the data is about, when it is not
-        confirmed), sensitive ("yes" or "no": sensitive data or a vulnerable group), ethics, gap
-        (which gap is worth the study), theory or rivals. Give options with their consequences,
+        confirmed), sensitive ("yes" or "no": sensitive data or a vulnerable group), ethics (one
+        of the five checklist items as ``subject``: purpose, identify, harm, overreach,
+        transparency), ethics_review (the checklist again before the handoff), attribute (a
+        column nobody can change, as ``subject``), gap (which gap is worth the study), theory or
+        rivals. Give options with their consequences,
         one recommended, and a safe default. The researcher may answer "Tôi không biết" or leave
         it to the system: that is kept as not known, never as an answer you invent."""
         if stop not in STOPS:

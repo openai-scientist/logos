@@ -169,7 +169,11 @@ async def test_an_effect_question_goes_through_every_phase_to_its_handoff(harnes
         await decide("goal", "decide where to call")
         await decide("sensitive", "", known=False)  # Tôi không biết: the checklist is asked
         assert {e["key"]: e["met"] for e in (await phase("frame"))["exit"]}["ethics"] is False
-        await decide("ethics", "no personal identifiers; consent by the bank")
+        for key in ("purpose", "identify", "harm", "overreach", "transparency"):
+            await post(
+                "/decisions",
+                {"stop": "ethics", "subject": key, "choice": "no personal identifiers"},
+            )
         await decide("domain", "a bank's phone campaign for term deposits")
         assert (await phase("frame"))["state"] == "done"
 
@@ -228,6 +232,7 @@ async def test_an_effect_question_goes_through_every_phase_to_its_handoff(harnes
         # choosing makes a new version: the critique is stale until it runs again
         assert (await phase("check"))["critique"] == "stale"
         await post("/critique")
+        await decide("ethics_review", "answers still hold")  # the study may be sensitive
         handed = await post("/handoff")
         assert handed["document"]["question"]["id"] == chosen["id"]
         assert len(handed["document"]["hypotheses"]) == 1

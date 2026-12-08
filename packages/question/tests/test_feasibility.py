@@ -53,3 +53,14 @@ def test_a_hypothesis_stated_after_looking_is_confirmed_only_on_unseen_rows():
     assert feasible(feasibility(question, [after], some_left))
     assert confirm_on(after, some_left) == "unseen rows"
     assert confirm_on(_hypothesis(question), some_left) == "the same rows"
+
+
+def test_ethics_warns_of_small_groups_and_refuses_a_causal_claim_on_an_attribute():
+    from logos_question import ethics, rules
+
+    question = _question(targets={"exposure": ["year"], "outcome": ["gpa"]}, ceiling="causal")
+    data = _data(distinct={"year": 400}, rows=1200, attributes=frozenset({"year"}))
+    shown = ethics.warnings(_record(), [question], data)
+    assert any("point to one person" in w for w in shown)
+    assert any("attribute nobody can change" in w for w in shown)
+    assert any("no causal claim" in p for p in rules.question_problems(question, data))

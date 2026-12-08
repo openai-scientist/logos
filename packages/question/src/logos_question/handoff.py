@@ -10,6 +10,8 @@
 - **Requests back**: what the data stage was asked for (a variable, the source of the data).
 - **Evidence**: the studies read (kept or set aside, each quote checked or not) and the gaps
   named on them, conflicts among them: what the field said before this study.
+- **Ethics**: the five questions of the checklist with the researcher's answers, and what code
+  warned of (small groups, a causal claim on an attribute).
 - **Limitations**: every exit condition left unmet when the researcher moved on past a phase.
 
 The outcome is ``handed`` (a question) or ``stopped``: "this data cannot answer the question you
@@ -26,6 +28,7 @@ from jsonschema import Draft202012Validator
 from pydantic import BaseModel, ConfigDict
 
 from logos_data.record import StudyRecord
+from logos_question import ethics
 from logos_question.cards import current as current_cards
 from logos_question.data_view import DataView
 from logos_question.feasibility import confirm_on, feasibility
@@ -148,6 +151,7 @@ class Handoff(_Strict):
     question: HandedQuestion | None
     stopped: StopResult | None
     evidence: Evidence
+    ethics: dict[str, Any]
     hypotheses: list[HandedHypothesis]
     considered: list[Considered]
     requests_back: list[RequestBack]
@@ -231,6 +235,7 @@ def handoff(
         if chosen or stop is None
         else StopResult(why=stop.why, needs=stop.needs, by=stop.by),
         evidence=_evidence(record),
+        ethics=ethics.checklist(record, [chosen] if chosen else questions, data),
         hypotheses=[
             HandedHypothesis(**_fields(HandedHypothesis, h, confirm_on=confirm_on(h, data)))
             for h in mine

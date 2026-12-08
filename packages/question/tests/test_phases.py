@@ -2,7 +2,7 @@ import pytest
 
 from logos_data.objects import PhaseEntered
 from logos_data.record import MemoryRecord
-from logos_question import data_view, phases
+from logos_question import data_view, ethics, phases
 from logos_question.objects import (
     Chain,
     Critique,
@@ -52,8 +52,14 @@ def test_frame_waits_for_the_goal_and_for_ethics_when_sensitive():
     record.append(Decision(stop="goal", subject="study", choice="decide a fund", by="person:dat"))
     record.append(Decision(stop="sensitive", subject="study", choice="yes", by="person:dat"))
     assert _exit(record, "frame")["ethics"] is False
-    record.append(Decision(stop="ethics", subject="study", choice="answered", by="person:dat"))
+    keys = [key for key, _, _ in ethics.ITEMS]
+    for key in keys[:-1]:
+        record.append(Decision(stop="ethics", subject=key, choice="answered", by="person:dat"))
+    assert _exit(record, "frame")["ethics"] is False  # all five, not four
+    record.append(Decision(stop="ethics", subject=keys[-1], choice="ok", by="person:dat"))
     assert _states(record)["frame"] == "done"
+    shown = phases.progress(record, None)[0]["ethics"]["items"]
+    assert [i["answered"] for i in shown] == [True] * 5
 
 
 def test_not_knowing_whether_the_study_is_sensitive_asks_the_ethics_checklist():
@@ -155,9 +161,13 @@ def test_literature_keeps_only_checked_quotes_and_gaps_need_a_person():
 def test_handoff_needs_one_chosen_main_question():
     record = MemoryRecord()
     chosen = record.append(_question("describe", {}, "describe", main=True, chosen_by="person:dat"))
-    assert _exit(record, "handoff") == {"chosen": True, "handed": False}
+    assert _exit(record, "handoff") == {"chosen": True, "ethics": True, "handed": False}
     record.append(Handed(question=chosen.id, document_sha256="a" * 64, by="person:dat"))
-    assert _exit(record, "handoff") == {"chosen": True, "handed": True}
+    assert _exit(record, "handoff") == {"chosen": True, "ethics": True, "handed": True}
+    record.append(Decision(stop="sensitive", subject="study", choice="yes", by="person:dat"))
+    assert _exit(record, "handoff")["ethics"] is False  # looked at again before the handoff
+    record.append(Decision(stop="ethics_review", subject="study", choice="ok", by="person:dat"))
+    assert _exit(record, "handoff")["ethics"] is True
 
 
 def test_an_uncertain_domain_holds_frame_until_a_person_decides():

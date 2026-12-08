@@ -76,6 +76,13 @@ def question_problems(question: Question, data: DataView | None) -> list[str]:
                 "the domain is not known: only describe, explore or structure questions until "
                 "a person confirms it"
             )
+    exposure = set(question.targets.get("exposure", []))
+    if (
+        data is not None
+        and question.ceiling == "causal"
+        and (marked := sorted(data.attributes & exposure))
+    ):
+        problems.append(f"{marked} is an attribute nobody can change: no causal claim on it")
     expected, _ = ceiling(question.family, data)
     if question.ceiling != weaker(question.ceiling, expected):
         problems.append(f"the ceiling {question.ceiling} is above {expected}")

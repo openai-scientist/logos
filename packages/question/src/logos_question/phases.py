@@ -12,7 +12,7 @@ from __future__ import annotations
 from typing import Any
 
 from logos_data.record import StudyRecord
-from logos_question import rules
+from logos_question import ethics, rules
 from logos_question.cards import current as current_cards
 from logos_question.cards import gap_problems
 from logos_question.data_view import DataView
@@ -63,7 +63,11 @@ EXITS: dict[str, tuple[tuple[str, str], ...]] = {
         ("goal", "the researcher said what the answer is for"),
         ("domain", "the domain is known, confirmed by a person, or there is no data"),
         ("sensitive", "the researcher said whether the study touches sensitive data"),
-        ("ethics", "the ethics checklist is answered, when the study touches sensitive data"),
+        (
+            "ethics",
+            "the five questions of the ethics checklist are answered, when the study touches "
+            "sensitive data",
+        ),
     ),
     "question": (
         ("candidates", "the candidate questions are proposed"),
@@ -96,6 +100,10 @@ EXITS: dict[str, tuple[tuple[str, str], ...]] = {
             "chosen",
             "the researcher chose the main question, or stopped saying why the data cannot "
             "answer it",
+        ),
+        (
+            "ethics",
+            "the ethics checklist is looked at again, when the study touches sensitive data",
         ),
         ("handed", "the stage handed it to the design stage"),
     ),
@@ -223,10 +231,14 @@ def _rows(
                 "goal": _stopped(decisions, GOAL),
                 "domain": domain,
                 "sensitive": sensitive is not None,
-                "ethics": not sensitive or _stopped(decisions, ETHICS),
+                "ethics": not sensitive or ethics.complete(record),
             },
             True,
-            {"decisions": len(decisions), "sensitive": sensitive},
+            {
+                "decisions": len(decisions),
+                "sensitive": sensitive,
+                "ethics": ethics.checklist(record, questions, data),
+            },
         ),
         "question": (
             {"candidates": bool(questions), "framed": bool(questions) and not unframed},
@@ -277,7 +289,11 @@ def _rows(
             },
         ),
         "handoff": (
-            {"chosen": len(main) == 1 or stopped_of(record) is not None, "handed": handed},
+            {
+                "chosen": len(main) == 1 or stopped_of(record) is not None,
+                "ethics": not sensitive or ethics.reviewed(record),
+                "handed": handed,
+            },
             bool(main) or stopped_of(record) is not None,
             {"chosen": len(main), "stopped": stopped_of(record) is not None},
         ),

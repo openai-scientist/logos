@@ -17,6 +17,8 @@ from logos_question.objects import Decision
 
 #: The stop where the researcher gives the domain (``phases.DOMAIN``).
 DOMAIN = "domain"
+#: The stop where the researcher marks a column as an attribute nobody can change.
+ATTRIBUTE = "attribute"
 
 
 @dataclass(frozen=True)
@@ -54,6 +56,8 @@ class DataView:
     #: The rows of the data, and those set aside unseen for confirmation; None with no seal.
     rows: int | None = None
     confirmation_rows: int | None = None
+    #: The columns the researcher marked as attributes nobody can change (sex, ethnicity, age).
+    attributes: frozenset[str] = frozenset()
 
     @property
     def domain_known(self) -> bool:
@@ -120,4 +124,9 @@ def read(record: StudyRecord, readiness: str | None = None) -> DataView:
         distinct={c.name: c.distinct for c in columns if c.distinct is not None},  # type: ignore[attr-defined]
         rows=seal.rows if seal is not None else None,  # type: ignore[attr-defined]
         confirmation_rows=confirm,
+        attributes=frozenset(
+            d.subject  # type: ignore[attr-defined]
+            for d in record.items(Decision)
+            if d.stop == ATTRIBUTE and d.known  # type: ignore[attr-defined]
+        ),
     )
