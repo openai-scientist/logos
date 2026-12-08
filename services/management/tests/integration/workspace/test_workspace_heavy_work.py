@@ -80,7 +80,7 @@ async def test_a_turn_builds_each_data_version_once(harness: Harness, monkeypatc
 
         monkeypatch.setattr(intakes, "build_intake", counted_build)
         monkeypatch.setattr(tables, "parent_table", counted_parent)
-        tables.cache_of(harness.app.state).entries.clear()  # as after a restart of the service
+        tables.cache_of(harness.app.state).facts.clear()  # as after a restart of the service
 
         s.model.extend([*_calls(), [assistant_message("done")]])
         await turn(harness, client, s, ws["id"], session["id"])
