@@ -64,6 +64,14 @@ class Study:
     published: bool  # whether the last stage's hash is that of a published version
     #: ``learn_in_fold`` constraints: columns, step (kind), params and the ref of the record.
     folds: list[dict[str, Any]] = field(default_factory=list)
+    #: Every column declared an outcome, ``outcome`` first: no step sees one.
+    outcomes: list[str] = field(default_factory=list)
+
+    def hidden(self) -> list[str]:
+        """The columns the steps are kept from: ``outcomes``, else the one ``outcome``."""
+        if self.outcomes:
+            return list(self.outcomes)
+        return [] if self.outcome is None else [self.outcome]
 
 
 def recipe_entry(step: dict[str, Any]) -> dict[str, Any]:
@@ -75,10 +83,11 @@ def replay(data: bytes, study: Study, *, min_cell: int) -> None:
     # the Platform's Intake reads the first row as the header: built again the same way
     intake = build_intake(data, study.origin.stored_name, header=True)
     frame = table_from_bytes(intake.table_bytes())
+    hidden = study.hidden()
     for stage in study.stages:
         for step in stage.steps:
-            after = apply_step(frame, recipe_entry(step), study.outcome)
-            step["impact"] = measured(frame, after, step["columns"], study.outcome, min_cell)
+            after = apply_step(frame, recipe_entry(step), hidden)
+            step["impact"] = measured(frame, after, step["columns"], hidden, min_cell)
             frame = after
         frame = table_from_bytes(table_bytes(frame))
 
@@ -256,7 +265,8 @@ def _cells(study: Study) -> list[tuple[str, str]]:
             f"assert hashlib.sha256(raw).hexdigest() == {o.raw_sha256!r}, 'not the same raw file'\n"
             f"intake = build_intake(raw, {o.stored_name!r}, header=True)\n"
             "df = table_from_bytes(intake.table_bytes())\n"
-            f"OUTCOME = {study.outcome!r}",
+            f"OUTCOME = {study.outcome!r}\n"
+            f"OUTCOMES = {study.hidden()!r}  # every outcome: no step sees one",
         ),
     ]
     number = 0
@@ -264,7 +274,7 @@ def _cells(study: Study) -> list[tuple[str, str]]:
         for step in stage.steps:
             number += 1
             cells.append(("markdown", _step_text(number, stage, step)))
-            cells.append(("code", f"df = apply_step(df, {recipe_entry(step)!r}, OUTCOME)"))
+            cells.append(("code", f"df = apply_step(df, {recipe_entry(step)!r}, OUTCOMES)"))
         if position < len(study.stages) - 1:
             cells.append(
                 (

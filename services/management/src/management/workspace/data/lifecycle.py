@@ -31,13 +31,13 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 from uuid import UUID, uuid4
 
 import pandas as pd
 from fastapi.concurrency import run_in_threadpool
-from logos_data.cleaning import current
+from logos_data.cleaning import current, declared_outcomes
 from logos_data.coverage import (
     columns_in_use,
     coverage,
@@ -48,6 +48,7 @@ from logos_data.coverage import (
 )
 from logos_data.findings import SKIPPED
 from logos_data.layers import environment
+from logos_data.objects import DatasetVersion as CoreVersion
 from logos_data.objects import Finding, Limitation, Look, PurposeView, Seal, Stored
 from logos_data.params import SUITE_VERSION
 from logos_data.rebuild import (
@@ -68,7 +69,7 @@ from management.core.errors import APIError
 from management.datasets.models import Dataset, DatasetVersion
 from management.infra.file_store import FileStore
 from management.workspace import objects
-from management.workspace.data.store import CORE, KIND_PREFIX, Actor, parse
+from management.workspace.data.store import CORE, KIND_PREFIX, SOURCE_PREFIX, Actor, parse
 from management.workspace.data.tables import (
     ParentUnreadable,
     cache_of,
@@ -208,6 +209,35 @@ async def core_items(db: AsyncSession, workspace_id: UUID) -> list[Stored]:
     return [parse(row.payload[CORE]) for row in rows if CORE in (row.payload or {})]
 
 
+class _Held:
+    """Objects of the core read as a record is (``items``)."""
+
+    def __init__(self, items: list[Stored]) -> None:
+        self._items = items
+
+    def items(self, kind: type[Stored] | None = None):
+        return (i for i in self._items if kind is None or type(i) is kind)
+
+
+def outcomes_of(items: list[Stored], opened_from: UUID | str, outcome: str | None) -> list[str]:
+    """Every column declared an outcome of the Workspace's data version
+    (``cleaning.declared_outcomes``), the outcome declared at the opening first: what every build
+    of a revision's table hides, and what the API names. The data version is that of the version
+    the Workspace was opened from, else the latest, as ``service.cleaning`` takes it."""
+    versions = [v for v in items if isinstance(v, CoreVersion)]
+    mine = [v for v in versions if v.source == f"{SOURCE_PREFIX}{opened_from}"]
+    chosen = (mine or versions)[-1:]
+    declared = [o for v in chosen for o in declared_outcomes(_Held(items), v.id)]  # type: ignore[arg-type]
+    return [str(o) for o in dict.fromkeys([outcome, *declared]) if o]
+
+
+async def outcomes(
+    db: AsyncSession, workspace_id: UUID, opened_from: UUID, outcome: str | None
+) -> list[str]:
+    """``outcomes_of`` the Workspace's core record as the Study Record holds it now."""
+    return outcomes_of(await core_items(db, workspace_id), opened_from, outcome)
+
+
 @dataclass
 class Sealing:
     """What the Workspace's record says about its seal and its looks at the outcome."""
@@ -318,16 +348,17 @@ async def revision_output(
     db: AsyncSession,
     opened_from: UUID,
     steps: list[dict[str, Any]],
-    outcome: str | None,
+    outcomes: list[str],
 ) -> str | None:
-    """The ``output_sha256`` of a revision's table (the parent's plus its steps), kept in the
-    cache by that hash; None when the parent cannot be read now (it is computed on publishing)."""
+    """The ``output_sha256`` of a revision's table (the parent's plus its steps, every outcome
+    hidden from them: ``outcomes_of``), kept in the cache by that hash; None when the parent
+    cannot be read now (it is computed on publishing)."""
     parent = await db.get(DatasetVersion, opened_from)
     try:
         table = await cached_parent(app_state, db, parent)
     except ParentUnreadable:
         return None
-    child, made = await run_in_threadpool(build_from_table, table, recipe_of(steps), outcome)
+    child, made = await run_in_threadpool(build_from_table, table, recipe_of(steps), outcomes)
     cache_of(app_state).put(made["output_sha256"], table_bytes(child))
     return made["output_sha256"]
 
@@ -361,6 +392,8 @@ class Assessment:
     output_sha256: str | None
     table: bytes | None = None
     child: pd.DataFrame | None = None
+    #: Every outcome the table was built without (``outcomes_of``).
+    outcomes: list[str] = field(default_factory=list)
 
     def label(self, dataset: Dataset, number: int, parent: DatasetVersion, steps: int) -> str:
         head = (
@@ -521,10 +554,12 @@ async def assess(
 ) -> Assessment:
     """The integrity errors and the quality limitations of publishing ``revision``. The parent is
     read again (no cache) and the revision's table computed; with ``rebuild``, also built again
-    in a new process and compared with ``output_sha256``."""
+    in a new process and compared with ``output_sha256``. Every outcome declared in the
+    Workspace is hidden from the steps (``outcomes_of``)."""
     outcome = revision.outcome
     parent = await db.get(DatasetVersion, revision.opened_from_version_id)
     items = await core_items(db, workspace.id)
+    hidden = outcomes_of(items, revision.opened_from_version_id, outcome)
     seal = sealing(items)
     steps = list(revision.steps)
     errors = _integrity_of_steps(steps, seal)
@@ -547,7 +582,7 @@ async def assess(
     if table is not None:
         recipe = recipe_of(steps)
         try:
-            child, made = await run_in_threadpool(build_from_table, table, recipe, outcome)
+            child, made = await run_in_threadpool(build_from_table, table, recipe, hidden)
         except StepRefused as error:
             errors.append({"code": "recipe_fails", "message": str(error)})
         else:
@@ -557,7 +592,7 @@ async def assess(
             output = revision.output_sha256
             if rebuild:
                 try:
-                    again = await asyncio.to_thread(rebuild_table_elsewhere, table, recipe, outcome)
+                    again = await asyncio.to_thread(rebuild_table_elsewhere, table, recipe, hidden)
                 except RebuildError as error:
                     again = {"output_sha256": None, "error": str(error)}
                 if again["output_sha256"] != revision.output_sha256:
@@ -573,7 +608,7 @@ async def assess(
                         }
                     )
     limitations = _limitations(items, steps, seal, parent, outcome)
-    return Assessment(errors, limitations, seal.claim_level, output, table, child)
+    return Assessment(errors, limitations, seal.claim_level, output, table, child, hidden)
 
 
 # ---- publishing, withdrawing, telling the Workspaces -----------------------------------------
@@ -671,6 +706,7 @@ async def publish(
                 "environment": env,
                 "recipe": [s for s in revision.steps if s["state"] == "approved"],
                 "outcome": revision.outcome,
+                "outcomes": assessment.outcomes,
                 "purpose": revision.purpose,
                 "workspace_id": str(workspace.id),
                 "revision": revision.number,

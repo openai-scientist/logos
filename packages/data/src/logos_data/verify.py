@@ -120,7 +120,8 @@ def _steps(cleaning: Cleaning, version: CleanVersion) -> dict[str, Any]:
         step = cleaning.step(entry["step"])
         local = step.locality.get("local")  # type: ignore[attr-defined]
         try:
-            outcome_rule(step.kind, step.columns, step.params, version.outcome, step.derived_from)  # type: ignore[attr-defined]
+            for outcome in version.outcome_columns():
+                outcome_rule(step.kind, step.columns, step.params, outcome, step.derived_from)  # type: ignore[attr-defined]
         except StepRefused as refused:
             failing.append({"step": step.id, "reason": refused.reason})
             continue
@@ -140,12 +141,13 @@ def _changes(cleaning: Cleaning, version: CleanVersion) -> list[dict[str, Any]]:
     """What each step of the recipe changed, applied in turn to layer 1."""
     out: list[dict[str, Any]] = []
     frame = cleaning.frame
+    outcomes = version.outcome_columns()
     for entry in version.recipe:
         try:
-            after = apply_step(frame, entry, version.outcome)
+            after = apply_step(frame, entry, outcomes)
         except StepRefused:
             break  # the rebuild condition reports a step that cannot be applied
-        change = frame_change(frame, after, version.outcome)
+        change = frame_change(frame, after, outcomes)
         out.append(
             {
                 "step": entry["step"],
@@ -204,12 +206,15 @@ def _rerun(
 
 
 def verify(cleaning: Cleaning, version: CleanVersion) -> Verification:
-    """The five conditions on ``version``, recorded with its label."""
+    """The five conditions on ``version``, recorded with its label. Layer 2 is built again
+    with every outcome the version's steps were kept from (``outcome_columns``) hidden, and the
+    raw file read with the header the data version was read with."""
+    outcomes = version.outcome_columns()
     found = findings_of(
         cleaning.tier2(version),
         cleaning.version,
         cleaning.ingested.readable,
-        version.outcome,
+        [*outcomes, *cleaning.protected],
         cleaning.p,
     )
     treated, unknown, unseen = _treatments(cleaning, version, found)
@@ -220,20 +225,21 @@ def verify(cleaning: Cleaning, version: CleanVersion) -> Verification:
     try:
         data = cleaning.record.raw(cleaning.version.raw_sha256)
         name = str(cleaning.version.reader_options["file_name"])
+        header = cleaning.version.reader_options.get("header")
         code = sum(1 for e in version.recipe if e["kind"] == CODE)
         if code:
             # the code runs only in the sandbox: layer 1 in a new process, then the recipe with
             # every step written as code run again there
-            built = rebuild_elsewhere(data, name, [], version.outcome)
+            built = rebuild_elsewhere(data, name, [], outcomes, header)
             with fresh():
                 rebuilt = frame_sha256(
                     apply_recipe(
-                        readable_from_bytes(data, name).frame, version.recipe, version.outcome
+                        readable_from_bytes(data, name, header).frame, version.recipe, outcomes
                     )
                 )
             cleaning.add_limitation(CODE_LIMITATION, CODE_LIMITATION_TEXT)
         else:
-            built = rebuild_elsewhere(data, name, version.recipe, version.outcome)
+            built = rebuild_elsewhere(data, name, version.recipe, outcomes, header)
             rebuilt = built["tier2_sha256"]
         recipe_same = recipe_sha256(version.recipe) == version.recipe_sha256
         conditions.append(

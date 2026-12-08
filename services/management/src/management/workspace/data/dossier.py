@@ -337,8 +337,9 @@ async def study(
                 _version_ref(version),
             )
         )
+    outcomes = lifecycle.outcomes_of(items, revision.opened_from_version_id, revision.outcome)
     output = revision.output_sha256 or await lifecycle.revision_output(
-        app_state, db, revision.opened_from_version_id, revision.steps, revision.outcome
+        app_state, db, revision.opened_from_version_id, revision.steps, outcomes
     )
     if output is None:
         raise _unreadable(ParentUnreadable("parent_unreadable", "the parent cannot be read"))
@@ -361,6 +362,7 @@ async def study(
         origin=await _origin(db, raw, rows),
         row=_row_meaning(items, workspace.id),
         outcome=revision.outcome,
+        outcomes=outcomes,
         stages=stages,
         published=bool(published),
         folds=_folds(items, workspace.id, revision.steps),

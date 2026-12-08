@@ -9,17 +9,18 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from logos_data import cards, suite
+from logos_data import cards, notebook, suite
 from logos_data.cleaning import LATE_LOOK, LATE_OUTCOME, Cleaning
 from logos_data.explore import Exploration, ExploreRefused
 from logos_data.handoff import OTHER_OUTCOME, constraints
-from logos_data.objects import DatasetVersion, Limitation, Look
+from logos_data.objects import CleanVersion, DatasetVersion, Limitation, Look
 from logos_data.profile import profile
 from logos_data.record import MemoryRecord
 from logos_data.runs import add_run
 from logos_data.seal import NOT_STRATIFIED, NotSealed, SealGate
-from logos_data.steps import OutcomeUsed
+from logos_data.steps import OutcomeUsed, code_runner, fresh
 from logos_data.study import check, recheck
+from logos_data.verify import verify
 
 N = 400
 
@@ -167,3 +168,106 @@ def test_a_seal_that_keeps_no_share_of_a_class_of_the_second_outcome_is_a_limita
     check(path, record, outcome="heating", seal_text="tail_by_order:0.2")
     limits = [x for x in record.items(Limitation) if x.kind == NOT_STRATIFIED]
     assert [x.columns for x in limits] == [["grade"]]
+
+
+# ---- every path that builds the table again hides every outcome --------------------------------
+
+DEDUP = "def step(df):\n    return df[~df.duplicated()]\n"
+
+
+class Seeing:
+    """Runs ``step(df)`` in this process, as the sandbox does, and keeps the columns it saw."""
+
+    def __init__(self) -> None:
+        self.columns: list[set[str]] = []
+
+    def __call__(self, table: pd.DataFrame, code: str, parts: list[list[int]]) -> list:
+        self.columns.append(set(table.columns))
+        space: dict = {}
+        exec(code, space)  # noqa: S102 - the test's own code
+        step = space["step"]
+        return [step(table.copy()), *(step(table.loc[p].copy()) for p in parts)]
+
+
+def _copies_differ_in_cooling() -> pd.DataFrame:
+    """The copied rows differ from their originals in cooling only: a step that sees cooling
+    finds no copy, one that does not finds twenty."""
+    frame = _table(False)
+    frame.loc[N // 2 : N // 2 + 19, "cooling"] += 1.0
+    return frame
+
+
+def _condition(result, name: str) -> dict:
+    return next(c for c in result.conditions if c["name"] == name)
+
+
+def test_a_code_step_sees_no_outcome_declared_later_in_verify_and_its_hash_is_rebuilt(tmp_path):
+    cleaning = _declared(tmp_path, _copies_differ_in_cooling(), "d.csv")
+    sandbox = Seeing()
+    with code_runner(sandbox):
+        step = cleaning.propose_code(DEDUP, reason="copied rows", by="agent:assistant")
+        cleaning.approve(step.id, "ana")
+        head = cleaning.head()
+        result = verify(cleaning, head)
+    assert head.outcomes == ["heating", "cooling"] and head.rows == N - 20
+    assert len(sandbox.columns) >= 2  # proposed, then run again by verify
+    assert all(not {"heating", "cooling"} & seen for seen in sandbox.columns)
+    rebuild = _condition(result, "rebuild")
+    assert rebuild["holds"] and rebuild["rebuilt_sha256"] == head.tier2_sha256
+
+
+def test_a_step_on_the_second_outcome_is_rebuilt_elsewhere_to_the_same_hash(tmp_path):
+    cleaning = _declared(tmp_path, _table(False), "c.csv")
+    step = cleaning.propose("cast", ["cooling"], {"to": "text"}, reason="r", by="a")
+    assert step.step_class == "outcome"
+    cleaning.approve(step.id, "ana")
+    head = cleaning.head()
+    rebuild = _condition(verify(cleaning, head), "rebuild")
+    assert rebuild["holds"] and rebuild["tier1_matches"]
+    assert rebuild["rebuilt_sha256"] == head.tier2_sha256
+
+
+def test_a_clean_version_recorded_before_outcomes_hides_its_one_outcome(tmp_path):
+    head = _declared(tmp_path, _table(False), "o.csv").head()
+    old = head.model_dump(mode="json", exclude={"outcomes"})
+    assert CleanVersion.model_validate(old).outcome_columns() == ["heating"]
+    none = CleanVersion.model_validate({**old, "outcome": None})
+    assert none.outcome_columns() == []
+    assert head.outcome_columns() == ["heating", "cooling"]
+
+
+def test_verify_reads_a_csv_whose_header_is_years_with_the_header_it_was_read_with(tmp_path):
+    path = tmp_path / "years.csv"
+    body = "\n".join(f"{i},{i * 2},{i % 3}" for i in range(50))
+    path.write_text(f"2019,2020,2021\n{body}\n", encoding="utf-8")
+    record = MemoryRecord()
+    check(path, record, header=True)
+    cleaning = Cleaning(record, next(iter(record.items(DatasetVersion))))
+    assert len(cleaning.frame) == 50
+    rebuild = _condition(verify(cleaning, cleaning.head()), "rebuild")
+    assert rebuild["holds"] and rebuild["tier1_matches"]
+
+
+def test_the_notebook_keeps_every_outcome_from_its_steps():
+    data = _copies_differ_in_cooling().to_csv(index=False).encode()
+    entry = {"kind": "code", "step_class": "rows", "columns": [], "params": {"code": DEDUP}}
+    step = {**entry, "id": "s1", "reason": "copies", "state": "approved", "reviewer": "ana"}
+    study = notebook.Study(
+        title="t",
+        origin=notebook.Origin("uploaded", "d.csv", "d.csv", "v1", "ana", "0" * 64, {}, []),
+        row=notebook.RowMeaning(None, [], "not said"),
+        outcome="heating",
+        stages=[notebook.Stage("revision 2", [step], "0" * 64, {})],
+        published=False,
+        outcomes=["heating", "cooling"],
+    )
+    sandbox = Seeing()
+    with code_runner(sandbox), fresh():
+        notebook.replay(data, study, min_cell=5)
+    assert step["impact"]["rows_dropped"] == 20
+    assert all(not {"heating", "cooling"} & seen for seen in sandbox.columns)
+    code = "".join(
+        "".join(c["source"]) for c in notebook.build(study)["cells"] if c["cell_type"] == "code"
+    )
+    assert "OUTCOME = 'heating'" in code and "OUTCOMES = ['heating', 'cooling']" in code
+    assert f"df = apply_step(df, {notebook.recipe_entry(step)!r}, OUTCOMES)" in code

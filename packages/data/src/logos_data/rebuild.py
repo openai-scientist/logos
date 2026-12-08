@@ -2,9 +2,9 @@
 
 ``tier1`` reads the raw bytes kept in the study record back into layer 1 and checks its hash
 against the data version. ``tier2`` applies a recipe to it. ``rebuild_elsewhere`` does both in a
-fresh Python process that receives only the raw bytes, the file name, the recipe and the outcome's
-name, and returns the hashes it got, so a clean version is shown to follow from its root and its
-recipe alone.
+fresh Python process that receives only the raw bytes, the file name, the header it was read with,
+the recipe and the names of the outcomes, and returns the hashes it got, so a clean version is
+shown to follow from its root and its recipe alone.
 
 Run as ``python -m logos_data.rebuild <folder>`` with ``raw``, ``request.json`` in the folder; it
 prints the hashes as JSON."""
@@ -34,7 +34,7 @@ from logos_data.layers import (
 )
 from logos_data.objects import DatasetVersion, digest
 from logos_data.record import StudyRecord
-from logos_data.steps import apply_recipe
+from logos_data.steps import Outcomes, apply_recipe
 
 REQUEST = "request.json"
 RAW = "raw"
@@ -82,12 +82,19 @@ def tier1(record: StudyRecord, version: DatasetVersion) -> Ingested:
     return Ingested(version, FACTS.of("tier1", key, read))
 
 
-def tier2(frame: pd.DataFrame, recipe: list[dict[str, Any]], outcome: str | None) -> pd.DataFrame:
+def tier2(frame: pd.DataFrame, recipe: list[dict[str, Any]], outcome: Outcomes) -> pd.DataFrame:
     return apply_recipe(frame, recipe, outcome)
 
 
-def build(data: bytes, file_name: str, recipe: list[dict[str, Any]], outcome: str | None) -> dict:
-    readable = readable_from_bytes(data, file_name)
+def build(
+    data: bytes,
+    file_name: str,
+    recipe: list[dict[str, Any]],
+    outcome: Outcomes,
+    header: bool | None = None,
+) -> dict:
+    """``outcome``: every column declared an outcome; ``header``: as the data version was read."""
+    readable = readable_from_bytes(data, file_name, header)
     clean = tier2(readable.frame, recipe, outcome)
     return {
         "tier1_sha256": frame_sha256(readable.frame),
@@ -116,7 +123,7 @@ def table_bytes(frame: pd.DataFrame) -> bytes:
 
 
 def build_from_table(
-    table: bytes, recipe: list[dict[str, Any]], outcome: str | None
+    table: bytes, recipe: list[dict[str, Any]], outcome: Outcomes
 ) -> tuple[pd.DataFrame, dict]:
     """The parent's table plus the recipe, read back as it will be stored, and its hashes."""
     parent = table_from_bytes(table)
@@ -130,15 +137,18 @@ def build_from_table(
 
 
 def rebuild_elsewhere(
-    data: bytes, file_name: str, recipe: list[dict[str, Any]], outcome: str | None
+    data: bytes,
+    file_name: str,
+    recipe: list[dict[str, Any]],
+    outcome: Outcomes,
+    header: bool | None = None,
 ) -> dict:
     """``build`` in a new Python process that shares nothing with this one but the inputs."""
-    return _elsewhere(RAW, data, {"file_name": file_name, "recipe": recipe, "outcome": outcome})
+    request = {"file_name": file_name, "recipe": recipe, "outcome": outcome, "header": header}
+    return _elsewhere(RAW, data, request)
 
 
-def rebuild_table_elsewhere(
-    table: bytes, recipe: list[dict[str, Any]], outcome: str | None
-) -> dict:
+def rebuild_table_elsewhere(table: bytes, recipe: list[dict[str, Any]], outcome: Outcomes) -> dict:
     """``build_from_table`` in a new Python process that receives only the parent's table, the
     recipe and the outcome's name."""
     return _elsewhere(TABLE, table, {"recipe": recipe, "outcome": outcome})
@@ -171,7 +181,11 @@ def main(argv: list[str]) -> int:
         print(json.dumps(made))
         return 0
     built = build(
-        (folder / RAW).read_bytes(), request["file_name"], request["recipe"], request["outcome"]
+        (folder / RAW).read_bytes(),
+        request["file_name"],
+        request["recipe"],
+        request["outcome"],
+        request.get("header"),
     )
     print(json.dumps(built))
     return 0
