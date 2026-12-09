@@ -3,21 +3,32 @@
 A run request names the gateway as each role's ``base_url`` and a lease token as its ``api_key``.
 The gateway (``router/model_gateway.py``) finds the lease by the token's hash and checks the run
 again on every call, so nothing an engine keeps can outlive a pause, a revoked key, a withdrawn
-data-use grant or the end of its stage.
+data-use grant or the end of its stage. A Workspace's lease (``workspace/model_lease.py``) is
+checked against its Workspace and the data it pins instead, and is served by the Workspace's own
+model.
 """
 
-import hashlib
 import json
 import secrets
 from datetime import UTC, datetime, timedelta
+from uuid import UUID
 
 import httpx
-from logos_contract import Models
+from logos_agent import AgentConfig, ConfigError
+from logos_contract import ModelConfig, Models
 from pydantic import SecretStr
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.datasets.governance import versions_allowed
+
+# GATEWAY_PATH and revoke_lease are imported from here by the router and the explorations.
+from management.infra.model_leases import (  # noqa: F401
+    GATEWAY_PATH,
+    gateway_base,
+    revoke_lease,
+    token_hash,
+)
 from management.research.cost_ledger import record_stage_usage
 from management.research.model_profiles import role_config
 from management.research.models import (
@@ -28,8 +39,8 @@ from management.research.models import (
     StageRun,
 )
 from management.research.stage_runs import pause_running_stage_over_budget, recompute_run_tokens
+from management.workspace.models import StudyRecord, Workspace, WorkspaceInput
 
-GATEWAY_PATH = "/model-gateway"
 ROLES = ("stage", "review", "vision")
 #: The role of a researcher's question about the exploration rows. It is served by the stage
 #: model, on the lease of the run's newest stage run, and works after that stage has closed.
@@ -38,15 +49,6 @@ EXPLORE_ROLE = "explore"
 CLOSED_STAGES = frozenset({"ACCEPTED", "FAILED", "STOPPED", "SUPERSEDED"})
 #: The PI calls a model only while its consultation waits for its answer.
 PI_THINKING = frozenset({"queued", "sent"})
-
-
-def token_hash(token: str) -> str:
-    return hashlib.sha256(token.encode()).hexdigest()
-
-
-def gateway_base(settings) -> str:
-    base = (settings.engine_callback_base_url or settings.public_base_url).rstrip("/")
-    return f"{base}{settings.api_prefix}{GATEWAY_PATH}"
 
 
 async def lease_models(db: AsyncSession, settings, stage: StageRun, run, models: Models) -> Models:
@@ -73,12 +75,6 @@ async def lease_exploration(db: AsyncSession, settings, run, stage: StageRun) ->
     )
     await db.flush()
     return token
-
-
-async def revoke_lease(db: AsyncSession, token: str, reason: str) -> None:
-    lease = await db.scalar(select(ModelLease).where(ModelLease.token_sha256 == token_hash(token)))
-    if lease is not None and lease.revoked_at is None:
-        lease.revoked_at, lease.revoked_reason = datetime.now(UTC), reason
 
 
 async def lease_pi_models(db: AsyncSession, settings, consultation, run, models):
@@ -171,9 +167,68 @@ def cancel_calls(app_state, engine_run_id: str | None) -> int:
     return len(tasks)
 
 
+async def _pinned_versions(db: AsyncSession, workspace: Workspace) -> list:
+    """The dataset versions the objects ``workspace`` still pins name (a data handoff names the
+    version it hands on)."""
+    pins = await db.execute(
+        select(WorkspaceInput.object_id, WorkspaceInput.version).where(
+            WorkspaceInput.workspace_id == workspace.id, WorkspaceInput.unpinned_at.is_(None)
+        )
+    )
+    found = []
+    for object_id, version in pins.all():
+        payload = await db.scalar(
+            select(StudyRecord.payload)
+            .where(
+                StudyRecord.study_id == workspace.project_id,
+                StudyRecord.object_id == object_id,
+                StudyRecord.version == version,
+            )
+            .order_by(StudyRecord.created_at.asc(), StudyRecord.seq.asc())
+            .limit(1)
+        )
+        named = ((payload or {}).get("data") or {}).get("dataset_version_id")
+        if not named:
+            continue
+        try:
+            found.append(UUID(str(named)))
+        except ValueError:
+            continue  # names no dataset version
+    return found
+
+
+def _workspace_model() -> ModelConfig:
+    """The model a Workspace's turns use (``AgentConfig.from_env``), as a provider config."""
+    agent = AgentConfig.from_env()
+    return ModelConfig(
+        provider="openai_compatible",
+        base_url=agent.base_url,
+        model=agent.model,
+        api_key=SecretStr(agent.api_key),
+    )
+
+
+async def _admit_workspace(db: AsyncSession, lease: ModelLease) -> ModelConfig:
+    if lease.role != EXPLORE_ROLE:
+        raise LeaseRefused(401, "invalid_api_key", "This model lease is not known")
+    workspace = await db.get(Workspace, lease.workspace_id)
+    if workspace is None or workspace.project_id != lease.project_id:
+        raise LeaseRefused(
+            403, "workspace_closed", "The Workspace of this lease is gone", revoke=True
+        )
+    if not await versions_allowed(db, lease.project_id, await _pinned_versions(db, workspace)):
+        raise LeaseRefused(
+            403, "data_use_denied", "The Workspace's data has no data-use grant in force"
+        )
+    try:
+        return _workspace_model()
+    except ConfigError as exc:
+        raise LeaseRefused(403, "credential_unavailable", "The model key is not available") from exc
+
+
 async def admit_call(db: AsyncSession, app_state, token: str, role: str):
     """The lease, the role's real model config and the key its call is tracked under (the stage's
-    engine run, or the consultation), or ``LeaseRefused``."""
+    engine run, the consultation, or the Workspace's lease), or ``LeaseRefused``."""
     lease = await db.scalar(
         select(ModelLease).where(ModelLease.token_sha256 == token_hash(token)).with_for_update()
     )
@@ -182,6 +237,11 @@ async def admit_call(db: AsyncSession, app_state, token: str, role: str):
         raise LeaseRefused(401, "invalid_api_key", "This model lease is not known")
     if lease.revoked_at is not None or _aware(lease.expires_at) <= now:
         raise LeaseRefused(401, "invalid_api_key", "This model lease has ended")
+    ttl = timedelta(seconds=app_state.settings.model_gateway_lease_ttl_seconds)
+    if lease.workspace_id is not None:
+        config = await _admit_workspace(db, lease)
+        lease.expires_at, lease.last_used_at = now + ttl, now
+        return lease, config, f"workspace:{lease.id}"
     run = await db.get(ResearchRun, lease.research_run_id)
     if lease.consultation_id is not None:
         # The PI also answers on a finished run (the close consultation): its consultation rules.
@@ -212,7 +272,6 @@ async def admit_call(db: AsyncSession, app_state, token: str, role: str):
         config = await role_config(db, app_state.secret_box, profile)
     except Exception as exc:  # noqa: BLE001 - any refusal of the key ends this call closed
         raise LeaseRefused(403, "credential_unavailable", "The model key is not available") from exc
-    ttl = timedelta(seconds=app_state.settings.model_gateway_lease_ttl_seconds)
     lease.expires_at, lease.last_used_at = now + ttl, now
     return lease, config, tracked
 
@@ -224,7 +283,8 @@ async def book_call(db: AsyncSession, lease_id, usage: dict | None):
     if lease is None:
         return None
     if lease.stage_run_id is None:
-        # A PI lease: counted here, charged from the PI's own report of the consultation.
+        # A PI lease: counted here, charged from the PI's own report of the consultation. A
+        # Workspace's lease: counted here, on no run's budget.
         lease = await db.get(ModelLease, lease_id, with_for_update=True, populate_existing=True)
         lease.calls += 1
         if isinstance(usage, dict):
