@@ -237,6 +237,9 @@ async def test_personal_columns_cover_every_package_resource(harness):
         )
         assert uploaded.status_code == 201, uploaded.text
         version_id = uploaded.json()["data"]["id"]
+        detail = await client.get(base + f"/versions/{version_id}")
+        assert detail.status_code == 200
+        assert "Hanoi" not in detail.text
         columns = await client.get(base + "/personal-columns")
         assert "city" in [column["column"] for column in columns.json()["data"]["columns"]]
         changed = await client.put(
