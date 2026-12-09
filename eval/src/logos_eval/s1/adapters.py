@@ -76,22 +76,27 @@ def library(
     }
 
 
+def topic_of(answers: dict[str, Any]) -> tuple[str, str] | None:
+    """(title, design) of the research topic an entry of the key is, if it is one."""
+    return (answers["title"], answers["design"]) if "title" in answers else None
+
+
 def logos(
     dataset_paths: dict[str, Path], answers: dict[str, Any], connection: dict[str, str]
 ) -> dict[str, Any]:
-    return api.run_dataset(dataset_paths, connection)
+    return api.run_dataset(dataset_paths, connection, topic=topic_of(answers))
 
 
 def logos_checks(
     dataset_paths: dict[str, Path], answers: dict[str, Any], connection: dict[str, str]
 ) -> dict[str, Any]:
-    return api.run_dataset(dataset_paths, connection, turn=False)
+    return api.run_dataset(dataset_paths, connection, turn=False, topic=topic_of(answers))
 
 
 def plain_agent(
     dataset_paths: dict[str, Path], answers: dict[str, Any], connection: dict[str, str]
 ) -> dict[str, Any]:
-    return plain.run_dataset(dataset_paths)
+    return plain.run_dataset(dataset_paths, topic=topic_of(answers))
 
 
 ADAPTERS: dict[str, Adapter] = {

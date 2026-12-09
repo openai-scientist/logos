@@ -9,7 +9,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from logos_eval.s1 import api, clean, key, mapping, person, plain, planted, tables
+from logos_eval.s1 import api, clean, fetch, key, mapping, person, plain, planted, tables
 from logos_eval.s1.adapters import fake
 from logos_eval.s1.run import render, run_system
 from logos_eval.s1.score import score
@@ -196,3 +196,24 @@ def test_what_a_system_gets_of_a_planted_table_names_no_error(tmp_path):
         # one-word names ("unit", "skipped") are English words a task may use
         assert [w for w in words if "_" in w and w in text] == [], name
         assert "benchmark" not in text and "planted" not in text and "synthetic" not in text, name
+
+
+def test_what_a_system_is_told_of_each_of_the_60_topics_names_no_answer():
+    answers, _ = key.load_answers(key.P60_DIR, key.P60_ANSWERS)
+    words = {*mapping.VOCABULARY, *(w for r in mapping.P60_RULES for w in (r.item, *r.kinds))}
+    assert len(answers["datasets"]) == 60
+    written = {**fetch.WRITTEN, **fetch.POINTS}
+    for topic, entry in answers["datasets"].items():
+        file = f"{entry['data']}.csv"
+        told = (entry["title"], entry["design"])
+        document = written.get(entry["data"], "")
+        asked = api.request_text([file], file, f"{entry['data']}.names", document, told)
+        files = {file: Path(file)}
+        other = plain.task_text(f"p60_{entry['data']}", files, {}, told)
+        # both are told the same topic
+        assert all(part in asked and part in other for part in told), topic
+        text = "\n".join([plain.instructions(), asked, other]).lower()
+        # one-word names ("unit", "skipped") are English words a task may use
+        assert [w for w in words if "_" in w and w in text] == [], topic
+        claims = [i["claim"].lower() for i in entry["items"]]
+        assert [c for c in claims if c in text] == [], topic
