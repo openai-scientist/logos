@@ -9,24 +9,65 @@ from typing import Any, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, Request
+from logos_dataset.handoff import PHASES
 from pydantic import BaseModel, Field
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.access.service import ensure_writable_project, require_project_access
 from management.core.errors import APIError
 from management.core.responses import ApiResponse, ok
 from management.core.sessions import Principal, require_active_csrf, require_active_principal
+from management.datasets.models import Dataset
 from management.db.session import get_db
 from management.workspace import runs
-from management.workspace.models import Workspace
+from management.workspace.data import lifecycle
+from management.workspace.data.lifecycle_routes import open_version
+from management.workspace.data.routes import submit_checks
+from management.workspace.models import AgentSession, StudyRecord, Workspace
 from management.workspace.record import study_writes
+from management.workspace.turns import ensure_turn_allowed, make_runtime, set_running, turns_of
 
 router = APIRouter(tags=["workspace runs"])
 
 
+#: The phases a data Workspace's work goes through, in order (``until`` names one).
+PHASE_KEYS = tuple(key for key, _ in PHASES)
+
+
+class RunInput(BaseModel):
+    dataset_version_id: UUID = Field(description="An `intake` or `published` version.")
+    role: Literal["primary"] = Field(
+        default="primary", description="`primary`: the table the research line studies."
+    )
+
+
 class RunStart(BaseModel):
+    """What a Run is started for. ``title`` and ``purpose`` alone open a Run of any Workspace.
+    A data Workspace also takes the data it works on and how far the core goes: the researcher
+    chooses, the Platform works."""
+
     title: str = Field(min_length=1, max_length=120)
-    purpose: str | None = Field(default=None, max_length=2000)
+    purpose: str | None = Field(
+        default=None, max_length=2000, description="Why this Run, in the researcher's words."
+    )
+    inputs: list[RunInput] = Field(
+        default_factory=list, max_length=20,
+        description="The dataset versions it works on. Opens a Workspace not yet opened on the "
+        "`primary` one; an opened Workspace takes only the version it was opened on.",
+    )  # fmt: skip
+    aim: Literal["explore", "predict_or_test", "describe", "prepare_for_others"] | None = Field(
+        default=None, description="How the data will be used; needed to open the Workspace."
+    )
+    outcome: str | None = Field(default=None, max_length=200)
+    until: str | None = Field(
+        default=None,
+        description="The phase the work stops after (`intake` … `handoff`): the agent works "
+        "the phases up to it, asking the researcher on cards. None: no agent turn.",
+    )
+    mode: Literal["guided", "together", "auto"] | None = Field(
+        default=None, description="The agent session's mode; the latest session's by default."
+    )
 
 
 class RunFinish(BaseModel):
@@ -77,17 +118,165 @@ async def start_run(
     principal: Principal = Depends(require_active_csrf),
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[dict[str, Any]]:
-    """Refused (409 ``RUN_OPEN``) while another Run of the Workspace is open."""
+    """Refused (409 ``RUN_OPEN``) while another Run of the Workspace is open. For a data
+    Workspace, in this order: the Run opens naming the chosen versions; the Workspace opens on
+    the `primary` one if it was not opened; the check suite is queued if it never ran; with
+    ``until``, the agent starts a turn on the phases up to it (it reads the work of each phase
+    the code lists and asks the researcher on cards). If a step fails after the Run opened, the
+    Run ends `failed` with the reason. ``work`` in the answer: what was started."""
+    app_state = request.app.state
     await _contributes(db, principal, project_id)
-    await _workspace(db, project_id, workspace_id)
-    async with study_writes(request.app.state, workspace_id) as writes:
-        workspace = await _workspace(writes, project_id, workspace_id)
+    workspace = await _workspace(db, project_id, workspace_id)
+    primary = _primary(workspace, body)
+    opened = await lifecycle.opening(db, workspace)
+    if primary is not None and opened is not None:
+        if primary.dataset_version_id != opened.opened_from_version_id:
+            raise APIError(
+                409, "INPUT_NOT_IN_WORKSPACE",
+                "This research line studies the version it was opened on; other data is another "
+                "Workspace",
+            )  # fmt: skip
+    if opened is None and primary is not None and body.aim is None:
+        raise APIError(422, "AIM_REQUIRED", "Say how the data will be used to open the Workspace")
+    if opened is None and primary is None and body.until:
+        raise APIError(422, "INPUT_REQUIRED", "Choose the data the Workspace opens on")
+    if body.until:
+        await ensure_turn_allowed(app_state, db, project_id)
+    chosen = None
+    if primary is not None and opened is None:
+        described = await runs.describe_version(db, primary.dataset_version_id, primary.role)
+        if described is None or not await _in_project(db, project_id, described):
+            raise APIError(404, "NOT_FOUND", "Dataset version was not found")
+        if described["kind"] not in lifecycle.OPENABLE:
+            raise APIError(409, "VERSION_NOT_OPENABLE", "Open an intake or a published version")
+        chosen = [described]
+    plan = {k: v for k, v in (("until", body.until), ("aim", body.aim),
+                              ("outcome", body.outcome), ("mode", body.mode)) if v}  # fmt: skip
+    await db.commit()
+    async with study_writes(app_state, workspace_id) as writes:
+        held = await _workspace(writes, project_id, workspace_id)
         made = await runs.start_run(
-            writes, request.app.state, workspace, actor_user_id=principal.user.id,
-            title=body.title, purpose=body.purpose,
+            writes, app_state, held, actor_user_id=principal.user.id, title=body.title,
+            purpose=body.purpose, datasets=chosen, plan=plan or None,
         )  # fmt: skip
-        item = made.item()
-    return ok(item, "Run started")
+    work: dict[str, Any] = {"opened": False, "checks_job_id": None, "session_id": None,
+                            "turn_id": None}  # fmt: skip
+    session = None
+    try:
+        if workspace.kind == "data" and (primary is not None or body.until):
+            if opened is None:
+                revision, _, _ = await open_version(
+                    app_state, db, principal, workspace, primary.dataset_version_id, body.aim,
+                    body.outcome,
+                )  # fmt: skip
+                work["opened"] = True
+            else:
+                revision = opened
+            if not await _checked(db, workspace.id):
+                work["checks_job_id"] = await submit_checks(
+                    app_state, db, principal, workspace, revision.opened_from_version_id
+                )
+        if body.until:
+            session = await _session_for(db, workspace, principal, body.mode)
+            runtime = await make_runtime(app_state, workspace, session, principal.user.id)
+            session = await set_running(app_state, workspace.id, session.id, waiting=False)
+            turns_of(app_state).start(
+                app_state, session.id, runtime, workspace.id,
+                text=_turn_text(made, body), turn_id=session.turn_id,
+            )  # fmt: skip
+            work["session_id"], work["turn_id"] = str(session.id), session.turn_id
+    except BaseException as error:
+        await _fail(app_state, workspace.id, made.id, session, principal, error)
+        raise
+    return ok({**made.item(), "work": work}, "Run started")
+
+
+def _primary(workspace: Workspace, body: RunStart) -> RunInput | None:
+    """The `primary` input, checked: inputs, an aim and phases belong to a data Workspace (the
+    others read what a link hands on), and a Run has one table it studies."""
+    if (body.inputs or body.aim or body.until) and workspace.kind != "data":
+        raise APIError(
+            422, "NOT_A_DATA_WORKSPACE",
+            "Data, an aim and phases are chosen in a data Workspace; this one reads what an "
+            "approved link hands on",
+        )  # fmt: skip
+    if body.until is not None and body.until not in PHASE_KEYS:
+        raise APIError(422, "UNKNOWN_PHASE", f"A phase is one of: {', '.join(PHASE_KEYS)}")
+    primaries = [i for i in body.inputs if i.role == "primary"]
+    if body.inputs and len(primaries) != 1:
+        raise APIError(422, "ONE_PRIMARY", "A Run studies one primary table")
+    return primaries[0] if primaries else None
+
+
+async def _in_project(db: AsyncSession, project_id: UUID, described: dict[str, Any]) -> bool:
+    dataset = await db.get(Dataset, UUID(described["dataset_id"]))
+    return dataset is not None and dataset.project_id == project_id
+
+
+async def _checked(db: AsyncSession, workspace_id: UUID) -> bool:
+    """Whether the check suite was queued in the Workspace already (it reads the opened version
+    once; a later Run works on what it found)."""
+    rows = await db.scalars(
+        select(StudyRecord.payload).where(
+            StudyRecord.workspace_id == workspace_id, StudyRecord.kind == "job.queued"
+        )
+    )
+    return any((p or {}).get("job") == "checks" for p in rows)
+
+
+async def _session_for(
+    db: AsyncSession, workspace: Workspace, principal: Principal, mode: str | None
+) -> AgentSession:
+    """The Workspace's latest assistant session, when it is idle and of ``mode``; else a new
+    one (of ``mode``, or the latest session's, or `together`)."""
+    latest = await db.scalar(
+        select(AgentSession)
+        .where(AgentSession.workspace_id == workspace.id, AgentSession.role == "assistant")
+        .order_by(AgentSession.created_at.desc())
+        .limit(1)
+    )
+    if latest is not None and latest.status == "idle" and mode in (None, latest.mode):
+        return latest
+    row = AgentSession(
+        workspace_id=workspace.id,
+        mode=mode or (latest.mode if latest is not None else "together"),
+        role="assistant",
+        status="idle",
+        created_by=principal.user.id,
+    )
+    db.add(row)
+    await db.commit()
+    return row
+
+
+def _turn_text(run: runs.Run, body: RunStart) -> str:
+    """What the agent is asked, written by code from the researcher's choice (in English, as
+    every exchange with an agent)."""
+    text = (
+        f'Run #{run.number:03d} "{body.title}" starts. Work from the current phase up to the '
+        f'phase "{body.until}", as the Run\'s instructions say.'
+    )
+    if body.purpose:
+        text += f" The researcher's purpose for it: {body.purpose}"
+    return text
+
+
+async def _fail(app_state, workspace_id: UUID, run_id: str, session, principal, error) -> None:
+    """A Run that could not start its work ends `failed` with the reason, and its session goes
+    back to idle: nothing is left open with no work in it."""
+    code = getattr(error, "code", None) or type(error).__name__
+    message = getattr(error, "message", None) or ""
+    async with study_writes(app_state, workspace_id) as writes:
+        if session is not None:
+            row = await writes.get(AgentSession, session.id)
+            if row is not None and row.status == "running":
+                row.status = "idle"
+    async with study_writes(app_state, workspace_id) as writes:
+        held = await writes.get(Workspace, workspace_id)
+        await runs.finish_run(
+            writes, held, run_id, status="failed",
+            reason=f"{code}: {message}".strip(": ")[:2000], actor_user_id=principal.user.id,
+        )  # fmt: skip
 
 
 @router.post(

@@ -133,6 +133,7 @@ class Run:
             # a data Workspace opened during the Run is known from the Run's end
             "datasets": started.get("datasets") or ended.get("datasets") or [],
             "datasets_at_end": ended.get("datasets"),
+            "plan": started.get("plan"),
             "lineage": started.get("lineage", {}),
             "conditions": started.get("conditions", []),
             "environment": started.get("environment", {}),
@@ -349,9 +350,14 @@ async def start_run(
     trigger: str = "user",
     lineage: dict[str, Any] | None = None,
     conditions: list[str] | None = None,
+    datasets: list[dict[str, Any]] | None = None,
+    plan: dict[str, Any] | None = None,
 ) -> Run:
     """Open the next Run of ``workspace``, in ``db``'s transaction (under the Workspace's write
-    lock). Refused while another Run is open: a Workspace's Runs follow one another."""
+    lock). Refused while another Run is open: a Workspace's Runs follow one another.
+    ``datasets``: the versions the researcher chose for it (the Run then names those, before the
+    Workspace is opened on them); ``plan``: what the researcher asked of it (``until``, the
+    phase the work stops after, the aim and the outcome)."""
     if trigger not in TRIGGERS:
         raise ValueError(f"no trigger {trigger}")
     # the Workspace's row, locked before the check: two processes never open two Runs at once
@@ -372,10 +378,11 @@ async def start_run(
         "purpose": purpose,
         "trigger": trigger,
         "inputs": inputs,
-        "datasets": await datasets_of(db, workspace, inputs),
+        "datasets": datasets if datasets is not None else await datasets_of(db, workspace, inputs),
         "lineage": {**(lineage or {}), "from_runs": sources},
         "conditions": list(dict.fromkeys(conditions or [])),
         "environment": environment_of(app_state),
+        **({"plan": plan} if plan else {}),
     }
     run_id = str(uuid4())
     row = await append_record(
@@ -437,7 +444,16 @@ def instructions_for(run: Run | None) -> str | None:
             "you cannot keep you say to the researcher, never work around:\n"
             + "\n".join(f"- {c}" for c in conditions)
         )
-    return "\n\n".join(lines) if link or conditions else None
+    until = (run.data.get("plan") or {}).get("until")
+    if until:
+        lines.append(
+            f'The researcher started this Run to work up to the phase "{until}". Go phase by '
+            "phase from the current one, through the work each phase lists; every change of "
+            "phase is still proposed for the researcher's approval, and every decision that is "
+            f'theirs is asked on a card. Once the phase "{until}" is done, do not propose the '
+            "next one: say what was done and what is left, and end the turn."
+        )
+    return "\n\n".join(lines) if link or conditions or until else None
 
 
 # ---- what a Run made and cost ------------------------------------------------------------------

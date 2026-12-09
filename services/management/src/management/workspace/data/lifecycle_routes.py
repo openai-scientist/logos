@@ -257,6 +257,57 @@ async def _changed(
         return _revision_item(made, await _outcomes(reads, made))
 
 
+async def open_version(
+    app_state,
+    db: AsyncSession,
+    principal: Principal,
+    workspace: Workspace,
+    version_id: UUID,
+    purpose: str,
+    outcome: str | None,
+) -> tuple[lifecycle.Revision, list[str], list[dict]]:
+    """Open ``workspace`` on a version of its project: revision 1 of its ``recipe`` object, with
+    its outcomes and the warnings the version carries. Refused for a raw file (409
+    ``VERSION_NOT_OPENABLE``) and for a Workspace already opened (409
+    ``WORKSPACE_ALREADY_OPENED``). Commits ``db``'s reads before writing."""
+    version = await _project_version(db, workspace.project_id, version_id)
+    if version.kind not in lifecycle.OPENABLE:
+        raise APIError(
+            409,
+            "VERSION_NOT_OPENABLE",
+            "A raw file is not opened directly: open its intake, or a published version.",
+        )
+    if await lifecycle.recipe_id(db, workspace.id) is not None:
+        raise APIError(409, "WORKSPACE_ALREADY_OPENED", "This Workspace is already open")
+    warnings = lifecycle.warnings_for(version, await lifecycle.replacement(db, version))
+    outcomes = await lifecycle.outcomes(db, workspace.id, version.id, outcome)
+    output = await lifecycle.revision_output(app_state, db, version.id, [], outcomes)
+    await db.commit()
+    async with study_writes(app_state, workspace.id) as writes:
+        held = await writes.get(Workspace, workspace.id)
+        if await lifecycle.recipe_id(writes, held.id) is not None:
+            raise APIError(409, "WORKSPACE_ALREADY_OPENED", "This Workspace is already open")
+        first = lifecycle.Revision(
+            object_id="",
+            workspace_id=held.id,
+            number=1,
+            opened_from_version_id=version.id,
+            purpose=purpose,
+            outcome=outcome,
+            steps=[],
+            output_sha256=output,
+        )
+        made = await lifecycle.commit_revision(
+            writes,
+            held,
+            None,
+            first,
+            _user(principal),
+            f"mở từ {version.kind} v{version.version_number}, mục đích {purpose}",
+        )
+    return made, outcomes, warnings
+
+
 @router.post(
     "/workspaces/{workspace_id}/data/open",
     status_code=201,
@@ -277,41 +328,9 @@ async def open_workspace(
     warning. Commits revision 1 of the Workspace's `recipe` object, with no step. A Workspace is
     opened once; another line of work on the same version is another Workspace."""
     workspace = await _data_workspace(db, principal, project_id, workspace_id, write=True)
-    version = await _project_version(db, project_id, body.version_id)
-    if version.kind not in lifecycle.OPENABLE:
-        raise APIError(
-            409,
-            "VERSION_NOT_OPENABLE",
-            "A raw file is not opened directly: open its intake, or a published version.",
-        )
-    if await lifecycle.recipe_id(db, workspace.id) is not None:
-        raise APIError(409, "WORKSPACE_ALREADY_OPENED", "This Workspace is already open")
-    warnings = lifecycle.warnings_for(version, await lifecycle.replacement(db, version))
-    outcomes = await lifecycle.outcomes(db, workspace.id, version.id, body.outcome)
-    output = await lifecycle.revision_output(request.app.state, db, version.id, [], outcomes)
-    await db.commit()
-    async with study_writes(request.app.state, workspace.id) as writes:
-        workspace = await writes.get(Workspace, workspace.id)
-        if await lifecycle.recipe_id(writes, workspace.id) is not None:
-            raise APIError(409, "WORKSPACE_ALREADY_OPENED", "This Workspace is already open")
-        first = lifecycle.Revision(
-            object_id="",
-            workspace_id=workspace.id,
-            number=1,
-            opened_from_version_id=version.id,
-            purpose=body.purpose,
-            outcome=body.outcome,
-            steps=[],
-            output_sha256=output,
-        )
-        made = await lifecycle.commit_revision(
-            writes,
-            workspace,
-            None,
-            first,
-            _user(principal),
-            f"mở từ {version.kind} v{version.version_number}, mục đích {body.purpose}",
-        )
+    made, outcomes, warnings = await open_version(
+        request.app.state, db, principal, workspace, body.version_id, body.purpose, body.outcome
+    )
     return ok(
         OpenedWorkspace(
             revision=_revision_item(made, outcomes),

@@ -5,7 +5,7 @@ import asyncio
 import json
 import logging
 from typing import Any, Literal
-from uuid import UUID, uuid4
+from uuid import UUID
 
 from agents import RunState
 from fastapi import APIRouter, Depends, Query, Request
@@ -45,7 +45,7 @@ from management.workspace.record import (
     study_writes,
 )
 from management.workspace.runs_routes import router as runs_router
-from management.workspace.turns import ensure_turn_allowed, make_runtime, turns_of
+from management.workspace.turns import ensure_turn_allowed, make_runtime, set_running, turns_of
 
 logger = logging.getLogger("management.workspace")
 
@@ -236,30 +236,6 @@ async def _session(db: AsyncSession, workspace: Workspace, session_id: UUID) -> 
     row = await db.get(AgentSession, session_id)
     if row is None or row.workspace_id != workspace.id:
         raise APIError(404, "NOT_FOUND", "Session was not found")
-    return row
-
-
-async def _set_running(
-    app_state, workspace_id: UUID, session_id: UUID, *, waiting: bool
-) -> AgentSession:
-    """Check the session's status and set it ``running`` in one transaction, its row locked (and
-    the Study Record's lock held in this process): of two requests at once, one goes on and the
-    other is refused. ``waiting``: the session must wait for a decision, else be idle."""
-    async with study_writes(app_state, workspace_id) as writes:
-        row = await writes.scalar(
-            select(AgentSession).where(AgentSession.id == session_id).with_for_update()
-        )
-        busy = turns_of(app_state).busy(session_id)
-        if waiting:
-            if row.status != "waiting_approval" or row.run_state is None or busy:
-                raise APIError(
-                    409, "NOTHING_WAITING", "No call of this session waits for a decision"
-                )
-        elif row.status != "idle" or busy:
-            raise APIError(409, "SESSION_BUSY", f"The session is {row.status}")
-        else:
-            row.turn_id = str(uuid4())
-        row.status = "running"
     return row
 
 
@@ -457,7 +433,7 @@ async def send_turn(
     session = await _session(db, workspace, session_id)
     await ensure_turn_allowed(request.app.state, db, project_id)
     runtime = await make_runtime(request.app.state, workspace, session, principal.user.id)
-    session = await _set_running(request.app.state, workspace_id, session.id, waiting=False)
+    session = await set_running(request.app.state, workspace_id, session.id, waiting=False)
     # no work goes outside a Run: the first turn with none open opens one; a Run that cannot
     # open gives the session back, so it is never left running with no turn
     try:
@@ -547,7 +523,7 @@ async def decide_approvals(
     await ensure_turn_allowed(request.app.state, db, project_id)
     runtime = await make_runtime(request.app.state, workspace, session, principal.user.id)
     await _check_answers(runtime, session.run_state, decisions["answers"])
-    session = await _set_running(request.app.state, workspace_id, session.id, waiting=True)
+    session = await set_running(request.app.state, workspace_id, session.id, waiting=True)
     turns_of(request.app.state).start(
         request.app.state,
         session.id,
