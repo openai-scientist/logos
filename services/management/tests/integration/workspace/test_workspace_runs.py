@@ -54,10 +54,16 @@ async def test_a_workspace_keeps_its_runs_one_after_another_and_never_rewrites_o
     harness: Harness,
 ):
     async with harness.client() as client:
-        s, ws, base, _ = await _two_outcome_workspace(harness, client, "explore")
+        s, ws, base, opened_from = await _two_outcome_workspace(harness, client, "explore")
         assert (await client.get(_runs_base(s, ws))).json()["data"] == []
         first = await _start(client, s, ws, purpose="đọc dữ liệu")
         assert (first["number"], first["status"], first["trigger"]) == (1, "running", "user")
+        # the Run names the data it reads: the version opened, its hashes, the revision
+        (primary,) = first["datasets"]
+        assert (primary["version_id"], primary["kind"], primary["role"]) == (
+            opened_from, "intake", "primary")  # fmt: skip
+        assert primary["sha256"] and primary["output_sha256"] and primary["dataset_name"]
+        assert primary["revision"]["number"] == 1
         env = first["environment"]
         assert env["models"]["source"].startswith("app.state.workspace_models")
         assert env["packages"]["logos-dataset"] and env["suite_version"]
@@ -73,6 +79,11 @@ async def test_a_workspace_keeps_its_runs_one_after_another_and_never_rewrites_o
         assert ended["status"] == "completed" and ended["finished_by"]
         outputs = ended["outputs"]
         assert outputs["published_versions"] == [published.json()["data"]["id"]]
+        (made,) = outputs["published_datasets"]
+        assert (made["version_id"], made["kind"], made["number"]) == (
+            published.json()["data"]["id"], "published", 1)  # fmt: skip
+        assert made["output_sha256"] and made["dataset_id"] == primary["dataset_id"]
+        assert ended["datasets_at_end"][0]["version_id"] == opened_from
         assert any(o["kind"] == "data.handoff" for o in outputs["objects"])
         assert ended["metrics"]["records"] > 0 and ended["metrics"]["wall_seconds"] >= 0
         twice = await _finish(client, s, ws, first["id"])
@@ -215,6 +226,10 @@ async def test_a_link_is_asked_decided_by_the_manager_revised_approved_and_accep
                                                             handoff["version"])  # fmt: skip
         assert pinned["source_run"]["number"] == 1
         assert target_run["lineage"]["from_runs"][0]["run_id"] == run["id"]
+        # the question Workspace's Run names the dataset version the handoff hands on
+        (linked,) = target_run["datasets"]
+        assert (linked["kind"], linked["role"], linked["via"]["object_id"]) == (
+            "published", "linked", handoff["object_id"])  # fmt: skip
         history = (await client.get(f"{projects}/links/{link['id']}")).json()["data"]
         assert [v["status"] for v in history["versions"]] == [
             "submitted", "changes_requested", "submitted", "approved", "accepted"]  # fmt: skip
