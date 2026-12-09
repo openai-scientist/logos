@@ -173,7 +173,16 @@ def _schema(declaration: dict, summary: CsvSummary | None) -> dict | None:
             result[key] = source[key]
     relations = result.get("foreignKeys", [])
     if not isinstance(relations, list) or any(
-        not isinstance(relation, dict) or not isinstance(relation.get("reference"), dict)
+        not isinstance(relation, dict)
+        or not isinstance(relation.get("reference"), dict)
+        or not isinstance(relation["reference"].get("resource", ""), str)
+        or not (
+            isinstance(relation.get("fields"), str)
+            or (
+                isinstance(relation.get("fields"), list)
+                and all(isinstance(field, str) for field in relation["fields"])
+            )
+        )
         for relation in relations
     ):
         raise APIError(422, "INVALID_DATASET", "The resource foreign keys are invalid")
@@ -358,7 +367,10 @@ async def upload_package(
         declared_schema = item.declaration.get("schema")
         if not isinstance(declared_schema, dict):
             continue
-        for relation in declared_schema.get("foreignKeys", []):
+        relations = declared_schema.get("foreignKeys", [])
+        if not isinstance(relations, list):
+            raise APIError(422, "INVALID_DATASET", "The resource foreign keys are invalid")
+        for relation in relations:
             if not isinstance(relation, dict) or not isinstance(relation.get("reference"), dict):
                 continue
             reference = relation["reference"]
@@ -384,8 +396,8 @@ async def upload_package(
     resources = []
     for position, item in enumerate(files):
         ext = extension_of(item.path)
-        if len(ext) > 32:
-            raise APIError(422, "INVALID_DATASET", "Resource file extension is too long")
+        if len(ext) > 32 or (ext and not re.fullmatch(r"\.[a-z0-9]+", ext)):
+            raise APIError(422, "INVALID_DATASET", "Resource file extension is invalid")
         role = item.declaration.get("logos:role", "primary" if item is primary else "aside")
         if role not in ("primary", "stack", "lookup", "aside") or (
             role != "aside" and not item.summary
