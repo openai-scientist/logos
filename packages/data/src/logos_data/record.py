@@ -89,23 +89,53 @@ class JsonlRecord:
 
 
 class MemoryRecord:
+    """The record in memory: each line as written, and the object it holds, parsed once (a line
+    is never rewritten, so neither is its object). ``lines`` may be given whole; its objects are
+    then parsed again, once, on the next read."""
+
     def __init__(self) -> None:
-        self.lines: list[str] = []
+        self._lines: list[str] = []
+        self._items: list[Stored] = []  # the objects of ``_lines[: len(_items)]``
         self.raws: dict[str, bytes] = {}
         self.tier1: dict[str, bytes] = {}
 
+    @property
+    def lines(self) -> list[str]:
+        return self._lines
+
+    @lines.setter
+    def lines(self, lines: list[str]) -> None:
+        self._lines = lines
+        self._items = []
+
     def append(self, item: Stored) -> Stored:
-        self.lines.append(_line(item))
+        line = _line(item)
+        self._parse()
+        self._lines.append(line)
+        self._items.append(_parsed(line, None))  # type: ignore[arg-type]
         return item
 
+    def extend(self, lines: list[str]) -> None:
+        """Lines written elsewhere, after the ones held."""
+        self._parse()
+        for line in lines:
+            self._lines.append(line)
+            self._items.append(_parsed(line, None))  # type: ignore[arg-type]
+
+    def _parse(self) -> list[Stored]:
+        """Every object, parsing only the lines not parsed yet."""
+        held = len(self._items)
+        if held < len(self._lines):
+            self._items.extend(_parsed(line, None) for line in self._lines[held:])  # type: ignore[misc]
+        return self._items
+
     def items(self, kind: type[Stored] | None = None) -> Iterator[Stored]:
-        for line in list(self.lines):
-            item = _parsed(line, kind)
-            if item is not None:
+        for item in list(self._parse()):
+            if kind is None or type(item) is kind:
                 yield item
 
     def count(self, kind: type[Stored]) -> int:
-        return sum(1 for _ in self.items(kind))
+        return sum(1 for item in self._parse() if type(item) is kind)
 
     def keep_raw(self, sha256: str, path: Path) -> None:
         self.raws.setdefault(sha256, path.read_bytes())

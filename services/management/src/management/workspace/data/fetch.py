@@ -25,7 +25,7 @@ from urllib.parse import urlencode, urljoin, urlsplit
 
 import httpx
 from logos_contract import IMPORT_HOSTS
-from logos_data.layers import DATA_SUFFIXES
+from logos_dataset.layers import DATA_SUFFIXES
 from ucimlrepo.fetch import API_BASE_URL as UCI_DATASET_URL
 from ucimlrepo.fetch import API_LIST_URL as UCI_LIST_URL
 

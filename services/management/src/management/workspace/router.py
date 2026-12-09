@@ -26,10 +26,11 @@ from management.core.sessions import (
     require_origin,
 )
 from management.db.session import get_db
-from management.workspace import objects
+from management.workspace import objects, runs
 from management.workspace.data.lifecycle_routes import router as lifecycle_router
 from management.workspace.data.routes import router as data_router
 from management.workspace.data.threads_routes import router as threads_router
+from management.workspace.links_routes import router as links_router
 from management.workspace.models import (
     AgentSession,
     StudyRecord,
@@ -44,6 +45,7 @@ from management.workspace.record import (
     study_reads,
     study_writes,
 )
+from management.workspace.runs_routes import router as runs_router
 from management.workspace.turns import ensure_turn_allowed, make_runtime, turns_of
 
 logger = logging.getLogger("management.workspace")
@@ -52,6 +54,8 @@ router = APIRouter(prefix="/projects", tags=["workspaces"])
 router.include_router(data_router)
 router.include_router(threads_router)
 router.include_router(lifecycle_router)
+router.include_router(runs_router)
+router.include_router(links_router)
 
 KEEP_ALIVE_SECONDS = 15
 STREAM_PAGE = 500
@@ -472,6 +476,19 @@ async def send_turn(
     await ensure_turn_allowed(request.app.state, db, project_id)
     runtime = await make_runtime(request.app.state, workspace, session, principal.user.id)
     session = await _set_running(request.app.state, workspace_id, session.id, waiting=False)
+    # no work goes outside a Run: the first turn with none open opens one; a Run that cannot
+    # open gives the session back, so it is never left running with no turn
+    try:
+        async with study_writes(request.app.state, workspace_id) as writes:
+            await runs.ensure_open(
+                writes, request.app.state, await writes.get(Workspace, workspace_id),
+                actor_user_id=principal.user.id, title=body.text,
+            )  # fmt: skip
+    except BaseException:
+        async with study_writes(request.app.state, workspace_id) as writes:
+            row = await writes.get(AgentSession, session.id)
+            row.status = "idle"
+        raise
     turns_of(request.app.state).start(
         request.app.state,
         session.id,

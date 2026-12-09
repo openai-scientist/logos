@@ -8,8 +8,6 @@ from typing import Any
 from uuid import UUID
 
 from fastapi.concurrency import run_in_threadpool
-from logos_data import cards, explain, handoff, notebook, review_pack
-from logos_data.cleaning import Cleaning, current
 from logos_data.objects import (
     ColumnMeaning,
     Constraint,
@@ -22,8 +20,10 @@ from logos_data.objects import (
     TimingAnswer,
 )
 from logos_data.params import Params
-from logos_data.rebuild import table_from_bytes
-from logos_data.steps import StepRefused, apply_recipe, apply_step
+from logos_dataset import cards, explain, handoff, notebook, review_pack
+from logos_dataset.cleaning import Cleaning, current
+from logos_dataset.rebuild import table_from_bytes
+from logos_dataset.steps import StepRefused, apply_recipe, apply_step
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -130,7 +130,7 @@ def forbidden_constraints(items: list[Stored]) -> list[Constraint]:
     ]
 
 
-def _measure(before, entry: dict, outcome: str | None, p: Params):
+def _measure(before, entry: dict, outcome: list[str], p: Params):
     """The measured effect of one step on ``before``, or why it cannot be measured."""
     try:
         after = apply_step(before, entry, outcome)
@@ -170,13 +170,13 @@ def core_cards(record, removed: list[dict[str, Any]] | None = None) -> dict[str,
     proposals = []
     for step, entry in zip(steps, described, strict=True):
         recipe = work.recipe_before(step)
-        before = work.exploration(apply_recipe(work.frame, recipe, work.outcome))
-        impact, why_not = _measure(before, entry, work.outcome, work.p)
+        before = work.exploration(apply_recipe(work.frame, recipe, work.protected))
+        impact, why_not = _measure(before, entry, work.protected, work.p)
         proposals.append(
             cards.proposal_card(
                 entry,
                 source="working_revision",
-                outcome=work.outcome,
+                outcome=work.protected,
                 findings=[findings[i] for i in step.findings if i in findings],
                 others=[*described, *(removed or [])],
                 forbidden=forbidden,
@@ -337,8 +337,9 @@ async def study(
                 _version_ref(version),
             )
         )
+    outcomes = lifecycle.outcomes_of(items, revision.opened_from_version_id, revision.outcome)
     output = revision.output_sha256 or await lifecycle.revision_output(
-        app_state, db, revision.opened_from_version_id, revision.steps, revision.outcome
+        app_state, db, revision.opened_from_version_id, revision.steps, outcomes
     )
     if output is None:
         raise _unreadable(ParentUnreadable("parent_unreadable", "the parent cannot be read"))
@@ -361,6 +362,7 @@ async def study(
         origin=await _origin(db, raw, rows),
         row=_row_meaning(items, workspace.id),
         outcome=revision.outcome,
+        outcomes=outcomes,
         stages=stages,
         published=bool(published),
         folds=_folds(items, workspace.id, revision.steps),

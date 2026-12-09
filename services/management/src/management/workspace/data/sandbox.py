@@ -1,6 +1,6 @@
 """The data agent's sandbox: the SDK's ``SandboxAgent`` on Docker with the network off.
 
-The sandbox starts with ``features.csv``: the latest data version's readable table without the
+The sandbox starts with ``features.parquet``: the latest data version's readable table without the
 outcome column, so code there cannot read the outcome. ``data_load_outcome`` (``reads_outcome``:
 the runtime refuses it before the seal) adds ``exploration.csv``, the exploration rows with the
 outcome, read through the core's ``SealGate``, which records one ``Look``.
@@ -27,7 +27,11 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import logging
 import os
+import tempfile
+import threading
+import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -47,20 +51,23 @@ from logos_agent import (
     tool,
 )
 from logos_agent import shell as shell_capability
-from logos_data.cleaning import CleaningError
 from logos_data.objects import DatasetVersion, Run
 from logos_data.params import Params
-from logos_data.runs import add_run
-from logos_data.seal import SealGate
+from logos_dataset.cleaning import CleaningError
+from logos_dataset.facts import FACTS
+from logos_dataset.rebuild import table_bytes
+from logos_dataset.runs import add_run
+from logos_dataset.seal import SealGate
 
 from management.workspace import objects
 from management.workspace.data import service
 from management.workspace.data.jobs import KNOWN, jobs_of
 from management.workspace.data.store import Actor, WorkspaceRecord, object_id
 
+logger = logging.getLogger(__name__)
 IMAGE_ENV = "LOGOS_DATA_SANDBOX_IMAGE"
 DEFAULT_IMAGE = "logos-data-sandbox:latest"
-FEATURES = "features.csv"
+FEATURES = "features.parquet"
 EXPLORATION = "exploration.csv"
 UNAVAILABLE = "sandbox_unavailable"
 NO_CODE = "no_code_investigation"
@@ -73,7 +80,7 @@ UNDECLARED = (
 RUN_LOOK = "agent_run"
 INSTRUCTIONS = (
     "Your evidence is code you write. Run python3 with pandas, scikit-learn, scipy, statsmodels, "
-    "ruptures or cleanlab through exec_command, in /workspace. features.csv holds the table "
+    "ruptures or cleanlab through exec_command, in /workspace. features.parquet holds the table "
     "without the outcome; after the seal, data_load_outcome adds exploration.csv (the "
     "exploration rows with the outcome). The sandbox has no network. Your code must print one "
     "JSON object on its last line: cells ({'n': rows, 'mean': ...}) and summary statistics "
@@ -110,8 +117,86 @@ def client_and_options(app_state) -> tuple[Any, Any] | None:
     except Exception:  # no docker package, no daemon or no image: no sandbox
         return None
     return DockerSandboxClient(engine), DockerSandboxClientOptions(
-        image=image(), network_mode="none"
+        image=image(), network_mode="none", labels={KIND_LABEL: "data", BOOT_LABEL: BOOT}
     )
+
+
+#: Every data sandbox carries these labels: what it is, and the start of the process that made
+#: it (for an operator's ``docker ps --filter label=logos.sandbox=data``).
+KIND_LABEL, BOOT_LABEL = "logos.sandbox", "logos.sandbox.boot"
+BOOT = uuid.uuid4().hex
+#: The file, under the storage root, that lists the container of every data sandbox open now,
+#: with the start that made it. The Docker proxy lets no one list containers (no other
+#: container may be found through it), so the process keeps its own list.
+REGISTRY = "data-sandboxes.json"
+
+
+class SandboxRegistry:
+    """The containers of the data sandboxes this service opened and has not closed, by id, with
+    the start of the process that opened each: on disk, so a later start finds what an earlier
+    one left. Only an id the creation returned is ever written or deleted."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        self._lock = threading.Lock()
+
+    def _read(self) -> dict[str, str]:
+        try:
+            return dict(json.loads(self.path.read_text(encoding="utf-8")))
+        except (OSError, ValueError):
+            return {}
+
+    def _write(self, held: dict[str, str]) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        scratch = self.path.with_suffix(".tmp")
+        scratch.write_text(json.dumps(held), encoding="utf-8")
+        scratch.replace(self.path)
+
+    def opened(self, container_id: str) -> None:
+        with self._lock:
+            held = self._read()
+            held[container_id] = BOOT
+            self._write(held)
+
+    def closed(self, container_id: str) -> None:
+        with self._lock:
+            held = self._read()
+            if held.pop(container_id, None) is not None:
+                self._write(held)
+
+    def orphans(self) -> list[str]:
+        """The containers an earlier start opened and never closed."""
+        return [c for c, boot in self._read().items() if boot != BOOT]
+
+
+def registry() -> SandboxRegistry:
+    root = os.environ.get("STORAGE_LOCAL_ROOT") or tempfile.gettempdir()
+    return SandboxRegistry(Path(root) / REGISTRY)
+
+
+def reap_orphans(engine: Any = None, held: SandboxRegistry | None = None) -> int:
+    """Delete the data sandboxes an earlier start of this process left open (its turns' memory
+    is gone with it), by the ids the list kept, and return how many went. Without Docker,
+    nothing to do."""
+    held = held or registry()
+    orphans = held.orphans()
+    if not orphans:
+        return 0
+    try:
+        import docker
+
+        engine = engine or docker.from_env()
+    except Exception:  # no docker package or no daemon: nothing can be removed now
+        return 0
+    reaped = 0
+    for container_id in orphans:
+        try:
+            engine.containers.get(container_id).remove(force=True)
+            reaped += 1
+        except Exception as exc:  # noqa: BLE001 - gone already, or it will not go
+            logger.warning("sandbox reap failed: %s", type(exc).__name__)
+        held.closed(container_id)
+    return reaped
 
 
 def _csv(frame) -> bytes:
@@ -138,17 +223,26 @@ def levels(frame, min_cell: int) -> list[str]:
     return sorted(out)
 
 
+def _features(frame: pd.DataFrame, protected: list[str]) -> tuple[bytes, list[str]]:
+    """The table without any column declared an outcome as parquet, and its levels a result may
+    name: written once per layer 1 and set of outcomes (``FACTS``)."""
+    frame = frame.drop(columns=protected)
+    return table_bytes(frame), levels(frame, Params().min_cell)
+
+
 def features(record: WorkspaceRecord) -> dict[str, Any]:
-    """The table the sandbox starts with, without the outcome; empty with no data version. The
-    words a result may hold: the column names and the levels at least ``Params.min_cell`` rows
-    hold."""
+    """The table the sandbox starts with, without any column declared an outcome; empty with no
+    data version. The words a result may hold: the column names and the levels at least
+    ``Params.min_cell`` rows hold."""
     if not list(record.items(DatasetVersion)):
         return {"version": None, "files": {}, "columns": [], "declared": True}
     cleaning = service.cleaning(record)
-    frame = cleaning.frame
-    if cleaning.outcome is not None:
-        frame = frame.drop(columns=[cleaning.outcome])
-    files = {FEATURES: _csv(frame)}
+    table, words = FACTS.of(
+        "sandbox_features",
+        (cleaning.version.tier1_sha256, tuple(sorted(cleaning.protected)), Params().min_cell),
+        lambda: _features(cleaning.frame, list(cleaning.protected)),
+    )
+    files = {FEATURES: table}
     tables = {name: _sha(data) for name, data in files.items()}
     made = [
         run
@@ -161,10 +255,7 @@ def features(record: WorkspaceRecord) -> dict[str, Any]:
         "version": cleaning.version.id,
         "runs": made,
         "files": files,
-        "columns": [
-            *(str(c) for c in cleaning.frame.columns),
-            *levels(frame, Params().min_cell),
-        ],
+        "columns": [*(str(c) for c in cleaning.frame.columns), *words],
         "outcome": cleaning.outcome,
         "declared": cleaning.declared(),
     }
@@ -230,7 +321,7 @@ class DataSandbox:
             if reads:
                 cleaning = service.cleaning(r)
                 gate = SealGate(cleaning.frame, cleaning.seal, r)
-                gate.exploration(RUN_LOOK, [cleaning.outcome], based_on=[made.id])
+                gate.exploration(RUN_LOOK, cleaning.protected, based_on=[made.id])
             return made
 
         made = await self._work(record)
@@ -288,8 +379,8 @@ class DataSandbox:
             title="Nạp phần khám phá có outcome vào sandbox",
         )
         async def data_load_outcome() -> Result:
-            """After the seal: add exploration.csv (the exploration rows, with the outcome) to
-            the sandbox. Each call is one look at the outcome, recorded."""
+            """After the seal: add exploration.csv (the exploration rows, with every outcome) to
+            the sandbox. Each call is one look at the outcomes, recorded."""
             if self.session is None:
                 raise Refused(UNAVAILABLE)
 
@@ -298,7 +389,7 @@ class DataSandbox:
                 if cleaning.outcome is None:
                     raise CleaningError("no outcome is declared for this data version")
                 gate = SealGate(cleaning.frame, cleaning.seal, record)
-                return _csv(gate.exploration("agent_sandbox", [cleaning.outcome]))
+                return _csv(gate.exploration("agent_sandbox", cleaning.protected))
 
             data = await self._work(read)
             await self.session.write(Path(EXPLORATION), io.BytesIO(data))

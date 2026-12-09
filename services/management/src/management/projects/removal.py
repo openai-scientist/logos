@@ -15,7 +15,7 @@ the same transaction, and the sweep makes those services delete them.
 from datetime import UTC, datetime
 from uuid import UUID
 
-from sqlalchemy import delete, select, update
+from sqlalchemy import delete, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.audit.models import AuditEvent
@@ -96,6 +96,10 @@ async def delete_project_rows(db: AsyncSession, project_id: UUID) -> list[str]:
         .values(revoked_at=datetime.now(UTC))
     )
 
+    # The Study Record is only added to; the project's records go with it, by cascade.
+    postgres = db.bind.dialect.name == "postgresql"
+    if postgres:
+        await db.execute(text("SET LOCAL logos.study_removal = 'on'"))
     # Stage runs and decisions point at each other; break those links first.
     await db.execute(
         update(StageRun)
@@ -138,5 +142,7 @@ async def delete_project_rows(db: AsyncSession, project_id: UUID) -> list[str]:
         delete(Project).where(Project.id == project_id),
     ):
         await db.execute(statement.execution_options(synchronize_session=False))
+    if postgres:
+        await db.execute(text("SET LOCAL logos.study_removal = 'off'"))
     # Keys may repeat (a review re-read); remove each file once.
     return list(dict.fromkeys(keys))

@@ -37,21 +37,22 @@ import dataclasses
 import io
 import json
 import os
+import re
 from typing import Any, Literal
 from uuid import UUID, uuid4
 
 from logos_agent import Option, PhaseNow, Refused, Result, Skill, ToolSpec, answer_of, tool
-from logos_data import handoff as handoff_core
-from logos_data.cleaning import CleaningError
-from logos_data.context import add_range_check
-from logos_data.dictionary import (
+from logos_data.objects import DatasetVersion, Document
+from logos_dataset import handoff as handoff_core
+from logos_dataset.cleaning import CleaningError
+from logos_dataset.context import add_range_check
+from logos_dataset.dictionary import (
     add_document,
     confirm_role,
     extract_text,
     propose_meaning,
     roles_of,
 )
-from logos_data.objects import DatasetVersion, Document
 from pydantic import BaseModel
 from sqlalchemy import select
 
@@ -66,7 +67,7 @@ from management.workspace.data import fetch, service
 from management.workspace.data.jobs import KNOWN, jobs_of
 from management.workspace.data.lifecycle import opening, published_from_recipe
 from management.workspace.data.store import Actor, core_id, object_id
-from management.workspace.data.tables import TABLE_NAME, parent_table
+from management.workspace.data.tables import TABLE_NAME, cached_parent
 from management.workspace.models import StudyRecord, Workspace
 from management.workspace.record import append_record, study_reads, study_writes
 
@@ -76,6 +77,16 @@ SKILL_READ = "skill.read"
 SKILL_UPGRADE_OFFERED = "skill.upgrade_offered"
 SKILL_UPGRADED = "skill.upgraded"
 KINDS = ("self_answerable", "method", "fact", "value")
+#: What a question may settle when the researcher hands it to the system: the items of a state
+#: it leaves proposed otherwise.
+SETTLES = ("steps", "features")
+DECISIONS = ("approve", "reject")
+#: A label that asks the researcher to type: only "Other" is that way, never a listed option.
+OWN_WORDS = re.compile(
+    r"tôi sẽ (nêu|nói|viết|gõ|tự)|tự (nêu|nhập|gõ|viết)|my own words|"
+    r"i('ll| will) (state|type|write|say)|something else|^\s*(other|khác)\s*$",
+    re.IGNORECASE,
+)
 CLAIM_LOWERED = "claim.lowered"
 #: What a ``delegate`` response writes: the safe default, the claim lowered on the question's
 #: scope, the limitation, the question for the instructor.
@@ -100,6 +111,13 @@ runs, documents). ``explanation``: why the researcher, not you, must decide. ``s
 what applies when they hand the decision to the system. ``scope``: the columns the question is
 about. ``blocks``: the tools that must wait if they leave it for later.
 
+The researcher chooses, never types: a ``fact`` or ``value`` question offers two or more specific
+options, each with its consequence and exactly one recommended; the card adds "Other" for their
+own words, so never make an option "I will say it myself". When your question decides steps or
+features that wait for them, set ``settles`` (``steps``, ``features``) and ``default_decision``
+(``approve`` or ``reject``, the recommended option's meaning): handing the question to the system
+then closes every such item that way, and none stays proposed.
+
 Ask for context, not technical classification: ask what the researcher knows in plain words and
 settle the technical class (the domain, a column's role, why values are missing, whether a value
 leaks the outcome) yourself, with evidence.
@@ -120,6 +138,30 @@ class MeaningItem(BaseModel):
     unit: str = ""
     document: str = ""
     quote: str = ""
+
+
+class ClassifyItem(BaseModel):
+    """One finding of ``data_classify_finding`` with its class, reason and evidence; ``also``:
+    other findings the same class, reason and evidence decide, each classified on its own."""
+
+    finding_id: str
+    status: Literal["error", "signal", "unknown"]
+    reason: str
+    evidence_json: str
+    also: list[str] = []
+
+
+class ExtractItem(BaseModel):
+    """One thing a source document says, for ``data_extract_from_document``."""
+
+    sha256: str
+    kind: Literal["column_meaning", "unit", "code", "timing", "sampling", "collection", "other"]
+    content: str
+    quote: str
+    columns: list[str] = []
+    role: str = ""
+    unit: str = ""
+    code: str = ""
 
 
 class Context(BaseModel):
@@ -272,8 +314,11 @@ def _text(value: Any) -> str:
 def question_problem(arguments: dict[str, Any]) -> str | None:
     """Why a question is not fit to ask (a JSON refusal with its ``code``), or None. Every
     question needs its text, its context and its explanation; a ``self_answerable`` one is sent
-    back with where to look; a ``value`` one needs options, each with its consequence, one of them
-    recommended; a ``method`` one needs the option chosen (the recommended one)."""
+    back with where to look; a ``value`` or ``fact`` one needs options, each with its
+    consequence, one of them recommended and none of them a request to type (only "Other" is
+    that way, and the card adds it); a ``method`` one needs the option chosen (the recommended
+    one). A question that settles steps or features needs a safe default that closes each one
+    (``default_decision``), never "do nothing"."""
     kind = arguments.get("kind")
     if not _text(arguments.get("question")):
         return _refusal("missing_question", "a question needs its text")
@@ -295,15 +340,30 @@ def question_problem(arguments: dict[str, Any]) -> str | None:
         return _refusal("missing_safe_default", "say what applies if the system decides")
     options = [o for o in arguments.get("options") or [] if isinstance(o, dict)]
     recommended = [o for o in options if o.get("recommended")]
-    if kind == "value" and (
+    if kind in ("value", "fact") and (
         len(options) < 2
         or len(recommended) != 1
         or not all(_text(o.get("label")) and _text(o.get("consequence")) for o in options)
     ):
         return _refusal(
-            "value_needs_recommendation",
-            "a question about a value needs two or more options, each with its consequence, "
-            "and exactly one recommended",
+            "needs_options",
+            "a question needs two or more specific options, each with its consequence, and "
+            "exactly one recommended: the researcher chooses, never types",
+        )
+    if kind in ("value", "fact") and OWN_WORDS.search(_text(recommended[0].get("label"))):
+        return _refusal(
+            "recommended_is_typing",
+            "the recommended option is a specific answer, not a request to type: the card "
+            "already offers Other for the researcher's own words",
+        )
+    settles = [x for x in arguments.get("settles") or [] if x]
+    if settles and (
+        not set(settles) <= set(SETTLES) or arguments.get("default_decision") not in DECISIONS
+    ):
+        return _refusal(
+            "safe_default_must_close",
+            "a question that settles steps or features needs default_decision approve or "
+            "reject: handing it to the system closes every item, none stays proposed",
         )
     if kind == "method" and not (
         len(recommended) == 1 and _text(recommended[0].get("consequence"))
@@ -588,6 +648,75 @@ def agent_toolkit(context) -> list[ToolSpec]:
         reads_outcome=False,
         changes_data=False,
         decision=False,
+        words=["classified", "refused", "why_refused", "error", "signal", "unknown"],
+        title="Phân loại các phát hiện",
+    )
+    async def data_classify_finding(items: list[ClassifyItem]) -> Result:
+        """Classify findings of the checks yourself, many in one call, each from its evidence:
+        error (the data is wrong here, or right but in a form an analysis would misread, such as
+        a code among numbers: a step must answer it), signal (it is real and usable as it is),
+        unknown (the evidence leaves it open: it stays, goes into the multiverse and the
+        limitations). Evidence as for data_confirm_role: a finding id, column:<name>, a
+        document's sha256 with a word-for-word quote, a run id of yours, or answer:<call_id> of
+        the researcher. An item without evidence or reason is refused alone. Findings that one
+        reason and one evidence decide alike (the same kind and reading on several columns) go
+        in one item: the first as finding_id, the others in ``also``; write each its own item
+        when the reason differs. The researcher may correct any; you never need their
+        confirmation for a technical classification."""
+        if not items:
+            raise Refused("give at least one item")
+        checked: list[tuple[ClassifyItem, list[dict[str, Any]] | str]] = []
+        for item in items:
+            try:
+                if not item.reason.strip():
+                    raise Refused("a classification needs its reason")
+                evidence: list[dict[str, Any]] | str = await evidenced(item.evidence_json)
+            except Refused as refused:
+                evidence = refused.reason
+            for finding_id in dict.fromkeys([item.finding_id, *item.also]):
+                one = item.model_copy(update={"finding_id": finding_id, "also": []})
+                checked.append((one, evidence))
+
+        def classify_all(r) -> list[tuple[ClassifyItem, Any]]:
+            out: list[tuple[ClassifyItem, Any]] = []
+            for item, evidence in checked:
+                if isinstance(evidence, str):
+                    out.append((item, evidence))
+                    continue
+                try:
+                    made = service.classify(r, item.finding_id, item.status, item.reason, by)
+                    out.append((item, (made, evidence)))
+                except KNOWN as error:
+                    out.append((item, str(error)))
+            return out
+
+        done = await run(classify_all)
+        refused = [f"{item.finding_id}: {got}" for item, got in done if isinstance(got, str)]
+        counts: dict[str, Any] = {"classified": {"n": len(done) - len(refused)}}
+        for item, got in done:
+            if isinstance(got, str):
+                continue
+            made, evidence = got
+            counts.setdefault(item.status, {"n": 0})["n"] += 1
+            await note(
+                "finding.classified",
+                f"Agent phân loại {made['kind']}: {item.status}; bạn có thể sửa.",
+                finding=made["id"], status=item.status, evidence=evidence, reason=item.reason,
+                by=by,
+            )  # fmt: skip
+        if refused:
+            counts["refused"] = {"n": len(refused)}
+            counts["why_refused"] = refused
+        return Result(
+            counts,
+            refs=[ref("finding", got[0]["id"]) for _, got in done if not isinstance(got, str)],
+            words=refused,
+        )
+
+    @tool(
+        reads_outcome=False,
+        changes_data=False,
+        decision=False,
         words=["settled"],
         title="Chốt vai trò {role} của cột {column}",
     )
@@ -601,7 +730,9 @@ def agent_toolkit(context) -> list[ToolSpec]:
         the rows are split and checked, with or without an outcome: the profile and the checks
         run again, and what the old roles made goes stale. Ask them about the context in plain
         words if you need it, never "what is the role of this column"; they may correct your
-        choice. Role outcome declares the outcome, as the check's declaration does."""
+        choice. Role outcome declares an outcome, as the check's declaration does; a table may
+        have several (heating and cooling): the first is the one the cleaning follows, and each is
+        sealed and hidden from code alike."""
         evidence = await evidenced(evidence_json)
 
         def confirm(r) -> tuple[Any, int, list[str]]:
@@ -751,49 +882,68 @@ def agent_toolkit(context) -> list[ToolSpec]:
         reads_outcome=False,
         changes_data=False,
         decision=False,
-        words=["extracted", "sourced", "findings"],
-        title="Record what a document says ({kind})",
+        words=["extracted", "sourced", "findings", "refused", "why_refused"],
+        title="Ghi điều tài liệu nói",
     )
-    async def data_extract_from_document(
-        sha256: str,
-        kind: Literal[
-            "column_meaning", "unit", "code", "timing", "sampling", "collection", "other"
-        ],
-        content: str,
-        quote: str,
-        columns: list[str] | None = None,
-        role: str = "",
-        unit: str = "",
-        code: str = "",
-    ) -> Result:
-        """Keep one thing a source document says, quoting it word for word (a quote not in the
-        document is refused). column_meaning (with columns and role, unit if it has one) goes into
-        the column dictionary as sourced. code (with the column and the value, such as -1) says
-        what a special value stands for and attaches to its finding: classify with it. timing says
-        when a column is known (settle it yourself, and ask the researcher in plain words only
-        when the documents leave it open). sampling and collection go into the data context."""
-        made = await run(
-            lambda r: service.extract_from_document(
-                r, by, document_sha256=sha256, kind=kind, content=content, quote=quote,
-                columns=columns or [], role=role or None, unit=unit or None, code=code or None,
-            )
-        )  # fmt: skip
-        if made["context"] is not None:
-            await service.mark_stale_after_context(
-                context.app_state,
-                context.workspace_id,
-                made["context"]["context"],
-                made["context"]["replaced"],
-            )
+    async def data_extract_from_document(items: list[ExtractItem]) -> Result:
+        """Keep what source documents say, many things in one call, each quoting its document
+        (``sha256``) word for word: an item whose quote is not in the document is refused, and
+        no item touches the others. column_meaning (with columns and role, unit if it has one)
+        goes into the column dictionary as sourced. code (with the column and the value, such as
+        -1) says what a special value stands for and attaches to its finding: classify with it.
+        timing says when a column is known (settle it yourself, and ask the researcher in plain
+        words only when the documents leave it open). sampling and collection go into the data
+        context. Read the whole document first, then keep everything it says in one call."""
+        if not items:
+            raise Refused("give at least one item")
+
+        def extract_all(r) -> list[tuple[ExtractItem, Any]]:
+            out: list[tuple[ExtractItem, Any]] = []
+            for item in items:
+                try:
+                    out.append((item, service.extract_from_document(
+                        r, by, document_sha256=item.sha256, kind=item.kind,
+                        content=item.content, quote=item.quote, columns=item.columns,
+                        role=item.role or None, unit=item.unit or None, code=item.code or None,
+                    )))  # fmt: skip
+                except KNOWN as error:
+                    out.append((item, str(error)))
+            return out
+
+        made = await run(extract_all)
+        refused = [
+            f"{item.kind} {item.columns}: {got}" for item, got in made if isinstance(got, str)
+        ]
+        kept = [got for _, got in made if not isinstance(got, str)]
+        for got in kept:
+            if got["context"] is not None:
+                await service.mark_stale_after_context(
+                    context.app_state,
+                    context.workspace_id,
+                    got["context"]["context"],
+                    got["context"]["replaced"],
+                )
+        counts: dict[str, Any] = {
+            "extracted": {"n": len(kept)},
+            "sourced": {"n": sum(got["sourced"] for got in kept)},
+            "findings": {"n": sum(len(got["findings"]) for got in kept)},
+        }
+        if refused:
+            counts["refused"] = {"n": len(refused)}
+            counts["why_refused"] = refused
         return Result(
-            {"extracted": {"n": 1}, "sourced": {"n": made["sourced"]},
-             "findings": {"n": len(made["findings"])}},
+            counts,
             refs=[
-                ref("documentextract", made["extract"]["id"]),
-                *(ref("columnmeaning", m) for m in made["meanings"]),
-                *(ref("finding", f) for f in made["findings"]),
+                ref_
+                for got in kept
+                for ref_ in (
+                    ref("documentextract", got["extract"]["id"]),
+                    *(ref("columnmeaning", m) for m in got["meanings"]),
+                    *(ref("finding", f) for f in got["findings"]),
+                )
             ],
-        )  # fmt: skip
+            words=refused,
+        )
 
     # ---- the question -----------------------------------------------------------------------
 
@@ -816,11 +966,14 @@ def agent_toolkit(context) -> list[ToolSpec]:
         safe_default: str,
         scope: list[str],
         blocks: list[str],
+        settles: list[Literal["steps", "features"]] | None = None,
+        default_decision: Literal["approve", "reject"] | None = None,
     ) -> Result:
         arguments = {
             "question": question, "kind": kind, "context": context.model_dump(),
             "options": [o.model_dump() for o in options], "explanation": explanation,
-            "safe_default": safe_default,
+            "safe_default": safe_default, "settles": list(settles or []),
+            "default_decision": default_decision,
         }  # fmt: skip
         problem = question_problem(arguments)
         if problem:
@@ -865,6 +1018,7 @@ def agent_toolkit(context) -> list[ToolSpec]:
         await note(RESOLVED, f"Đã trả lời: {question}", question=question, response=response)
         if response == "delegate":
             await _delegated(question, safe_default, scope)
+            await _settled(question, list(settles or []), default_decision)
             return Result(
                 {"response": "delegate", "safe_default": safe_default}, words=[safe_default]
             )
@@ -924,6 +1078,39 @@ def agent_toolkit(context) -> list[ToolSpec]:
         )  # fmt: skip
         await note("ask.instructor", f"Câu hỏi cho giảng viên: {question}", question=question)
 
+    async def _settled(question: str, items: list[str], decision: str | None) -> None:
+        """Handed to the system, a question about steps or features closes each one still
+        proposed with its safe default (approve or reject, the system as reviewer, with why);
+        none stays proposed. An approval the core refuses becomes a rejection."""
+        if not items or decision not in DECISIONS:
+            return
+        who = f"system (handed over by {reviewer})"
+        why = f"Bạn giao cho hệ thống: {question} Chốt theo mặc định an toàn: {decision}."
+        if "steps" in items:
+            for step in await run(service.steps):
+                if step.get("state") != "proposed":
+                    continue
+                sid = step["id"]
+                if decision == "approve":
+                    try:
+                        await run(lambda r, sid=sid: service.approve(r, sid, who, why))
+                        continue
+                    except Refused:
+                        pass
+                await run(lambda r, sid=sid: service.reject(r, sid, who, why))
+        if "features" in items:
+            for feature in await run(service.features):
+                if feature.get("state") != "proposed":
+                    continue
+                fid = feature["id"]
+                if decision == "approve":
+                    try:
+                        await run(lambda r, fid=fid: service.approve_feature(r, fid, who, why))
+                        continue
+                    except Refused:
+                        pass
+                await run(lambda r, fid=fid: service.reject_feature(r, fid, who, why))
+
     # ---- charts -----------------------------------------------------------------------------
 
     @tool(
@@ -954,6 +1141,149 @@ def agent_toolkit(context) -> list[ToolSpec]:
             refs=[chart, ref("run", made["run"])],
         )
 
+    def mined(made: dict[str, Any]) -> Result:
+        """A mining result as cells: each group, rule or component under a label of its own;
+        everything else of it stays in the run, for the pattern that names it."""
+        method, rows = made["method"], made["rows_used"]
+        words: list[str] = []
+
+        def key(where: dict[str, str]) -> str:
+            text = " & ".join(f"{c}={v}" for c, v in where.items())
+            words.extend([text, *where, *where.values()])
+            return text
+
+        run_id = object_id(made["run"], context.workspace_id)
+        words.append(run_id)
+        out: dict[str, Any] = {"rows": {"n": rows}, "run": {"n": rows, "label": run_id}}
+        if method == "clusters":
+            out["structure"] = {
+                "n": rows, "statistic": made["silhouette"], "p_value": made["null_p"],
+                "label": "structure" if made["structure"] else "no structure",
+            }  # fmt: skip
+            for c in made["clusters"]:
+                name = f"cluster {c['cluster']}"
+                words.append(name)
+                out.setdefault("clusters", {})[name] = {
+                    "n": c["rows"], "estimate": c["stability"],
+                    "label": "stable" if c["stable"] else "unstable",
+                }  # fmt: skip
+                out.setdefault("profiles", {})[name] = {
+                    col: {"n": c["rows"], "mean": z} for col, z in c["profile"].items()
+                }
+                words.extend(c["profile"])
+        elif method == "components":
+            out["retained"] = {"n": made["retained"]}
+            for c in made["components"]:
+                name = f"component {c['component']}"
+                words.append(name)
+                out.setdefault("components", {})[name] = {
+                    "n": rows, "share": c["variance_share"], "estimate": c["eigenvalue"],
+                    "statistic": c["null_95"],
+                }  # fmt: skip
+                out.setdefault("loadings", {})[name] = {
+                    col: {"n": rows, "estimate": v} for col, v in c["loadings"].items()
+                }
+                words.extend(c["loadings"])
+        elif method == "rules":
+            out["tested"], out["found"] = {"n": made["tests"]}, {"n": made["found"]}
+            out["rules"] = {
+                f"{key(r['if'])} -> {key(r['then'])}": {
+                    "n": r["rows"], "share": r["support"], "proportion": r["confidence"],
+                    "estimate": r["lift"], "p_value": r["p_adjusted"],
+                }
+                for r in made["rules"]
+            }  # fmt: skip
+            words.extend(out["rules"])
+        else:
+            rate = "mean" if made["outcome_kind"] == "numeric" else "rate"
+            out["whole"] = {"n": rows, rate: made["whole"]}
+            out["tested"], out["found"] = {"n": made["tests"]}, {"n": made["found"]}
+            out["subgroups"] = {
+                key(g["where"]): {
+                    "n": g["rows"], rate: g[rate], "estimate": g["wracc"],
+                    "p_value": g["p_adjusted"],
+                }
+                for g in made["subgroups"]
+            }  # fmt: skip
+        return Result(out, refs=[ref("run", made["run"])], words=words)
+
+    @tool(
+        reads_outcome=False,
+        changes_data=False,
+        decision=False,
+        words=["rows", "run", "structure", "no structure", "clusters", "profiles", "stable",
+               "unstable", "retained", "components", "loadings", "tested", "found", "rules"],
+        title="Khai phá {method} trên {columns}",
+    )  # fmt: skip
+    async def data_mine(
+        method: Literal["clusters", "components", "rules"], columns: list[str]
+    ) -> Result:
+        """Mine the clean version's exploration rows (the outcome never read) with a method of the
+        data core, each judged against data that has none. clusters: k-means, k by silhouette,
+        tested against one Gaussian cloud of the same covariance and each group's stability under
+        resampling (under 0.6 is no real group). components: PCA with Horn's parallel analysis,
+        retained = the dimensions beyond chance. rules: rules between levels of two columns
+        (numbers in quantile bins), lift with a Fisher test, Benjamini-Hochberg over all. Choose
+        the method from the question (read the Skill exploring-and-mining); no structure is a
+        result. Record what holds with data_add_pattern(run_id=the run here)."""
+        made = await run(lambda r: service.mine(r, method, columns))
+        return mined(made)
+
+    @tool(
+        reads_outcome=False,
+        changes_data=False,
+        decision=False,
+        words=["rows", "run", "numbers"],
+        title="Kiểm mẫu hình bằng code của agent",
+    )
+    async def data_check_pattern(
+        code: str,
+        null: Literal["shuffle_columns", "gaussian"],
+        larger: bool = True,
+    ) -> Result:
+        """Check a pattern found by any method you write (any library of the sandbox): ``code``
+        defines ``mine(df)`` returning a dict of the numbers the pattern rests on (a silhouette,
+        a lift, a correlation, a share of a group). The platform runs it on the clean version's
+        exploration rows (no outcome, at most 2000 rows), on 19 tables with no structure and 20
+        bootstrap resamples. Choose the null that removes what your claim says is there:
+        shuffle_columns breaks every relation between columns (for associations, rules,
+        correlations); gaussian keeps them in one cloud (for groups: shuffling keeps each
+        column's own modes). ``larger``: the claim is that the number exceeds chance. Each number
+        comes back with its null bar, null_p, bootstrap interval and stability; record what holds
+        with data_add_pattern(run_id=the run here)."""
+        made = await run(lambda r: service.check_pattern(r, code, null, larger))
+        run_id = object_id(made["run"], context.workspace_id)
+        numbers = {
+            name: {
+                "n": made["rows"], "estimate": v["observed"], "mean": v["null_mean"],
+                "statistic": v["null_bar"], "p_value": v["null_p"], "ci_low": v["ci_low"],
+                "ci_high": v["ci_high"], "share": v["stable"],
+            }
+            for name, v in made["numbers"].items()
+        }  # fmt: skip
+        return Result(
+            {"run": {"n": made["rows"], "label": run_id}, "numbers": numbers},
+            refs=[ref("run", made["run"])],
+            words=[run_id, *numbers],
+        )
+
+    @tool(
+        reads_outcome=True,
+        changes_data=False,
+        decision=False,
+        words=["rows", "run", "whole", "tested", "found", "subgroups"],
+        title="Tìm nhóm con theo outcome trên {columns}",
+    )
+    async def data_mine_subgroups(columns: list[str]) -> Result:
+        """Groups of rows (one condition, or two on different columns) where the outcome differs
+        from the rest, on the exploration rows after the seal: weighted relative accuracy, a test
+        each, Benjamini-Hochberg over every group tested; the look counts them all. A subgroup is
+        a hypothesis for the next stage, not a finding. Record it with data_add_pattern."""
+        async with study_reads(context.app_state, context.workspace_id) as db:
+            unsealed = await opening(db, await db.get(Workspace, context.workspace_id)) is not None
+        made = await run(lambda r: service.mine(r, "subgroups", columns, allow_unsealed=unsealed))
+        return mined(made)
+
     @tool(
         reads_outcome=True,
         changes_data=False,
@@ -961,10 +1291,18 @@ def agent_toolkit(context) -> list[ToolSpec]:
         words=["above_noise", "columns"],
         title="Biểu đồ quan hệ với outcome (sau dự đoán)",
     )
-    async def data_outcome_chart(prediction: str) -> Result:
+    async def data_outcome_chart(prediction: str, expected: list[str] | None = None) -> Result:
         """The chart of each column's relation with the outcome against the noise bar. First ask
-        the researcher what they expect (ask_researcher); ``prediction`` is their answer, word for
-        word. Without that answer it is refused and no chart is made."""
+        the researcher what they expect (ask_researcher): two or three specific predictions, each
+        a list of the columns expected to relate, as options (the card adds Other); ``prediction``
+        is the label they chose, word for word, and ``expected`` the columns of that prediction.
+        Without that answer it is refused and no chart is made."""
+        if await run(lambda r: service.cleaning(r).outcome) is None:
+            raise Refused(
+                "no outcome is declared: ask the researcher which column it is (options: the "
+                "candidate columns, 'no outcome yet, keep exploring'; the card adds Other), then "
+                "settle it with data_confirm_role"
+            )
         if not prediction.strip() or not await answered(
             context.app_state, context.workspace_id, prediction
         ):
@@ -974,7 +1312,9 @@ def agent_toolkit(context) -> list[ToolSpec]:
             )
         async with study_reads(context.app_state, context.workspace_id) as db:
             unsealed = await opening(db, await db.get(Workspace, context.workspace_id)) is not None
-        view = await run(lambda r: service.outcome(r, [], prediction, allow_unsealed=unsealed))
+        view = await run(
+            lambda r: service.outcome(r, list(expected or []), prediction, allow_unsealed=unsealed)
+        )
         chart = await context.create_object(
             object_kind="data.chart",
             data={"spec": view["item"]["spec"], "look": view["look"],
@@ -1259,7 +1599,8 @@ def agent_toolkit(context) -> list[ToolSpec]:
         that run's id. ``source_json`` says where the range comes from: {"kind": "document",
         "ref": <sha256>, "quote": <word for word>}, {"kind": "context", "ref": <context id>} or
         {"kind": "reasoning", "said": <your reasoning>}. A range without a source is refused.
-        Nothing is changed in the data; the finding keeps its readings open."""
+        Nothing is changed in the data; the finding keeps its readings open. With no value
+        outside the range, the finding is "clear": the check passed, nothing to classify."""
         try:
             source = json.loads(source_json or "{}")
             counts = json.loads(counts_json or "{}")
@@ -1276,10 +1617,11 @@ def agent_toolkit(context) -> list[ToolSpec]:
                 counts=counts if isinstance(counts, dict) else {},
             )
         )  # fmt: skip
+        # "clear": no value of the exploration rows is outside, nothing to classify
         return Result(
-            {"added": {"n": 1}, "runs": {"n": made.attempts["runs"]},
+            {"added": {"n": 1, "label": made.kind}, "runs": {"n": made.attempts["runs"]},
              "looks": {"n": made.attempts["looks"]}},
-            refs=[ref("finding", made.id)],
+            refs=[ref("finding", made.id)], words=[made.kind],
         )  # fmt: skip
 
     @tool(
@@ -1310,7 +1652,7 @@ def agent_toolkit(context) -> list[ToolSpec]:
 
     # ---- the phases -------------------------------------------------------------------------
 
-    async def phase_preview(to: str) -> dict[str, Any]:
+    async def phase_preview(to: str) -> Result:
         """What the approval card shows: the phase left and entered, the direction, the counts
         of the phase left and the exit conditions not met."""
         published, critique = await phase_inputs(context.app_state, context.workspace_id)
@@ -1320,13 +1662,16 @@ def agent_toolkit(context) -> list[ToolSpec]:
             for k, v in plan["counts"].items()
             if isinstance(v, int) and not isinstance(v, bool)
         }
-        return {
-            "from": plan["from"],
-            "to": plan["to"],
-            "direction": "back" if plan["back"] else "forward",
-            "open": plan["open"],
-            **counts,
-        }
+        return Result(
+            {
+                "from": plan["from"],
+                "to": plan["to"],
+                "direction": "back" if plan["back"] else "forward",
+                "open": plan["open"],
+                **counts,
+            },
+            words=plan["open"],  # each the code's own words: a criterion, its state and why
+        )
 
     @tool(
         reads_outcome=False,
@@ -1362,6 +1707,7 @@ def agent_toolkit(context) -> list[ToolSpec]:
         data_add_range_check,
         data_propose_params,
         data_propose_meaning,
+        data_classify_finding,
         data_confirm_role,
         data_declare_no_outcome,
         data_declare_one_row_per_case,
@@ -1373,6 +1719,9 @@ def agent_toolkit(context) -> list[ToolSpec]:
         ask_researcher,
         data_add_chart,
         data_outcome_chart,
+        data_mine,
+        data_mine_subgroups,
+        data_check_pattern,
         data_search,
         data_choose,
         data_intake,
@@ -1399,7 +1748,7 @@ PHASE_WORDS = [
         for _, text in handoff_core.EXITS[key]
     ),
     "columns", "findings", "problems", "unclassified", "steps", "pending", "clean_versions",
-    "predictions", "outcome_looks", "verifications", "views", "answers",
+    "predictions", "outcome_looks", "patterns", "verifications", "views", "answers",
 ]  # fmt: skip
 
 
@@ -1413,6 +1762,35 @@ async def phase_inputs(app_state, workspace_id: UUID) -> tuple[bool, str | None]
         published = await published_from_recipe(db, workspace)
     found = await critic.state_of(app_state, workspace)
     return published, None if found is None else found["state"]
+
+
+def hanging_of(app_state, workspace_id: UUID, actor: Actor):
+    """What the model is told when it answered and a step or a feature it proposed has no
+    request for the researcher: to ask for each now. None when nothing is left proposed."""
+
+    async def hanging() -> str | None:
+        jobs = jobs_of(app_state)
+        steps = await jobs.run(app_state, workspace_id, service.steps, actor)
+        try:
+            features = await jobs.run(app_state, workspace_id, service.features, actor)
+        except CleaningError:
+            features = []  # no table is loaded yet: nothing can have been proposed
+        asks = [
+            f"data_approve_step(step_id={x['id']})" for x in steps if x.get("state") == "proposed"
+        ] + [
+            f"data_approve_feature(feature_id={x['id']})"
+            for x in features
+            if x.get("state") == "proposed"
+        ]
+        if not asks:
+            return None
+        return (
+            "You proposed these and did not ask the researcher to decide them: "
+            + "; ".join(asks)
+            + ". Call each now, so the researcher chooses on a card; do not end the turn before."
+        )
+
+    return hanging
 
 
 def phase_of(app_state, workspace_id: UUID, actor: Actor):
@@ -1503,4 +1881,4 @@ async def _take_in(
         )
         if intake is None:
             return version.id, data, filename
-        return intake.id, await parent_table(db, store, intake), TABLE_NAME
+        return intake.id, await cached_parent(state, db, intake), TABLE_NAME

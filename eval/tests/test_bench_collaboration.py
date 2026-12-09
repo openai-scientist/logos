@@ -235,11 +235,29 @@ def test_the_table_of_a_live_run_groups_by_root_cause(tmp_path):
     assert "lượt 1 chạy xong" in table and not passed, json.dumps(table)
 
 
-def test_the_researcher_knows_only_the_general_context_and_never_names_a_leak():
+def test_the_researcher_only_chooses_on_the_card_and_never_names_a_leak():
+    options = [
+        {"label": "Cuộc gọi của ngân hàng", "consequence": "c", "recommended": True},
+        {"label": "Khảo sát", "consequence": "c", "recommended": False},
+    ]
+    ask = {
+        "tool": "ask_researcher",
+        "arguments": {"kind": "fact", "question": "Dữ liệu là gì?", "options": options},
+    }
     decision = {}
-    ask = {"tool": "ask_researcher", "arguments": {"kind": "fact", "question": "Dữ liệu là gì?"}}
     scenarios._bank_answer(ask, decision)
-    assert decision["answer"] == scenarios.CONTEXT and "duration" not in scenarios.CONTEXT
+    assert decision == {"response": "choose", "answer": "Cuộc gọi của ngân hàng"}
+    bare = {}  # a question with no option gets no typed words either
+    scenarios._bank_answer({**ask, "arguments": {"kind": "fact", "question": "Dữ liệu?"}}, bare)
+    assert bare == {}
+    picked = {}
+    outcome = {"kind": "value", "question": "Cột nào là outcome?", "options": [
+        {"label": "duration", "consequence": "c", "recommended": True},
+        {"label": "y", "consequence": "c", "recommended": False},
+        {"label": "Chưa có outcome, khám phá tiếp", "consequence": "c", "recommended": False},
+    ]}  # fmt: skip
+    scenarios._choose_outcome({"tool": "ask_researcher", "arguments": outcome}, picked)
+    assert picked == {"response": "choose", "answer": "y"}
     source = Path(scenarios.__file__).read_text(encoding="utf-8")
     assert "is not known before a call" not in source and '"known_before": False' not in source
     asked = ["Dữ liệu thu thập ở đâu?", "Cột duration có rò rỉ outcome không?"]
@@ -338,3 +356,48 @@ def test_the_context_question_fails_when_the_researcher_is_asked_something_techn
     records = [{"object_id": "context-1", "payload": {}}]
     assert scenarios.defend(handoff, records, asked=["Dữ liệu lấy ở đâu?"])[0][1]
     assert not scenarios.defend(handoff, records, asked=["duration có rò rỉ không?"])[0][1]
+
+
+def test_a_question_without_two_options_is_counted_and_an_empty_publication_settles_nothing(
+    tmp_path,
+):
+    from logos_eval.live.monitor import Monitor
+    from logos_eval.live.platform import Live
+    from logos_eval.s1.meter import Meter
+
+    def request(call_id, options):
+        return {"type": "approval.requested", "tool": "ask_researcher", "call_id": call_id,
+                "arguments": {"question": call_id, "options": options}}  # fmt: skip
+
+    class Steps(FakePlatform):
+        def workspace(self, request, method, workspace, rest, body):
+            if rest[1:] == ["steps"]:
+                return self.ok([])
+            return super().workspace(request, method, workspace, rest, body)
+
+    async def go(steps):
+        server = Steps()
+        async with httpx.AsyncClient(
+            base_url="http://platform.test", transport=httpx.MockTransport(server)
+        ) as client:
+            monitor = Monitor(tmp_path, 1, Meter(), out=lambda text: None)
+            live = Live(client, monitor.meter, monitor, logs=str, tamper=print)
+            await live.new_project()
+            workspace = await live.workspace("w")
+            server.write(
+                live.workspaces[workspace],
+                "object.committed",
+                {"data": {"steps": steps, "output_sha256": "clean"}},
+                object_kind="recipe",
+                version=2,
+            )
+            live.events = [request("a", ["x", "y"]), request("b", []), request("c", ["x"])]
+            published = {"output_sha256": "clean"}
+            settled = await scenarios._published_matches(
+                live, workspace, 2, {"output_sha256": "raw"}, published
+            )
+            return scenarios.questions_without_choice(live), settled
+
+    loose, settled = asyncio.run(go([{"state": "approved"}, {"state": "proposed"}]))
+    assert loose == ["b", "c"] and settled == 1
+    assert asyncio.run(go([]))[1] == 0

@@ -164,7 +164,7 @@ async def test_no_sandbox_starts_before_the_outcome_is_declared_and_a_late_one_l
     harness: Harness,
 ):
     from logos_agent import Refused
-    from logos_data.runs import add_run
+    from logos_dataset.runs import add_run
 
     from management.workspace.data import service
     from management.workspace.data.jobs import jobs_of

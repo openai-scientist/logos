@@ -103,7 +103,7 @@ not observed in this particular run; actual local-stack model execution was not 
 ## Stage reports (new routes)
 
 All under `/projects/{project_id}/runs/{run_id}/research-package`, with the access rules of the
-research package. `stage` is `dataset`, `hypothesis`, `experiment_design` or `execution`. A stage
+research package. `stage` is `hypothesis`, `experiment_design` or `execution`. A stage
 appears once an accepted run of it published a story; Execution does not have to be done.
 
 | Route (GET) | Returns |

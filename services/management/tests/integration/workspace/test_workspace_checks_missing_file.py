@@ -37,6 +37,9 @@ async def test_progress_after_source_file_is_deleted(harness: Harness):
         async with harness.factory() as db:
             key = (await db.get(DatasetVersion, UUID(version_id))).storage_key
         await harness.app.state.file_store.delete(key)
+        # the kept record of a Workspace (``store.Projections``) answers without the file; a
+        # record that has to be built again, as after a restart, needs it
+        harness.app.state.workspace_projections.held.clear()
         for path in ("progress", "params"):
             answer = await client.get(f"{base}/{path}")
             assert answer.status_code == 409, answer.text

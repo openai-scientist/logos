@@ -220,7 +220,9 @@ def test_estimate_runs_the_library_for_real_and_takes_model_arms_from_a_record(s
     assert run.check_approval(out / "cost-approval.json")["name"] == "a user"
 
 
-SYSTEM = re.compile(r"^\s*(from|import)\s+(management|logos_data|logos_agent|logos_exec)\b", re.M)
+SYSTEM = re.compile(
+    r"^\s*(from|import)\s+(management|logos_data|logos_dataset|logos_agent|logos_exec)\b", re.M
+)
 
 
 def test_no_file_in_eval_imports_the_system():

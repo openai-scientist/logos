@@ -4,19 +4,37 @@ never a row of data."""
 
 from __future__ import annotations
 
+import copy
 import hashlib
+import json
 import tempfile
 from pathlib import Path
 from typing import Any
 from uuid import UUID
 
-from logos_data import charts, structured_text
-from logos_data import eda as eda_core
-from logos_data import handoff as handoff_core
-from logos_data.cleaning import Cleaning, CleaningError
-from logos_data.context import UNKNOWN, context_of, correct_context, settle_context
-from logos_data.coverage import CATALOGUE
-from logos_data.dictionary import (
+from logos_data.objects import (
+    CleanVersion,
+    Constraint,
+    Coverage,
+    DatasetVersion,
+    Document,
+    Finding,
+    Multiverse,
+    ParamsChange,
+    PhaseSummary,
+    Run,
+    Seal,
+    Step,
+    Stored,
+)
+from logos_data.params import INTEGRITY, ParamsRefused, change_params, params_of
+from logos_dataset import charts, structured_text, worklist
+from logos_dataset import eda as eda_core
+from logos_dataset import handoff as handoff_core
+from logos_dataset.cleaning import Cleaning, CleaningError
+from logos_dataset.context import UNKNOWN, context_of, correct_context, settle_context
+from logos_dataset.coverage import CATALOGUE
+from logos_dataset.dictionary import (
     add_document,
     add_extract,
     confirm_role,
@@ -31,30 +49,15 @@ from logos_data.dictionary import (
     roles_of,
     search_document,
 )
-from logos_data.explore import Exploration, shown
-from logos_data.layers import ingest
-from logos_data.multiverse import multiverse as run_multiverse
-from logos_data.numbers import unknown
-from logos_data.objects import (
-    CleanVersion,
-    Constraint,
-    Coverage,
-    DatasetVersion,
-    Document,
-    Finding,
-    Multiverse,
-    ParamsChange,
-    PhaseSummary,
-    Run,
-    Step,
-    Stored,
-)
-from logos_data.params import INTEGRITY, ParamsRefused, change_params, params_of
-from logos_data.profile import Profile, profile
-from logos_data.seal import SealGate
-from logos_data.steps import StepRefused
-from logos_data.study import check, recheck
-from logos_data.verify import verify as verify_version
+from logos_dataset.explore import Exploration, shown
+from logos_dataset.layers import frame_sha256, ingest
+from logos_dataset.multiverse import multiverse as run_multiverse
+from logos_dataset.numbers import unknown
+from logos_dataset.profile import Profile, profile
+from logos_dataset.seal import SealGate, seed_of
+from logos_dataset.steps import StepRefused
+from logos_dataset.study import check, recheck
+from logos_dataset.verify import verify as verify_version
 from sqlalchemy import select
 
 from management.workspace import objects
@@ -89,10 +92,25 @@ def _opened_version(record: WorkspaceRecord) -> DatasetVersion | None:
 
 def cleaning(record: WorkspaceRecord) -> Cleaning:
     """The cleaning of the version the Workspace was opened from (else the latest data
-    version), with this Workspace's own ``Params`` and the steps of its Working Revision."""
+    version), with this Workspace's own ``Params`` and the steps of its Working Revision. Made
+    once while what it is made of stays: the version, the outcome, the ``Params``, the steps, the
+    seals and the constraints (a ``Cleaning`` reads every other object from the record when
+    asked, so a new one shows)."""
     version = (_opened_version(record) if record.opened_from else None) or latest(record)
-    return Cleaning(
-        record, version, outcome=record.outcome, p=params_of(record), steps=record.steps or []
+    p = params_of(record)
+    made_of = (
+        version.id,
+        record.outcome,
+        p.model_dump_json(),
+        json.dumps(record.steps or [], sort_keys=True, default=str),
+        record.count(Seal),
+        record.count(Constraint),
+    )
+    return record.derived(
+        "cleaning",
+        lambda: Cleaning(record, version, outcome=record.outcome, p=p, steps=record.steps or []),
+        key=made_of,
+        moves_with_lines=False,
     )
 
 
@@ -212,7 +230,8 @@ def seal(
     version = latest(record)
     outcome = positive = None
     for c in record.items(Constraint):
-        if version.id in c.based_on and c.kind == "outcome":  # type: ignore[attr-defined]
+        # the first column declared an outcome is the one the seal keeps the classes of
+        if version.id in c.based_on and c.kind == "outcome" and outcome is None:  # type: ignore[attr-defined]
             outcome = c.columns[0]  # type: ignore[attr-defined]
         if version.id in c.based_on and c.kind == "positive_class":  # type: ignore[attr-defined]
             positive = c.value  # type: ignore[attr-defined]
@@ -716,7 +735,7 @@ def label_issues(record: WorkspaceRecord) -> dict[str, Any]:
 
 def _profiled(record: WorkspaceRecord) -> tuple[Cleaning, Profile]:
     work = cleaning(record)
-    return work, profile(work.ingested, work.outcome, work.p)
+    return work, profile(work.ingested, work.protected, work.p)
 
 
 def eda(record: WorkspaceRecord) -> dict[str, Any]:
@@ -806,6 +825,38 @@ def handoff(record: WorkspaceRecord) -> dict[str, Any]:
     return handoff_core.handoff(cleaning(record), gated=True, purpose=_purpose(record))
 
 
+def research_contract(record: WorkspaceRecord) -> dict[str, Any]:
+    """What a published version hands the next stages, frozen with it: the handoff document of
+    the data core (outcome, constraints, split, readiness, verification, timing questions,
+    candidate questions, limitations), the data context and the column dictionary. Facts only:
+    what they mean for a hypothesis is the hypothesis stage's to judge. A Workspace whose checks
+    never ran holds no facts to hand on: empty."""
+    work = _work_or_none(record)
+    if work is None:
+        return {}
+    context = context_of(record)
+    return {
+        **handoff_core.handoff(work, gated=False, purpose=_purpose(record)),
+        "context": None
+        if context is None
+        else {
+            "domain": context.domain,
+            "certainty": context.certainty,
+            "datasheet": context.datasheet,
+        },
+        "dictionary": [
+            {
+                "column": m.column,
+                "meaning": m.meaning,
+                "unit": m.unit,
+                "role": m.role,
+                "sourced": m.sourced,
+            }
+            for m in meanings(work)
+        ],  # fmt: skip
+    }
+
+
 def _purpose(record: WorkspaceRecord) -> str:
     """The Workspace's purpose, which sets the conditions of the readiness (predict or test when
     it was opened with none)."""
@@ -830,11 +881,24 @@ def phases(
 def progress(
     record: WorkspaceRecord, published: bool = False, critique: dict[str, Any] | None = None
 ) -> dict[str, Any]:
-    """The nine phases, the constraints, the limitations, the coverage card and the label;
+    """A read (nothing it computes is written). The nine phases, the constraints, the
+    limitations, the coverage card and the label;
     ``published``: a version published from the Workspace's recipe is active. ``critique``: the
     state of the independent critique (``critic.latest``): "stale" once the Study Record marked
     it so (a newer revision or data version); a stale one's limitations leave the label. With
     no data version yet, the phases alone (the Workspace is choosing its data)."""
+    return copy.deepcopy(
+        record.derived(
+            "progress",
+            lambda: record.read(lambda: _progress(record, published, critique)),
+            key=(published, json.dumps(critique, sort_keys=True, default=str)),
+        )
+    )
+
+
+def _progress(
+    record: WorkspaceRecord, published: bool, critique: dict[str, Any] | None
+) -> dict[str, Any]:
     state = None if critique is None else critique["state"]
     work = _work_or_none(record)
     if work is None:
@@ -863,7 +927,7 @@ def progress(
         "readiness": document["readiness"],
         "verification": document["verification"],
         "label": label,
-        "coverage": dump(work.coverage()),
+        "coverage": dump(work.coverage(keep=False)),  # a read records nothing
         "clean_version": head_version.id,
     }
 
@@ -915,19 +979,33 @@ def phase_now(
 ) -> dict[str, Any]:
     """The current phase for the agent's instructions: its ``key`` and a ``text`` with its
     goal, its exit conditions met and not met, and what the phase before left open."""
+    return copy.deepcopy(
+        record.derived(
+            "phase_now",
+            lambda: record.read(lambda: _phase_now(record, published, critique)),
+            key=(published, critique),
+        )
+    )
+
+
+def _phase_now(record: WorkspaceRecord, published: bool, critique: str | None) -> dict[str, Any]:
     rows = phases(record, published, critique)
     (now,) = [p for p in rows if p["current"]]
-    met = [c["text"] for c in now["exit"] if c["met"]]
-    unmet = [c["text"] for c in now["exit"] if not c["met"]]
+    criteria = [f"- {c['state']}: {c['text']} ({c['why']})" for c in now["exit"]]
     lines = [
         f"## Current phase: {now['phase'] + 1} of {len(rows)}, {now['name']} ({now['key']})",
         f"Goal: {now['goal']}",
-        "Exit conditions met: " + ("; ".join(met) or "none"),
-        "Exit conditions not met: " + ("; ".join(unmet) or "none"),
+        f"Criteria (read by code from the record; decision: {now['decision']}):\n"
+        + "\n".join(criteria),
     ]
     left = list(record.items(PhaseSummary))
     if left and left[-1].open:  # type: ignore[attr-defined]
         lines.append("Open from earlier phases: " + "; ".join(left[-1].open))  # type: ignore[attr-defined]
+    if any(record.items(DatasetVersion)):
+        # the work the record shows is left in this phase, so the agent reasons, not searches
+        work = worklist.worklist(cleaning(record), now["key"], steps(record))
+        if work:
+            lines.append("Work left in this phase (worked out by code):\n" + worklist.text(work))
     lines.append(PHASE_GUIDE)
     return {"key": now["key"], "text": "\n\n".join(lines)}
 
@@ -977,6 +1055,135 @@ def add_pattern(record: WorkspaceRecord, by: str, **asked: Any) -> dict[str, Any
 
 def correct(record: WorkspaceRecord, object_id: str, run: str) -> dict[str, Any]:
     return shown(exploration(record).correct(core_id(object_id), core_id(run)))
+
+
+def mine(
+    record: WorkspaceRecord, method: str, columns: list[str], *, allow_unsealed: bool = False
+) -> dict[str, Any]:
+    """A mining method of the data core (``logos_dataset.mining``) on the exploration rows of the
+    clean version now (the outcome kept out), recorded as a ``Run`` whose output holds every test
+    it made, so a pattern can name it and ``correct`` can count them. Subgroups read the outcome:
+    through the seal's gate, with a ``Look`` that counts every group tested."""
+    from logos_dataset import mining
+    from logos_dataset.runs import add_run
+    from logos_dataset.study import _positive
+
+    work = cleaning(record)
+    # the clean table keeps the outcome columns (its steps only leave them untouched): drop them
+    table = work.exploration(work.tier2(work.head())).drop(columns=work.protected)
+    unknown = [c for c in columns if c not in table.columns]
+    if unknown:
+        raise CleaningError(
+            f"not a column of the clean version: {', '.join(unknown)} (the outcome is read only "
+            "as the target of subgroups)"
+        )
+    if len(columns) < (1 if method == "subgroups" else 2):
+        raise CleaningError(f"{method} needs more columns")
+    p, settings = work.p, mining.MiningParams()
+    seed = work.seal.seed if work.seal is not None else seed_of(work.version.raw_sha256)
+    try:
+        if method == "subgroups":
+            if work.outcome is None:
+                raise CleaningError("subgroups need a declared outcome")
+            tests = len(mining.subgroup_conditions(table[columns], columns, p.min_cell, settings))
+            gate = SealGate(work.frame, work.seal, record, allow_unsealed=allow_unsealed)
+            rows = gate.exploration("mining_subgroups", [work.outcome, *columns], max(tests, 1))
+            target = work.frame.loc[rows.index, work.outcome]
+            found = mining.subgroups(
+                table.loc[table.index.isin(rows.index), columns], columns,
+                target.loc[target.index.isin(table.index)],
+                positive=_positive(record, work.version.id), min_cell=p.min_cell,
+                q=p.leakage_q, p=settings,
+            )  # fmt: skip
+        elif method == "rules":
+            found = mining.rules(
+                table, columns, seed=seed, min_cell=p.min_cell, q=p.leakage_q, p=settings
+            )
+        elif method in ("clusters", "components"):
+            find = mining.clusters if method == "clusters" else mining.components
+            found = find(table, columns, seed=seed, min_cell=p.min_cell, p=settings)
+        else:
+            raise CleaningError(f"no method {method}; one of {', '.join(mining.METHODS)}")
+    except mining.MiningRefused as error:
+        raise CleaningError(str(error)) from error
+    tests = [{"p_value": v} for v in found.pop("p_value", [])]
+    # every test once, under ``tests``: the shown items keep theirs under other names
+    for item in [*found.get("rules", []), *found.get("subgroups", [])]:
+        item["p_raw"] = item.pop("p_value")
+    # the call as it can be made again: the method, its columns, seed and parameters, and the
+    # digest of the rows it read
+    called = (
+        f"logos_dataset.mining.{method}(columns={columns!r}, seed={seed}, min_cell={p.min_cell}, "
+        f"q={p.leakage_q}, p={settings!r})"
+    )
+    run = add_run(
+        record,
+        command=called,
+        image="logos_dataset",
+        version_id=work.version.id,
+        status="ok",
+        tables={"exploration_rows": frame_sha256(table[columns])},
+        output={**found, "tests": tests},
+        reads_outcome=method == "subgroups",
+    )
+    return {"run": run.id, **found}
+
+
+def check_pattern(
+    record: WorkspaceRecord, code: str, null: str, larger: bool = True
+) -> dict[str, Any]:
+    """The agent's own mining code (``mine(df)`` returning the numbers a pattern rests on), run
+    in the sandbox by the data core's harness on the clean version's exploration rows (the
+    outcome kept out), on tables with no structure (``null``) and on bootstrap resamples; the
+    numbers judged and recorded as a ``Run`` a pattern can name, its tests counted."""
+    from logos_dataset import mining
+    from logos_dataset.runs import add_run
+    from logos_dataset.steps import run_code
+
+    if "def mine(" not in code:
+        raise CleaningError("the code must define mine(df) returning a dict of numbers")
+    if null not in ("shuffle_columns", "gaussian"):
+        raise CleaningError("null is shuffle_columns or gaussian")
+    work = cleaning(record)
+    table = work.exploration(work.tier2(work.head())).drop(columns=work.protected)
+    settings = mining.MiningParams()
+    seed = work.seal.seed if work.seal is not None else seed_of(work.version.raw_sha256)
+    wrapped = mining.harness_code(code, seed=seed, null=null, rows=settings.sample, p=settings)
+    (numbers,) = run_code(table, wrapped)
+    judged = mining.judged(numbers.reset_index(drop=True), larger)
+    if not judged:
+        raise CleaningError("mine(df) gave no finite number")
+    run = add_run(
+        record,
+        command=code,
+        image="logos_dataset.mining.harness",
+        version_id=work.version.id,
+        status="ok",
+        output={
+            "method": "agent code",
+            "null": null,
+            "claim": "larger" if larger else "smaller",
+            "rows": min(len(table), settings.sample),
+            "numbers": judged,
+            "tests": [{"p_value": v["null_p"]} for v in judged.values()],
+        },
+    )
+    return {"run": run.id, "rows": min(len(table), settings.sample), "numbers": judged}
+
+
+def keep_as_is(record: WorkspaceRecord, finding_id: str, reason: str, by: str) -> dict[str, Any]:
+    return dump(cleaning(record).keep_as_is(core_id(finding_id), reason, by))  # type: ignore[return-value]
+
+
+def treatment_options(
+    record: WorkspaceRecord, finding_ids: list[str]
+) -> dict[str, list[dict[str, Any]]]:
+    """The options of each finding, keyed by the id it was asked by."""
+    from logos_dataset.multiverse import treatment_options as options
+
+    core = [core_id(i) for i in finding_ids]
+    made = options(cleaning(record), core)
+    return {asked: made[c] for asked, c in zip(finding_ids, core, strict=True)}
 
 
 def multiverse(record: WorkspaceRecord) -> dict[str, Any]:

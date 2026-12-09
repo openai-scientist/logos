@@ -27,7 +27,7 @@ from typing import Any
 
 import httpx
 from logos_agent.config import AgentConfig, ConfigError
-from logos_data.seal import SealGate
+from logos_dataset.seal import SealGate
 from sqlalchemy import select
 
 from management.core.errors import APIError

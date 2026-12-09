@@ -41,9 +41,9 @@ def _run(conn, step):
 
 
 def test_project_explore_migrations_match_the_models_and_backfill():
-    first = _load("20261209_0116_project_explore")
-    second = _load("20261209_0117_explore_sessions")
-    third = _load("20261209_0118_explore_no_threads")
+    first = _load("20261209_0118_project_explore")
+    second = _load("20261209_0119_explore_sessions")
+    third = _load("20261209_0120_explore_no_threads")
     assert second.down_revision == first.revision and third.down_revision == second.revision
     tables = (ProjectExploreSession.__table__, ProjectExploreStep.__table__)
     engine = sa.create_engine("sqlite://")

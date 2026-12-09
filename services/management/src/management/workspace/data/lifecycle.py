@@ -31,14 +31,17 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 from uuid import UUID, uuid4
 
 import pandas as pd
 from fastapi.concurrency import run_in_threadpool
-from logos_data.cleaning import current
-from logos_data.coverage import (
+from logos_data.objects import DatasetVersion as CoreVersion
+from logos_data.objects import Finding, Limitation, Look, PurposeView, Seal, Stored
+from logos_data.params import SUITE_VERSION
+from logos_dataset.cleaning import current, declared_outcomes
+from logos_dataset.coverage import (
     columns_in_use,
     coverage,
     suite_checks,
@@ -46,11 +49,9 @@ from logos_data.coverage import (
     unchecked,
     unknown_findings,
 )
-from logos_data.findings import SKIPPED
-from logos_data.layers import environment
-from logos_data.objects import Finding, Limitation, Look, PurposeView, Seal, Stored
-from logos_data.params import SUITE_VERSION
-from logos_data.rebuild import (
+from logos_dataset.findings import CODE_KINDS, SKIPPED
+from logos_dataset.layers import environment
+from logos_dataset.rebuild import (
     RebuildError,
     build_from_table,
     identity_sha256,
@@ -58,8 +59,8 @@ from logos_data.rebuild import (
     recipe_sha256,
     table_bytes,
 )
-from logos_data.seal import UNSEALED
-from logos_data.steps import StepRefused
+from logos_dataset.seal import UNSEALED
+from logos_dataset.steps import CODE, CodeRunner, StepRefused, code_runner, fresh
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -68,7 +69,7 @@ from management.core.errors import APIError
 from management.datasets.models import Dataset, DatasetVersion
 from management.infra.file_store import FileStore
 from management.workspace import objects
-from management.workspace.data.store import CORE, KIND_PREFIX, Actor, parse
+from management.workspace.data.store import CORE, KIND_PREFIX, SOURCE_PREFIX, Actor, parse
 from management.workspace.data.tables import (
     ParentUnreadable,
     cache_of,
@@ -82,6 +83,11 @@ logger = logging.getLogger("management.workspace.data")
 
 RECIPE = "recipe"
 PUBLISHED = "dataset.published"
+#: The object a published version hands on: its research contract, committed in the Workspace's
+#: Study Record so another Workspace (a question Workspace) can pin it once a link is approved
+#: and accepted. One per Workspace, a new version at each publication. The Workspace states
+#: facts; the Workspace that pins it decides what they mean.
+HANDOFF = "data.handoff"
 STALE = "input.stale"
 WITHDRAWN = "input.withdrawn"
 #: ``describe``: a description of one population, maybe weighted; it needs no outcome.
@@ -208,6 +214,35 @@ async def core_items(db: AsyncSession, workspace_id: UUID) -> list[Stored]:
     return [parse(row.payload[CORE]) for row in rows if CORE in (row.payload or {})]
 
 
+class _Held:
+    """Objects of the core read as a record is (``items``)."""
+
+    def __init__(self, items: list[Stored]) -> None:
+        self._items = items
+
+    def items(self, kind: type[Stored] | None = None):
+        return (i for i in self._items if kind is None or type(i) is kind)
+
+
+def outcomes_of(items: list[Stored], opened_from: UUID | str, outcome: str | None) -> list[str]:
+    """Every column declared an outcome of the Workspace's data version
+    (``cleaning.declared_outcomes``), the outcome declared at the opening first: what every build
+    of a revision's table hides, and what the API names. The data version is that of the version
+    the Workspace was opened from, else the latest, as ``service.cleaning`` takes it."""
+    versions = [v for v in items if isinstance(v, CoreVersion)]
+    mine = [v for v in versions if v.source == f"{SOURCE_PREFIX}{opened_from}"]
+    chosen = (mine or versions)[-1:]
+    declared = [o for v in chosen for o in declared_outcomes(_Held(items), v.id)]  # type: ignore[arg-type]
+    return [str(o) for o in dict.fromkeys([outcome, *declared]) if o]
+
+
+async def outcomes(
+    db: AsyncSession, workspace_id: UUID, opened_from: UUID, outcome: str | None
+) -> list[str]:
+    """``outcomes_of`` the Workspace's core record as the Study Record holds it now."""
+    return outcomes_of(await core_items(db, workspace_id), opened_from, outcome)
+
+
 @dataclass
 class Sealing:
     """What the Workspace's record says about its seal and its looks at the outcome."""
@@ -318,16 +353,17 @@ async def revision_output(
     db: AsyncSession,
     opened_from: UUID,
     steps: list[dict[str, Any]],
-    outcome: str | None,
+    outcomes: list[str],
 ) -> str | None:
-    """The ``output_sha256`` of a revision's table (the parent's plus its steps), kept in the
-    cache by that hash; None when the parent cannot be read now (it is computed on publishing)."""
+    """The ``output_sha256`` of a revision's table (the parent's plus its steps, every outcome
+    hidden from them: ``outcomes_of``), kept in the cache by that hash; None when the parent
+    cannot be read now (it is computed on publishing)."""
     parent = await db.get(DatasetVersion, opened_from)
     try:
         table = await cached_parent(app_state, db, parent)
     except ParentUnreadable:
         return None
-    child, made = await run_in_threadpool(build_from_table, table, recipe_of(steps), outcome)
+    child, made = await run_in_threadpool(build_from_table, table, recipe_of(steps), outcomes)
     cache_of(app_state).put(made["output_sha256"], table_bytes(child))
     return made["output_sha256"]
 
@@ -361,6 +397,8 @@ class Assessment:
     output_sha256: str | None
     table: bytes | None = None
     child: pd.DataFrame | None = None
+    #: Every outcome the table was built without (``outcomes_of``).
+    outcomes: list[str] = field(default_factory=list)
 
     def label(self, dataset: Dataset, number: int, parent: DatasetVersion, steps: int) -> str:
         head = (
@@ -439,6 +477,27 @@ def _limitations(
                 "findings": [f.id for f in unknown],
             }
         )
+    # a code among a column's values (999, "unknown") that no approved step re-encodes stays in
+    # the published table, whatever its class: an analysis reads it as a value of the measure
+    treated = {c for s in steps if s.get("state") == "approved" for c in s.get("columns", [])}
+    coded = [
+        f
+        for f in findings
+        if f.kind in CODE_KINDS
+        and f.status != "rejected"
+        and not set(f.columns[:1]) & treated
+        and touches(f.columns, f.reads_outcome, in_use)
+    ]
+    if coded:
+        columns = sorted({c for f in coded for c in f.columns[:1]})
+        found.append(
+            {
+                "code": "codes_among_values",
+                "text": f"{len(coded)} mã còn lẫn trong giá trị của {', '.join(columns)}",
+                "findings": [f.id for f in coded],
+                "columns": columns,
+            }
+        )
     ran = suite_checks() if any(f.source == "library" for f in findings) else set()
     card = coverage(
         findings, target=str(parent.id), suite_version=SUITE_VERSION, ran=ran, outcome=outcome
@@ -511,6 +570,17 @@ def _limitations(
     return found
 
 
+def _rebuild_in_sandbox(run_code: CodeRunner | None, table: bytes, recipe, hidden) -> dict:
+    """The table built again with every step written as code run anew in the sandbox."""
+    if run_code is None:
+        raise RebuildError("no sandbox to run the steps written as code again")
+    with code_runner(run_code), fresh():
+        try:
+            return build_from_table(table, recipe, hidden)[1]
+        except Exception as error:  # noqa: BLE001 - a sandbox that fails is a rebuild that fails
+            raise RebuildError(f"{type(error).__name__}: {error}") from error
+
+
 async def assess(
     db: AsyncSession,
     store: FileStore,
@@ -518,13 +588,18 @@ async def assess(
     revision: Revision,
     *,
     rebuild: bool,
+    run_code: CodeRunner | None = None,
 ) -> Assessment:
     """The integrity errors and the quality limitations of publishing ``revision``. The parent is
     read again (no cache) and the revision's table computed; with ``rebuild``, also built again
-    in a new process and compared with ``output_sha256``."""
+    in a new process and compared with ``output_sha256`` (a recipe with a step written as code is
+    built again with that step run in a new sandbox, ``run_code``, never from the cache: a plain
+    process has no sandbox). Every outcome declared in the
+    Workspace is hidden from the steps (``outcomes_of``)."""
     outcome = revision.outcome
     parent = await db.get(DatasetVersion, revision.opened_from_version_id)
     items = await core_items(db, workspace.id)
+    hidden = outcomes_of(items, revision.opened_from_version_id, outcome)
     seal = sealing(items)
     steps = list(revision.steps)
     errors = _integrity_of_steps(steps, seal)
@@ -547,7 +622,7 @@ async def assess(
     if table is not None:
         recipe = recipe_of(steps)
         try:
-            child, made = await run_in_threadpool(build_from_table, table, recipe, outcome)
+            child, made = await run_in_threadpool(build_from_table, table, recipe, hidden)
         except StepRefused as error:
             errors.append({"code": "recipe_fails", "message": str(error)})
         else:
@@ -557,7 +632,14 @@ async def assess(
             output = revision.output_sha256
             if rebuild:
                 try:
-                    again = await asyncio.to_thread(rebuild_table_elsewhere, table, recipe, outcome)
+                    if any(s.get("kind") == CODE for s in recipe):
+                        again = await asyncio.to_thread(
+                            _rebuild_in_sandbox, run_code, table, recipe, hidden
+                        )
+                    else:
+                        again = await asyncio.to_thread(
+                            rebuild_table_elsewhere, table, recipe, hidden
+                        )
                 except RebuildError as error:
                     again = {"output_sha256": None, "error": str(error)}
                 if again["output_sha256"] != revision.output_sha256:
@@ -573,7 +655,7 @@ async def assess(
                         }
                     )
     limitations = _limitations(items, steps, seal, parent, outcome)
-    return Assessment(errors, limitations, seal.claim_level, output, table, child)
+    return Assessment(errors, limitations, seal.claim_level, output, table, child, hidden)
 
 
 # ---- publishing, withdrawing, telling the Workspaces -----------------------------------------
@@ -625,9 +707,12 @@ async def publish(
     assessment: Assessment,
     user_id: UUID,
     request_id: str | None,
+    contract: dict[str, Any] | None = None,
 ) -> DatasetVersion:
     """Record a published version of ``revision`` (its assessment has no error), supersede the
-    older published versions of its line and tell the Workspaces on them."""
+    older published versions of its line and tell the Workspaces on them. ``contract``: the
+    research contract (``service.research_contract``), frozen with the version and committed as
+    a ``data.handoff`` object another Workspace can pin."""
     parent = await db.get(DatasetVersion, revision.opened_from_version_id)
     # the row lock numbers the versions: two Workspaces may publish into one dataset at once
     dataset = await db.get(Dataset, parent.dataset_id, with_for_update=True)
@@ -671,10 +756,12 @@ async def publish(
                 "environment": env,
                 "recipe": [s for s in revision.steps if s["state"] == "approved"],
                 "outcome": revision.outcome,
+                "outcomes": assessment.outcomes,
                 "purpose": revision.purpose,
                 "workspace_id": str(workspace.id),
                 "revision": revision.number,
                 "recipe_object_id": revision.object_id,
+                **({"research_contract": contract} if contract else {}),
             },
             recipe_sha256=recipe_sha256(recipe),
             output_sha256=assessment.output_sha256,
@@ -707,13 +794,17 @@ async def publish(
             },
         )
         root = await line_root(db, version)
+        # locked before any Workspace is told, the order a withdrawal takes: neither waits for the
+        # other in a circle, and one withdrawn meanwhile is no longer "active" here
         older = await db.scalars(
-            select(DatasetVersion).where(
+            select(DatasetVersion)
+            .where(
                 DatasetVersion.dataset_id == dataset.id,
                 DatasetVersion.kind == "published",
                 DatasetVersion.status == "active",
                 DatasetVersion.id != version.id,
             )
+            .with_for_update()
         )
         for old in list(older):
             if await line_root(db, old) != root:
@@ -754,6 +845,24 @@ async def publish(
             actor_kind="user",
             actor_user_id=user_id,
         )
+        if contract:
+            # one handoff per Workspace, a new version at each publication: a Workspace that
+            # pinned an earlier one is told its input is stale
+            earlier = await db.scalar(
+                select(StudyRecord.object_id)
+                .where(StudyRecord.workspace_id == workspace.id, StudyRecord.object_kind == HANDOFF)
+                .order_by(StudyRecord.seq.desc())
+                .limit(1)
+            )
+            await objects.create_object(
+                db, workspace, object_kind=HANDOFF, status="committed", object_id=earlier,
+                data={"dataset_version_id": str(version.id), "dataset": dataset.name,
+                      "version_number": number, "quality_label": version.quality_label,
+                      "research_contract": contract},
+                actor_kind="user", actor_user_id=user_id,
+                summary=f"Bàn giao {dataset.name} v{number}: hợp đồng nghiên cứu để Workspace khác "
+                "ghim khi được duyệt.",
+            )  # fmt: skip
         await db.flush()
     except BaseException:
         await asyncio.shield(_discard(store, key))

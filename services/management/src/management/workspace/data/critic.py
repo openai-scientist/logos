@@ -10,12 +10,14 @@ SDK on the critic's own model, each a fresh ``Runner`` run with its own input an
    flagged. The analysis is committed as a ``critic.blind_analysis`` object (with its sha256)
    before anything of the assistant is read; it is never changed afterwards.
 2. **Comparison.** A second run reads the assistant's work too and records each difference with the
-   evidence of both sides. Code then judges each one: a side with no evidence refuses it (a number
-   the evidence does not give is only flagged); each run it cites is replayed and must give the same
-   output again. Both sides reproduced: a real difference of treatment, a limitation of the label
-   until the researcher decides. One side not reproduced: kept, saying whose evidence did not
-   hold. Nobody is right by default: nothing the critic proposes is applied (its steps wait for the
-   researcher, ``proposed_by = agent:critic``) and only a reproduced difference lowers the label.
+   evidence of both sides. Code then judges each one: a side with no evidence refuses it (a problem
+   the assistant missed needs none of its; a step of the recipe is the assistant's evidence; a
+   number the evidence does not give is only flagged); each run it cites is replayed and must give
+   the same output again. Both sides reproduced: a real difference of treatment, a limitation of
+   the label until the researcher decides. One side not reproduced: kept, saying whose evidence did
+   not hold. Nobody is right by default: nothing the critic proposes is applied (its steps wait for
+   the researcher, ``proposed_by = agent:critic``) and only a reproduced difference lowers the
+   label.
 
 Both objects are based on the data version and the recipe's revision, so a new revision marks them
 stale (``objects``) and the verification is not done again until the critique runs again. With no
@@ -54,7 +56,6 @@ from logos_agent import (
 )
 from logos_agent.events import NOT_INDEPENDENT
 from logos_agent.sandbox import judge
-from logos_data.numbers import unknown
 from logos_data.objects import (
     Column,
     DatasetVersion,
@@ -64,7 +65,8 @@ from logos_data.objects import (
     Verification,
     digest,
 )
-from logos_data.seal import SealGate
+from logos_dataset.numbers import unknown
+from logos_dataset.seal import SealGate
 from sqlalchemy import func, select
 
 from management.core.errors import APIError
@@ -100,7 +102,9 @@ BLIND_INSTRUCTIONS = (
     "You are an independent analyst of a research dataset, on another model than the assistant "
     "who prepared it; you have not seen its work and you will not until your analysis is locked. "
     "From the brief and your tools only, find the problems of this data and the treatment you "
-    "think reasonable. Investigate with code in your sandbox. Note each problem with "
+    "think reasonable. Read the source documents first (critic_documents, "
+    "critic_read_document): what they define is no open question. Investigate with code in "
+    "your sandbox. Note each problem with "
     "critic_note, citing your run ids or the library's finding ids as evidence; write only "
     "numbers they give. You change no data and decide nothing. Answer in the researcher's "
     "language."
@@ -109,10 +113,12 @@ COMPARE_INSTRUCTIONS = (
     "You are the independent critic of a research dataset. Your blind analysis is locked; now "
     "read the assistant's work (critic_assistant_work) and compare. Record each difference with "
     "critic_disagree: a problem the assistant missed, a step you disagree with, or a conclusion "
-    "that changes with the treatment, citing run or finding ids of both sides (yours and the "
-    "assistant's). A difference without evidence of both sides is rejected; every cited run is "
-    "replayed. You may propose a step (data_propose_step); the researcher reviews it. Do not "
-    "assume you are right. Answer in the researcher's language."
+    "that changes with the treatment, citing your run or finding ids and the assistant's step, "
+    "finding or run ids (a problem it missed needs none of its ids). A difference without the "
+    "evidence it needs is rejected; every cited run is replayed. Before you call a code, a unit "
+    "or a column's meaning an open question, read the source documents (critic_documents, "
+    "critic_read_document). You may propose a step (data_propose_step); the researcher reviews "
+    "it. Do not assume you are right. Answer in the researcher's language."
 )
 
 
@@ -552,8 +558,9 @@ def _reading_tools(context, actor) -> list[ToolSpec]:
     @tool(reads_outcome=False, changes_data=False, decision=False, title="Đọc hồ sơ cột")
     async def critic_columns() -> Result:
         """Each column of the data version: its storage type, missing and distinct counts. The
-        outcome's counts are a look at it: only on the exploration rows after the seal (or on
-        every row when the purpose needs no seal), each read a recorded ``Look``."""
+        counts of the outcomes (every column declared one) are a look at them: only on the
+        exploration rows after the seal (or on every row when the purpose needs no seal), each
+        read a recorded ``Look``."""
         async with study_reads(context.app_state, context.workspace_id) as db:
             opened = await opening(db, await db.get(Workspace, context.workspace_id))
         unsealed = opened is not None and seal_suggestion(opened.purpose) is None
@@ -561,19 +568,22 @@ def _reading_tools(context, actor) -> list[ToolSpec]:
         def read(record: WorkspaceRecord) -> dict[str, Any]:
             version = service.latest(record)
             work = service.cleaning(record)
+            protected = work.protected
             group = {
                 c.name: {"n": version.rows, "missing": c.missing, "distinct": c.distinct,
                          "label": c.storage_type}
                 for c in record.items(Column)
-                if version.id in c.based_on and c.name != work.outcome
+                if version.id in c.based_on and c.name not in protected
             }  # fmt: skip
-            if work.outcome is not None and (work.seal is not None or unsealed):
+            if protected and (work.seal is not None or unsealed):
                 gate = SealGate(work.frame, work.seal, record, allow_unsealed=unsealed)
-                rows = gate.exploration("critic_columns", [work.outcome])[work.outcome]
-                kind = next(c.storage_type for c in record.items(Column)
-                            if version.id in c.based_on and c.name == work.outcome)  # fmt: skip
-                group[work.outcome] = {"n": len(rows), "missing": int(rows.isna().sum()),
-                                       "distinct": int(rows.nunique()), "label": kind}  # fmt: skip
+                read = gate.exploration("critic_columns", protected)
+                for name in protected:
+                    rows = read[name]
+                    kind = next(c.storage_type for c in record.items(Column)
+                                if version.id in c.based_on and c.name == name)  # fmt: skip
+                    group[name] = {"n": len(rows), "missing": int(rows.isna().sum()),
+                                   "distinct": int(rows.nunique()), "label": kind}  # fmt: skip
             return group
 
         group = await _work_on(context, actor, read)
@@ -600,21 +610,49 @@ def _reading_tools(context, actor) -> list[ToolSpec]:
 
     @tool(reads_outcome=False, changes_data=False, decision=False, title="Đọc tài liệu nguồn")
     async def critic_documents() -> Result:
-        """The source documents: name and sha256."""
+        """The source documents: name and sha256; read each with critic_read_document."""
         docs = await _work_on(context, actor, lambda r: list(r.items(Document)))
         group = {d.sha256: {"n": len(d.text), "label": d.name} for d in docs}
         return Result({"documents": group}, words=["documents", *group, *(d.name for d in docs)])
 
-    return [critic_columns, critic_library_findings, critic_documents]
+    return [critic_columns, critic_library_findings, critic_documents, _read_tool(context, actor)]
+
+
+def _read_tool(context, actor) -> ToolSpec:
+    """The whole text of a source document: what a code, a unit or a column means is read there
+    before it is called an open question."""
+
+    @tool(reads_outcome=False, changes_data=False, decision=False, title="Đọc tài liệu {sha256}")
+    async def critic_read_document(sha256: str) -> Result:
+        """The whole text of one source document, by its sha256."""
+        docs = await _work_on(context, actor, lambda r: list(r.items(Document)))
+        doc = next((d for d in docs if d.sha256 == sha256), None)
+        if doc is None:
+            raise Refused("no document has this sha256")
+        return Result({"text": doc.text}, words=["text", doc.text])
+
+    return critic_read_document
 
 
 def _evidence(record: WorkspaceRecord, runs, ids: list[str], sides: tuple[str, ...]):
     """The cited objects of ``sides`` (critic, assistant, library) with their numbers; None
-    when one is no such object."""
+    when one is no such object. A step of the recipe is the assistant's: the step is what it
+    did, the evidence of the side a difference about that step disputes."""
     work = service.cleaning(record)
     findings = {f.id: f for f in work.findings()}
+    steps = {s.id: s for s in work.steps()}
     found = []
     for given in ids:
+        step = steps.get(core_id(given))
+        if step is not None:
+            if "assistant" not in sides:
+                return None
+            found.append(
+                {"id": given, "kind": "step", "side": "assistant",
+                 "data": {"kind": step.kind, "columns": step.columns, "params": step.params,
+                          "findings": step.findings}}
+            )  # fmt: skip
+            continue
         run = runs.get(given) or next(
             (v for k, v in runs.items() if core_id(k) == core_id(given)), None
         )
@@ -750,7 +788,8 @@ def _disagree_tool(work: _Work) -> ToolSpec:
         assistant_evidence: list[str],
     ) -> Result:
         """Record a difference: a problem the assistant missed, a step you disagree with, or a
-        conclusion that changes with the treatment; cite run or finding ids of both sides."""
+        conclusion that changes with the treatment; cite your run or finding ids, and the
+        assistant's step, finding or run ids (none for a problem it missed)."""
         work.differences.append(
             {"kind": kind, "text": text, "critic_evidence": list(critic_evidence),
              "assistant_evidence": list(assistant_evidence)}
@@ -764,9 +803,10 @@ def _disagree_tool(work: _Work) -> ToolSpec:
 
 
 async def _judge(app_state, context, actor, differences) -> list[dict[str, Any]]:
-    """Each difference with its status: ``rejected`` (no evidence of a side, or a number the
-    evidence does not give), ``unreproduced`` (a side's runs did not give their output again) or
-    ``open`` (both sides reproduced: the researcher decides)."""
+    """Each difference with its status: ``rejected`` (no evidence of a side, though a problem
+    the assistant missed needs none of its, or an id that is no such object), ``unreproduced`` (a
+    side's runs did not give their output again) or ``open`` (both sides reproduced: the
+    researcher decides). A number the evidence does not give is flagged."""
     runs = await _runs(app_state, context.workspace_id)
     out = []
     for given in differences:
@@ -780,7 +820,13 @@ async def _judge(app_state, context, actor, differences) -> list[dict[str, Any]]
                                          ("assistant", "library")),
         )  # fmt: skip
         judged = {**given}
-        missing = [s for s, found in (("critic", critic), ("assistant", assistant)) if not found]
+        # a problem the assistant missed has nothing of theirs to cite; an id that is no such
+        # object still refuses the difference
+        missing = [
+            s
+            for s, found in (("critic", critic), ("assistant", assistant))
+            if found is None or (not found and not (s == "assistant" and given["kind"] == "missed"))
+        ]
         if missing:
             judged.update(
                 status=REJECTED,
@@ -851,7 +897,7 @@ async def _replay_in_sandbox(app_state, context, actor, run: dict[str, Any]) -> 
             work = service.cleaning(record)
             gate = SealGate(work.frame, work.seal, record)
             buffer = io.BytesIO()
-            gate.exploration("critic_replay", [work.outcome]).to_csv(buffer, index=False)
+            gate.exploration("critic_replay", work.protected).to_csv(buffer, index=False)
             files[data_sandbox_module.EXPLORATION] = buffer.getvalue()
         return files
 
@@ -964,15 +1010,6 @@ async def check_answer(
     actor = Actor("agent", context.user_id, f"critic:{name}")
     found: dict[str, Any] = {}
 
-    @tool(reads_outcome=False, changes_data=False, decision=False, title="Đọc tài liệu {sha256}")
-    async def critic_read_document(sha256: str) -> Result:
-        """The whole text of one source document, by its sha256."""
-        docs = await _work_on(mine, actor, lambda r: list(r.items(Document)))
-        doc = next((d for d in docs if d.sha256 == sha256), None)
-        if doc is None:
-            raise Refused("no document has this sha256")
-        return Result({"text": doc.text}, words=["text", doc.text])
-
     @tool(
         reads_outcome=False, changes_data=False, decision=False, words=["recorded"],
         title="Báo câu trả lời mâu thuẫn",
@@ -1020,7 +1057,7 @@ async def check_answer(
 
     runtime = Runtime(
         model=model,
-        tools=[*_reading_tools(mine, actor), critic_read_document, critic_report_contradiction],
+        tools=[*_reading_tools(mine, actor), critic_report_contradiction],
         instructions=ANSWER_INSTRUCTIONS,
         record=StudyRecordPort(mine),
         seal=StudySeal(mine),

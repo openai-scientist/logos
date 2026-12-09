@@ -9,16 +9,17 @@ outside the project gets the same refusal as on the other routes of the project.
 
 from __future__ import annotations
 
+import asyncio
 import json
 from typing import Any, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Request, Response
 from fastapi.concurrency import run_in_threadpool
-from logos_data import compare as compare_core
-from logos_data import notebook, review_pack
 from logos_data.objects import Finding
 from logos_data.params import Params
+from logos_dataset import compare as compare_core
+from logos_dataset import notebook, review_pack
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -32,7 +33,7 @@ from management.datasets.schemas import DatasetVersionItem
 from management.datasets.service import require_dataset_reader, version_item
 from management.db.session import get_db
 from management.workspace import objects
-from management.workspace.data import dossier, lifecycle, service
+from management.workspace.data import code, dossier, lifecycle, service
 from management.workspace.data.jobs import KNOWN, jobs_of, refusal
 from management.workspace.data.routes import _data_workspace, _run, _user
 from management.workspace.models import AgentSession, Workspace
@@ -95,7 +96,12 @@ class RevisionItem(BaseModel):
     number: int = Field(description="The revision: the object's version.")
     opened_from_version_id: str
     purpose: str
-    outcome: str | None
+    outcome: str | None = Field(description="The outcome declared when it was opened.")
+    outcomes: list[str] = Field(
+        default_factory=list,
+        description="Every column declared an outcome in the Workspace, `outcome` first: no step "
+        "sees one. Not in the event stream's `payload.data`.",
+    )
     steps: list[StepItem]
     output_sha256: str | None = Field(
         description="Hash of the revision's table; null until it could be computed."
@@ -187,13 +193,21 @@ class Lineage(BaseModel):
     workspaces: list[WorkspaceUse]
 
 
-def _revision_item(revision: lifecycle.Revision) -> RevisionItem:
+async def _outcomes(db: AsyncSession, revision: lifecycle.Revision) -> list[str]:
+    """Every column declared an outcome in the Workspace, the revision's outcome first."""
+    return await lifecycle.outcomes(
+        db, revision.workspace_id, revision.opened_from_version_id, revision.outcome
+    )
+
+
+def _revision_item(revision: lifecycle.Revision, outcomes: list[str]) -> RevisionItem:
     return RevisionItem(
         object_id=revision.object_id,
         number=revision.number,
         opened_from_version_id=str(revision.opened_from_version_id),
         purpose=revision.purpose,
         outcome=revision.outcome,
+        outcomes=outcomes,
         steps=[StepItem(**step) for step in revision.steps],
         output_sha256=revision.output_sha256,
     )
@@ -240,7 +254,7 @@ async def _changed(
         raise refusal(error) from error
     async with study_reads(request.app.state) as reads:
         made = await lifecycle.latest_revision(reads, await reads.get(Workspace, workspace.id))
-    return _revision_item(made)
+        return _revision_item(made, await _outcomes(reads, made))
 
 
 @router.post(
@@ -273,7 +287,8 @@ async def open_workspace(
     if await lifecycle.recipe_id(db, workspace.id) is not None:
         raise APIError(409, "WORKSPACE_ALREADY_OPENED", "This Workspace is already open")
     warnings = lifecycle.warnings_for(version, await lifecycle.replacement(db, version))
-    output = await lifecycle.revision_output(request.app.state, db, version.id, [], body.outcome)
+    outcomes = await lifecycle.outcomes(db, workspace.id, version.id, body.outcome)
+    output = await lifecycle.revision_output(request.app.state, db, version.id, [], outcomes)
     await db.commit()
     async with study_writes(request.app.state, workspace.id) as writes:
         workspace = await writes.get(Workspace, workspace.id)
@@ -299,7 +314,7 @@ async def open_workspace(
         )
     return ok(
         OpenedWorkspace(
-            revision=_revision_item(made),
+            revision=_revision_item(made, outcomes),
             claim_level="exploratory",
             seal_suggestion=lifecycle.seal_suggestion(body.purpose),
             warnings=warnings,
@@ -490,7 +505,12 @@ async def _assessed(
     workspace = await _data_workspace(db, principal, project_id, workspace_id, write=rebuild)
     revision = await _revision(db, workspace, number)
     assessment = await lifecycle.assess(
-        db, request.app.state.file_store, workspace, revision, rebuild=rebuild
+        db,
+        request.app.state.file_store,
+        workspace,
+        revision,
+        rebuild=rebuild,
+        run_code=code.runner(request.app.state, asyncio.get_running_loop()),
     )
     parent = await db.get(DatasetVersion, revision.opened_from_version_id)
     dataset = await db.get(Dataset, parent.dataset_id)
@@ -590,6 +610,10 @@ async def publish_revision(
         request, db, principal, project_id, workspace_id, number, rebuild=True
     )
     await db.commit()
+    contract = None
+    if not assessment.errors:
+        # the facts the next stages read, frozen with the version it publishes
+        contract = await _run(request, workspace, principal, service.research_contract)
     if assessment.errors:
         return error_response(
             409,
@@ -611,6 +635,7 @@ async def publish_revision(
             assessment,
             principal.user.id,
             getattr(request.state, "request_id", None),
+            contract=contract,
         )
         if restatement:
             await append_record(
@@ -802,7 +827,7 @@ async def compare_revisions(
     made = await run_in_threadpool(
         compare_core.compare,
         frame,
-        second.outcome,
+        await _outcomes(db, second),
         steps_a,
         steps_b,
         min_cell=Params().min_cell,

@@ -59,7 +59,8 @@ async def test_the_stream_sends_history_then_live_records_and_text(harness: Harn
     assert seqs == list(range(2, 2 + len(seqs)))  # no gap, no repeat
     assert "event: delta" in frames
     first_delta = frames.index("event: delta")
-    assert frames[:first_delta].count("event: record") == 3  # turn and tool events came first
+    # the Run the turn opened, then the turn and tool events, came first
+    assert frames[:first_delta].count("event: record") == 4
 
 
 async def test_reconnecting_with_last_event_id_neither_repeats_nor_skips(harness: Harness):

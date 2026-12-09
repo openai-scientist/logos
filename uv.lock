@@ -1710,9 +1710,43 @@ name = "logos-data"
 version = "0.1.0"
 source = { editable = "packages/data" }
 dependencies = [
+    { name = "numpy" },
+    { name = "pandas" },
+    { name = "pydantic" },
+    { name = "ruptures" },
+    { name = "scipy" },
+]
+
+[package.dev-dependencies]
+dev = [
+    { name = "pytest" },
+    { name = "ruff" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "numpy", specifier = ">=2" },
+    { name = "pandas", specifier = ">=2.2" },
+    { name = "pydantic", specifier = ">=2.6" },
+    { name = "ruptures", specifier = ">=1.1.9" },
+    { name = "scipy", specifier = "==1.18.1" },
+]
+
+[package.metadata.requires-dev]
+dev = [
+    { name = "pytest", specifier = ">=8" },
+    { name = "ruff", specifier = ">=0.5" },
+]
+
+[[package]]
+name = "logos-dataset"
+version = "0.2.0"
+source = { editable = "stages/dataset" }
+dependencies = [
     { name = "charset-normalizer" },
     { name = "cleanlab" },
     { name = "jsonschema" },
+    { name = "logos-data" },
     { name = "numpy" },
     { name = "openpyxl" },
     { name = "pandas" },
@@ -1728,6 +1762,7 @@ dependencies = [
 
 [package.dev-dependencies]
 dev = [
+    { name = "logos-agent" },
     { name = "pytest" },
     { name = "ruff" },
 ]
@@ -1737,6 +1772,7 @@ requires-dist = [
     { name = "charset-normalizer", specifier = ">=3" },
     { name = "cleanlab", specifier = ">=2.9,<2.10" },
     { name = "jsonschema", specifier = ">=4.20" },
+    { name = "logos-data", editable = "packages/data" },
     { name = "numpy", specifier = ">=2" },
     { name = "openpyxl", specifier = ">=3.1" },
     { name = "pandas", specifier = ">=2.2" },
@@ -1752,58 +1788,8 @@ requires-dist = [
 
 [package.metadata.requires-dev]
 dev = [
+    { name = "logos-agent", editable = "packages/agent" },
     { name = "pytest", specifier = ">=8" },
-    { name = "ruff", specifier = ">=0.5" },
-]
-
-[[package]]
-name = "logos-dataset"
-version = "0.1.0"
-source = { editable = "stages/dataset" }
-dependencies = [
-    { name = "httpx" },
-    { name = "logos-connectors" },
-    { name = "logos-contract" },
-    { name = "logos-discovery" },
-    { name = "logos-engine" },
-    { name = "logos-tables" },
-    { name = "openpyxl" },
-    { name = "pandas" },
-    { name = "pyarrow" },
-    { name = "pydantic" },
-    { name = "pypdf" },
-    { name = "pyreadstat" },
-    { name = "pyyaml" },
-]
-
-[package.dev-dependencies]
-dev = [
-    { name = "pytest" },
-    { name = "pytest-asyncio" },
-    { name = "ruff" },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "httpx", specifier = ">=0.27" },
-    { name = "logos-connectors", editable = "packages/connectors" },
-    { name = "logos-contract", editable = "packages/contract" },
-    { name = "logos-discovery", editable = "packages/discovery" },
-    { name = "logos-engine", editable = "packages/engine" },
-    { name = "logos-tables", editable = "packages/tables" },
-    { name = "openpyxl", specifier = ">=3.1" },
-    { name = "pandas", specifier = ">=2.2" },
-    { name = "pyarrow", specifier = ">=17" },
-    { name = "pydantic", specifier = ">=2.6" },
-    { name = "pypdf", specifier = ">=5" },
-    { name = "pyreadstat", specifier = ">=1.2.8" },
-    { name = "pyyaml", specifier = ">=6" },
-]
-
-[package.metadata.requires-dev]
-dev = [
-    { name = "pytest", specifier = ">=8" },
-    { name = "pytest-asyncio", specifier = ">=0.24,<2" },
     { name = "ruff", specifier = ">=0.5" },
 ]
 
@@ -1874,6 +1860,7 @@ dependencies = [
     { name = "numpy" },
     { name = "openai-agents", extra = ["docker"] },
     { name = "openml" },
+    { name = "openpyxl" },
     { name = "pandas" },
     { name = "pyreadstat" },
     { name = "scikit-learn" },
@@ -1889,6 +1876,7 @@ requires-dist = [
     { name = "numpy", specifier = ">=2" },
     { name = "openai-agents", extras = ["docker"], specifier = "==0.26.2" },
     { name = "openml", specifier = ">=0.15" },
+    { name = "openpyxl", specifier = ">=3.1" },
     { name = "pandas", specifier = ">=2.2" },
     { name = "pyreadstat", specifier = ">=1.2.8" },
     { name = "scikit-learn", specifier = ">=1.5" },
@@ -1995,7 +1983,6 @@ dependencies = [
 [package.dev-dependencies]
 dev = [
     { name = "jsonschema" },
-    { name = "logos-dataset" },
     { name = "logos-hypothesis" },
     { name = "logos-runner" },
     { name = "pytest" },
@@ -2019,7 +2006,6 @@ requires-dist = [
 [package.metadata.requires-dev]
 dev = [
     { name = "jsonschema", specifier = ">=4" },
-    { name = "logos-dataset", editable = "stages/dataset" },
     { name = "logos-hypothesis", editable = "stages/hypothesis" },
     { name = "logos-runner", editable = "services/runner" },
     { name = "pytest", specifier = ">=8" },
@@ -2317,6 +2303,7 @@ dependencies = [
     { name = "logos-connectors" },
     { name = "logos-contract" },
     { name = "logos-data" },
+    { name = "logos-dataset" },
     { name = "logos-recompute" },
     { name = "logos-tables" },
     { name = "openai-agents", extra = ["docker"] },
@@ -2359,6 +2346,7 @@ requires-dist = [
     { name = "logos-connectors", editable = "packages/connectors" },
     { name = "logos-contract", editable = "packages/contract" },
     { name = "logos-data", editable = "packages/data" },
+    { name = "logos-dataset", editable = "stages/dataset" },
     { name = "logos-recompute", editable = "packages/recompute" },
     { name = "logos-tables", editable = "packages/tables" },
     { name = "openai-agents", extras = ["docker"], specifier = "==0.26.2" },

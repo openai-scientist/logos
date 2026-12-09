@@ -1,0 +1,531 @@
+"""A link between two Workspaces: the one way a result of one Workspace reaches another.
+
+1. A member who contributes asks for it: from one finished Run of the source Workspace, the
+   items it hands on (a Dataset Workspace: the ``data.handoff`` it committed in that Run), to a
+   target Workspace of the next kind (a question Workspace: Hypothesis), with why.
+2. A Project Manager decides on the version they read: approve (the items approved, with the
+   conditions or limits that go with them, and comments), request changes or reject, each of
+   the last two with its reason.
+3. The requester is told: the decision, its reason and comments, what was approved, the
+   conditions.
+4. The requester answers an approval: accept (run what was approved) or decline (nothing runs).
+   Asked for changes, they revise the request (a new submission the PM decides again) or
+   withdraw it.
+5. Only an accepted link reaches the target: the approved versions are pinned there and the
+   target's next Run starts from them, its lineage naming the source Run and the link, its
+   conditions those of the approval.
+
+The link is a ``link.request`` object of the source Workspace whose every step is a new version
+holding the whole state, so the versions are its history and each decision names the version it
+was made on. The target Workspace's stream is told at each step. Nothing of the source is copied
+or imported into the target: what it reads is the pinned version of a committed object."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime
+from typing import Any
+from uuid import UUID, uuid4
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from management.core.errors import APIError
+from management.core.roles import ProjectRole
+from management.notifications.service import notify_project_members
+from management.workspace import objects, runs
+from management.workspace.models import StudyRecord, Workspace
+from management.workspace.record import append_record
+
+LINK = runs.LINK
+#: Which kind of Workspace hands on to which, and the kind of object it hands on.
+LINKS = {
+    ("data", "question"): "data.handoff",
+}
+SUBMITTED, CHANGES, APPROVED, REJECTED = "submitted", "changes_requested", "approved", "rejected"
+WITHDRAWN, ACCEPTED, DECLINED = "withdrawn", "accepted", "declined"
+OPEN = (SUBMITTED, CHANGES, APPROVED)
+DECISIONS = {"approve": APPROVED, "request_changes": CHANGES, "reject": REJECTED}
+STATUS_TEXT = {
+    SUBMITTED: "đang chờ duyệt",
+    CHANGES: "được yêu cầu chỉnh sửa",
+    APPROVED: "đã được duyệt",
+    REJECTED: "bị từ chối",
+    WITHDRAWN: "đã rút",
+    ACCEPTED: "đã chấp nhận chạy",
+    DECLINED: "không chạy",
+}
+
+
+def _now() -> str:
+    return datetime.now(UTC).isoformat()
+
+
+async def _versions(db: AsyncSession, study_id: UUID, link_id: str) -> list[StudyRecord]:
+    return list(
+        await db.scalars(
+            select(StudyRecord)
+            .where(
+                StudyRecord.study_id == study_id,
+                StudyRecord.object_id == link_id,
+                StudyRecord.object_kind == LINK,
+            )
+            .order_by(StudyRecord.version.asc())
+        )
+    )
+
+
+async def current(db: AsyncSession, study_id: UUID, link_id: str) -> StudyRecord:
+    found = await _versions(db, study_id, link_id)
+    if not found:
+        raise APIError(404, "NOT_FOUND", "Link request was not found")
+    return found[-1]
+
+
+def item(row: StudyRecord) -> dict[str, Any]:
+    """A link as the API shows it: its state at this version."""
+    return {
+        "id": row.object_id,
+        "version": row.version,
+        "status": row.status,
+        "status_text": STATUS_TEXT.get(str(row.status)),
+        **(row.payload.get("data") or {}),
+    }
+
+
+async def _items(
+    db: AsyncSession, source: Workspace, run: runs.Run, kind: str, asked: list[dict] | None
+) -> list[dict[str, Any]]:
+    """The items the link hands on: each a committed object of ``kind`` made in ``run`` (the
+    last one when none is named), with what a reviewer reads of it."""
+    # the records that made a version during the Run: a later record of an older version (its
+    # supersession by this Run's newer one) stands for nothing the Run made
+    made: dict[tuple[str, int], StudyRecord] = {}
+    for r in await db.scalars(
+        select(StudyRecord)
+        .where(
+            StudyRecord.workspace_id == source.id,
+            StudyRecord.object_kind == kind,
+            StudyRecord.kind == "object.committed",
+        )
+        .order_by(StudyRecord.seq.asc())
+    ):
+        if run.holds(r.seq):
+            made.setdefault((str(r.object_id), int(r.version or 0)), r)
+    rows = list(made.values())
+    if not rows:
+        raise APIError(422, "NOTHING_TO_HAND_ON", f"Run #{run.number:03d} made no {kind}")
+    if asked:
+        wanted = {(str(a["object_id"]), int(a["version"])) for a in asked}
+        chosen = [r for r in rows if (r.object_id, r.version) in wanted]
+        if len(chosen) != len(wanted):
+            raise APIError(
+                422, "NOT_IN_RUN", f"Each item must be a {kind} made in Run #{run.number:03d}"
+            )
+    else:
+        chosen = rows[-1:]
+    return [{"object_id": r.object_id, "kind": r.object_kind, "version": r.version,
+             "summary": (r.payload or {}).get("summary"), "preview": preview(r)}
+            for r in chosen]  # fmt: skip
+
+
+def preview(row: StudyRecord) -> dict[str, Any]:
+    """What a reviewer reads of a handoff before deciding: the dataset version, its quality
+    label, the readiness, the outcome, the constraints and limitations it carries, the candidate
+    questions. Facts of the published version, never a row of data."""
+    data = (row.payload or {}).get("data") or {}
+    contract = data.get("research_contract") or {}
+    label = data.get("quality_label") or {}
+    readiness = contract.get("readiness") or {}
+    return {
+        "dataset": data.get("dataset"),
+        "version_number": data.get("version_number"),
+        "dataset_version_id": data.get("dataset_version_id"),
+        "quality_label": label.get("text"),
+        "claim_level": label.get("claim_level"),
+        "readiness": readiness.get("level"),
+        "outcome": contract.get("outcome"),
+        "constraints": [
+            {"kind": c.get("kind"), "columns": c.get("columns"), "rule": c.get("rule")}
+            for c in contract.get("constraints") or []
+        ],
+        # the version's own limitations (its label), then those the Workspace recorded
+        "limitations": [
+            str(x.get("text"))
+            for x in [*(label.get("limitations") or []), *(contract.get("limitations") or [])]
+            if isinstance(x, dict) and x.get("text")
+        ][:20],
+        "candidate_questions": [q.get("text") for q in contract.get("candidate_questions") or []],
+    }
+
+
+async def _write(
+    db: AsyncSession,
+    source: Workspace,
+    target_id: UUID,
+    link_id: str,
+    version: int,
+    status: str,
+    data: dict[str, Any],
+    *,
+    actor_user_id: UUID,
+    summary: str,
+) -> StudyRecord:
+    """One step: a new version of the link in the source, a note in the target's stream."""
+    row = await append_record(
+        db,
+        source.id,
+        kind=f"link.{status}",
+        payload={"summary": summary, "data": data},
+        actor_kind="user",
+        actor_user_id=actor_user_id,
+        object_id=link_id,
+        object_kind=LINK,
+        version=version,
+        status=status,
+        refs=[objects.ref(i["kind"], i["object_id"], i["version"]) for i in data["items"]],
+    )
+    await append_record(
+        db,
+        target_id,
+        kind="link.noted",
+        payload={"summary": summary, "status": status},
+        actor_kind="user",
+        actor_user_id=actor_user_id,
+        refs=[objects.ref(LINK, link_id, version), objects.ref("workspace", str(source.id), None)],
+    )
+    return row
+
+
+async def request_link(
+    db: AsyncSession,
+    source: Workspace,
+    target: Workspace,
+    *,
+    run_id: str,
+    items: list[dict] | None,
+    message: str,
+    actor_user_id: UUID,
+) -> StudyRecord:
+    kind = LINKS.get((source.kind, target.kind))
+    if source.project_id != target.project_id or kind is None:
+        allowed = ", ".join(f"{a} → {b}" for a, b in LINKS)
+        raise APIError(422, "INVALID_LINK", f"A link goes between Workspaces as: {allowed}")
+    run = await runs.run_of(db, source.id, run_id)
+    if run.status != "completed":
+        raise APIError(
+            422, "RUN_NOT_COMPLETED", "Only a completed Run hands on: its history is final"
+        )
+    if not message.strip():
+        raise APIError(422, "MESSAGE_REQUIRED", "Say why the target needs this result")
+    for row in await _project_links(db, source.project_id):
+        data = row.payload.get("data") or {}
+        if (
+            row.status in OPEN
+            and data.get("source", {}).get("run_id") == run.id
+            and data.get("target", {}).get("workspace_id") == str(target.id)
+        ):
+            raise APIError(409, "LINK_OPEN", "This Run already has an open link to that Workspace")
+    data = {
+        "source": {"workspace_id": str(source.id), "workspace_name": source.name,
+                   "kind": source.kind, "run_id": run.id, "run_number": run.number,
+                   "run_title": run.data.get("title")},
+        "target": {"workspace_id": str(target.id), "workspace_name": target.name,
+                   "kind": target.kind},
+        "items": await _items(db, source, run, kind, items),
+        "message": message.strip(),
+        "requested_by": str(actor_user_id),
+        "requested_at": _now(),
+        "submission": 1,
+        "decision": None,
+        "response": None,
+    }  # fmt: skip
+    link_id = str(uuid4())
+    row = await _write(
+        db, source, target.id, link_id, 1, SUBMITTED, data, actor_user_id=actor_user_id,
+        summary=f"Yêu cầu liên kết {source.name} Run #{run.number:03d} → {target.name}: "
+        f"{data['message']}",
+    )  # fmt: skip
+    await notify_project_members(
+        db, source.project_id, "link_requested", actor_user_id=actor_user_id,
+        roles=[ProjectRole.MANAGER], exclude_user_id=actor_user_id,
+        note=f"{source.name} Run #{run.number:03d} → {target.name}",
+    )  # fmt: skip
+    return row
+
+
+async def _project_links(db: AsyncSession, study_id: UUID) -> list[StudyRecord]:
+    """The latest version of every link of the project."""
+    latest: dict[str, StudyRecord] = {}
+    for row in await db.scalars(
+        select(StudyRecord)
+        .where(StudyRecord.study_id == study_id, StudyRecord.object_kind == LINK)
+        .order_by(StudyRecord.seq.asc())
+    ):
+        latest[str(row.object_id)] = row
+    return list(latest.values())
+
+
+async def links_of(db: AsyncSession, study_id: UUID) -> list[dict[str, Any]]:
+    rows = sorted(await _project_links(db, study_id), key=lambda r: r.created_at, reverse=True)
+    return [item(r) for r in rows]
+
+
+async def history(db: AsyncSession, study_id: UUID, link_id: str) -> dict[str, Any]:
+    versions = await _versions(db, study_id, link_id)
+    if not versions:
+        raise APIError(404, "NOT_FOUND", "Link request was not found")
+    shown = item(versions[-1])
+    for i in shown.get("items") or []:
+        i["current_status"] = await objects.status_of(db, study_id, i["object_id"], i["version"])
+    return {
+        **shown,
+        "versions": [
+            {"version": r.version, "status": r.status, "kind": r.kind,
+             "at": r.created_at.isoformat(),
+             "by": None if r.actor_user_id is None else str(r.actor_user_id),
+             "summary": (r.payload or {}).get("summary")}
+            for r in versions
+        ],
+    }  # fmt: skip
+
+
+async def _source_of(db: AsyncSession, row: StudyRecord) -> Workspace:
+    return await db.get(Workspace, row.workspace_id)
+
+
+def _target_id(row: StudyRecord) -> UUID:
+    return UUID((row.payload.get("data") or {})["target"]["workspace_id"])
+
+
+async def decide(
+    db: AsyncSession,
+    study_id: UUID,
+    link_id: str,
+    *,
+    version: int,
+    decision: str,
+    reason: str | None,
+    comments: str | None,
+    approved: list[dict] | None,
+    conditions: list[str],
+    actor_user_id: UUID,
+) -> StudyRecord:
+    """A Project Manager's decision on the version ``version`` they read (refused when the link
+    moved on since). Approving names the items approved (all by default, never one that was not
+    asked for) and the conditions that go with them."""
+    row = await current(db, study_id, link_id)
+    if row.version != version:
+        raise APIError(
+            409, "STALE", f"The request is at version {row.version}: read it again before deciding"
+        )
+    if row.status != SUBMITTED:
+        raise APIError(409, "NOT_WAITING", f"This request is {STATUS_TEXT[str(row.status)]}")
+    if decision not in DECISIONS:
+        raise APIError(422, "INVALID_DECISION", "approve, request_changes or reject")
+    if decision != "approve" and not (reason or "").strip():
+        raise APIError(422, "REASON_REQUIRED", "Requesting changes or rejecting needs a reason")
+    data = dict(row.payload.get("data") or {})
+    asked = {(i["object_id"], i["version"]): i for i in data["items"]}
+    if decision == "approve":
+        wanted = list(
+            dict.fromkeys((str(a["object_id"]), int(a["version"])) for a in approved or [])
+        )
+        wanted = wanted or list(asked)
+        if any(w not in asked for w in wanted):
+            raise APIError(422, "NOT_ASKED", "Only an item the request names can be approved")
+        approved_items = [asked[w] for w in wanted]
+    else:
+        approved_items = []
+    status = DECISIONS[decision]
+    data["decision"] = {
+        "decision": decision,
+        "reason": (reason or "").strip() or None,
+        "comments": (comments or "").strip() or None,
+        "approved_items": [{"object_id": i["object_id"], "kind": i["kind"],
+                            "version": i["version"]} for i in approved_items],
+        "conditions": [c.strip() for c in conditions if c.strip()],
+        "on_version": row.version,
+        "by": str(actor_user_id),
+        "at": _now(),
+        "self_approved": decision == "approve" and data["requested_by"] == str(actor_user_id),
+    }  # fmt: skip
+    source = await _source_of(db, row)
+    made = await _write(
+        db, source, _target_id(row), link_id, row.version + 1, status, data,
+        actor_user_id=actor_user_id,
+        summary=f"Yêu cầu liên kết {data['source']['workspace_name']} → "
+        f"{data['target']['workspace_name']} {STATUS_TEXT[status]}"
+        + (f": {data['decision']['reason']}" if data["decision"]["reason"] else "."),
+    )  # fmt: skip
+    await notify_project_members(
+        db, study_id, "link_decided", actor_user_id=actor_user_id,
+        only_user_id=UUID(data["requested_by"]), exclude_user_id=actor_user_id,
+        note=f"{STATUS_TEXT[status]}" + (f": {data['decision']['reason']}"
+                                         if data["decision"]["reason"] else ""),
+    )  # fmt: skip
+    return made
+
+
+def _requester(row: StudyRecord, actor_user_id: UUID) -> dict[str, Any]:
+    data = dict(row.payload.get("data") or {})
+    if data.get("requested_by") != str(actor_user_id):
+        raise APIError(403, "NOT_REQUESTER", "Only who sent the request answers it")
+    return data
+
+
+async def revise(
+    db: AsyncSession,
+    study_id: UUID,
+    link_id: str,
+    *,
+    message: str | None,
+    run_id: str | None,
+    items: list[dict] | None,
+    actor_user_id: UUID,
+) -> StudyRecord:
+    """The requester's revision after a request for changes: another submission, from the same
+    or another completed Run of the source, which the PM decides again."""
+    row = await current(db, study_id, link_id)
+    data = _requester(row, actor_user_id)
+    if row.status != CHANGES:
+        raise APIError(
+            409, "NOT_ASKED_TO_CHANGE", f"This request is {STATUS_TEXT[str(row.status)]}"
+        )
+    source = await _source_of(db, row)
+    target = await db.get(Workspace, _target_id(row))
+    run = await runs.run_of(db, source.id, run_id or data["source"]["run_id"])
+    if run.status != "completed":
+        raise APIError(422, "RUN_NOT_COMPLETED", "Only a completed Run hands on")
+    kind = LINKS[(source.kind, target.kind)]
+    data["source"] = {**data["source"], "run_id": run.id, "run_number": run.number,
+                      "run_title": run.data.get("title")}  # fmt: skip
+    data["items"] = await _items(db, source, run, kind, items)
+    data["message"] = (message or "").strip() or data["message"]
+    data["submission"] = int(data.get("submission") or 1) + 1
+    data["previous_decision"] = data.pop("decision")
+    data["decision"] = None
+    made = await _write(
+        db, source, target.id, link_id, row.version + 1, SUBMITTED, data,
+        actor_user_id=actor_user_id,
+        summary=f"Gửi lại yêu cầu liên kết (lần {data['submission']}) "
+        f"{source.name} Run #{run.number:03d} → {target.name}.",
+    )  # fmt: skip
+    await notify_project_members(
+        db, study_id, "link_requested", actor_user_id=actor_user_id,
+        roles=[ProjectRole.MANAGER], exclude_user_id=actor_user_id,
+        note=f"{source.name} Run #{run.number:03d} → {target.name} (lần {data['submission']})",
+    )  # fmt: skip
+    return made
+
+
+async def withdraw(
+    db: AsyncSession,
+    study_id: UUID,
+    link_id: str,
+    *,
+    reason: str | None,
+    actor_user_id: UUID,
+    manager: bool = False,
+) -> StudyRecord:
+    """The requester, or a Project Manager (so a link whose requester left never stays open),
+    closes a link not yet answered; a manager says why."""
+    row = await current(db, study_id, link_id)
+    data = dict(row.payload.get("data") or {})
+    if data.get("requested_by") != str(actor_user_id):
+        if not manager:
+            raise APIError(403, "NOT_REQUESTER", "Only who sent the request or a manager closes it")
+        if not (reason or "").strip():
+            raise APIError(422, "REASON_REQUIRED", "A manager closing a request says why")
+    if row.status not in OPEN:
+        raise APIError(409, "NOT_OPEN", f"This request is {STATUS_TEXT[str(row.status)]}")
+    data["withdrawn"] = {"reason": (reason or "").strip() or None, "at": _now(),
+                         "by": str(actor_user_id)}  # fmt: skip
+    return await _write(
+        db, await _source_of(db, row), _target_id(row), link_id, row.version + 1, WITHDRAWN,
+        data, actor_user_id=actor_user_id,
+        summary="Yêu cầu liên kết đã được rút"
+        + (f": {data['withdrawn']['reason']}" if data["withdrawn"]["reason"] else "."),
+    )  # fmt: skip
+
+
+async def respond(
+    db: AsyncSession,
+    app_state,
+    study_id: UUID,
+    link_id: str,
+    *,
+    accept: bool,
+    note: str | None,
+    actor_user_id: UUID,
+) -> StudyRecord:
+    """The requester's answer to an approval. Accepting pins the approved versions in the target
+    and starts its next Run from them (refused while a Run of the target is open); declining
+    runs nothing."""
+    row = await current(db, study_id, link_id)
+    data = _requester(row, actor_user_id)
+    if row.status != APPROVED:
+        raise APIError(409, "NOT_APPROVED", f"This request is {STATUS_TEXT[str(row.status)]}")
+    source = await _source_of(db, row)
+    target = await db.get(Workspace, _target_id(row))
+    response: dict[str, Any] = {
+        "response": "accept" if accept else "decline",
+        "note": (note or "").strip() or None,
+        "by": str(actor_user_id),
+        "at": _now(),
+    }
+    if accept:
+        if await runs.open_run(db, target.id) is not None:
+            raise APIError(
+                409, "TARGET_RUN_OPEN", "A Run of the target Workspace is open: finish it first"
+            )
+        decision = data["decision"]
+        for i in decision["approved_items"]:
+            state = await objects.status_of(db, study_id, i["object_id"], i["version"])
+            if state != "committed":
+                raise APIError(
+                    409, "ITEM_SUPERSEDED",
+                    f"{i['kind']} v{i['version']} was replaced since the approval: withdraw this "
+                    "request and ask again from the Run that made the newer version",
+                )  # fmt: skip
+        held = {p.object_id: p for p in await objects.active_inputs(db, target.id)}
+        pins = []
+        for i in decision["approved_items"]:
+            older = held.get(i["object_id"])
+            if older is not None and older.version == i["version"]:
+                pins.append(str(older.id))
+                continue
+            if older is not None:  # the accepted version replaces the one pinned before
+                await objects.unpin_input(db, target, older.id, actor_user_id=actor_user_id)
+            pin = await objects.pin_input(
+                db, target, actor_user_id=actor_user_id, object_id=i["object_id"],
+                version=i["version"],
+            )  # fmt: skip
+            pins.append(str(pin.id))
+        run = await runs.start_run(
+            db, app_state, target, actor_user_id=actor_user_id,
+            title=f"Từ {source.name} Run #{data['source']['run_number']:03d}",
+            purpose=data["message"], trigger="link",
+            lineage={"link": {"id": link_id, "version": row.version + 1,
+                              "source_workspace_id": str(source.id),
+                              "source_run_id": data["source"]["run_id"],
+                              "source_run_number": data["source"]["run_number"],
+                              "approved_by": decision["by"], "decided_on": decision["on_version"]}},
+            conditions=decision["conditions"],
+        )  # fmt: skip
+        response |= {"target_run_id": run.id, "target_run_number": run.number, "pins": pins}
+    data["response"] = response
+    status = ACCEPTED if accept else DECLINED
+    made = await _write(
+        db, source, target.id, link_id, row.version + 1, status, data,
+        actor_user_id=actor_user_id,
+        summary=(f"Người gửi chấp nhận chạy: {target.name} bắt đầu Run "
+                 f"#{response['target_run_number']:03d} từ {source.name} Run "
+                 f"#{data['source']['run_number']:03d}." if accept
+                 else "Người gửi không chạy; không có gì bắt đầu ở Workspace đích."),
+    )  # fmt: skip
+    await notify_project_members(
+        db, study_id, "link_answered", actor_user_id=actor_user_id,
+        roles=[ProjectRole.MANAGER], exclude_user_id=actor_user_id,
+        note=STATUS_TEXT[status],
+    )  # fmt: skip
+    return made

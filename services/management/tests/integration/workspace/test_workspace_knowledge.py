@@ -97,7 +97,7 @@ async def test_the_assistant_and_the_critic_read_the_index_of_the_skills(harness
 
         listed = (await client.get(f"{s.base}/{ws['id']}/data/skills")).json()["data"]
         assert "dataset-context" in {x["name"] for x in listed}
-        assert len(listed) == 8 and all(x["when"] for x in listed)
+        assert len(listed) == 11 and all(x["when"] for x in listed)
 
         harness.app.state.workspace_skills = False  # the ablation of the value bench
         bare = await make_runtime(harness.app.state, ws_row, row, row.created_by)

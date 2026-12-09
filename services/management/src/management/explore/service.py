@@ -26,8 +26,8 @@ from uuid import UUID
 
 import pandas as pd
 from fastapi.concurrency import run_in_threadpool
-from logos_data.layers import ReadError, read_file
-from logos_data.rebuild import table_from_bytes
+from logos_dataset.layers import ReadError, read_file
+from logos_dataset.rebuild import table_from_bytes
 from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 

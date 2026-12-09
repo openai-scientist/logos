@@ -152,6 +152,8 @@ _RETIRED_SNAPSHOT_FIELDS = frozenset(
         "fitness_rules",
         "provenance",
         "skipped_checks",
+        # a version published from a data Workspace now hands its contract on as an object
+        "research_contract",
     }
 )
 

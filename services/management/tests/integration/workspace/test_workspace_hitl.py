@@ -16,7 +16,7 @@ import openai
 from agents.testing import ScriptedModel, assistant_message, function_call
 from logos_agent import Role
 from logos_agent.events import PREDICTION_QUESTION
-from logos_data.dictionary import add_document
+from logos_dataset.dictionary import add_document
 from sqlalchemy import select
 
 from management.workspace.data.jobs import jobs_of
