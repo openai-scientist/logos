@@ -286,7 +286,7 @@ async def read_version_schema(
     store = request.app.state.file_store
     if version.kind != "raw":
         try:
-            data = await parent_table(db, store, version)
+            data = await cached_parent(request.app.state, db, version)
         except ParentUnreadable as error:
             raise APIError(409, "PARENT_UNREADABLE", str(error), reason=error.code) from error
         await db.commit()
