@@ -14,9 +14,10 @@ SDK on the critic's own model, each a fresh ``Runner`` run with its own input an
    the assistant missed needs none of its; a step of the recipe is the assistant's evidence; a
    number the evidence does not give is only flagged); each run it cites is replayed and must give
    the same output again. Both sides reproduced: a real difference of treatment, a limitation of
-   the label until the researcher decides. One side not reproduced: kept, saying whose evidence did not
-   hold. Nobody is right by default: nothing the critic proposes is applied (its steps wait for the
-   researcher, ``proposed_by = agent:critic``) and only a reproduced difference lowers the label.
+   the label until the researcher decides. One side not reproduced: kept, saying whose evidence did
+   not hold. Nobody is right by default: nothing the critic proposes is applied (its steps wait for
+   the researcher, ``proposed_by = agent:critic``) and only a reproduced difference lowers the
+   label.
 
 Both objects are based on the data version and the recipe's revision, so a new revision marks them
 stale (``objects``) and the verification is not done again until the critique runs again. With no
