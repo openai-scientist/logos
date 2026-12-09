@@ -101,6 +101,7 @@ class DatasetVersion(Base):
             name="ck_dataset_versions_source_type",
         ),
         CheckConstraint("storage IN ('platform', 'local')", name="ck_dataset_versions_storage"),
+        CheckConstraint("layout IN ('file', 'package')", name="ck_dataset_versions_layout"),
         CheckConstraint(
             "disclosure IN ('standard', 'strict')", name="ck_dataset_versions_disclosure"
         ),
@@ -130,6 +131,11 @@ class DatasetVersion(Base):
     original_filename: Mapped[str] = mapped_column(String(255), nullable=False)
     size_bytes: Mapped[int] = mapped_column(BigInteger, nullable=False)
     sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    layout: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="file", server_default="file"
+    )
+    descriptor: Mapped[dict[str, Any] | None] = mapped_column(JSON)
+    package_sha256: Mapped[str | None] = mapped_column(String(64))
     # Hash of the data, not of the bytes: a file saved again with its rows in another order, other
     # line ends or another encoding keeps it. None when the format has none or the file is local.
     content_sha256: Mapped[str | None] = mapped_column(String(64), index=True)
@@ -175,6 +181,38 @@ class DatasetVersion(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=lambda: datetime.now(UTC)
     )
+
+
+class DatasetVersionResource(Base):
+    """One file retained as part of a dataset package version."""
+
+    __tablename__ = "dataset_version_resources"
+    __table_args__ = (
+        UniqueConstraint("version_id", "name", name="uq_dataset_version_resources_name"),
+        CheckConstraint(
+            "role IN ('primary', 'stack', 'lookup', 'aside')",
+            name="ck_dataset_version_resources_role",
+        ),
+    )
+
+    id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
+    version_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("dataset_versions.id", ondelete="CASCADE"), index=True
+    )
+    name: Mapped[str] = mapped_column(String(255), nullable=False)
+    path: Mapped[str] = mapped_column(String(400), nullable=False)
+    storage_key: Mapped[str] = mapped_column(String(400), nullable=False)
+    format: Mapped[str] = mapped_column(String(32), nullable=False)
+    mediatype: Mapped[str | None] = mapped_column(String(255))
+    bytes: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    md5: Mapped[str] = mapped_column(String(32), nullable=False)
+    row_count: Mapped[int | None] = mapped_column(Integer)
+    column_names: Mapped[list[str] | None] = mapped_column(JSON)
+    schema_: Mapped[dict[str, Any] | None] = mapped_column("schema", JSON)
+    role: Mapped[str] = mapped_column(String(16), nullable=False)
+    key: Mapped[str | None] = mapped_column(String(255))
+    position: Mapped[int] = mapped_column(Integer, nullable=False)
 
 
 def same_data_as(sha256: str, content_sha256: str | None):

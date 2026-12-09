@@ -1,0 +1,28 @@
+import importlib.util
+from pathlib import Path
+
+import sqlalchemy as sa
+from alembic.migration import MigrationContext
+from alembic.operations import Operations
+
+
+def test_package_migration_preserves_existing_versions_and_reverses():
+    path = Path(__file__).parents[3] / "alembic/versions/20261210_0124_dataset_packages.py"
+    spec = importlib.util.spec_from_file_location("dataset_package_migration", path)
+    migration = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(migration)
+    engine = sa.create_engine("sqlite://")
+    with engine.begin() as connection:
+        connection.execute(sa.text("CREATE TABLE dataset_versions (id CHAR(32) PRIMARY KEY)"))
+        connection.execute(sa.text("INSERT INTO dataset_versions (id) VALUES ('old')"))
+        with Operations.context(MigrationContext.configure(connection)):
+            migration.upgrade()
+        assert connection.execute(
+            sa.text("SELECT layout, descriptor, package_sha256 FROM dataset_versions")
+        ).one() == ("file", None, None)
+        assert "dataset_version_resources" in sa.inspect(connection).get_table_names()
+        with Operations.context(MigrationContext.configure(connection)):
+            migration.downgrade()
+        assert connection.execute(sa.text("SELECT id FROM dataset_versions")).scalar_one() == "old"
+        assert "dataset_version_resources" not in sa.inspect(connection).get_table_names()
+    engine.dispose()
