@@ -6,6 +6,7 @@ import management.configuration.models  # noqa: F401
 import management.connections.models  # noqa: F401
 import management.datasets.models  # noqa: F401
 import management.db.outbox  # noqa: F401
+import management.explore.models  # noqa: F401
 import management.identity.models  # noqa: F401
 import management.monitoring.models  # noqa: F401
 import management.projects.models  # noqa: F401
