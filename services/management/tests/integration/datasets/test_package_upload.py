@@ -158,8 +158,34 @@ async def test_patch_package_and_preview(harness):
             ],
         )
         assert response.status_code == 201, response.text
-        version_id = response.json()["data"]["id"]
+        package = response.json()["data"]
+        version_id = package["id"]
+        assert (package["layout"], package["resource_count"]) == ("package", 2)
+        detail = (await client.get(base.rsplit("/versions", 1)[0])).json()["data"]
+        assert (detail["latest_version"]["layout"], detail["latest_version"]["resource_count"]) == (
+            "package",
+            2,
+        )
+        versions = (await client.get(base + "?kind=all")).json()["data"]
+        assert {(v["layout"], v["resource_count"]) for v in versions} == {
+            ("package", 2),
+            ("file", 1),
+        }
         url = f"{base}/{version_id}"
+        preview = await client.get(url + "/preview?limit=1")
+        assert preview.status_code == 200, preview.text
+        assert preview.json()["data"]["resource"] == "main"
+        assert preview.json()["data"]["rows"] == [["1", "2"]]
+        download = await client.get(url + "/download")
+        assert (
+            download.status_code == 409 and download.json()["error"]["code"] == "USE_PACKAGE_EXPORT"
+        )
+        bulk = await client.post(
+            base.rsplit("/versions", 1)[0].rsplit("/", 1)[0] + "/bulk-download",
+            headers=headers,
+            json={"dataset_ids": [detail["id"]]},
+        )
+        assert bulk.status_code == 409 and bulk.json()["error"]["code"] == "NOTHING_TO_DOWNLOAD"
         response = await client.patch(
             url + "/package",
             headers=headers,
@@ -224,6 +250,12 @@ async def test_patch_package_and_preview(harness):
         response = await client.get(url + "/export?format=datapackage")
         assert response.status_code == 409
         assert response.json()["error"]["code"] == "PACKAGE_INTEGRITY_ERROR"
+        resource_path.write_bytes(original)
+        resource_path.unlink()
+        missing = await client.get(url + "/preview")
+        assert (
+            missing.status_code == 409 and missing.json()["error"]["code"] == "DATASET_FILE_MISSING"
+        )
         resource_path.write_bytes(original)
         async with harness.factory() as db:
             version = await db.get(DatasetVersion, UUID(version_id))

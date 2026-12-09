@@ -227,6 +227,8 @@ async def submit_checks(
     dataset = None if version is None else await db.get(Dataset, version.dataset_id)
     if version is None or dataset is None or dataset.project_id != workspace.project_id:
         raise APIError(404, "NOT_FOUND", "Dataset version was not found")
+    if version.layout == "package":
+        raise APIError(409, "PACKAGE_NOT_SUPPORTED", "Select a single-file version for checks.")
     store = app_state.file_store
     if version.kind != "raw":
         try:
@@ -301,6 +303,10 @@ async def read_version_schema(
     dataset = None if version is None else await db.get(Dataset, version.dataset_id)
     if version is None or dataset is None or dataset.project_id != project_id:
         raise APIError(404, "NOT_FOUND", "Dataset version was not found")
+    if version.layout == "package":
+        raise APIError(
+            409, "PACKAGE_NOT_SUPPORTED", "Select a single-file version for schema inspection."
+        )
     store = request.app.state.file_store
     if version.kind != "raw":
         try:

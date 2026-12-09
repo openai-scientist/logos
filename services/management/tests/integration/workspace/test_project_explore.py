@@ -585,9 +585,22 @@ async def test_package_sources_preview_ask_missing_and_seal(harness, monkeypatch
         )
         assert uploaded.status_code == 201, uploaded.text
         package = uploaded.json()["data"]["id"]
+        ws = await workspace(client, s)
+        data_base = f"{s.base}/{ws['id']}/data"
+        schema = await client.get(f"{data_base}/schema", params={"dataset_version_id": package})
+        assert (
+            schema.status_code == 409 and schema.json()["error"]["code"] == "PACKAGE_NOT_SUPPORTED"
+        )
+        checks = await client.post(
+            f"{data_base}/checks", json={"dataset_version_id": package}, headers=s.headers
+        )
+        assert (
+            checks.status_code == 409 and checks.json()["error"]["code"] == "PACKAGE_NOT_SUPPORTED"
+        )
         sources = (await client.get(_url(s, "/sources"))).json()["data"]
         source = next(item for item in sources if item["version_id"] == package)
-        assert source["layout"] == "package" and source["readable"] is True
+        assert source["layout"] == "package" and source["resource_count"] == 3
+        assert source["readable"] is True
         assert [(r["name"], r["row_count"]) for r in source["resources"]] == [
             ("one", 1),
             ("two", 1),

@@ -522,3 +522,8 @@ contains `language`, Markdown `result`, `why` and `meaning`, `caveats` (strings)
 an existing run returns 409 `EXPLANATION_RUNNING`.
 The detail uses the same result and seal rules as the answer; inspect `part` and `with_outcome`
 on the step to understand which data was available.
+
+
+### Dataset version layouts and package previews
+
+Every dataset version item includes `layout` (`file` or `package`) and `resource_count` (the number of package resources; `1` for a file version). Counts come from package metadata without reading table rows. The ordinary version preview returns the primary resource for a package and includes its name in `resource`; masking and audit rules also apply. Single-file download returns `409 USE_PACKAGE_EXPORT` for packages; use the package export endpoint. Bulk download excludes packages. Workspace checks and schema inspection return `409 PACKAGE_NOT_SUPPORTED` for packages; opening a raw package as a workspace version remains `409 VERSION_NOT_OPENABLE`.

@@ -168,6 +168,10 @@ async def sources(db: AsyncSession, store: FileStore, project_id: UUID) -> list[
                 "rows": v.row_count,
                 "columns": len(v.column_names or []),
                 "source_kind": v.kind,
+                "layout": v.layout,
+                "resource_count": len((v.descriptor or {}).get("resources", []))
+                if v.layout == "package"
+                else 1,
                 "readable": reason is None,
                 "reason": reason,
                 "sealed_in": [

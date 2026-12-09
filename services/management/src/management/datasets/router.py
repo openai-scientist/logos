@@ -686,6 +686,7 @@ async def bulk_download_datasets(
         version = latest.get(dataset.id)
         if (
             version is None
+            or version.layout == "package"
             or version.storage == "local"
             or not await store.exists(version.storage_key)
         ):
@@ -1009,6 +1010,10 @@ async def download_dataset_version(
     await require_dataset_reader(db, principal, project_id)
     version = await _get_version(db, project_id, dataset_id, version_id)
     _require_raw(version)
+    if version.layout == "package":
+        raise APIError(
+            409, "USE_PACKAGE_EXPORT", "Export the package instead of downloading a single file."
+        )
     if version.storage == "local":
         raise dataset_is_local()
     if not await store.exists(version.storage_key):
@@ -1310,6 +1315,25 @@ async def preview_dataset_version(
     await require_dataset_reader(db, principal, project_id)
     version = await _get_version(db, project_id, dataset_id, version_id)
     _require_raw(version)
+    if version.layout == "package":
+        resources = await package_resources(db, version.id)
+        primary = next((item for item in resources if item.role == "primary"), None)
+        if primary is None:
+            raise APIError(409, "PACKAGE_PRIMARY_MISSING", "The package has no primary resource.")
+        result = await preview_package_resource(
+            project_id,
+            dataset_id,
+            version_id,
+            primary.name,
+            response,
+            limit,
+            reveal,
+            principal,
+            db,
+            store,
+        )
+        result.data.resource = primary.name
+        return result
     if version.storage == "local":
         raise dataset_is_local()
     data = await effective_section(db, project_id, "data")
@@ -1372,6 +1396,8 @@ async def preview_package_resource(
     resource = next((item for item in resources if item.name == name), None)
     if version.layout != "package" or resource is None or resource.row_count is None:
         raise APIError(404, "NOT_FOUND", "Table resource was not found")
+    if not await store.exists(resource.storage_key):
+        raise APIError(409, "DATASET_FILE_MISSING", "The package resource is no longer in storage.")
     data = await effective_section(db, project_id, "data")
     available = bool(data["pii"] and data["mask"])
     masking = available and not reveal

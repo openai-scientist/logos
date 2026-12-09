@@ -86,6 +86,10 @@ def _version_item(version: DatasetVersion) -> DatasetVersionItem:
         id=str(version.id),
         dataset_id=str(version.dataset_id),
         version_number=version.version_number,
+        layout=version.layout or "file",
+        resource_count=len((version.descriptor or {}).get("resources", []))
+        if version.layout == "package"
+        else 1,
         original_filename=version.original_filename,
         size_bytes=version.size_bytes,
         sha256=version.sha256,
