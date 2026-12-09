@@ -97,9 +97,17 @@ its column is left out of what the explorer reads.
    is not in the table or another outcome is already declared, or when no checks ran yet.
    Re-running `POST /checks` with the same version and an outcome also declares it, but runs the
    whole suite again; use `/outcome`. It does not set the `positive` class.
-6. Seal (optional, later): `POST /seal` (202 job). Without a declared outcome it answers 409
+6. Seal (optional, later): `POST /seal` (202 job), body `{"method": "none"}`. `method` is
+   required and is one of `none`, `random`, `tail_by_order`, `by_time`, `by_group`;
+   `fraction` is optional, defaults to `null`, and must be at least 0 and less than 1;
+   `columns` is an optional list of strings, default `[]`. A missing or invalid body returns
+   422 `VALIDATION_ERROR`. Without a declared outcome it answers 409
    `OUTCOME_REQUIRED` ("Choose the outcome column before sealing...") and starts nothing: show the
    outcome picker in the seal dialog, call `/outcome`, then seal again.
+
+Data routes that load a stored raw version, including `GET /progress`, return 409
+`DATASET_FILE_MISSING` with "The file of this dataset version is no longer in storage; upload it
+again." if its file is missing. Background jobs report the failure in their job error.
 
 ### Threads: keep the questions and ask follow-ups
 

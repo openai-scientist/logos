@@ -7,6 +7,7 @@ from tests.helpers.datasets import upload_dataset
 from tests.helpers.harness import Harness
 from tests.integration.workspace.helpers import study, workspace
 from tests.integration.workspace.test_workspace_eda import table
+from tests.integration.workspace.test_workspace_load_flow import _loaded
 
 
 async def test_checks_on_a_missing_file_are_refused(harness: Harness):
@@ -28,3 +29,15 @@ async def test_checks_on_a_missing_file_are_refused(harness: Harness):
         )
     assert answer.status_code == 409, answer.text
     assert answer.json()["error"]["code"] == "DATASET_FILE_MISSING"
+
+
+async def test_progress_after_source_file_is_deleted(harness: Harness):
+    async with harness.client() as client:
+        _s, _ws, base, version_id = await _loaded(harness, client)
+        async with harness.factory() as db:
+            key = (await db.get(DatasetVersion, UUID(version_id))).storage_key
+        await harness.app.state.file_store.delete(key)
+        for path in ("progress", "params"):
+            answer = await client.get(f"{base}/{path}")
+            assert answer.status_code == 409, answer.text
+            assert answer.json()["error"]["code"] == "DATASET_FILE_MISSING"

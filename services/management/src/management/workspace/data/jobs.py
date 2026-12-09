@@ -161,6 +161,8 @@ class DataJobs:
             state, extra = FINISHED, {"result": result}
         except KNOWN as error:
             state, extra = FAILED, {"error": _message(error)}
+        except APIError as error:
+            state, extra = FAILED, {"error": error.message}
         except Exception as error:  # the message may quote data: only its type is kept
             logger.warning("data job failed: %s", type(error).__name__)
             state, extra = FAILED, {"error": type(error).__name__}

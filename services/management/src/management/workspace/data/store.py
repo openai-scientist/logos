@@ -40,6 +40,7 @@ from logos_data.record import MemoryRecord
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from management.core.errors import APIError
 from management.datasets.models import DatasetVersion as PlatformVersion
 from management.workspace import objects
 from management.workspace.data.tables import ParentUnreadable, cached_parent
@@ -113,7 +114,14 @@ class WorkspaceRecord(MemoryRecord):
 
 
 async def _bytes(file_store, key: str) -> bytes:
-    chunks = [chunk async for chunk in file_store.open(key)]
+    try:
+        chunks = [chunk async for chunk in file_store.open(key)]
+    except FileNotFoundError as error:
+        raise APIError(
+            409,
+            "DATASET_FILE_MISSING",
+            "The file of this dataset version is no longer in storage; upload it again.",
+        ) from error
     return b"".join(chunks)
 
 

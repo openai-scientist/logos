@@ -112,6 +112,20 @@ async def test_an_error_never_echoes_the_key(harness: Harness):
     assert answer.json()["data"]["status"] == "error" and KEY not in answer.text
 
 
+@pytest.mark.parametrize("columns, expected", [([], "error"), (["job"], "ok")])
+async def test_empty_result_distinguishes_no_table_from_empty_filter(harness, columns, expected):
+    _explorer(harness, [], {"status": "ok", "rows": [], "row_count": 0, "columns": columns})
+    async with harness.client() as client:
+        s, _ws, base = await _checked_and_sealed(harness, client)
+        answer = await client.post(f"{base}/ask", json={"question": "missing?"}, headers=s.headers)
+    assert answer.status_code == 200
+    data = answer.json()["data"]
+    assert data["status"] == expected
+    if expected == "error":
+        assert "Check the column names" in data["message"]
+        assert "job" in data["message"] and "admin." not in data["message"]
+
+
 async def test_off_without_an_explorer(harness: Harness):
     async with harness.client() as client:
         s, _ws, base = await _checked_and_sealed(harness, client)

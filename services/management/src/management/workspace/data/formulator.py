@@ -180,6 +180,14 @@ async def ask(
         return {"status": "error", "message": said.replace(model.api_key, "[key]")[:300], **shown}
     rows = list(answer.get("rows") or [])[:ROWS_SHOWN]
     columns = answer.get("columns") or (list(rows[0]) if rows else [])
+    if not rows and not columns and not answer.get("row_count"):
+        names = ", ".join(read.columns)
+        message = "Data Formulator returned no table for this question. Check the column names: "
+        return {
+            "status": "error",
+            "message": f"{message}{names}."[:300],
+            **shown,
+        }
     hidden = passes_through(read, answer.get("row_count"), columns)
     explanation = None
     if hidden:
