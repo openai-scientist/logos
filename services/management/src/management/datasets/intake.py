@@ -1,11 +1,11 @@
 """The Intake of a raw file, built when the file is received.
 
-The Dataset core types the raw file (``logos_dataset.intake``): each column gets an inferred type,
-a cell its column cannot type keeps its text in the exception ledger, a declared missing code keeps
+The Dataset core types the raw file (``logos_dataset.intake``): each column gets an inferred type, a
+cell its column cannot type keeps its text in the exception ledger, a declared missing code keeps
 its value. The Intake is recorded only when its typed table and ledger give back every cell of the
-raw file. Its table is not stored as a file: it is a function of the raw bytes, so reading it builds it
-again from the raw file and checks the result against the recorded ``output_sha256`` (a mismatch is
-an integrity error). A raw file of the same bytes as one the project already took reuses that
+raw file. Its table is not stored as a file: it is a function of the raw bytes, so reading it builds
+it again from the raw file and checks the result against the recorded ``output_sha256`` (a mismatch
+is an integrity error). A raw file of the same bytes as one the project already took reuses that
 file's Intake instead of typing it again.
 
 A local file (kept on a runner) and a zip file get no Intake: the Platform does not read their data.
