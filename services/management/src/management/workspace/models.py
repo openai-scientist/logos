@@ -224,6 +224,8 @@ class WorkspaceExplorationStep(Base):
     rows_read: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     with_outcome: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     df_version: Mapped[str | None] = mapped_column(String(40))
+    #: A plain-language reading of the result (1-2 sentences), never of rows that are held back.
+    explanation: Mapped[str | None] = mapped_column(String(600))
     dialog: Mapped[list[dict[str, Any]] | None] = mapped_column(JSON)
     created_by: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)

@@ -65,6 +65,7 @@ the phases: the answer is kept nowhere and enters no finding, pattern or handoff
 | `rows_read`, `with_outcome` | How many rows the explorer read, and whether the outcome column was in them. |
 | `label` | `khám phá` when the outcome was read; show it beside the answer. Else `null`. |
 | `rows_hidden`, `message` | `rows_hidden` (bool, default `false`) is `true` when the answer is the table itself: `row_count` equals `rows_read` and every result column is a column of the table (a copy, a column subset, a reorder, a sort). Then `rows` is `[]` and `message` is "This answer is the table itself; ask for a summary, a grouping or a chart."; `row_count`, `columns` and `chart` stay, `status` stays `ok`. Show the message, not an empty table. A filter, a top N, a grouping or a new column keeps its rows. |
+| `explanation` | `string` or `null`: one or two plain-language sentences about the result, in the language of the question, e.g. "Class 2 has the most wines (71); class 3 the fewest (48)." (max 600 chars). Show it under the result. `null` when none was produced (the model call failed or timed out; the answer itself is still `ok`) and always `null` when `rows_hidden` is `true`. Also on every `Step`. |
 
 Errors: 503 `FORMULATOR_OFF` when the explorer is not configured, or no model is (the data agent's `LOGOS_AGENT_*`, else the stage model saved by an admin); 409
 `NOT_SEALED` or `DATA_REFUSED` when the table cannot be read yet (there are no checks yet).
@@ -118,7 +119,7 @@ may share one parent (branches). A step without a parent is asked of the Workspa
 
 `Thread` = `{id, title, created_at, created_by, step_count, last_step_at | null}`.
 `Step` = `{id, thread_id, parent_step_id | null, question, status, message | null, code | null,
-rows (<=200), rows_hidden (bool), row_count | null, columns, chart | null, refined_goal | null, part, rows_read,
+rows (<=200), rows_hidden (bool), row_count | null, columns, chart | null, refined_goal | null, explanation | null, part, rows_read,
 with_outcome, label, df_version | null, created_at, created_by}`, with the meaning of the fields of
 `/ask` above. An explorer failure or timeout is still a stored step (HTTP 201) with `status`
 `error` and a short `message`; it cannot be followed up (409 `PARENT_NOT_ANSWERED`). A thread or step

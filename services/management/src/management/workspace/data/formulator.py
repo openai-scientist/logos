@@ -43,6 +43,8 @@ TABLE_NAME = "data"
 LOOK_CHECK = "data_formulator"
 #: The most result rows an answer shows.
 ROWS_SHOWN = 200
+#: The longest explanation kept on an answer.
+EXPLANATION_CHARS = 600
 
 
 @dataclass(frozen=True)
@@ -179,8 +181,14 @@ async def ask(
     rows = list(answer.get("rows") or [])[:ROWS_SHOWN]
     columns = answer.get("columns") or (list(rows[0]) if rows else [])
     hidden = passes_through(read, answer.get("row_count"), columns)
+    explanation = None
     if hidden:
         rows = []
+    else:
+        # the explorer reads the result rows aloud: never for rows that are held back
+        text = answer.get("explanation")
+        if isinstance(text, str):
+            explanation = " ".join(text.split())[:EXPLANATION_CHARS] or None
     return {
         "status": "ok",
         "question": question,
@@ -190,6 +198,7 @@ async def ask(
         "columns": columns,
         "chart": answer.get("chart"),
         "refined_goal": answer.get("refined_goal"),
+        "explanation": explanation,
         "df_version": answer.get("df_version"),
         "dialog": answer.get("dialog") or None,
         "rows_hidden": hidden,
