@@ -1122,7 +1122,7 @@ async def start_answer_check(
     record says so at once). The researcher sees each state in the Workspace's stream; the
     agent reads what is still open in its instructions before its next model call
     (``answer_checks_text``)."""
-    model = critic_for(context.app_state)
+    model = await resolved_model(context.app_state, Role.CRITIC, optional=True)
     if model is None or _name(model) == context.model:
         await check_answer(context, question=question, answer=answer, seen=seen)
         return "unchecked"
