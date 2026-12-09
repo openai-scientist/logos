@@ -42,7 +42,7 @@ class RequestProtectionMiddleware:
         prefix = re.escape(settings.api_prefix.rstrip("/"))
         # File uploads get their own, larger limit; every other route keeps the small one.
         self._dataset_upload_path = re.compile(
-            rf"{prefix}/projects/[^/]+/datasets(/[^/]+/versions)?/?"
+            rf"{prefix}/projects/[^/]+/datasets(/[^/]+/versions(/package)?)?/?"
         )
         self._project_file_upload_path = re.compile(rf"{prefix}/projects/[^/]+/files/?")
         self._avatar_upload_path = re.compile(rf"{prefix}/(auth/me|users/[^/]+)/avatar/?")

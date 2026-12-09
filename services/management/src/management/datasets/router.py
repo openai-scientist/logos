@@ -51,7 +51,8 @@ from management.datasets.dataset_ingest import (
     name_taken,
     upload_target,
 )
-from management.datasets.models import Dataset, DatasetVersion
+from management.datasets.models import Dataset, DatasetVersion, DatasetVersionResource
+from management.datasets.package import upload_package
 from management.datasets.personal_columns import stored_overrides
 from management.datasets.preview import mask, read_rows
 from management.datasets.schemas import (
@@ -462,6 +463,13 @@ async def _remove_dataset(
             f"A Workspace works on a version of {dataset.name}, so it can't be deleted",
         )
     storage_keys = [version.storage_key for version in versions if version.storage_key]
+    storage_keys.extend(
+        await db.scalars(
+            select(DatasetVersionResource.storage_key).where(
+                DatasetVersionResource.version_id.in_(version_ids)
+            )
+        )
+    )
     # Children before their parents: published, then intake, then raw files.
     for kind in ("published", "intake", "raw"):
         for version in sorted(
@@ -886,6 +894,44 @@ async def add_dataset_version(
         request_id=getattr(request.state, "request_id", None),
     )
     return ok(_version_item(version), "Dataset version uploaded")
+
+
+@router.post(
+    "/{dataset_id}/versions/package",
+    status_code=201,
+    summary="Upload a package version",
+)
+async def add_package_version(
+    project_id: UUID,
+    dataset_id: UUID,
+    request: Request,
+    files: list[UploadFile] = File(),
+    principal: Principal = Depends(require_active_csrf),
+    db: AsyncSession = Depends(get_db, scope="function"),
+    store: FileStore = Depends(get_file_store),
+):
+    project, _ = await require_project_access(db, principal, project_id, contribute=True)
+    ensure_writable_project(project)
+    await _get_dataset(db, project_id, dataset_id)
+    version = await upload_package(
+        db,
+        store,
+        project_id,
+        dataset_id,
+        principal,
+        files,
+        request.app.state.settings.dataset_max_upload_bytes,
+        getattr(request.state, "request_id", None),
+    )
+    return ok(
+        {
+            **_version_item(version).model_dump(mode="json"),
+            "layout": "package",
+            "descriptor": version.descriptor,
+            "package_sha256": version.package_sha256,
+        },
+        "Dataset package uploaded",
+    )
 
 
 @router.post(
