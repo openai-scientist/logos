@@ -134,3 +134,34 @@ async def test_a_new_key_supersedes_the_old_and_a_revoked_key_starts_nothing(har
             "CREDENTIAL_UNAVAILABLE",
             "M09.CREDENTIAL_REVOKED",
         )
+
+
+async def test_the_explore_role_is_set_tested_and_read_apart_from_the_research_models(
+    harness, provider
+):
+    async with harness.client() as client:
+        session = await admin_session(harness, client)
+        headers = mutation_headers(session["csrf_token"])
+        before = (await client.get(MODELS)).json()["data"]
+        assert before["explore"] is None and before["stage"] is None
+        put = await client.put(
+            MODELS + "/explore",
+            json={**model_payload("draft", "explore-secret"), "base_url": "https://p.example/v1"},
+            headers=headers,
+        )
+        assert put.status_code == 200, put.text
+        data = (await client.get(MODELS)).json()["data"]
+        assert data["explore"]["has_api_key"] and data["explore"]["credential_version"] == 1
+        assert data["stage"] is None and data["review"] is None
+        assert "explore-secret" not in put.text
+        tested = await client.post(MODELS + "/explore/test", headers=headers)
+        assert tested.json()["data"]["ok"] is True
+        seen, _ = provider
+        assert seen[-1].headers["authorization"] == "Bearer explore-secret"
+        history = (await client.get(MODELS + "/explore/credentials")).json()["data"]
+        assert [(v["version"], v["state"]) for v in history] == [(1, "active")]
+    async with harness.factory() as db:
+        # research runs still need stage and review; explore is not one of them
+        with pytest.raises(APIError) as caught:
+            await load_models(db, harness.app.state.secret_box)
+    assert caught.value.code == "MODELS_NOT_CONFIGURED"

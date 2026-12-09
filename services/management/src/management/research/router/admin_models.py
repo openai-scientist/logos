@@ -18,6 +18,9 @@ from management.db.session import get_db
 from management.research.model_profiles import _config, credential, require_secret_box
 from management.research.models import CredentialVersion, IntegrationSecret, ModelProfile
 
+#: Roles an admin configures; "explore" is Data Formulator's own connection, not a research one.
+Role = Literal["stage", "review", "explore"]
+
 router = APIRouter(prefix="/admin", tags=["model configuration"])
 
 
@@ -168,14 +171,14 @@ async def get_models(
     return ok(
         {
             role: profile_out(profiles.get(role), await credential(db, role))
-            for role in ("stage", "review")
+            for role in ("stage", "review", "explore")
         }
     )
 
 
 @router.put("/models/{role}", dependencies=[Depends(require_active_csrf)])
 async def put_model(
-    role: Literal["stage", "review"],
+    role: Role,
     body: ModelProfileIn,
     request: Request,
     principal: Principal = Depends(require_platform_admin),
@@ -184,7 +187,7 @@ async def put_model(
     ensure_recent_auth(request, principal)
     box = require_secret_box(request.app.state.secret_box)
     # Stage and review must differ.
-    other_roles = {"stage": ("review",), "review": ("stage",)}
+    other_roles = {"stage": ("review",), "review": ("stage",), "explore": ()}
     others = await db.scalars(
         select(ModelProfile)
         .where(ModelProfile.role.in_(other_roles[role]), ModelProfile.scope == "global")
@@ -246,7 +249,7 @@ async def put_model(
 
 @router.get("/models/{role}/credentials")
 async def list_credentials(
-    role: Literal["stage", "review"],
+    role: Role,
     principal: Principal = Depends(require_platform_admin),
     db=Depends(get_db, scope="function"),
 ):
@@ -261,7 +264,7 @@ async def list_credentials(
 
 @router.post("/models/{role}/credentials/revoke", dependencies=[Depends(require_active_csrf)])
 async def revoke_credential(
-    role: Literal["stage", "review"],
+    role: Role,
     request: Request,
     principal: Principal = Depends(require_platform_admin),
     db=Depends(get_db, scope="function"),
@@ -296,7 +299,7 @@ async def revoke_credential(
 
 @router.post("/models/{role}/test", dependencies=[Depends(require_active_csrf)])
 async def test_model(
-    role: Literal["stage", "review"],
+    role: Role,
     request: Request,
     body: ModelTestIn | None = None,
     principal: Principal = Depends(require_platform_admin),

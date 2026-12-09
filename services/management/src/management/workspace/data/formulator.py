@@ -13,8 +13,9 @@ The adapter reads the table of the Workspace's current data version and follows 
 - after the seal (or a Workspace that goes without one): the outcome is read through the gate,
   which gives the exploration rows only and writes a ``Look`` to the study record.
 
-The model is the data agent's (``LOGOS_AGENT_*``) when it is set, else the Platform's stage model
-(the admin's model profile in the database); its key is never logged nor answered back.
+The model is the admin's "explore" profile when saved, else the data agent's (``LOGOS_AGENT_*``),
+else the Platform's stage model (the admin's profiles are in the database); its key is never
+logged nor answered back.
 """
 
 from __future__ import annotations
@@ -82,33 +83,44 @@ class Model:
     model: str
 
 
-async def model(db, app_state) -> Model:
-    """The data agent's model from the environment, else the stage model of the database; 503
-    FORMULATOR_OFF when neither is configured."""
-    try:
-        env = AgentConfig.from_env()
-        return Model(env.base_url, env.api_key, env.model)
-    except ConfigError:
-        pass
-    stage = await db.scalar(
-        select(ModelProfile).where(ModelProfile.scope == "global", ModelProfile.role == "stage")
+async def _profile_model(db, app_state, role: str) -> Model | None:
+    """The role's saved profile with its newest key, or None when it has no usable one."""
+    profile = await db.scalar(
+        select(ModelProfile).where(ModelProfile.scope == "global", ModelProfile.role == role)
     )
     version = await db.scalar(
         select(CredentialVersion)
-        .where(CredentialVersion.role == "stage")
+        .where(CredentialVersion.role == role)
         .order_by(CredentialVersion.version.desc())
         .limit(1)
     )
     box = getattr(app_state, "secret_box", None)
     key = None
-    if stage is not None and version is not None and version.state != "revoked" and box:
+    if profile is not None and version is not None and version.state != "revoked" and box:
         try:
             key = box.open(version.ciphertext).get("api_key")
         except SecretBoxError:
             key = None
-    if stage is None or not stage.base_url or not key:
+    if profile is None or not profile.base_url or not key:
+        return None
+    return Model(profile.base_url, str(key), profile.model)
+
+
+async def model(db, app_state) -> Model:
+    """The explorer's model: the admin's "explore" profile, else the data agent's
+    (``LOGOS_AGENT_*``), else the stage profile; 503 FORMULATOR_OFF when none is configured."""
+    explore = await _profile_model(db, app_state, "explore")
+    if explore is not None:
+        return explore
+    try:
+        env = AgentConfig.from_env()
+        return Model(env.base_url, env.api_key, env.model)
+    except ConfigError:
+        pass
+    stage = await _profile_model(db, app_state, "stage")
+    if stage is None:
         raise APIError(503, "FORMULATOR_OFF", "Data Formulator has no model on this server.")
-    return Model(stage.base_url, str(key), stage.model)
+    return stage
 
 
 #: The rows of a parent's answer Data Formulator is shown as a sample in a follow-up.

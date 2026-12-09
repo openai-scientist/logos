@@ -444,7 +444,7 @@ def active_run_filter():
 class ModelProfile(Base):
     __tablename__ = "model_profiles"
     __table_args__ = (
-        CheckConstraint("role IN ('stage','review')", name="ck_model_profiles_role"),
+        CheckConstraint("role IN ('stage','review','explore')", name="ck_model_profiles_role"),
         CheckConstraint("scope = 'global'", name="ck_model_profiles_scope"),
         UniqueConstraint("role", "scope", name="uq_model_profiles_role_scope"),
     )

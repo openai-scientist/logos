@@ -150,7 +150,7 @@ the phases: the answer is kept nowhere and enters no finding, pattern or handoff
 | `rows_hidden`, `message` | `rows_hidden` (bool, default `false`) is `true` when the answer is the table itself: `row_count` equals `rows_read` and every result column is a column of the table (a copy, a column subset, a reorder, a sort). Then `rows` is `[]` and `message` is "This answer is the table itself; ask for a summary, a grouping or a chart."; `row_count`, `columns` and `chart` stay, `status` stays `ok`. Show the message, not an empty table. A filter, a top N, a grouping or a new column keeps its rows. |
 | `explanation` | `string` or `null`: one or two plain-language sentences about the result, in the language of the question, e.g. "Class 2 has the most wines (71); class 3 the fewest (48)." (max 600 chars). Show it under the result. `null` when none was produced (the model call failed or timed out; the answer itself is still `ok`) and always `null` when `rows_hidden` is `true`. Also on every `Step`. |
 
-Errors: 503 `FORMULATOR_OFF` when the explorer is not configured, or no model is (the data agent's `LOGOS_AGENT_*`, else the stage model saved by an admin); 409
+Errors: 503 `FORMULATOR_OFF` when the explorer is not configured, or no model is (the admin's "explore" model, else the data agent's `LOGOS_AGENT_*`, else the stage model); 409
 `NOT_SEALED` or `DATA_REFUSED` when the table cannot be read yet (there are no checks yet).
 After the seal each ask is one look at the outcome in the study record. Asking needs no outcome:
 after checks run with `outcome: null`, every ask reads every row and every column
@@ -282,6 +282,23 @@ Errors: 404 `NOT_FOUND` (session, step or version not in this project), 403, 409
 `DATASET_FILE_MISSING` / `PARENT_UNREADABLE` / `SEALED_IN_SEVERAL` / `PARENT_NOT_ANSWERED`, 422
 (more than five or repeated versions; a version not stored on the platform: 422
 `PLATFORM_STORAGE_REQUIRED`), 503 `FORMULATOR_OFF`.
+
+## Explore model (admin, Models & Providers)
+
+Data Formulator (project Explore and the workspace ask) has its own model connection, the role
+`explore`, shown next to "Stage model" and "Review model". Its usage and rate limits are apart from
+the research stages. Same routes and shapes as `stage` / `review` (platform admin; PUT and POST need
+the CSRF header and a recent sign-in):
+
+| Route | Notes |
+| --- | --- |
+| `GET /api/v1/admin/models` | `{stage, review, explore}`, each a profile or `null` (`explore: null` = not configured; the other two are unchanged). |
+| `PUT /api/v1/admin/models/explore` | Body `{provider: "openai_compatible", base_url, model, api_key?, extra?}`; answers the profile (`provider, base_url, model, extra, has_api_key, credential_version, credential_state, updated_at`). A new `api_key` is a new key version. `explore` may use the same model as stage or review (no "must differ" rule). |
+| `POST /api/v1/admin/models/explore/test` | Body `{base_url?, model?, api_key?}`; answers `{ok, latency_ms, message}`. |
+| `GET /api/v1/admin/models/explore/credentials`, `POST .../explore/credentials/revoke` | Key history (no values) and revoke. |
+
+The explorer uses this model when it is saved (with a key in force); otherwise it falls back to the
+server's data-agent model, then the stage model. Research runs never need `explore`.
 
 ## Frontend defects, not fixed here
 
