@@ -44,6 +44,13 @@ def test_nine_phases_start_at_frame():
     assert out[-1]["key"] == "handoff"
 
 
+def test_every_exit_condition_carries_a_plain_hint_of_what_to_do_next():
+    keys = {(p, k) for p, exits in phases.EXITS.items() for k, _ in exits}
+    assert keys == set(phases.HINTS)
+    for row in phases.progress(MemoryRecord(), None):
+        assert all(c["hint"].strip() for c in row["exit"])
+
+
 def test_frame_waits_for_the_goal_and_for_ethics_when_sensitive():
     record = MemoryRecord()
     assert _exit(record, "frame") == {
@@ -71,6 +78,17 @@ def test_not_knowing_whether_the_study_is_sensitive_asks_the_ethics_checklist():
     assert _exit(record, "frame")["ethics"] is False
     record.append(Decision(stop="sensitive", subject="study", choice="no", by="person:dat"))
     assert _states(record)["frame"] == "done"
+
+
+@pytest.mark.parametrize(
+    ("choice", "sensitive"),
+    [("no", False), ("No, it does not", False), ("Không", False),
+     ("Không có dữ liệu nhạy cảm", False), ("yes", True), ("Có", True), ("nobody knows", True)],
+)  # fmt: skip
+def test_a_no_in_the_researchers_own_words_is_read_as_not_sensitive(choice, sensitive):
+    record = MemoryRecord()
+    record.append(Decision(stop="sensitive", subject="study", choice=choice, by="person:dat"))
+    assert phases.sensitive_of(record) is sensitive
 
 
 def test_a_critique_is_stale_once_a_question_changes():

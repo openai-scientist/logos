@@ -72,7 +72,7 @@ def test_a_hypothesis_gets_its_look_from_the_ledger_and_its_family_limit():
     record = _record(looked=[("work_hours", "gpa")])
     data = data_view.read(record)
     effect = _effect(record, data)
-    fields = dict(form="direction", statement="More hours, lower GPA.", refuted_if="No drop.")
+    fields = dict(form="effect", statement="More hours, lower GPA.", refuted_if="No drop.")
     made = proposals.new_hypothesis(
         record, data, question_id=effect.id, columns={"exposure": ["work_hours"]},
         proposed_by=BY, **fields,
@@ -100,7 +100,7 @@ def test_a_hypothesis_follows_its_question_to_a_new_version():
     data = data_view.read(record)
     effect = _effect(record, data)
     proposals.new_hypothesis(
-        record, data, question_id=effect.id, form="direction", statement="Lower.",
+        record, data, question_id=effect.id, form="effect", statement="Lower.",
         refuted_if="Not lower.", proposed_by=BY,
     )  # fmt: skip
     chosen = proposals.revise_question(record, data, effect.id, main=True, chosen_by=BY)

@@ -58,6 +58,9 @@ def test_the_main_question_its_hypotheses_and_the_whole_denominator_are_handed()
     assert [h["rival"] for h in document["hypotheses"]] == [False, True]
     kept = {(c["kind"], c["kept"]) for c in document["considered"]}
     assert len(document["considered"]) == 5 and ("question", False) in kept
+    # a stopped stage still shows the family of each question and the form of each hypothesis
+    assert {c["family"] for c in document["considered"] if c["kind"] == "question"} == {"effect"}
+    assert all(c["form"] for c in document["considered"] if c["kind"] == "hypothesis")
     assert document["requests_back"][0]["asked"] == "add year of study"
 
 
@@ -73,15 +76,23 @@ def test_a_document_that_breaks_the_schema_is_named():
     assert schema_errors({"schema_version": "1.0.0"}) != []
 
 
-def test_an_effect_question_is_not_handed_without_its_hypothesis():
+@pytest.mark.parametrize(
+    ("family", "targets"),
+    [
+        ("effect", {"exposure": ["work_hours"], "outcome": ["gpa"]}),
+        ("compare", {"group": ["work_hours"], "measure": ["gpa"]}),
+        ("predict", {"target": ["gpa"], "predictors": ["work_hours"]}),
+    ],
+)
+def test_a_question_that_claims_something_is_not_handed_without_its_hypothesis(family, targets):
     from logos_question import data_view, proposals
     from tests.test_rules import _record
 
     record = _record()
     data = data_view.read(record)
     proposals.new_question(
-        record, data, text="Do work hours lower the GPA?", source="researcher", kind="effect",
-        family="effect", targets={"exposure": ["work_hours"], "outcome": ["gpa"]},
+        record, data, text="Do work hours matter for the GPA?", source="researcher", kind=family,
+        family=family, targets=targets,
         proposed_by="person:dat", main=True, chosen_by="person:dat",
     )  # fmt: skip
     with pytest.raises(HandoffRefused, match="1 to 3 hypotheses"):

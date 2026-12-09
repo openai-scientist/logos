@@ -16,7 +16,7 @@ from typing import Any
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Request
-from logos_question import cards, data_view, framing, handoff, phases, proposals, review
+from logos_question import canvas, cards, data_view, framing, handoff, phases, proposals, review
 from logos_question.families import Family
 from logos_question.handoff import HandoffRefused
 from logos_question.objects import (
@@ -243,6 +243,8 @@ async def read_progress(
             "current": phases.current_phase(record),
             "summaries": [_dump(x) for x in phases.summaries(record)],
             "limitations": phases.carried(record),
+            "questions": [_dump(x) for x in proposals.questions(record)],
+            "hypotheses": [_dump(x) for x in proposals.hypotheses(record)],
             "data": {
                 "workspace_id": None
                 if record.data_workspace is None
@@ -256,6 +258,20 @@ async def read_progress(
         }
 
     return ok(await _run(request, workspace, principal, work))
+
+
+@router.get("/canvas", response_model=Item)
+async def read_canvas(
+    project_id: UUID,
+    workspace_id: UUID,
+    request: Request,
+    principal: Principal = Depends(require_active_principal),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> Item:
+    """The stage as the run screen draws a run: the discourse graph (``nodes``, ``edges``) and
+    the nine pieces of the research canvas (``pieces``), from the Study Record only."""
+    workspace = await _question_workspace(db, principal, project_id, workspace_id, write=False)
+    return ok(await _run(request, workspace, principal, canvas.canvas))
 
 
 @router.post("/questions", status_code=201, response_model=Item)

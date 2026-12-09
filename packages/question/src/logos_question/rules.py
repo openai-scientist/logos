@@ -17,7 +17,14 @@
 from __future__ import annotations
 
 from logos_question.data_view import DataView
-from logos_question.families import CEILING, HYPOTHESES, REQUIRED_ROLES, WITHOUT_DOMAIN, weaker
+from logos_question.families import (
+    CEILING,
+    FORMS,
+    HYPOTHESES,
+    REQUIRED_ROLES,
+    WITHOUT_DOMAIN,
+    weaker,
+)
 from logos_question.objects import Decision, Hypothesis, Question
 
 #: The stop at which a person approves a change of meaning of a chosen question.
@@ -116,6 +123,8 @@ def chain_problems(hypothesis: Hypothesis) -> list[str]:
 def hypothesis_problems(hypothesis: Hypothesis, data: DataView | None) -> list[str]:
     """What keeps ``hypothesis`` from standing: its chain, and its look must be the computed one."""
     problems = chain_problems(hypothesis)
+    if hypothesis.form not in FORMS:
+        problems.append(f"the form is one of {list(FORMS)}, not {hypothesis.form!r}")
     look, looked = look_of(hypothesis.columns, data)
     if (hypothesis.look, sorted(hypothesis.looked)) != (look, sorted(looked)):
         problems.append(f"the look is {look} (looks {looked}), as the ledger records it")
@@ -128,8 +137,10 @@ def set_problems(question: Question, hypotheses: list[Hypothesis]) -> list[str]:
     least, most = HYPOTHESES[question.family]
     problems = []
     if not least <= len(mine) <= most:
+        where = f": propose them on {question.id} ({question.text[:120]!r})" * (len(mine) < least)
         problems.append(
             f"a {question.family} question holds {least} to {most} hypotheses, not {len(mine)}"
+            + where
         )
     if mine and sum(not h.rival for h in mine) != 1:
         problems.append("one hypothesis is the main one; the others are rivals")

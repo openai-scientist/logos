@@ -11,6 +11,7 @@ core and writes what the core appended to the question Workspace.
 
 from __future__ import annotations
 
+import dataclasses
 import json
 from dataclasses import dataclass
 from typing import Any, Literal
@@ -21,7 +22,7 @@ from logos_question import cards, data_view, ethics, framing, phases, proposals,
 from logos_question.data_view import ATTRIBUTE, ROW_ORDER
 from logos_question.literature.models import LiteraturePort, Paper
 from logos_question.literature.search import build_literature
-from logos_question.objects import Decision, Gap
+from logos_question.objects import Decision, Gap, Stopped
 
 from management.workspace import objects
 from management.workspace.data.agent import Context, asks_for, waits
@@ -47,6 +48,34 @@ STOPS = frozenset(
 )
 
 
+def _text(value: Any) -> str:
+    return value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+
+
+def _shape(value: Any) -> Any:
+    """One field in a shape the disclosure check passes: a count is a cell, a float a string, a
+    list or an object its lines of text."""
+    if value is None or isinstance(value, bool | str):
+        return value
+    if isinstance(value, int):
+        return {"n": value}
+    if isinstance(value, float):
+        return _text(round(value, 6))
+    if isinstance(value, dict):
+        return [f"{k}: {_text(v)}" for k, v in value.items()]
+    return [_text(v) for v in value]
+
+
+def shown(data: dict[str, Any], refs: Any = (), words: Any = ()) -> Result:
+    """A result of this stage's tools. They return what the Study Record holds (ids, the words of
+    questions and cards, column names, counts), never a row of the data, so every key and string
+    is an allowed word once each field has a shape the disclosure check reads."""
+    out = {key: _shape(value) for key, value in data.items()}
+    said = [s for v in out.values() for s in ([v] if isinstance(v, str) else
+            v if isinstance(v, list) else []) if isinstance(s, str)]  # fmt: skip
+    return Result(out, refs=refs, words=[*words, *out, *said])
+
+
 @dataclass(frozen=True)
 class SearchSettings:
     """The literature search of the question agent: open sources, no key needed."""
@@ -54,7 +83,9 @@ class SearchSettings:
     literature_timeout_sec: float = 20.0
     literature_max_retries: int = 2
     literature_sources: tuple[str, ...] = ("openalex", "crossref")
-    literature_source_wait_sec: float = 1.0
+    #: a source's whole share of one search call: longer than one request may take, or every
+    #: answer is cut before it arrives
+    literature_source_wait_sec: float = 30.0
     openalex_email: str = ""
     literature_cache: bool = False
     literature_inter_query_delay_sec: float = 0.0
@@ -138,7 +169,7 @@ def question_toolkit(context) -> list[ToolSpec]:
             }
 
         found, _ = await run(work)
-        return Result(found, words=[*found["columns"], *found["roles"].values()])
+        return shown(found, words=[*found["columns"], *found["roles"].values()])
 
     @tool(reads_outcome=False, changes_data=False, decision=False, title="Phác đồ thị nhân quả")
     async def question_draw_dag(question_id: str, edges_json: str) -> Result:
@@ -151,10 +182,40 @@ def question_toolkit(context) -> list[ToolSpec]:
         made, refs = await run(
             lambda r, _d: framing.draw(r, proposals.find(r, question_id), edges, by=by)
         )
-        return Result(
+        return shown(
             {"sketch": made.id, "edges": len(made.edges), "unsourced": framing.unsourced(made)},
             refs=refs or [ref(made)],
             words=[made.id, *[f"{e.cause}->{e.effect}" for e in made.edges]],
+        )
+
+    @tool(reads_outcome=False, changes_data=False, decision=True, title="Dừng stage câu hỏi")
+    async def question_stop(reason: str, needs: list[str]) -> Result:
+        """End the stage without a question, once the researcher agrees: the data cannot answer
+        what they care about (``reason``), and what would let it (``needs``, sent back to the data
+        stage). A valid result, handed on as such; the researcher approves this call, so do not
+        ask them first whether to stop. Choosing a main question later replaces it."""
+        made, refs = await run(
+            lambda r, _d: r.append(Stopped(why=reason, needs=list(needs), by=str(context.user_id)))
+        )
+        return shown(
+            {"stopped": made.id}, refs=refs or [ref(made)], words=[made.id, reason, *needs]
+        )
+
+    @tool(reads_outcome=False, changes_data=False, decision=False, title="Ghi mục đích")
+    async def question_write_purpose(use: str, if_a: str, if_b: str, users: str = "") -> Result:
+        """Record, in the researcher's own words from their answer at the goal stop, what the
+        answer is for (``use``, for ``users``) and what answer A and answer B each lead to. Write
+        it once the researcher has said it; never invent it. Same action for A and B is kept
+        and shown as a warning."""
+        made, refs = await run(
+            lambda r, _d: framing.write_purpose(
+                r, use=use, if_a=if_a, if_b=if_b, users=users, by=by
+            )
+        )
+        return shown(
+            {"purpose": made.id, "same_action": made.same_action},
+            refs=refs or [ref(made)],
+            words=[made.id, use],
         )
 
     @tool(
@@ -194,7 +255,7 @@ def question_toolkit(context) -> list[ToolSpec]:
                 papers=[p["id"] for p in papers], errors=report.errors, by=by,
             )
         )  # fmt: skip
-        return Result(
+        return shown(
             {"papers": papers, "errors": report.errors},
             words=[w for p in papers for w in (p["id"], p["title"], p["doi"], p["abstract"])],
         )
@@ -212,11 +273,16 @@ def question_toolkit(context) -> list[ToolSpec]:
         paper = _papers(context.app_state, context.workspace_id).get(paper_id)
         if paper is None:
             raise Refused(f"no paper {paper_id} in this Workspace's searches: search first")
+        if included and paper.doi:  # a cited card carries the title its DOI resolves to
+            registered = getattr(literature_of(context.app_state), "registered", None)
+            found = await registered(paper.doi) if registered is not None else None
+            if found is not None and found.title.strip() and found.title != paper.title:
+                paper = dataclasses.replace(paper, title=found.title)
         made = cards.card(
             paper, included=included, reason=reason, by=by, quote=quote, criterion=criterion
         )
         made, refs = await run(lambda r, _d: review.screen(r, made))
-        return Result(
+        return shown(
             {"card": made.id, "included": made.included, "quote_checked": made.quote_checked},
             refs=refs or [ref(made)],
             words=[made.id],
@@ -239,7 +305,7 @@ def question_toolkit(context) -> list[ToolSpec]:
                 queries=list(queries or []), by=by, reason=reason,
             )
         )  # fmt: skip
-        return Result(
+        return shown(
             {"protocol": made.id, "version": made.version},
             refs=refs or [ref(made)],
             words=[made.id, *made.include, *made.exclude],
@@ -247,20 +313,21 @@ def question_toolkit(context) -> list[ToolSpec]:
 
     @tool(reads_outcome=False, changes_data=False, decision=False, title="Đánh giá nghiên cứu")
     async def question_appraise_source(
-        card: str, design: str, risk_of_bias: str, applies: str, why: str
+        card: str, design: str, risk_of_bias: str, applies: str, reason: str
     ) -> Result:
         """Propose how far a kept study can be trusted and carried over: its ``design``, its
         ``risk_of_bias`` (low, some concerns, high, unclear, in the words of RoB 2 or ROBINS-I),
-        whether it ``applies`` to this data (yes, partly, no, unclear) and ``why``. A person
+        whether it ``applies`` to this data (yes, partly, no, unclear) and the ``reason``
+        (``why`` is the runtime's own word for a call, never a tool's argument). A person
         confirms it; a study from another setting frames the question, it does not lend its
         numbers."""
         made, refs = await run(
             lambda r, _d: review.appraise(
                 r, card=card, by=by, design=design, risk_of_bias=risk_of_bias, applies=applies,
-                why=why,
+                why=reason,
             )
         )  # fmt: skip
-        return Result(
+        return shown(
             {"appraisal": made.id, "confirmed": made.confirmed_by is not None},
             refs=refs or [ref(made)],
             words=[made.id],
@@ -279,7 +346,7 @@ def question_toolkit(context) -> list[ToolSpec]:
             return record.append(gap)
 
         made, refs = await run(work)
-        return Result({"gap": made.id}, refs=refs or [ref(made)], words=[made.id])
+        return shown({"gap": made.id}, refs=refs or [ref(made)], words=[made.id])
 
     @tool(reads_outcome=False, changes_data=False, decision=False, title="Đề xuất câu hỏi")
     async def question_propose(
@@ -316,7 +383,7 @@ def question_toolkit(context) -> list[ToolSpec]:
             )
 
         made, refs = await run(work)
-        return Result(
+        return shown(
             {"question": made.id, "ceiling": made.ceiling, "why_not_higher": made.ceiling_reasons},
             refs=refs or [ref(made)],
             words=[made.id, made.ceiling, *made.ceiling_reasons],
@@ -325,7 +392,7 @@ def question_toolkit(context) -> list[ToolSpec]:
     @tool(reads_outcome=False, changes_data=False, decision=False, title="Đề xuất giả thuyết")
     async def question_propose_hypothesis(
         question_id: str,
-        form: str,
+        form: Literal["effect", "performance", "structure", "equivalence"],
         statement: str,
         theory: str,
         theory_grounds: list[str],
@@ -341,7 +408,10 @@ def question_toolkit(context) -> list[ToolSpec]:
         rival_prediction: str = "",
     ) -> Result:
         """Propose a hypothesis for a question whose family takes them (describe takes none), as
-        the last link of a chain: ``theory`` with ``theory_grounds`` (ids of kept cards with a
+        the last link of a chain. ``form``: effect (a factor changes the outcome), performance
+        (a model predicts at least this well), structure (the data holds these groups or this
+        shape) or equivalence (two things differ by less than what matters).
+        ``theory`` with ``theory_grounds`` (ids of kept cards with a
         checked quote), the ``mechanism`` here, and ``secondary`` predictions nobody looked at.
         ``prediction`` (one of "> 0", "< 0", "!= 0", "≈ 0") on the pair of columns of the
         question's family: code then writes what would refute it, so leave ``refuted_if`` out;
@@ -382,7 +452,7 @@ def question_toolkit(context) -> list[ToolSpec]:
             )
 
         made, refs = await run(work)
-        return Result(
+        return shown(
             {
                 "hypothesis": made.id,
                 "look": made.look,
@@ -405,7 +475,7 @@ def question_toolkit(context) -> list[ToolSpec]:
                 r, d, question_id, list(threats), list(rivals or [])
             )
         )
-        return Result(
+        return shown(
             {"question": made.id, "threats": made.threats, "rivals": made.rivals},
             refs=refs or [ref(made)],
             words=[made.id, *made.threats, *made.rivals],
@@ -456,7 +526,7 @@ def question_toolkit(context) -> list[ToolSpec]:
                 if response == "clarify"
                 else "go on with other work; ask again later"
             )
-            return Result({"response": response, "answer": answer, "next": later},
+            return shown({"response": response, "answer": answer, "next": later},
                           words=[answer, later])  # fmt: skip
         known = response in ("choose", "answer") and bool(answer.strip())
         decision = Decision(
@@ -468,7 +538,7 @@ def question_toolkit(context) -> list[ToolSpec]:
             by=str(context_of_tool.user_id),
         )
         made, refs = await run(lambda r, _d: r.append(decision))
-        return Result(
+        return shown(
             {"response": response, "answer": made.choice, "known": known, "decision": made.id},
             refs=refs or [ref(made)],
             words=[made.choice, made.id, stop],
@@ -480,6 +550,8 @@ def question_toolkit(context) -> list[ToolSpec]:
         ask_researcher,
         question_name_threats,
         question_draw_dag,
+        question_write_purpose,
+        question_stop,
         question_read_data,
         question_search_literature,
         question_write_protocol,

@@ -115,6 +115,50 @@ EXITS: dict[str, tuple[tuple[str, str], ...]] = {
         ("handed", "the stage handed it to the design stage"),
     ),
 }
+#: What the researcher does next when an exit condition is not met, in plain words for someone
+#: new to research. Shown beside the condition; the condition's own text stays the rule.
+HINTS: dict[tuple[str, str], str] = {
+    ("frame", "goal"): "Say what the answer is for: if it comes out A, what will you do; if B, "
+    "what will you do differently. If A and B lead to the same action, the question is not worth "
+    "asking yet.",
+    ("frame", "domain"): "Confirm what the data is about (for example banking, health, "
+    "materials), so the search finds the right studies.",
+    ("frame", "sensitive"): "Say whether the data holds sensitive information or concerns a "
+    "vulnerable group. If you are not sure, say you do not know.",
+    ("frame", "ethics"): "Answer the five short ethics questions; a sentence or two each is "
+    "enough.",
+    ("question", "candidates"): "Let the agent propose a few candidate questions, or add your own.",
+    ("question", "framed"): "Each question names which column is the outcome and which are the "
+    "factors, and asks no more than the data allows (observational data cannot show cause and "
+    "effect).",
+    ("literature", "protocol"): "Write down how studies are chosen before reading any, so you "
+    "do not keep only those that agree with you. You can start from the agent's criteria.",
+    ("literature", "screened"): "Let the agent search and screen studies against the criteria.",
+    ("literature", "quotes"): "Each kept study needs a quote that matches its text word for "
+    "word. Paste the full text if the abstract does not hold the passage.",
+    ("literature", "appraised"): "Look over the quality rating the agent filled in for each kept "
+    "study, fix it if needed, then confirm.",
+    ("gaps", "named"): "Name what the studies have not answered yet (a gap), each resting on the "
+    "studies you kept.",
+    ("gaps", "confirmed"): "Choose the gap you want to study; the agent suggests one.",
+    ("theory", "chosen"): "Choose the theory that explains why you expect the result; the agent "
+    "suggests one.",
+    ("threats", "named"): "Name what else could produce the same result: a confounder, how the "
+    "sample was chosen, or the effect running the other way.",
+    ("threats", "sketched"): "For a cause-and-effect question, draw how the factors affect each "
+    "other; the agent can draft it.",
+    ("threats", "reviewed"): "Look over the other explanations and the diagram, then accept or "
+    "edit them.",
+    ("hypotheses", "standing"): "Each question needs the number of hypotheses its kind allows: "
+    "one main hypothesis, maybe rivals, each saying what result would prove it wrong.",
+    ("check", "feasible"): "A question cannot be answered on this data yet: open its feasibility "
+    "list to see what is missing, then change the question or stop and say what data is needed.",
+    ("check", "critique"): "Wait for the independent critique, then read its comments.",
+    ("handoff", "chosen"): "Choose one main question. If the data cannot answer any, stop and "
+    "say why: that is a valid result too.",
+    ("handoff", "ethics"): "Look over the ethics checklist once more before handing on.",
+    ("handoff", "handed"): "Hand the question on to the experiment design stage.",
+}
 FIRST = "frame"
 #: The phases a stage of questions with no hypothesis does not need.
 FOR_HYPOTHESES = frozenset({"theory", "threats", "hypotheses"})
@@ -164,7 +208,18 @@ def sensitive_of(record: StudyRecord) -> bool | None:
     if not said:
         return None
     last = said[-1]
-    return not last.known or last.choice.strip().lower() != "no"  # type: ignore[attr-defined]
+    return not last.known or not _says_no(last.choice)  # type: ignore[attr-defined]
+
+
+#: the first word of an answer that says no, in the languages the researcher writes in
+_NO = frozenset({"no", "không", "khong", "not", "none"})
+
+
+def _says_no(choice: str) -> bool:
+    """Whether an answer at the ``sensitive`` stop says no: "no", "No, it does not", "Không",
+    "Không có dữ liệu nhạy cảm". Anything else, or an empty answer, counts as yes."""
+    words = choice.strip().lower().replace(",", " ").replace(".", " ").split()
+    return bool(words) and words[0] in _NO
 
 
 def critique_of(record: StudyRecord) -> Critique | None:
@@ -361,7 +416,10 @@ def progress(record: StudyRecord, data: DataView | None) -> list[dict[str, Any]]
                 "goal": GOALS[key],
                 "state": state,
                 "current": key == now,
-                "exit": [{"key": k, "text": text, "met": met[k]} for k, text in EXITS[key]],
+                "exit": [
+                    {"key": k, "text": text, "met": met[k], "hint": HINTS[(key, k)]}
+                    for k, text in EXITS[key]
+                ],
                 **counts,
             }
         )

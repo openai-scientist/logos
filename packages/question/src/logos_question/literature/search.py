@@ -362,6 +362,19 @@ class MultiSourceSearch:
         ]
         return report
 
+    async def registered(self, doi: str) -> Paper | None:
+        """The record of the registrar of ``doi`` (Crossref), or None when it is not one of the
+        providers, has no such DOI or cannot answer: a card then keeps what the search said."""
+        registrar = next((p for p in self._providers if p.name == "crossref"), None)
+        breaker = getattr(registrar, "breaker", None)
+        if registrar is None or not doi or (breaker is not None and breaker.blocks):
+            return None
+        try:
+            papers = await registrar.lookup(doi)  # type: ignore[attr-defined]
+        except Exception:  # noqa: BLE001 - a registrar that fails changes nothing
+            return None
+        return papers[0] if papers else None
+
     @staticmethod
     def _blocked(provider: Any, report: SearchReport) -> bool:
         """Whether the provider's circuit breaker is open; the first time in a row it says so in

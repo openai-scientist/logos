@@ -52,9 +52,9 @@ HYPOTHESES: dict[str, tuple[int, int]] = {
     "measure": (0, 0),
     "explore": (0, 0),
     "structure": (0, 0),
-    "compare": (0, 1),
+    "compare": (1, 3),
     "associate": (0, 3),
-    "predict": (0, 1),
+    "predict": (1, 3),
     "effect": (1, 3),
     "other": (0, 3),
 }
@@ -82,3 +82,9 @@ WITHOUT_DOMAIN: frozenset[str] = frozenset({"describe", "explore", "structure"})
 def weaker(a: str, b: str) -> str:
     """The weaker of two claims."""
     return a if CLAIMS.index(a) <= CLAIMS.index(b) else b
+
+
+#: The four forms a hypothesis takes: effect (a factor changes the outcome, by a size), performance
+#: (a model predicts or classifies at least this well), structure (the data holds these groups or
+#: this shape), equivalence (two things differ by less than the smallest difference that matters).
+FORMS: tuple[str, ...] = ("effect", "performance", "structure", "equivalence")

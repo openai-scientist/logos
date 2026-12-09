@@ -57,13 +57,15 @@ async def test_the_agent_screens_grounds_a_gap_and_proposes_a_question(harness: 
               exclude=["no grade outcome"], queries=["student work grades"])],
         [call("question_add_source", "c3", paper_id="p1", included=True, reason="on topic",
               criterion="students who work", quote="lower grades")],
+        [call("question_appraise_source", "a1", card=made.id, design="cohort",
+              risk_of_bias="some concerns", applies="partly", reason="another country")],
         [call("question_add_gap", "c4", kind="context", text="No study of Vietnam.",
               sources=["sourcecard-unknown"])],
         [call("question_add_gap", "c5", kind="context", text="No study of Vietnam.",
               sources=[made.id])],
         [call("question_propose", "c6", text="How many students work?", kind="describe",
               family="describe")],
-        [call("question_propose_hypothesis", "c7", question_id=asked.id, form="level",
+        [call("question_propose_hypothesis", "c7", question_id=asked.id, form="effect",
               statement="Most students work.", refuted_if="Under half work.")],
         [assistant_message("proposed")],
     ]  # fmt: skip
@@ -78,17 +80,28 @@ async def test_the_agent_screens_grounds_a_gap_and_proposes_a_question(harness: 
         assert literature.asked == [["student work grades"]]
         rows = await records(harness, ws["id"])
         kinds = [r.object_kind for r in rows if r.kind == "object.committed"]
+        # every result reaches the model: the record's ids, words and counts are no data row
+        assert not [
+            r.payload
+            for r in rows
+            if r.payload.get("status") in ("withheld", "failed")
+            and r.payload.get("reason") != "invalid_arguments"
+        ]
         assert kinds == [
             "question.searchrun",
             "question.protocol",
             "question.sourcecard",
+            "question.appraisal",
             "question.gap",
             "question.question",
         ]
         flow = (await client.get(f"{s.base}/{ws['id']}/question/progress")).json()["data"]
         literature = next(p for p in flow["phases"] if p["key"] == "literature")
         assert literature["prisma"]["searches"] == 1 and literature["prisma"]["included"] == 1
-        assert literature["unappraised"] == [made.id]
+        assert literature["unappraised"] == [made.id]  # proposed by the agent, not yet confirmed
+        drawn = (await client.get(f"{s.base}/{ws['id']}/question/canvas")).json()["data"]
+        assert {n["type"] for n in drawn["nodes"]} >= {"claim", "gap", "question"}
+        assert len(drawn["pieces"]) == 9
         source = next(r for r in rows if r.object_kind == "question.sourcecard")
         assert source.payload["data"]["quote_checked"] is True
         question = next(r for r in rows if r.object_kind == "question.question").payload["data"]
@@ -197,7 +210,42 @@ async def test_the_agent_asks_the_domain_and_the_answer_is_a_decision(harness: H
         assert decided.status_code == 202, decided.text
         await settle(harness)
     rows = await records(harness, ws["id"])
+    assert not [
+        r.payload
+        for r in rows
+        if r.payload.get("status") in ("withheld", "failed")
+        and r.payload.get("reason") != "invalid_arguments"
+    ]
     decisions = [r.payload["data"] for r in rows if r.object_kind == "question.decision"]
     assert decisions == [
         {**decisions[0], "stop": "domain", "choice": "a bank's phone campaign", "known": True}
     ]
+
+
+async def test_the_agent_stops_the_stage_once_the_researcher_approves(harness: Harness):
+    why, needs = "no outcome column is confirmed", ["confirm the outcome column"]
+    steps = [
+        [function_call("question_stop", {"reason": why, "needs": needs}, call_id="s")],
+        [assistant_message("stopped")],
+    ]
+    async with harness.client() as client:
+        s = await study(harness, client, steps=steps)
+        harness.app.state.workspace_toolkits = None
+        ws = await workspace(client, s, kind="question", name="Câu hỏi")
+        sess = await agent_session(client, s, ws["id"])
+        await turn(harness, client, s, ws["id"], sess["id"])
+        rows = await records(harness, ws["id"])
+        assert not [r for r in rows if r.object_kind == "question.stopped"]  # waits for a person
+        decided = await client.post(
+            f"{s.base}/{ws['id']}/sessions/{sess['id']}/approvals",
+            json={"decisions": [{"call_id": "s", "approve": True}]},
+            headers=s.headers,
+        )
+        assert decided.status_code == 202, decided.text
+        await settle(harness)
+        handed = await client.post(f"{s.base}/{ws['id']}/question/handoff", headers=s.headers)
+    rows = await records(harness, ws["id"])
+    stopped = [r.payload["data"] for r in rows if r.object_kind == "question.stopped"]
+    assert stopped and stopped[0]["why"] == why and stopped[0]["needs"] == needs
+    assert handed.status_code == 201, handed.text
+    assert handed.json()["data"]["document"]["outcome"] == "stopped"

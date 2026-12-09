@@ -211,7 +211,7 @@ async def test_an_effect_question_goes_through_every_phase_to_its_handoff(harnes
 
         body = {
             "question_id": question["id"],
-            "form": "direction",
+            "form": "effect",
             "statement": "A recent contact raises subscription.",
             "prediction": "> 0",
             "columns": {"exposure": ["pdays"], "outcome": ["y"]},

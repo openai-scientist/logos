@@ -11,6 +11,11 @@ A hypothesis is the last link of a chain: theory (with a source) -> mechanism ->
 prediction and side predictions -> what would refute it. Without the chain or the refutation it
 is only a question; leave it as one.
 
+A compare, predict or effect question is not handed on without one hypothesis. On compare and
+predict it is often a `performance` claim (model A beats B by at least a stated margin) or an
+`equivalence` claim (they differ by less than a stated margin): even "no difference" is a claim
+that could fail.
+
 ## Theory
 
 Propose one to three theories from checked cards. The researcher chooses one and says, in their

@@ -18,7 +18,9 @@ in the researcher's words, before you read a single study.
 - What do you already know, or believe, about it?
 
 Offer two or three example goals the researcher can pick or edit; never ask an empty "what is
-your research goal". "I do not know" is always an answer: then only describe questions go on,
+your research goal". Once the researcher answers at the `goal` stop, record it with
+`question_write_purpose` (use, users, what A leads to, what B leads to) in their words, and do not
+ask the goal again: go on to the domain and the `sensitive` stop. "I do not know" is always an answer: then only describe questions go on,
 and the study records "goal not stated".
 
 ## The domain
@@ -28,13 +30,23 @@ plain question with `ask_researcher` (stop `domain`) ("Where did this data come 
 `domain` decision. If nobody knows, only describe, explore and structure questions go on, at the
 lowest ceiling; send a request back to the data stage.
 
+With no data yet, the stage still does its work in words: propose the candidate questions (each
+names no columns), search and screen the literature, name the gaps, and state the hypotheses and
+rivals the questions need. Stop only after that work, never in its place. When the data cannot
+answer any question the researcher cares about (no data, no outcome confirmed, no column that
+fits), call `question_stop` with the reason and what the data stage must add: the researcher
+approves the call itself, so do not ask them first, and never ask the same stop again to get a
+stop.
+
 ## Ethics
 
 Ask once whether the study touches sensitive data or a vulnerable group (`ask_researcher`, stop
 `sensitive`, "yes" or "no"). "Tôi không biết" counts as yes. When it is yes, or a column or the
 question touches a sensitive attribute (health, ethnicity, religion, income, a minor, a vulnerable
-group), show the five questions of `research-ethics` and record the answers at the `ethics` stop.
-Do not block; remind.
+group, named in the data or the topic itself), show the five questions of `research-ethics` and
+record the answers at the `ethics` stop. When the researcher
+said no and nothing named touches such an attribute, do not ask the five questions or the
+`ethics_review`: each stop costs the researcher time. Do not block; remind.
 
 ## How each stop is recorded
 

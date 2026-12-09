@@ -155,7 +155,9 @@ def test_the_look_is_computed_from_the_ledger():
 
 def test_hypotheses_are_counted_by_family_with_one_main():
     question = _question()
-    assert rules.set_problems(question, []) == ["a effect question holds 1 to 3 hypotheses, not 0"]
+    (problem,) = rules.set_problems(question, [])
+    assert problem.startswith("a effect question holds 1 to 3 hypotheses, not 0")
+    assert question.id in problem  # the agent is told which question needs them
     two_main = [_hypothesis(question), _hypothesis(question).model_copy(update={"id": "x"})]
     assert rules.set_problems(question, two_main) == [
         "one hypothesis is the main one; the others are rivals"
@@ -182,3 +184,10 @@ def test_the_objects_live_in_the_data_record():
     record = _record()
     question = record.append(_question())
     assert list(record.items(Question)) == [question]
+
+
+def test_a_hypothesis_takes_one_of_the_four_forms():
+    q = _question()
+    assert not [p for p in rules.hypothesis_problems(_hypothesis(q), None) if "form" in p]
+    odd = _hypothesis(q).model_copy(update={"form": "direction"})
+    assert any("form" in p for p in rules.hypothesis_problems(odd, None))

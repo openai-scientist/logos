@@ -101,6 +101,9 @@ class Considered(_Strict):
     kind: Literal["question", "hypothesis"]
     text: str
     kept: bool
+    #: the family of a question, the form of a hypothesis: what a stopped stage still shows
+    family: str | None = None
+    form: str | None = None
 
 
 class RequestBack(_Strict):
@@ -231,9 +234,11 @@ def handoff(
         if problems := set_problems(chosen, hypotheses) + weak:
             raise HandoffRefused("; ".join(problems))
     considered = [
-        Considered(id=q.id, kind="question", text=q.text, kept=q is chosen) for q in questions
+        Considered(id=q.id, kind="question", text=q.text, kept=q is chosen, family=q.family)
+        for q in questions
     ] + [
-        Considered(id=h.id, kind="hypothesis", text=h.statement, kept=h in mine) for h in hypotheses
+        Considered(id=h.id, kind="hypothesis", text=h.statement, kept=h in mine, form=h.form)
+        for h in hypotheses
     ]
     requests = [
         RequestBack(asked=d.choice, reason=d.reason, by=d.by)
