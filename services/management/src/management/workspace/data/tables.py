@@ -9,9 +9,9 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from fastapi.concurrency import run_in_threadpool
-from logos_data.facts import FACTS, Facts
-from logos_data.layers import frame_sha256
-from logos_data.rebuild import table_from_bytes
+from logos_dataset.facts import FACTS, Facts
+from logos_dataset.layers import frame_sha256
+from logos_dataset.rebuild import table_from_bytes
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.datasets.intake import IntakeBroken, load_intake
@@ -26,7 +26,7 @@ TABLE_FACT = "dataset_table"
 @dataclass
 class TableCache:
     """Tables by hash: a parent's table, or a revision's (its parent plus its steps), kept with
-    the data core's other facts of this process (``logos_data.facts.FACTS``)."""
+    the data core's other facts of this process (``logos_dataset.facts.FACTS``)."""
 
     facts: Facts = field(default_factory=lambda: FACTS)
 

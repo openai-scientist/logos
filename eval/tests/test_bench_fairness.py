@@ -164,7 +164,7 @@ INSTRUCTION_SOURCES = (
     "services/management/src/management/workspace/data",
     "services/management/src/management/workspace/turns.py",
     "packages/agent/src/logos_agent/runtime.py",
-    "packages/data/src/logos_data/skills",
+    "stages/dataset/src/logos_dataset/skills",
 )
 
 

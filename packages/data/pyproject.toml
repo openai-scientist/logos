@@ -1,24 +1,14 @@
 [project]
 name = "logos-data"
 version = "0.1.0"
-description = "The data core: raw and readable layers, the pre-seal profile, the seal and its look ledger, the check suite and the study record"
+description = "The shared data core: the Study Record objects, the parameters, and the checks and screening several stages share"
 requires-python = ">=3.12"
 dependencies = [
     "pandas>=2.2",
     "numpy>=2",
     "scipy==1.18.1",
-    "pyarrow>=17",
-    "pyreadstat>=1.2.8",
-    "openpyxl>=3.1",
-    "xlrd>=2.0.1",
-    "charset-normalizer>=3",
     "pydantic>=2.6",
-    "jsonschema>=4.20",
-    "scikit-learn>=1.5",
     "ruptures>=1.1.9",
-    "cleanlab>=2.9,<2.10",
-    # the text of a PDF the researcher uploads
-    "pypdf>=5",
 ]
 
 [build-system]

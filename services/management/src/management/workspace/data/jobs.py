@@ -19,13 +19,13 @@ from dataclasses import dataclass, field
 from typing import Any
 from uuid import UUID, uuid4
 
-from logos_data.cleaning import CleaningError
-from logos_data.eda import PredictionRequired
-from logos_data.layers import ReadError
 from logos_data.objects import DatasetVersion as CoreVersion
-from logos_data.rebuild import RebuildError
-from logos_data.seal import NotSealed, SealBroken, SealError
-from logos_data.steps import StepRefused, code_runner
+from logos_dataset.cleaning import CleaningError
+from logos_dataset.eda import PredictionRequired
+from logos_dataset.layers import ReadError
+from logos_dataset.rebuild import RebuildError
+from logos_dataset.seal import NotSealed, SealBroken, SealError
+from logos_dataset.steps import StepRefused, code_runner
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 

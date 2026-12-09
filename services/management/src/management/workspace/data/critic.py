@@ -55,7 +55,6 @@ from logos_agent import (
 )
 from logos_agent.events import NOT_INDEPENDENT
 from logos_agent.sandbox import judge
-from logos_data.numbers import unknown
 from logos_data.objects import (
     Column,
     DatasetVersion,
@@ -65,7 +64,8 @@ from logos_data.objects import (
     Verification,
     digest,
 )
-from logos_data.seal import SealGate
+from logos_dataset.numbers import unknown
+from logos_dataset.seal import SealGate
 from sqlalchemy import func, select
 
 from management.core.errors import APIError

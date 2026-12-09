@@ -9,8 +9,8 @@ from uuid import UUID
 
 import pytest
 from agents.testing import assistant_message, function_call
-from logos_data import charts
 from logos_data.objects import Run
+from logos_dataset import charts
 
 from management.workspace.data import service
 from management.workspace.data.jobs import jobs_of

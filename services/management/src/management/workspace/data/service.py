@@ -12,31 +12,6 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID
 
-from logos_data import charts, structured_text, worklist
-from logos_data import eda as eda_core
-from logos_data import handoff as handoff_core
-from logos_data.cleaning import Cleaning, CleaningError
-from logos_data.context import UNKNOWN, context_of, correct_context, settle_context
-from logos_data.coverage import CATALOGUE
-from logos_data.dictionary import (
-    add_document,
-    add_extract,
-    confirm_role,
-    declare_one_row_per_case,
-    document,
-    explains,
-    extract_text,
-    extracts,
-    label,
-    meanings,
-    read_passage,
-    roles_of,
-    search_document,
-)
-from logos_data.explore import Exploration, shown
-from logos_data.layers import frame_sha256, ingest
-from logos_data.multiverse import multiverse as run_multiverse
-from logos_data.numbers import unknown
 from logos_data.objects import (
     CleanVersion,
     Constraint,
@@ -53,11 +28,36 @@ from logos_data.objects import (
     Stored,
 )
 from logos_data.params import INTEGRITY, ParamsRefused, change_params, params_of
-from logos_data.profile import Profile, profile
-from logos_data.seal import SealGate, seed_of
-from logos_data.steps import StepRefused
-from logos_data.study import check, recheck
-from logos_data.verify import verify as verify_version
+from logos_dataset import charts, structured_text, worklist
+from logos_dataset import eda as eda_core
+from logos_dataset import handoff as handoff_core
+from logos_dataset.cleaning import Cleaning, CleaningError
+from logos_dataset.context import UNKNOWN, context_of, correct_context, settle_context
+from logos_dataset.coverage import CATALOGUE
+from logos_dataset.dictionary import (
+    add_document,
+    add_extract,
+    confirm_role,
+    declare_one_row_per_case,
+    document,
+    explains,
+    extract_text,
+    extracts,
+    label,
+    meanings,
+    read_passage,
+    roles_of,
+    search_document,
+)
+from logos_dataset.explore import Exploration, shown
+from logos_dataset.layers import frame_sha256, ingest
+from logos_dataset.multiverse import multiverse as run_multiverse
+from logos_dataset.numbers import unknown
+from logos_dataset.profile import Profile, profile
+from logos_dataset.seal import SealGate, seed_of
+from logos_dataset.steps import StepRefused
+from logos_dataset.study import check, recheck
+from logos_dataset.verify import verify as verify_version
 from sqlalchemy import select
 
 from management.workspace import objects
@@ -1039,13 +1039,13 @@ def correct(record: WorkspaceRecord, object_id: str, run: str) -> dict[str, Any]
 def mine(
     record: WorkspaceRecord, method: str, columns: list[str], *, allow_unsealed: bool = False
 ) -> dict[str, Any]:
-    """A mining method of the data core (``logos_data.mining``) on the exploration rows of the
+    """A mining method of the data core (``logos_dataset.mining``) on the exploration rows of the
     clean version now (the outcome kept out), recorded as a ``Run`` whose output holds every test
     it made, so a pattern can name it and ``correct`` can count them. Subgroups read the outcome:
     through the seal's gate, with a ``Look`` that counts every group tested."""
-    from logos_data import mining
-    from logos_data.runs import add_run
-    from logos_data.study import _positive
+    from logos_dataset import mining
+    from logos_dataset.runs import add_run
+    from logos_dataset.study import _positive
 
     work = cleaning(record)
     # the clean table keeps the outcome columns (its steps only leave them untouched): drop them
@@ -1092,13 +1092,13 @@ def mine(
     # the call as it can be made again: the method, its columns, seed and parameters, and the
     # digest of the rows it read
     called = (
-        f"logos_data.mining.{method}(columns={columns!r}, seed={seed}, min_cell={p.min_cell}, "
+        f"logos_dataset.mining.{method}(columns={columns!r}, seed={seed}, min_cell={p.min_cell}, "
         f"q={p.leakage_q}, p={settings!r})"
     )
     run = add_run(
         record,
         command=called,
-        image="logos_data",
+        image="logos_dataset",
         version_id=work.version.id,
         status="ok",
         tables={"exploration_rows": frame_sha256(table[columns])},
@@ -1115,9 +1115,9 @@ def check_pattern(
     in the sandbox by the data core's harness on the clean version's exploration rows (the
     outcome kept out), on tables with no structure (``null``) and on bootstrap resamples; the
     numbers judged and recorded as a ``Run`` a pattern can name, its tests counted."""
-    from logos_data import mining
-    from logos_data.runs import add_run
-    from logos_data.steps import run_code
+    from logos_dataset import mining
+    from logos_dataset.runs import add_run
+    from logos_dataset.steps import run_code
 
     if "def mine(" not in code:
         raise CleaningError("the code must define mine(df) returning a dict of numbers")
@@ -1135,7 +1135,7 @@ def check_pattern(
     run = add_run(
         record,
         command=code,
-        image="logos_data.mining.harness",
+        image="logos_dataset.mining.harness",
         version_id=work.version.id,
         status="ok",
         output={
@@ -1158,7 +1158,7 @@ def treatment_options(
     record: WorkspaceRecord, finding_ids: list[str]
 ) -> dict[str, list[dict[str, Any]]]:
     """The options of each finding, keyed by the id it was asked by."""
-    from logos_data.multiverse import treatment_options as options
+    from logos_dataset.multiverse import treatment_options as options
 
     core = [core_id(i) for i in finding_ids]
     made = options(cleaning(record), core)

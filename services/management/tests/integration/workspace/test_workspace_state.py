@@ -1,17 +1,17 @@
 """The state of a data Workspace is computed once per new record, not again at every call: its
 core record is kept between operations (``store.Projections``) and grows by the lines written
 after it, the ``Cleaning`` is made once while what it is made of stays, the facts of a table are
-computed once per hash (``logos_data.facts``), and a read opens no write and writes nothing."""
+computed once per hash (``logos_dataset.facts``), and a read opens no write and writes nothing."""
 
 from contextlib import asynccontextmanager
 from uuid import UUID
 
 import pytest
-from logos_data import seal as seal_core
-from logos_data import suite as suite_core
-from logos_data.facts import FACTS
 from logos_data.objects import Limitation
 from logos_data.record import _line
+from logos_dataset import seal as seal_core
+from logos_dataset import suite as suite_core
+from logos_dataset.facts import FACTS
 
 from management.workspace.data import jobs as jobs_module
 from management.workspace.data import service
@@ -88,9 +88,7 @@ def _actor(s) -> Actor:
     return Actor("user", UUID(s.session["user"]["id"]), "test")
 
 
-async def test_reads_and_progress_build_the_cleaning_once_and_write_nothing(
-    harness: Harness, made
-):
+async def test_reads_and_progress_build_the_cleaning_once_and_write_nothing(harness: Harness, made):
     async with harness.client() as client:
         s = await study(harness, client)
         harness.app.state.workspace_toolkits = None

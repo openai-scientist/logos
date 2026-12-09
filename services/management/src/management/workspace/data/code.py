@@ -2,7 +2,7 @@
 network off) per run, created for it and deleted after.
 
 The core calls the runner synchronously from the thread a Workspace's work runs in
-(``logos_data.steps.code_runner``); the runner hands the session's work back to the event loop
+(``logos_dataset.steps.code_runner``); the runner hands the session's work back to the event loop
 the work was started from and waits for it. The session holds the table without the outcome, its
 index the row key, as parquet, the code, the parts and a script that applies ``step(df)`` to the
 table and to each part in one run and writes each result as parquet. Only the results come back;
@@ -19,7 +19,7 @@ from pathlib import Path
 import pandas as pd
 from agents.sandbox import Manifest
 from agents.sandbox.entries import File
-from logos_data.steps import UNAVAILABLE, CodeRunner, StepRefused
+from logos_dataset.steps import UNAVAILABLE, CodeRunner, StepRefused
 
 TIMEOUT_SECONDS = 300
 TABLE, CODE, PARTS, SCRIPT = "table.parquet", "step.py", "parts.json", "run_step.py"

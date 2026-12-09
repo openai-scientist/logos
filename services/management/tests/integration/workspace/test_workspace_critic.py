@@ -12,7 +12,7 @@ from agents.testing import ScriptedModel, assistant_message, function_call
 from logos_agent import Role
 from logos_agent.events import NOT_INDEPENDENT
 from logos_data.objects import digest
-from logos_data.runs import add_run
+from logos_dataset.runs import add_run
 from sqlalchemy import select
 
 from management.core.errors import APIError

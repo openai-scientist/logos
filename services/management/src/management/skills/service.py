@@ -394,7 +394,7 @@ def seed_directories(app_state: Any = None) -> list[Path]:
     chosen = getattr(app_state, "skill_seeds", None)
     if chosen is not None:
         return [Path(d) for d in chosen]
-    from logos_data.findings import SKILLS
+    from logos_dataset.findings import SKILLS
 
     return [SKILLS]
 

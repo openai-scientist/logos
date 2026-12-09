@@ -280,7 +280,7 @@ async def test_without_docker_the_shell_answers_unavailable_and_the_card_lists_i
 
 async def _record_run(harness, w, output: dict, version: str | None = "latest") -> str:
     """A run of the sandbox, recorded as ``on_run`` records one (Docker is not needed here)."""
-    from logos_data.runs import add_run
+    from logos_dataset.runs import add_run
 
     from management.workspace.data import service
     from management.workspace.data.store import Actor, object_id
@@ -669,7 +669,7 @@ async def test_an_http_download_through_the_tool_keeps_no_dataset(harness: Harne
 async def test_the_dictionary_shows_unsourced_columns_and_an_outsider_is_refused(
     harness: Harness,
 ):
-    from logos_data.dictionary import add_document
+    from logos_dataset.dictionary import add_document
 
     from management.workspace.data.store import Actor
 

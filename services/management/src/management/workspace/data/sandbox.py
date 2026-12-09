@@ -51,13 +51,13 @@ from logos_agent import (
     tool,
 )
 from logos_agent import shell as shell_capability
-from logos_data.cleaning import CleaningError
-from logos_data.facts import FACTS
 from logos_data.objects import DatasetVersion, Run
 from logos_data.params import Params
-from logos_data.rebuild import table_bytes
-from logos_data.runs import add_run
-from logos_data.seal import SealGate
+from logos_dataset.cleaning import CleaningError
+from logos_dataset.facts import FACTS
+from logos_dataset.rebuild import table_bytes
+from logos_dataset.runs import add_run
+from logos_dataset.seal import SealGate
 
 from management.workspace import objects
 from management.workspace.data import service

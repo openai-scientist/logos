@@ -10,7 +10,7 @@ from uuid import UUID
 
 import pytest
 from agents.testing import function_call
-from logos_data.dictionary import add_document
+from logos_dataset.dictionary import add_document
 
 from management.workspace.data.jobs import jobs_of
 from management.workspace.data.store import Actor

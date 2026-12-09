@@ -14,7 +14,7 @@ import httpx
 import numpy as np
 import pandas as pd
 from agents.testing import assistant_message, function_call
-from logos_data.dictionary import add_document
+from logos_dataset.dictionary import add_document
 from pypdf import PdfWriter
 
 from management.workspace.data.jobs import jobs_of

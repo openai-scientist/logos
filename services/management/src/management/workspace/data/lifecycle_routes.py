@@ -16,10 +16,10 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, Request, Response
 from fastapi.concurrency import run_in_threadpool
-from logos_data import compare as compare_core
-from logos_data import notebook, review_pack
 from logos_data.objects import Finding
 from logos_data.params import Params
+from logos_dataset import compare as compare_core
+from logos_dataset import notebook, review_pack
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession

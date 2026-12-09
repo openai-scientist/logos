@@ -10,9 +10,9 @@ import numpy as np
 import pandas as pd
 import pyreadstat
 from httpx import ASGITransport, AsyncClient
-from logos_data.intake import build_intake, reconstructs
 from logos_data.objects import Finding
-from logos_data.rebuild import rebuild_table_elsewhere
+from logos_dataset.intake import build_intake, reconstructs
+from logos_dataset.rebuild import rebuild_table_elsewhere
 from sqlalchemy import select
 
 from management.datasets.models import DatasetVersion

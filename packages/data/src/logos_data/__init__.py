@@ -1,2 +1,4 @@
-"""The data core: layers 0 and 1, the pre-seal profile, the seal and its look ledger, the check
-suite and the study record. It imports nothing from the rest of the workspace."""
+"""The shared data core: the Study Record objects (seal, look, constraint, finding, step and the
+rest), the parameters, and the checks and screening that several stages share. The Dataset
+Workspace's own core is ``logos_dataset`` (stages/dataset). It imports nothing from the rest of
+the workspace."""

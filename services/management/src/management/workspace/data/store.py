@@ -24,7 +24,6 @@ from dataclasses import dataclass, field
 from typing import Any, TypeVar
 from uuid import UUID
 
-from logos_data.explore import CLAIMS
 from logos_data.objects import (
     KINDS,
     Feature,
@@ -38,6 +37,7 @@ from logos_data.objects import (
 )
 from logos_data.objects import DatasetVersion as CoreVersion
 from logos_data.record import MemoryRecord
+from logos_dataset.explore import CLAIMS
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 

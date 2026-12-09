@@ -355,8 +355,8 @@ async def test_a_step_the_agent_approves_is_in_the_published_version(harness: Ha
     """One store of steps: approving through the agent's tool writes the Working Revision, and
     the published version is built from exactly its steps."""
     from agents.testing import assistant_message, function_call
-    from logos_data.intake import build_intake
-    from logos_data.rebuild import build_from_table
+    from logos_dataset.intake import build_intake
+    from logos_dataset.rebuild import build_from_table
 
     from tests.integration.workspace.helpers import (
         agent_session,

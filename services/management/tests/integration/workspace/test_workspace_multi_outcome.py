@@ -10,7 +10,7 @@ from uuid import UUID
 
 import numpy as np
 import pandas as pd
-from logos_data.rebuild import build_from_table, table_from_bytes
+from logos_dataset.rebuild import build_from_table, table_from_bytes
 
 from management.datasets.models import DatasetVersion
 from management.workspace.data import code as code_module

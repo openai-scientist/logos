@@ -42,17 +42,17 @@ from typing import Any, Literal
 from uuid import UUID, uuid4
 
 from logos_agent import Option, PhaseNow, Refused, Result, Skill, ToolSpec, answer_of, tool
-from logos_data import handoff as handoff_core
-from logos_data.cleaning import CleaningError
-from logos_data.context import add_range_check
-from logos_data.dictionary import (
+from logos_data.objects import DatasetVersion, Document
+from logos_dataset import handoff as handoff_core
+from logos_dataset.cleaning import CleaningError
+from logos_dataset.context import add_range_check
+from logos_dataset.dictionary import (
     add_document,
     confirm_role,
     extract_text,
     propose_meaning,
     roles_of,
 )
-from logos_data.objects import DatasetVersion, Document
 from pydantic import BaseModel
 from sqlalchemy import select
 

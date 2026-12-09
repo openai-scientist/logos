@@ -77,7 +77,7 @@ async def test_the_agent_mines_and_a_pattern_rests_on_the_run(harness: Harness):
         assert mined and mined[-1]["comparisons"] == groups["tested"]["n"] >= 2
         # each run of a method can be made again: its seed, parameters and the rows it read
         runs = [r.payload["data"] for r in rows if r.object_kind == "data.run"
-                and r.payload["data"].get("image") == "logos_data"]  # fmt: skip
+                and r.payload["data"].get("image") == "logos_dataset"]  # fmt: skip
         assert runs
         for x in runs:
             assert "seed=" in x["command"] and "MiningParams(" in x["command"]
@@ -181,5 +181,5 @@ async def test_any_mining_code_of_the_agent_is_checked_and_a_pattern_rests_on_it
         assert "y" not in here.tables[0].columns  # the outcome never reaches the code
         rows = await records(harness, w.ws["id"])
         (run,) = [r.payload["data"] for r in rows if r.object_kind == "data.run"
-                  and r.payload["data"].get("image") == "logos_data.mining.harness"]  # fmt: skip
+                  and r.payload["data"].get("image") == "logos_dataset.mining.harness"]  # fmt: skip
         assert run["command"] == CORRELATION and run["output"]["tests"]

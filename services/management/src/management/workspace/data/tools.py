@@ -13,7 +13,7 @@ from collections import Counter
 from typing import Any
 
 from logos_agent import Refused, Result, ToolSpec, caller_of, tool
-from logos_data.findings import CHECKS
+from logos_dataset.findings import CHECKS
 
 from management.workspace import objects
 from management.workspace.data import service

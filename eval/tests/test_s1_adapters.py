@@ -450,7 +450,7 @@ def test_the_alerts_of_the_profiler_become_findings():
 
 
 def test_no_file_of_the_bench_imports_the_system():
-    banned = {"management", "logos_data", "logos_agent", "logos_exec"}
+    banned = {"management", "logos_data", "logos_dataset", "logos_agent", "logos_exec"}
     for path in (key.ROOT / "eval").rglob("*.py"):
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8-sig"))):
             if isinstance(node, ast.Import):

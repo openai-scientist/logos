@@ -37,8 +37,11 @@ from uuid import UUID, uuid4
 
 import pandas as pd
 from fastapi.concurrency import run_in_threadpool
-from logos_data.cleaning import current, declared_outcomes
-from logos_data.coverage import (
+from logos_data.objects import DatasetVersion as CoreVersion
+from logos_data.objects import Finding, Limitation, Look, PurposeView, Seal, Stored
+from logos_data.params import SUITE_VERSION
+from logos_dataset.cleaning import current, declared_outcomes
+from logos_dataset.coverage import (
     columns_in_use,
     coverage,
     suite_checks,
@@ -46,12 +49,9 @@ from logos_data.coverage import (
     unchecked,
     unknown_findings,
 )
-from logos_data.findings import CODE_KINDS, SKIPPED
-from logos_data.layers import environment
-from logos_data.objects import DatasetVersion as CoreVersion
-from logos_data.objects import Finding, Limitation, Look, PurposeView, Seal, Stored
-from logos_data.params import SUITE_VERSION
-from logos_data.rebuild import (
+from logos_dataset.findings import CODE_KINDS, SKIPPED
+from logos_dataset.layers import environment
+from logos_dataset.rebuild import (
     RebuildError,
     build_from_table,
     identity_sha256,
@@ -59,8 +59,8 @@ from logos_data.rebuild import (
     recipe_sha256,
     table_bytes,
 )
-from logos_data.seal import UNSEALED
-from logos_data.steps import CODE, CodeRunner, StepRefused, code_runner, fresh
+from logos_dataset.seal import UNSEALED
+from logos_dataset.steps import CODE, CodeRunner, StepRefused, code_runner, fresh
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 

@@ -11,7 +11,7 @@ import json
 import jsonschema
 import numpy as np
 import pandas as pd
-from logos_data import charts
+from logos_dataset import charts
 
 from management.workspace.data.jobs import jobs_of
 from tests.helpers.datasets import upload_dataset
