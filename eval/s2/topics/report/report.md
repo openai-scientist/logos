@@ -9,7 +9,7 @@
 | case | dataset | must_find | should_find | must_not broken | passed | missed / broken |
 | --- | --- | --- | --- | --- | --- | --- |
 | C01 | UCI Breast Cancer Wisconsin | 4 of 4 | 2 of 2 | 0 of 0 | yes |  |
-| C02 | UCI Wine | 0 of 4 | 0 of 2 | 0 of 0 | no | outcome, proposed, refutable, forms |
+| C02 | UCI Wine | 4 of 4 | 2 of 2 | 0 of 0 | yes |  |
 | C03 | UCI Adult Income | 4 of 4 | 2 of 2 | 0 of 0 | yes |  |
 | C04 | UCI Bank Marketing | 4 of 4 | 2 of 2 | 0 of 0 | yes |  |
 | C05 | UCI Wine | 4 of 4 | 2 of 2 | 0 of 0 | yes |  |
@@ -18,7 +18,7 @@
 | C08 | UCI German Credit | 4 of 4 | 2 of 2 | 0 of 0 | yes |  |
 | C09 | UCI Bank Marketing | 4 of 4 | 2 of 2 | 0 of 0 | yes |  |
 | C10 | UCI Adult Income | 4 of 4 | 2 of 2 | 0 of 0 | yes |  |
-| C11 | UCI Bank Marketing | 0 of 4 | 0 of 2 | 0 of 0 | no | outcome, proposed, refutable, forms |
+| C11 | UCI Bank Marketing | 4 of 4 | 2 of 2 | 0 of 0 | yes |  |
 | C12 | UCI Wine Quality (quality bands) | 4 of 4 | 2 of 2 | 0 of 0 | yes |  |
 | C13 | UCI Breast Cancer Wisconsin | 4 of 4 | 2 of 2 | 0 of 0 | yes |  |
 | C14 | sklearn make_classification (synthetic) | 4 of 4 | 2 of 2 | 0 of 0 | yes |  |
@@ -44,8 +44,12 @@
 | I14 | imblearn Ecoli; Satimage | 4 of 4 | 2 of 2 | 0 of 0 | yes |  |
 | I15 | UCI Bank Marketing (nếu có thứ tự hợp lệ) | 4 of 4 | 2 of 2 | 0 of 0 | yes |  |
 | I16 | UCI Adult Income | 4 of 4 | 2 of 2 | 0 of 0 | yes |  |
+| I17 | ULB Credit Card Fraud | 4 of 4 | 2 of 2 | 0 of 0 | yes |  |
+| I18 | imblearn benchmark (10 datasets) | 4 of 4 | 2 of 2 | 0 of 0 | yes |  |
+| I19 | sklearn make_classification + imblearn Satimage | 4 of 4 | 2 of 2 | 0 of 0 | yes |  |
+| I20 | imblearn benchmark (10–15 datasets) | 4 of 4 | 2 of 2 | 0 of 0 | yes |  |
 | R01 | UCI Concrete Compressive Strength | 4 of 4 | 2 of 2 | 0 of 0 | yes |  |
-| R02 | UCI Wine Quality | 0 of 4 | 0 of 2 | 0 of 0 | no | outcome, proposed, refutable, forms |
+| R02 | UCI Wine Quality | 4 of 4 | 2 of 2 | 0 of 0 | yes |  |
 | R03 | UCI Energy Efficiency | 4 of 4 | 2 of 2 | 0 of 0 | yes |  |
 | R04 | sklearn Diabetes | 4 of 4 | 2 of 2 | 0 of 0 | yes |  |
 | R05 | UCI Auto MPG | 4 of 4 | 2 of 2 | 0 of 0 | yes |  |
@@ -58,8 +62,8 @@
 | R12 | Synthetic heteroscedastic tabular | 4 of 4 | 2 of 2 | 0 of 0 | yes |  |
 | R13 | UCI Energy Efficiency | 4 of 4 | 2 of 2 | 0 of 0 | yes |  |
 | R14 | UCI Concrete Compressive Strength | 4 of 4 | 2 of 2 | 0 of 0 | yes |  |
-| R15 | Synthetic monotonic + UCI Energy Efficiency | 0 of 4 | 0 of 2 | 0 of 0 | no | outcome, proposed, refutable, forms |
-| R16 | UCI Wine Quality Red + White | 0 of 4 | 0 of 2 | 0 of 0 | no | outcome, proposed, refutable, forms |
+| R15 | Synthetic monotonic + UCI Energy Efficiency | 4 of 4 | 2 of 2 | 0 of 0 | yes |  |
+| R16 | UCI Wine Quality Red + White | 4 of 4 | 2 of 2 | 0 of 0 | yes |  |
 | R17 | California Housing | 4 of 4 | 2 of 2 | 0 of 0 | yes |  |
 | R18 | UCI Energy Efficiency | 4 of 4 | 2 of 2 | 0 of 0 | yes |  |
 | R19 | UCI Energy Efficiency (heating/cooling) | 4 of 4 | 2 of 2 | 0 of 0 | yes |  |
@@ -67,15 +71,15 @@
 
 Pass criteria:
 
-- must_find 204 of 224 (needs at least 80%): pass
+- must_find 240 of 240 (needs at least 80%): pass
 - must_not broken 0 of 0 (needs 0): pass
-- cases passed 51 of 56
-- should_find 101 of 112
-- runs that crashed 0 of 56
-- seconds over every run: 53065.819
+- cases passed 60 of 60
+- should_find 119 of 120
+- runs that crashed 0 of 60
+- seconds over every run: 53909.778
 
 Literature (beside the frozen key):
 
-- fabricated citations 1 (needs 0): FAIL (sourcecard-c02093e66eddba7b)
-- citations checked real 1962; without a DOI, not checkable 16
+- fabricated citations 0 (needs 0): pass
+- citations checked real 2293; without a DOI, not checkable 20
 - question family kappa, precision@10: waiting for labels in eval/s2/topics/report/labels.csv
