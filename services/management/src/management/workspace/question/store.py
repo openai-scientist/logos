@@ -1,7 +1,9 @@
 """The question core's record kept in the platform's Study Record.
 
 The question stage reads the data stage directly: before an operation, the core lines of the
-project's data Workspace (``data.*``) and the question Workspace's own lines (``question.*``) are
+data Workspace its accepted handoff names, no further than the seq the manager approved
+(``data.*``; a question Workspace opened before handoffs existed reads the project's latest data
+Workspace whole) and the question Workspace's own lines (``question.*``) are
 read into one ``QuestionRecord``. The core runs on it; then every object it appended becomes a
 record of the question Workspace, in order. Nothing is ever written to the data Workspace.
 
@@ -29,7 +31,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from management.workspace import objects
 from management.workspace.data.store import CORE, Actor, object_id, parse
 from management.workspace.data.store import KIND_PREFIX as DATA_PREFIX
-from management.workspace.models import StudyRecord, Workspace
+from management.workspace.models import StageHandoff, StudyRecord, Workspace
 from management.workspace.record import append_record
 
 KIND_PREFIX = "question."
@@ -55,8 +57,21 @@ class QuestionRecord(MemoryRecord):
         return self.lines[self.loaded :]
 
 
+async def handoff_of(db: AsyncSession, workspace: Workspace) -> StageHandoff | None:
+    """The accepted handoff that opened ``workspace``, if any."""
+    return await db.scalar(
+        select(StageHandoff).where(
+            StageHandoff.question_workspace_id == workspace.id, StageHandoff.state == "accepted"
+        )
+    )
+
+
 async def data_workspace(db: AsyncSession, workspace: Workspace) -> Workspace | None:
-    """The data Workspace the question stage reads: the project's latest one."""
+    """The data Workspace the question stage reads: the one its accepted handoff names, else the
+    project's latest one."""
+    handoff = await handoff_of(db, workspace)
+    if handoff is not None:
+        return await db.get(Workspace, handoff.data_workspace_id)
     return await db.scalar(
         select(Workspace)
         .where(Workspace.project_id == workspace.project_id, Workspace.kind == "data")
@@ -65,19 +80,28 @@ async def data_workspace(db: AsyncSession, workspace: Workspace) -> Workspace | 
     )
 
 
-async def _lines(db: AsyncSession, workspace_id, prefix: str) -> list[str]:
-    rows = await db.scalars(
-        select(StudyRecord)
-        .where(StudyRecord.workspace_id == workspace_id, StudyRecord.object_kind.like(f"{prefix}%"))
-        .order_by(StudyRecord.seq.asc())
+async def _lines(db: AsyncSession, workspace_id, prefix: str, upto: int | None = None) -> list[str]:
+    query = select(StudyRecord).where(
+        StudyRecord.workspace_id == workspace_id, StudyRecord.object_kind.like(f"{prefix}%")
     )
+    if upto is not None:
+        query = query.where(StudyRecord.seq <= upto)
+    rows = await db.scalars(query.order_by(StudyRecord.seq.asc()))
     return [row.payload[CORE] for row in rows if CORE in (row.payload or {})]
 
 
+async def data_lines(
+    db: AsyncSession, data: Workspace | None, upto: int | None = None
+) -> list[str]:
+    """The data stage's core lines of ``data``, no further than ``upto``."""
+    return [] if data is None else await _lines(db, data.id, DATA_PREFIX, upto)
+
+
 async def load(db: AsyncSession, workspace: Workspace) -> QuestionRecord:
+    handoff = await handoff_of(db, workspace)
     data = await data_workspace(db, workspace)
-    data_lines = [] if data is None else await _lines(db, data.id, DATA_PREFIX)
-    return QuestionRecord(data_lines, await _lines(db, workspace.id, KIND_PREFIX), data)
+    lines = await data_lines(db, data, handoff.data_seq if handoff else None)
+    return QuestionRecord(lines, await _lines(db, workspace.id, KIND_PREFIX), data)
 
 
 def _summary(item: Stored) -> str:

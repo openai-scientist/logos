@@ -1,5 +1,13 @@
-"""The ethics checklist of the stage: five questions, shown at phase 0 when the study touches
-sensitive data or a vulnerable group (or nobody knows), looked at again at phase 8.
+"""The ethics checklist of the stage: five questions, shown when the study touches sensitive
+data or a vulnerable group (or nobody knows), each asked of whoever can answer it, when they can:
+
+- **About the data** (``purpose``, ``identify``): asked of the requester on the handoff form, who
+  holds the data. Code proposes what it can see for ``identify``; where the data came from and
+  what people consented to only a person knows. They close the frame phase.
+- **About the question** (``harm``, ``overreach``): asked in the stage once a question exists;
+  nobody can say before. They close the handoff.
+- **About the work** (``transparency``): answered by the system, which keeps the origin of every
+  question, hypothesis and quote.
 
 Ethics depends on context, so the stage warns, asks for the reason, lowers the claim and puts the
 answers in the handoff; the researcher and the lecturer decide. Code adds what it can see:
@@ -28,8 +36,8 @@ ETHICS_REVIEW = "ethics_review"
 ITEMS: tuple[tuple[str, str, str], ...] = (
     (
         "purpose",
-        "Is the data allowed to be used for this purpose?",
-        "compare the question with why the data was collected and what people consented to",
+        "Where does the data come from, and may it be used for this purpose?",
+        "compare the use with why the data was collected and what people consented to",
     ),
     (
         "identify",
@@ -53,6 +61,21 @@ ITEMS: tuple[tuple[str, str, str], ...] = (
     ),
 )
 KEYS = tuple(key for key, _, _ in ITEMS)
+#: The items about the data, asked of the person who holds it, on the handoff form.
+DATA_KEYS = ("purpose", "identify")
+#: The items about the question, asked in the stage once a question exists.
+QUESTION_KEYS = ("harm", "overreach")
+#: The item the system answers itself.
+SYSTEM_KEYS = ("transparency",)
+SYSTEM_ANSWER = "the system keeps the origin of every question, hypothesis and quote"
+WHEN = {
+    **dict.fromkeys(DATA_KEYS, "data"),
+    **dict.fromkeys(QUESTION_KEYS, "question"),
+    **dict.fromkeys(SYSTEM_KEYS, "system"),
+}
+#: Words in a column's name that mark it as naming a person.
+IDENTIFIERS = ("name", "ten", "ho_ten", "mssv", "student_id", "phone", "sdt", "email", "cccd",
+               "cmnd", "address", "dia_chi")  # fmt: skip
 #: The fewest rows per level, on average, before a level may point to one person.
 MIN_ROWS_PER_LEVEL = 5
 
@@ -89,6 +112,31 @@ def warnings(record: StudyRecord, questions: list[Question], data: DataView | No
     return out
 
 
+def identify_seen(data: DataView | None) -> dict[str, Any]:
+    """What code sees about ``identify``, proposed to the requester to confirm or correct:
+    columns whose name marks a person, and columns whose levels hold few rows each."""
+    if data is None:
+        return {"identifiers": [], "small_groups": [], "text": ""}
+    words = [c for c in sorted(data.columns) if any(w in c.lower().split("_") or c.lower() == w
+                                                    for w in IDENTIFIERS)]  # fmt: skip
+    small = [
+        c
+        for c in sorted(data.columns)
+        if data.rows
+        and (levels := data.distinct.get(c))
+        and levels > 1
+        and data.rows / levels < MIN_ROWS_PER_LEVEL
+    ]
+    parts = [
+        f"columns that may name a person: {', '.join(words)}"
+        if words
+        else "no column looks like a name, id, phone or email"
+    ]
+    if small:
+        parts.append(f"groups of fewer than {MIN_ROWS_PER_LEVEL} rows in: {', '.join(small)}")
+    return {"identifiers": words, "small_groups": small, "text": "; ".join(parts)}
+
+
 def checklist(
     record: StudyRecord, questions: list[Question], data: DataView | None
 ) -> dict[str, Any]:
@@ -100,8 +148,11 @@ def checklist(
                 "key": key,
                 "question": text,
                 "system": does,
-                "answered": key in given,
-                "answer": given[key].choice if key in given else None,
+                "when": WHEN[key],
+                "answered": key in given or key in SYSTEM_KEYS,
+                "answer": given[key].choice
+                if key in given
+                else (SYSTEM_ANSWER if key in SYSTEM_KEYS else None),
             }
             for key, text, does in ITEMS
         ],
@@ -110,8 +161,10 @@ def checklist(
 
 
 def complete(record: StudyRecord) -> bool:
-    return set(answers(record)) == set(KEYS)
+    """The items about the data are answered: they close the frame phase."""
+    return set(DATA_KEYS) <= set(answers(record))
 
 
 def reviewed(record: StudyRecord) -> bool:
-    return any(d.stop == ETHICS_REVIEW for d in record.items(Decision))  # type: ignore[attr-defined]
+    """The items about the question are answered, now that there is one: they close the handoff."""
+    return set(QUESTION_KEYS) <= set(answers(record))

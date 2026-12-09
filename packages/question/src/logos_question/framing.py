@@ -1,7 +1,8 @@
 """What frames the questions before they are asked, on the record and checked by code.
 
-- **Purpose**: what the answer is for and what answer A and answer B each lead to. When both
-  lead to the same action the question carries no information, and the stage says so.
+- **Purpose**: what the answer is for, and later what answer A and answer B each lead to. A and B
+  are said once a question exists, not before; when both lead to the same action the question
+  carries no information, and the stage says so.
 - **Candidates**: an agent proposes at most ``CANDIDATES`` questions; every one stays in the
   denominator of what was considered.
 - **Causal sketch**: an effect question draws its causal graph; each arrow rests on a citable
@@ -35,16 +36,31 @@ def write_purpose(
     record: StudyRecord,
     *,
     use: str,
-    if_a: str,
-    if_b: str,
     by: str,
+    if_a: str = "",
+    if_b: str = "",
     users: str = "",
     same_action: bool = False,
 ) -> Purpose:
-    """The purpose a person states; the same words for A and B count as the same action."""
-    same = same_action or _norm(if_a) == _norm(if_b)
+    """The purpose a person states, with A and B when they can say them; the same words for A and
+    B count as the same action."""
+    same = same_action or bool(if_a.strip() and _norm(if_a) == _norm(if_b))
     item = Purpose(use=use, users=users, if_a=if_a, if_b=if_b, same_action=same, by=by)
     return record.append(item)  # type: ignore[return-value]
+
+
+def has_outcomes(record: StudyRecord) -> bool:
+    """Whether the researcher said what answer A and answer B each lead to."""
+    found = purpose(record)
+    return found is not None and bool(found.if_a.strip() and found.if_b.strip())
+
+
+def write_outcomes(record: StudyRecord, *, if_a: str, if_b: str, by: str) -> Purpose:
+    """A and B added to the purpose already stated: a new version, the use kept."""
+    found = purpose(record)
+    if found is None:
+        raise ValueError("say what the answer is for before what answer A and B lead to")
+    return write_purpose(record, use=found.use, users=found.users, if_a=if_a, if_b=if_b, by=by)
 
 
 def warnings(record: StudyRecord) -> list[str]:

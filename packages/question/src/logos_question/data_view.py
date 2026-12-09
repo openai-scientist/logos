@@ -7,12 +7,14 @@ said, so the ceiling can be lowered for it instead of guessed around.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 
 from logos_data.context import AGENT, context_of
 from logos_data.dictionary import confirmed_roles, roles_of
 from logos_data.objects import (
     Column,
+    ColumnMeaning,
     DatasetVersion,
     Finding,
     Look,
@@ -29,6 +31,31 @@ DOMAIN = "domain"
 ATTRIBUTE = "attribute"
 #: The stop where a person says the order of the rows was verified (a date, a documented sort).
 ROW_ORDER = "row_order"
+#: The decision that carries a finding of the data stage (``subject``: its pattern id) over to the
+#: question stage, written when a handoff form that picked it is accepted. Once any is written,
+#: the stage starts only from the findings carried over.
+CARRY = "carry"
+
+#: Words in a column's name or meaning that point to a sensitive attribute of a person, by kind
+#: (the kinds of the data card's ``SensitiveMark``). English and Vietnamese, with or without marks.
+SENSITIVE_WORDS: dict[str, re.Pattern[str]] = {
+    kind: re.compile(rf"(?i)(?<![a-z]){words}", re.UNICODE)
+    for kind, words in {
+        "sex_gender": r"(gender|sex(?!t)|giới[ _]?tính|gioi[ _]?tinh)",
+        "ethnicity_race": r"(ethnic|race(?![a-z])|racial|dân[ _]?tộc|dan[ _]?toc)",
+        "income": r"(income|salary|wage|thu[ _]?nhập|thu[ _]?nhap|lương)",
+        "health": r"(health|disease|diagnos|disab|sức[ _]?khỏe|suc[ _]?khoe|bệnh|benh)",
+        "religion": r"(religio|tôn[ _]?giáo|ton[ _]?giao)",
+    }.items()
+}
+
+
+def sensitive_kind(*texts: str) -> str | None:
+    """The kind of sensitive attribute ``texts`` (a column's name, its meaning) point to."""
+    for kind, pattern in SENSITIVE_WORDS.items():
+        if any(pattern.search(t) for t in texts if t):
+            return kind
+    return None
 
 
 @dataclass(frozen=True)
@@ -102,6 +129,9 @@ class DataView:
     issues: tuple[Issue, ...] = ()
     skipped: frozenset[str] = frozenset()
     order_verified: bool = False
+    #: The columns that may hold a sensitive attribute of a person (column -> kind), read by code
+    #: from each column's name and meaning, so the researcher is not asked about the data again.
+    sensitive: dict[str, str] = field(default_factory=dict)
 
     @property
     def domain_known(self) -> bool:
@@ -129,6 +159,9 @@ def read(record: StudyRecord, readiness: str | None = None) -> DataView:
         for p in record.items(Pattern)
         if p.question  # type: ignore[attr-defined]
     )
+    carried = {d.subject for d in record.items(Decision) if d.stop == CARRY}  # type: ignore[attr-defined]
+    if carried:
+        candidates = tuple(c for c in candidates if c.pattern in carried)
     given = [
         d
         for d in record.items(Decision)
@@ -151,8 +184,15 @@ def read(record: StudyRecord, readiness: str | None = None) -> DataView:
         else (0 if seal is not None else None)
     )
     issues, skipped = issues_of(record)
+    meanings = {m.column: m.meaning for m in record.items(ColumnMeaning)}  # type: ignore[attr-defined]
+    sensitive = {
+        name: kind
+        for name in sorted(names)
+        if (kind := sensitive_kind(name, meanings.get(name, ""))) is not None
+    }
     return DataView(
         issues=issues,
+        sensitive=sensitive,
         order_verified=any(
             d.stop == ROW_ORDER and d.known  # type: ignore[attr-defined]
             for d in record.items(Decision)

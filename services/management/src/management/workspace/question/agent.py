@@ -18,7 +18,9 @@ from typing import Any, Literal
 from uuid import UUID
 
 from logos_agent import Option, Refused, Result, ToolSpec, answer_of, tool
-from logos_question import cards, data_view, ethics, framing, phases, proposals, review
+from logos_question import cards, data_view, ethics, framing, phases, proposals, review, sources
+from logos_question import library as qlibrary
+from logos_question import sources as sources_of
 from logos_question.data_view import ATTRIBUTE, ROW_ORDER
 from logos_question.literature.models import LiteraturePort, Paper
 from logos_question.literature.search import build_literature
@@ -28,17 +30,19 @@ from management.workspace import objects
 from management.workspace.data.agent import Context, asks_for, waits
 from management.workspace.data.store import Actor, object_id
 from management.workspace.models import Workspace
-from management.workspace.question import store
+from management.workspace.question import library, store
 from management.workspace.record import study_reads, study_writes
 
 #: The stops the agent may ask the researcher at (``phases``).
 STOPS = frozenset(
     {
         phases.GOAL,
+        phases.DECIDES,
         phases.DOMAIN,
         phases.SENSITIVE,
         phases.ETHICS,
         phases.GAP,
+        phases.REFINE,
         phases.THEORY,
         phases.RIVALS,
         ethics.ETHICS_REVIEW,
@@ -144,7 +148,8 @@ def question_toolkit(context) -> list[ToolSpec]:
         whether a person confirmed the domain, the looks at the outcome so far, and the questions
         the data stage left, what its checks found (``issues``: carry them as limitations, never
         build a question on a column they make unusable) and the checks it skipped for want of an
-        outcome. Read it first: a question names only these columns. When the domain is not
+        outcome, and the columns code reads as sensitive (``sensitive``: column -> kind). Read it
+        first: a question names only these columns. When the domain is not
         confirmed, ask the researcher before proposing anything but a describe, explore or
         structure question."""
 
@@ -158,14 +163,19 @@ def question_toolkit(context) -> list[ToolSpec]:
                 "domain": data.domain,
                 "domain_known": data.domain_known,
                 "looks": len(data.looks),
-                "candidates": [c.text for c in data.candidates],
+                "candidates": [
+                    {"pattern": c.pattern, "question": c.text, "columns": list(c.columns)}
+                    for c in data.candidates
+                ],
                 "issues": [
                     {"kind": i.kind, "columns": list(i.columns), "counts": i.counts}
                     for i in data.issues
                 ],
                 "skipped_checks": sorted(data.skipped),
                 "row_order_verified": data.order_verified,
+                "sensitive": data.sensitive,
                 "phase": phases.current_phase(record),
+                "sources": sources.available(record, data),
             }
 
         found, _ = await run(work)
@@ -202,10 +212,13 @@ def question_toolkit(context) -> list[ToolSpec]:
         )
 
     @tool(reads_outcome=False, changes_data=False, decision=False, title="Ghi mục đích")
-    async def question_write_purpose(use: str, if_a: str, if_b: str, users: str = "") -> Result:
+    async def question_write_purpose(
+        use: str, if_a: str = "", if_b: str = "", users: str = ""
+    ) -> Result:
         """Record, in the researcher's own words from their answer at the goal stop, what the
-        answer is for (``use``, for ``users``) and what answer A and answer B each lead to. Write
-        it once the researcher has said it; never invent it. Same action for A and B is kept
+        answer is for (``use``, for ``users``). Once a question exists and the researcher said it
+        at the decides stop, pass the same use with what answer A and answer B each lead to.
+        Write only what the researcher said; never invent it. Same action for A and B is kept
         and shown as a warning."""
         made, refs = await run(
             lambda r, _d: framing.write_purpose(
@@ -353,6 +366,7 @@ def question_toolkit(context) -> list[ToolSpec]:
         text: str,
         kind: str,
         family: str,
+        sources: list[str],
         why_it_matters: str = "",
         targets_json: str = "{}",
         unit: str = "",
@@ -363,7 +377,11 @@ def question_toolkit(context) -> list[ToolSpec]:
         measure, explore, structure, compare, associate, predict, effect or other.
         ``targets_json``: the columns by role, e.g. {"outcome": ["y"], "exposure": ["pdays"]}.
         Code sets the ceiling of the claim and refuses a question the data cannot carry; it
-        tells you why. Propose, never choose: the researcher picks the main question."""
+        tells you why. ``sources``: where the question comes from, each one on the record and
+        listed by ``question_read_data``: "purpose", "pattern:<id>", "column:<name>",
+        "card:<id>" or "gap:<id>"; at least one. The researcher sees them under the question, so
+        name only what the question really rests on. Propose, never choose: the researcher picks
+        the main question."""
         targets = _json(targets_json, "targets_json")
 
         def work(record, data):
@@ -372,6 +390,7 @@ def question_toolkit(context) -> list[ToolSpec]:
                 data,
                 text=text,
                 source="agent",
+                sources=list(sources),
                 why_it_matters=why_it_matters,
                 kind=kind,
                 family=family,
@@ -463,29 +482,97 @@ def question_toolkit(context) -> list[ToolSpec]:
             words=[made.id, made.look, made.refuted_if],
         )
 
+    @tool(reads_outcome=False, changes_data=False, decision=False, title="Mài lại câu hỏi")
+    async def question_revise(
+        question_id: str,
+        aims_at: str,
+        text: str = "",
+        family: str = "",
+        targets_json: str = "",
+        population: str = "",
+        unit: str = "",
+        sources: list[str] | None = None,
+    ) -> Result:
+        """Revise a candidate question so it aims at the gap the researcher confirmed: a new
+        version of it, not a new candidate, so it keeps its history and does not count against
+        the five an agent may propose. ``aims_at``: the gap it now aims at and what changed. Give
+        only the fields that change. Code sets the ceiling again; a change of meaning drops the
+        researcher's choice. ``sources``: the full list of sources of the new version (add the
+        gap as "gap:<id>"); left out, the old ones stay. Then ask the researcher at the
+        ``refine`` stop to take it, edit it or keep the old one: never take it for them."""
+        changes: dict[str, Any] = {"why_it_matters": aims_at}
+        for key, value in (
+            ("text", text), ("family", family), ("population", population), ("unit", unit)
+        ):  # fmt: skip
+            if value:
+                changes[key] = value
+        if targets_json:
+            changes["targets"] = _json(targets_json, "targets_json")
+        if sources is not None:
+            changes["sources"] = list(sources)
+        if len(changes) == 1:
+            raise Refused(
+                "give at least one field that changes: text, family, columns, population or unit"
+            )
+        made, refs = await run(lambda r, d: proposals.revise_question(r, d, question_id, **changes))
+        return shown(
+            {
+                "question": made.id,
+                "based_on": made.based_on,
+                "text": made.text,
+                "ceiling": made.ceiling,
+                "why_not_higher": made.ceiling_reasons,
+            },
+            refs=refs or [ref(made)],
+            words=[made.id, made.text, made.ceiling, *made.ceiling_reasons],
+        )
+
     @tool(reads_outcome=False, changes_data=False, decision=False, title="Nêu đe dọa và đối thủ")
     async def question_name_threats(
-        question_id: str, threats: list[str], rivals: list[str] | None = None
+        question_id: str,
+        threats: list[str],
+        sources_json: str,
+        rivals: list[str] | None = None,
     ) -> Result:
         """For a compare, associate or effect question: what else could explain its answer
-        (confounders, selection, reverse direction, measurement) and the rival theories. Then ask
-        the researcher to review them (stop ``rivals``)."""
+        (confounders, selection, reverse direction, measurement) and the rival theories.
+        ``sources_json``: each threat and rival, word for word, with the sources it rests on,
+        e.g. {"year of study": ["column:nam_hoc", "card:<id>"]}: a column that may confound, a
+        finding of the data stage, a study that names it. Every one needs at least one; code
+        refuses a source not on the record. Then ask the researcher to review them (stop
+        ``rivals``), naming the same sources."""
+        given = _json(sources_json, "sources_json")
+        if not isinstance(given, dict):
+            raise Refused('sources_json maps each threat to its sources: {"threat": ["ref"]}')
         made, refs = await run(
             lambda r, d: proposals.name_threats(
-                r, d, question_id, list(threats), list(rivals or [])
+                r, d, question_id, list(threats), list(rivals or []), by=by,
+                threat_sources={str(k): list(v) for k, v in given.items()},
             )
-        )
+        )  # fmt: skip
         return shown(
             {"question": made.id, "threats": made.threats, "rivals": made.rivals},
             refs=refs or [ref(made)],
             words=[made.id, *made.threats, *made.rivals],
         )
 
+    asked_well = asks_for(context.app_state, context.workspace_id)
+
+    async def asks_with_sources(arguments: dict[str, Any]) -> str | None:
+        """The question's own checks, after its sources: at a choice among gaps, studies or
+        rivals it names where the options come from, and every source is on the record."""
+        stop, refs = str(arguments.get("stop") or ""), list(arguments.get("sources") or [])
+        try:
+            await run(lambda r, d: sources_of.check_ask(stop, refs, r, d))
+        except Refused as error:
+            return str(error)
+        return await asked_well(arguments)
+
     @tool(
         reads_outcome=False,
         changes_data=False,
         decision=False,
-        asks=asks_for(context.app_state, context.workspace_id),
+        asks=asks_with_sources,
         waits=waits,
         words=["response", "answer", "stop", "decision", "next"],
         title="Hỏi bạn",
@@ -499,24 +586,39 @@ def question_toolkit(context) -> list[ToolSpec]:
         options: list[Option],
         explanation: str,
         safe_default: str,
+        sources: list[str] | None = None,
     ) -> Result:
         """Ask the researcher at a stop of the stage, in plain words for someone new to research:
         ``stop`` is goal (what the answer is for), domain (what the data is about, when it is not
-        confirmed), sensitive ("yes" or "no": sensitive data or a vulnerable group), ethics (one
-        of the five checklist items as ``subject``: purpose, identify, harm, overreach,
+        confirmed), sensitive ("yes" or "no": sensitive data or a vulnerable group; only when the
+        study has no data), ethics (one of the five checklist items as ``subject``: purpose,
+        identify, harm, overreach,
         transparency), ethics_review (the checklist again before the handoff), attribute (a
         column nobody can change, as ``subject``), gap (which gap is worth the study), theory or
         rivals. Give options with their consequences,
         one recommended, and a safe default. The researcher may answer "Tôi không biết" or leave
-        it to the system: that is kept as not known, never as an answer you invent."""
+        it to the system: that is kept as not known, never as an answer you invent.
+        ``sources``: where the question and its options come from, as question_propose names
+        them ("gap:<id>", "card:<id>", "pattern:<id>", "column:<name>", "purpose"); at the gap,
+        refine, theory and rivals stops name at least one. The researcher sees them beside the
+        question; code refuses one that is not on the record."""
         if stop not in STOPS:
             raise Refused(f"stop is one of {sorted(STOPS)}")
+        refs = list(sources or [])
+        if stop == phases.SENSITIVE:
+            has_data, _ = await run(lambda _r, data: data.version is not None)
+            if has_data:
+                raise Refused(
+                    "the study has data: code reads its sensitive columns from the data "
+                    "(question_read_data 'sensitive'), so do not ask the researcher about the data "
+                    "again; ask the ethics checklist when a question uses one of them"
+                )
         given = answer_of()
         if given is None:
-            problem = await asks_for(context_of_tool.app_state, context_of_tool.workspace_id)(
-                {"question": question, "kind": kind, "context": context.model_dump(),
-                 "options": [o.model_dump() for o in options], "explanation": explanation,
-                 "safe_default": safe_default}
+            problem = await asks_with_sources(
+                {"stop": stop, "sources": refs, "question": question, "kind": kind,
+                 "context": context.model_dump(), "options": [o.model_dump() for o in options],
+                 "explanation": explanation, "safe_default": safe_default}
             )  # fmt: skip
             raise Refused(problem or "the researcher gave no answer")
         response, answer = given["response"], str(given.get("text") or "")
@@ -535,6 +637,7 @@ def question_toolkit(context) -> list[ToolSpec]:
             choice=answer if known else safe_default,
             reason=question,
             known=known,
+            sources=refs,
             by=str(context_of_tool.user_id),
         )
         made, refs = await run(lambda r, _d: r.append(decision))
@@ -546,8 +649,144 @@ def question_toolkit(context) -> list[ToolSpec]:
 
     context_of_tool = context
 
+    async def _library_file(file_id: str):
+        """A PDF of this Workspace's project library with its text, or a refusal."""
+        async with study_reads(context.app_state, context.workspace_id) as db:
+            workspace = await db.get(Workspace, context.workspace_id)
+            try:
+                row = await library.pdf_file(db, workspace.project_id, file_id)
+            except ValueError as error:
+                raise Refused(str(error)) from error
+            try:
+                return row, await library.text_of(context.app_state, row)
+            except ValueError as error:
+                raise Refused(str(error)) from error
+
+    @tool(reads_outcome=False, changes_data=False, decision=False, title="Xem thư viện tài liệu")
+    async def question_read_library() -> Result:
+        """The PDFs the researcher uploaded to the project's library: each file's id, name, how
+        much text it holds, the DOI it prints and its opening words. Read the ones that fit with
+        question_read_file before screening them with question_add_library_source; a library
+        is the researcher's own reading, so screen every file in it against the protocol."""
+        async with study_reads(context.app_state, context.workspace_id) as db:
+            workspace = await db.get(Workspace, context.workspace_id)
+            rows = await library.pdf_files(db, workspace.project_id)
+        files = []
+        for row in rows:
+            try:
+                files.append(library.listed(row, await library.text_of(context.app_state, row)))
+            except ValueError as error:
+                files.append({"id": str(row.id), "name": row.original_filename,
+                              "error": str(error)})  # fmt: skip
+        return shown(
+            {"files": [json.dumps(f, ensure_ascii=False) for f in files]},
+            words=[w for f in files for w in f.values() if isinstance(w, str)],
+        )
+
+    @tool(reads_outcome=False, changes_data=False, decision=False, title="Đọc tài liệu")
+    async def question_read_file(file_id: str, start: int = 0) -> Result:
+        """Read a PDF of the library from character ``start``: at most a part of it per call,
+        with where the next part starts. Copy a quote word for word from what you read here."""
+        row, text = await _library_file(file_id)
+        start = max(0, min(start, len(text)))
+        part = text[start : start + library.PART]
+        end = start + len(part)
+        return shown(
+            {
+                "file": str(row.id),
+                "text": part,
+                "next": end if end < len(text) else None,
+                "characters": len(text),
+            },  # fmt: skip
+            words=[str(row.id), part],
+        )
+
+    @tool(reads_outcome=False, changes_data=False, decision=False, title="Sàng lọc tài liệu riêng")
+    async def question_add_library_source(
+        file_id: str,
+        title: str,
+        included: bool,
+        criterion: str,
+        reason: str,
+        quote: str = "",
+        doi: str = "",
+    ) -> Result:
+        """Screen a PDF of the library into a source card, like question_add_source: kept or set
+        aside, by which line of the protocol, and why. ``title``: the study's title as the file
+        prints it. ``quote``: a passage copied word for word from the file; code checks it
+        against the text the server reads from the stored PDF, and a quote it cannot find leaves
+        the card uncitable. ``doi`` defaults to the one the file prints."""
+        row, text = await _library_file(file_id)
+        made = qlibrary.card_from_file(
+            file_id=str(row.id), text=text, title=title, quote=quote, included=included,
+            reason=reason, by=by, doi=doi or None, criterion=criterion,
+        )  # fmt: skip
+        made, refs = await run(lambda r, _d: review.screen(r, made))
+        return shown(
+            {
+                "card": made.id,
+                "included": made.included,
+                "quote_checked": made.quote_checked,
+                "doi": made.doi,
+            },  # fmt: skip
+            refs=refs or [ref(made)],
+            words=[made.id, made.doi or ""],
+        )
+
+    @tool(
+        reads_outcome=False,
+        changes_data=False,
+        decision=False,
+        words=["papers"],
+        title="Tìm bài liên quan",
+    )
+    async def question_find_related(
+        cards_ids: list[str], directions: list[str] | None = None, limit: int = 10
+    ) -> Result:
+        """Find studies related to kept cards with a DOI (the researcher's library first): the
+        works each one cites (``references``) and the works that cite it (``cited_by``). Screen
+        what comes back with question_add_source, as any search; the search is logged so the
+        review's flow counts it."""
+        directions = [d for d in (directions or ["references", "cited_by"])
+                      if d in ("references", "cited_by")]  # fmt: skip
+        if not directions:
+            raise Refused("directions: references, cited_by or both")
+
+        def seeds_of(record, _data):
+            held = {c.id: c for c in cards.current(record)}
+            found = [(i, held[i].doi) for i in cards_ids if i in held and held[i].doi]
+            if not found:
+                raise ValueError("name kept cards that carry a DOI")
+            return found
+
+        seeds, _ = await run(seeds_of)
+        port = literature_of(context.app_state)
+        chase = getattr(port, "chase", None)
+        if chase is None:
+            raise Refused("the literature sources of this Workspace cannot follow citations")
+        report = await chase(seeds, directions, limit=max(1, min(limit, 25)))
+        kept = _papers(context.app_state, context.workspace_id)
+        papers = []
+        for paper in report.papers:
+            kept[paper.paper_id] = paper
+            papers.append({"id": paper.paper_id, "title": paper.title, "year": paper.year,
+                           "doi": paper.doi, "retracted": paper.is_retracted,
+                           "abstract": paper.abstract})  # fmt: skip
+        queries = [f"{d}:{i}" for i, _ in seeds for d in directions]
+        await run(
+            lambda r, _d: review.log_search(
+                r, queries=queries, found=len(papers), papers=[p["id"] for p in papers],
+                errors=report.errors, by=by,
+            )
+        )  # fmt: skip
+        return shown(
+            {"papers": papers, "errors": report.errors},
+            words=[w for p in papers for w in (p["id"], p["title"], p["doi"], p["abstract"])],
+        )
+
     return [
         ask_researcher,
+        question_revise,
         question_name_threats,
         question_draw_dag,
         question_write_purpose,
@@ -556,6 +795,10 @@ def question_toolkit(context) -> list[ToolSpec]:
         question_search_literature,
         question_write_protocol,
         question_add_source,
+        question_read_library,
+        question_read_file,
+        question_add_library_source,
+        question_find_related,
         question_appraise_source,
         question_add_gap,
         question_propose,

@@ -15,8 +15,19 @@ from collections.abc import Callable
 from typing import Any
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Request
-from logos_question import canvas, cards, data_view, framing, handoff, phases, proposals, review
+from fastapi import APIRouter, Depends, Query, Request
+from logos_question import (
+    canvas,
+    cards,
+    data_view,
+    framing,
+    handoff,
+    phases,
+    proposals,
+    review,
+    sources,
+)
+from logos_question import library as qlibrary
 from logos_question.families import Family
 from logos_question.handoff import HandoffRefused
 from logos_question.objects import (
@@ -40,7 +51,7 @@ from management.core.sessions import Principal, require_active_csrf, require_act
 from management.db.session import get_db
 from management.workspace.data.store import Actor
 from management.workspace.models import Workspace
-from management.workspace.question import critic, store
+from management.workspace.question import critic, library, store
 from management.workspace.record import study_reads, study_writes
 
 #: Mounted under the Workspace router's ``/projects``.
@@ -55,6 +66,7 @@ class QuestionProposal(BaseModel):
     text: str = Field(min_length=1, max_length=4000)
     source: QuestionSource = "researcher"
     why_it_matters: str = Field(default="", max_length=4000)
+    sources: list[str] = Field(default=[], max_length=20)
     kind: str = Field(min_length=1, max_length=100)
     family: Family
     unit: str = Field(default="", max_length=400)
@@ -68,6 +80,7 @@ class QuestionEdit(BaseModel):
 
     text: str | None = Field(default=None, min_length=1, max_length=4000)
     why_it_matters: str | None = Field(default=None, max_length=4000)
+    sources: list[str] | None = Field(default=None, max_length=20)
     kind: str | None = Field(default=None, min_length=1, max_length=100)
     family: Family | None = None
     unit: str | None = Field(default=None, max_length=400)
@@ -80,6 +93,8 @@ class QuestionEdit(BaseModel):
 class Threats(BaseModel):
     threats: list[str] = Field(default_factory=list, max_length=50)
     rivals: list[str] = Field(default_factory=list, max_length=50)
+    #: each threat or rival's words -> the sources it rests on
+    sources: dict[str, list[str]] = Field(default_factory=dict)
 
 
 class HypothesisWritten(BaseModel):
@@ -136,8 +151,8 @@ class AppraisalWritten(BaseModel):
 class PurposeWritten(BaseModel):
     use: str = Field(min_length=1, max_length=4000)
     users: str = Field(default="", max_length=1000)
-    if_a: str = Field(min_length=1, max_length=4000)
-    if_b: str = Field(min_length=1, max_length=4000)
+    if_a: str = Field(default="", max_length=4000)
+    if_b: str = Field(default="", max_length=4000)
     same_action: bool = False
 
 
@@ -242,8 +257,12 @@ async def read_progress(
             "phases": phases.progress(record, data),
             "current": phases.current_phase(record),
             "summaries": [_dump(x) for x in phases.summaries(record)],
+            "inferred": sources.INFERRED,
             "limitations": phases.carried(record),
-            "questions": [_dump(x) for x in proposals.questions(record)],
+            "questions": [
+                {**_dump(x), "sources_shown": sources.resolve(x.sources, record, data)}
+                for x in proposals.questions(record)
+            ],
             "hypotheses": [_dump(x) for x in proposals.hypotheses(record)],
             "data": {
                 "workspace_id": None
@@ -339,7 +358,15 @@ async def name_threats(
             workspace,
             principal,
             lambda r, d: _dump(
-                proposals.name_threats(r, d, question_id, body.threats, body.rivals)
+                proposals.name_threats(
+                    r,
+                    d,
+                    question_id,
+                    body.threats,
+                    body.rivals,
+                    by=_by(principal),
+                    threat_sources=body.sources,
+                )
             ),
         )
     )
@@ -416,6 +443,84 @@ async def add_study_read(
 
     def work(record, _data):
         return _dump(review.screen(record, cards.read_by_person(by=_by(principal), **fields)))
+
+    return ok(await _run(request, workspace, principal, work))
+
+
+class LibraryRead(BaseModel):
+    """A study of the project's library the researcher screened: its quote is checked against
+    the text the server reads from the stored PDF."""
+
+    title: str = Field(min_length=1, max_length=1000)
+    doi: str | None = Field(default=None, max_length=300)
+    quote: str = Field(default="", max_length=4000)
+    included: bool
+    reason: str = Field(min_length=1, max_length=4000)
+    criterion: str = Field(default="", max_length=1000)
+
+
+@router.get("/sources", response_model=Item)
+async def read_sources(
+    project_id: UUID,
+    workspace_id: UUID,
+    request: Request,
+    refs: list[str] = Query(default_factory=list, max_length=50),
+    principal: Principal = Depends(require_active_principal),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> Item:
+    """What each of ``refs`` names on the record (a gap, a study with its quote, a finding, a
+    column, the purpose), so the screen can show the sources of a question the agent asks."""
+    workspace = await _question_workspace(db, principal, project_id, workspace_id, write=False)
+    return ok(await _run(request, workspace, principal, lambda r, d: sources.resolve(refs, r, d)))
+
+
+@router.get("/library", response_model=Item)
+async def read_library(
+    project_id: UUID,
+    workspace_id: UUID,
+    request: Request,
+    principal: Principal = Depends(require_active_principal),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> Item:
+    """The PDFs of the project's library, each with the cards already made from it."""
+    workspace = await _question_workspace(db, principal, project_id, workspace_id, write=False)
+    rows = await library.pdf_files(db, project_id)
+    files = []
+    for row in rows:
+        try:
+            files.append(library.listed(row, await library.text_of(request.app.state, row)))
+        except ValueError as error:
+            files.append({"id": str(row.id), "name": row.original_filename, "error": str(error)})
+
+    def work(record, _data):
+        held = cards.current(record)
+        return [{**f, "cards": [_dump(c) for c in held if c.file == f["id"]]} for f in files]
+
+    return ok({"files": await _run(request, workspace, principal, work)})
+
+
+@router.post("/library/{file_id}/card", status_code=201, response_model=Item)
+async def add_library_card(
+    project_id: UUID,
+    workspace_id: UUID,
+    file_id: UUID,
+    body: LibraryRead,
+    request: Request,
+    principal: Principal = Depends(require_active_csrf),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> Item:
+    """A card for a study of the library: citable once its quote is found in the PDF's text."""
+    workspace = await _question_workspace(db, principal, project_id, workspace_id, write=True)
+    try:
+        row = await library.pdf_file(db, project_id, str(file_id))
+        text = await library.text_of(request.app.state, row)
+    except ValueError as error:
+        raise APIError(422, "QUESTION_REFUSED", str(error)) from error
+    fields = body.model_dump()
+
+    def work(record, _data):
+        made = qlibrary.card_from_file(file_id=str(row.id), text=text, by=_by(principal), **fields)
+        return _dump(review.screen(record, made))
 
     return ok(await _run(request, workspace, principal, work))
 

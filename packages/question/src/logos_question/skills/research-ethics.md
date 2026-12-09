@@ -5,10 +5,19 @@ stages: question
 phases: [frame, handoff]
 ---
 
-# Five questions before the study goes on
+# Five questions, each asked of who can answer it, when they can
 
 Show them as a checklist, in plain words. Ask each at the `ethics` stop with `ask_researcher`,
-the item's key as the subject; the phase passes only when all five are answered.
+the item's key as the subject. They fall in three groups:
+
+- **About the data** (1, 2): the requester answers them on the handoff form. Ask them here only
+  when the form left them out; they close the frame phase. For `identify`, start from what code
+  sees (`identify_seen` of the form: name-like columns, small groups) and ask to confirm or
+  correct it, never an empty question. Where the data came from and what people consented to,
+  only a person knows: never guess it.
+- **About the question** (3, 4): ask them once a question exists, before the handoff; they close
+  the handoff. Not before: with no question nobody can say.
+- **About the work** (5): the system answers it; do not ask.
 
 1. `purpose`: is the data allowed to be used for this purpose? Compare the question with why
    the data was collected and what people consented to. If new data will be collected from
@@ -23,4 +32,5 @@ the item's key as the subject; the phase passes only when all five are answered.
 
 The system reminds and records; it does not judge for the researcher, the supervisor or the
 board. The only hard block is code's: private data never leaves the environment allowed for it.
-Before the handoff, the researcher looks at the answers again (`ethics_review` stop).
+"Tôi không biết" is an answer to any of them: record it, and let the manager and supervisor see
+it.

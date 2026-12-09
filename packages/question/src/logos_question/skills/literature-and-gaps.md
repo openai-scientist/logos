@@ -17,6 +17,16 @@ an unchecked card is never cited. A retracted study is set aside. Search with
 `question_search_literature`, screen each record with `question_add_source` and name a gap with
 `question_add_gap`, on the cards it rests on.
 
+## The researcher's own library
+
+The researcher may already have a literature review: the PDFs uploaded to the project's files.
+Start there. List them with `question_read_library`, read each with `question_read_file` (in
+parts), and screen it against the protocol with `question_add_library_source`, copying the quote
+word for word from what you read: code checks it against the stored PDF. Then follow the
+citations of the kept cards that carry a DOI with `question_find_related` (the works they cite
+and the works citing them) and screen what comes back with `question_add_source`. Tell the
+researcher which studies came from their library and which you found.
+
 ## Gaps
 
 A gap is what the literature has not answered. Name its kind and cite the cards it rests on:
@@ -29,6 +39,22 @@ A gap is what the literature has not answered. Name its kind and cite the cards 
 
 Ask the researcher which gap is worth the study and why it matters to them; record it as the
 `gap` decision.
+
+## Read the questions again against the gap
+
+The candidate questions were drafted before any study was read: a first draft. Once the gap is
+confirmed, read each question beside it and draft the revision that aims at it, by the kind of
+gap: a **context** gap narrows the population to the one the gap names; a **conflict** gap asks
+the side the studies disagree on; a **method** or **measurement** gap names the column that
+measures it better. Write the draft with `question_revise` (a new version of the question, not a
+new candidate; `aims_at` says the gap and what changed); code sets its ceiling again. A question
+that already aims at the gap needs no draft.
+
+Then ask the researcher at the `refine` stop, the old and the new side by side: take the
+revision, edit it, or keep the old question. Never take it for them. Their answer is the `refine`
+decision. A question that
+changes its meaning later (a new question, or new text, kind, columns, population or unit)
+opens this again: check the studies and the gap still fit it, search again if not, and ask again.
 
 ## Studies from another context
 

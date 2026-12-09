@@ -166,3 +166,26 @@ def test_a_hypothesis_without_a_chain_or_a_rival_without_its_own_prediction_does
     assert proposals.rules.chain_problems(rival) == [
         "a rival says how its prediction differs from the main hypothesis"
     ]
+
+
+def test_an_agent_names_a_source_for_every_threat_and_rival():
+    record = _record()
+    data = data_view.read(record)
+    effect = _effect(record, data)
+    column = sorted(data.columns)[0]
+    with pytest.raises(ValueError, match="'ability'.*names the sources"):
+        proposals.name_threats(record, data, effect.id, ["year of study"], ["ability"],
+                               by="agent:question",
+                               threat_sources={"year of study": [f"column:{column}"]})  # fmt: skip
+    with pytest.raises(ValueError, match="no such column"):
+        proposals.name_threats(record, data, effect.id, ["year of study"], [],
+                               by="agent:question",
+                               threat_sources={"year of study": ["column:made_up"]})  # fmt: skip
+    with pytest.raises(ValueError, match="not named"):
+        proposals.name_threats(record, data, effect.id, ["year of study"], [],
+                               threat_sources={"other": [f"column:{column}"]})  # fmt: skip
+    given = {"year of study": [f"column:{column}"]}
+    named = proposals.name_threats(
+        record, data, effect.id, ["year of study"], [], by="agent:question", threat_sources=given
+    )
+    assert named.threat_sources == {"year of study": [f"column:{column}"]}

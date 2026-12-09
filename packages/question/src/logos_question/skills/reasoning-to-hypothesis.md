@@ -16,6 +16,22 @@ predict it is often a `performance` claim (model A beats B by at least a stated 
 `equivalence` claim (they differ by less than a stated margin): even "no difference" is a claim
 that could fail.
 
+## Start from the gap
+
+The gap the researcher confirmed is what is new in the study; the theory is what the guess
+rests on. Let the gap suggest the theory and the rivals, not decide them: the researcher may
+choose another theory and say why.
+
+| Gap | Theory to propose | Rivals and threats to look for |
+|---|---|---|
+| context | the theory tested elsewhere | what differs in this setting that could make it fail here |
+| conflict | one side of the disagreement | the other side, as the rival hypothesis: the data decides |
+| method | the theory of the earlier studies | the bias their design left open (a confounder not adjusted) |
+| measurement | the theory of the earlier studies | the error of the old measure |
+| new | often none yet: keep it an exploratory question | |
+
+The steps loop: if the theory chosen shows the gap was named badly, say so and go back to it.
+
 ## Theory
 
 Propose one to three theories from checked cards. The researcher chooses one and says, in their
@@ -36,6 +52,14 @@ review it (the `rivals` decision). Record them with `question_name_threats` and 
 with `question_draw_dag` (a source is a kept card id, or null; no cycle), then ask the
 researcher at the `rivals` stop.
 
+Every threat and rival names where it comes from in `sources_json`: the column that may confound
+(`column:<name>`), the finding of the data stage that shows it (`pattern:<id>`) or the study that
+names it (`card:<id>`). One you cannot point to is a guess: leave it out or say so to the
+researcher. When you ask at the `gap`, `refine`, `theory` or `rivals` stop, pass the same
+`sources` to `ask_researcher` (the gaps, studies or findings the options come from): code
+refuses the question without them. The mechanism and your reasons are your inference: say so in
+those words, never as a fact of a study.
+
 ## Hypotheses
 
 One main hypothesis and at most two rivals per question. Code labels each before or after
@@ -49,3 +73,13 @@ effect that matters (`sesoi_json`) only when the researcher named it from the de
 invent one, the design stage sets it otherwise. A rival says how its prediction differs
 (`rival_prediction`). Cite as grounds only kept cards with a checked quote. An independent critic reads them later
 (phase 7); its objections change nothing until the researcher decides.
+
+## Enough rows to test it
+
+Phase 7 counts the rows a test of the hypotheses needs (alpha 0.05, power 0.8) against the rows
+the data has: unseen rows only for a hypothesis stated after looking. Ask the researcher for the
+smallest effect that matters to their decision, in Cohen's d or a correlation r; without it code
+uses Cohen's medium effect and says so. When the rows are too few, do not look for another test
+that passes: tell the researcher the study is exploratory, its hypotheses are proposed for a
+later study, and how many rows that study needs. A describe or explore question is a valid
+result on small data.

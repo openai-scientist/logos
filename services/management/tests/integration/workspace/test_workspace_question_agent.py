@@ -44,7 +44,7 @@ def call(name: str, call_id: str, **arguments):
 async def test_the_agent_screens_grounds_a_gap_and_proposes_a_question(harness: Harness):
     asked = Question(
         text="How many students work?", source="agent", kind="describe", family="describe",
-        ceiling="describe", proposed_by=BY,
+        ceiling="describe", proposed_by=BY, sources=["purpose"],
     )  # fmt: skip
     made = card(PAPER, included=True, reason="on topic", by=BY, quote="lower grades",
                 criterion="students who work")  # fmt: skip
@@ -64,7 +64,7 @@ async def test_the_agent_screens_grounds_a_gap_and_proposes_a_question(harness: 
         [call("question_add_gap", "c5", kind="context", text="No study of Vietnam.",
               sources=[made.id])],
         [call("question_propose", "c6", text="How many students work?", kind="describe",
-              family="describe")],
+              family="describe", sources=["purpose"])],
         [call("question_propose_hypothesis", "c7", question_id=asked.id, form="effect",
               statement="Most students work.", refuted_if="Under half work.")],
         [assistant_message("proposed")],
@@ -88,6 +88,7 @@ async def test_the_agent_screens_grounds_a_gap_and_proposes_a_question(harness: 
             and r.payload.get("reason") != "invalid_arguments"
         ]
         assert kinds == [
+            "question.purpose",  # the handoff form's, written when it was accepted
             "question.searchrun",
             "question.protocol",
             "question.sourcecard",
@@ -249,3 +250,69 @@ async def test_the_agent_stops_the_stage_once_the_researcher_approves(harness: H
     assert stopped and stopped[0]["why"] == why and stopped[0]["needs"] == needs
     assert handed.status_code == 201, handed.text
     assert handed.json()["data"]["document"]["outcome"] == "stopped"
+
+
+async def test_the_agent_revises_a_question_to_aim_at_the_gap_as_a_new_version(harness: Harness):
+    asked = Question(
+        text="How many students work?", source="agent", kind="describe", family="describe",
+        ceiling="describe", proposed_by=BY, sources=["purpose"],
+    )  # fmt: skip
+    steps = [
+        [call("question_propose", "c1", text="How many students work?", kind="describe",
+              family="describe", sources=["purpose"])],
+        [call("question_revise", "c2", question_id=asked.id, aims_at="nothing changes")],
+        [call("question_revise", "c3", question_id=asked.id, population="Vietnamese students",
+              aims_at="context gap: no study of Vietnamese students")],
+        [assistant_message("revised")],
+    ]  # fmt: skip
+    async with harness.client() as client:
+        s = await study(harness, client, steps=steps)
+        harness.app.state.workspace_toolkits = None
+        ws = await workspace(client, s, kind="question", name="Câu hỏi")
+        sess = await agent_session(client, s, ws["id"])
+        await turn(harness, client, s, ws["id"], sess["id"])
+
+        rows = await records(harness, ws["id"])
+        made = [r.payload["data"] for r in rows if r.object_kind == "question.question"]
+        # the call with nothing to change is refused; the revision is a version of the draft
+        assert len(made) == 2
+        draft, revised = made
+        assert revised["based_on"] == [draft["id"]] and revised["version"] == 2
+        assert revised["population"] == "Vietnamese students"
+        assert revised["why_it_matters"].startswith("context gap")
+        assert revised["ceiling"] == "describe"
+
+
+async def test_the_agent_asks_which_gap_only_with_sources_on_the_record(harness: Harness):
+    asked = {
+        "stop": "gap",
+        "subject": "gap",
+        "question": "Which gap is worth the study?",
+        "kind": "value",
+        "context": {"seen": "two gaps", "refs": []},
+        "options": [
+            {"label": "Vietnam", "consequence": "a context study", "recommended": True},
+            {"label": "measurement", "consequence": "a better measure", "recommended": False},
+        ],
+        "explanation": "only you know what matters to you",
+        "safe_default": "the context gap",
+    }
+    steps = [
+        [function_call("ask_researcher", asked, call_id="none")],
+        [function_call("ask_researcher", {**asked, "sources": ["gap:made-up"]}, call_id="fake")],
+        [assistant_message("no source")],
+    ]
+    async with harness.client() as client:
+        s = await study(harness, client, steps=steps)
+        harness.app.state.workspace_toolkits = None
+        ws = await workspace(client, s, kind="question", name="Câu hỏi")
+        sess = await agent_session(client, s, ws["id"])
+        await turn(harness, client, s, ws["id"], sess["id"])
+        told = str(s.model.calls[-1].input)  # what the refusals told the agent
+    rows = [r.payload for r in await records(harness, ws["id"])]
+    refused = [p["call_id"] for p in rows if p.get("type") == "tool.finished"
+               and p.get("status") == "refused"]  # fmt: skip
+    assert refused == ["none", "fake"]
+    assert "at the gap stop names where its options come from" in told
+    assert "no such gap on the record" in told
+    assert "question.decision" not in [r.object_kind for r in await records(harness, ws["id"])]

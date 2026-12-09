@@ -10,16 +10,61 @@ phases: [frame]
 A question is worth the study only if its answer changes what someone does. Find that out first,
 in the researcher's words, before you read a single study.
 
-## Ask in plain words
+## From the handoff form
 
-- Who will use the answer, and what will they decide with it?
-- If the answer is A, what do they do? If it is B? When both lead to the same action, the
-  question carries no information: say so, kindly, and look for one that does.
+A question Workspace opened from a handoff form a Project Manager approved already holds the
+purpose (what the result is used for), the domain the requester confirmed, and their ethics
+answers, written on the record when they accepted it. Then do not ask any of them again: read the
+purpose back in one sentence, say it came from the approved form, and go on to the questions. Ask only an ethics question the form left unanswered, and only
+once a question uses a sensitive column. `question_read_data` then lists only the findings the requester carried
+over (`candidates`, each with its pattern and columns): frame each as a draft question with
+`question_propose`, and say it was raised after looking at the data.
+
+## What answer A and B lead to, once there is a question
+
+Whether a question helps a decision is learnt, not demanded up front. Once candidate questions
+exist (the `decides` exit of the question phase), teach it in steps:
+
+1. **Show it** on the first question: "If the answer is yes, the school opens the fund; if no, it
+   spends the money elsewhere. The two answers lead to different actions, so the question is worth
+   asking." Say it is an example, built from the purpose.
+2. **Let them try** on the next: ask with `ask_researcher` at the `decides` stop what yes and no
+   would each lead to, with two or three choices to pick or edit, before showing yours. Compare,
+   and point out kindly where theirs fall short.
+3. **Catch only**: once they write A and B themselves, only flag A and B that lead to the same
+   action: that question carries no information.
+
+Record what they said with `question_write_purpose` (the same use, with `if_a` and `if_b`).
+"I do not know" is an answer at the `decides` stop: offer the choices, go on, and do not block.
+
+## Every question names where it comes from
+
+`question_propose` takes `sources`: what the question really rests on, picked from the
+`sources` list `question_read_data` returns: `purpose`, `pattern:<id>` (a finding carried over),
+`column:<name>`, `card:<id>` (a kept study with a checked quote) or `gap:<id>`. Code refuses a
+question with none, or with one that is not on the record. The researcher sees each source under
+the question and can open it, so never name a source the question does not use. When a revision
+aims a question at a gap, pass the new list to `question_revise` with the gap in it.
+
+## Show what each phase produced
+
+Before moving on, tell the researcher in two or three plain sentences what this phase produced
+(the questions, the studies kept, the gaps, the hypotheses), as the phase's output shows it, and
+ask whether it is good enough to build on. If not, stay, or go back to the phase that needs
+rework with the reason; the phases built on it are then marked to read again.
+
+## When nothing was handed over
+
+### Ask in plain words
+
+- What will the result of this study be used for, and by whom?
 - What do you already know, or believe, about it?
+
+Do not ask what answer A and B lead to yet: with no question on the table nobody can say it.
 
 Offer two or three example goals the researcher can pick or edit; never ask an empty "what is
 your research goal". Once the researcher answers at the `goal` stop, record it with
-`question_write_purpose` (use, users, what A leads to, what B leads to) in their words, and do not
+`question_write_purpose` (use, users) in their words, and do not
 ask the goal again: go on to the domain and the `sensitive` stop. "I do not know" is always an answer: then only describe questions go on,
 and the study records "goal not stated".
 
@@ -40,13 +85,19 @@ stop.
 
 ## Ethics
 
-Ask once whether the study touches sensitive data or a vulnerable group (`ask_researcher`, stop
-`sensitive`, "yes" or "no"). "Tôi không biết" counts as yes. When it is yes, or a column or the
-question touches a sensitive attribute (health, ethnicity, religion, income, a minor, a vulnerable
-group, named in the data or the topic itself), show the five questions of `research-ethics` and
-record the answers at the `ethics` stop. When the researcher
-said no and nothing named touches such an attribute, do not ask the five questions or the
-`ethics_review`: each stop costs the researcher time. Do not block; remind.
+With data, do not ask whether the data is sensitive: the data stage and code have read it.
+`question_read_data` lists the sensitive columns (`sensitive`: column -> kind) and the phase's
+`sensitive_columns` names those a question uses. Ask the five questions of `research-ethics`, at
+the `ethics` stop, only when a question uses one of them or the question itself is about a
+vulnerable group (a minor, a disadvantaged group named in the topic): then ask about the
+question (could it harm or stigmatise, does the claim go beyond the evidence), not the data again.
+
+With no data (a topic in words), ask once whether the study touches sensitive data or a
+vulnerable group (`ask_researcher`, stop `sensitive`, "yes" or "no"); "Tôi không biết" counts as
+yes, and a yes shows the five questions.
+
+When nothing touches such an attribute, do not ask the ethics questions:
+each stop costs the researcher time. Do not block; remind.
 
 ## How each stop is recorded
 

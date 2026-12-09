@@ -26,6 +26,8 @@ from typing import Any
 
 from logos_question.data_view import DataView
 from logos_question.objects import Hypothesis, Question
+from logos_question.power import item as power_item
+from logos_question.power import power
 
 #: The roles on the predicting side whose time order matters, by family.
 TIME_ORDERED: dict[str, tuple[str, ...]] = {"effect": ("exposure",), "predict": ("predictors",)}
@@ -143,6 +145,8 @@ def feasibility(
                 "or a replication",
             )
         )
+    if (found := power(question, hypotheses, data)) is not None:
+        out.append(power_item(found))
     return out
 
 

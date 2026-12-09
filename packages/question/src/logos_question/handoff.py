@@ -34,6 +34,8 @@ from logos_question.data_view import DataView
 from logos_question.feasibility import confirm_on, feasibility, issues_for
 from logos_question.objects import Decision, Gap, Question
 from logos_question.phases import carried, current_hypotheses, latest, stopped_of
+from logos_question.power import item as power_item
+from logos_question.power import power
 from logos_question.rules import chain_problems, set_problems
 
 HANDOFF_VERSION = "1.0.0"
@@ -167,6 +169,10 @@ class Handoff(_Strict):
     considered: list[Considered]
     requests_back: list[RequestBack]
     limitations: list[str]
+    #: ``confirmatory`` when the data has the rows to test the hypotheses (``power``), else
+    #: ``exploratory``: the hypotheses are proposed for a study with the rows ``power`` names.
+    study: Literal["confirmatory", "exploratory"] = "confirmatory"
+    power: dict[str, Any] | None = None
 
 
 SCHEMA: dict[str, Any] = Handoff.model_json_schema()
@@ -245,7 +251,10 @@ def handoff(
         for d in record.items(Decision)
         if d.stop == REQUEST_BACK  # type: ignore[attr-defined]
     ]
+    tested = None if chosen is None else power(chosen, mine, data)
     document = Handoff(
+        study="exploratory" if tested is not None and not tested["powered"] else "confirmatory",
+        power=tested,
         data_version=data_version,
         outcome="handed" if chosen else "stopped",
         question=None
@@ -275,7 +284,11 @@ def handoff(
         considered=considered,
         requests_back=requests,
         limitations=list(
-            dict.fromkeys(carried(record) + (issues_for(chosen, mine, data) if chosen else []))
+            dict.fromkeys(
+                carried(record)
+                + (issues_for(chosen, mine, data) if chosen else [])
+                + ([power_item(tested)["text"]] if tested and not tested["powered"] else [])
+            )
         ),
     ).model_dump(mode="json")
     if errors := schema_errors(document):

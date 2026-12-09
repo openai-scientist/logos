@@ -25,7 +25,7 @@ async def test_a_question_is_proposed_chosen_and_handed_on(harness: Harness):
         proposed = await client.post(
             f"{base}/questions",
             json={"text": "What share of clients subscribe?", "kind": "describe",
-                  "family": "describe"},
+                  "family": "describe", "sources": ["purpose"]},
             headers=s.headers,
         )  # fmt: skip
         assert proposed.status_code == 201, proposed.text
@@ -55,6 +55,10 @@ async def test_a_question_is_proposed_chosen_and_handed_on(harness: Harness):
         progress = (await client.get(f"{base}/progress")).json()["data"]
         assert progress["current"] == "literature"
         assert progress["summaries"][-1]["text"] == "framed"
+        assert progress["questions"][0]["sources_shown"][0]["kind"] == "purpose"
+        shown = next(p for p in progress["phases"] if p["key"] == "question")["output"]
+        assert shown["questions"][0]["sources"][0]["label"]
+        assert progress["summaries"][-1]["output"]["purpose"]["use"]
         assert progress["limitations"] == carried
         handed = await client.get(f"{base}/handoff")
         assert handed.json()["data"]["limitations"] == carried
@@ -112,6 +116,33 @@ async def test_a_question_names_only_columns_of_the_data_version(harness: Harnes
         )  # fmt: skip
         assert answer.status_code == 422, answer.text
         assert "no_such_column" in answer.text
+
+
+async def test_the_question_stage_reads_the_data_as_the_manager_approved_it(harness: Harness):
+    async with harness.client() as client:
+        s = await study(harness, client)
+        data = await workspace(client, s)
+        ws = await workspace(client, s, kind="question")  # sent while the data stage was empty
+        uploaded = await upload_dataset(
+            client, s.session, s.project["id"], content=table(), filename="bank.csv"
+        )
+        version_id = await intake_of(client, s, uploaded.json()["data"])
+        await open_data(client, s, data, version_id, outcome="y")
+        await _job(
+            harness,
+            client,
+            f"{s.base}/{data['id']}/data",
+            await client.post(
+                f"{s.base}/{data['id']}/data/checks",
+                json={"dataset_version_id": version_id, "outcome": "y", "positive": "yes"},
+                headers=s.headers,
+            ),
+        )
+        kinds = {r.object_kind for r in await records(harness, data["id"]) if r.object_kind}
+        assert "data.datasetversion" in kinds  # the data stage moved on
+
+        progress = (await client.get(f"{s.base}/{ws['id']}/question/progress")).json()["data"]
+        assert progress["data"]["version"] is None  # what came after the handoff is not read
 
 
 async def _checked_data(harness, client, s) -> dict:
@@ -176,7 +207,7 @@ async def test_an_effect_question_goes_through_every_phase_to_its_handoff(harnes
         assert (await phase("frame"))["warnings"] == []
         await decide("sensitive", "", known=False)  # Tôi không biết: the checklist is asked
         assert {e["key"]: e["met"] for e in (await phase("frame"))["exit"]}["ethics"] is False
-        for key in ("purpose", "identify", "harm", "overreach", "transparency"):
+        for key in ("purpose", "identify"):
             await post(
                 "/decisions",
                 {"stop": "ethics", "subject": key, "choice": "no personal identifiers"},
@@ -262,7 +293,8 @@ async def test_an_effect_question_goes_through_every_phase_to_its_handoff(harnes
         # choosing makes a new version: the critique is stale until it runs again
         assert (await phase("check"))["critique"] == "stale"
         await post("/critique")
-        await decide("ethics_review", "answers still hold")  # the study may be sensitive
+        for key in ("harm", "overreach"):  # asked now that there is a question
+            await post("/decisions", {"stop": "ethics", "subject": key, "choice": "no"})
         handed = await post("/handoff")
         assert handed["document"]["question"]["id"] == chosen["id"]
         assert len(handed["document"]["hypotheses"]) == 1

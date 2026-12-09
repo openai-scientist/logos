@@ -56,6 +56,9 @@ class Question(Stored):
     text: str = Field(min_length=1)
     source: QuestionSource
     why_it_matters: str = ""
+    #: Where the question comes from (``sources``): the purpose, findings of the data stage,
+    #: columns, kept studies or gaps it rests on, each found on the record by code.
+    sources: list[str] = []
     kind: str = Field(min_length=1)
     family: Family
     unit: str = ""
@@ -66,6 +69,9 @@ class Question(Stored):
     ceiling_reasons: list[str] = []
     threats: list[str] = []
     rivals: list[str] = []
+    #: Where each threat or rival comes from: its words -> the sources it rests on
+    #: (``sources``: a column, a finding of the data stage, a kept study...).
+    threat_sources: dict[str, list[str]] = {}
     measurement_validity: dict[str, str] = {}
     main: bool = False
     proposed_by: str
@@ -108,6 +114,9 @@ class Decision(Stored):
     choice: str
     reason: str = ""
     known: bool = True
+    #: The sources the question asked rested on (``sources``): the gaps, studies or findings its
+    #: options came from, each found on the record when it was asked.
+    sources: list[str] = []
     by: str = Field(min_length=1)
 
 
@@ -127,6 +136,8 @@ class SourceCard(Stored):
     reason: str = Field(min_length=1)
     #: The protocol's criterion the screening applied: one of its include or exclude lines.
     criterion: str = ""
+    #: The file of the project's library the study was read from, None when a search found it.
+    file: str | None = None
     proposed_by: str
 
 
@@ -202,6 +213,9 @@ class QuestionPhaseSummary(Stored):
     open: list[str]
     carried: list[str]
     counts: dict[str, Any]
+    #: What the phase produced when it was left (``outputs.output``), so a later rework of it
+    #: can be read against what the next phases were built on.
+    output: dict[str, Any] = {}
     by: str
     number: int
 
@@ -243,13 +257,15 @@ class Critique(Stored):
 
 class Purpose(Stored):
     """What the answer is for: what it serves (``use``), who uses it, and what answer A and
-    answer B would each lead to. Two answers leading to the same action make the question carry
-    no information; ``same_action`` says so, and the stage tells the researcher."""
+    answer B would each lead to. A and B are empty until the researcher can say them: the handoff
+    form asks only for the use, and the stage teaches A and B once a question exists. Two answers
+    leading to the same action make the question carry no information; ``same_action`` says so,
+    and the stage tells the researcher."""
 
     use: str = Field(min_length=1)
     users: str = ""
-    if_a: str = Field(min_length=1)
-    if_b: str = Field(min_length=1)
+    if_a: str = ""
+    if_b: str = ""
     same_action: bool = False
     by: str = Field(min_length=1)
 

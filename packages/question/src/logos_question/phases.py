@@ -54,24 +54,35 @@ GOALS: dict[str, str] = {
 }
 #: The stops where a person decides, as ``Decision.stop`` reads them.
 GOAL, DOMAIN, ETHICS, GAP, THEORY, RIVALS = "goal", "domain", "ethics", "gap", "theory", "rivals"
+#: The stop where the researcher says what answer A and answer B of a question lead to, once a
+#: question exists. "Tôi không biết" is a valid answer: the agent then offers choices.
+DECIDES = "decides"
+#: The stop where the researcher reads the candidate questions again against the gap they
+#: confirmed: a question proposed before any study was read is a first draft, and the gap is what
+#: makes it worth asking. ``choice`` says which questions stand and which were revised.
+REFINE = "refine"
 #: The stop where the researcher says whether the study touches sensitive data or a vulnerable
 #: group: ``choice`` "yes" or "no"; "Tôi không biết" (``known`` False) counts as yes, so the
 #: ethics checklist is asked rather than skipped.
 SENSITIVE = "sensitive"
 EXITS: dict[str, tuple[tuple[str, str], ...]] = {
     "frame": (
-        ("goal", "the researcher said what the answer is for and what answer A and B lead to"),
+        ("goal", "the researcher said what the answer is for"),
         ("domain", "the domain is known, confirmed by a person, or there is no data"),
         ("sensitive", "the researcher said whether the study touches sensitive data"),
         (
             "ethics",
-            "the five questions of the ethics checklist are answered, when the study touches "
-            "sensitive data",
+            "the ethics questions about the data are answered (where it comes from, whether a "
+            "person can be identified), when the study touches sensitive data",
         ),
     ),
     "question": (
         ("candidates", "the candidate questions are proposed"),
         ("framed", "every candidate stands on the data: roles filled, ceiling not exceeded"),
+        (
+            "decides",
+            "the researcher said what answer A and answer B lead to, or said they do not know",
+        ),
     ),
     "literature": (
         ("protocol", "the criteria were written before any study was screened"),
@@ -86,6 +97,11 @@ EXITS: dict[str, tuple[tuple[str, str], ...]] = {
     "gaps": (
         ("named", "the gaps are named, each on the studies it cites"),
         ("confirmed", "the researcher confirmed which gap is worth the study"),
+        (
+            "refined",
+            "the researcher read the questions again against the gap and kept or revised them, "
+            "and no question changed its meaning since",
+        ),
     ),
     "theory": (("chosen", "the researcher chose a theory and stated the mechanism"),),
     "threats": (
@@ -110,7 +126,8 @@ EXITS: dict[str, tuple[tuple[str, str], ...]] = {
         ),
         (
             "ethics",
-            "the ethics checklist is looked at again, when the study touches sensitive data",
+            "the ethics questions about the question are answered (could it harm a group, does "
+            "the claim go beyond the evidence), when the study touches sensitive data",
         ),
         ("handed", "the stage handed it to the design stage"),
     ),
@@ -118,16 +135,18 @@ EXITS: dict[str, tuple[tuple[str, str], ...]] = {
 #: What the researcher does next when an exit condition is not met, in plain words for someone
 #: new to research. Shown beside the condition; the condition's own text stays the rule.
 HINTS: dict[tuple[str, str], str] = {
-    ("frame", "goal"): "Say what the answer is for: if it comes out A, what will you do; if B, "
-    "what will you do differently. If A and B lead to the same action, the question is not worth "
-    "asking yet.",
+    ("frame", "goal"): "Say what the result of this study will be used for, in one sentence.",
     ("frame", "domain"): "Confirm what the data is about (for example banking, health, "
     "materials), so the search finds the right studies.",
     ("frame", "sensitive"): "Say whether the data holds sensitive information or concerns a "
     "vulnerable group. If you are not sure, say you do not know.",
-    ("frame", "ethics"): "Answer the five short ethics questions; a sentence or two each is "
-    "enough.",
+    ("frame", "ethics"): "Say where the data comes from and whether a person could be "
+    "identified; check what the system already sees. A sentence each is enough.",
     ("question", "candidates"): "Let the agent propose a few candidate questions, or add your own.",
+    ("question", "decides"): "Now that there is a question: if the answer comes out yes, what "
+    "will you do; if no, what will you do differently? The agent shows it on the first question, "
+    "you try on the next. If both lead to the same action, the question is not worth asking. You "
+    "may say you do not know.",
     ("question", "framed"): "Each question names which column is the outcome and which are the "
     "factors, and asks no more than the data allows (observational data cannot show cause and "
     "effect).",
@@ -141,6 +160,9 @@ HINTS: dict[tuple[str, str], str] = {
     ("gaps", "named"): "Name what the studies have not answered yet (a gap), each resting on the "
     "studies you kept.",
     ("gaps", "confirmed"): "Choose the gap you want to study; the agent suggests one.",
+    ("gaps", "refined"): "Read your questions again now that you know the gap: does each one aim "
+    "at it? Keep it, or revise it. If a question changed its meaning since, check that the "
+    "studies and the gap still fit it (search again if not), then confirm once more.",
     ("theory", "chosen"): "Choose the theory that explains why you expect the result; the agent "
     "suggests one.",
     ("threats", "named"): "Name what else could produce the same result: a confounder, how the "
@@ -156,7 +178,8 @@ HINTS: dict[tuple[str, str], str] = {
     ("check", "critique"): "Wait for the independent critique, then read its comments.",
     ("handoff", "chosen"): "Choose one main question. If the data cannot answer any, stop and "
     "say why: that is a valid result too.",
-    ("handoff", "ethics"): "Look over the ethics checklist once more before handing on.",
+    ("handoff", "ethics"): "Now that you have a question: could it harm or stigmatise a group, "
+    "and does the conclusion go beyond what the data can show?",
     ("handoff", "handed"): "Hand the question on to the experiment design stage.",
 }
 FIRST = "frame"
@@ -201,6 +224,25 @@ def _stopped(decisions: list[Decision], stop: str) -> bool:
     return any(d.stop == stop for d in decisions)
 
 
+def refined(record: StudyRecord) -> bool:
+    """Whether the researcher read the questions again against the gap (the ``refine`` stop) after
+    the last change of meaning: a new question, or a new version whose text, family, columns,
+    population or unit differ. A version that only names threats keeps it."""
+    last_refine = last_change = -1
+    seen: dict[str, Question] = {}
+    for at, item in enumerate(record.items()):
+        if isinstance(item, Decision) and item.stop == REFINE:
+            last_refine = at
+        elif isinstance(item, Question):
+            before = [seen[b] for b in item.based_on if b in seen]
+            if not before or any(
+                getattr(b, f) != getattr(item, f) for b in before for f in rules.MEANING
+            ):
+                last_change = at
+            seen[item.id] = item
+    return last_refine > last_change
+
+
 def sensitive_of(record: StudyRecord) -> bool | None:
     """Whether the study touches sensitive data, as the researcher last said; None when not
     asked yet. Not knowing counts as yes."""
@@ -209,6 +251,25 @@ def sensitive_of(record: StudyRecord) -> bool | None:
         return None
     last = said[-1]
     return not last.known or not _says_no(last.choice)  # type: ignore[attr-defined]
+
+
+def used_sensitive(record: StudyRecord, data: DataView | None) -> list[str]:
+    """The sensitive columns of ``data`` that a current question uses, by name."""
+    if data is None or not data.sensitive:
+        return []
+    questions: list[Question] = latest(list(record.items(Question)))  # type: ignore[arg-type]
+    used = {c for q in questions for cols in q.targets.values() for c in cols}
+    return sorted(used & data.sensitive.keys())
+
+
+def study_sensitive(record: StudyRecord, data: DataView | None) -> bool | None:
+    """Whether the study touches sensitive data. With data, code reads it from the columns the
+    questions use, so the researcher is not asked about the data again; a yes the researcher
+    still gave stands. With no data, it is the researcher's answer at the ``sensitive`` stop."""
+    said = sensitive_of(record)
+    if data is None or data.version is None:
+        return said
+    return bool(said) or bool(used_sensitive(record, data))
 
 
 #: the first word of an answer that says no, in the languages the researcher writes in
@@ -303,11 +364,16 @@ def _rows(
                 "purpose": None if (p := framing.purpose(record)) is None else p.model_dump(),
                 "warnings": framing.warnings(record),
                 "sensitive": sensitive,
+                "sensitive_columns": used_sensitive(record, data),
                 "ethics": ethics.checklist(record, questions, data),
             },
         ),
         "question": (
-            {"candidates": bool(questions), "framed": bool(questions) and not unframed},
+            {
+                "candidates": bool(questions),
+                "framed": bool(questions) and not unframed,
+                "decides": framing.has_outcomes(record) or _stopped(decisions, DECIDES),
+            },
             bool(questions),
             {"questions": len(questions), "unframed": len(unframed)},
         ),
@@ -327,7 +393,11 @@ def _rows(
             },
         ),
         "gaps": (
-            {"named": bool(gaps), "confirmed": _stopped(decisions, GAP)},
+            {
+                "named": bool(gaps),
+                "confirmed": _stopped(decisions, GAP),
+                "refined": refined(record),
+            },
             bool(gaps),
             {"gaps": len(gaps)},
         ),
@@ -389,18 +459,22 @@ def _state(done: bool, started: bool) -> str:
 def progress(record: StudyRecord, data: DataView | None) -> list[dict[str, Any]]:
     """The nine phases, each with its goal, its exit conditions, its state, whether it is the
     current phase and the counts it rests on. Everything is read from the record: whether the
-    study is sensitive (the researcher's answer), the state of the independent critique, and
+    study is sensitive (read from the columns its questions use, or the researcher's answer when
+    there is no data), the state of the independent critique, and
     whether the chosen question was handed to the design stage."""
     rows = _rows(
         record,
         data,
-        sensitive=sensitive_of(record),
+        sensitive=study_sensitive(record, data),
         critique=critique_state(record),
         handed=handed_of(record) is not None,
     )
     questions: list[Question] = latest(list(record.items(Question)))  # type: ignore[arg-type]
     need_hypotheses = any(HYPOTHESES[q.family][1] > 0 for q in questions)
     now = current_phase(record)
+    from logos_question import outputs  # outputs reads the phases' own helpers
+
+    review_again = set(outputs.to_review(record))
     out = []
     for number, (key, name) in enumerate(PHASES):
         met, started, counts = rows[key]
@@ -416,6 +490,8 @@ def progress(record: StudyRecord, data: DataView | None) -> list[dict[str, Any]]
                 "goal": GOALS[key],
                 "state": state,
                 "current": key == now,
+                "to_review": key in review_again,
+                "output": outputs.output(record, data, key),
                 "exit": [
                     {"key": k, "text": text, "met": met[k], "hint": HINTS[(key, k)]}
                     for k, text in EXITS[key]
@@ -426,7 +502,9 @@ def progress(record: StudyRecord, data: DataView | None) -> list[dict[str, Any]]
     return out
 
 
-_NOT_COUNTS = {"phase", "key", "name", "goal", "state", "current", "exit"}
+_NOT_COUNTS = {
+    "phase", "key", "name", "goal", "state", "current", "exit", "to_review", "output"
+}  # fmt: skip
 
 
 def _open(phase: dict[str, Any]) -> list[str]:
@@ -454,6 +532,7 @@ def phase_change(record: StudyRecord, data: DataView | None, to: str) -> dict[st
         "to": to,
         "back": back,
         "counts": {k: v for k, v in now.items() if k not in _NOT_COUNTS},
+        "output": now["output"],
         "open": unmet,
         "carried": [] if back else unmet,
     }
@@ -485,6 +564,7 @@ def change_phase(
         open=plan["open"],
         carried=plan["carried"],
         counts=plan["counts"],
+        output=plan["output"],
         by=by,
         number=number,
     )

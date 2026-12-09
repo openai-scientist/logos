@@ -126,6 +126,7 @@ def prisma(record: StudyRecord) -> dict[str, Any]:
         "identified": found,
         "duplicates": max(found - len(unique), 0),
         "screened": len(cards),
+        "from_library": sum(1 for c in cards if c.file),
         "excluded": len(aside),
         "excluded_by_reason": dict(Counter(c.criterion or c.reason for c in aside)),
         "excluded_by": dict(

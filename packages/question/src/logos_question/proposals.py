@@ -7,7 +7,7 @@ from __future__ import annotations
 from typing import Any
 
 from logos_data.record import StudyRecord
-from logos_question import cards, framing, rules
+from logos_question import cards, framing, rules, sources
 from logos_question.data_view import DataView
 from logos_question.falsification import falsification, pair
 from logos_question.families import HYPOTHESES
@@ -42,6 +42,8 @@ def new_question(record: StudyRecord, data: DataView | None, **fields: Any) -> Q
     """A question proposed by ``fields["proposed_by"]``, its ceiling set by code; an agent
     proposes at most ``framing.CANDIDATES``."""
     framing.check_candidates(record, fields["proposed_by"])
+    fields["sources"] = list(fields.get("sources") or [])
+    sources.check(fields["sources"], record, data, fields["proposed_by"])
     return record.append(_framed(fields, data))  # type: ignore[return-value]
 
 
@@ -51,6 +53,9 @@ def revise_question(
     """A new version of a question with ``changes``; its ceiling is set again. A person's edit of
     an agent's words makes it ``researcher_edited``; a change of meaning loses the choice."""
     old = find(record, question_id)
+    if "sources" in changes:
+        changes["sources"] = list(changes["sources"] or [])
+        sources.check(changes["sources"], record, data, old.proposed_by)
     fields = old.model_dump(exclude={"id", "version", "based_on", "ceiling", "ceiling_reasons"})
     fields.update(changes)
     if set(changes) & {"text", "family", "targets", "population", "unit"}:
@@ -65,14 +70,29 @@ def name_threats(
     question_id: str,
     threats: list[str],
     rivals: list[str],
+    *,
+    by: str = "",
+    threat_sources: dict[str, list[str]] | None = None,
 ) -> Question:
-    """What else could explain the answer of a question (``threats``) and the rival theories."""
+    """What else could explain the answer of a question (``threats``) and the rival theories,
+    each with the sources it rests on (``threat_sources``: its words -> refs). An agent names a
+    source for every one; every source named must be on the record."""
     question = find(record, question_id)
     if question.family not in THREATENED:
         raise ValueError(f"a {question.family} question has no rival explanation to name")
     if not threats and not rivals:
         raise ValueError("name at least one threat or rival")
-    return revise_question(record, data, question_id, threats=threats, rivals=rivals)
+    given = {k: list(v) for k, v in (threat_sources or {}).items()}
+    if unknown := sorted(set(given) - set(threats) - set(rivals)):
+        raise ValueError(f"sources are given for what is not named: {unknown}")
+    for text in [*threats, *rivals]:
+        try:
+            sources.check(given.get(text, []), record, data, by)
+        except ValueError as error:
+            raise ValueError(f"{text!r}: {error}") from None
+    return revise_question(
+        record, data, question_id, threats=threats, rivals=rivals, threat_sources=given
+    )
 
 
 def new_hypothesis(

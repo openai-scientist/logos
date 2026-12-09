@@ -2,7 +2,7 @@ import pytest
 
 from logos_data.objects import PhaseEntered
 from logos_data.record import MemoryRecord
-from logos_question import data_view, ethics, phases
+from logos_question import data_view, ethics, framing, phases
 from logos_question.objects import (
     Chain,
     Critique,
@@ -59,14 +59,13 @@ def test_frame_waits_for_the_goal_and_for_ethics_when_sensitive():
     record.append(Decision(stop="goal", subject="study", choice="decide a fund", by="person:dat"))
     record.append(Decision(stop="sensitive", subject="study", choice="yes", by="person:dat"))
     assert _exit(record, "frame")["ethics"] is False
-    keys = [key for key, _, _ in ethics.ITEMS]
-    for key in keys[:-1]:
-        record.append(Decision(stop="ethics", subject=key, choice="answered", by="person:dat"))
-    assert _exit(record, "frame")["ethics"] is False  # all five, not four
-    record.append(Decision(stop="ethics", subject=keys[-1], choice="ok", by="person:dat"))
+    record.append(Decision(stop="ethics", subject="purpose", choice="a survey", by="person:dat"))
+    assert _exit(record, "frame")["ethics"] is False  # both questions about the data
+    record.append(Decision(stop="ethics", subject="identify", choice="no", by="person:dat"))
     assert _states(record)["frame"] == "done"
-    shown = phases.progress(record, None)[0]["ethics"]["items"]
-    assert [i["answered"] for i in shown] == [True] * 5
+    shown = {i["key"]: i for i in phases.progress(record, None)[0]["ethics"]["items"]}
+    assert [k for k, i in shown.items() if i["answered"]] == ["purpose", "identify", "transparency"]
+    assert shown["harm"]["when"] == "question" and shown["transparency"]["when"] == "system"
 
 
 def test_not_knowing_whether_the_study_is_sensitive_asks_the_ethics_checklist():
@@ -89,6 +88,49 @@ def test_a_no_in_the_researchers_own_words_is_read_as_not_sensitive(choice, sens
     record = MemoryRecord()
     record.append(Decision(stop="sensitive", subject="study", choice=choice, by="person:dat"))
     assert phases.sensitive_of(record) is sensitive
+
+
+@pytest.mark.parametrize(
+    ("text", "kind"),
+    [("gender", "sex_gender"), ("Giới tính", "sex_gender"), ("dan_toc", "ethnicity_race"),
+     ("household_income", "income"), ("bệnh nền", "health"), ("religion", "religion"),
+     ("trace_id", None), ("sextant", None), ("lượng mưa", None), ("gpa", None)],
+)  # fmt: skip
+def test_code_reads_a_sensitive_column_from_its_name_or_meaning(text, kind):
+    assert data_view.sensitive_kind(text) == kind
+
+
+def _with_data(**extra):
+    base = dict(
+        version="v", columns=frozenset({"work_hours", "gpa", "ethnicity"}), roles={},
+        confirmed={}, domain="student life", certainty="settled", domain_by_person=False,
+        sensitive={"ethnicity": "ethnicity_race"},
+    )  # fmt: skip
+    return data_view.DataView(**{**base, **extra})
+
+
+def test_with_data_the_researcher_is_not_asked_again_whether_the_data_is_sensitive():
+    record = MemoryRecord()
+    record.append(Decision(stop="goal", subject="study", choice="decide a fund", by="person:dat"))
+    targets = {"outcome": ["gpa"], "exposure": ["work_hours"]}
+    record.append(_question("associate", targets, "explore"))
+    assert _exit(record, "frame", _with_data()) == {
+        "goal": True, "domain": True, "sensitive": True, "ethics": True
+    }  # fmt: skip
+
+
+def test_with_data_a_question_on_a_sensitive_column_asks_the_ethics_checklist():
+    record = MemoryRecord()
+    record.append(Decision(stop="goal", subject="study", choice="decide a fund", by="person:dat"))
+    targets = {"outcome": ["gpa"], "exposure": ["ethnicity"]}
+    record.append(_question("associate", targets, "explore"))
+    data = _with_data()
+    assert _exit(record, "frame", data)["ethics"] is False
+    row = phases.progress(record, data)[0]
+    assert row["sensitive_columns"] == ["ethnicity"]
+    for key in ethics.DATA_KEYS:
+        record.append(Decision(stop="ethics", subject=key, choice="answered", by="person:dat"))
+    assert _exit(record, "frame", data)["ethics"] is True
 
 
 def test_a_critique_is_stale_once_a_question_changes():
@@ -137,7 +179,33 @@ def test_only_the_latest_version_of_a_question_counts():
     old = record.append(_question("effect", {}, "causal"))
     assert _exit(record, "question")["framed"] is False
     record.append(_question("describe", {}, "describe", based_on=[old.id]))
-    assert _exit(record, "question") == {"candidates": True, "framed": True}
+    assert _exit(record, "question") == {"candidates": True, "framed": True, "decides": False}
+
+
+def test_the_use_alone_meets_the_goal_and_a_and_b_are_asked_once_a_question_exists():
+    record = MemoryRecord()
+    framing.write_purpose(record, use="Decide on a support fund", by="person:a")
+    assert _exit(record, "frame")["goal"] is True
+    record.append(_question("describe", {}, "describe"))
+    assert _exit(record, "question")["decides"] is False
+    framing.write_outcomes(record, if_a="open the fund", if_b="spend elsewhere", by="person:a")
+    assert _exit(record, "question")["decides"] is True
+    assert framing.purpose(record).use == "Decide on a support fund"
+
+
+def test_not_knowing_what_a_and_b_lead_to_does_not_block():
+    record = MemoryRecord()
+    record.append(_question("describe", {}, "describe"))
+    record.append(
+        Decision(
+            stop=phases.DECIDES,
+            subject="outcomes",
+            choice="Tôi không biết",
+            known=False,
+            by="person:a",
+        )  # fmt: skip
+    )
+    assert _exit(record, "question")["decides"] is True
 
 
 def test_literature_keeps_only_checked_quotes_and_gaps_need_a_person():
@@ -175,7 +243,30 @@ def test_literature_keeps_only_checked_quotes_and_gaps_need_a_person():
             based_on=[checked.id],
         )
     )
-    assert _exit(record, "gaps") == {"named": True, "confirmed": False}
+    assert _exit(record, "gaps") == {"named": True, "confirmed": False, "refined": False}
+
+
+def test_the_questions_are_read_again_against_the_gap_and_a_change_of_meaning_reopens_it():
+    record = MemoryRecord()
+    draft = record.append(_question("describe", {}, "describe"))
+    record.append(Decision(stop="gap", subject="study", choice="context", by="person:dat"))
+    assert _exit(record, "gaps")["refined"] is False
+    record.append(Decision(stop="refine", subject="study", choice="kept", by="person:dat"))
+    assert _exit(record, "gaps")["refined"] is True
+    named = draft.model_copy(
+        update={"id": "q-threats", "threats": ["income"], "based_on": [draft.id]}
+    )
+    record.append(named)
+    assert _exit(record, "gaps")["refined"] is True
+    narrowed = named.model_copy(
+        update={"id": "q-narrow", "population": "Vietnamese students", "based_on": [named.id]}
+    )
+    record.append(narrowed)
+    assert _exit(record, "gaps")["refined"] is False
+    record.append(Decision(stop="refine", subject="study", choice="revised", by="person:dat"))
+    assert _exit(record, "gaps")["refined"] is True
+    record.append(_question("describe", {}, "describe"))
+    assert _exit(record, "gaps")["refined"] is False
 
 
 def test_handoff_needs_one_chosen_main_question():
@@ -185,8 +276,10 @@ def test_handoff_needs_one_chosen_main_question():
     record.append(Handed(question=chosen.id, document_sha256="a" * 64, by="person:dat"))
     assert _exit(record, "handoff") == {"chosen": True, "ethics": True, "handed": True}
     record.append(Decision(stop="sensitive", subject="study", choice="yes", by="person:dat"))
-    assert _exit(record, "handoff")["ethics"] is False  # looked at again before the handoff
-    record.append(Decision(stop="ethics_review", subject="study", choice="ok", by="person:dat"))
+    # the questions about the question are asked once there is one
+    record.append(Decision(stop="ethics", subject="harm", choice="no", by="person:dat"))
+    assert _exit(record, "handoff")["ethics"] is False
+    record.append(Decision(stop="ethics", subject="overreach", choice="no", by="person:dat"))
     assert _exit(record, "handoff")["ethics"] is True
 
 
@@ -228,3 +321,14 @@ def test_moving_on_with_a_phase_unfinished_carries_its_open_conditions():
     phases.change_phase(record, None, "frame", by="person:dat", summary="b", reason="redo")
     assert phases.summaries(record)[-1].carried == []  # going back carries nothing
     assert phases.carried(record) == plan["carried"]
+
+
+def test_code_proposes_what_it_sees_about_identifying_a_person():
+    data = data_view.DataView(
+        version="v1", columns=frozenset({"ho_ten", "gpa", "khoa"}), rows=20,
+        roles={}, confirmed={}, domain=None, certainty=None, domain_by_person=False,
+        distinct={"khoa": 10, "gpa": 2},
+    )  # fmt: skip
+    seen = ethics.identify_seen(data)
+    assert seen["identifiers"] == ["ho_ten"] and seen["small_groups"] == ["khoa"]
+    assert ethics.identify_seen(None)["text"] == ""

@@ -10,10 +10,10 @@ from logos_question.objects import Question, SourceCard
 AGENT, PERSON = "agent:question", "person:dat"
 
 
-def _question(family="effect", by=AGENT, text="Does work lower grades?"):
+def _question(family="effect", by=AGENT, text="Does work lower grades?", sources=()):
     return Question(
         text=text, source="agent", kind=family, family=family, ceiling="explore",
-        proposed_by=by,
+        proposed_by=by, sources=list(sources),
     )  # fmt: skip
 
 
@@ -36,8 +36,10 @@ def test_two_answers_leading_to_the_same_action_are_named_and_the_goal_is_met():
 
 def test_an_agent_proposes_at_most_five_questions_a_person_more():
     record = MemoryRecord()
+    framing.write_purpose(record, use="decide", if_a="a", if_b="b", by=PERSON)
     for i in range(framing.CANDIDATES):
-        proposals.new_question(record, None, **_question("describe", text=f"q{i}").model_dump(
+        proposals.new_question(record, None, **_question(
+            "describe", text=f"q{i}", sources=["purpose"]).model_dump(
             exclude={"id", "version", "based_on", "ceiling", "ceiling_reasons"}))  # fmt: skip
     with pytest.raises(ValueError, match="at most 5"):
         framing.check_candidates(record, AGENT)
