@@ -258,14 +258,14 @@ def _archive(content: bytes, limit: int) -> dict[str, bytes]:
                 if member.is_dir() or _is_junk(member.filename):
                     continue
                 if member.file_size > MAX_ZIP_MEMBER_BYTES:
-                    raise InvalidCsv("A zip member is too large")
+                    raise APIError(413, "DATASET_TOO_LARGE", "A zip member is too large")
                 path = member.filename.replace("\\", "/")
                 if path in result:
                     raise InvalidCsv("The zip has duplicate paths")
                 with archive.open(member) as stream:
                     data = stream.read(MAX_ZIP_MEMBER_BYTES + 1)
                 if len(data) > MAX_ZIP_MEMBER_BYTES:
-                    raise InvalidCsv("A zip member is too large")
+                    raise APIError(413, "DATASET_TOO_LARGE", "A zip member is too large")
                 result[path] = data
             return result
     except (zipfile.BadZipFile, RuntimeError, NotImplementedError, EOFError) as exc:
@@ -308,7 +308,11 @@ def parse_package(files: list[tuple[str, bytes]], limit: int) -> tuple[dict, lis
         for path, content in contents.items():
             declaration = declared.get(path, {})
             name = declaration.get("name") or _slug(path)
-            if not isinstance(name, str) or not re.fullmatch(r"[a-z0-9][a-z0-9._-]*", name):
+            if (
+                not isinstance(name, str)
+                or len(name) > 200
+                or not re.fullmatch(r"[a-z0-9][a-z0-9._-]*", name)
+            ):
                 raise InvalidCsv("A resource name is not a slug")
             if name in names:
                 raise APIError(422, "RESOURCE_NAME_TAKEN", "Resource names must be unique")
@@ -380,11 +384,20 @@ async def upload_package(
     resources = []
     for position, item in enumerate(files):
         ext = extension_of(item.path)
+        if len(ext) > 32:
+            raise APIError(422, "INVALID_DATASET", "Resource file extension is too long")
         role = item.declaration.get("logos:role", "primary" if item is primary else "aside")
         if role not in ("primary", "stack", "lookup", "aside") or (
             role != "aside" and not item.summary
         ):
             raise APIError(422, "INVALID_DATASET", "Invalid resource role")
+        declared_key = item.declaration.get("logos:key")
+        mediatype = item.declaration.get("mediatype")
+        if (
+            declared_key is not None
+            and (not isinstance(declared_key, str) or len(declared_key) > 255)
+        ) or (mediatype is not None and (not isinstance(mediatype, str) or len(mediatype) > 255)):
+            raise APIError(422, "INVALID_DATASET", "Invalid resource key or media type")
         sha256 = hashlib.sha256(item.content).hexdigest()
         schema = (
             await run_in_threadpool(_inferred_schema, item)
@@ -397,7 +410,7 @@ async def upload_package(
             path=f"resources/{item.name}{ext}",
             storage_key=f"{prefix}/resources/{item.name}{ext}",
             format=ext.lstrip("."),
-            mediatype=item.declaration.get("mediatype"),
+            mediatype=mediatype,
             bytes=len(item.content),
             sha256=sha256,
             md5=hashlib.md5(item.content, usedforsecurity=False).hexdigest(),
@@ -405,7 +418,7 @@ async def upload_package(
             column_names=item.summary.column_names if item.summary else None,
             schema_=schema,
             role=role,
-            key=item.declaration.get("logos:key"),
+            key=declared_key,
             position=position,
         )
         resources.append(resource)

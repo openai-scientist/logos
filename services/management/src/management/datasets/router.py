@@ -1214,7 +1214,10 @@ async def patch_dataset_package(
             or name not in by_name
             or name in seen
             or change.get("role") not in ("primary", "stack", "lookup", "aside")
-            or (change.get("key") is not None and not isinstance(change.get("key"), str))
+            or (
+                change.get("key") is not None
+                and (not isinstance(change.get("key"), str) or len(change["key"]) > 255)
+            )
         ):
             raise APIError(422, "INVALID_DATASET", "Invalid or repeated resource")
         seen.add(name)
