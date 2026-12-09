@@ -15,6 +15,7 @@ from sqlalchemy import (
     TIMESTAMP,
     BigInteger,
     Boolean,
+    CheckConstraint,
     DateTime,
     ForeignKey,
     Index,
@@ -170,3 +171,56 @@ class StudyRecord(Base):
     actor_label: Mapped[str | None] = mapped_column(String(120))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
     record_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+
+
+#: The states of a handoff request, in the order they are reached.
+HANDOFF_STATES = ("submitted", "changes_requested", "approved", "rejected", "accepted", "declined")
+
+
+class StageHandoff(Base):
+    """A request to move a project from the data stage to the question stage.
+
+    The requester sends what the data stage holds, frozen at ``data_seq`` of the data Workspace,
+    with the purpose and ethics answers in their own words (``payload``, ``digest``). A Project
+    Manager approves it, asks for changes or rejects it; only then may the requester accept, and
+    only an accepted handoff opens the question Workspace, which reads the data no further than
+    ``data_seq``.
+    """
+
+    __tablename__ = "stage_handoffs"
+    __table_args__ = (
+        CheckConstraint(
+            "state IN ('submitted', 'changes_requested', 'approved', 'rejected', "
+            "'accepted', 'declined')",
+            name="ck_stage_handoffs_state",
+        ),
+        Index("ix_stage_handoffs_project", "project_id", "created_at"),
+    )
+
+    id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
+    project_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("projects.id", ondelete="CASCADE"), nullable=False
+    )
+    data_workspace_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("workspaces.id", ondelete="CASCADE"), nullable=False
+    )
+    # The data Workspace's last seq when the request was sent: what the manager approved.
+    data_seq: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    question_workspace_id: Mapped[UUID | None] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("workspaces.id", ondelete="SET NULL")
+    )
+    requested_by: Mapped[UUID | None] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL")
+    )
+    state: Mapped[str] = mapped_column(String(20), nullable=False, default="submitted")
+    payload: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
+    digest: Mapped[str] = mapped_column(String(64), nullable=False)
+    decided_by: Mapped[UUID | None] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL")
+    )
+    reason: Mapped[str | None] = mapped_column(Text)
+    conditions: Mapped[str | None] = mapped_column(Text)
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    answered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)

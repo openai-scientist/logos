@@ -48,6 +48,10 @@ KIND_GROUP = {
     "dataset_pending_approval": "review",
     "dataset_approved": "review",
     "dataset_rejected": "review",
+    "handoff_pending_approval": "review",
+    "handoff_approved": "review",
+    "handoff_changes_requested": "review",
+    "handoff_rejected": "review",
 }
 # Notices about the member's own access. They always arrive.
 MANDATORY_KINDS = frozenset({"project_invited", "removed_from_project", "release_shared"})

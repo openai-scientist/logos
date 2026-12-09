@@ -313,7 +313,7 @@ async def test_a_new_version_marks_no_input_of_another_study_stale(harness: Harn
         other = await create_project(client, s.session)
         made = await client.post(
             f"{PROJECTS}/{other['id']}/workspaces",
-            json={"kind": "question", "name": "Khác"},
+            json={"kind": "design", "name": "Khác"},
             headers=s.headers,
         )
         assert made.status_code == 201, made.text

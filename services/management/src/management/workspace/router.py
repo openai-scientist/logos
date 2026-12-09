@@ -29,6 +29,7 @@ from management.db.session import get_db
 from management.workspace import objects
 from management.workspace.data.lifecycle_routes import router as lifecycle_router
 from management.workspace.data.routes import router as data_router
+from management.workspace.handoff import router as handoff_router
 from management.workspace.models import (
     AgentSession,
     StudyRecord,
@@ -52,6 +53,7 @@ router = APIRouter(prefix="/projects", tags=["workspaces"])
 router.include_router(data_router)
 router.include_router(lifecycle_router)
 router.include_router(question_router)
+router.include_router(handoff_router)
 
 KEEP_ALIVE_SECONDS = 15
 STREAM_PAGE = 500
@@ -289,6 +291,13 @@ async def create_workspace(
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[WorkspaceItem]:
     await _writable(db, principal, project_id)
+    if body.kind == "question":
+        raise APIError(
+            409,
+            "HANDOFF_REQUIRED",
+            "The question stage opens only from a handoff a Project Manager approved and the "
+            "requester accepted",
+        )
     async with study_writes(request.app.state) as writes:
         row = Workspace(project_id=project_id, kind=body.kind, name=body.name)
         row.created_by = principal.user.id

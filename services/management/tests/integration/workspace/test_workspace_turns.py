@@ -96,7 +96,8 @@ async def test_two_workspaces_keep_their_events_and_numbers_apart(harness: Harne
 
     rows_a, rows_b = await records(harness, a["id"]), await records(harness, b["id"])
     assert [r.seq for r in rows_a] == list(range(1, len(rows_a) + 1))
-    assert [(r.seq, r.kind) for r in rows_b] == [(1, "workspace.created")]
+    # the second record is the handoff form's purpose, written when the handoff was accepted
+    assert [(r.seq, r.kind) for r in rows_b] == [(1, "workspace.created"), (2, "object.committed")]
     assert "turn.started" in [r.kind for r in rows_a]
 
 

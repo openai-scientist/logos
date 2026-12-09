@@ -117,10 +117,37 @@ async def study(harness: Harness, client: AsyncClient, *, steps=(), email="lead@
     )
 
 
+#: A handoff form a test sends when it only needs the question stage open.
+HANDOFF_FORM = {"purpose": {"use": "decide a policy", "if_a": "act", "if_b": "do nothing"}}
+
+
 async def workspace(client: AsyncClient, s, kind="data", name="Dữ liệu A") -> dict:
+    """A Workspace of ``kind``. The question stage opens only through a handoff: the lead (the
+    Project Manager) sends it from the project's data Workspace, approves and accepts it."""
+    if kind == "question":
+        return await question_workspace(client, s)
     response = await client.post(s.base, json={"kind": kind, "name": name}, headers=s.headers)
     assert response.status_code == 201, response.text
     return response.json()["data"]
+
+
+async def question_workspace(client: AsyncClient, s, form: dict | None = None) -> dict:
+    listed = (await client.get(s.base)).json()["data"]
+    if not any(w["kind"] == "data" for w in listed):
+        await workspace(client, s)
+    handoffs = s.base.removesuffix("/workspaces") + "/handoffs"
+    sent = await client.post(handoffs, json=form or HANDOFF_FORM, headers=s.headers)
+    assert sent.status_code == 201, sent.text
+    hid = sent.json()["data"]["id"]
+    decided = await client.post(
+        f"{handoffs}/{hid}/decision", json={"decision": "approve"}, headers=s.headers
+    )
+    assert decided.status_code == 200, decided.text
+    accepted = await client.post(f"{handoffs}/{hid}/accept", headers=s.headers)
+    assert accepted.status_code == 200, accepted.text
+    qid = accepted.json()["data"]["question_workspace_id"]
+    listed = (await client.get(s.base)).json()["data"]
+    return next(w for w in listed if w["id"] == qid)
 
 
 async def agent_session(client, s, workspace_id: str, mode="together", role="assistant") -> dict:

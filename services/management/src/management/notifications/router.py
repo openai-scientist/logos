@@ -55,6 +55,12 @@ NotificationKind = Literal[
     "dataset_pending_approval",
     "dataset_approved",
     "dataset_rejected",
+    # A request to move from the data stage to the question stage waits for a Project Manager
+    # (sent to the managers), and the manager's decision (sent to the requester, with `note`).
+    "handoff_pending_approval",
+    "handoff_approved",
+    "handoff_changes_requested",
+    "handoff_rejected",
 ]
 NOT_FOUND = {404: {"model": ErrorResponse, "description": "The notification is not yours"}}
 KEEP_ALIVE_SECONDS = 15
