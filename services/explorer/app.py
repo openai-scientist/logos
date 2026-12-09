@@ -28,6 +28,11 @@ from pydantic import BaseModel, Field
 log = logging.getLogger("explorer")
 
 MAX_ROWS = 200
+#: The explanation call: result rows it sees, tokens it may spend, seconds it may take.
+EXPLAIN_ROWS = 30
+EXPLAIN_TOKENS = 200
+EXPLAIN_SECONDS = float(os.environ.get("EXPLORER_EXPLAIN_SECONDS", "20"))
+EXPLAIN_MAX_CHARS = 600
 TIMEOUT_SECONDS = float(os.environ.get("EXPLORER_TIMEOUT_SECONDS", "120"))
 
 app = FastAPI(title="logos-explorer")
@@ -55,6 +60,58 @@ def _frame(table: list[dict[str, Any]] | str) -> pd.DataFrame:
     if isinstance(table, str):
         return pd.read_parquet(io.BytesIO(base64.b64decode(table)))
     return pd.DataFrame.from_records(table)
+
+
+EXPLAIN_SYSTEM = (
+    "You explain the result of a data question to a non-technical reader. You are given the "
+    "question, the refined goal, the result's columns and its first rows (not the source data). "
+    "Write 1 or 2 short factual sentences in the same language as the question. Take every number "
+    "from the rows shown; do not guess causes, do not mention code, do not use markdown. "
+    "If the rows shown are only part of the result, say nothing about the rest."
+)
+
+
+def _passes_through(source: pd.DataFrame, row_count: int, columns: list[str]) -> bool:
+    """The answer is the source table shown again (as many rows, no new column): nothing to explain."""
+    return (
+        row_count > 0
+        and row_count == len(source)
+        and bool(columns)
+        and all(str(c) in {str(x) for x in source.columns} for c in columns)
+    )
+
+
+def _explain(
+    client: Any, req: ExploreRequest, refined: dict[str, Any], rows: list[dict]
+) -> str | None:
+    """One small model call over the question and the first result rows; None on any failure."""
+    shown = rows[:EXPLAIN_ROWS]
+    if not shown:
+        return None
+    goal = refined.get("detailed_instruction") or refined.get("display_instruction") or ""
+    user = (
+        f"Question: {req.question}\n"
+        f"Refined goal: {str(goal)[:500]}\n"
+        f"Columns: {', '.join(str(c) for c in shown[0])}\n"
+        f"Result rows (first {len(shown)} of {len(rows)} returned):\n"
+        f"{json.dumps(shown, default=str, ensure_ascii=False)}"
+    )
+    messages = [
+        {"role": "system", "content": EXPLAIN_SYSTEM},
+        {"role": "user", "content": user},
+    ]
+    try:
+        response = client.get_completion(
+            messages=messages, max_tokens=EXPLAIN_TOKENS, timeout=EXPLAIN_SECONDS, num_retries=0
+        )
+        text = response.choices[0].message.content
+    except Exception as exc:  # noqa: BLE001 - the explanation is optional; the answer stands without it
+        log.warning("explanation failed: %s", type(exc).__name__)
+        return None
+    text = " ".join(str(text or "").split())
+    if req.lease:
+        text = text.replace(req.lease, "")
+    return text[:EXPLAIN_MAX_CHARS] or None
 
 
 def _error(message: str) -> dict[str, Any]:
@@ -86,6 +143,7 @@ def _run_agent(req: ExploreRequest, root: str) -> dict[str, Any]:
     from data_formulator.datalake.workspace import Workspace
 
     with _run_lock:
+        explanation = None
         try:
             workspace = Workspace("local:explorer", root_dir=root)
             workspace.write_parquet(_frame(req.table), req.table_name)
@@ -96,6 +154,14 @@ def _run_agent(req: ExploreRequest, root: str) -> dict[str, Any]:
                 result = agent.followup(tables, req.dialog, req.data_sample or [], req.question)[0]
             else:
                 result = agent.run(tables, req.question)[0]
+            if result.get("status") == "ok":
+                got = result["content"]
+                got_rows = got["rows"][:MAX_ROWS]
+                got_columns = list(got_rows[0]) if got_rows else []
+                if not _passes_through(
+                    _frame(req.table), int(got["virtual"]["row_count"]), got_columns
+                ):
+                    explanation = _explain(client, req, result.get("refined_goal") or {}, got_rows)
         finally:
             _release_sandbox_workers()
     if result.get("status") != "ok":
@@ -114,6 +180,7 @@ def _run_agent(req: ExploreRequest, root: str) -> dict[str, Any]:
         "refined_goal": refined,
         "dialog": json.loads(dialog),
         "dialog_digest": hashlib.sha256(dialog.encode()).hexdigest(),
+        "explanation": explanation,
         "df_version": metadata.version("data_formulator"),
     }
 

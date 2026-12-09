@@ -15,6 +15,7 @@ os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
 
 LEASE = "fake-lease-not-a-real-key"
 LOG: list[dict] = []
+EXPLANATION = "Group b has the higher mean (4.0); group a the lower (1.5)."
 CODE = """```json
 {"input_tables": ["t"], "detailed_instruction": "mean v by g", "display_instruction": "mean **v** by **g**",
  "output_fields": ["g", "mean_v"], "chart": {"chart_type": "Bar Chart", "encodings": {"x": "g", "y": "mean_v"}, "config": {}},
@@ -45,12 +46,15 @@ class Gateway(BaseHTTPRequestHandler):
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         last = body["messages"][-1]["content"]
+        explain = body["messages"][0]["content"].startswith("You explain the result")
         followup = isinstance(last, str) and last.startswith("This is the result from the latest")
         LOG.append(
             {
                 "path": self.path,
                 "auth": self.headers.get("Authorization"),
                 "followup": followup,
+                "explain": explain,
+                "explain_user": last if explain else "",
                 "messages": len(body["messages"]),
             }
         )
@@ -65,7 +69,9 @@ class Gateway(BaseHTTPRequestHandler):
                     "finish_reason": "stop",
                     "message": {
                         "role": "assistant",
-                        "content": CODE_FOLLOWUP if followup else CODE,
+                        "content": EXPLANATION
+                        if explain
+                        else (CODE_FOLLOWUP if followup else CODE),
                     },
                 }
             ],
@@ -122,11 +128,16 @@ def main() -> int:
         .json()
     )
     follow_rows = {r["g"]: r["max_v"] for r in follow.get("rows", [])}
-    followed = [e for e in LOG if e["followup"]]
+    followed = [e for e in LOG if e["followup"] and not e["explain"]]
+    explained = [e for e in LOG if e["explain"]]
+    # the explanation call sees the question and result rows, never the source table's 4 rows
+    saw_source = any('"v": 1' in e["explain_user"] for e in explained)
     leftover = glob.glob(os.path.join(sandbox_tmp, "explorer_*"))
     bearer = any(entry["auth"] == f"Bearer {LEASE}" for entry in LOG)
 
     print("status", res.get("status"))
+    print("explanation", repr(res.get("explanation")), "follow-up", repr(follow.get("explanation")))
+    print("explain calls", len(explained), "source rows sent to it", saw_source)
     print("message", res.get("message"))
     print("code", repr(res.get("code")))
     print("rows", res.get("rows"))
@@ -155,6 +166,10 @@ def main() -> int:
         and follow_rows == {"a": 2, "b": 5}
         and len(follow.get("dialog") or []) == len(dialog) + 2
         and len(followed) == 1
+        and res.get("explanation") == EXPLANATION
+        and follow.get("explanation") == EXPLANATION
+        and len(explained) == 2
+        and not saw_source
         and not leftover
     )
     print("SMOKE", "PASS" if ok else "FAIL")
