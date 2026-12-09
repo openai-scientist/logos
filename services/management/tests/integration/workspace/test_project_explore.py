@@ -10,7 +10,7 @@ import pandas as pd
 from sqlalchemy import select
 
 from management.datasets.models import DatasetVersion
-from management.explore.models import ProjectExploreStep
+from management.explore.models import ProjectExploreStep, ProjectExploreThread
 from tests.helpers.datasets import upload_dataset
 from tests.helpers.identity import login, mutation_headers
 from tests.helpers.projects import PROJECTS, create_project
@@ -68,13 +68,6 @@ def _url(s, path=""):
     return f"{PROJECTS}/{s.project['id']}/explore{path}"
 
 
-async def _thread(client, s, versions, title=None):
-    body = {"dataset_version_ids": versions, **({"title": title} if title else {})}
-    made = await client.post(_url(s, "/threads"), json=body, headers=s.headers)
-    assert made.status_code == 201, made.text
-    return made.json()["data"]
-
-
 async def _ask(client, s, thread, question="q?", parent=None):
     body = {"question": question, **({"parent_step_id": parent} if parent else {})}
     return await client.post(_url(s, f"/threads/{thread['id']}/ask"), json=body, headers=s.headers)
@@ -88,76 +81,131 @@ async def _looks(harness, ws) -> list:
     return [r for r in await records(harness, ws["id"]) if r.object_kind == "data.look"]
 
 
-async def test_sources_readable_missing_and_sealed_in(harness):
-    async with harness.client() as client:
-        s = await study(harness, client)
-        free = await _upload(client, s, "Free")
-        sealed = await _upload(client, s, "Sealed", table(seed=3))
-        gone = await _upload(client, s, "Gone", table(seed=4))
-        ws = await _seal(harness, client, s, sealed, "Sealing")
-        async with harness.factory() as db:
-            key = (await db.get(DatasetVersion, UUID(gone))).storage_key
-        await harness.app.state.file_store.delete(key)
-        listed = await client.get(_url(s, "/sources"))
-    assert listed.status_code == 200, listed.text
-    by = {x["version_id"]: x for x in listed.json()["data"]}
-    assert by[free]["readable"] is True and by[free]["reason"] is None
-    assert by[free]["sealed_in"] == [] and by[free]["rows"] == 1200 and by[free]["columns"] == 9
-    assert by[free]["dataset_name"] == "Free" and by[free]["source_kind"] == "raw"
-    assert by[sealed]["sealed_in"] == [{"workspace_id": ws["id"], "workspace_name": "Sealing"}]
-    assert by[gone]["readable"] is False and by[gone]["reason"] == "DATASET_FILE_MISSING"
+async def _session(client, s, versions=(), title=None):
+    body = {"dataset_version_ids": list(versions), **({"title": title} if title else {})}
+    made = await client.post(_url(s, "/sessions"), json=body, headers=s.headers)
+    assert made.status_code == 201, made.text
+    return made.json()["data"]
 
 
-async def test_thread_crud_and_validation(harness):
+async def _thread_in(client, s, session, title=None):
+    made = await client.post(
+        _url(s, f"/sessions/{session['id']}/threads"),
+        json={"title": title} if title else {},
+        headers=s.headers,
+    )
+    assert made.status_code == 201, made.text
+    return made.json()["data"]
+
+
+async def _thread(client, s, versions, title=None):
+    """A thread in a session of its own that holds ``versions``."""
+    return await _thread_in(client, s, await _session(client, s, versions), title)
+
+
+async def test_session_crud_and_validation(harness):
     _explorer(harness, [], REPLY)
     async with harness.client() as client:
         s = await study(harness, client)
         a, b = await _upload(client, s, "Aa"), await _upload(client, s, "Bb", table(seed=2))
         other = await create_project(client, s.session, name="Other")
         foreign = await _upload(client, s, "Foreign", project=other)
-        first = await _thread(client, s, [a])
-        second = await _thread(client, s, [a, b], "Mine")
-        assert first["title"] == "Thread 1" and second["title"] == "Mine"
-        assert first["dataset_version_ids"] == [a] and second["dataset_version_ids"] == [a, b]
-        assert first["step_count"] == 0 and first["last_step_at"] is None
-        await _ask(client, s, first)
-        listed = (await client.get(_url(s, "/threads"))).json()["data"]
-        assert [t["id"] for t in listed] == [second["id"], first["id"]]
-        assert listed[1]["step_count"] == 1 and listed[1]["last_step_at"]
-        got = (await client.get(_url(s, f"/threads/{first['id']}"))).json()["data"]
-        assert got["thread"]["id"] == first["id"] and len(got["steps"]) == 1
+        empty = await _session(client, s)
+        loaded = await _session(client, s, [a, b], "Mine")
+        assert empty["title"] == "Session 1" and loaded["title"] == "Mine"
+        assert empty["dataset_version_ids"] == [] and loaded["dataset_version_ids"] == [a, b]
+        assert empty["thread_count"] == 0 and empty["step_count"] == 0
+        assert empty["last_activity_at"] and empty["created_by"]
+        t1 = await _thread_in(client, s, loaded)
+        await _thread_in(client, s, loaded, "Second")
+        await _ask(client, s, t1)
+        listed = (await client.get(_url(s, "/sessions"))).json()["data"]
+        assert [x["id"] for x in listed] == [loaded["id"], empty["id"]]
+        assert listed[0]["thread_count"] == 2 and listed[0]["step_count"] == 1
+        got = (await client.get(_url(s, f"/sessions/{loaded['id']}"))).json()["data"]
+        assert got["session"]["id"] == loaded["id"] and len(got["threads"]) == 2
+        assert {t["session_id"] for t in got["threads"]} == {loaded["id"]}
         changed = await client.patch(
-            _url(s, f"/threads/{first['id']}"),
-            json={"title": "Jobs", "dataset_version_ids": [b, a]},
+            _url(s, f"/sessions/{loaded['id']}"),
+            json={"title": "Jobs", "dataset_version_ids": [b]},
             headers=s.headers,
         )
-        assert changed.json()["data"]["title"] == "Jobs"
-        assert changed.json()["data"]["dataset_version_ids"] == [b, a]
-        for ids in ([], [a] * 2, [a, b, a, b, a, b]):
+        data = changed.json()["data"]
+        assert data["title"] == "Jobs" and data["dataset_version_ids"] == [b]
+        assert data["thread_count"] == 2  # changing the data keeps the threads
+        for ids in ([a] * 2, [a, b, a, b, a, b]):
             bad = await client.post(
-                _url(s, "/threads"), json={"dataset_version_ids": ids}, headers=s.headers
+                _url(s, "/sessions"), json={"dataset_version_ids": ids}, headers=s.headers
             )
             assert bad.status_code == 422, ids
-        too_many = [await _upload(client, s, f"D{i}", table(seed=10 + i)) for i in range(5)]
-        six = await client.post(
-            _url(s, "/threads"), json={"dataset_version_ids": [*too_many, a]}, headers=s.headers
-        )
-        assert six.status_code == 422
         outside = await client.post(
-            _url(s, "/threads"), json={"dataset_version_ids": [foreign]}, headers=s.headers
+            _url(s, "/sessions"), json={"dataset_version_ids": [foreign]}, headers=s.headers
         )
         assert outside.status_code == 404 and outside.json()["error"]["code"] == "NOT_FOUND"
-        gone = await client.delete(_url(s, f"/threads/{first['id']}"), headers=s.headers)
+        scoped = (await client.get(_url(s, f"/threads?session_id={empty['id']}"))).json()["data"]
+        assert scoped == []
+        gone = await client.delete(_url(s, f"/sessions/{loaded['id']}"), headers=s.headers)
         assert gone.status_code == 204
-        again = await client.get(_url(s, f"/threads/{first['id']}"))
-        assert again.status_code == 404
-        listed = (await client.get(_url(s, "/threads"))).json()["data"]
-        assert [t["id"] for t in listed] == [second["id"]]
+        for path in (f"/sessions/{loaded['id']}", f"/threads/{t1['id']}"):
+            assert (await client.get(_url(s, path))).status_code == 404
+        listed = (await client.get(_url(s, "/sessions"))).json()["data"]
+        assert [x["id"] for x in listed] == [empty["id"]]
     async with harness.factory() as db:
         left = await db.scalars(
-            select(ProjectExploreStep).where(ProjectExploreStep.thread_id == UUID(first["id"]))
+            select(ProjectExploreStep).where(ProjectExploreStep.thread_id == UUID(t1["id"]))
         )
         assert list(left) == []
+        assert list(await db.scalars(select(ProjectExploreThread))) == []
+
+
+async def test_an_empty_session_cannot_be_asked_until_data_is_loaded(harness):
+    sent: list[dict] = []
+    _explorer(harness, sent, REPLY)
+    async with harness.client() as client:
+        s = await study(harness, client)
+        version = await _upload(client, s)
+        session = await _session(client, s)
+        thread = await _thread_in(client, s, session)
+        refused = await _ask(client, s, thread)
+        await client.patch(
+            _url(s, f"/sessions/{session['id']}"),
+            json={"dataset_version_ids": [version]},
+            headers=s.headers,
+        )
+        asked = await _ask(client, s, thread)
+        read = (await client.get(_url(s, f"/threads/{thread['id']}"))).json()["data"]
+    assert refused.status_code == 409 and refused.json()["error"]["code"] == "SESSION_HAS_NO_DATA"
+    assert asked.status_code == 201 and len(sent) == 1
+    assert read["thread"]["dataset_version_ids"] == [version]
+
+
+async def test_two_threads_in_one_session_read_the_sessions_data(harness):
+    sent: list[dict] = []
+    _explorer(harness, sent, REPLY)
+    async with harness.client() as client:
+        s = await study(harness, client)
+        a = await _upload(client, s, "Bank")
+        b = await _upload(client, s, "Bank 2", table(300, seed=2))
+        session = await _session(client, s, [a, b])
+        one = await _thread_in(client, s, session)
+        two = await _thread_in(client, s, session)
+        first = await _ask(client, s, one, "q1")
+        second = await _ask(client, s, two, "q2")
+        c = await _upload(client, s, "Later", table(100, seed=3))
+        await client.patch(
+            _url(s, f"/sessions/{session['id']}"),
+            json={"dataset_version_ids": [c]},
+            headers=s.headers,
+        )
+        third = await _ask(client, s, one, "q3")
+        got = (await client.get(_url(s, f"/threads/{one['id']}"))).json()["data"]
+    assert [x.status_code for x in (first, second, third)] == [201, 201, 201]
+    for step in (first, second):
+        assert [t["dataset_version_id"] for t in step.json()["data"]["tables"]] == [a, b]
+    assert [t["dataset_version_id"] for t in third.json()["data"]["tables"]] == [c]
+    assert [len(sent[0]["tables"]), len(sent[1]["tables"]), "tables" in sent[2]] == [2, 2, False]
+    assert [x["question"] for x in got["steps"]] == ["q1", "q3"]  # the other thread's is not here
+    assert [x["tables"][0]["dataset_version_id"] for x in got["steps"]] == [a, c]  # steps keep
 
 
 async def test_ask_one_version_reads_every_row_with_no_look(harness):

@@ -33,7 +33,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.core.errors import APIError
 from management.datasets.models import Dataset, DatasetVersion
-from management.explore.models import ProjectExploreStep, ProjectExploreThread
+from management.explore.models import (
+    ProjectExploreSession,
+    ProjectExploreStep,
+    ProjectExploreThread,
+)
 from management.infra.file_store import FileStore
 from management.workspace.data import formulator
 from management.workspace.data.jobs import KNOWN, jobs_of, refusal
@@ -203,16 +207,21 @@ def step_item(step: ProjectExploreStep) -> dict[str, Any]:
 
 
 def thread_item(
-    thread: ProjectExploreThread, step_count: int, last_step_at: datetime | None
+    thread: ProjectExploreThread,
+    step_count: int,
+    last_step_at: datetime | None,
+    versions: list[str] | None = None,
 ) -> dict[str, Any]:
     return {
         "id": thread.id,
+        "session_id": thread.session_id,
         "title": thread.title,
         "created_at": thread.created_at,
         "created_by": thread.created_by,
         "step_count": step_count,
         "last_step_at": last_step_at,
-        "dataset_version_ids": [UUID(v) for v in thread.dataset_version_ids],
+        # a copy of the session's data, kept for one release
+        "dataset_version_ids": [UUID(v) for v in (versions or thread.dataset_version_ids)],
     }
 
 
@@ -231,21 +240,38 @@ async def _counts(db: AsyncSession, thread_ids: list[UUID]) -> dict[UUID, tuple[
     return {thread_id: (n, last) for thread_id, n, last in rows}
 
 
-async def threads(db: AsyncSession, project_id: UUID) -> list[dict[str, Any]]:
+async def _thread_items(
+    db: AsyncSession, found: list[ProjectExploreThread]
+) -> list[dict[str, Any]]:
+    counts = await _counts(db, [t.id for t in found])
+    held = {
+        s.id: s.dataset_version_ids
+        for s in await db.scalars(
+            select(ProjectExploreSession).where(
+                ProjectExploreSession.id.in_({t.session_id for t in found})
+            )
+        )
+    }
+    return [thread_item(t, *counts.get(t.id, (0, None)), held.get(t.session_id)) for t in found]
+
+
+async def threads(
+    db: AsyncSession, project_id: UUID, session_id: UUID | None = None
+) -> list[dict[str, Any]]:
+    """The project's threads, newest first; of one session with ``session_id``."""
+    query = select(ProjectExploreThread).where(ProjectExploreThread.project_id == project_id)
+    if session_id is not None:
+        query = query.where(ProjectExploreThread.session_id == session_id)
     found = (
         await db.scalars(
-            select(ProjectExploreThread)
-            .where(ProjectExploreThread.project_id == project_id)
-            .order_by(ProjectExploreThread.created_at.desc(), ProjectExploreThread.id.desc())
+            query.order_by(ProjectExploreThread.created_at.desc(), ProjectExploreThread.id.desc())
         )
     ).all()
-    counts = await _counts(db, [t.id for t in found])
-    return [thread_item(t, *counts.get(t.id, (0, None))) for t in found]
+    return await _thread_items(db, list(found))
 
 
 async def item_of(db: AsyncSession, thread: ProjectExploreThread) -> dict[str, Any]:
-    n, last = (await _counts(db, [thread.id])).get(thread.id, (0, None))
-    return thread_item(thread, n, last)
+    return (await _thread_items(db, [thread]))[0]
 
 
 async def thread_of(db: AsyncSession, project_id: UUID, thread_id: UUID) -> ProjectExploreThread:
@@ -256,15 +282,15 @@ async def thread_of(db: AsyncSession, project_id: UUID, thread_id: UUID) -> Proj
 
 
 async def versions_of(
-    db: AsyncSession, project_id: UUID, ids: list[UUID]
+    db: AsyncSession, project_id: UUID, ids: list[UUID], *, minimum: int = 1
 ) -> list[tuple[DatasetVersion, Dataset]]:
     """The versions of this project in the order given; 404 for one of another project, 422 for a
-    count outside 1..5, a repeat, or a version not stored on the platform."""
-    if not 1 <= len(ids) <= MAX_VERSIONS or len(set(ids)) != len(ids):
+    count outside ``minimum``..5, a repeat, or a version not stored on the platform."""
+    if not minimum <= len(ids) <= MAX_VERSIONS or len(set(ids)) != len(ids):
         raise APIError(
             422,
             "VALIDATION_ERROR",
-            f"Choose between 1 and {MAX_VERSIONS} different dataset versions",
+            f"Choose between {minimum} and {MAX_VERSIONS} different dataset versions",
         )
     found: list[tuple[DatasetVersion, Dataset]] = []
     for version_id in ids:
@@ -280,22 +306,137 @@ async def versions_of(
     return found
 
 
-async def create(
+# ---- sessions -------------------------------------------------------------------------------
+
+
+async def session_of(db: AsyncSession, project_id: UUID, session_id: UUID) -> ProjectExploreSession:
+    session = await db.get(ProjectExploreSession, session_id)
+    if session is None or session.project_id != project_id:
+        raise APIError(404, "NOT_FOUND", "Session was not found")
+    return session
+
+
+async def session_items(
+    db: AsyncSession, found: list[ProjectExploreSession]
+) -> list[dict[str, Any]]:
+    """Each session with its thread and step counts and the time of its last activity."""
+    ids = [s.id for s in found]
+    threads_by: dict[UUID, tuple[int, datetime | None]] = {}
+    steps_by: dict[UUID, tuple[int, datetime | None]] = {}
+    if ids:
+        for sid, n, last in await db.execute(
+            select(
+                ProjectExploreThread.session_id,
+                func.count(ProjectExploreThread.id),
+                func.max(ProjectExploreThread.created_at),
+            )
+            .where(ProjectExploreThread.session_id.in_(ids))
+            .group_by(ProjectExploreThread.session_id)
+        ):
+            threads_by[sid] = (n, last)
+        for sid, n, last in await db.execute(
+            select(
+                ProjectExploreThread.session_id,
+                func.count(ProjectExploreStep.id),
+                func.max(ProjectExploreStep.created_at),
+            )
+            .join(ProjectExploreStep, ProjectExploreStep.thread_id == ProjectExploreThread.id)
+            .where(ProjectExploreThread.session_id.in_(ids))
+            .group_by(ProjectExploreThread.session_id)
+        ):
+            steps_by[sid] = (n, last)
+    out = []
+    for s in found:
+        n_threads, thread_at = threads_by.get(s.id, (0, None))
+        n_steps, step_at = steps_by.get(s.id, (0, None))
+        moments = [m for m in (s.created_at, thread_at, step_at) if m is not None]
+        out.append(
+            {
+                "id": s.id,
+                "title": s.title,
+                "created_at": s.created_at,
+                "created_by": s.created_by,
+                "last_activity_at": max(moments, key=_naive),
+                "dataset_version_ids": [UUID(v) for v in s.dataset_version_ids],
+                "thread_count": n_threads,
+                "step_count": n_steps,
+            }
+        )
+    return out
+
+
+def _naive(moment: datetime) -> datetime:
+    return moment.replace(tzinfo=None)
+
+
+async def sessions(db: AsyncSession, project_id: UUID) -> list[dict[str, Any]]:
+    found = (
+        await db.scalars(
+            select(ProjectExploreSession)
+            .where(ProjectExploreSession.project_id == project_id)
+            .order_by(ProjectExploreSession.created_at.desc(), ProjectExploreSession.id.desc())
+        )
+    ).all()
+    items = await session_items(db, list(found))
+    return sorted(items, key=lambda i: _naive(i["last_activity_at"]), reverse=True)
+
+
+async def create_session(
     db: AsyncSession, project_id: UUID, title: str | None, ids: list[UUID], by: UUID
+) -> ProjectExploreSession:
+    await versions_of(db, project_id, ids, minimum=0)
+    title = (title or "").strip()
+    if not title:
+        have = await db.scalar(
+            select(func.count(ProjectExploreSession.id)).where(
+                ProjectExploreSession.project_id == project_id
+            )
+        )
+        title = f"Session {(have or 0) + 1}"
+    session = ProjectExploreSession(
+        project_id=project_id,
+        title=title,
+        dataset_version_ids=[str(v) for v in ids],
+        created_by=by,
+    )
+    db.add(session)
+    await db.flush()
+    return session
+
+
+async def delete_session(db: AsyncSession, session: ProjectExploreSession) -> None:
+    # explicit, so that it does not rest on the database enforcing the cascade
+    thread_ids = list(
+        await db.scalars(
+            select(ProjectExploreThread.id).where(ProjectExploreThread.session_id == session.id)
+        )
+    )
+    if thread_ids:
+        await db.execute(
+            delete(ProjectExploreStep).where(ProjectExploreStep.thread_id.in_(thread_ids))
+        )
+        await db.execute(
+            delete(ProjectExploreThread).where(ProjectExploreThread.id.in_(thread_ids))
+        )
+    await db.delete(session)
+
+
+async def create(
+    db: AsyncSession, session: ProjectExploreSession, title: str | None, by: UUID
 ) -> ProjectExploreThread:
-    await versions_of(db, project_id, ids)
     title = (title or "").strip()
     if not title:
         have = await db.scalar(
             select(func.count(ProjectExploreThread.id)).where(
-                ProjectExploreThread.project_id == project_id
+                ProjectExploreThread.session_id == session.id
             )
         )
         title = f"Thread {(have or 0) + 1}"
     thread = ProjectExploreThread(
-        project_id=project_id,
+        project_id=session.project_id,
+        session_id=session.id,
         title=title,
-        dataset_version_ids=[str(v) for v in ids],
+        dataset_version_ids=list(session.dataset_version_ids),
         created_by=by,
     )
     db.add(thread)

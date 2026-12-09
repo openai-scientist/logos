@@ -24,16 +24,22 @@ from management.workspace.data import formulator
 router = APIRouter(prefix="/projects/{project_id}/explore", tags=["project explore"])
 
 
+class SessionCreate(BaseModel):
+    title: str | None = Field(default=None, max_length=200)
+    dataset_version_ids: list[UUID] = Field(default_factory=list, max_length=service.MAX_VERSIONS)
+
+
+class SessionUpdate(BaseModel):
+    title: str | None = Field(default=None, min_length=1, max_length=200)
+    dataset_version_ids: list[UUID] | None = Field(default=None, max_length=service.MAX_VERSIONS)
+
+
 class ThreadCreate(BaseModel):
     title: str | None = Field(default=None, max_length=200)
-    dataset_version_ids: list[UUID] = Field(min_length=1, max_length=service.MAX_VERSIONS)
 
 
 class ThreadUpdate(BaseModel):
     title: str | None = Field(default=None, min_length=1, max_length=200)
-    dataset_version_ids: list[UUID] | None = Field(
-        default=None, min_length=1, max_length=service.MAX_VERSIONS
-    )
 
 
 class ThreadAsk(BaseModel):
@@ -66,29 +72,119 @@ async def list_sources(
     return ok(await service.sources(db, request.app.state.file_store, project_id))
 
 
-@router.get("/threads", response_model=ApiResponse[list[dict[str, Any]]])
-async def list_threads(
+@router.get("/sessions", response_model=ApiResponse[list[dict[str, Any]]])
+async def list_sessions(
     project_id: UUID,
     principal: Principal = Depends(require_active_principal),
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[list[dict[str, Any]]]:
+    """The project's analysis sessions, the most recently active first."""
     await _reader(db, principal, project_id)
-    return ok(await service.threads(db, project_id))
+    return ok(await service.sessions(db, project_id))
 
 
-@router.post("/threads", status_code=201, response_model=ApiResponse[dict[str, Any]])
+@router.post("/sessions", status_code=201, response_model=ApiResponse[dict[str, Any]])
+async def create_session(
+    project_id: UUID,
+    body: SessionCreate,
+    principal: Principal = Depends(require_active_csrf),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[dict[str, Any]]:
+    """A session; it may start with no data and load it later (PATCH)."""
+    await _writer(db, principal, project_id)
+    session = await service.create_session(
+        db, project_id, body.title, body.dataset_version_ids, principal.user.id
+    )
+    await db.commit()
+    return ok((await service.session_items(db, [session]))[0])
+
+
+@router.get("/sessions/{session_id}", response_model=ApiResponse[dict[str, Any]])
+async def read_session(
+    project_id: UUID,
+    session_id: UUID,
+    principal: Principal = Depends(require_active_principal),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[dict[str, Any]]:
+    await _reader(db, principal, project_id)
+    session = await service.session_of(db, project_id, session_id)
+    return ok(
+        {
+            "session": (await service.session_items(db, [session]))[0],
+            "threads": await service.threads(db, project_id, session.id),
+        }
+    )
+
+
+@router.patch("/sessions/{session_id}", response_model=ApiResponse[dict[str, Any]])
+async def update_session(
+    project_id: UUID,
+    session_id: UUID,
+    body: SessionUpdate,
+    principal: Principal = Depends(require_active_csrf),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[dict[str, Any]]:
+    """Rename a session or change its data; threads stay, and their steps keep the tables they
+    read."""
+    await _writer(db, principal, project_id)
+    session = await service.session_of(db, project_id, session_id)
+    if body.title is not None:
+        title = body.title.strip()
+        if not title:
+            raise APIError(422, "VALIDATION_ERROR", "A title is required")
+        session.title = title
+    if body.dataset_version_ids is not None:
+        await service.versions_of(db, project_id, body.dataset_version_ids, minimum=0)
+        session.dataset_version_ids = [str(v) for v in body.dataset_version_ids]
+    await db.commit()
+    return ok((await service.session_items(db, [session]))[0])
+
+
+@router.delete("/sessions/{session_id}", status_code=204)
+async def delete_session(
+    project_id: UUID,
+    session_id: UUID,
+    principal: Principal = Depends(require_active_csrf),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> Response:
+    """Remove the session with its threads and steps."""
+    await _writer(db, principal, project_id)
+    session = await service.session_of(db, project_id, session_id)
+    await service.delete_session(db, session)
+    await db.commit()
+    return Response(status_code=204)
+
+
+@router.post(
+    "/sessions/{session_id}/threads",
+    status_code=201,
+    response_model=ApiResponse[dict[str, Any]],
+)
 async def create_thread(
     project_id: UUID,
+    session_id: UUID,
     body: ThreadCreate,
     principal: Principal = Depends(require_active_csrf),
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[dict[str, Any]]:
+    """A new thread in the session; its title defaults to ``Thread N``."""
     await _writer(db, principal, project_id)
-    thread = await service.create(
-        db, project_id, body.title, body.dataset_version_ids, principal.user.id
-    )
+    session = await service.session_of(db, project_id, session_id)
+    thread = await service.create(db, session, body.title, principal.user.id)
     await db.commit()
     return ok(await service.item_of(db, thread))
+
+
+@router.get("/threads", response_model=ApiResponse[list[dict[str, Any]]])
+async def list_threads(
+    project_id: UUID,
+    session_id: UUID | None = None,
+    principal: Principal = Depends(require_active_principal),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[list[dict[str, Any]]]:
+    """The threads of the project, or of one session with ``session_id``."""
+    await _reader(db, principal, project_id)
+    return ok(await service.threads(db, project_id, session_id))
 
 
 @router.get("/threads/{thread_id}", response_model=ApiResponse[dict[str, Any]])
@@ -116,8 +212,7 @@ async def update_thread(
     principal: Principal = Depends(require_active_csrf),
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[dict[str, Any]]:
-    """Rename a thread, or change the versions its next questions read (its steps keep the tables
-    they read)."""
+    """Rename a thread; the data its questions read is the session's."""
     await _writer(db, principal, project_id)
     thread = await service.thread_of(db, project_id, thread_id)
     if body.title is not None:
@@ -125,9 +220,6 @@ async def update_thread(
         if not title:
             raise APIError(422, "VALIDATION_ERROR", "A title is required")
         thread.title = title
-    if body.dataset_version_ids is not None:
-        await service.versions_of(db, project_id, body.dataset_version_ids)
-        thread.dataset_version_ids = [str(v) for v in body.dataset_version_ids]
     await db.commit()
     return ok(await service.item_of(db, thread))
 
@@ -167,8 +259,13 @@ async def ask_in_thread(
     parent = None
     if body.parent_step_id is not None:
         parent = await service.parent_of(db, thread, body.parent_step_id)
+    session = await service.session_of(db, project_id, thread.session_id)
+    if not session.dataset_version_ids:
+        raise APIError(
+            409, "SESSION_HAS_NO_DATA", "Load a dataset version into this session before asking."
+        )
     versions = await service.versions_of(
-        db, project_id, [UUID(v) for v in thread.dataset_version_ids]
+        db, project_id, [UUID(v) for v in session.dataset_version_ids]
     )
     await db.commit()
     if not request.app.state.settings.explorer_url:
