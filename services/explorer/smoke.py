@@ -15,7 +15,9 @@ os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
 
 LEASE = "fake-lease-not-a-real-key"
 LOG: list[dict] = []
-EXPLANATION = "Group b has the higher mean (4.0); group a the lower (1.5)."
+# what the fake model says (a blank line, doubled spaces) and what the service keeps of it
+EXPLANATION_RAW = "Group b has the higher mean (4.0).\n\n-  Group a: 1.5\n- Group b: 4.0\n"
+EXPLANATION = "Group b has the higher mean (4.0).\n- Group a: 1.5\n- Group b: 4.0"
 CODE = """```json
 {"input_tables": ["t"], "detailed_instruction": "mean v by g", "display_instruction": "mean **v** by **g**",
  "output_fields": ["g", "mean_v"], "chart": {"chart_type": "Bar Chart", "encodings": {"x": "g", "y": "mean_v"}, "config": {}},
@@ -62,6 +64,7 @@ class Gateway(BaseHTTPRequestHandler):
                 "followup": followup,
                 "explain": explain,
                 "explain_user": last if explain else "",
+                "explain_system": body["messages"][0]["content"] if explain else "",
                 "messages": len(body["messages"]),
             }
         )
@@ -76,7 +79,7 @@ class Gateway(BaseHTTPRequestHandler):
                     "finish_reason": "stop",
                     "message": {
                         "role": "assistant",
-                        "content": EXPLANATION
+                        "content": EXPLANATION_RAW
                         if explain
                         else (CODE_FOLLOWUP if followup else CODE_TWO if USE_TWO else CODE),
                     },
@@ -196,6 +199,10 @@ def main() -> int:
         and multi.get("status") == "ok"
         and {r["g"]: r["mean_v"] for r in multi.get("rows", [])} == rows
         and not saw_source
+        and all(
+            "Markdown" in e["explain_system"] and "ONE lead sentence" in e["explain_system"]
+            for e in explained
+        )
         and not leftover
     )
     print("SMOKE", "PASS" if ok else "FAIL")

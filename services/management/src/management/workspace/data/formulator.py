@@ -128,6 +128,18 @@ def passes_through(read: Table, row_count: Any, columns: list[Any]) -> bool:
     return bool(columns) and all(str(c) in read.columns for c in columns)
 
 
+def tidy(text: str, limit: int) -> str:
+    """The text with each line's spaces collapsed and blank lines dropped, cut to ``limit``
+    characters at a line (bullet) boundary; a first line longer than that is cut as it is."""
+    lines = [" ".join(line.split()) for line in text.splitlines()]
+    kept: list[str] = []
+    for line in (x for x in lines if x):
+        if len("\n".join([*kept, line])) > limit:
+            break
+        kept.append(line)
+    return "\n".join(kept) if kept else (lines and next((x for x in lines if x), ""))[:limit]
+
+
 async def ask(
     app_state,
     model: Model,
@@ -208,7 +220,7 @@ async def ask(
         # the explorer reads the result rows aloud: never for rows that are held back
         text = answer.get("explanation")
         if isinstance(text, str):
-            explanation = " ".join(text.split())[:EXPLANATION_CHARS] or None
+            explanation = tidy(text, EXPLANATION_CHARS) or None
     return {
         "status": "ok",
         "question": question,

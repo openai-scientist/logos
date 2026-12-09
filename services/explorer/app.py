@@ -85,8 +85,13 @@ def _frame(table: list[dict[str, Any]] | str) -> pd.DataFrame:
 EXPLAIN_SYSTEM = (
     "You explain the result of a data question to a non-technical reader. You are given the "
     "question, the refined goal, the result's columns and its first rows (not the source data). "
-    "Write 1 or 2 short factual sentences in the same language as the question. Take every number "
-    "from the rows shown; do not guess causes, do not mention code, do not use markdown. "
+    "Answer in Markdown, in the same language as the question, in this shape: ONE lead sentence "
+    "(at most 25 words) that states the main finding, then, only when they add something, at "
+    "most 4 short bullets, each on its own line starting with '- ', with the facts that support "
+    "it. Never list every row: pick the few that matter (the top, the bottom, a notable gap). "
+    "Round the numbers: percentages to 1 decimal, other decimals to 2 significant decimals, "
+    "thousands separators on large numbers. Take every number from the rows shown; do not guess "
+    "causes, do not mention code, no headings, no tables, no bold. "
     "If the rows shown are only part of the result, say nothing about the rest."
 )
 
@@ -99,6 +104,18 @@ def _passes_through(source: pd.DataFrame, row_count: int, columns: list[str]) ->
         and bool(columns)
         and all(str(c) in {str(x) for x in source.columns} for c in columns)
     )
+
+
+def _tidy(text: str, limit: int) -> str:
+    """The text with each line's spaces collapsed and blank lines dropped, cut to ``limit``
+    characters at a line (bullet) boundary; a first line longer than that is cut as it is."""
+    lines = [" ".join(line.split()) for line in text.splitlines()]
+    kept: list[str] = []
+    for line in (x for x in lines if x):
+        if len("\n".join([*kept, line])) > limit:
+            break
+        kept.append(line)
+    return "\n".join(kept) if kept else (lines and next((x for x in lines if x), ""))[:limit]
 
 
 def _explain(
@@ -128,10 +145,10 @@ def _explain(
     except Exception as exc:  # noqa: BLE001 - the explanation is optional; the answer stands without it
         log.warning("explanation failed: %s", type(exc).__name__)
         return None
-    text = " ".join(str(text or "").split())
+    text = str(text or "")
     if req.lease:
         text = text.replace(req.lease, "")
-    return text[:EXPLAIN_MAX_CHARS] or None
+    return _tidy(text, EXPLAIN_MAX_CHARS) or None
 
 
 def _error(message: str) -> dict[str, Any]:

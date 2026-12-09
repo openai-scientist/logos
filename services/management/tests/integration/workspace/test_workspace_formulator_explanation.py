@@ -74,3 +74,16 @@ async def test_rows_held_back_have_no_explanation(harness):
     for data in (asked.json()["data"], step.json()["data"], listed.json()["data"]["steps"][0]):
         assert data["rows_hidden"] is True and data["explanation"] is None
     assert "raw rows" not in listed.text
+
+
+async def test_a_markdown_explanation_keeps_its_bullets_and_is_cut_at_a_bullet(harness):
+    lead = "Students have the highest rate, 28.7%."
+    bullets = [f"- Group {i}: {'x' * 150}" for i in range(6)]
+    text = "\n\n".join([lead, *bullets])
+    _explorer(harness, [], {**ANSWER, "explanation": text})
+    async with harness.client() as client:
+        s, _ws, base, _ = await _loaded(harness, client)
+        asked = await client.post(f"{base}/ask", json={"question": "q?"}, headers=s.headers)
+    got = asked.json()["data"]["explanation"]
+    assert got.startswith(lead + "\n- Group 0") and len(got) <= 600
+    assert got.endswith("x" * 150) and "\n\n" not in got and got.count("\n- ") == 3
