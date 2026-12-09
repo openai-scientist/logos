@@ -65,6 +65,12 @@ from logos_dataset.steps import apply_recipe
 from logos_dataset.suite import strengths
 
 HANDOFF_VERSION = "1.3"  # 1.1: candidate_questions; 1.2: readiness.scoped; 1.3: limitations
+#: The images a mining run is recorded under: the data core's methods and the harness of the
+#: agent's own mining code, under the module names they had before and after the move to
+#: ``logos_dataset`` (older Study Records keep the old ones).
+MINING_IMAGES = frozenset(
+    {"logos_data", "logos_data.mining.harness", "logos_dataset", "logos_dataset.mining.harness"}
+)
 SCHEMA_ID = f"https://logos.local/schemas/data-handoff/{HANDOFF_VERSION}.json"
 AFTER_OUTCOME = "known only after the outcome"
 #: Why another column declared an outcome is handed on as a forbidden predictor.
@@ -1034,7 +1040,7 @@ def _rows(
     outcome_looks = [k for k in record.items(Look) if k.check.startswith("eda_")]  # type: ignore[attr-defined]
     patterns = list(record.items(Pattern))
     runs = {r.id: r for r in record.items(Run)}
-    mined = [r for r in runs.values() if str(getattr(r, "image", "")).startswith("logos_data")]
+    mined = [r for r in runs.values() if str(getattr(r, "image", "")) in MINING_IMAGES]
     views_made = [v for v in record.items(PurposeView) if v.clean_version in clean_ids]  # type: ignore[attr-defined]
     given = answers(cleaning)
     open_questions = [q for q in timing_questions(cleaning) if q["answer"] is None]

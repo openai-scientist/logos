@@ -419,14 +419,16 @@ LIBRARIES = (
     "openpyxl",
     "xlrd",
     "logos-data",
+    "logos-dataset",
 )
 
 
 def environment() -> dict[str, str]:
-    """The build (the data core's version), the Python version and each library's version."""
+    """The build (the version of the Dataset core that reads and types the file), the Python
+    version and each library's version."""
     names = LIBRARIES
     try:
-        build = metadata.version("logos-data")
+        build = metadata.version("logos-dataset")
     except metadata.PackageNotFoundError:
         build = "absent"
     found = {"build": build, "python": platform.python_version()}

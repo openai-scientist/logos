@@ -4,7 +4,7 @@ the published table.
 The notebook is written from the facts the study record holds when it is exported (``Study``); it
 keeps no truth of its own and no row of data. Its code calls the same functions that built the
 table (``build_intake``, ``apply_step``), so there is no second implementation that could drift:
-it needs the ``logos-data`` package. The ``.ipynb`` is plain nbformat 4 JSON (``nbformat`` is not
+it needs the ``logos-dataset`` package. The ``.ipynb`` is plain nbformat 4 JSON (``nbformat`` is not
 a dependency of the project)."""
 
 from __future__ import annotations
@@ -249,7 +249,7 @@ def _cells(study: Study) -> list[tuple[str, str]]:
         (
             "markdown",
             f"# {study.title}\n\nPut the raw file `{o.file_name}` beside this notebook and install "
-            "the `logos-data` package, then run every cell.",
+            "the `logos-dataset` package, then run every cell.",
         ),
         ("markdown", _origin_text(study)),
         ("markdown", f"## What one row is\n\n{row}"),
