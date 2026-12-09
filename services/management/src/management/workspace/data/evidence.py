@@ -38,7 +38,7 @@ from management.workspace.record import study_reads
 #: What the critic's check of an answer says of it, by the record of the check.
 CHECKED = {
     ANSWER_CHECKING: "checking",
-    ANSWER_CHECKED: "verified",
+    ANSWER_CHECKED: "not_contradicted",  # a critic's silence is not a proof
     ANSWER_CONTRADICTION: "contradicted",
     ANSWER_CHECK_FAILED: "unchecked",
     ANSWER_UNCHECKED: "unchecked",
@@ -84,7 +84,10 @@ def objects(record: WorkspaceRecord) -> dict[str, Any]:
     for w in (i for i in items if isinstance(i, NumberWarning)):
         warned.setdefault(w.about, []).extend(w.numbers)
     entries: list[Entry] = []
-    for f in current([i for i in items if isinstance(i, Finding)]):
+    findings = current([i for i in items if isinstance(i, Finding)])
+    for f in findings:
+        if f.kind == "skipped":
+            continue  # a check that did not run claims nothing: it is a limitation
         where, stale = version(f)
         backed = any(isinstance(by_id.get(b), Evidence | Run) for b in f.based_on)
         verification = (
@@ -140,7 +143,13 @@ def objects(record: WorkspaceRecord) -> dict[str, Any]:
         {"id": x.id, "kind": x.kind, "text": x.text, "columns": x.columns}
         for x in items
         if isinstance(x, Limitation)
-    ]
+    ] + [
+        {"id": f.id, "kind": "check_skipped", "text": f"Kiểm tra {f.check} không chạy"
+         + (f": {f.reason}" if f.reason else (f" ({f.counts})" if f.counts else "")) + ".",
+         "columns": f.columns}
+        for f in findings
+        if f.kind == "skipped"
+    ]  # fmt: skip
     return {
         "current_version": None if latest is None else latest.id,
         "entries": entries,

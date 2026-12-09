@@ -44,6 +44,8 @@ def test_each_claim_says_its_type_its_check_and_whether_it_rests_on_old_data():
                        output={"mean": 1.5}, output_sha256="o", sequence=0,
                        based_on=[new.id]))  # fmt: skip
     r.append(NumberWarning(about=library.id, numbers=["7"], based_on=[library.id]))
+    r.append(Finding(check="little_mcar", check_version="1", kind="skipped", columns=["age"],
+                     reason="too few rows", based_on=[new.id]))  # fmt: skip
 
     made = objects(r)
     assert made["current_version"] == new.id
@@ -64,6 +66,9 @@ def test_each_claim_says_its_type_its_check_and_whether_it_rests_on_old_data():
     (ran,) = [e for e in made["entries"] if e.id == run.id]
     assert (ran.type, ran.method, ran.verification) == ("calculation", "python a.py", "verified")
 
+    assert not any(e.source.get("check") == "little_mcar" for e in made["entries"])
+    (skipped,) = [x for x in made["limitations"] if x["kind"] == "check_skipped"]
+    assert "little_mcar" in skipped["text"] and "too few rows" in skipped["text"]
     shown = registry(made, [], [], type="fact", verification=None, stale=False)
     assert shown["counts"]["stale"] == 1 and shown["counts"]["total"] == 6
     assert [e["source"]["check"] for e in shown["entries"]] == ["missing_values", "bare_claim"]

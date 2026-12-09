@@ -13,9 +13,11 @@ An entry's ``type`` says what kind of thing is claimed and so what must back it:
 - ``value``: a goal or a value the researcher decided; nobody checks it, it is theirs.
 
 ``verification``: ``verified`` (code confirmed it, or a quote was found word for word),
-``checking`` (an independent check is under way), ``unchecked`` (nothing independent confirmed
-it), ``contradicted`` (a check found it at odds with the evidence), ``decided`` (the researcher's
-own decision). ``stale``: it rests on a data version that is no longer the current one."""
+``not_contradicted`` (an independent critic found nothing against it: that is not a proof, two
+models can agree and both be wrong), ``checking`` (an independent check is under way),
+``unchecked`` (nothing independent confirmed it), ``contradicted`` (a check found it at odds
+with the evidence), ``decided`` (the researcher's own decision). ``stale``: it rests on a data
+version that is no longer the current one."""
 
 from __future__ import annotations
 
@@ -25,7 +27,9 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field
 
 Type = Literal["fact", "calculation", "literature", "method", "inference", "value"]
-Verification = Literal["verified", "checking", "unchecked", "contradicted", "decided"]
+Verification = Literal[
+    "verified", "not_contradicted", "checking", "unchecked", "contradicted", "decided"
+]
 TYPES: tuple[str, ...] = Type.__args__  # type: ignore[attr-defined]
 VERIFICATIONS: tuple[str, ...] = Verification.__args__  # type: ignore[attr-defined]
 

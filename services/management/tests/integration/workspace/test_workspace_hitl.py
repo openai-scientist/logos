@@ -231,15 +231,18 @@ async def test_an_answer_the_documents_contradict_is_reported_with_evidence_neve
         assert decided["answer"] == "yes"  # the researcher's answer stays as it was
 
         # the next turn's instructions carry the contradiction and its evidence, read by code
-        again = ask("Is the call's length written down before or after the call?",
-                    ["after the call", "before the call"], follows_check=found["check_id"])
+        again = ask(
+            "Is the call's length written down before or after the call?",
+            ["after the call", "before the call"],
+            follows_check=found["check_id"],
+        )
         models["assistant"] = w.s.model = ScriptedModel([
             [function_call("ask_researcher", again, call_id="q2")],
             [assistant_message("Thank you; the length is known only after the call.")],
         ])  # fmt: skip
         await turn(harness, client, w.s, w.ws["id"], w.session["id"])
         told = w.s.model.calls[0].system_instructions
-        assert "contradiction on \"Is the call's length known before the call?\"" in told
+        assert 'contradiction on "Is the call\'s length known before the call?"' in told
         assert "The duration is not known before" in told and found["check_id"] in told
         await _decide(client, w, "q2", response="choose", answer="after the call")
         await settle(harness)
@@ -254,7 +257,8 @@ async def test_an_answer_the_documents_contradict_is_reported_with_evidence_neve
                    if e["source"]["kind"] == "researcher"}  # fmt: skip
         assert answers["Is the call's length known before the call?"]["verification"] == (
             "contradicted")  # fmt: skip
-        assert answers[again["question"]]["verification"] == "verified"
+        # the critic found nothing against it: not a proof, so not "verified"
+        assert answers[again["question"]]["verification"] == "not_contradicted"
 
 
 async def test_a_check_that_fails_leaves_the_answer_standing_and_says_it_was_not_checked(

@@ -280,7 +280,9 @@ async def read_evidence(
     request: Request,
     type: Literal["fact", "calculation", "literature", "method", "inference", "value"]
     | None = None,
-    verification: Literal["verified", "checking", "unchecked", "contradicted", "decided"]
+    verification: Literal[
+        "verified", "not_contradicted", "checking", "unchecked", "contradicted", "decided"
+    ]
     | None = None,
     stale: bool | None = None,
     principal: Principal = Depends(require_active_principal),
