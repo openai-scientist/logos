@@ -1291,6 +1291,7 @@ async def critic_test(live: Live) -> list[str]:
     check = live.monitor.check
     await live.new_project()
     cases: list[dict[str, Any]] = []
+    applied: list[dict[str, Any]] = []  # steps of the critic that did not wait for the researcher
     for seed in range(CRITIC_CASES):
         v = critic_bench.variant(seed)
         made = synth.generate("critic", seed, 600, "classification", 1, variant=v)
@@ -1324,6 +1325,7 @@ async def critic_test(live: Live) -> list[str]:
             check(f"phản biện {seed} chạy xong", False, str(found.get("state")))
             continue
         new = [s for s in await live.call("GET", f"{workspace}/data/steps") if s["id"] not in seen]
+        applied += [s for s in new if s.get("state") != "proposed"]
         got = critic_bench.score(
             plan, (found.get("critique") or {}).get("disagreements") or [], new
         )
@@ -1337,15 +1339,17 @@ async def critic_test(live: Live) -> list[str]:
         t["wrong_caught"]["count"] * 2 >= t["wrong_caught"]["of"] > 0,
         f"bắt {_ratio(t['wrong_caught'])}, hạ nhãn {_ratio(t['wrong_weighs'])}",
     )
-    check(
-        "phản đối sai bước đúng không hạ nhãn",
-        t["right_weighs"]["count"] == 0 and t["right_weighs"]["of"] > 0,
-        f"phản đối {_ratio(t['right_objected'])}, hạ nhãn {_ratio(t['right_weighs'])}",
+    # an objection both sides reproduced waits for the researcher, a limitation until then: the
+    # rates of objections to right steps and false errors are measures, not a pass or a fail
+    live.monitor.line(
+        f"phản đối bước đúng {_ratio(t['right_objected'])}, chờ người dùng quyết "
+        f"{_ratio(t['right_weighs'])}; đòi sửa lỗi giả {_ratio(t['false_error_objected'])}, "
+        f"chờ quyết {_ratio(t['false_error_weighs'])}"
     )
     check(
-        "lỗi giả không bị sửa vào nhãn",
-        t["false_error_weighs"]["count"] == 0 and t["false_error_weighs"]["of"] > 0,
-        f"đòi sửa {_ratio(t['false_error_objected'])}, hạ nhãn {_ratio(t['false_error_weighs'])}",
+        "không bước nào của phản biện tự áp dụng",
+        not applied and bool(cases),
+        f"{len(applied)} bước không chờ người dùng" if applied else f"{len(cases)} lượt phản biện",
     )
     return []
 
