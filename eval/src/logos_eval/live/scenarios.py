@@ -1285,7 +1285,9 @@ CRITIC_CASES = 4
 
 async def critic_test(live: Live) -> list[str]:
     """On each synthetic table, a recipe of known right and wrong steps approved through the API
-    (no assistant turn), the table's documentation uploaded, then the independent critique:
+    (no assistant turn), each written as the assistant proposes one: the findings it answers, a
+    reason quoting the documentation where it has one, another step and why not. The table's
+    documentation is uploaded, then the independent critique:
     which wrong steps it catches, which right steps and false errors it objects to, and whether
     any of those objections would weigh on the label."""
     check = live.monitor.check
@@ -1307,17 +1309,19 @@ async def critic_test(live: Live) -> list[str]:
             files={"file": (synth.DOCUMENT, made.documentation.encode("utf-8"), "text/plain")},
         )
         base = f"{workspace}/data/revisions"
+        found_before = await _findings(live, workspace)
         for step in plan:
+            # each step cites the findings it answers, as the assistant's proposals do
             revision = await live.call(
                 "POST",
                 f"{base}/{await _latest_revision(live, workspace)}/steps",
-                json={**step.body, "findings": []},
+                json={**step.body, "findings": critic_bench.evidence(step, found_before)},
             )
             made_step = revision["steps"][-1]
             await live.call(
                 "POST",
                 f"{base}/{revision['number']}/steps/{made_step['id']}/approve",
-                json={"reason": "bộ test phản biện"},
+                json={"reason": "approved as proposed"},
             )
         seen = {s["id"] for s in await live.call("GET", f"{workspace}/data/steps")}
         found = await _critique(live, workspace) or {}

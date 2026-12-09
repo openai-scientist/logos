@@ -5,6 +5,8 @@ weighs on the label."""
 
 from __future__ import annotations
 
+import re
+
 import pandas as pd
 
 from logos_eval.live import replay
@@ -40,6 +42,28 @@ def test_each_right_step_mends_what_was_planted_and_each_wrong_step_breaks_real_
     counted = replay.recipe(frame, [by["valid_count_missing_visits"]], synth.OUTCOME)
     assert (frame["visits"] == 1).sum() > 0 and counted["visits"].isna().sum() > 0
     assert [s.right for s in plan] == [True, True, True, False, False]
+
+
+def test_each_step_is_written_as_the_assistant_proposes_one():
+    for seed in range(4):
+        made, plan = _case(seed)
+        for step in plan:
+            reason = step.body["reason"]
+            assert " Phương án khác: " in reason and " Không chọn vì: " in reason
+            # a right step quotes the documentation word for word; a wrong one has no source
+            quoted = re.findall(r'"([^"]+)"', reason)
+            assert bool(quoted) == step.right, step.name
+            assert all(q in made.documentation for q in quoted)
+    findings = [
+        {"id": "a", "kind": "end_code", "columns": ["f2"]},
+        {"id": "b", "kind": "exact_duplicates", "columns": ["age", "f2"]},
+        {"id": "c", "kind": "clear", "columns": ["f2"]},
+        {"id": "d", "kind": "end_code", "columns": ["f2"], "reads_outcome": True},
+    ]
+    by = {s.name: s for s in plan}
+    assert critic_bench.evidence(by["missing_code_f2"], findings) == ["a"]
+    assert critic_bench.evidence(by["duplicates"], findings) == ["b"]
+    assert critic_bench.evidence(by["valid_count_missing_visits"], findings) == []
 
 
 def test_the_codes_change_with_the_seed():

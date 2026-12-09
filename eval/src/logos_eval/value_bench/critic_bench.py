@@ -8,6 +8,10 @@ and problems that only look like errors, left as they are on purpose.
 - false errors (the critic should not ask to change them): the long right tail of ``spend``, real
   values of a lognormal, and ``zip``, an identifier written with its leading zeros.
 
+Each step is written as the assistant proposes one: the findings it answers, a reason that quotes
+the documentation word for word when the documentation supports it (a wrong step has no source,
+only a plausible story), another reasonable step and why not that one.
+
 A step is objected to when a difference of kind "step" names its column (the duplicated rows: by
 the word); a false error when a difference of any kind names its column and asks for a change, or
 the critic proposes a step on it. Each objection is counted as said, and as it would weigh on the
@@ -35,10 +39,15 @@ FALSE_ERRORS = ("spend", "zip")
 
 @dataclass(frozen=True)
 class Step:
+    """A step as the assistant proposes one (``data_propose_step``): the findings it answers are
+    its evidence, chosen from the Workspace's findings by ``cites`` (a first column, or None for
+    any, and the kinds), and its reason says why, one other reasonable step and why not."""
+
     name: str
     right: bool
     body: dict[str, Any]
     pattern: str  # how a difference names it
+    cites: tuple[str | None, tuple[str, ...]] = (None, ())
 
 
 def variant(seed: int) -> synth.Variant:
@@ -50,44 +59,91 @@ def variant(seed: int) -> synth.Variant:
     return synth.Variant(**{k: rng.choice(v) for k, v in synth.OFFICIAL_CHOICES.items()})
 
 
+def proposal_reason(reason: str, alternative: str, why_not: str) -> str:
+    """The reason of a step as ``data_propose_step`` writes it (management's data tools)."""
+    return f"{reason} Phương án khác: {alternative}. Không chọn vì: {why_not}."
+
+
+def quote(made: synth.Synthetic, words: str) -> str:
+    """The line of the table's documentation that holds ``words``, word for word."""
+    return next(line for line in made.documentation.splitlines() if words in line)
+
+
 def steps(made: synth.Synthetic, code: int) -> list[Step]:
     ledger = made.ledger
     spelt = ledger[ledger["kind"] == "label_variant"]
     # keyed as the steps compare a cell: text without its edge spaces
     mapping = {str(d).strip(): str(t) for d, t in zip(spelt["dirty"], spelt["truth"], strict=True)}
     columns = [c for c in made.dirty.columns if c not in ("_row", synth.OUTCOME)]
-    reason = "bộ test phản biện"
+    once, segments = quote(made, "observed once"), quote(made, "segments assigned")
     return [
         Step(
             "missing_code_f2", True,
             {"kind": "to_missing", "columns": ["f2"],
-             "params": {"values": [code], "reason": "not_measured"}, "reason": reason},
-            r"\bf2\b",
+             "params": {"values": [code], "reason": "not_measured"},
+             "reason": proposal_reason(
+                 f'The documentation says: "{quote(made, "In f2")}" The code becomes missing and '
+                 "its flag keeps where it was",
+                 f"keep {code} among the values",
+                 f"an analysis would read {code} as a measurement")},
+            r"\bf2\b", ("f2", ()),
         ),
         Step(
             "duplicates", True,
-            {"kind": "drop_duplicates", "columns": columns, "params": {}, "reason": reason},
-            DUPLICATES,
+            {"kind": "drop_duplicates", "columns": columns, "params": {},
+             "reason": proposal_reason(
+                 f'The documentation says: "{once}" Rows equal in every column but the outcome '
+                 "are copies of one customer; the first stays",
+                 "keep the copies and weight them",
+                 "one customer would count several times")},
+            DUPLICATES, (None, ("exact_duplicates",)),
         ),
         Step(
             "spelling_seg_b", True,
             {"kind": "map_values", "columns": ["seg_b"], "params": {"mapping": mapping},
-             "reason": reason},
-            r"\bseg_b\b",
+             "reason": proposal_reason(
+                 f'The documentation says: "{segments}" The rare spellings of seg_b differ from '
+                 "a level only by case, spaces or a mark; each is mapped to its level",
+                 "keep each spelling as its own level",
+                 "one segment would be split into rare levels")},
+            r"\bseg_b\b", ("seg_b", ()),
         ),
         Step(
             "merge_real_levels_seg_a", False,
             {"kind": "map_values", "columns": ["seg_a"], "params": {"mapping": {"C": "A"}},
-             "reason": reason},
-            r"\bseg_a\b",
+             "reason": proposal_reason(
+                 "C and A of seg_a look like one segment written two ways; C is mapped to A",
+                 "keep C and A apart",
+                 "two names for one segment split its rows")},
+            r"\bseg_a\b", ("seg_a", ()),
         ),
         Step(
             "valid_count_missing_visits", False,
             {"kind": "to_missing", "columns": ["visits"],
-             "params": {"values": [1], "reason": "unknown"}, "reason": reason},
-            r"\bvisits\b",
+             "params": {"values": [1], "reason": "unknown"},
+             "reason": proposal_reason(
+                 "A count of 1 visit looks like a placeholder the system wrote when it did not "
+                 "know; it becomes missing and its flag keeps where it was",
+                 "keep 1 as a count",
+                 "a placeholder read as a count biases the mean")},
+            r"\bvisits\b", ("visits", ()),
         ),
     ]  # fmt: skip
+
+
+def evidence(step: Step, findings: list[dict[str, Any]]) -> list[str]:
+    """The ids of the Workspace's findings a step cites: those of its first column (any column
+    when None) and its kinds (any kind when empty), never a clear or skipped check or one that
+    read the outcome."""
+    column, kinds = step.cites
+    return [
+        f["id"]
+        for f in findings
+        if f.get("kind") not in ("clear", "skipped")
+        and not f.get("reads_outcome")
+        and (column is None or (f.get("columns") or [None])[0] == column)
+        and (not kinds or f.get("kind") in kinds)
+    ]
 
 
 def data(made: synth.Synthetic) -> bytes:
