@@ -21,7 +21,7 @@ from urllib.parse import urlsplit
 import httpx
 
 from logos_eval.s1 import tables
-from logos_eval.s1.api import COOKIE, Platform
+from logos_eval.s1.api import COOKIE, Platform, request_text
 from logos_eval.s1.key import CACHE as S1_CACHE
 from logos_eval.s1.key import BenchError, dataset_paths
 from logos_eval.s1.key import load_answers as s1_answers
@@ -61,9 +61,45 @@ def table_path(dataset: str, raw: Path = S1_CACHE / "raw") -> tuple[str, Path]:
     raise BenchError(f"{dataset}: no file {TABLE[dataset]} in the S1 key")
 
 
-async def _open(platform: Platform, case: dict[str, Any]) -> tuple[str, str]:
+async def _job(platform: Platform, data_ws: str, job: dict[str, Any]) -> None:
+    while job["status"] == "queued" or job["status"] == "running":
+        await asyncio.sleep(1)
+        job = await platform.get(f"{data_ws}/data/jobs/{job['id']}")
+    if job["status"] != "finished":
+        raise RuntimeError(f"the data job failed: {job.get('error')}")
+
+
+async def _data_stage(
+    platform: Platform, data_ws: str, case: dict[str, Any], file: str, path: Path
+) -> list[str]:
+    """The data stage as a researcher goes through it before asking for the question stage:
+    one turn of the data agent on the table and its documentation, the roles it proposed
+    confirmed (the researcher takes the agent's proposal: no column of the key is read), the
+    exploration run again on the confirmed roles; returns the patterns with an open question,
+    which the form carries over as draft questions."""
+    name, document = tables.document(path) or ("none", "")
+    text = request_text([file], file, name, document, (case["topic"], case["design"]))
+    opened = await platform.post(f"{data_ws}/sessions", json={"mode": "auto"})
+    seconds = float(os.environ.get("BENCH_TURN_TIMEOUT", "1800"))
+    async with asyncio.timeout(seconds):
+        await platform.turn(data_ws, f"{data_ws}/sessions/{opened['id']}", case["dataset"], text)
+    columns = (await platform.get(f"{data_ws}/data/dictionary"))["columns"]
+    for column in columns:
+        if not column.get("confirmed_by") and column.get("role"):
+            await platform.post(f"{data_ws}/data/dictionary/{column['column']}/confirm",
+                                json={"role": column["role"]})  # fmt: skip
+    await _job(platform, data_ws, await platform.post(f"{data_ws}/data/eda"))
+    patterns = await platform.get(f"{data_ws}/data/patterns")
+    return [p["id"] for p in patterns if p.get("question")]
+
+
+async def _open(
+    platform: Platform, case: dict[str, Any], data_turn: bool = False
+) -> tuple[str, str]:
     """A project with the case's table checked by the data stage, and a question Workspace:
-    (the Workspace's path, its question API's path)."""
+    (the Workspace's path, its question API's path). ``data_turn``: the data stage's agent
+    runs first and the researcher confirms its roles, as on the platform; the control arm,
+    which calls no model, opens from the checks alone."""
     await platform.sign_in()
     name = f"bench s2 {case['project']} {uuid.uuid4().hex[:8]}"
     project = (await platform.post("/projects", json={"name": name}))["id"]
@@ -75,11 +111,13 @@ async def _open(platform: Platform, case: dict[str, Any]) -> tuple[str, str]:
     version = await platform.intake(project, file, path)
     data = await platform.post(base, json={"kind": "data", "name": file})
     data_ws = f"{base}/{data['id']}"
-    await platform.post(f"{data_ws}/data/open", json={"version_id": version, "purpose": "explore"})
+    purpose = "predict_or_test" if data_turn else "explore"
+    await platform.post(f"{data_ws}/data/open", json={"version_id": version, "purpose": purpose})
     await platform.checks(data_ws, version)
+    candidates = await _data_stage(platform, data_ws, case, file, path) if data_turn else []
     # the question stage opens only from a handoff form a manager approved and its sender
     # accepted: the bench's user owns the project, so it sends, approves and accepts
-    form = {"purpose": {"use": case["topic"]}, "candidates": [], "ethics": {}}
+    form = {"purpose": {"use": case["topic"]}, "candidates": candidates, "ethics": {}}
     sent = await platform.post(f"/projects/{project}/handoffs", json=form)
     handoff = f"/projects/{project}/handoffs/{sent['id']}"
     await platform.post(f"{handoff}/decision", json={"decision": "approve"})
@@ -194,7 +232,7 @@ def researcher(case: dict[str, Any]):
 
 
 async def _logos_run(platform: Platform, case: dict[str, Any]) -> dict[str, Any]:
-    workspace, q = await _open(platform, case)
+    workspace, q = await _open(platform, case, data_turn=True)
     if case.get("words_only"):
         first = REQUEST_WORDS.format(**case)
     else:
