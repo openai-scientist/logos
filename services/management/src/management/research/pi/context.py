@@ -28,7 +28,6 @@ from management.research import explorations
 from management.research.admission import loops_exhausted, run_settings
 from management.research.case import load as load_case
 from management.research.case import profile_domain
-from management.research.explorations import DATASET_ENGINE_KEY
 from management.research.jobs.envelope_models import EnvelopeUnseal
 from management.research.models import (
     ExplorationNote,
@@ -107,8 +106,7 @@ async def outcome_options(db, app_state, run, stage_run) -> tuple[list[str], boo
             earlier = []
     elif loops_exhausted(run, admitted):
         earlier = []
-    # The dataset is the researcher's own start: no path leads back to it.
-    own = [] if config.engine == DATASET_ENGINE_KEY else [stage_run.stage_key]
+    own = [stage_run.stage_key]
     if loops_exhausted(run, admitted) or await _rerun_would_only_lose(db, app_state, stage_run):
         own = []
     targets = [*earlier, *own]
