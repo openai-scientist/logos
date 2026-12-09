@@ -555,7 +555,7 @@ async def change_mode(
     workspace = await _workspace(db, project_id, workspace_id)
     await _session(db, workspace, session_id)
     await db.commit()
-    async with study_writes(request.app.state) as writes:
+    async with study_writes(request.app.state, workspace.id) as writes:
         row = await writes.scalar(
             select(AgentSession).where(AgentSession.id == session_id).with_for_update()
         )
@@ -603,7 +603,7 @@ async def send_message(
     await db.commit()
     if not turns_of(request.app.state).send(session.id, body.text):
         raise APIError(409, "NOT_RUNNING", "No turn of this session is running: send a turn")
-    async with study_writes(request.app.state) as writes:
+    async with study_writes(request.app.state, workspace.id) as writes:
         await append_record(
             writes,
             workspace.id,

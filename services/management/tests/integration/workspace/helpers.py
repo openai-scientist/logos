@@ -132,10 +132,12 @@ async def agent_session(client, s, workspace_id: str, mode="together", role="ass
 
 
 async def settle(harness: Harness) -> None:
-    """Wait for every turn running in the app to end."""
+    """Wait for every turn running in the app to end, and every check of an answer."""
+    from management.workspace.data.critic import checks_of
+
     turns = turns_of(harness.app.state)
     for _ in range(200):
-        tasks = [r.task for r in turns.running.values()]
+        tasks = [r.task for r in turns.running.values()] + list(checks_of(harness.app.state))
         if not tasks:
             return
         await asyncio.gather(*tasks, return_exceptions=True)

@@ -25,7 +25,7 @@ from management.datasets.models import Dataset
 from management.datasets.models import DatasetVersion as PlatformVersion
 from management.db.session import get_db
 from management.skills import service as skill_registry
-from management.workspace.data import critic, dossier, service
+from management.workspace.data import critic, dossier, evidence, service
 from management.workspace.data.agent import SKILL_UPGRADED, skill_entries, skills_off
 from management.workspace.data.jobs import KNOWN, job_state, jobs_of, refusal
 from management.workspace.data.lifecycle import opening, published_from_recipe
@@ -271,6 +271,33 @@ async def list_findings(
     if source is None:
         return ok(await _run(request, workspace, principal, service.findings))
     return ok(await _run(request, workspace, principal, lambda r: service.findings_of(r, source)))
+
+
+@router.get("/evidence", response_model=ApiResponse[dict[str, Any]])
+async def read_evidence(
+    project_id: UUID,
+    workspace_id: UUID,
+    request: Request,
+    type: Literal["fact", "calculation", "literature", "method", "inference", "value"]
+    | None = None,
+    verification: Literal["verified", "checking", "unchecked", "contradicted", "decided"]
+    | None = None,
+    stale: bool | None = None,
+    principal: Principal = Depends(require_active_principal),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[dict[str, Any]]:
+    """The Evidence Registry: everything the system told the researcher here (findings, column
+    meanings, runs of code, their answers, what the agent settled or chose), each with its
+    `type`, `source`, `method`, `version`, `verification`, `limitation` and whether it is
+    `stale` (it rests on a data version that is not the current one). Built by code; filter by
+    `type`, `verification` or `stale`. `counts` are of every entry."""
+    workspace = await _data_workspace(db, principal, project_id, workspace_id, write=False)
+    await db.commit()
+    made = await _run(request, workspace, principal, evidence.objects)
+    turns, limits = await evidence.from_turns(request.app.state, workspace.id)
+    return ok(
+        evidence.registry(made, turns, limits, type=type, verification=verification, stale=stale)
+    )
 
 
 @router.post("/findings/{finding_id}/restore", response_model=ApiResponse[dict[str, Any]])

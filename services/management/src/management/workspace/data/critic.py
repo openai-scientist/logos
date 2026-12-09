@@ -40,7 +40,7 @@ import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any, Literal
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from agents.sandbox import Manifest
 from agents.sandbox.entries import File
@@ -73,7 +73,7 @@ from management.core.errors import APIError
 from management.workspace import objects
 from management.workspace.data import sandbox as data_sandbox_module
 from management.workspace.data import service
-from management.workspace.data.agent import skill_source
+from management.workspace.data.agent import RESOLVED, skill_source
 from management.workspace.data.brief import brief, brief_text
 from management.workspace.data.jobs import KNOWN, jobs_of
 from management.workspace.data.lifecycle import opening, recipe_id, seal_suggestion
@@ -969,6 +969,11 @@ async def resolve(
 
 ANSWER_CONTRADICTION = "critic.answer_contradiction"
 ANSWER_UNCHECKED = "critic.answer_unchecked"
+#: The check of an answer runs in the background: started, then one of its ends.
+ANSWER_CHECKING = "critic.answer_checking"
+ANSWER_CHECKED = "critic.answer_checked"
+ANSWER_CHECK_FAILED = "critic.answer_check_failed"
+ANSWER_ENDS = (ANSWER_CHECKED, ANSWER_CONTRADICTION, ANSWER_CHECK_FAILED)
 ANSWER_INSTRUCTIONS = (
     "You are the independent critic of a research dataset, on another model than the assistant. "
     "The researcher answered a question of fact about the data. Check the answer against the "
@@ -985,7 +990,12 @@ def _plain(text: str) -> str:
 
 
 async def check_answer(
-    context: WorkspaceContext, *, question: str, answer: str, seen: str
+    context: WorkspaceContext,
+    *,
+    question: str,
+    answer: str,
+    seen: str,
+    check_id: str | None = None,
 ) -> dict[str, Any] | None:
     """The independent critic checks the researcher's answer of fact against the documents and
     the data. A contradiction it reports with evidence that holds (a library finding of this
@@ -996,7 +1006,7 @@ async def check_answer(
     model = critic_for(context.app_state)
     name = None if model is None else _name(model)
     if model is None or name == context.model:
-        async with study_writes(context.app_state) as db:
+        async with study_writes(context.app_state, context.workspace_id) as db:
             await append_record(
                 db, context.workspace_id, kind=ANSWER_UNCHECKED,
                 payload={"summary": f"Câu trả lời chưa được kiểm: {NOT_INDEPENDENT}.",
@@ -1046,13 +1056,13 @@ async def check_answer(
             else:
                 raise Refused(f"evidence that does not hold: {target or item}")
         found.update(text=text, evidence=items, words=[text, *words])
-        async with study_writes(context.app_state) as db:
+        async with study_writes(context.app_state, context.workspace_id) as db:
             await append_record(
                 db, context.workspace_id, kind=ANSWER_CONTRADICTION,
                 payload={"summary": f"Phản biện: câu trả lời của bạn mâu thuẫn với tài liệu hoặc "
                                     f"dữ liệu: {text}",
                          "question": question, "answer": answer, "text": text,
-                         "evidence": items},
+                         "evidence": items, "check_id": check_id},
                 actor_kind="agent", actor_user_id=context.user_id,
                 actor_label=f"critic:{name}",
             )  # fmt: skip
@@ -1076,3 +1086,126 @@ async def check_answer(
         f"The researcher's answer: {answer}"
     )
     return found or None
+
+
+# ---- the check of an answer, in the background --------------------------------------------------
+
+
+def checks_of(app_state) -> set[asyncio.Task]:
+    """The checks of answers running in this process."""
+    tasks = getattr(app_state, "answer_checks", None)
+    if tasks is None:
+        tasks = app_state.answer_checks = set()
+    return tasks
+
+
+async def settle_checks(app_state) -> None:
+    """Wait for every check of an answer running in this process (tests)."""
+    tasks = checks_of(app_state)
+    while tasks:
+        await asyncio.gather(*list(tasks), return_exceptions=True)
+
+
+async def _note(context: WorkspaceContext, kind: str, summary: str, **data: Any) -> None:
+    async with study_writes(context.app_state, context.workspace_id) as db:
+        await append_record(
+            db, context.workspace_id, kind=kind, payload={"summary": summary, **data},
+            actor_kind="agent", actor_user_id=context.user_id,
+            actor_label=f"critic:{data.get('critic') or context.model}",
+        )  # fmt: skip
+
+
+async def start_answer_check(
+    context: WorkspaceContext, *, question: str, answer: str, seen: str
+) -> str:
+    """Check the researcher's answer of fact without making the turn wait: ``checking`` once the
+    check is recorded as started (``critic.answer_checking``) and runs in the background, which
+    then records its end (``critic.answer_checked``, ``critic.answer_contradiction`` or
+    ``critic.answer_check_failed``); ``unchecked`` when no independent critic can check it (the
+    record says so at once). The researcher sees each state in the Workspace's stream; the
+    agent reads what is still open in its instructions before its next model call
+    (``answer_checks_text``)."""
+    model = critic_for(context.app_state)
+    if model is None or _name(model) == context.model:
+        await check_answer(context, question=question, answer=answer, seen=seen)
+        return "unchecked"
+    check_id = str(uuid4())
+    await _note(
+        context, ANSWER_CHECKING, f"Phản biện đang kiểm câu trả lời của bạn: {question}",
+        question=question, answer=answer, check_id=check_id, critic=_name(model),
+    )  # fmt: skip
+
+    async def work() -> None:
+        try:
+            found = await check_answer(
+                context, question=question, answer=answer, seen=seen, check_id=check_id
+            )
+        except Exception as error:  # the message may quote data: only its type is kept
+            logger.warning("answer check failed: %s", type(error).__name__)
+            await _note(
+                context, ANSWER_CHECK_FAILED,
+                f"Phản biện chưa kiểm xong câu trả lời của bạn: {question}. Câu trả lời giữ "
+                "nguyên; nó chưa được phản biện độc lập.",
+                question=question, check_id=check_id, error=type(error).__name__,
+                limitation=NOT_INDEPENDENT,
+            )  # fmt: skip
+            return
+        if found is None:
+            await _note(
+                context, ANSWER_CHECKED,
+                f"Phản biện đã kiểm câu trả lời của bạn, không thấy mâu thuẫn: {question}",
+                question=question, check_id=check_id,
+            )  # fmt: skip
+
+    task = asyncio.create_task(work())
+    tasks = checks_of(context.app_state)
+    tasks.add(task)
+    task.add_done_callback(tasks.discard)
+    return "checking"
+
+
+async def answer_checks_text(app_state, workspace_id: UUID) -> str | None:
+    """What the agent is told of the checks of the researcher's answers, read by code from the
+    record before each model call: the checks still running, and each contradiction the
+    researcher was not asked about again since (an answered question that ``follows_check`` it
+    closes it). None when nothing is open."""
+    async with study_reads(app_state, workspace_id) as db:
+        rows = list(
+            await db.scalars(
+                select(StudyRecord)
+                .where(
+                    StudyRecord.workspace_id == workspace_id,
+                    StudyRecord.kind.in_([ANSWER_CHECKING, *ANSWER_ENDS, RESOLVED]),
+                )
+                .order_by(StudyRecord.seq.asc())
+            )
+        )
+    ended = {(r.payload or {}).get("check_id") for r in rows if r.kind in ANSWER_ENDS}
+    running = [
+        r.payload
+        for r in rows
+        if r.kind == ANSWER_CHECKING and (r.payload or {}).get("check_id") not in ended
+    ]
+    followed = {(r.payload or {}).get("follows_check") for r in rows if r.kind == RESOLVED}
+    open_ones = [
+        r.payload
+        for r in rows
+        if r.kind == ANSWER_CONTRADICTION and (r.payload or {}).get("check_id") not in followed
+    ]
+    if not running and not open_ones:
+        return None
+    lines = ["## The critic's checks of the researcher's answers (read by code from the record)"]
+    lines += [f'- still checking: "{p.get("question")}"' for p in running]
+    for p in open_ones:
+        evidence = "; ".join(
+            str(e.get("ref")) + (f' ("{e["quote"]}")' if e.get("quote") else "")
+            for e in p.get("evidence") or []
+        )
+        lines.append(
+            f'- contradiction on "{p.get("question")}" '
+            f'(the researcher answered "{p.get("answer")}"): {p.get("text")}.'
+            f" Evidence: {evidence}. Ask the researcher again about the context, in plain words, "
+            f'showing this evidence, with follows_check="{p.get("check_id")}"; never change '
+            "their answer yourself."
+        )
+    return "\n".join(lines)
