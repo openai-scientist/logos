@@ -45,7 +45,9 @@ alone. Refuted if: the adjusted difference in GPA lies within the smallest effec
 ## Threats and rivals
 
 For every association, comparison or effect: confounding, reverse order, selection,
-measurement. A rival theory must predict something different, or it is no rival (weak students
+measurement. For a prediction: the answer leaking into the predictors (a column written after
+the outcome, the same person in train and test folds), an evaluation tuned on its own test rows,
+and new cases unlike these (another hospital, a later year). A rival theory must predict something different, or it is no rival (weak students
 choose to work: then GPA before the job already differs). Sketch a causal diagram for an effect,
 each arrow with a source or "no source yet"; a causal claim needs a person with the expertise to
 review it (the `rivals` decision). Record them with `question_name_threats` and draw the graph

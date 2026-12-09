@@ -105,7 +105,10 @@ EXITS: dict[str, tuple[tuple[str, str], ...]] = {
     ),
     "theory": (("chosen", "the researcher chose a theory and stated the mechanism"),),
     "threats": (
-        ("named", "every question of an association, comparison or effect names its threats"),
+        (
+            "named",
+            "every question of an association, comparison, prediction or effect names its threats",
+        ),
         ("sketched", "every effect question draws its causal graph"),
         ("reviewed", "the rivals and the causal diagram are reviewed by a person"),
     ),
@@ -166,7 +169,9 @@ HINTS: dict[tuple[str, str], str] = {
     ("theory", "chosen"): "Choose the theory that explains why you expect the result; the agent "
     "suggests one.",
     ("threats", "named"): "Name what else could produce the same result: a confounder, how the "
-    "sample was chosen, or the effect running the other way.",
+    "sample was chosen, or the effect running the other way; for a prediction, a leak of the "
+    "answer into the predictors, an evaluation tuned on its own test rows, or new cases unlike "
+    "these.",
     ("threats", "sketched"): "For a cause-and-effect question, draw how the factors affect each "
     "other; the agent can draft it.",
     ("threats", "reviewed"): "Look over the other explanations and the diagram, then accept or "
@@ -185,8 +190,9 @@ HINTS: dict[tuple[str, str], str] = {
 FIRST = "frame"
 #: The phases a stage of questions with no hypothesis does not need.
 FOR_HYPOTHESES = frozenset({"theory", "threats", "hypotheses"})
-#: The families whose answer another explanation can stand behind.
-THREATENED = frozenset({"compare", "associate", "effect"})
+#: The families whose answer another explanation can stand behind; for a prediction, a score
+#: that a leak or a tuned evaluation produced rather than the predictors.
+THREATENED = frozenset({"compare", "associate", "predict", "effect"})
 CRITIQUE_DONE = ("done", "not_independent")
 
 

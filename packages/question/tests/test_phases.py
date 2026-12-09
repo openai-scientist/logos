@@ -94,6 +94,7 @@ def test_a_no_in_the_researchers_own_words_is_read_as_not_sensitive(choice, sens
     ("text", "kind"),
     [("gender", "sex_gender"), ("Giới tính", "sex_gender"), ("dan_toc", "ethnicity_race"),
      ("household_income", "income"), ("bệnh nền", "health"), ("religion", "religion"),
+     ("Chẩn đoán: M ác tính, B lành tính", "health"), ("tumor size", "health"),
      ("trace_id", None), ("sextant", None), ("lượng mưa", None), ("gpa", None)],
 )  # fmt: skip
 def test_code_reads_a_sensitive_column_from_its_name_or_meaning(text, kind):
@@ -148,6 +149,12 @@ def test_a_describe_study_skips_theory_threats_and_hypotheses():
     record.append(_question("describe", {}, "describe"))
     states = _states(record)
     assert [states[k] for k in ("theory", "threats", "hypotheses")] == ["not_applicable"] * 3
+
+
+def test_a_prediction_question_names_its_threats_a_leak_or_a_tuned_evaluation():
+    record = MemoryRecord()
+    record.append(_question("predict", {}, "explore"))
+    assert _exit(record, "threats") == {"named": False, "sketched": True, "reviewed": False}
 
 
 def test_an_effect_question_needs_threats_review_and_a_hypothesis():

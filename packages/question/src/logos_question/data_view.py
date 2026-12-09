@@ -44,7 +44,9 @@ SENSITIVE_WORDS: dict[str, re.Pattern[str]] = {
         "sex_gender": r"(gender|sex(?!t)|giới[ _]?tính|gioi[ _]?tinh)",
         "ethnicity_race": r"(ethnic|race(?![a-z])|racial|dân[ _]?tộc|dan[ _]?toc)",
         "income": r"(income|salary|wage|thu[ _]?nhập|thu[ _]?nhap|lương)",
-        "health": r"(health|disease|diagnos|disab|sức[ _]?khỏe|suc[ _]?khoe|bệnh|benh)",
+        "health": r"(health|disease|diagnos|disab|cancer|tumou?r|malignan"
+        r"|sức[ _]?khỏe|suc[ _]?khoe|bệnh|benh|chẩn[ _]?đoán|chan[ _]?doan"
+        r"|ung[ _]?thư|ung[ _]?thu|khối[ _]?u|khoi[ _]?u|ác[ _]?tính|ac[ _]?tinh)",
         "religion": r"(religio|tôn[ _]?giáo|ton[ _]?giao)",
     }.items()
 }
