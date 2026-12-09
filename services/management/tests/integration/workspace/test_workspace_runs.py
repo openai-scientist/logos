@@ -158,6 +158,8 @@ async def test_a_link_is_asked_decided_by_the_manager_revised_approved_and_accep
                 "submitted", 1, 1)  # fmt: skip
             (handoff,) = link["items"]
             assert handoff["kind"] == "data.handoff" and handoff["preview"]["quality_label"]
+            # the manager reads the version's own limitations, those of its label
+            assert handoff["preview"]["limitations"]
             assert "link_requested" in await kinds(client)  # the manager is told
             twice = await _post(
                 ana, f"{projects}/links",

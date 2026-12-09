@@ -142,7 +142,12 @@ def preview(row: StudyRecord) -> dict[str, Any]:
             {"kind": c.get("kind"), "columns": c.get("columns"), "rule": c.get("rule")}
             for c in contract.get("constraints") or []
         ],
-        "limitations": [x.get("text") for x in contract.get("limitations") or []][:20],
+        # the version's own limitations (its label), then those the Workspace recorded
+        "limitations": [
+            str(x.get("text"))
+            for x in [*(label.get("limitations") or []), *(contract.get("limitations") or [])]
+            if isinstance(x, dict) and x.get("text")
+        ][:20],
         "candidate_questions": [q.get("text") for q in contract.get("candidate_questions") or []],
     }
 

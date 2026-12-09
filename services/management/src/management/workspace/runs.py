@@ -311,8 +311,11 @@ def instructions_for(run: Run | None) -> str | None:
     beyond the Run itself."""
     if run is None:
         return None
-    lines = [f"## The current Run\n\nThis work is Run #{run.number:03d} of this Workspace: "
-             f"{run.data.get('title')}."]  # fmt: skip
+    title = run.data.get("title")
+    lines = [
+        f"## The current Run\n\nThis work is Run #{run.number:03d} of this Workspace, titled "
+        f'"{title}" (the title of the Run, not the name of the Workspace).'
+    ]
     link = (run.data.get("lineage") or {}).get("link")
     if link:
         lines.append(
