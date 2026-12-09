@@ -68,7 +68,7 @@ def test_a_code_the_data_workspace_found_says_its_rows_and_how_to_ask_again(monk
     }  # fmt: skip
     cell = {**_cell(), "findings_here": findings_reaching(_cell(), [item])}
     (shown,) = catalog.present(cell, "en")["findings_here"]
-    assert "end code in minutes_waited (-1.0) on 2109 rows" in shown["text"]
+    assert "end code in minutes_waited (-1) on 2109 rows" in shown["text"]
     assert (
         issues._ask_again(
             Finding(id="f", check="x", check_version="1", kind="floor_ceiling", columns=["a"])

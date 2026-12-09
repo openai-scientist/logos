@@ -185,8 +185,13 @@ def _flag_params(flag: str, reading: Mapping[str, Any]) -> dict[str, Any]:
     return {}
 
 
+def _number(value: Any) -> Any:
+    """A whole float as the integer the data writes (-1, not -1.0)."""
+    return int(value) if isinstance(value, float) and value.is_integer() else value
+
+
 def _finding_text(item: Mapping[str, Any], language: str) -> str:
-    stat = item.get("statistic") or {}
+    stat = {k: _number(v) for k, v in (item.get("statistic") or {}).items()}
     if "name" in stat and "value" in stat:
         statistic = f" ({stat['name']} = {stat['value']})"
     elif "value" in stat:
