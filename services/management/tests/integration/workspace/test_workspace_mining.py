@@ -75,6 +75,13 @@ async def test_the_agent_mines_and_a_pattern_rests_on_the_run(harness: Harness):
         looks = [r.payload["data"] for r in rows if r.object_kind == "data.look"]
         mined = [k for k in looks if k["check"] == "mining_subgroups"]
         assert mined and mined[-1]["comparisons"] == groups["tested"]["n"] >= 2
+        # each run of a method can be made again: its seed, parameters and the rows it read
+        runs = [r.payload["data"] for r in rows if r.object_kind == "data.run"
+                and r.payload["data"].get("image") == "logos_data"]  # fmt: skip
+        assert runs
+        for x in runs:
+            assert "seed=" in x["command"] and "MiningParams(" in x["command"]
+            assert len(x["tables"]["exploration_rows"]) == 64
 
         script(harness, w, [
             [function_call("data_add_pattern", {

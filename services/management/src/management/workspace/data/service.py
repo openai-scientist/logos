@@ -34,7 +34,7 @@ from logos_data.dictionary import (
     search_document,
 )
 from logos_data.explore import Exploration, shown
-from logos_data.layers import ingest
+from logos_data.layers import frame_sha256, ingest
 from logos_data.multiverse import multiverse as run_multiverse
 from logos_data.numbers import unknown
 from logos_data.objects import (
@@ -1089,12 +1089,19 @@ def mine(
     # every test once, under ``tests``: the shown items keep theirs under other names
     for item in [*found.get("rules", []), *found.get("subgroups", [])]:
         item["p_raw"] = item.pop("p_value")
+    # the call as it can be made again: the method, its columns, seed and parameters, and the
+    # digest of the rows it read
+    called = (
+        f"logos_data.mining.{method}(columns={columns!r}, seed={seed}, min_cell={p.min_cell}, "
+        f"q={p.leakage_q}, p={settings!r})"
+    )
     run = add_run(
         record,
-        command=f"logos_data.mining.{method}({', '.join(columns)})",
+        command=called,
         image="logos_data",
         version_id=work.version.id,
         status="ok",
+        tables={"exploration_rows": frame_sha256(table[columns])},
         output={**found, "tests": tests},
         reads_outcome=method == "subgroups",
     )
