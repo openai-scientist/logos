@@ -257,15 +257,19 @@ async def test_each_difference_is_judged_by_the_replayed_evidence_of_both_sides(
         good = await _run(harness, ws, CRITIC, {"pdays": {"n": 400, "max": 999}}, "python3 a.py")
         bad = await _run(harness, ws, CRITIC, {"income": {"n": 400, "mean": 1.5}}, "python3 b.py")
         theirs = await _run(harness, ws, ASSISTANT, {"pdays": {"n": 400, "max": 999}})
+        step = await _work(harness, ws, "user", lambda r: service.propose(
+            r, "agent:assistant", kind="to_missing", columns=["pdays"],
+            params={"values": [999], "reason": "not_applicable"}, reason="a code",
+        ))  # fmt: skip
         # the replay gives every run its output again, but b.py another one
         harness.app.state.workspace_replay = lambda run: (
             {"income": {"n": 400, "mean": 2.5}} if run["command"] == "python3 b.py"
             else run["output"]
         )  # fmt: skip
 
-        def disagree(call_id, text, critic, assistant):
+        def disagree(call_id, text, critic, assistant, kind="step"):
             return [function_call("critic_disagree", {
-                "kind": "step", "text": text, "critic_evidence": critic,
+                "kind": kind, "text": text, "critic_evidence": critic,
                 "assistant_evidence": assistant}, call_id=call_id)]  # fmt: skip
 
         _critic(
@@ -278,6 +282,12 @@ async def test_each_difference_is_judged_by_the_replayed_evidence_of_both_sides(
                 disagree("bare", "Trợ lý sai ở pdays.", [good], []),
                 disagree("number", "Có 12345 dòng lệch ở pdays.", [good], [theirs]),
                 disagree("wrong_side", "Mã 999 của pdays.", [theirs], [good]),
+                # the step disputed is the assistant's evidence; a missed problem needs none
+                disagree("on_step", "Bước đổi 999 của pdays bỏ mất nghĩa.", [good], [step["id"]]),
+                disagree("missed", "Trợ lý bỏ sót trần 999 ở pdays.", [good], [], kind="missed"),
+                disagree(
+                    "no_such", "Trợ lý bỏ sót điều gì đó ở pdays.", [good], ["nope"], kind="missed"
+                ),
                 [assistant_message("So sánh xong.")],
             ],
         )
@@ -296,9 +306,12 @@ async def test_each_difference_is_judged_by_the_replayed_evidence_of_both_sides(
         flagged = judged["Có 12345 dòng lệch ở pdays."]
         assert flagged["status"] != "rejected" and flagged["unsourced_numbers"] == ["12345"]
         assert judged["Mã 999 của pdays."]["status"] == "rejected"  # each side cites its own
+        assert judged["Bước đổi 999 của pdays bỏ mất nghĩa."]["status"] == "open"
+        assert judged["Trợ lý bỏ sót trần 999 ở pdays."]["status"] == "open"
+        assert judged["Trợ lý bỏ sót điều gì đó ở pdays."]["status"] == "rejected"
         # only the differences both sides reproduced are limitations; the critic is not right by
         # default and nothing it said was applied
-        assert len(progress["critique_limitations"]) == 2
+        assert len(progress["critique_limitations"]) == 4
         assert "Mã 999 của pdays cần xử lý khác." in progress["critique_limitations"][0]
         assert "số không có trong bằng chứng: 12345" in progress["critique_limitations"][1]
 
@@ -315,8 +328,9 @@ async def test_each_difference_is_judged_by_the_replayed_evidence_of_both_sides(
             headers=s.headers,
         )
         assert again.status_code == 409
-        (left,) = (await _progress(client, base))["critique_limitations"]
-        assert "12345" in left  # the decided difference is gone, the other still waits
+        left = (await _progress(client, base))["critique_limitations"]
+        # the decided difference is gone, the others still wait
+        assert len(left) == 3 and "12345" in left[0]
 
 
 async def _open_lifecycle(harness, client, *, sealed=True):
