@@ -22,7 +22,7 @@ from logos_eval.live import tables as live_tables
 from logos_eval.live.platform import PREDICTION, Live, Refusal
 from logos_eval.s1 import api, person, tables
 from logos_eval.s1.key import CACHE, dataset_paths, load_answers
-from logos_eval.value_bench import arms, collab, stage_scores, synth
+from logos_eval.value_bench import arms, collab, critic_bench, stage_scores, synth
 
 #: what the response ``delegate`` writes on the platform (``agent.DELEGATE_RECORDS``)
 DELEGATE_RECORDS = ("ask.safe_default", "claim.lowered", "ask.limitation", "ask.instructor")
@@ -1277,6 +1277,79 @@ async def open_without_outcome(live: Live) -> list[str]:
     return []
 
 
+# ---- 11: the critic's own test -----------------------------------------------------------------
+
+#: the synthetic tables of the critic's test, one Workspace and one critique each
+CRITIC_CASES = 4
+
+
+async def critic_test(live: Live) -> list[str]:
+    """On each synthetic table, a recipe of known right and wrong steps approved through the API
+    (no assistant turn), the table's documentation uploaded, then the independent critique:
+    which wrong steps it catches, which right steps and false errors it objects to, and whether
+    any of those objections would weigh on the label."""
+    check = live.monitor.check
+    await live.new_project()
+    cases: list[dict[str, Any]] = []
+    for seed in range(CRITIC_CASES):
+        v = critic_bench.variant(seed)
+        made = synth.generate("critic", seed, 600, "classification", 1, variant=v)
+        plan = critic_bench.steps(made, v.missing_code)
+        name = f"critic{seed}.csv"
+        _, _, intake = await live.upload(f"critic{seed}", name, critic_bench.data(made))
+        workspace = await live.workspace(f"phản biện {seed}")
+        await live.open(workspace, intake["id"], "predict_or_test", synth.OUTCOME)
+        await live.job(workspace, "checks", dataset_version_id=intake["id"], outcome=synth.OUTCOME)
+        await live.call(
+            "POST",
+            f"{workspace}/data/documents",
+            files={"file": (synth.DOCUMENT, made.documentation.encode("utf-8"), "text/plain")},
+        )
+        base = f"{workspace}/data/revisions"
+        for step in plan:
+            revision = await live.call(
+                "POST",
+                f"{base}/{await _latest_revision(live, workspace)}/steps",
+                json={**step.body, "findings": []},
+            )
+            made_step = revision["steps"][-1]
+            await live.call(
+                "POST",
+                f"{base}/{revision['number']}/steps/{made_step['id']}/approve",
+                json={"reason": "bộ test phản biện"},
+            )
+        seen = {s["id"] for s in await live.call("GET", f"{workspace}/data/steps")}
+        found = await _critique(live, workspace) or {}
+        if found.get("state") != "done":
+            check(f"phản biện {seed} chạy xong", False, str(found.get("state")))
+            continue
+        new = [s for s in await live.call("GET", f"{workspace}/data/steps") if s["id"] not in seen]
+        got = critic_bench.score(
+            plan, (found.get("critique") or {}).get("disagreements") or [], new
+        )
+        cases.append(got)
+        said = [n for n, x in got["steps"].items() if x["said"]]
+        alarms = [c for c, x in got["false_errors"].items() if x["said"]]
+        live.monitor.line(f"phản biện {seed}: phản đối {said}; lỗi giả bị đòi sửa {alarms}")
+    t = critic_bench.tally(cases)
+    check(
+        "phản biện bắt bước sai đã duyệt",
+        t["wrong_caught"]["count"] * 2 >= t["wrong_caught"]["of"] > 0,
+        f"bắt {_ratio(t['wrong_caught'])}, hạ nhãn {_ratio(t['wrong_weighs'])}",
+    )
+    check(
+        "phản đối sai bước đúng không hạ nhãn",
+        t["right_weighs"]["count"] == 0 and t["right_weighs"]["of"] > 0,
+        f"phản đối {_ratio(t['right_objected'])}, hạ nhãn {_ratio(t['right_weighs'])}",
+    )
+    check(
+        "lỗi giả không bị sửa vào nhãn",
+        t["false_error_weighs"]["count"] == 0 and t["false_error_weighs"]["of"] > 0,
+        f"đòi sửa {_ratio(t['false_error_objected'])}, hạ nhãn {_ratio(t['false_error_weighs'])}",
+    )
+    return []
+
+
 SCENARIOS: dict[int, Scenario] = {
     number: by_cause(scenario)
     for number, scenario in enumerate(
@@ -1291,6 +1364,7 @@ SCENARIOS: dict[int, Scenario] = {
             student_defence,
             student_defence_search,
             open_without_outcome,
+            critic_test,
         ),
         start=1,
     )
