@@ -122,8 +122,9 @@ def _zero_heavy(numbers: pd.Series, p: Params) -> bool:
 
 def _end_codes(view: View, p: Params, based_on: list[str]) -> list[Finding]:
     """Codes at an end of a numeric column: the moved ``suspect_codes``, and a run of nines above
-    the rest (or a -1 or a negative run of nines below it) at any share of the rows, at least
-    ``end_code_gap_steps`` steps of the column's own grid from the next value. A zero is left to
+    the rest at any share of the rows, at least ``end_code_gap_steps`` steps of the column's own
+    grid from the next value, or a -1 or a negative run of nines below a column of no other
+    negative value: there the sign is the gap, a -1 beside 0 as much as a -99. A zero is left to
     the zero checks when zeros are common: zeros that mean "none" are values, not missing. A rare
     zero below the rest is ``zero_at_end``: a real zero or a value not taken, for someone to say."""
     numeric = view.numeric
@@ -162,7 +163,9 @@ def _end_codes(view: View, p: Params, based_on: list[str]) -> list[Finding]:
             step = float(np.median(np.diff(rest))) if len(rest) > 1 else 0.0
             nearest = rest[-1] if value > 0 else rest[0]
             rows = int((numbers == value).sum())
-            if step <= 0 or abs(value - nearest) < p.end_code_gap_steps * step or rows < p.min_cell:
+            # below a column of no other negative value, the sign is the gap: a -1 beside 0
+            gapped = value < 0 or abs(value - nearest) >= p.end_code_gap_steps * step
+            if step <= 0 or not gapped or rows < p.min_cell:
                 continue
             found.append(
                 make(

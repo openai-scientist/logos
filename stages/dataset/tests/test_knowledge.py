@@ -110,6 +110,22 @@ def test_a_zero_and_an_end_code_keep_both_readings_and_stay_unknown(tmp_path):
     assert zero.counts["n_rows"] == 8
 
 
+def test_a_minus_one_beside_zero_below_a_column_of_no_other_negative_is_an_end_code(tmp_path):
+    rng = np.random.default_rng(3)
+    waits = rng.integers(0, 60, 400).astype(float)
+    waits[:100] = -1  # "not recorded", one step below the real zeros
+    change = rng.integers(-5, 6, 400).astype(float)  # a measure that is negative by itself
+    path = tmp_path / "waits.csv"
+    pd.DataFrame({"waits": waits, "change": change, "x": rng.normal(size=400)}).to_csv(
+        path, index=False
+    )
+    found = check(path, MemoryRecord()).findings
+    (code,) = [f for f in found if f.kind == "end_code" and f.columns == ["waits"]]
+    assert code.statistics["value"] == -1 and code.counts["n_rows"] == 100
+    assert code.status == "unknown" and len(code.statistics["readings"]) >= 2
+    assert not [f for f in found if f.kind == "end_code" and f.columns == ["change"]]
+
+
 def test_no_module_freezes_params_and_the_functions_take_p():
     frozen = re.compile(r"^_?[A-Z_]+ = Params\(\)", re.M)
     for path in [*(SRC / "logos_dataset").rglob("*.py"), *(CORE / "logos_data").rglob("*.py")]:
