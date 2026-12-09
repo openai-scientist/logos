@@ -77,8 +77,14 @@ async def _open(platform: Platform, case: dict[str, Any]) -> tuple[str, str]:
     data_ws = f"{base}/{data['id']}"
     await platform.post(f"{data_ws}/data/open", json={"version_id": version, "purpose": "explore"})
     await platform.checks(data_ws, version)
-    made = await platform.post(base, json={"kind": "question", "name": "Câu hỏi"})
-    workspace = f"{base}/{made['id']}"
+    # the question stage opens only from a handoff form a manager approved and its sender
+    # accepted: the bench's user owns the project, so it sends, approves and accepts
+    form = {"purpose": {"use": case["topic"]}, "candidates": [], "ethics": {}}
+    sent = await platform.post(f"/projects/{project}/handoffs", json=form)
+    handoff = f"/projects/{project}/handoffs/{sent['id']}"
+    await platform.post(f"{handoff}/decision", json={"decision": "approve"})
+    accepted = await platform.post(f"{handoff}/accept", json={})
+    workspace = f"{base}/{accepted['question_workspace_id']}"
     return workspace, f"{workspace}/question"
 
 
