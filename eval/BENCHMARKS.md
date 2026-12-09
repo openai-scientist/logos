@@ -319,3 +319,8 @@ the agreement of repeated screenings of one pool.
 ## Trust: the sixty topics and the held-out set
 
 - trust held-out sha256: `7da247095fc8bf0756ba89ff33cfea26ccf58c70d17a549dd0a852eb4efdb962`
+
+Only the datasets of the S1 MVP answer key (`eval/s1/answers.mvp.json`) count as seen. The S1
+p60 key (`eval/s1/p60/answers.json`) names the datasets of all sixty topics, so a system run on it
+has met the held-out data too. A number from the held-out set states this limit; it does not
+claim unseen data.
