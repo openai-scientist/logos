@@ -152,7 +152,7 @@ async def test_a_data_issue_goes_back_with_its_evidence_and_is_counted_once(
     assert body["preview"]["key"] == "data_issue.preview"
     assert "request.sent" in from_explore
     # the same column and values from another cell is counted on the open issue
-    assert again.status_code == 201, again.text
+    assert again.status_code == 200, again.text  # counted on the open issue
     assert again.json()["data"]["sent"] is False
     assert again.json()["data"]["seen_in"] == 2
     assert [i["seen_in"] for i in listed] == [2]

@@ -46,3 +46,32 @@ def test_each_finding_reads_in_the_project_language_with_its_measure_and_reading
     assert "floor ceiling in minutes_waited (floor_share = 0.25)" in english[0]["text"]
     assert "a real rare level / a typing or coding error" in english[1]["text"]
     assert "minutes_waited" in vietnamese[0]["text"] and vietnamese[0]["text"] != english[0]["text"]
+
+
+def test_a_code_the_data_workspace_found_says_its_rows_and_how_to_ask_again(monkeypatch):
+    from logos_data.objects import Finding
+
+    from management.workspace.explore import issues
+
+    code = Finding(
+        id="finding-3", check="end_codes", check_version="1", kind="end_code",
+        columns=["minutes_waited"],
+        counts={"n_rows": 2109}, statistics={"value": -1.0, "readings": ["a code", "a real value"]},
+    )  # fmt: skip
+    assert issues._ask_again(code) == {
+        "ask_again": {"missing_values": [{"column": "minutes_waited", "values": [-1]}]}
+    }
+    item = {
+        "finding_id": "finding-3", "kind": "end_code", "columns": ["minutes_waited"],
+        "limitation": "codes_among_values", "statistic": {"value": -1.0}, "rows": 2109,
+        "readings": ["a code", "a real value"],
+    }  # fmt: skip
+    cell = {**_cell(), "findings_here": findings_reaching(_cell(), [item])}
+    (shown,) = catalog.present(cell, "en")["findings_here"]
+    assert "end code in minutes_waited (-1.0) on 2109 rows" in shown["text"]
+    assert (
+        issues._ask_again(
+            Finding(id="f", check="x", check_version="1", kind="floor_ceiling", columns=["a"])
+        )
+        == {}
+    )

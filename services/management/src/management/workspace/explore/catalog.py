@@ -60,6 +60,7 @@ TEXTS: dict[str, dict[str, str]] = {
             "without deciding it{readings}. The code reads {column} as it is."
         ),
         "finding.readings": ": {readings}",
+        "finding.rows": " on {rows} rows",
         "replay.answer_same": "Run again on the new version: the answer is the same.",
         "replay.answer_changed": "Run again on the new version: the answer changed.",
         "replay.rows_read": "Rows read: {before} then {after}.",
@@ -112,6 +113,7 @@ TEXTS: dict[str, dict[str, str]] = {
             "quyết định{readings}. Code đọc {column} như hiện có."
         ),
         "finding.readings": ": {readings}",
+        "finding.rows": " ở {rows} dòng",
         "replay.answer_same": "Chạy lại trên phiên bản mới: câu trả lời không đổi.",
         "replay.answer_changed": "Chạy lại trên phiên bản mới: câu trả lời đã đổi.",
         "replay.rows_read": "Số dòng đọc: {before} rồi {after}.",
@@ -185,7 +187,14 @@ def _flag_params(flag: str, reading: Mapping[str, Any]) -> dict[str, Any]:
 
 def _finding_text(item: Mapping[str, Any], language: str) -> str:
     stat = item.get("statistic") or {}
-    statistic = f" ({stat['name']} = {stat['value']})" if "name" in stat and "value" in stat else ""
+    if "name" in stat and "value" in stat:
+        statistic = f" ({stat['name']} = {stat['value']})"
+    elif "value" in stat:
+        statistic = f" ({stat['value']})"
+    else:
+        statistic = ""
+    if item.get("rows") is not None and "value" in stat and "name" not in stat:
+        statistic += text("finding.rows", {"rows": item["rows"]}, language)
     readings = list(item.get("readings") or [])
     said = (
         text("finding.readings", {"readings": " / ".join(readings)}, language) if readings else ""
@@ -200,8 +209,9 @@ def _finding_text(item: Mapping[str, Any], language: str) -> str:
 
 
 def present(cell: Mapping[str, Any], language: str) -> dict[str, Any]:
-    """``cell`` with the words of each key beside it, in ``language``."""
-    out = copy.deepcopy(dict(cell))
+    """``cell`` with the words of each key beside it, in ``language``. The dialog with the model
+    stays on the record, where a follow-up reads it: it holds the explorer's whole prompt."""
+    out = copy.deepcopy({k: v for k, v in cell.items() if k != "dialog"})
     reading = out.get("reading")
     if isinstance(reading, dict):
         summary = reading.get("summary")

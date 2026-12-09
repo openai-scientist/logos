@@ -270,7 +270,7 @@ async def test_a_question_gives_a_cell_with_the_numbers_of_the_rerun_and_what_th
     assert cell["reading"]["summary"]["key"] == "answer.extremes"
     assert cell["reading"]["summary"]["text"]
     assert cell["chart"] and cell["chart_problems"] == []
-    assert cell["model_saw"]["sample_rows"] == 10 and cell["dialog"] == DIALOG
+    assert cell["model_saw"]["sample_rows"] == 10 and "dialog" not in cell  # kept on the record
     assert cell["usage"] == {"calls": 0, "input_tokens": 0, "output_tokens": 0}
     assert detect_language(cell["reading"]["summary"]["text"] + " " + dropped["text"]) == "en"
     assert [c["id"] for c in listed] == [cell["id"]]

@@ -184,7 +184,14 @@ A cell holds:
 - `reading`: `summary` `{key, params, text}`, `flags` and `flag_notes[]` `{key, params, text}`,
   `small` (small groups), `x`, `y`, `n_column`.
 - `chart` (Vega-Lite) and `chart_problems` (empty when the chart keeps the honesty rules).
-- `model_saw`, `usage` (model calls and tokens of this question), `dialog`.
+- `model_saw`, `usage` (model calls and tokens of this question). The dialog with the model
+  stays on the record for follow-ups and is not sent.
+- `findings_here[]` `{finding_id, kind, column, limitation, statistic {name, value}, rows,
+  readings, text, ask_again?}`: what the data Workspace found on a column this code reads and
+  published undecided (from the version's label). Show them beside the answer: the code read the
+  column as it is. A code (`end_code`, `missing_word`, `zero_at_end`) carries `ask_again`
+  `{missing_values}`: the body to add to `POST .../explore/cells` (with `parent_cell_id`) for a
+  button "ask again with these as missing".
 - On error: `error_key`, `error_params`, `error_text`.
 
 Every `text` is in the project's language (`general.language`, English by default); keys and
@@ -195,7 +202,7 @@ params are the same in every language. `shown_language` names the language of th
 | Route | Returns |
 |---|---|
 | `POST /workspaces/{w}/explore/cells` also takes `missing_values[]` and `keep_values[]`, each `{column, values[]}` | Ask again treating those values as missing, or keeping them (the buttons of an open issue). The cell keeps them in `asked_with`. |
-| `POST /workspaces/{w}/explore/cells/{cell_id}/issues` `{effect_index, message}` | 201 with the data issue `{object_id, status, message, evidence, seen_in, sent}`. It goes to the data Workspace that published the version as a request of kind `data_issue`, with `evidence` `{column, values, counts, rows, effect_kind, code_line, dataset_version_id}`. The same column and values while the first is open are counted on it: `sent: false`, `seen_in` grows. |
+| `POST /workspaces/{w}/explore/cells/{cell_id}/issues` `{effect_index, message}` | 201 with the data issue `{object_id, status, message, evidence, seen_in, sent}`. It goes to the data Workspace that published the version as a request of kind `data_issue`, with `evidence` `{column, values, counts, rows, effect_kind, code_line, dataset_version_id}`. The same column and values while the first is open are counted on it: 200, `sent: false`, `seen_in` grows. |
 | `GET /workspaces/{w}/explore/issues` | The data issues this Workspace sent that are still open. |
 | `POST /workspaces/{w}/explore/inputs/{input_id}/advance` | Pins the newest version the data Workspace handed on in place of the input and runs every cell that read it again, without the model: `{input_id, version, cells[], skipped[]}`. |
 

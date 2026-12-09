@@ -8,7 +8,7 @@ from __future__ import annotations
 from typing import Any
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, Request, Response
 from pydantic import BaseModel, Field, model_validator
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -131,11 +131,12 @@ async def report_issue(
     object_id: str,
     body: IssueReport,
     request: Request,
+    response: Response,
     principal: Principal = Depends(require_active_csrf),
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[dict[str, Any]]:
     """Send the data Workspace a data issue from one effect of the cell, with its evidence; the
-    same column and values while the first is open are counted on it (``sent: false``)."""
+    same column and values while the first is open are counted on it (``sent: false``, 200)."""
     await _explore_workspace(db, principal, project_id, workspace_id, write=True)
     async with study_writes(request.app.state, workspace_id) as writes:
         workspace = await writes.get(Workspace, workspace_id)
@@ -143,6 +144,8 @@ async def report_issue(
         made = await issues.report(
             writes, workspace, principal.user.id, cell, body.effect_index, body.message
         )
+    if not made.get("sent"):
+        response.status_code = 200  # counted on the open issue: nothing new was made
     return ok(made)
 
 

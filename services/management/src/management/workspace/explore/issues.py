@@ -23,6 +23,7 @@ from uuid import UUID
 
 from logos_data.objects import Finding
 from logos_dataset.cleaning import current
+from logos_dataset.findings import CODE_KINDS
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -291,12 +292,30 @@ async def version_findings(db: AsyncSession, version_ids: Iterable[str]) -> dict
                 "statistic": {
                     k: f.statistics[k] for k in ("name", "value") if k in (f.statistics or {})
                 },
+                "rows": (f.counts or {}).get("n_rows"),
                 "readings": list((f.statistics or {}).get("readings") or []),
+                **_ask_again(f),
             }
             for f in held
             if f.id in listed
         ]
     return out
+
+
+def _ask_again(finding: Finding) -> dict[str, Any]:
+    """For a code the data Workspace found (``CODE_KINDS``): the ``missing_values`` a question
+    asked again would carry to read it as missing. The researcher decides; nothing is sent."""
+    if finding.kind not in CODE_KINDS or not finding.columns:
+        return {}
+    stats = finding.statistics or {}
+    if "value" in stats:
+        value = stats["value"]
+        values = [int(value) if float(value).is_integer() else value]
+    else:
+        values = list(stats.get("words") or [])
+    if not values:
+        return {}
+    return {"ask_again": {"missing_values": [{"column": finding.columns[0], "values": values}]}}
 
 
 def findings_reaching(cell: Mapping[str, Any], findings: list[dict[str, Any]]) -> list[dict]:
