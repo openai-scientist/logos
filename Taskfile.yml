@@ -110,6 +110,14 @@ tasks:
       - cd stages/experiment-design && uv run --package logos-experiment-design pytest -q -n {{.N}} -p no:cacheprovider tests/contract
       - cd services/oversight && uv run --package logos-oversight pytest -q -n {{.N}} -p no:cacheprovider tests/contract
 
+  test:concurrency:
+    desc: "Data Workspaces at once on Postgres and the count of heavy work, no model: before a paid live run, and after a change to locks, the Study Record or table loading. Needs PLATFORM_POSTGRES_TEST_URL"
+    preconditions:
+      - sh: test -n "$PLATFORM_POSTGRES_TEST_URL"
+        msg: set PLATFORM_POSTGRES_TEST_URL (postgresql+asyncpg://...), else the tests are skipped
+    cmds:
+      - uv run --package management pytest services/management/tests -q -k "concurrency or heavy_work" -p no:cacheprovider -p no:xdist {{.CLI_ARGS}}
+
   bench:recovery:
     desc: "Full recovery bench of the registry and the judge rules (about 10 minutes on 4 worker processes); report in .cache/bench/recovery.json"
     cmds:
@@ -130,8 +138,13 @@ tasks:
     cmds:
       - uv run --package logos-eval python -m logos_eval.value_bench {{.CLI_ARGS}}
 
+  bench:trust:
+    desc: "Scorer of research packages (bench.claims/v1), no model and no network: task bench:trust -- selftest | score PACKAGE [--truth T] | report PACKAGE... [--truth T...] | build --xlsx FILE | split [--check] (the sixty topics and the held-out set); see eval/BENCHMARKS.md"
+    cmds:
+      - uv run --package logos-eval python -m logos_eval.trust {{.CLI_ARGS}}
+
   live:data:
-    desc: "Data Workspace on a running stack with the real agent and model, run by hand (costs money), in no test tier: task live:data -- 1..6; log in .cache/live/<run>/summary.log"
+    desc: "Data Workspace on a running stack with the real agent and model, run by hand (costs money), in no test tier: task live:data -- 1..6; log in .cache/live/<run>/summary.log. Free, with a scripted model, before a paid run: task live:data -- 1 --fake-model [--parallel 3]"
     cmds:
       - uv run --package logos-eval python -m logos_eval.live {{.CLI_ARGS}}
 

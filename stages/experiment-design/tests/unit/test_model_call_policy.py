@@ -1,11 +1,9 @@
-"""All three engines build the one engine client: the same outage gives the same retries and the
-same charged usage (brief t2: one model-call policy)."""
+"""Both engines build the one engine client: the same outage gives the same retries and the same
+charged usage (brief t2: one model-call policy)."""
 
 import httpx
 import pytest
 from logos_contract import ModelConfig, ModelRole
-from logos_dataset.client import make_client_factory as dataset_factory
-from logos_dataset.settings import DatasetSettings
 from logos_engine import LLMConfig, OpenAIClient, ProviderUnavailable, UsageMeter
 from logos_hypothesis.llm.factory import client_factory as hypothesis_factory
 from logos_hypothesis.settings import HypothesisSettings
@@ -21,7 +19,6 @@ OK = {
 ENGINES = {
     "hypothesis": (hypothesis_factory, HypothesisSettings),
     "experiment_design": (design_factory, ExperimentDesignSettings),
-    "dataset": (dataset_factory, DatasetSettings),
 }
 
 

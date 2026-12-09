@@ -21,8 +21,10 @@ async def test_version_usage_lists_the_runs_that_used_each_version(harness: Harn
         version_id = created["latest_version"]["id"]
         url = f"{PROJECTS}/{project['id']}/datasets/{created['id']}/versions/usage"
 
+        # An upload keeps the raw file and records its intake as a child version.
         before = (await client.get(url)).json()["data"]
-        assert before == [{"version_id": version_id, "run_count": 0, "runs": []}]
+        assert version_id in [v["version_id"] for v in before]
+        assert all(v["run_count"] == 0 and v["runs"] == [] for v in before)
 
         async with harness.factory() as db:
             owner = await db.scalar(select(User).where(User.email == "owner@example.com"))
@@ -41,8 +43,9 @@ async def test_version_usage_lists_the_runs_that_used_each_version(harness: Harn
             await db.commit()
 
         after = (await client.get(url)).json()["data"]
-        assert len(after) == 1
-        assert after[0]["version_id"] == version_id
-        assert after[0]["run_count"] == 2
-        assert {run["status"] for run in after[0]["runs"]} == {"completed", "failed"}
-        assert all(run["role"] == "analysis" for run in after[0]["runs"])
+        assert [v["version_id"] for v in after] == [v["version_id"] for v in before]
+        used = next(v for v in after if v["version_id"] == version_id)
+        assert used["run_count"] == 2
+        assert {run["status"] for run in used["runs"]} == {"completed", "failed"}
+        assert all(run["role"] == "analysis" for run in used["runs"])
+        assert all(v["run_count"] == 0 for v in after if v["version_id"] != version_id)

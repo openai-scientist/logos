@@ -28,7 +28,6 @@ from management.research.case import (
 )
 from management.research.case import load as load_case
 from management.research.cost_ledger import record_consultation_usage
-from management.research.explorations import DATASET_ENGINE_KEY
 from management.research.jobs.envelope import LOCK_SCHEMA
 from management.research.jobs.envelope_models import EnvelopeUnseal
 from management.research.models import (
@@ -211,12 +210,7 @@ async def check_decision(db, app_state, consultation, stage_run, result) -> Esca
             ),
             None,
         )
-        # The dataset is the researcher's own start: no path leads back to it.
-        if (
-            decision.target_stage_key not in rule.targets
-            or config is None
-            or config.engine == DATASET_ENGINE_KEY
-        ):
+        if decision.target_stage_key not in rule.targets or config is None:
             return refuse("target stage is not allowed")
     if decision.action == "explore" and not app_state.settings.explorer_url:
         return refuse("the explorer is not available on this server")

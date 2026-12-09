@@ -5,7 +5,10 @@ per file opened from its intake for ``explore``, the platform's checks run on it
 named (the agent has no tool to run them), an agent session in auto mode, one turn each,
 followed on the stream until it is done; the simulated researcher decides what waits. The report
 is made of the Findings read back (rejected ones left out) and the questions about versions.
-With ``turn=False`` there is no session and no turn: what the checks alone find.
+With ``turn=False`` there is no session and no turn: what the checks alone find. A research topic
+of the tier ``p60`` is one file, so one Workspace, opened for ``predict_or_test``; the turn tells
+the topic's title and design and the documentation. What the agent wrote is kept as
+``run.explanation``, for the people who grade it.
 
 ``BENCH_PLATFORM_TOKEN`` is the value of the session cookie of a signed-in user,
 ``BENCH_PLATFORM_ORIGIN`` an origin the platform allows (default: the URL's own),
@@ -35,6 +38,11 @@ REQUEST = (
     "Hãy hiểu và chẩn đoán bộ dữ liệu này.\n\n"
     "Bộ dữ liệu gồm các file: {files}. Workspace này mở file {file}.\n\n"
     "Tài liệu đi kèm file này ({name}):\n\n{document}"
+)
+TOPIC = "Đề tài: {title}\nThiết kế thí nghiệm: {design}\n\n"
+TOPIC_REQUEST = (
+    "Hãy hiểu và chẩn đoán bộ dữ liệu này cho đề tài trên.\n\n"
+    "Workspace này mở file {file}.\n\nTài liệu đi kèm file này ({name}):\n\n{document}"
 )
 REQUEST_LIMIT = 20000  # the longest turn the platform accepts
 
@@ -76,6 +84,7 @@ class Platform:
         self.meter = meter
         # who answers the approvals of a turn: S1's researcher unless a bench brings its own
         self.decider = decider or person.decide
+        self.said: list[str] = []  # the answers of the agent, as written
 
     async def get(self, path: str, **params: Any) -> Any:
         return await _data(await self.client.get(f"{PREFIX}{path}", params=params))
@@ -169,7 +178,9 @@ class Platform:
                 continue
             turn.event()
             turn.pause()
-            if kind == "tool.started":
+            if kind == "message.done":
+                self.said.append(str(event.get("text") or ""))
+            elif kind == "tool.started":
                 running[event.get("call_id")] = turn.clock()
             elif kind == "tool.finished":
                 since = running.pop(event.get("call_id"), None)
@@ -201,6 +212,18 @@ class Platform:
                     raise RuntimeError(f"turn {status}: {event.get('error')}")
                 return
         raise RuntimeError("the stream closed before the turn finished")
+
+
+def request_text(
+    files: list[str], file: str, name: str, document: str, topic: tuple[str, str] | None = None
+) -> str:
+    """What the one turn on ``file`` says."""
+    if topic is None:
+        text = REQUEST.format(files=", ".join(files), file=file, name=name, document=document)
+    else:
+        head = TOPIC.format(title=topic[0], design=topic[1])
+        text = head + TOPIC_REQUEST.format(file=file, name=name, document=document)
+    return text[:REQUEST_LIMIT]
 
 
 def _finding(file: str, found: dict[str, Any]) -> dict[str, Any]:
@@ -243,7 +266,12 @@ async def _optional(platform: Platform, path: str) -> Any:
 
 
 async def _dataset(
-    platform: Platform, paths: dict[str, Path], dataset: str, seconds: float, turn: bool
+    platform: Platform,
+    paths: dict[str, Path],
+    dataset: str,
+    seconds: float,
+    turn: bool,
+    topic: tuple[str, str] | None,
 ) -> dict[str, Any]:
     await platform.sign_in()
     project = (
@@ -262,16 +290,15 @@ async def _dataset(
         )
         workspace = f"/projects/{project}/workspaces/{made['id']}"
         await platform.post(
-            f"{workspace}/data/open", json={"version_id": version, "purpose": "explore"}
+            f"{workspace}/data/open",
+            json={"version_id": version, "purpose": "predict_or_test" if topic else "explore"},
         )
         async with asyncio.timeout(seconds):
             await platform.checks(workspace, version)
         if turn:
             opened = await platform.post(f"{workspace}/sessions", json={"mode": "auto"})
             name, document = tables.document(files[file]) or ("none", "")
-            text = REQUEST.format(files=", ".join(files), file=file, name=name, document=document)[
-                :REQUEST_LIMIT
-            ]
+            text = request_text(list(files), file, name, document, topic)
             async with asyncio.timeout(seconds):
                 asked += await platform.turn(
                     workspace, f"{workspace}/sessions/{opened['id']}", dataset, text
@@ -291,6 +318,7 @@ def run_dataset(
     transport: httpx.AsyncBaseTransport | None = None,
     meter: Meter | None = None,
     turn: bool = True,
+    topic: tuple[str, str] | None = None,
 ) -> dict[str, Any]:
     """The report of the platform on one dataset. ``transport`` replaces the network."""
     meter = meter or Meter()
@@ -311,7 +339,11 @@ def run_dataset(
             transport=transport,
             timeout=600,
         ) as client:
-            return await _dataset(Platform(client, meter), paths, dataset, timeout, turn)
+            platform = Platform(client, meter)
+            found = await _dataset(platform, paths, dataset, timeout, turn, topic)
+            if platform.said:
+                meter.extra["explanation"] = "\n\n".join(platform.said)
+            return found
 
     try:
         raw = asyncio.run(go())

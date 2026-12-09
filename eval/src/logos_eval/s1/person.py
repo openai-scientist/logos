@@ -12,8 +12,9 @@ import re
 import unicodedata
 from typing import Any
 
+from logos_eval.s1 import planted
 from logos_eval.s1.key import BenchError
-from logos_eval.s1.mapping import digest
+from logos_eval.s1.mapping import P60_TABLES, digest
 
 DONT_KNOW = "Tôi không biết"
 
@@ -79,6 +80,11 @@ SCRIPT: dict[str, tuple[tuple[str, str, str], ...]] = {
         (r"abalone|x5data", "README.rst", "UCI, target: 7"),
     ),
 }
+
+
+SCRIPT |= planted.scripts()
+# the tier p60: the documentation is in the request; it knows nothing more
+SCRIPT |= {f"p60_{name}": () for name in P60_TABLES}
 
 
 def script_hash() -> str:

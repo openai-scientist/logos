@@ -8,8 +8,6 @@ from typing import Any
 from uuid import UUID
 
 from fastapi.concurrency import run_in_threadpool
-from logos_data import cards, explain, handoff, notebook, review_pack
-from logos_data.cleaning import Cleaning, current
 from logos_data.objects import (
     ColumnMeaning,
     Constraint,
@@ -22,17 +20,25 @@ from logos_data.objects import (
     TimingAnswer,
 )
 from logos_data.params import Params
-from logos_data.rebuild import table_from_bytes
-from logos_data.steps import StepRefused, apply_recipe, apply_step
+from logos_dataset import cards, explain, handoff, notebook, review_pack
+from logos_dataset.cleaning import Cleaning, current
+from logos_dataset.rebuild import table_from_bytes
+from logos_dataset.steps import StepRefused, apply_recipe, apply_step
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.core.errors import APIError
+from management.datasets.models import Dataset
 from management.datasets.models import DatasetVersion as PlatformVersion
 from management.identity.models import User
 from management.workspace.data import lifecycle, service
 from management.workspace.data.store import object_id, object_kind
-from management.workspace.data.tables import ParentUnreadable, cached_parent
+from management.workspace.data.tables import (
+    ParentUnreadable,
+    label_of,
+    line_parts,
+    line_table,
+)
 from management.workspace.models import StudyRecord, Workspace
 
 UNIT_KINDS = ("key_candidate", "unit_candidate", "repeated_configuration")
@@ -51,7 +57,7 @@ def _unreadable(error: ParentUnreadable) -> APIError:
 async def parent_frame(app_state, db: AsyncSession, revision: lifecycle.Revision):
     parent = await db.get(PlatformVersion, revision.opened_from_version_id)
     try:
-        return table_from_bytes(await cached_parent(app_state, db, parent))
+        return table_from_bytes(await line_table(app_state, db, parent, revision.inputs))
     except ParentUnreadable as error:
         raise _unreadable(error) from error
 
@@ -130,7 +136,7 @@ def forbidden_constraints(items: list[Stored]) -> list[Constraint]:
     ]
 
 
-def _measure(before, entry: dict, outcome: str | None, p: Params):
+def _measure(before, entry: dict, outcome: list[str], p: Params):
     """The measured effect of one step on ``before``, or why it cannot be measured."""
     try:
         after = apply_step(before, entry, outcome)
@@ -170,13 +176,13 @@ def core_cards(record, removed: list[dict[str, Any]] | None = None) -> dict[str,
     proposals = []
     for step, entry in zip(steps, described, strict=True):
         recipe = work.recipe_before(step)
-        before = work.exploration(apply_recipe(work.frame, recipe, work.outcome))
-        impact, why_not = _measure(before, entry, work.outcome, work.p)
+        before = work.exploration(apply_recipe(work.frame, recipe, work.protected))
+        impact, why_not = _measure(before, entry, work.protected, work.p)
         proposals.append(
             cards.proposal_card(
                 entry,
                 source="working_revision",
-                outcome=work.outcome,
+                outcome=work.protected,
                 findings=[findings[i] for i in step.findings if i in findings],
                 others=[*described, *(removed or [])],
                 forbidden=forbidden,
@@ -309,6 +315,31 @@ def _folds(
     ]
 
 
+async def _file_parts(db: AsyncSession, inputs: list[dict[str, Any]]) -> list[notebook.FilePart]:
+    """The line's other files as the notebook reads them: an intake from its raw file, a
+    published version from its stored table."""
+    parts = []
+    for spec in inputs:
+        version = await db.get(PlatformVersion, UUID(str(spec["version_id"])))
+        if version is None:
+            raise _unreadable(ParentUnreadable("parent_unreadable", f"{spec['label']} is gone"))
+        source = await db.get(PlatformVersion, version.parent_version_id) if (
+            version.kind == "intake") else version  # fmt: skip
+        if source is None or source.storage_key is None:
+            raise _unreadable(
+                ParentUnreadable("parent_unreadable", f"the file of {spec['label']} is gone")
+            )
+        parts.append(
+            notebook.FilePart(
+                role=spec["role"], label=spec["label"], key=spec.get("key"),
+                file_name=source.original_filename,
+                stored_name=source.storage_key.rsplit("/", 1)[-1], file_sha256=source.sha256,
+                kind=version.kind, output_sha256=version.output_sha256,
+            )
+        )  # fmt: skip
+    return parts
+
+
 async def study(
     app_state, db: AsyncSession, workspace: Workspace, revision: lifecycle.Revision
 ) -> tuple[notebook.Study, review_pack.Records]:
@@ -337,8 +368,9 @@ async def study(
                 _version_ref(version),
             )
         )
+    outcomes = lifecycle.outcomes_of(items, revision.opened_from_version_id, revision.outcome)
     output = revision.output_sha256 or await lifecycle.revision_output(
-        app_state, db, revision.opened_from_version_id, revision.steps, revision.outcome
+        app_state, db, revision.opened_from_version_id, revision.steps, outcomes, revision.inputs
     )
     if output is None:
         raise _unreadable(ParentUnreadable("parent_unreadable", "the parent cannot be read"))
@@ -361,13 +393,25 @@ async def study(
         origin=await _origin(db, raw, rows),
         row=_row_meaning(items, workspace.id),
         outcome=revision.outcome,
+        outcomes=outcomes,
         stages=stages,
         published=bool(published),
         folds=_folds(items, workspace.id, revision.steps),
     )
-    await run_in_threadpool(notebook.replay, data, made, min_cell=Params().min_cell)
+    tables = []
+    if revision.inputs:
+        made.parts = await _file_parts(db, revision.inputs)
+        primary = chain[-1]
+        made.line_label = label_of(await db.get(Dataset, primary.dataset_id), primary)
+        try:
+            tables = [p.frame for p in await line_parts(app_state, db, revision.inputs)]
+        except ParentUnreadable as error:
+            raise _unreadable(error) from error
+    await run_in_threadpool(
+        lambda: notebook.replay(data, made, min_cell=Params().min_cell, parts=tables)
+    )
 
-    assessment = await lifecycle.assess(db, store, workspace, revision, rebuild=False)
+    assessment = await lifecycle.assess(db, app_state, workspace, revision, rebuild=False)
     limits = [
         {"code": x["code"], "text": x["text"], "ref": recipe_ref} for x in assessment.limitations
     ]

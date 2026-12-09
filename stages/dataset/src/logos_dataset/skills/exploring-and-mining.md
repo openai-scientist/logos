@@ -1,0 +1,59 @@
+---
+name: exploring-and-mining
+when: In the exploration phase, before choosing a mining method (groups, dimensions, rules, subgroups or one you write), and before reading or recording a pattern.
+stages: data
+phases: [explore]
+---
+
+# Choosing a mining method, and reading what it says
+
+Code computes and checks every method; what it cannot choose is which question a method
+answers, which assumptions hold here, and what a result means. Exploration gives hypotheses,
+never results: each pattern is labelled exploratory with the runs and looks it took.
+
+## Which method answers which question
+
+- "Are there kinds of rows?" Groups (`data_mine clusters`). K-means assumes round groups of
+  similar size on scaled columns; elongated or nested groups need another method you write
+  (a mixture model, density-based clustering) and check with `data_check_pattern`.
+- "Do the measured columns move together?" Dimensions (`data_mine components`). It needs
+  roughly linear relations; read the loadings, never name a component as a thing.
+- "Which levels go together?" Rules (`data_mine rules`). For categorical columns; a numeric
+  column enters in quantile bins, which hide its shape.
+- "Where does the outcome differ?" Subgroups (`data_mine_subgroups`), only after the seal; every
+  group tried counts as a look.
+- Anything else (a change over time, an interaction, a ranking of what predicts): write it and
+  check it with `data_check_pattern`.
+
+Do not run every method on every table. Choose from the question and the columns; one method
+that answers the question beats four that might.
+
+## Choosing the null for data_check_pattern
+
+The null must remove exactly what the claim says is there:
+
+- A relation between columns (correlation, rule, co-occurrence): `shuffle_columns`, which keeps
+  each column and breaks every relation.
+- Groups of rows: `gaussian`, one cloud with the same covariance. Shuffled columns keep each
+  column's own modes, so they still look grouped and hide real groups.
+- A difference in the outcome: use `data_mine_subgroups` or the outcome chart; the outcome
+  never reaches your code.
+
+## Reading the result
+
+- `null_p` above about 0.05: no evidence of structure. Say so; no structure is a result.
+- Stability (share of resamples beyond the null bar, or a cluster's Jaccard) under about 0.6:
+  the pattern depends on which rows happened to be drawn. Do not record it as a group.
+- A large lift or a strong subgroup on few rows is fragile; read its row count first.
+- Many methods tried on one table: later p values pay for all of them. The record counts the
+  looks; say how many you tried.
+
+## Recording
+
+`data_add_pattern` with the run, the columns, the rows and the question it raises (ending with
+'?'). It goes to the next stage as a candidate question, never as a finding of fact.
+
+Sources: Hennig 2007, Computational Statistics and Data Analysis 52(1); Liu et al. 2008,
+"Statistical significance of clustering for high-dimension, low-sample size data", JASA
+103(483); Horn 1965, Psychometrika 30(2); Benjamini and Hochberg 1995, JRSS B 57(1); Lavrač et
+al. 2004, "Subgroup discovery with CN2-SD", JMLR 5.

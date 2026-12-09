@@ -2,7 +2,7 @@
 network off) per run, created for it and deleted after.
 
 The core calls the runner synchronously from the thread a Workspace's work runs in
-(``logos_data.steps.code_runner``); the runner hands the session's work back to the event loop
+(``logos_dataset.steps.code_runner``); the runner hands the session's work back to the event loop
 the work was started from and waits for it. The session holds the table without the outcome, its
 index the row key, as parquet, the code, the parts and a script that applies ``step(df)`` to the
 table and to each part in one run and writes each result as parquet. Only the results come back;
@@ -19,7 +19,7 @@ from pathlib import Path
 import pandas as pd
 from agents.sandbox import Manifest
 from agents.sandbox.entries import File
-from logos_data.steps import UNAVAILABLE, CodeRunner, StepRefused
+from logos_dataset.steps import UNAVAILABLE, CodeRunner, StepRefused
 
 TIMEOUT_SECONDS = 300
 TABLE, CODE, PARTS, SCRIPT = "table.parquet", "step.py", "parts.json", "run_step.py"
@@ -69,6 +69,12 @@ async def _run(found, table: pd.DataFrame, code: str, parts: list[list[int]]) ->
         SCRIPT: File(content=RUN.encode()),
     }
     session = await client.create(manifest=Manifest(entries=entries), options=options)
+    from management.workspace.data.sandbox import registry  # it imports this module
+
+    held = registry()
+    container = getattr(getattr(session, "state", None), "container_id", None)
+    if container:
+        held.opened(str(container))
     try:
         async with session:
             done = await session.exec(f"python3 {SCRIPT}", timeout=TIMEOUT_SECONDS)
@@ -85,7 +91,9 @@ async def _run(found, table: pd.DataFrame, code: str, parts: list[list[int]]) ->
     finally:
         try:
             await client.delete(session)
-        except Exception:  # noqa: BLE001 - a session left behind is Docker's to clean
+            if container:
+                held.closed(str(container))
+        except Exception:  # noqa: BLE001 - left behind, the next start reaps it from the list
             pass
 
 

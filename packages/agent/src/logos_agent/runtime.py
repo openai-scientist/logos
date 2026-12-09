@@ -38,9 +38,12 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import contextvars
+import dataclasses
 import hashlib
 import inspect
 import json
+import logging
+import os
 import re
 import time
 import uuid
@@ -70,7 +73,8 @@ from agents import (
 from agents.function_schema import function_schema
 from agents.run_config import CallModelData, ModelInputData
 from agents.run_error_handlers import RunErrorHandlerInput, RunErrorHandlerResult
-from agents.sandbox import SandboxAgent
+from agents.sandbox import SandboxAgent, SandboxRunConfig
+from agents.sandbox.runtime_session_manager import SandboxRuntimeSessionManager
 from agents.tool_context import ToolContext
 from agents.tracing import gen_trace_id
 from agents.usage import Usage
@@ -83,6 +87,8 @@ from .ports import Disclosure, Record, Refused, SealState, Withheld
 from .sandbox import SUCCEEDED, Sandbox
 from .skills import SkillSource, index_text, skill_tools
 from .tracing import local_tracing
+
+logger = logging.getLogger("logos_agent.runtime")
 
 REFUSED_UNSEALED = (
     "refused: this tool reads the outcome and the seal is not decided yet; "
@@ -396,11 +402,15 @@ PROVIDER_UNAVAILABLE = "provider_unavailable"
 
 def _provider_down(exc: BaseException, model: Any, began: float) -> dict[str, Any] | None:
     """What a turn says when the model's provider did not answer after the client's own retries
-    (an HTTP error of 500 or above, or no connection): the HTTP code, the attempts and the time;
-    None for any other error."""
-    if isinstance(exc, openai.APIStatusError) and exc.status_code >= 500:
+    (an HTTP error of 500 or above, no connection, or a stream it broke off with an error): the
+    HTTP code, the attempts and the time; None for any other error."""
+    if isinstance(exc, openai.APIStatusError):
+        if exc.status_code < 500:
+            return None
         code: int | None = exc.status_code
-    elif isinstance(exc, openai.APIConnectionError):
+    elif type(exc) in (openai.APIError, openai.APIConnectionError, openai.APITimeoutError):
+        # no connection, or the provider broke the stream with an error event (the SDK raises
+        # the bare ``APIError`` then): the provider failed, not the request
         code = None
     else:
         return None
@@ -463,6 +473,105 @@ class _Channel:
         self.queue.put_nowait(_END)
 
 
+HOLD_ENV = "LOGOS_SANDBOX_HOLD_SECONDS"
+DEFAULT_HOLD_SECONDS = 1800
+
+
+class LiveSandboxes:
+    """The sandbox session of each turn of this process, by turn id. A turn's session starts at
+    its first run of the SDK and lives through every stop to wait for the researcher (the same
+    turn goes on from its saved state, on another ``Runtime``): it stops only when the turn
+    ends, fails or is cancelled. The SDK is given the live session (``SandboxRunConfig.session``),
+    so it neither starts a new one nor stops this one at the end of a run. ``started`` counts the
+    sessions made (tests)."""
+
+    def __init__(self, hold_seconds: float | None = None) -> None:
+        self.held: dict[str, tuple[Any, Any]] = {}  # turn id -> (client, session)
+        # told the container id of each session made and closed, so the owner can keep a durable
+        # list: a session held only in this process's memory is lost when the process ends
+        self.on_open: Callable[[str], None] | None = None
+        self.on_close: Callable[[str], None] | None = None
+        self.waiting: dict[str, float] = {}  # turn id -> when it stopped to wait
+        self.started = 0
+        # how long a turn that waits for the researcher keeps its session: a turn left waiting
+        # must not hold a container for the life of the process. Gone, the turn goes on in a
+        # new session made from the same manifest (the tables come back; files the agent
+        # wrote do not).
+        self.hold_seconds = (
+            float(os.environ.get(HOLD_ENV, DEFAULT_HOLD_SECONDS))
+            if hold_seconds is None
+            else hold_seconds
+        )
+
+    def wait(self, turn_id: str) -> None:
+        """The turn stopped to wait for the researcher: its session is kept, for a while."""
+        if turn_id in self.held:
+            self.waiting[turn_id] = time.monotonic()
+
+    async def sweep(self) -> list[str]:
+        """Close the sessions of turns that waited longer than ``hold_seconds``."""
+        now = time.monotonic()
+        late = [t for t, since in self.waiting.items() if now - since >= self.hold_seconds]
+        for turn_id in late:
+            await self.close(turn_id)
+        return late
+
+    async def config(self, turn_id: str, sandbox: Sandbox) -> SandboxRunConfig:
+        """The run config of ``turn_id``: the live session of the turn, made the first time."""
+        config = sandbox.run_config
+        if config.session is not None or config.client is None:
+            return config  # a session given by the caller is the caller's to keep
+        self.waiting.pop(turn_id, None)
+        await self.sweep()
+        held = self.held.get(turn_id)
+        if held is None:
+            # the manifest as the SDK makes it for a session of its own, its files written when
+            # the session starts
+            manifest = SandboxRuntimeSessionManager._process_manifest(
+                list(sandbox.capabilities), sandbox.manifest
+            )
+            session = await config.client.create(manifest=manifest, options=config.options)
+            held = self.held[turn_id] = (config.client, session)
+            self.started += 1
+            await session.start()
+            self._tell(self.on_open, session)
+        return dataclasses.replace(config, session=held[1])
+
+    async def close(self, turn_id: str) -> None:
+        """The turn ended: its session stops and is deleted, as the SDK would at the end of a
+        run that owned it."""
+        self.waiting.pop(turn_id, None)
+        held = self.held.pop(turn_id, None)
+        if held is None:
+            return
+        client, session = held
+        for step in (
+            session.run_pre_stop_hooks,
+            session.stop,
+            session.shutdown,
+            lambda: client.delete(session),
+            session._aclose_dependencies,
+        ):
+            try:
+                await step()
+            except Exception as exc:  # the next step still runs: the container must go
+                logger.warning("sandbox close failed: %s", type(exc).__name__)
+        self._tell(self.on_close, session)
+
+    @staticmethod
+    def _tell(hook: Callable[[str], None] | None, session: Any) -> None:
+        container = getattr(getattr(session, "state", None), "container_id", None)
+        if hook is not None and container:
+            try:
+                hook(str(container))
+            except Exception as exc:  # noqa: BLE001 - the list is a help, never a failure
+                logger.warning("sandbox list update failed: %s", type(exc).__name__)
+
+
+#: The live sandboxes of this process.
+LIVE_SANDBOXES = LiveSandboxes()
+
+
 @dataclass
 class _Turn:
     id: str
@@ -474,6 +583,7 @@ class _Turn:
     started_calls: int = 0
     inflight: set[asyncio.Task[Any]] = field(default_factory=set)
     result: RunResultStreaming | None = None
+    carried: Usage | None = None  # the usage of the run before the one that settled the turn
     cancelled: bool = False
     error: BaseException | None = None
     outcome: Outcome | None = None
@@ -569,7 +679,7 @@ class _Ledger(RunHooks[Any]):
         its result is the guardrail's, never what the command printed."""
         turn = self.runtime._turn
         name = getattr(tool, "name", "")
-        if turn is None or name in self.runtime.specs:
+        if turn is None or not self.runtime._is_shell(name):
             return
         call_id = getattr(context, "tool_call_id", None)
         call = {"tool": name, "call_id": call_id}
@@ -593,7 +703,7 @@ class _Ledger(RunHooks[Any]):
     async def on_tool_end(self, context, agent, tool, result) -> None:  # noqa: ANN001
         turn = self.runtime._turn
         name = getattr(tool, "name", "")
-        if turn is None or name in self.runtime.specs:
+        if turn is None or not self.runtime._is_shell(name):
             return
         text = result if isinstance(result, str) else str(result)
         call_id = getattr(context, "tool_call_id", None)
@@ -691,8 +801,10 @@ class Runtime:
         session: Any = None,
         plan: Sequence[Mapping[str, Any]] | None = None,
         blocked: Callable[[str], Any] | None = None,
+        settle: Callable[[], Any] | None = None,
         model_settings: ModelSettings | None = None,
         phase: Callable[[], Any] | None = None,
+        sandboxes: LiveSandboxes | None = None,
     ) -> None:
         self.record = record
         self.seal = seal
@@ -718,6 +830,9 @@ class Runtime:
         self._inbox: list[str] = []  # the researcher's messages sent while the turn runs
         # why a tool may not run now (a question it depends on was left for later), or None
         self.blocked = blocked
+        # what the model is told when it answered with a decision still without its request
+        # (a text, or awaitable of one, or None): asked once, after the first answer of a turn
+        self.settle = settle
         if skills is not None and self.role == Role.CRITIC:  # independent of what users wrote
             skills = skills.platform_only()
         self._skills = list(skills.index()) if skills is not None else []
@@ -757,6 +872,8 @@ class Runtime:
                 name=name, instructions=instructions_now, tools=guarded, model=model, **settings
             )
             self._sandbox_config = None
+            self._sandbox = None
+            self.sandboxes = sandboxes if sandboxes is not None else LIVE_SANDBOXES
         else:
             self.agent = SandboxAgent(
                 name=name,
@@ -768,6 +885,8 @@ class Runtime:
                 **settings,
             )
             self._sandbox_config = sandbox.run_config
+        self._sandbox = sandbox
+        self.sandboxes = sandboxes if sandboxes is not None else LIVE_SANDBOXES
         self._hooks = _Ledger(self)
         self._traces = local_tracing()
         self._turn: _Turn | None = None
@@ -994,44 +1113,67 @@ class Runtime:
         start: str | RunState[Any],
         max_turns: int,
     ) -> None:
+        keep_sandbox = False
         try:
             await opening()
             # a turn cancelled before its run began never calls the model
             if not turn.cancelled:
                 turn.trace_id = gen_trace_id()
                 self._traces.keep(turn.trace_id)
+                sandbox = (
+                    None
+                    if self._sandbox is None
+                    else await self.sandboxes.config(turn.id, self._sandbox)
+                )
                 config = RunConfig(
                     workflow_name="logos turn",
                     trace_id=turn.trace_id,
                     group_id=turn.id,
                     trace_include_sensitive_data=False,  # a span never holds a tool's data
-                    sandbox=self._sandbox_config,
+                    sandbox=sandbox,
                     call_model_input_filter=self._deliver,
                 )
-                turn.result = Runner.run_streamed(
-                    self.agent,
-                    start,
-                    hooks=self._hooks,
-                    run_config=config,
-                    max_turns=max_turns,
-                    error_handlers={"max_turns": self._out_of_turns(turn, max_turns)},
-                    session=self.session,
-                )
-                try:
-                    async for item in turn.result.stream_events():
-                        await self._translate(turn, item)
-                except Exception as exc:
-                    if not turn.cancelled:
-                        # the provider down after the client's retries: the turn is interrupted
-                        # and goes on with "continue"; any other error fails it
-                        turn.provider = _provider_down(exc, self.model, turn.began)
-                        turn.error = None if turn.provider else exc
-                if turn.result.run_loop_task is not None:
-                    await asyncio.gather(turn.result.run_loop_task, return_exceptions=True)
+                for again in (False, True):
+                    if again:
+                        # the answer left a decision without its request: the model is told
+                        # once to ask, in this turn and with what it already knows
+                        nudge = await _settled(self.settle()) if self._answered(turn) else None
+                        if not nudge:
+                            break
+                        turn.carried = turn.result.context_wrapper.usage
+                        start = nudge
+                    turn.result = Runner.run_streamed(
+                        self.agent,
+                        start,
+                        hooks=self._hooks,
+                        run_config=config,
+                        max_turns=max_turns,
+                        error_handlers={"max_turns": self._out_of_turns(turn, max_turns)},
+                        session=self.session,
+                    )
+                    try:
+                        async for item in turn.result.stream_events():
+                            await self._translate(turn, item)
+                    except Exception as exc:
+                        if not turn.cancelled:
+                            # the provider down after the client's retries: the turn is
+                            # interrupted and goes on with "continue"; any other error fails it
+                            turn.provider = _provider_down(exc, self.model, turn.began)
+                            turn.error = None if turn.provider else exc
+                    if turn.result.run_loop_task is not None:
+                        await asyncio.gather(turn.result.run_loop_task, return_exceptions=True)
+                    if self.settle is None:
+                        break
             await self._close(turn)
+            # a turn that waits for the researcher goes on in the same sandbox
+            keep_sandbox = turn.outcome is not None and turn.outcome.state is not None
         except Exception as exc:  # the record itself failed: nothing more can be written
             turn.error = turn.error or exc
         finally:
+            if keep_sandbox:
+                self.sandboxes.wait(turn.id)
+            else:
+                await self.sandboxes.close(turn.id)
             if turn.trace_id is not None:
                 self._traces.take(turn.trace_id)
             turn.channel.flush()
@@ -1073,6 +1215,11 @@ class Runtime:
             "summary": ev.plan_text(done, len(self.plan)),
             "steps": [dict(s) for s in self.plan],
         }
+
+    def _is_shell(self, name: str) -> bool:
+        """Whether a tool the hooks see is the sandbox's shell: not a tool of the toolkit and not
+        the runtime's own ``set_plan``, which emits its own event and is no run of code."""
+        return bool(name) and name not in self.specs and name != PLAN
 
     def _plan_tool(self) -> FunctionTool:
         step = {
@@ -1188,7 +1335,7 @@ class Runtime:
                 name = getattr(raw, "name", None) or ""
                 arguments, _ = ev.split_why(_parsed(getattr(raw, "arguments", None)))
                 spec = self.specs.get(name)
-                title = SHELL_TITLE if spec is None and name else None
+                title = SHELL_TITLE if spec is None and self._is_shell(name) else None
                 done.append(title or ev.title_of(spec.title if spec else None, name, arguments))
             calls = "; ".join(dict.fromkeys(done)) or "no tool call yet"
             text = (
@@ -1262,13 +1409,28 @@ class Runtime:
             status=status,
         )
 
+    @staticmethod
+    def _answered(turn: _Turn) -> bool:
+        """Whether the run ended with an answer: not cancelled, failed, cut short, interrupted
+        or waiting for the researcher."""
+        result = turn.result
+        return (
+            result is not None
+            and not (turn.cancelled or turn.error or turn.provider or turn.incomplete)
+            and not result.interruptions
+        )
+
     def _effort(self) -> str | None:
         reasoning = None if self.model_settings is None else self.model_settings.reasoning
         return None if reasoning is None else reasoning.effort
 
     def _usage(self, turn: _Turn) -> AgentEvent:
         """The turn's ``Usage`` as the SDK counted it, each model call, and its spans and times."""
-        usage = turn.result.context_wrapper.usage if turn.result is not None else Usage()
+        usage = Usage()
+        if turn.carried is not None:
+            usage.add(turn.carried)
+        if turn.result is not None:
+            usage.add(turn.result.context_wrapper.usage)
         spans = self._traces.take(turn.trace_id) if turn.trace_id is not None else []
         return {
             **self._base(turn, ev.USAGE),
@@ -1333,6 +1495,9 @@ class Runtime:
             args, kwargs = schema.to_call_args(parsed)
             raw = await _settled(spec.preview(*args, **kwargs))
             allowed = spec.words | _strings(parsed.model_dump(mode="json"))
+            if isinstance(raw, Result):  # a preview may declare words of its own, as a tool does
+                allowed |= frozenset(raw.words)
+                raw = raw.data
             return self.disclosure.check(raw, allowed=allowed)
         except Exception:
             return None

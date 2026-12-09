@@ -52,6 +52,10 @@ KIND_GROUP = {
     "handoff_approved": "review",
     "handoff_changes_requested": "review",
     "handoff_rejected": "review",
+    # a link between Workspaces: asked of the managers, decided for its requester, answered
+    "link_requested": "review",
+    "link_decided": "review",
+    "link_answered": "review",
 }
 # Notices about the member's own access. They always arrive.
 MANDATORY_KINDS = frozenset({"project_invited", "removed_from_project", "release_shared"})

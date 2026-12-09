@@ -22,7 +22,7 @@ import uuid
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from agents.extensions.memory import SQLAlchemySession
 from logos_agent import (
@@ -51,6 +51,7 @@ from management.workspace.data.agent import (
     CLAIM_LOWERED,
     agent_toolkit,
     blocked_of,
+    hanging_of,
     phase_of,
     skill_source,
 )
@@ -61,6 +62,7 @@ from management.workspace.data.tools import data_toolkit
 from management.workspace.models import AgentSession, StudyRecord, Workspace
 from management.workspace.question.agent import question_toolkit
 from management.workspace.record import append_record, hub_of, study_reads, study_writes
+from management.workspace.runs import instructions_for, open_run, turn_key
 
 logger = logging.getLogger("management.workspace.turns")
 
@@ -103,13 +105,6 @@ async def ensure_turn_allowed(app_state, db, project_id: UUID) -> None:
     await spending.ensure_within_budget(db, project_id)
     if await spending.frozen(db, project_id):
         raise spending.frozen_error()
-
-
-def _turn_key(turn_id: str) -> UUID:
-    try:
-        return UUID(str(turn_id))
-    except ValueError:
-        return uuid.uuid5(uuid.NAMESPACE_URL, f"logos-turn:{turn_id}")
 
 
 def budget_of(context: "WorkspaceContext") -> Callable[[], Awaitable[bool]]:
@@ -156,7 +151,10 @@ async def continuation(
         (
             r.payload.get("turn_id")
             for r in reversed(rows)
-            if r.kind == "turn.started" and r.payload.get("turn_id") not in running
+            if r.kind == "turn.started"
+            and r.payload.get("turn_id") not in running
+            # the critic's checks run beside the assistant's turns: theirs are not the turn before
+            and r.payload.get("role") != "critic"
         ),
         None,
     )
@@ -196,7 +194,7 @@ async def book_usage(db, context: "WorkspaceContext", event: Mapping[str, Any]) 
     await spending_of(context.app_state).record_usage(
         db,
         context.study_id,
-        _turn_key(event["turn_id"]),
+        turn_key(event["turn_id"]),
         report=int(event.get("requests") or 0),
         role=str(event.get("role")),
         model=event.get("model"),
@@ -355,7 +353,13 @@ def read_input_tool(context: WorkspaceContext) -> ToolSpec:
         async with study_reads(context.app_state, context.workspace_id) as db:
             version = await objects.latest_version(db, context.study_id, object_id)
             if version is None:
-                raise Refused("no such object in this Study")
+                # the agent knows no id it was not shown: the refusal names what it may read
+                known = await objects.readable(db, context.workspace_id)
+                raise Refused(
+                    f"no object {object_id!r} in this Study; object_id is an id, not a kind. "
+                    f"Readable here (id: kind): {known or 'none yet'}. Findings, the coverage "
+                    "card, steps and the column dictionary have their own tools."
+                )
             first = await objects.creation(db, context.study_id, object_id, 1)
             if first.workspace_id != context.workspace_id:
                 pinned = [
@@ -404,11 +408,37 @@ async def plan_of(app_state, workspace_id: UUID) -> list[dict[str, Any]]:
     return list((payload or {}).get("steps") or [])
 
 
+async def set_running(
+    app_state, workspace_id: UUID, session_id: UUID, *, waiting: bool
+) -> AgentSession:
+    """Check the session's status and set it ``running`` in one transaction, its row locked (and
+    the Study Record's lock held in this process): of two requests at once, one goes on and the
+    other is refused. ``waiting``: the session must wait for a decision, else be idle."""
+    async with study_writes(app_state, workspace_id) as writes:
+        row = await writes.scalar(
+            select(AgentSession).where(AgentSession.id == session_id).with_for_update()
+        )
+        busy = turns_of(app_state).busy(session_id)
+        if waiting:
+            if row.status != "waiting_approval" or row.run_state is None or busy:
+                raise APIError(
+                    409, "NOTHING_WAITING", "No call of this session waits for a decision"
+                )
+        elif row.status != "idle" or busy:
+            raise APIError(409, "SESSION_BUSY", f"The session is {row.status}")
+        else:
+            row.turn_id = str(uuid4())
+        row.status = "running"
+    return row
+
+
 async def make_runtime(app_state, workspace: Workspace, session: AgentSession, user_id: UUID):
     """``build_runtime``, with the data sandbox when the data Workspace runs its default
     toolkit: the sandbox's tables are read from the Study Record first. The runtime remembers
     the session's conversation and goes on with the Workspace's plan."""
     plan = await plan_of(app_state, workspace.id)
+    async with study_reads(app_state, workspace.id) as db:
+        run_note = instructions_for(await open_run(db, workspace.id))
     await check_api(app_state, Role(session.role))
     model = model_for(app_state, Role(session.role))
     context = _context(app_state, workspace, session, user_id, model)
@@ -418,8 +448,9 @@ async def make_runtime(app_state, workspace: Workspace, session: AgentSession, u
         skills = await skill_source(app_state, workspace, actor)
     if workspace.kind != "data" or _kit(app_state, workspace) is not DEFAULT_TOOLKITS["data"]:
         return build_runtime(
-            app_state, workspace, session, user_id, model=model, skills=skills, plan=plan
-        )
+            app_state, workspace, session, user_id, model=model, skills=skills, plan=plan,
+            run_note=run_note,
+        )  # fmt: skip
     sandbox = await data_sandbox(context)
     return build_runtime(
         app_state,
@@ -430,6 +461,7 @@ async def make_runtime(app_state, workspace: Workspace, session: AgentSession, u
         sandbox=sandbox,
         skills=skills,
         plan=plan,
+        run_note=run_note,
     )
 
 
@@ -514,9 +546,11 @@ def build_runtime(
     sandbox: DataSandbox | None = None,
     skills: SkillSource | None = None,
     plan: list[dict[str, Any]] | None = None,
+    run_note: str | None = None,
 ):
     """The agent of a session. ``skills``: the Workspace's Skills from the Registry
-    (``make_runtime`` reads them; none when not given)."""
+    (``make_runtime`` reads them; none when not given). ``run_note``: what it is told of the Run
+    it works in (``runs.instructions_for``)."""
     role = Role(session.role)
     model = model if model is not None else model_for(app_state, role)
     context = _context(app_state, workspace, session, user_id, model)
@@ -524,6 +558,7 @@ def build_runtime(
     tools = [read_input_tool(context), *(kit(context) if kit else [])]
     instructions = INSTRUCTIONS
     blocked = None
+    settle = None
     phase = None
     if workspace.kind == "data" and kit is DEFAULT_TOOLKITS["data"]:
         tools += agent_toolkit(context)
@@ -531,6 +566,7 @@ def build_runtime(
         if role != Role.CRITIC:
             actor = Actor("agent", user_id, f"{context.role}:{context.model}")
             phase = phase_of(app_state, workspace.id, actor)
+            settle = hanging_of(app_state, workspace.id, actor)
 
     holder: list[Runtime] = []
     if sandbox is not None:
@@ -539,6 +575,8 @@ def build_runtime(
         sandbox.context = context
         tools += sandbox.tools()
         instructions = f"{INSTRUCTIONS}\n\n{SANDBOX_INSTRUCTIONS}"
+    if run_note:
+        instructions = f"{instructions}\n\n{run_note}"
     runtime = Runtime(
         model=model,
         tools=tools,
@@ -557,6 +595,7 @@ def build_runtime(
         session=memory_of(app_state, session.id),
         plan=plan,
         blocked=blocked,
+        settle=settle,
         model_settings=settings_for(app_state, role),
         phase=phase,
     )

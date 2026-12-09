@@ -206,6 +206,21 @@ _NOTICES = {
         "One of your projects has reached its model budget for this month.",
         "Open Settings, Spending to raise the limit if runs must continue.",
     ),
+    "link_requested": (
+        "Link to review",
+        "A project member asks to pass a result of one workspace on to another.",
+        "Open the project's link requests to approve it, ask for changes or reject it.",
+    ),
+    "link_decided": (
+        "Link decided",
+        "A project manager decided on your request to pass a result on to another workspace.",
+        "Open the request to read the decision and, if it was approved, accept or decline it.",
+    ),
+    "link_answered": (
+        "Link answered",
+        "A requester accepted or declined a link you decided on.",
+        "Open the project's link requests to see what runs now.",
+    ),
     "integration_failed": (
         "Integration failed",
         "A connected chat channel of one of your projects can no longer receive updates.",

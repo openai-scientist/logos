@@ -13,7 +13,7 @@ from collections import Counter
 from typing import Any
 
 from logos_agent import Refused, Result, ToolSpec, caller_of, tool
-from logos_data.findings import CHECKS
+from logos_dataset.findings import CHECKS
 
 from management.workspace import objects
 from management.workspace.data import service
@@ -21,6 +21,10 @@ from management.workspace.data.jobs import KNOWN, jobs_of
 from management.workspace.data.store import Actor, core_id, object_id
 
 STATES = ("checked", "not_applicable", "unchecked")
+#: the most findings one read lists by id; the rest are counted (read again after classifying)
+FINDINGS_SHOWN = 80
+#: the most findings one call of data_treatment_options weighs (its docstring says the number)
+OPTIONS_AT_ONCE = 20
 
 
 def data_toolkit(context) -> list[ToolSpec]:
@@ -53,15 +57,35 @@ def data_toolkit(context) -> list[ToolSpec]:
         title="Đọc các phát hiện của bộ kiểm tra",
     )
     async def data_findings() -> Result:
-        """Count the findings of the latest data version by check (those that read no outcome)."""
+        """The findings of the latest data version that read no outcome: counted by check, and
+        each by its id with its kind (``label``), first column, status (``level``: unknown,
+        error, signal, rejected) and rows, the unclassified first. Classify each with
+        data_classify_finding, reject a false alarm with data_reject_finding."""
         found = await run(service.findings)
         shown = [
             f for f in found if f["kind"] not in ("clear", "skipped") and not f["reads_outcome"]
         ]
         tally = Counter(f["check"] for f in shown if f["check"] in CHECKS)
+        listed = sorted(shown, key=lambda f: (f.get("status") != "unknown", f["kind"]))
+        each = {
+            f["id"]: {
+                "n": int((f.get("counts") or {}).get("n_rows") or 0),
+                "label": f["kind"],
+                "column": (f.get("columns") or [""])[0],
+                "level": f.get("status", "unknown"),
+            }
+            for f in listed[:FINDINGS_SHOWN]
+        }
+        words = [w for c in each.values() for w in (c["label"], c["column"], c["level"])]
         return Result(
-            {"by_check": {check: {"n": n} for check, n in sorted(tally.items())}},
+            {
+                "by_check": {check: {"n": n} for check, n in sorted(tally.items())},
+                "findings": each,
+                "listed": {"n": len(each)},
+                "total": {"n": len(shown)},
+            },
             refs=[ref("finding", f["id"]) for f in shown],
+            words=[*each, *words, "findings", "listed", "total"],
         )
 
     @tool(
@@ -269,6 +293,20 @@ def data_toolkit(context) -> list[ToolSpec]:
         reads_outcome=False,
         changes_data=False,
         decision=True,
+        words=["kept"],
+        title="Giữ nguyên {finding_id}",
+    )
+    async def data_keep_as_is(finding_id: str, reason: str) -> Result:
+        """Leave what a finding names as it is, once the researcher agrees, with why (a code
+        the analysis must read as a code, a rare value that is real). No step is made; the
+        columns carry a limitation to the handoff, so the next stage knows what they hold."""
+        made = await run(lambda r: service.keep_as_is(r, finding_id, reason, reviewer))
+        return Result({"kept": {"n": 1}}, refs=[ref("limitation", made["id"])])
+
+    @tool(
+        reads_outcome=False,
+        changes_data=False,
+        decision=True,
         words=["sealed", "exploration_rows", "confirmation_rows"],
         title="Niêm phong theo {method}",
     )
@@ -467,6 +505,54 @@ def data_toolkit(context) -> list[ToolSpec]:
         reads_outcome=False,
         changes_data=False,
         decision=False,
+        words=["options", "change", "columns", "step", "keep"],
+        title="So sánh cách xử lý {finding_ids}",
+    )
+    async def data_treatment_options(finding_ids: list[str]) -> Result:
+        """The ways to treat each finding of ``finding_ids`` side by side (ask for every finding
+        you are about to decide in one call, at most 20), measured on the exploration
+        rows before anyone decides: keep it as it is, and the catalogue's standard treatment for
+        its kind, each with the rows and cells it changes and the finding's columns after it. Each
+        option is named "<finding id>:<option>". Put them to the researcher as the options of one
+        question (ask_researcher), with your recommendation and why; then propose the chosen one
+        (data_propose_step with the step shown). A kind with only "keep" needs a step you write
+        (data_propose_code_step) or stays as it is."""
+        asked = list(dict.fromkeys(finding_ids))
+        if not asked or len(asked) > OPTIONS_AT_ONCE:
+            raise Refused(f"ask for 1 to {OPTIONS_AT_ONCE} findings at once")
+        made = await run(lambda r: service.treatment_options(r, asked))
+        out: dict[str, Any] = {"options": {}, "change": {}, "columns": {}}
+        words: list[str] = []
+        for finding_id, options in made.items():
+            for o in options:
+                name, change = f"{finding_id}:{o['option']}", o["change"]
+                label = json.dumps(o["step"], ensure_ascii=False) if o["step"] else "keep"
+                words += [name, label, *o["columns"]]
+                out["options"][name] = {"n": change["rows_after"], "label": label}
+                out["change"][name] = {
+                    "n": change["rows_after"],
+                    "count": change["cells_changed"],
+                    "missing": change["cells_to_missing"],
+                    "statistic": change["rows_dropped"],
+                }
+                out["columns"][name] = {
+                    c: {
+                        "n": v["n"],
+                        "missing": v["missing"],
+                        **(
+                            {"mean": v["mean"], "median": v["quantiles_0_25_50_75_100"][2]}
+                            if "mean" in v
+                            else {"distinct": v.get("distinct")}
+                        ),
+                    }  # fmt: skip
+                    for c, v in o["columns"].items()
+                }
+        return Result(out, refs=[ref("finding", f) for f in asked], words=words)
+
+    @tool(
+        reads_outcome=False,
+        changes_data=False,
+        decision=False,
         words=["combinations", "universes", "limitations"],
         title="Chạy multiverse làm sạch",
     )
@@ -492,6 +578,7 @@ def data_toolkit(context) -> list[ToolSpec]:
         data_preview_step,
         data_approve_step,
         data_reject_step,
+        data_keep_as_is,
         data_seal,
         data_label_issues,
         data_compare,
@@ -503,4 +590,5 @@ def data_toolkit(context) -> list[ToolSpec]:
         data_add_pattern,
         data_correct,
         data_multiverse,
+        data_treatment_options,
     ]

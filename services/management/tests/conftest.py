@@ -44,6 +44,25 @@ else:
 
 
 @pytest.fixture(autouse=True, scope="session")
+def _sandboxes_of_this_run_are_removed():
+    """A test that runs a real data sandbox (Docker on this machine) may end with its turn still
+    holding it: when the session ends, every data sandbox this process made goes, found by the
+    labels it carries (here Docker is reached directly, not through the proxy)."""
+    yield
+    from management.workspace.data import sandbox
+
+    try:
+        import docker
+
+        engine = docker.from_env()
+        label = f"{sandbox.BOOT_LABEL}={sandbox.BOOT}"
+        for container in engine.containers.list(all=True, filters={"label": label}):
+            container.remove(force=True)
+    except Exception:  # noqa: BLE001 - no docker here: nothing was made
+        pass
+
+
+@pytest.fixture(autouse=True, scope="session")
 def _sqlite_on_the_loop():
     """Run each aiosqlite call on the event loop instead of handing it to its worker thread.
 

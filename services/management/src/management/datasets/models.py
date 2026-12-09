@@ -160,7 +160,7 @@ class DatasetVersion(Base):
         Uuid(as_uuid=True), ForeignKey("dataset_versions.id", ondelete="CASCADE"), index=True
     )
     recipe_sha256: Mapped[str | None] = mapped_column(String(64))
-    # The hash of the table (`logos_data.layers.frame_sha256`); None for a raw file.
+    # The hash of the table (`logos_dataset.layers.frame_sha256`); None for a raw file.
     output_sha256: Mapped[str | None] = mapped_column(String(64))
     checks_version: Mapped[str | None] = mapped_column(String(32))
     # A published version's label: its text, its limitations and its claim level.

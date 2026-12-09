@@ -3,8 +3,8 @@ and the review's flow counting what came from the library."""
 
 import pytest
 
-from logos_data.dictionary import extract_text
 from logos_data.record import MemoryRecord
+from logos_dataset.dictionary import extract_text
 from logos_question import library, review
 
 BY = "person:dat"

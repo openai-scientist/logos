@@ -59,6 +59,8 @@ def _add(
     actor_user_id: UUID | None,
     dataset_id: UUID | None = None,
     note: str | None = None,
+    workspace_id: UUID | None = None,
+    subject_id: str | None = None,
 ) -> None:
     db.add(
         Notification(
@@ -69,6 +71,8 @@ def _add(
             actor_user_id=actor_user_id,
             dataset_id=dataset_id,
             note=note,
+            workspace_id=workspace_id,
+            subject_id=subject_id,
         )
     )
     notifications_changed(db, recipient_user_id)
@@ -112,8 +116,13 @@ async def notify_project_members(
     only_user_id: UUID | None = None,
     dataset_id: UUID | None = None,
     note: str | None = None,
+    workspace_id: UUID | None = None,
+    subject_id: str | None = None,
 ) -> None:
     """Notify the project's active members, in the caller's transaction.
+
+    ``workspace_id`` and ``subject_id`` name what a Workspace notice is about (a link between
+    Workspaces: the source Workspace and the link's id), so the client opens it.
 
     A dataset notice (``dataset_id``) is in-app only: it has no email.
 
@@ -187,6 +196,8 @@ async def notify_project_members(
                 actor_user_id=actor_user_id,
                 dataset_id=dataset_id,
                 note=note,
+                workspace_id=workspace_id,
+                subject_id=subject_id,
             )
         if email and dataset_id is None:
             db.add(

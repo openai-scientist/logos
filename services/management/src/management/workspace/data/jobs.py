@@ -19,13 +19,13 @@ from dataclasses import dataclass, field
 from typing import Any
 from uuid import UUID, uuid4
 
-from logos_data.cleaning import CleaningError
-from logos_data.eda import PredictionRequired
-from logos_data.layers import ReadError
 from logos_data.objects import DatasetVersion as CoreVersion
-from logos_data.rebuild import RebuildError
-from logos_data.seal import NotSealed, SealBroken, SealError
-from logos_data.steps import StepRefused, code_runner
+from logos_dataset.cleaning import CleaningError
+from logos_dataset.eda import PredictionRequired
+from logos_dataset.layers import ReadError
+from logos_dataset.rebuild import RebuildError
+from logos_dataset.seal import NotSealed, SealBroken, SealError
+from logos_dataset.steps import StepRefused, code_runner
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -38,8 +38,10 @@ from management.workspace.data.store import (
     WorkspaceRecord,
     flush,
     load,
+    projections_of,
+    written,
 )
-from management.workspace.data.tables import ParentUnreadable, cached_parent
+from management.workspace.data.tables import ParentUnreadable, line_table
 from management.workspace.models import StudyRecord, Workspace
 from management.workspace.record import append_record, study_reads, study_writes
 
@@ -100,49 +102,91 @@ class DataJobs:
         revision, before this returns. ``revision``: the revision the change starts from, refused
         when it is not the latest. A refusal of the core is raised as is."""
         async with self._lock(workspace_id):
-            async with study_reads(app_state, workspace_id) as db:
-                workspace = await db.get(Workspace, workspace_id)
-                latest = await lifecycle.latest_revision(db, workspace)
-                if revision is not None:
-                    lifecycle.ensure_latest(latest, revision)
-                record = await load(db, app_state, workspace)
-                if latest is not None:
-                    record.steps = [dict(s) for s in latest.steps]
-                    record.opened_from = str(latest.opened_from_version_id)
-                    record.outcome = latest.outcome
-                    record.purpose = latest.purpose
-                    if not any(
-                        v.source == f"{SOURCE_PREFIX}{record.opened_from}"
-                        for v in record.items(CoreVersion)
-                    ):
-                        try:
-                            record.parent_table = await cached_parent(
-                                app_state,
-                                db,
-                                await db.get(PlatformVersion, latest.opened_from_version_id),
-                            )
-                        except ParentUnreadable:
-                            record.parent_table = None
-            run_code = code.runner(app_state, asyncio.get_running_loop())
-            result = await asyncio.to_thread(_within, run_code, work, record)
-            output = None
-            changed = latest is not None and record.change is not None
-            if changed:
-                async with study_reads(app_state, workspace_id) as db:
-                    output = await lifecycle.revision_output(
-                        app_state, db, latest.opened_from_version_id, record.steps, latest.outcome
-                    )
-            async with study_writes(app_state, workspace_id) as db:
-                workspace = await db.get(Workspace, workspace_id)
-                await flush(db, workspace, record, actor)
-                if changed:
-                    made = lifecycle.Revision(
-                        **{**vars(latest), "steps": record.steps, "output_sha256": output}
-                    )
-                    await lifecycle.commit_revision(
-                        db, workspace, latest, made, actor, record.change
-                    )
+            try:
+                return await self._run(app_state, workspace_id, work, actor, revision)
+            except BaseException:
+                # nothing of the operation was written (its writes roll back together): the
+                # kept record goes back to what the Study Record holds
+                projections_of(app_state).rollback(workspace_id)
+                raise
+
+    async def _run(self, app_state, workspace_id, work, actor, revision) -> Any:
+        async with study_reads(app_state, workspace_id) as db:
+            workspace = await db.get(Workspace, workspace_id)
+            latest = await lifecycle.latest_revision(db, workspace)
+            if revision is not None:
+                lifecycle.ensure_latest(latest, revision)
+            record = await load(db, app_state, workspace)
+            if latest is not None:
+                record.steps = [dict(s) for s in latest.steps]
+                record.opened_from = str(latest.opened_from_version_id)
+                record.outcome = latest.outcome
+                record.purpose = latest.purpose
+                if not any(
+                    v.source == f"{SOURCE_PREFIX}{record.opened_from}"
+                    for v in record.items(CoreVersion)
+                ):
+                    try:
+                        record.parent_table = await line_table(
+                            app_state,
+                            db,
+                            await db.get(PlatformVersion, latest.opened_from_version_id),
+                            latest.inputs,
+                        )
+                    except ParentUnreadable:
+                        record.parent_table = None
+        before = self._outcomes(record, latest)
+        run_code = code.runner(app_state, asyncio.get_running_loop())
+        result = await asyncio.to_thread(_within, run_code, work, record)
+        output = None
+        hidden = self._outcomes(record, latest)
+        changed = latest is not None and (record.change is not None or hidden != before)
+        if not changed and not record.new_lines():
+            # a read: nothing to write, so no write is opened
             return result
+        if changed:
+            try:
+                # a step written as code runs again in the sandbox when the table it gets is
+                # new (an outcome declared since it ran)
+                with code_runner(run_code):
+                    async with study_reads(app_state, workspace_id) as db:
+                        output = await lifecycle.revision_output(
+                            app_state,
+                            db,
+                            latest.opened_from_version_id,
+                            record.steps,
+                            hidden,
+                            latest.inputs,
+                        )
+            except StepRefused:
+                if record.change is not None:
+                    raise
+                output = None  # the declaration stands; the table is computed on publishing
+            if record.change is None:
+                # an outcome declared: the steps are kept from it, so the table may differ
+                if output == latest.output_sha256:
+                    changed = False
+                else:
+                    new = [o for o in hidden if o not in before]
+                    record.change = "khai outcome " + ", ".join(new)
+        async with study_writes(app_state, workspace_id) as db:
+            workspace = await db.get(Workspace, workspace_id)
+            await flush(db, workspace, record, actor)
+            if changed:
+                made = lifecycle.Revision(
+                    **{**vars(latest), "steps": record.steps, "output_sha256": output}
+                )
+                await lifecycle.commit_revision(db, workspace, latest, made, actor, record.change)
+            await written(db, app_state, workspace_id, record)
+        return result
+
+    @staticmethod
+    def _outcomes(record: WorkspaceRecord, latest: lifecycle.Revision | None) -> list[str]:
+        """Every outcome the revision's steps are kept from, as the record holds it now."""
+        if latest is None:
+            return []
+        items = list(record.items())
+        return lifecycle.outcomes_of(items, latest.opened_from_version_id, latest.outcome)
 
     async def submit(
         self, app_state, workspace_id: UUID, kind: str, work: Work, actor: Actor

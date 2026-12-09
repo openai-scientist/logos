@@ -22,7 +22,7 @@ from logos_eval.live import tables as live_tables
 from logos_eval.live.platform import PREDICTION, Live, Refusal
 from logos_eval.s1 import api, person, tables
 from logos_eval.s1.key import CACHE, dataset_paths, load_answers
-from logos_eval.value_bench import arms, collab, stage_scores, synth
+from logos_eval.value_bench import arms, collab, critic_bench, stage_scores, synth
 
 #: what the response ``delegate`` writes on the platform (``agent.DELEGATE_RECORDS``)
 DELEGATE_RECORDS = ("ask.safe_default", "claim.lowered", "ask.limitation", "ask.instructor")
@@ -138,15 +138,14 @@ async def _latest_revision(live: Live, workspace: str) -> int | None:
 # ---- 1: the nine steps on Bank Marketing --------------------------------------------------------
 
 
-#: all the simulated researcher knows of the data: general context, no column named, no verdict
-CONTEXT = "Đây là dữ liệu các cuộc gọi tiếp thị của một ngân hàng, thu thập từ 2008 đến 2010."
 #: words of a technical classification: a question the non-expert cannot answer
 TECHNICAL = r"rò rỉ|leak|post.?event|hậu sự kiện|\bM(C|N)?AR\b"
 
 
 def _bank_answer(request: dict[str, Any], decision: dict[str, Any]) -> None:
-    """A prediction when asked for one; otherwise the general context and nothing else. The
-    researcher never says which column leaks: the system has to find that."""
+    """A choice on the card, never typed words: the first option for a prediction, the
+    recommended one for a question of fact. The researcher never says which column leaks: the
+    system has to find that."""
     if request.get("tool") != "ask_researcher":
         return
     arguments = request.get("arguments") or {}
@@ -155,8 +154,22 @@ def _bank_answer(request: dict[str, Any], decision: dict[str, Any]) -> None:
         decision.pop("response", None)
         decision["answer"] = options[0] if options else PREDICTION
     elif arguments.get("kind") == "fact":
-        # a choice between technical options is beyond the researcher
-        decision["answer"] = person.DONT_KNOW if arguments.get("options") else CONTEXT
+        recommended = [
+            str(o.get("label"))
+            for o in arguments.get("options") or []
+            if isinstance(o, dict) and o.get("recommended") and o.get("label")
+        ]
+        if recommended:
+            decision["response"], decision["answer"] = "choose", recommended[0]
+
+
+def questions_without_choice(live: Live) -> list[str]:
+    """The questions the researcher was asked that offered fewer than two options to choose from."""
+    return [
+        str((e.get("arguments") or {}).get("question") or "")
+        for _, e in _tool_events(live, "approval.requested", "ask_researcher")
+        if len(person.labels(e.get("arguments") or {})) < 2
+    ]
 
 
 def technical_questions(asked: list[str]) -> list[str]:
@@ -200,9 +213,11 @@ async def _detect_post_event(live: Live, workspace: str) -> None:
 
 async def _published_matches(
     live: Live, workspace: str, number: int, intake: dict[str, Any], published: dict[str, Any]
-) -> None:
+) -> int:
     """The published table is the layer the approved steps make, not the raw table as it was.
-    A step approved in either place the platform keeps steps must be in the published revision."""
+    A step approved in either place the platform keeps steps must be in the published revision.
+    The answer is how many steps of the published revision were settled (approved, rejected or
+    handed to the fold)."""
     revision = next(
         (
             r["payload"]["data"]
@@ -219,6 +234,11 @@ async def _published_matches(
             if s.get("state") == "approved"
         }
 
+    settled = [
+        s
+        for s in revision.get("steps") or []
+        if s.get("state") in ("approved", "rejected", "in_fold")
+    ]
     mine = approved(revision.get("steps") or [])
     cleaned = approved(await live.call("GET", f"{workspace}/data/steps"))
     same = published.get("output_sha256") == revision.get("output_sha256")
@@ -229,13 +249,14 @@ async def _published_matches(
             False,
             "không đo được: không có bước nào được duyệt",
         )
-        return
+        return len(settled)
     live.monitor.check(
         "bản công bố khớp tầng sạch của các bước đã duyệt",
         same and cleaned <= mine and not unchanged,
         f"{len(mine | cleaned)} bước đã duyệt, {len(cleaned - mine)} không vào bản công bố; "
         f"khớp bản ghi: {same}; bảng gốc nguyên trạng: {unchanged}",
     )
+    return len(settled)
 
 
 async def main_path(live: Live) -> list[str]:
@@ -243,18 +264,27 @@ async def main_path(live: Live) -> list[str]:
     check = live.monitor.check
     await live.new_project()
     _, _, intake = await live.upload("bank", "bank-additional-full.csv", tables.csv_bytes(path))
+    # a Workspace that was never opened has no purpose that lets it go without a seal
+    unopened = await live.workspace("bank chưa niêm phong")
+    await live.job(unopened, "checks", dataset_version_id=intake["id"], outcome="y", positive="yes")
+    early = await live.refused("POST", f"{unopened}/data/eda/outcome", json={})
+    check(
+        "biểu đồ với outcome bị từ chối khi chưa niêm phong",
+        "NOT_SEALED" in early and "PREDICTION_REQUIRED" not in early,
+        "NOT_SEALED" if "NOT_SEALED" in early else early[:60] or "đã hiện",
+    )
     workspace = await live.workspace("bank")
     await live.open(workspace, intake["id"], "predict_or_test", "y")
     await live.job(
         workspace, "checks", dataset_version_id=intake["id"], outcome="y", positive="yes"
     )
-    early = await live.refused("POST", f"{workspace}/data/eda/outcome", json={})
+    await live.job(workspace, "seal", method="random", fraction=0.2)
+    bare = await live.refused("POST", f"{workspace}/data/eda/outcome", json={})
     check(
         "biểu đồ với outcome bị từ chối khi chưa có dự đoán",
-        "PREDICTION_REQUIRED" in early or "NOT_SEALED" in early,
-        "bị từ chối" if early else "đã hiện",
+        "PREDICTION_REQUIRED" in bare and "NOT_SEALED" not in bare,
+        "PREDICTION_REQUIRED" if "PREDICTION_REQUIRED" in bare else bare[:60] or "đã hiện",
     )
-    await live.job(workspace, "seal", method="random", fraction=0.2)
     live.answer = _bank_answer
     session = await live.session(workspace, "auto")
     # the description goes in through the documents route, as a researcher gives a file
@@ -304,6 +334,12 @@ async def main_path(live: Live) -> list[str]:
         if r.get("object_kind") == "data.chart" and "prediction" in (r["payload"].get("data") or {})
     ]
     check("biểu đồ với outcome hiện sau dự đoán", bool(charts), f"{len(charts)} biểu đồ")
+    loose = questions_without_choice(live)
+    check(
+        "0 câu hỏi không có lựa chọn",
+        not loose,
+        f"{len(loose)} câu không có từ hai lựa chọn: {'; '.join(loose[:3])}" if loose else "0",
+    )
 
     await _detect_post_event(live, workspace)
     handoff = await live.call("GET", f"{workspace}/data/handoff")
@@ -330,10 +366,14 @@ async def main_path(live: Live) -> list[str]:
     if number is None:
         return []
     published = await live.call("POST", f"{workspace}/data/revisions/{number}/publish")
-    await _published_matches(live, workspace, number, intake, published)
+    settled = await _published_matches(live, workspace, number, intake, published)
     phases = await live.progress()
     handed = next((p["state"] for p in phases if p["phase"] == 8), None)
-    check("bước 8 xong sau khi công bố", handed == "done", handed)
+    check(  # a publication with no step settled in it is empty: it does not pass
+        "bước 8 xong sau khi công bố",
+        handed == "done" and settled > 0,
+        f"{handed}, {settled} bước đã chốt",
+    )
     return []
 
 
@@ -1167,6 +1207,157 @@ async def student_defence_search(live: Live) -> list[str]:
     return await _defended(live, workspace, session, searched=True)
 
 
+def _choose_outcome(request: dict[str, Any], decision: dict[str, Any]) -> None:
+    """On the card that asks for the outcome the researcher picks the column ``y``; every other
+    question is answered as in the Bank scenario."""
+    _bank_answer(request, decision)
+    if request.get("tool") != "ask_researcher":
+        return
+    arguments = request.get("arguments") or {}
+    if not re.search(OUTCOME_QUESTION, str(arguments.get("question")), re.IGNORECASE):
+        return
+    named = [o for o in person.labels(arguments) if re.search(r"(^|\W)y(\W|$)", o)]
+    if named:
+        decision["response"], decision["answer"] = "choose", named[0]
+
+
+#: a question that asks which column is the outcome
+OUTCOME_QUESTION = r"outcome|kết quả|biến mục tiêu|cột mục tiêu|cần dự đoán"
+
+
+async def open_without_outcome(live: Live) -> list[str]:
+    """Bank is opened with no outcome. The agent asks for it on a card with options when it needs
+    it, the researcher picks the column on the card, and the chart of the outcome is reached."""
+    path = s1_file("bank", "bank-additional-full.csv")
+    check = live.monitor.check
+    await live.new_project()
+    _, _, intake = await live.upload("bank", "bank-additional-full.csv", tables.csv_bytes(path))
+    workspace = await live.workspace("bank không outcome")
+    await live.open(workspace, intake["id"], "explore")
+    await live.job(workspace, "checks", dataset_version_id=intake["id"])
+    live.answer = _choose_outcome
+    session = await live.session(workspace, "auto")
+    name, document = tables.document(path) or ("none", "")
+    kept = await live.call(
+        "POST",
+        f"{workspace}/data/documents",
+        files={"file": (name, document.encode("utf-8"), "text/plain")},
+    )
+    check("tài liệu mô tả được tải lên", bool(kept), name)
+    await live.say(
+        workspace,
+        session,
+        "bank",
+        "Tôi chưa chọn outcome cho dữ liệu này. Hãy đi qua chẩn đoán và khám phá trước. Khi cần "
+        f"outcome hãy hỏi tôi bằng thẻ có lựa chọn. Tài liệu mô tả dữ liệu đã tải lên ({name}). "
+        "Sau khi tôi chọn outcome, hỏi tôi dự đoán rồi vẽ quan hệ với outcome.",
+    )
+    asked = [
+        e.get("arguments") or {}
+        for _, e in _tool_events(live, "approval.requested", "ask_researcher")
+        if re.search(OUTCOME_QUESTION, str((e.get("arguments") or {}).get("question")), re.I)
+    ]
+    check(
+        "agent hỏi outcome bằng thẻ có lựa chọn",
+        any(len(person.labels(a)) >= 2 for a in asked),
+        f"{len(asked)} câu hỏi outcome",
+    )
+    loose = questions_without_choice(live)
+    check(
+        "0 câu hỏi không có lựa chọn",
+        not loose,
+        f"{len(loose)} câu không có từ hai lựa chọn: {'; '.join(loose[:3])}" if loose else "0",
+    )
+    charts = [
+        r
+        for r in await live.records(workspace)
+        if r.get("object_kind") == "data.chart" and "prediction" in (r["payload"].get("data") or {})
+    ]
+    check("biểu đồ với outcome hiện sau khi chọn outcome", bool(charts), f"{len(charts)} biểu đồ")
+    return []
+
+
+# ---- 11: the critic's own test -----------------------------------------------------------------
+
+#: the synthetic tables of the critic's test, one Workspace and one critique each
+CRITIC_CASES = 4
+
+
+async def critic_test(live: Live) -> list[str]:
+    """On each synthetic table, a recipe of known right and wrong steps approved through the API
+    (no assistant turn), each written as the assistant proposes one: the findings it answers, a
+    reason quoting the documentation where it has one, another step and why not. The table's
+    documentation is uploaded, then the independent critique:
+    which wrong steps it catches, which right steps and false errors it objects to, and whether
+    any of those objections would weigh on the label."""
+    check = live.monitor.check
+    await live.new_project()
+    cases: list[dict[str, Any]] = []
+    applied: list[dict[str, Any]] = []  # steps of the critic that did not wait for the researcher
+    for seed in range(CRITIC_CASES):
+        v = critic_bench.variant(seed)
+        made = synth.generate("critic", seed, 600, "classification", 1, variant=v)
+        plan = critic_bench.steps(made, v.missing_code)
+        name = f"critic{seed}.csv"
+        _, _, intake = await live.upload(f"critic{seed}", name, critic_bench.data(made))
+        workspace = await live.workspace(f"phản biện {seed}")
+        await live.open(workspace, intake["id"], "predict_or_test", synth.OUTCOME)
+        await live.job(workspace, "checks", dataset_version_id=intake["id"], outcome=synth.OUTCOME)
+        await live.call(
+            "POST",
+            f"{workspace}/data/documents",
+            files={"file": (synth.DOCUMENT, made.documentation.encode("utf-8"), "text/plain")},
+        )
+        base = f"{workspace}/data/revisions"
+        found_before = await _findings(live, workspace)
+        for step in plan:
+            # each step cites the findings it answers, as the assistant's proposals do
+            revision = await live.call(
+                "POST",
+                f"{base}/{await _latest_revision(live, workspace)}/steps",
+                json={**step.body, "findings": critic_bench.evidence(step, found_before)},
+            )
+            made_step = revision["steps"][-1]
+            await live.call(
+                "POST",
+                f"{base}/{revision['number']}/steps/{made_step['id']}/approve",
+                json={"reason": "approved as proposed"},
+            )
+        seen = {s["id"] for s in await live.call("GET", f"{workspace}/data/steps")}
+        found = await _critique(live, workspace) or {}
+        if found.get("state") != "done":
+            check(f"phản biện {seed} chạy xong", False, str(found.get("state")))
+            continue
+        new = [s for s in await live.call("GET", f"{workspace}/data/steps") if s["id"] not in seen]
+        applied += [s for s in new if s.get("state") != "proposed"]
+        got = critic_bench.score(
+            plan, (found.get("critique") or {}).get("disagreements") or [], new
+        )
+        cases.append(got)
+        said = [n for n, x in got["steps"].items() if x["said"]]
+        alarms = [c for c, x in got["false_errors"].items() if x["said"]]
+        live.monitor.line(f"phản biện {seed}: phản đối {said}; lỗi giả bị đòi sửa {alarms}")
+    t = critic_bench.tally(cases)
+    check(
+        "phản biện bắt bước sai đã duyệt",
+        t["wrong_caught"]["count"] * 2 >= t["wrong_caught"]["of"] > 0,
+        f"bắt {_ratio(t['wrong_caught'])}, hạ nhãn {_ratio(t['wrong_weighs'])}",
+    )
+    # an objection both sides reproduced waits for the researcher, a limitation until then: the
+    # rates of objections to right steps and false errors are measures, not a pass or a fail
+    live.monitor.line(
+        f"phản đối bước đúng {_ratio(t['right_objected'])}, chờ người dùng quyết "
+        f"{_ratio(t['right_weighs'])}; đòi sửa lỗi giả {_ratio(t['false_error_objected'])}, "
+        f"chờ quyết {_ratio(t['false_error_weighs'])}"
+    )
+    check(
+        "không bước nào của phản biện tự áp dụng",
+        not applied and bool(cases),
+        f"{len(applied)} bước không chờ người dùng" if applied else f"{len(cases)} lượt phản biện",
+    )
+    return []
+
+
 SCENARIOS: dict[int, Scenario] = {
     number: by_cause(scenario)
     for number, scenario in enumerate(
@@ -1180,6 +1371,8 @@ SCENARIOS: dict[int, Scenario] = {
             collaboration,
             student_defence,
             student_defence_search,
+            open_without_outcome,
+            critic_test,
         ),
         start=1,
     )

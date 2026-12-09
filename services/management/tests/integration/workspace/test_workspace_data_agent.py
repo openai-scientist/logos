@@ -179,7 +179,7 @@ async def test_code_runs_in_docker_without_network_or_outcome_and_no_row_leaves(
             image=image(), network_mode="none"
         )
 
-    head = "import pandas as pd, json; d = pd.read_csv('features.csv'); "
+    head = "import pandas as pd, json; d = pd.read_parquet('features.parquet'); "
     steps = [
         [function_call("exec_command", _py(
             head + "print(json.dumps({'age': {'n': len(d), 'mean': float(d.age.mean())}}))"),
@@ -235,7 +235,7 @@ async def test_code_runs_in_docker_without_network_or_outcome_and_no_row_leaves(
             ("succeeded", "withheld"),
             ("succeeded", "shown"),
         ]
-        assert all(r["image"] == image() and "features.csv" in r["tables"] for r in runs)
+        assert all(r["image"] == image() and "features.parquet" in r["tables"] for r in runs)
         assert runs[-1]["reads_outcome"] and "exploration.csv" in runs[-1]["tables"]
         shells = [r for r in rows_ if r.kind == "tool.finished"
                   and r.payload.get("tool") == "exec_command"]  # fmt: skip
@@ -280,7 +280,7 @@ async def test_without_docker_the_shell_answers_unavailable_and_the_card_lists_i
 
 async def _record_run(harness, w, output: dict, version: str | None = "latest") -> str:
     """A run of the sandbox, recorded as ``on_run`` records one (Docker is not needed here)."""
-    from logos_data.runs import add_run
+    from logos_dataset.runs import add_run
 
     from management.workspace.data import service
     from management.workspace.data.store import Actor, object_id
@@ -386,7 +386,7 @@ async def test_a_framed_question_waits_and_delegating_it_writes_four_records(har
         w = await ready(harness, client, steps, mode="guided")
         await turn(harness, client, w.s, w.ws["id"], w.session["id"])
         assert json.loads(sent(w.s.model, "bad").removeprefix("refused: "))["code"] == (
-            "value_needs_recommendation"
+            "needs_options"
         )
         rows = await records(harness, w.ws["id"])
         (asked,) = [r.payload for r in rows if r.kind == "approval.requested"]
@@ -669,7 +669,7 @@ async def test_an_http_download_through_the_tool_keeps_no_dataset(harness: Harne
 async def test_the_dictionary_shows_unsourced_columns_and_an_outsider_is_refused(
     harness: Harness,
 ):
-    from logos_data.dictionary import add_document
+    from logos_dataset.dictionary import add_document
 
     from management.workspace.data.store import Actor
 

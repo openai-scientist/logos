@@ -3,7 +3,7 @@ listed with the DOI it prints, and a card made from it is citable only when its 
 text the server reads from the stored file."""
 
 from agents.testing import ScriptedModel, assistant_message
-from logos_data.dictionary import extract_text
+from logos_dataset.dictionary import extract_text
 from logos_question.library import card_from_file
 from logos_question.literature.models import Paper, SearchReport
 

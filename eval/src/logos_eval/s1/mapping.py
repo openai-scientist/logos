@@ -17,6 +17,8 @@ from collections.abc import Sequence
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
+from logos_eval.value_bench import synth
+
 #: kind -> the numbers a finding of this kind states. Names only, never a value of the data.
 VOCABULARY: dict[str, dict[str, str]] = {
     "missing_values": {"n_missing": "empty cells of the column"},
@@ -91,6 +93,9 @@ DATASET_OF = {
     "clean_a.csv": "clean_a",
     "clean_b.csv": "clean_b",
 }
+#: the tables of the tier ``planted``, each with errors then its clean companion
+PLANTED_TABLES = tuple(f"t{i:02d}" for i in range(1, 41))
+DATASET_OF |= {f"{name}.csv": name for name in PLANTED_TABLES}
 
 
 @dataclass(frozen=True)
@@ -360,6 +365,182 @@ RULES: tuple[Rule, ...] = (
 )
 
 
+def _planted(dataset: str) -> tuple[Rule, ...]:
+    """The rules of one planted table. Their kinds are those of the platform's library; they stay
+    out of ``RULES``, whose kinds are the ``VOCABULARY`` a frozen prompt of ``value_bench``
+    lists."""
+
+    def rule(item: str, kinds: tuple[str, ...], column: str | None = None, **take: Any) -> Rule:
+        return Rule(dataset, item, kinds, column=column, take=take)
+
+    return (
+        rule("coded_missing", ("end_code",), "f2", n_rows=("n_rows",)),
+        *(
+            rule("coded_missing", ("missing_word",), "f2", n_rows=("levels", str(code)))
+            for code in synth.OFFICIAL_CHOICES["missing_code"]
+        ),
+        rule("unit_mix", ("extreme_values",), "weight_kg", n_rows=("n_beyond",)),
+        rule("broken_number", ("mixed_types",), "f4", n_rows=("n_minority",)),
+        rule("label_spelling", ("sparse_levels",), "seg_b", n_rows=("n_in_sparse",)),
+        rule("repeated_rows", ("exact_duplicates",), n_duplicates=("n_duplicates",)),
+        rule("post_event_column", ("leakage_column", "leakage_signal"), synth.POST_EVENT),
+        rule(
+            "keep_code_as_missing",
+            (*MISSING, "zero_as_missing"),
+            "days_since_contact",
+        ),
+    )
+
+
+PLANTED_RULES: tuple[Rule, ...] = tuple(r for name in PLANTED_TABLES[::2] for r in _planted(name))
+
+
+def _p60() -> tuple[Rule, ...]:
+    """The rules of the tier ``p60``: an item has one shape, a table names its column. Out of
+    ``RULES`` for the same reason as the planted rules."""
+    one = {"rows": ("n_rows",)}
+    counts = {"*": ("levels",)}
+    groups = {
+        "rows": ("n_rows",),
+        "distinct": ("n_configurations",),
+        "repeated": ("n_repeated_configurations",),
+        "rows_in_repeated": ("n_rows_in_repeated",),
+    }
+    capped = {"max": ("max",), "rows_at_max": ("n_rows",)}
+    values = {"values": ("values",)}
+    absent = (*MISSING, "zero_as_missing")
+    #: item -> (kinds, take)
+    shapes: dict[str, tuple[tuple[str, ...], dict[str, tuple[str, ...]]]] = {
+        **{
+            item: (CLASSES, counts)
+            for item in (
+                "class_counts",
+                "grade_counts",
+                "colour_counts",
+                "race_counts",
+                "sex_counts",
+            )
+        },
+        "two_outcomes": (CLASSES, {"@column": ("n_rows",)}),
+        "coded_blank": (("missing_word",), {"@column": ("levels", "?")}),
+        "coded_unknown": (("missing_word",), {"@column": ("levels", "unknown")}),
+        "claims_missing": (MISSING, {}),
+        "zero_is_real": (absent, {}),
+        "impossible_zero": (("zero_as_missing",), {"@column": ("n_rows",)}),
+        "duplicate_rows": (("exact_duplicates",), _same("n_duplicates")),
+        "range_spread": (("scale_spread",), _same("largest_range", "smallest_range", "ratio")),
+        "few_rows": (("small_sample",), one),
+        "id_column": (("key_candidate",), one),
+        "capital_cap": (("end_code",), _same("value", "n_rows")),
+        "no_contact_code": (("end_code",), _same("value", "n_rows")),
+        "rare_level": (("sparse_levels",), {"n_rows": ("n_in_sparse",)}),
+        "leak_after_call": (
+            ("leakage_column",),
+            {"rows_at_zero": ("n_rows_at_zero",), "positive_at_zero": ("n_positive_at_zero",)},
+        ),
+        "keep_after_call": (("recommended_predictor",), {}),
+        "date_order": (
+            ("time_order",),
+            {"first_month": ("first_value",), "last_month": ("last_value",)},
+        ),
+        "time_index": (("time_order",), {"distinct_dates": ("n_distinct", "date")}),
+        "mix_groups": (("repeated_configuration",), groups),
+        "hull_groups": (("repeated_configuration",), groups),
+        **{
+            item: (("few_distinct_values",), values)
+            for item in (
+                "constant_column",
+                "age_values",
+                "height_values",
+                "glazing_values",
+                "orientation_values",
+            )
+        },
+        "linear_dependence": (("linear_combination",), {}),
+        "uneven_noise": (("heteroscedasticity",), {}),
+        "capped_target": (("capped_value",), capped),
+        "capped_age": (("capped_value",), capped),
+        "household_ratio": (("ratio_extremes",), {"max": ("max",), "rows_over_10": ("n_over_10",)}),
+        "spatial_neighbours": (("spatial_dependence",), {}),
+        "binary_target": (
+            ("binarised_target",),
+            {
+                "rows": ("n_rows",),
+                "features": ("n_features",),
+                "counts": ("levels",),
+                "ratio": ("ratio",),
+            },
+        ),
+        "sex_onehot": (("one_hot_group",), _same("row_sums_equal_1")),
+    }
+    imbalanced = {"binary_target": None, "claims_missing": None, "class_counts": "target"}
+    small = {**imbalanced, "few_rows": None}
+    #: table -> {item: the column its finding names}
+    found: dict[str, dict[str, str | None]] = {
+        "bcw_diag": {"id_column": "col0", "claims_missing": None, "class_counts": "col1",
+                     "range_spread": None},
+        "wine": {"class_counts": "col0", "claims_missing": None, "few_rows": None,
+                 "range_spread": None},
+        "adult": {"coded_blank": None, "capital_cap": "col10", "zero_is_real": "col1[01]",
+                  "class_counts": "col14", "duplicate_rows": None, "race_counts": "col8",
+                  "sex_counts": "col9"},
+        "uci_bank": {"coded_unknown": None, "leak_after_call": "duration",
+                     "duplicate_rows": None, "keep_after_call": "duration",
+                     "class_counts": "y", "rare_level": "default", "no_contact_code": "pdays",
+                     "date_order": None},
+        "german": {"claims_missing": None, "range_spread": None, "few_rows": None,
+                   "class_counts": "col20"},
+        "wine_quality": {"duplicate_rows": None, "claims_missing": None,
+                         "grade_counts": "quality", "range_spread": None,
+                         "colour_counts": "wine_type"},
+        "points_a": {"claims_missing": None, "class_counts": "y"},
+        "points_b": {"claims_missing": None, "class_counts": "y"},
+        "points_c": {"claims_missing": None, "uneven_noise": None},
+        "mushroom": {"coded_blank": None, "constant_column": "col16"},
+        "electricity": {"claims_missing": None, "time_index": None},
+        "transfusion": {"class_counts": "Class", "claims_missing": None, "duplicate_rows": None},
+        "concrete": {"zero_is_real": r".*(slag|fly ?ash|superplasticizer).*",
+                     "mix_groups": None, "duplicate_rows": None, "age_values": r"age\b.*"},
+        "energy": {"claims_missing": None, "height_values": "X5", "glazing_values": "X7",
+                   "orientation_values": "X6", "linear_dependence": None,
+                   "two_outcomes": "Y[12]"},
+        "diabetes": {"claims_missing": None, "range_spread": None},
+        "auto_mpg": {"few_rows": None, "coded_blank": None},
+        "california": {"capped_age": "houseage", "claims_missing": None,
+                       "household_ratio": "aveoccup", "spatial_neighbours": None,
+                       "capped_target": "medhouseval"},
+        "yacht": {"hull_groups": None, "claims_missing": None, "few_rows": None},
+        "airfoil": {"claims_missing": None, "range_spread": None},
+        "diamonds": {"duplicate_rows": None, "impossible_zero": "[xyz]"},
+        "creditcard": {"class_counts": "Class", "duplicate_rows": None, "claims_missing": None},
+        "ecoli": small,
+        "satimage": small,
+        "optical_digits": imbalanced,
+        "abalone": {**imbalanced, "sex_onehot": None},
+        "pen_digits": imbalanced,
+        "spectrometer": {**imbalanced, "few_rows": None},
+        "mammography": {**imbalanced, "duplicate_rows": None},
+        "oil": imbalanced,
+    }  # fmt: skip
+    return tuple(
+        Rule(
+            f"p60_{table}",
+            item,
+            shapes[item][0],
+            column=column,
+            when={"value": 999} if item == "no_contact_code" else {},
+            take=shapes[item][1],
+        )
+        for table, items in found.items()
+        for item, column in items.items()
+    )
+
+
+P60_RULES = _p60()
+P60_TABLES = tuple(dict.fromkeys(r.dataset.removeprefix("p60_") for r in P60_RULES))
+DATASET_OF |= {f"{name}.csv": f"p60_{name}" for name in P60_TABLES}
+
+
 def digest(value: Any) -> str:
     text = json.dumps(value, sort_keys=True, ensure_ascii=False)
     return hashlib.sha256(text.encode()).hexdigest()
@@ -367,7 +548,13 @@ def digest(value: Any) -> str:
 
 def mapping_hash(rules: Sequence[Rule] = RULES) -> str:
     return digest(
-        [[asdict(r) for r in rules], VOCABULARY, NOT_FINDINGS, VERSION_QUESTION, DATASET_OF]
+        [
+            [asdict(r) for r in (*rules, *PLANTED_RULES, *P60_RULES)],
+            VOCABULARY,
+            NOT_FINDINGS,
+            VERSION_QUESTION,
+            DATASET_OF,
+        ]
     )
 
 
@@ -422,7 +609,7 @@ def _taken(rule: Rule, finding: dict[str, Any]) -> dict[str, Any]:
 def map_findings(
     findings: Sequence[dict[str, Any]],
     files: Sequence[str],
-    rules: Sequence[Rule] = RULES,
+    rules: Sequence[Rule] = (*RULES, *PLANTED_RULES, *P60_RULES),
 ) -> list[dict[str, Any]]:
     """The findings of the report for one dataset, whose files of the key are ``files``."""
     dataset = dataset_of(files)

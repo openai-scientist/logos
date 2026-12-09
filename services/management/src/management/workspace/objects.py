@@ -430,6 +430,25 @@ async def labelled(db: AsyncSession, workspace_id: UUID, label: str) -> bool:
     return any(label in labels for labels in rows)
 
 
+async def readable(db: AsyncSession, workspace_id: UUID, limit: int = 40) -> str:
+    """The objects a reader of ``workspace_id`` may open, newest first, as ``id: kind`` pairs:
+    those made in it and the inputs it pins."""
+    rows = await db.execute(
+        select(StudyRecord.object_id, StudyRecord.object_kind, func.max(StudyRecord.seq))
+        .where(
+            StudyRecord.workspace_id == workspace_id,
+            StudyRecord.object_id.is_not(None),
+            StudyRecord.object_kind.is_not(None),
+        )
+        .group_by(StudyRecord.object_id, StudyRecord.object_kind)
+        .order_by(func.max(StudyRecord.seq).desc())
+        .limit(limit)
+    )
+    pairs = [f"{object_id}: {kind}" for object_id, kind, _ in rows]
+    pairs += [f"{item.object_id}: pinned input" for item in await active_inputs(db, workspace_id)]
+    return "; ".join(dict.fromkeys(pairs))
+
+
 async def active_inputs(db: AsyncSession, workspace_id: UUID) -> list[WorkspaceInput]:
     return list(
         await db.scalars(

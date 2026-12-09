@@ -1,26 +1,27 @@
 [project]
 name = "logos-dataset"
-version = "0.1.0"
-description = "Dataset engine: reads a researcher's table, writes an SPSS-style data card and a research brief"
+version = "0.2.0"
+description = "The Dataset Workspace's core: intake, checks, seal, cleaning, verification, exploration, mining, charts and handoff, on the shared data core"
 requires-python = ">=3.12"
 dependencies = [
-    "pydantic>=2.6",
-    "httpx>=0.27",
-    "pyyaml>=6",
+    # the shared core: Study Record objects, parameters, and the checks other stages share
+    "logos-data",
     "pandas>=2.2",
+    "numpy>=2",
+    "scipy==1.18.1",
     "pyarrow>=17",
     "pyreadstat>=1.2.8",
     "openpyxl>=3.1",
-    "logos-connectors",
-    "logos-contract",
-    "logos-discovery",
-    "logos-tables",
-    "logos-engine",
+    "xlrd>=2.0.1",
+    "charset-normalizer>=3",
+    "pydantic>=2.6",
+    "jsonschema>=4.20",
+    "scikit-learn>=1.5",
+    "ruptures>=1.1.9",
+    "cleanlab>=2.9,<2.10",
+    # the text of a PDF the researcher uploads
     "pypdf>=5",
 ]
-
-[project.scripts]
-dataset-api = "logos_dataset.main:main"
 
 [build-system]
 requires = ["hatchling"]
@@ -32,8 +33,9 @@ packages = ["src/logos_dataset"]
 [dependency-groups]
 dev = [
     "pytest>=8",
-    "pytest-asyncio>=0.24,<2",
     "ruff>=0.5",
+    # tests only: the Skills are read as the agent's runtime reads them
+    "logos-agent",
 ]
 
 [tool.ruff]
@@ -44,22 +46,18 @@ target-version = "py312"
 select = ["E", "F", "W", "I", "B", "UP", "SIM"]
 
 [tool.ruff.lint.isort]
-known-first-party = ["logos_dataset"]
+known-first-party = ["logos_dataset", "logos_data"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-ra -m 'not live'"
 pythonpath = ["."]
 markers = [
-    "slow: runs the whole engine; run before a merge, not on every edit",
-    "live: calls a real LLM; needs keys; opt-in",
+    "slow: runs a whole table; run before a merge, not on every edit",
+    "live: calls a real service; opt-in",
 ]
-asyncio_mode = "auto"
 xfail_strict = true
 
 [tool.uv.sources]
-logos-contract = { workspace = true }
-logos-connectors = { workspace = true }
-logos-discovery = { workspace = true }
-logos-engine = { workspace = true }
-logos-tables = { workspace = true }
+logos-data = { workspace = true }
+logos-agent = { workspace = true }

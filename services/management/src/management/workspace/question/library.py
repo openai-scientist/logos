@@ -8,7 +8,7 @@ from __future__ import annotations
 from typing import Any
 from uuid import UUID
 
-from logos_data.dictionary import extract_text
+from logos_dataset.dictionary import extract_text
 from logos_question import library
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession

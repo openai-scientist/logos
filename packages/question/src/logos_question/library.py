@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import re
 
-from logos_data.quotes import quoted
+from logos_dataset.quotes import quoted
 from logos_question.objects import SourceCard
 
 #: A DOI as printed on a paper: 10.<registrant>/<suffix>, up to a space or a closing mark.

@@ -53,6 +53,7 @@ class Live(api.Platform):
         self.workspaces: dict[str, str] = {}  # path -> id
         self.canaries: set[str] = set()
         self.events: list[dict[str, Any]] = []  # payloads of the turns, in order
+        self.followed: set[str] = set()  # the turns whose usage the meter counted
         self.answer: Answer | None = None
         self._workspace = ""
         self._mode = "auto"
@@ -61,6 +62,7 @@ class Live(api.Platform):
     # ---- the stream -----------------------------------------------------------------------------
 
     async def _follow(self, events, turn, session, dataset, turn_id, asked) -> None:
+        self.followed.add(turn_id)
         await super()._follow(self._watched(events), turn, session, dataset, turn_id, asked)
 
     async def _watched(
@@ -261,14 +263,34 @@ class Live(api.Platform):
                     break
         return found
 
+    async def critique_settled(self, workspace: str) -> None:
+        """Wait for a critique still running: it writes records and spends after its job ends."""
+        async with asyncio.timeout(self.turn_seconds):
+            while True:
+                try:
+                    read = await self.call("GET", f"{workspace}/data/critique")
+                except Refusal:
+                    return
+                if (read or {}).get("state") != "running":
+                    return
+                await asyncio.sleep(1)
+
     # ---- the checks of every scenario -----------------------------------------------------------
 
     async def closing_checks(self, planted: Sequence[str] = ()) -> None:
         written = []
+        outside = {"input": 0, "output": 0}  # usage of runs no turn of ours followed (critic)
         for workspace in self.workspaces:
+            await self.critique_settled(workspace)
             records = await self.records(workspace)
+            counted: dict[str, dict[str, int]] = {}
             for body in records:
                 self.monitor.record(body)  # Run, Look and Finding made outside a turn
+                used = body.get("payload") or {}
+                if body.get("kind") == "usage" and used.get("turn_id") not in self.followed:
+                    new = api._new_tokens(used, counted.setdefault(used.get("turn_id"), {}))
+                    for kind in outside:
+                        outside[kind] += new.get(f"{kind}_tokens") or 0
             written.append(json.dumps(records, ensure_ascii=False))
         canaries = self.canaries | set(planted)
         for name, read in (("sự kiện và Study Record", None), ("log của management", self.logs)):
@@ -286,7 +308,7 @@ class Live(api.Platform):
             )
         usage = await self.call("GET", f"/projects/{self.project}/spending/usage")
         ledger = [usage["totals"].get(f"{k}_tokens") or 0 for k in ("input", "output")]
-        events = [self.meter.tokens["input"], self.meter.tokens["output"]]
+        events = [self.meter.tokens[k] + outside[k] for k in ("input", "output")]
         self.monitor.check(
             "sổ chi phí khớp sự kiện usage",
             ledger == events,

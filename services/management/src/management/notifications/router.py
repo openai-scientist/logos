@@ -61,6 +61,11 @@ NotificationKind = Literal[
     "handoff_approved",
     "handoff_changes_requested",
     "handoff_rejected",
+    # A link between Workspaces: asked of the managers, decided for its requester (with `note`),
+    # and the requester's answer told to the managers.
+    "link_requested",
+    "link_decided",
+    "link_answered",
 ]
 NOT_FOUND = {404: {"model": ErrorResponse, "description": "The notification is not yours"}}
 KEEP_ALIVE_SECONDS = 15
@@ -76,7 +81,16 @@ class NotificationItem(BaseModel):
     run_id: str | None
     dataset_id: str | None
     dataset_name: str | None
-    note: str | None = Field(description="A Project Manager's note on a dataset decision.")
+    note: str | None = Field(
+        description="A note on a decision: a manager's on a dataset, a link's state and reason."
+    )
+    workspace_id: str | None = Field(
+        default=None, description="The Workspace a Workspace notice is about (a link's source)."
+    )
+    subject_id: str | None = Field(
+        default=None,
+        description="What in it: a link's id, opened at `/projects/{project_id}/links/{id}`.",
+    )
     actor_user_id: str | None
     actor_display_name: str | None
     actor_avatar_url: str | None
@@ -139,6 +153,8 @@ def _item(
         dataset_id=str(notification.dataset_id) if notification.dataset_id else None,
         dataset_name=dataset_name,
         note=notification.note,
+        workspace_id=str(notification.workspace_id) if notification.workspace_id else None,
+        subject_id=notification.subject_id,
         actor_user_id=str(notification.actor_user_id) if notification.actor_user_id else None,
         actor_display_name=actor_name,
         actor_avatar_url=avatar_url(prefix, notification.actor_user_id, actor_avatar_key),

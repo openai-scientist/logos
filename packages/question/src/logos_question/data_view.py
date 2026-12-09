@@ -10,8 +10,6 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
-from logos_data.context import AGENT, context_of
-from logos_data.dictionary import confirmed_roles, roles_of
 from logos_data.objects import (
     Column,
     ColumnMeaning,
@@ -23,6 +21,8 @@ from logos_data.objects import (
     TimingAnswer,
 )
 from logos_data.record import StudyRecord
+from logos_dataset.context import AGENT, context_of
+from logos_dataset.dictionary import confirmed_roles, roles_of
 from logos_question.objects import Decision
 
 #: The stop where the researcher gives the domain (``phases.DOMAIN``).

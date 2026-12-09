@@ -61,6 +61,7 @@ async def test_a_turn_with_a_tool_fills_the_workspace_record_in_order(harness: H
     assert [r.seq for r in rows] == list(range(1, len(rows) + 1))  # no gap
     assert [r.kind for r in rows] == [
         "workspace.created",
+        "run.started",  # the first turn opens the Workspace's first Run
         "turn.started",
         "tool.started",
         "tool.finished",
@@ -190,7 +191,7 @@ async def test_an_outcome_read_is_blocked_until_the_seal(harness: Harness):
         sess = await agent_session(client, s, ws["id"], mode="auto")
         await turn(harness, client, s, ws["id"], sess["id"])
     kinds = [r.kind for r in await records(harness, ws["id"])]
-    assert kinds[2:5] == ["tool.started", "rule.seal_blocked", "tool.finished"]
+    assert kinds[3:6] == ["tool.started", "rule.seal_blocked", "tool.finished"]
 
 
 @pytest.mark.parametrize("mode", ["guided", "together", "auto"])
@@ -210,7 +211,7 @@ async def test_raw_rows_reach_no_record_audit_or_log(harness: Harness, mode, cap
             await turn(harness, client, s, ws["id"], sess["id"])
 
     rows = await records(harness, ws["id"])
-    assert [r.kind for r in rows][2:5] == ["tool.started", "rule.withheld", "tool.finished"]
+    assert [r.kind for r in rows][3:6] == ["tool.started", "rule.withheld", "tool.finished"]
     async with harness.factory() as db:
         audit = [e.details for e in await db.scalars(select(AuditEvent))]
     for text in (

@@ -5,7 +5,7 @@ import asyncio
 import json
 import logging
 from typing import Any, Literal
-from uuid import UUID, uuid4
+from uuid import UUID
 
 from agents import RunState
 from fastapi import APIRouter, Depends, Query, Request
@@ -26,10 +26,11 @@ from management.core.sessions import (
     require_origin,
 )
 from management.db.session import get_db
-from management.workspace import objects
+from management.workspace import objects, runs
 from management.workspace.data.lifecycle_routes import router as lifecycle_router
 from management.workspace.data.routes import router as data_router
 from management.workspace.handoff import router as handoff_router
+from management.workspace.links_routes import router as links_router
 from management.workspace.models import (
     AgentSession,
     StudyRecord,
@@ -45,7 +46,8 @@ from management.workspace.record import (
     study_reads,
     study_writes,
 )
-from management.workspace.turns import ensure_turn_allowed, make_runtime, turns_of
+from management.workspace.runs_routes import router as runs_router
+from management.workspace.turns import ensure_turn_allowed, make_runtime, set_running, turns_of
 
 logger = logging.getLogger("management.workspace")
 
@@ -54,6 +56,8 @@ router.include_router(data_router)
 router.include_router(lifecycle_router)
 router.include_router(question_router)
 router.include_router(handoff_router)
+router.include_router(runs_router)
+router.include_router(links_router)
 
 KEEP_ALIVE_SECONDS = 15
 STREAM_PAGE = 500
@@ -236,30 +240,6 @@ async def _session(db: AsyncSession, workspace: Workspace, session_id: UUID) -> 
     row = await db.get(AgentSession, session_id)
     if row is None or row.workspace_id != workspace.id:
         raise APIError(404, "NOT_FOUND", "Session was not found")
-    return row
-
-
-async def _set_running(
-    app_state, workspace_id: UUID, session_id: UUID, *, waiting: bool
-) -> AgentSession:
-    """Check the session's status and set it ``running`` in one transaction, its row locked (and
-    the Study Record's lock held in this process): of two requests at once, one goes on and the
-    other is refused. ``waiting``: the session must wait for a decision, else be idle."""
-    async with study_writes(app_state, workspace_id) as writes:
-        row = await writes.scalar(
-            select(AgentSession).where(AgentSession.id == session_id).with_for_update()
-        )
-        busy = turns_of(app_state).busy(session_id)
-        if waiting:
-            if row.status != "waiting_approval" or row.run_state is None or busy:
-                raise APIError(
-                    409, "NOTHING_WAITING", "No call of this session waits for a decision"
-                )
-        elif row.status != "idle" or busy:
-            raise APIError(409, "SESSION_BUSY", f"The session is {row.status}")
-        else:
-            row.turn_id = str(uuid4())
-        row.status = "running"
     return row
 
 
@@ -464,7 +444,20 @@ async def send_turn(
     session = await _session(db, workspace, session_id)
     await ensure_turn_allowed(request.app.state, db, project_id)
     runtime = await make_runtime(request.app.state, workspace, session, principal.user.id)
-    session = await _set_running(request.app.state, workspace_id, session.id, waiting=False)
+    session = await set_running(request.app.state, workspace_id, session.id, waiting=False)
+    # no work goes outside a Run: the first turn with none open opens one; a Run that cannot
+    # open gives the session back, so it is never left running with no turn
+    try:
+        async with study_writes(request.app.state, workspace_id) as writes:
+            await runs.ensure_open(
+                writes, request.app.state, await writes.get(Workspace, workspace_id),
+                actor_user_id=principal.user.id, title=body.text,
+            )  # fmt: skip
+    except BaseException:
+        async with study_writes(request.app.state, workspace_id) as writes:
+            row = await writes.get(AgentSession, session.id)
+            row.status = "idle"
+        raise
     turns_of(request.app.state).start(
         request.app.state,
         session.id,
@@ -541,7 +534,7 @@ async def decide_approvals(
     await ensure_turn_allowed(request.app.state, db, project_id)
     runtime = await make_runtime(request.app.state, workspace, session, principal.user.id)
     await _check_answers(runtime, session.run_state, decisions["answers"])
-    session = await _set_running(request.app.state, workspace_id, session.id, waiting=True)
+    session = await set_running(request.app.state, workspace_id, session.id, waiting=True)
     turns_of(request.app.state).start(
         request.app.state,
         session.id,
@@ -573,7 +566,7 @@ async def change_mode(
     workspace = await _workspace(db, project_id, workspace_id)
     await _session(db, workspace, session_id)
     await db.commit()
-    async with study_writes(request.app.state) as writes:
+    async with study_writes(request.app.state, workspace.id) as writes:
         row = await writes.scalar(
             select(AgentSession).where(AgentSession.id == session_id).with_for_update()
         )
@@ -621,7 +614,7 @@ async def send_message(
     await db.commit()
     if not turns_of(request.app.state).send(session.id, body.text):
         raise APIError(409, "NOT_RUNNING", "No turn of this session is running: send a turn")
-    async with study_writes(request.app.state) as writes:
+    async with study_writes(request.app.state, workspace.id) as writes:
         await append_record(
             writes,
             workspace.id,

@@ -26,9 +26,39 @@ modules =
     management
     logos_hypothesis
     logos_experiment_design
+    logos_writing
+    logos_oversight
+
+; The shared data core is a leaf of the Dataset Workspace's core: it never reaches back.
+[importlinter:contract:data-is-shared-core]
+name = The shared data core imports no service, stage or the Dataset Workspace's core
+type = forbidden
+source_modules =
+    logos_data
+forbidden_modules =
+    management
+    logos_hypothesis
+    logos_experiment_design
     logos_dataset
     logos_writing
     logos_oversight
+
+; The Dataset Workspace's core is a library that management imports, on the shared data core; it
+; reaches no service, no stage and no old package.
+[importlinter:contract:dataset-is-a-library]
+name = The Dataset Workspace's core imports no service, stage or old package
+type = forbidden
+source_modules =
+    logos_dataset
+forbidden_modules =
+    management
+    logos_hypothesis
+    logos_experiment_design
+    logos_writing
+    logos_oversight
+    logos_engine
+    logos_contract
+    logos_tables
 
 [importlinter:contract:contract-is-a-leaf]
 name = The contract package imports no service or stage
@@ -69,8 +99,8 @@ forbidden_modules =
     logos_oversight
     logos_engine
 
-; Discovery runs inside the dataset stage engine, so it may import the engine skeleton; the
-; connector core must reach no further than the contract.
+; Discovery may import the engine skeleton; the connector core must reach no further than the
+; contract.
 [importlinter:contract:discovery-is-a-leaf]
 name = The discovery package imports no service or stage
 type = forbidden

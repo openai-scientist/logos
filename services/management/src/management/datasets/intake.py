@@ -1,11 +1,11 @@
 """The Intake of a raw file, built when the file is received.
 
-The data core types the raw file (``logos_data.intake``): each column gets an inferred type, a cell
-its column cannot type keeps its text in the exception ledger, a declared missing code keeps its
-value. The Intake is recorded only when its typed table and ledger give back every cell of the raw
-file. Its table is not stored as a file: it is a function of the raw bytes, so reading it builds it
-again from the raw file and checks the result against the recorded ``output_sha256`` (a mismatch is
-an integrity error). A raw file of the same bytes as one the project already took reuses that
+The Dataset core types the raw file (``logos_dataset.intake``): each column gets an inferred type, a
+cell its column cannot type keeps its text in the exception ledger, a declared missing code keeps
+its value. The Intake is recorded only when its typed table and ledger give back every cell of the
+raw file. Its table is not stored as a file: it is a function of the raw bytes, so reading it builds
+it again from the raw file and checks the result against the recorded ``output_sha256`` (a mismatch
+is an integrity error). A raw file of the same bytes as one the project already took reuses that
 file's Intake instead of typing it again.
 
 A local file (kept on a runner) and a zip file get no Intake: the Platform does not read their data.
@@ -19,10 +19,10 @@ from typing import Any
 from uuid import UUID, uuid4
 
 from fastapi.concurrency import run_in_threadpool
-from logos_data.intake import Intake, build_intake
-from logos_data.layers import environment
 from logos_data.params import SUITE_VERSION
-from logos_data.rebuild import identity_sha256, recipe_sha256
+from logos_dataset.intake import Intake, build_intake
+from logos_dataset.layers import environment
+from logos_dataset.rebuild import identity_sha256, recipe_sha256
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
@@ -34,7 +34,7 @@ from management.infra.file_store import FileStore
 logger = logging.getLogger("management.datasets")
 
 #: The recipe of every Intake: the data core's typing of the raw file.
-INTAKE_RECIPE = [{"kind": "intake", "by": "logos_data.intake.build_intake"}]
+INTAKE_RECIPE = [{"kind": "intake", "by": "logos_dataset.intake.build_intake"}]
 #: File types whose data the Platform reads into an Intake.
 INTAKE_EXTENSIONS = ZIP_DATA_EXTENSIONS
 

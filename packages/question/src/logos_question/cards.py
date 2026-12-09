@@ -9,8 +9,8 @@ cited. A retracted study is set aside whatever the screening said.
 
 from __future__ import annotations
 
-from logos_data.quotes import quoted
 from logos_data.record import StudyRecord
+from logos_dataset.quotes import quoted
 from logos_question.literature.models import Paper
 from logos_question.objects import Gap, SourceCard
 
