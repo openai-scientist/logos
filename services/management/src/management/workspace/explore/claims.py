@@ -34,8 +34,10 @@ from management.workspace.record import append_record
 NOMINATION = "explore.nomination"
 #: The fewest characters of a reason for opening the confirmation part.
 MIN_REASON = 20
-#: The names a result column of p values goes by.
+#: The names a result column of p values goes by (the coding rules ask for ``p_value``; a model
+#: may still prefix it with the test, as ``chi_square_p_value``).
 P_COLUMNS = ("p", "p_value", "pvalue", "p.value")
+P_SUFFIXES = ("_p_value", "_pvalue")
 CONFIRMATION = {
     service.EXPLORATION: "sealed",
     service.ALL_OPENED: "opened",
@@ -101,7 +103,14 @@ async def looks(db: AsyncSession, workspace: Workspace, cell: Mapping[str, Any])
 
 def _p_values(cell: Mapping[str, Any]) -> tuple[str | None, list[float]]:
     result = cell.get("result") or {}
-    column = next((c for c in result.get("columns") or [] if str(c).lower() in P_COLUMNS), None)
+    column = next(
+        (
+            c
+            for c in result.get("columns") or []
+            if str(c).lower() in P_COLUMNS or str(c).lower().endswith(P_SUFFIXES)
+        ),
+        None,
+    )
     if column is None:
         return None, []
     values = []
@@ -109,7 +118,8 @@ def _p_values(cell: Mapping[str, Any]) -> tuple[str | None, list[float]]:
         value = row.get(column)
         if isinstance(value, int | float) and not isinstance(value, bool) and math.isfinite(value):
             values.append(float(value))
-    return column, values
+    # one test written on every row of its groups is one test, not one per row
+    return column, list(dict.fromkeys(values))
 
 
 def correction(cell: Mapping[str, Any], m: int) -> dict[str, Any]:

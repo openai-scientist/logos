@@ -59,6 +59,8 @@ def coding_rules(
         "- Whenever the result groups rows, put the number of source rows of each group in a "
         "column named `n`.",
         "- Keep empty cells empty unless the question says otherwise.",
+        "- When the code runs a test, put its p value in a column named `p_value`: one test, one "
+        "row (a test over all groups is one test, not one per group).",
         "- Never guess which values code a missing value. Every filter and every replacement of a "
         "value must be written in the code.",
     ]
