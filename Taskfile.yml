@@ -133,9 +133,10 @@ tasks:
       - uv run --package logos-eval python -m logos_eval.value_bench {{.CLI_ARGS}}
 
   bench:trust:
-    desc: "Scorer of research packages (bench.claims/v1), no model and no network: task bench:trust -- selftest | score PACKAGE [--truth T] | report PACKAGE... [--truth T...] | build --xlsx FILE | split [--check] (the sixty topics and the held-out set); see eval/BENCHMARKS.md"
+    desc: "Scorer of research packages (bench.claims/v1), no model and no network: task bench:trust -- selftest | score PACKAGE [--truth T] | report PACKAGE... [--truth T...] | build --xlsx FILE | split [--check] (the sixty topics and the held-out set) | perf [--fake-model] [--out FILE] | load --studies 1,5,10 [--fake-model] | grid [--fake-model] | compare OLD_DIR NEW_DIR (software numbers; perf, load and grid need a running stack); see eval/BENCHMARKS.md"
     cmds:
-      - uv run --package logos-eval python -m logos_eval.trust {{.CLI_ARGS}}
+      # the scorer imports no system; perf, load, grid and compare drive the live client, in live/
+      - uv run --package logos-eval python -m logos_eval.{{if or (hasPrefix "perf" .CLI_ARGS) (hasPrefix "load" .CLI_ARGS) (hasPrefix "grid" .CLI_ARGS) (hasPrefix "compare" .CLI_ARGS)}}live.perfrun{{else}}trust{{end}} {{.CLI_ARGS}}
 
   live:data:
     desc: "Data Workspace on a running stack with the real agent and model, run by hand (costs money), in no test tier: task live:data -- 1..6; log in .cache/live/<run>/summary.log. Free, with a scripted model, before a paid run: task live:data -- 1 --fake-model [--parallel 3]"
