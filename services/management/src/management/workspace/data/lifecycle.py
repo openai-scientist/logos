@@ -84,8 +84,9 @@ logger = logging.getLogger("management.workspace.data")
 RECIPE = "recipe"
 PUBLISHED = "dataset.published"
 #: The object a published version hands on: its research contract, committed in the Workspace's
-#: Study Record so another Workspace (a question Workspace) can pin it once the selection is
-#: approved. The Workspace states facts; the Workspace that pins it decides what they mean.
+#: Study Record so another Workspace (a question Workspace) can pin it once a link is approved
+#: and accepted. One per Workspace, a new version at each publication. The Workspace states
+#: facts; the Workspace that pins it decides what they mean.
 HANDOFF = "data.handoff"
 STALE = "input.stale"
 WITHDRAWN = "input.withdrawn"
@@ -845,8 +846,15 @@ async def publish(
             actor_user_id=user_id,
         )
         if contract:
+            # one handoff per Workspace, a new version at each publication: a Workspace that
+            # pinned an earlier one is told its input is stale
+            earlier = await db.scalar(
+                select(StudyRecord.object_id)
+                .where(StudyRecord.workspace_id == workspace.id, StudyRecord.object_kind == HANDOFF)
+                .limit(1)
+            )
             await objects.create_object(
-                db, workspace, object_kind=HANDOFF, status="committed",
+                db, workspace, object_kind=HANDOFF, status="committed", object_id=earlier,
                 data={"dataset_version_id": str(version.id), "dataset": dataset.name,
                       "version_number": number, "quality_label": version.quality_label,
                       "research_contract": contract},

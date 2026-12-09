@@ -61,6 +61,7 @@ from management.workspace.data.store import Actor
 from management.workspace.data.tools import data_toolkit
 from management.workspace.models import AgentSession, StudyRecord, Workspace
 from management.workspace.record import append_record, hub_of, study_reads, study_writes
+from management.workspace.runs import instructions_for, open_run, turn_key
 
 logger = logging.getLogger("management.workspace.turns")
 
@@ -103,13 +104,6 @@ async def ensure_turn_allowed(app_state, db, project_id: UUID) -> None:
     await spending.ensure_within_budget(db, project_id)
     if await spending.frozen(db, project_id):
         raise spending.frozen_error()
-
-
-def _turn_key(turn_id: str) -> UUID:
-    try:
-        return UUID(str(turn_id))
-    except ValueError:
-        return uuid.uuid5(uuid.NAMESPACE_URL, f"logos-turn:{turn_id}")
 
 
 def budget_of(context: "WorkspaceContext") -> Callable[[], Awaitable[bool]]:
@@ -196,7 +190,7 @@ async def book_usage(db, context: "WorkspaceContext", event: Mapping[str, Any]) 
     await spending_of(context.app_state).record_usage(
         db,
         context.study_id,
-        _turn_key(event["turn_id"]),
+        turn_key(event["turn_id"]),
         report=int(event.get("requests") or 0),
         role=str(event.get("role")),
         model=event.get("model"),
@@ -415,6 +409,8 @@ async def make_runtime(app_state, workspace: Workspace, session: AgentSession, u
     toolkit: the sandbox's tables are read from the Study Record first. The runtime remembers
     the session's conversation and goes on with the Workspace's plan."""
     plan = await plan_of(app_state, workspace.id)
+    async with study_reads(app_state, workspace.id) as db:
+        run_note = instructions_for(await open_run(db, workspace.id))
     await check_api(app_state, Role(session.role))
     model = model_for(app_state, Role(session.role))
     context = _context(app_state, workspace, session, user_id, model)
@@ -424,8 +420,9 @@ async def make_runtime(app_state, workspace: Workspace, session: AgentSession, u
         skills = await skill_source(app_state, workspace, actor)
     if workspace.kind != "data" or _kit(app_state, workspace) is not DEFAULT_TOOLKITS["data"]:
         return build_runtime(
-            app_state, workspace, session, user_id, model=model, skills=skills, plan=plan
-        )
+            app_state, workspace, session, user_id, model=model, skills=skills, plan=plan,
+            run_note=run_note,
+        )  # fmt: skip
     sandbox = await data_sandbox(context)
     return build_runtime(
         app_state,
@@ -436,6 +433,7 @@ async def make_runtime(app_state, workspace: Workspace, session: AgentSession, u
         sandbox=sandbox,
         skills=skills,
         plan=plan,
+        run_note=run_note,
     )
 
 
@@ -520,9 +518,11 @@ def build_runtime(
     sandbox: DataSandbox | None = None,
     skills: SkillSource | None = None,
     plan: list[dict[str, Any]] | None = None,
+    run_note: str | None = None,
 ):
     """The agent of a session. ``skills``: the Workspace's Skills from the Registry
-    (``make_runtime`` reads them; none when not given)."""
+    (``make_runtime`` reads them; none when not given). ``run_note``: what it is told of the Run
+    it works in (``runs.instructions_for``)."""
     role = Role(session.role)
     model = model if model is not None else model_for(app_state, role)
     context = _context(app_state, workspace, session, user_id, model)
@@ -547,6 +547,8 @@ def build_runtime(
         sandbox.context = context
         tools += sandbox.tools()
         instructions = f"{INSTRUCTIONS}\n\n{SANDBOX_INSTRUCTIONS}"
+    if run_note:
+        instructions = f"{instructions}\n\n{run_note}"
     runtime = Runtime(
         model=model,
         tools=tools,

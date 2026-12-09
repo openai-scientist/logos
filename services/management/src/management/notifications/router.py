@@ -55,6 +55,11 @@ NotificationKind = Literal[
     "dataset_pending_approval",
     "dataset_approved",
     "dataset_rejected",
+    # A link between Workspaces: asked of the managers, decided for its requester (with `note`),
+    # and the requester's answer told to the managers.
+    "link_requested",
+    "link_decided",
+    "link_answered",
 ]
 NOT_FOUND = {404: {"model": ErrorResponse, "description": "The notification is not yours"}}
 KEEP_ALIVE_SECONDS = 15
