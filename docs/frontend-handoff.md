@@ -145,6 +145,13 @@ background. Show its state from the Workspace stream: `critic.answer_checking` (
 `evidence`) or `critic.answer_check_failed`; `critic.answer_unchecked` when no independent critic
 exists. Each record's `summary` is the sentence to show. The researcher's answer is never
 changed; a contradiction makes the agent ask again in new words.
+The critic's check is its own turn in the same stream: its `turn.started`, tool and
+`turn.finished` records carry `role: "critic"` and their own `turn_id`. Group them under the
+answer they check, not as a turn of the assistant.
+
+The Evidence Registry (`GET /workspaces/{w}/data/evidence?type=&verification=&stale=`) backs
+"Xem bằng chứng": each entry has `claim`, `type`, `source`, `method`, `version`,
+`verification`, `limitation`, `stale`, `values` and `warnings`; `counts` covers every entry.
 
 ## Frontend defects, not fixed here
 

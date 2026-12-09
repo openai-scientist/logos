@@ -1,6 +1,6 @@
 """A Workspace notice names its Workspace and what in it (a link's id), for the client to open.
 
-Revision ID: 20261209_0116
+Revision ID: 20261209_0130
 Revises: 20261209_0115
 Create Date: 2026-12-09
 """
@@ -9,7 +9,7 @@ import sqlalchemy as sa
 
 from alembic import op
 
-revision = "20261209_0116"
+revision = "20261209_0130"
 down_revision = "20261209_0115"
 branch_labels = None
 depends_on = None

@@ -150,7 +150,10 @@ async def continuation(
         (
             r.payload.get("turn_id")
             for r in reversed(rows)
-            if r.kind == "turn.started" and r.payload.get("turn_id") not in running
+            if r.kind == "turn.started"
+            and r.payload.get("turn_id") not in running
+            # the critic's checks run beside the assistant's turns: theirs are not the turn before
+            and r.payload.get("role") != "critic"
         ),
         None,
     )
