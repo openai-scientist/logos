@@ -424,13 +424,20 @@ def cell_of(row: StudyRecord) -> dict[str, Any]:
 
 
 async def presented(db: AsyncSession, workspace: Workspace, rows: list[StudyRecord]) -> list[dict]:
-    """The cells with their words, and the open data issues that reach each."""
+    """The cells with their words, the open data issues that reach each, and the findings its
+    version was published with on a column its code reads."""
     language = await language_of(db, workspace.project_id)
     sent = await issues.open_issues(db, workspace)
+    cells = [cell_of(row) for row in rows]
+    found = await issues.version_findings(
+        db, [str(c["dataset_version_id"]) for c in cells if c.get("dataset_version_id")]
+    )
     out = []
-    for row in rows:
-        cell = cell_of(row)
+    for cell in cells:
         cell["issues_here"] = issues.reaching(cell, sent)
+        cell["findings_here"] = issues.findings_reaching(
+            cell, found.get(str(cell.get("dataset_version_id")), [])
+        )
         out.append(catalog.present(cell, language))
     return out
 

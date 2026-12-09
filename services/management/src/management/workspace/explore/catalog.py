@@ -55,6 +55,11 @@ TEXTS: dict[str, dict[str, str]] = {
             "the code does not handle them."
         ),
         "data_issue.preview": "{column} holds {values} in {rows} rows of the published version.",
+        "finding.here": (
+            "The data Workspace found {kind} in {column}{statistic} and published the version "
+            "without deciding it{readings}. The code reads {column} as it is."
+        ),
+        "finding.readings": ": {readings}",
         "replay.answer_same": "Run again on the new version: the answer is the same.",
         "replay.answer_changed": "Run again on the new version: the answer changed.",
         "replay.rows_read": "Rows read: {before} then {after}.",
@@ -102,6 +107,11 @@ TEXTS: dict[str, dict[str, str]] = {
             "dòng, và code không xử lý chúng."
         ),
         "data_issue.preview": "{column} có {values} ở {rows} dòng của phiên bản đã publish.",
+        "finding.here": (
+            "Workspace dữ liệu đã thấy {kind} ở {column}{statistic} và publish phiên bản mà chưa "
+            "quyết định{readings}. Code đọc {column} như hiện có."
+        ),
+        "finding.readings": ": {readings}",
         "replay.answer_same": "Chạy lại trên phiên bản mới: câu trả lời không đổi.",
         "replay.answer_changed": "Chạy lại trên phiên bản mới: câu trả lời đã đổi.",
         "replay.rows_read": "Số dòng đọc: {before} rồi {after}.",
@@ -173,6 +183,22 @@ def _flag_params(flag: str, reading: Mapping[str, Any]) -> dict[str, Any]:
     return {}
 
 
+def _finding_text(item: Mapping[str, Any], language: str) -> str:
+    stat = item.get("statistic") or {}
+    statistic = f" ({stat['name']} = {stat['value']})" if "name" in stat and "value" in stat else ""
+    readings = list(item.get("readings") or [])
+    said = (
+        text("finding.readings", {"readings": " / ".join(readings)}, language) if readings else ""
+    )
+    params = {
+        "kind": str(item.get("kind")).replace("_", " "),
+        "column": item.get("column"),
+        "statistic": statistic,
+        "readings": said,
+    }
+    return text("finding.here", params, language)
+
+
 def present(cell: Mapping[str, Any], language: str) -> dict[str, Any]:
     """``cell`` with the words of each key beside it, in ``language``."""
     out = copy.deepcopy(dict(cell))
@@ -197,6 +223,8 @@ def present(cell: Mapping[str, Any], language: str) -> dict[str, Any]:
         out["part_text"] = text(f"part.{out['part']}", {}, language)
     for item in out.get("issues_here") or []:
         item["text"] = text("issue.here", item, language)
+    for item in out.get("findings_here") or []:
+        item["text"] = _finding_text(item, language)
     change = out.get("diff")
     if isinstance(change, dict):
         key = "replay.answer_changed" if change.get("answer_changed") else "replay.answer_same"

@@ -21,12 +21,15 @@ from collections.abc import Iterable, Mapping
 from typing import Any
 from uuid import UUID
 
+from logos_data.objects import Finding
+from logos_dataset.cleaning import current
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.core.errors import APIError
 from management.datasets.models import DatasetVersion
 from management.workspace import objects
+from management.workspace.data.lifecycle import core_items
 from management.workspace.models import StudyRecord, Workspace
 from management.workspace.record import append_record
 
@@ -251,4 +254,72 @@ def reaching(cell: Mapping[str, Any], issues: list[dict[str, Any]]) -> list[dict
                     "seen_in": item["seen_in"],
                 }
             )
+    return out
+
+
+# ---- the findings a version was published with --------------------------------------------
+
+
+async def version_findings(db: AsyncSession, version_ids: Iterable[str]) -> dict[str, list[dict]]:
+    """For each version, the findings its label lists as limitations, as the data Workspace that
+    published it holds them: what was found and left undecided when the version was made."""
+    out: dict[str, list[dict]] = {}
+    for version_id in set(version_ids):
+        try:
+            version = await db.get(DatasetVersion, UUID(str(version_id)))
+        except ValueError:
+            version = None
+        label = (version.quality_label or {}) if version is not None else {}
+        listed = {
+            str(f): str(item.get("code"))
+            for item in label.get("limitations") or []
+            for f in item.get("findings") or []
+        }
+        source = (version.source_details or {}).get("workspace_id") if version else None
+        if not listed or not source:
+            out[str(version_id)] = []
+            continue
+        held = current(
+            [i for i in await core_items(db, UUID(str(source))) if isinstance(i, Finding)]
+        )
+        out[str(version_id)] = [
+            {
+                "finding_id": f.id,
+                "kind": f.kind,
+                "columns": list(f.columns),
+                "limitation": listed[f.id],
+                "statistic": {
+                    k: f.statistics[k] for k in ("name", "value") if k in (f.statistics or {})
+                },
+                "readings": list((f.statistics or {}).get("readings") or []),
+            }
+            for f in held
+            if f.id in listed
+        ]
+    return out
+
+
+def findings_reaching(cell: Mapping[str, Any], findings: list[dict[str, Any]]) -> list[dict]:
+    """The findings of the cell's version on a column its code names and did not drop or blank
+    anything of."""
+    if cell.get("status") != "ok":
+        return []
+    named = _names(str(cell.get("code") or ""))
+    touched = _touched(cell)
+    return [
+        {**item, "column": column}
+        for item in findings
+        for column in item["columns"][:1]
+        if column in named and column not in touched
+    ]
+
+
+def _touched(cell: Mapping[str, Any]) -> set[str]:
+    """The columns of which the cell's code dropped rows by a value or blanked cells."""
+    out: set[str] = set()
+    for effect in (cell.get("effects") or {}).get("effects") or []:
+        if effect.get("kind") == "rows_dropped":
+            out |= {str(m.get("column")) for m in effect.get("marks") or []}
+        elif effect.get("kind") == "cells_blanked":
+            out |= {str(effect.get(k)) for k in ("source", "column") if effect.get(k)}
     return out
