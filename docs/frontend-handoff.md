@@ -505,3 +505,16 @@ receives only exploration rows and the outcome column is removed. The explorer r
 at a time. While a report is running, a concurrent ask fails promptly with 409 `EXPLORER_BUSY`;
 another session's report can be accepted and then finish as `error` with message
 `EXPLORER_BUSY` if the explorer was occupied. Retry after the current run completes.
+
+## Explore detailed explanations
+
+Successful Explore answers retain `explanation` and add `explanation_status` (`pending`,
+`ready`, or `failed`) and `explanation_detail`. Older steps and non-answer steps have null
+fields. Poll `GET /sessions/{session_id}/steps/{step_id}` while pending. When ready, detail
+contains `language`, Markdown `result`, `why` and `meaning`, `caveats` (strings), and `method`
+(items with `title`, Markdown `detail`, nullable `formula` and nullable two-integer
+`code_lines`). A failure leaves the answer intact. POST
+`/sessions/{session_id}/steps/{step_id}/explain` starts a rewrite and returns the pending step;
+an existing run returns 409 `EXPLANATION_RUNNING`.
+The detail uses the same result and seal rules as the answer; inspect `part` and `with_outcome`
+on the step to understand which data was available.

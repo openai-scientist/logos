@@ -15,7 +15,7 @@ from uuid import UUID
 import httpx
 from fastapi import APIRouter, Depends, Request, Response
 from pydantic import BaseModel, Field
-from sqlalchemy import select, update
+from sqlalchemy import or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.access.service import ensure_writable_project, require_project_access
@@ -24,7 +24,7 @@ from management.core.responses import ApiResponse, ok
 from management.core.sessions import Principal, require_active_csrf, require_active_principal
 from management.datasets.service import require_dataset_reader
 from management.db.session import get_db
-from management.explore import reports, service
+from management.explore import explanations, reports, service
 from management.explore.models import ProjectExploreSession, ProjectExploreStep
 from management.workspace.data import formulator
 
@@ -257,6 +257,10 @@ async def ask_in_session(
             name=names[0],
         )
         tables = service.tables_of(versions, names, reads)
+        for (version, _), read, table in zip(versions, reads, tables, strict=True):
+            hidden = sorted(set(version.column_names or []) - set(read.columns))
+            if hidden:
+                table["hidden_columns"] = hidden
         step = service.keep(session, answer, body.question, parent, tables, principal.user.id)
         step.started_at = started_at
         step.duration_ms = int((time.monotonic() - clock) * 1000)
@@ -278,7 +282,10 @@ async def ask_in_session(
         if key is not None and _running.get(key) is task:
             _running.pop(key, None)
         await db.commit()
-        return ok(service.step_item(step))
+        result = service.step_item(step)
+        if step.status == "ok":
+            explanations.start(request.app.state, step, model)
+        return ok(result)
     except asyncio.CancelledError:
         await db.rollback()
         raise APIError(409, "ASK_CANCELLED", "Ask was cancelled") from None
@@ -375,6 +382,47 @@ async def read_step(
 ):
     await _reader(db, principal, project_id)
     return ok(service.step_item(await _step(db, project_id, session_id, step_id)))
+
+
+@router.post(
+    "/sessions/{session_id}/steps/{step_id}/explain",
+    status_code=202,
+    response_model=ApiResponse[dict[str, Any]],
+)
+async def rewrite_explanation(
+    project_id: UUID,
+    session_id: UUID,
+    step_id: UUID,
+    request: Request,
+    principal: Principal = Depends(require_active_csrf),
+    db: AsyncSession = Depends(get_db, scope="function"),
+):
+    await _writer(db, principal, project_id)
+    step = await _step(db, project_id, session_id, step_id)
+    if step.kind != "answer" or step.status != "ok":
+        raise APIError(422, "EXPLANATION_UNAVAILABLE", "This step has no answer to explain.")
+    if step.explanation_status == "pending":
+        raise APIError(409, "EXPLANATION_RUNNING", "An explanation is already running.")
+    if not request.app.state.settings.explorer_url:
+        raise APIError(503, "FORMULATOR_OFF", "Data Formulator is not available on this server.")
+    model = await formulator.model(db, request.app.state)
+    claimed = await db.execute(
+        update(ProjectExploreStep)
+        .where(
+            ProjectExploreStep.id == step.id,
+            or_(
+                ProjectExploreStep.explanation_status.is_(None),
+                ProjectExploreStep.explanation_status != "pending",
+            ),
+        )
+        .values(explanation_status="pending", explanation_detail=None)
+    )
+    if not claimed.rowcount:
+        raise APIError(409, "EXPLANATION_RUNNING", "An explanation is already running.")
+    await db.commit()
+    result = service.step_item(step)
+    explanations.start(request.app.state, step, model)
+    return ok(result)
 
 
 @router.post(
