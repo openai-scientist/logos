@@ -26,3 +26,24 @@ def test_package_migration_preserves_existing_versions_and_reverses():
         assert connection.execute(sa.text("SELECT id FROM dataset_versions")).scalar_one() == "old"
         assert "dataset_version_resources" not in sa.inspect(connection).get_table_names()
     engine.dispose()
+
+
+def test_descriptor_pointer_migration_preserves_rows():
+    path = Path(__file__).parents[3] / "alembic/versions/20261210_0125_package_descriptor_key.py"
+    spec = importlib.util.spec_from_file_location("package_descriptor_key_migration", path)
+    migration = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(migration)
+    engine = sa.create_engine("sqlite://")
+    with engine.begin() as connection:
+        connection.execute(sa.text("CREATE TABLE dataset_versions (id CHAR(32) PRIMARY KEY)"))
+        connection.execute(sa.text("INSERT INTO dataset_versions (id) VALUES ('old')"))
+        with Operations.context(MigrationContext.configure(connection)):
+            migration.upgrade()
+        assert (
+            connection.execute(sa.text("SELECT descriptor_key FROM dataset_versions")).scalar()
+            is None
+        )
+        with Operations.context(MigrationContext.configure(connection)):
+            migration.downgrade()
+        assert connection.execute(sa.text("SELECT id FROM dataset_versions")).scalar() == "old"
+    engine.dispose()

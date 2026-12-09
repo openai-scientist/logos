@@ -6,12 +6,13 @@ from uuid import UUID, uuid4
 import pytest
 from sqlalchemy import select
 
+from management.datasets.governance import versions_allowed
 from management.datasets.models import DatasetVersion, DatasetVersionResource
 from management.identity.models import User
 from management.research.models import ResearchRun
-from tests.helpers.datasets import upload_dataset
+from tests.helpers.datasets import save, upload_dataset
 from tests.helpers.identity import login, mutation_headers
-from tests.helpers.projects import PROJECTS, create_project
+from tests.helpers.projects import PROJECTS, add_member, create_project
 from tests.helpers.research import case_dict
 
 
@@ -72,6 +73,25 @@ async def test_upload_package_files_and_described_zip(harness):
             archive.writestr("../outside.csv", "id,x\n1,2\n")
         response = await client.post(
             url, files={"files": ("unsafe.zip", buffer.getvalue())}, headers=headers
+        )
+        assert response.status_code == 422
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w") as archive:
+            for index in range(21):
+                archive.writestr(f"{index}.csv", "id,x\n1,2\n")
+        response = await client.post(
+            url, files={"files": ("too-many.zip", buffer.getvalue())}, headers=headers
+        )
+        assert response.status_code == 422
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w") as archive:
+            archive.writestr("one.csv", "id,x\n1,2\n")
+        encrypted = bytearray(buffer.getvalue())
+        encrypted[6] |= 1
+        central = encrypted.index(b"PK\x01\x02")
+        encrypted[central + 8] |= 1
+        response = await client.post(
+            url, files={"files": ("encrypted.zip", bytes(encrypted))}, headers=headers
         )
         assert response.status_code == 422
 
@@ -167,3 +187,80 @@ async def test_patch_package_and_preview(harness):
         response = await client.get(url + "/export?format=datapackage")
         assert response.status_code == 409
         assert response.json()["error"]["code"] == "PACKAGE_INTEGRITY_ERROR"
+
+
+@pytest.mark.asyncio
+async def test_personal_columns_cover_every_package_resource(harness):
+    async with harness.client() as client:
+        session = await login(harness, client, uid="owner", email="owner@example.com")
+        project = await create_project(client, session)
+        created = await upload_dataset(client, session, project["id"])
+        base = f"{PROJECTS}/{project['id']}/datasets/{created.json()['data']['id']}"
+        headers = mutation_headers(session["csrf_token"])
+        uploaded = await client.post(
+            base + "/versions/package",
+            headers=headers,
+            files=[
+                ("files", ("main.csv", b"id,value\n1,2\n")),
+                ("files", ("extra.csv", b"id,city\n1,Hanoi\n")),
+            ],
+        )
+        assert uploaded.status_code == 201, uploaded.text
+        version_id = uploaded.json()["data"]["id"]
+        columns = await client.get(base + "/personal-columns")
+        assert "city" in [column["column"] for column in columns.json()["data"]["columns"]]
+        changed = await client.put(
+            base + "/personal-columns",
+            headers=headers,
+            json={"columns": [{"column": "city", "personal": True}]},
+        )
+        assert changed.status_code == 200, changed.text
+        preview = await client.get(base + f"/versions/{version_id}/resources/extra/preview")
+        assert preview.status_code == 200, preview.text
+        assert preview.json()["data"]["rows"][0][1] == "[REDACTED]"
+
+
+@pytest.mark.asyncio
+async def test_package_upload_and_edit_follow_approval(harness):
+    async with harness.client() as manager_client, harness.client() as researcher_client:
+        manager = await login(harness, manager_client, uid="pm", email="pm@example.com")
+        researcher = await login(harness, researcher_client, uid="res", email="res@example.com")
+        project = await create_project(manager_client, manager)
+        await save(manager_client, manager, project["id"], "data", approval="manager")
+        await add_member(manager_client, manager, project["id"], "res@example.com", "researcher")
+        created = await upload_dataset(manager_client, manager, project["id"])
+        base = f"{PROJECTS}/{project['id']}/datasets/{created.json()['data']['id']}"
+        headers = mutation_headers(researcher["csrf_token"])
+        uploaded = await researcher_client.post(
+            base + "/versions/package",
+            headers=headers,
+            files=[
+                ("files", ("main.csv", b"id,x\n1,2\n")),
+                ("files", ("aside.csv", b"id,y\n1,3\n")),
+            ],
+        )
+        assert uploaded.status_code == 201, uploaded.text
+        assert (await manager_client.get(base)).json()["data"]["approval"]["status"] == "pending"
+        classification = await manager_client.post(
+            base + "/classification",
+            json={"level": "confidential"},
+            headers=mutation_headers(manager["csrf_token"]),
+        )
+        assert classification.status_code == 200, classification.text
+        async with harness.factory() as db:
+            assert not await versions_allowed(
+                db, UUID(project["id"]), [UUID(uploaded.json()["data"]["id"])]
+            )
+        approved = await manager_client.post(
+            base + "/approval",
+            json={"decision": "approve"},
+            headers=mutation_headers(manager["csrf_token"]),
+        )
+        assert approved.status_code == 200
+        edited = await researcher_client.patch(
+            base + f"/versions/{uploaded.json()['data']['id']}/package",
+            headers=headers,
+            json={"metadata": {"title": "Revised"}},
+        )
+        assert edited.status_code == 200, edited.text
+        assert (await manager_client.get(base)).json()["data"]["approval"]["status"] == "pending"

@@ -43,6 +43,7 @@ from management.core.sessions import (
     require_active_principal,
     require_recent_auth,
 )
+from management.datasets.approval_state import settle_new_version
 from management.datasets.dataset_ingest import (
     UploadOutcome,
     append_version,
@@ -1276,6 +1277,7 @@ async def patch_dataset_package(
     version.descriptor, version.descriptor_key, version.package_sha256 = descriptor, key, digest
     version.storage_key, version.sha256, version.size_bytes = key, digest, size
     version.row_count, version.column_names = primary.row_count, primary.column_names
+    await settle_new_version(db, dataset_id, principal.user.id)
     record_audit(
         db,
         actor_user_id=principal.user.id,

@@ -328,7 +328,10 @@ async def upload_package(
     explicit = [item for item in files if item.declaration.get("logos:role") == "primary"]
     if len(explicit) > 1:
         raise APIError(422, "PACKAGE_TWO_PRIMARY", "A package has one primary resource")
-    primary = explicit[0] if explicit else max(tables, key=lambda item: len(item.content))
+    eligible = [item for item in tables if "logos:role" not in item.declaration]
+    if not explicit and not eligible:
+        raise APIError(422, "PACKAGE_NO_TABLE", "The package needs a primary table")
+    primary = explicit[0] if explicit else max(eligible, key=lambda item: len(item.content))
     if primary.summary is None:
         raise APIError(422, "PACKAGE_NO_TABLE", "The primary resource must be a table")
     version_id = uuid4()

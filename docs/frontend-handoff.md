@@ -3,6 +3,44 @@
 What the frontend can read from the backend and what it still does wrong. No HTTP route, status
 code or existing enum value changed. Every field below is additive.
 
+## Dataset packages (BE-1)
+
+Routes below are under `/api/v1/projects/{project_id}/datasets/{dataset_id}`. Mutations require
+the CSRF header; reads require access to raw project data. JSON uses the standard response envelope.
+
+- `POST /versions/package` accepts multipart `files` (repeat for several files, or send one ZIP)
+  and returns 201. `data` is the existing version item plus `layout: "package"`, `descriptor`,
+  and `package_sha256`. ZIPs may have `datapackage.json`, Kaggle `dataset-metadata.json`, or
+  neither. Without roles the largest table by bytes is `primary`, others are `aside`. A package
+  has at most 19 resources, so the descriptor fits within the 20-member ZIP limit.
+- `GET /versions/{version_id}` returns a version item with `layout`. Package data also includes
+  `descriptor`, `package_sha256`, `resources`, and `combine`. A resource is `{name, path, format,
+  mediatype, bytes, sha256, md5, row_count, column_names, schema, role, key, position}`; counts,
+  columns and schema may be null for non-table files. `combine` is `{status: "ok", primary:
+  {label, rows}, parts, rows, columns}` or `{status: "refused", reason, message, details}`.
+  Stack parts have `role`, `label`, `rows`; lookup parts also have `key`, `matched_rows`,
+  `unmatched_rows`, and `columns_added`.
+- `PATCH /versions/{version_id}/package` accepts `{resources?: [{name, role, key?}], metadata?:
+  {name?, title?, description?, version?, licenses?, contributors?, keywords?, sources?,
+  homepage?, doi?, "logos:relations"?}}`. Resources are a partial update and exactly one table
+  must remain `primary`. It returns the GET shape. A used package returns 409 `PACKAGE_IN_USE`;
+  a refused combination is retained and reported in `combine`.
+- `GET /versions/{version_id}/resources/{name}/preview?limit=100&reveal=false` returns
+  `{dataset_id, version_id, columns, rows, truncated, masking_applied, masked_cells,
+  masking_available, detection_status, classification_stored}`. Limit is 1–500. The existing
+  dataset-level personal-column decisions apply across resources.
+- `GET /versions/{version_id}/export?format=datapackage` returns a ZIP with root
+  `datapackage.json` and resources. It checks descriptor and resource hashes; 409
+  `PACKAGE_INTEGRITY_ERROR` means a stored object or recorded digest does not match.
+
+The version row's descriptor JSON and `descriptor_key` identify the current descriptor.
+Descriptors are write-once at
+`projects/{p}/datasets/{d}/{version}/descriptors/{package_sha256}.json`; resources are under
+that version's `resources/` directory. PATCH writes a descriptor and changes the DB pointer;
+older descriptor objects remain for cleanup. Export places the current descriptor at the ZIP
+root. Approval and data-use classification are dataset-wide and cover every resource. Intake,
+Workspace, Explore and runs for packages are not part of BE-1.
+
 ## Data agent chat (data Workspace)
 
 Paths below are relative to `/api/v1/projects/{project_id}/workspaces/{workspace_id}`. The
