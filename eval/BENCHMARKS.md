@@ -307,9 +307,49 @@ counts.
 - Load: the same run with 1, 5 and 10 studies at once. Report how latency and errors change, and
   the CPU and memory of the platform and of the sandbox hosts.
 
-No target is set yet. The first real run sets the baseline, and a later release is compared with
-it on the same machine class and models. A slower release is a finding to publish, like a missed
-item.
+Where the numbers come from: `eval/src/logos_eval/trust/perf.py` stamps the events of the public
+API stream on the client's clock (the black box: no platform code is imported). Marks of a turn
+are net of the time it waited for the person, which is kept in `wait_human_s`. CPU and memory come
+from `docker stats` of the compose services (read only). Every report names the commit, the model
+and the machine (`BENCH_MACHINE_CLASS`, cores, RAM, Docker version, `BENCH_START` cold or warm);
+numbers of two machine classes are never compared. A rate is never printed without its counts.
+
+    task bench:trust -- perf [--fake-model] [--out FILE]   # one run, every group of numbers
+    task bench:trust -- load --studies 1,5,10              # latency, errors, CPU and memory by level
+    task bench:trust -- grid                               # 1,000-200,000 rows x 20/170 columns
+    task bench:trust -- compare OLD_DIR NEW_DIR            # two releases, one run block per package
+
+Targets are set only where there is a basis:
+
+- the whole nine steps take about 20 minutes of system time (the owner's budget): the median of the
+  end to end time is at most 20 minutes, and the 95th percentile is reported beside it;
+- the grid of table sizes (1,000, 10,000, 50,000, 200,000 rows by 20 and 170 columns) holds the old
+  latency package's targets, copied as data into `trust/load.py` (`TARGETS`, source
+  `git f83dc9bb2^:eval/src/logos_eval/latency/targets.py`), derived from a budget of about 10
+  minutes for the data stage. A client sees two phases: the intake is held to `read`, the checks
+  job to `screening`;
+- every other number has no target: the first real run sets the baseline and a later release is
+  compared with it.
+
+Comparing two releases (`perfstats.py`): the same topics and seeds on both, run in the order
+A B B A so that the drift of the provider's speed over the hours falls on both. The statistic is the
+median over packages of the ratio new / old, and the ratio of the 95th percentiles, with a
+bootstrap that resamples whole packages. A release is slower (or dearer, same rule for money) when
+the one-sided 95% lower bound of the ratio is above 1.10. Reliability is compared by exact
+intervals: worse when the intervals do not overlap. Under 30 turns a side the result is labelled
+"sơ bộ" (preliminary). A simulated test checks the rule: with 30 packages a side and run noise of
+10%, a release 20% slower is found at least 80% of the time and two identical ones are flagged at
+most 5% of the time; with noisier runs the power falls, so the noise of the baseline is read first.
+
+The scripted model (`--fake-model`) is used only to test the collector, to run the grid (it times
+the platform's own computing) and to try the load frame. What it prints is labelled "chẩn đoán,
+không phải số benchmark" and is never published (see Rules of publication at the top).
+
+By round: preparation (collector, statistics, grid and load frame, all with the scripted model);
+trial round (the first real baseline, which spends the budget); tuning round (load of 1, 5 and 10
+with the real model on the regression slice, each change recorded for latency and cost and
+compared in pairs with the previous release); confirmation round (the software numbers of the
+frozen release printed beside the research numbers, same commit, same model).
 
 ## S2: ideas kept from the removed review bench
 
