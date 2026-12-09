@@ -190,6 +190,55 @@ A cell holds:
 Every `text` is in the project's language (`general.language`, English by default); keys and
 params are the same in every language. `shown_language` names the language of the texts.
 
+### The loop with the data Workspace
+
+| Route | Returns |
+|---|---|
+| `POST /workspaces/{w}/explore/cells` also takes `missing_values[]` and `keep_values[]`, each `{column, values[]}` | Ask again treating those values as missing, or keeping them (the buttons of an open issue). The cell keeps them in `asked_with`. |
+| `POST /workspaces/{w}/explore/cells/{cell_id}/issues` `{effect_index, message}` | 201 with the data issue `{object_id, status, message, evidence, seen_in, sent}`. It goes to the data Workspace that published the version as a request of kind `data_issue`, with `evidence` `{column, values, counts, rows, effect_kind, code_line, dataset_version_id}`. The same column and values while the first is open are counted on it: `sent: false`, `seen_in` grows. |
+| `GET /workspaces/{w}/explore/issues` | The data issues this Workspace sent that are still open. |
+| `POST /workspaces/{w}/explore/inputs/{input_id}/advance` | Pins the newest version the data Workspace handed on in place of the input and runs every cell that read it again, without the model: `{input_id, version, cells[], skipped[]}`. |
+
+- `effect_index` points into `effects.effects[]`. Only `rows_dropped` with `marks` and
+  `cells_blanked` can be reported: else 422 `EXPLORE_EFFECT_NOT_REPORTABLE`.
+- Every cell now carries `issues_here[]` `{object_id, status, column, values, rows, seen_in, text}`:
+  open data issues on the version it read, whose column its code names and whose values it does
+  not handle. Show their buttons "ask again, treat as missing" and "ask again, keep them".
+- A cell run again has `version` 2 or more, `replayed_from` `{version, dataset_version_id}` and
+  `diff` `{answer_changed, rows_read, effects_change[] {kind, column, before, after, text},
+  data_changed, text}`. The list shows each cell once, at its newest version.
+- The data Workspace sees the issue among its requests (`data_issue`, with a `preview`
+  `{key: "data_issue.preview", params}`) and approves or rejects it as any request; a rejected
+  issue reaches no cell any more.
+- Refusals: 409 `EXPLORE_INPUT_CURRENT` (no newer version), 403 `DATA_USE_DENIED` before the
+  model is asked when the project may no longer use the dataset.
+
+### Sealed versions, the confirmation part, nominations
+
+A version published after the data Workspace sealed its data carries `source_details.seal_part`
+`{seal_id, rows, confirmation_rows, exploration_digest, split_duplicate_groups}`: the part of
+each row, followed from its parent row and stored beside the table. Explore reads only its
+exploration rows until the confirmation part is opened.
+
+| Route | Returns |
+|---|---|
+| `POST /workspaces/{w}/explore/inputs/{input_id}/open-confirmation` `{reason}` | 201 `{seal_id, dataset_version_id}`. The reason (20 characters at least) is kept in the Study Record for good; it cannot be closed again. |
+| `POST /workspaces/{w}/explore/nominations` `{cell_ids[], statement, target_workspace_id, message}` | 201 with the nomination and its `link_id`: a link to a `question` Workspace that a manager approves and the requester accepts, as every link. |
+
+- Every cell carries `part` and `part_text`: `exploration` (the exploration rows of a sealed
+  version), `all_opened` (every row, the confirmation part opened) or `all_unsealed`. Each
+  question and each cell run again is one look (`explore.look` in the stream).
+- A nomination holds `statement`, `claim_level: "exploratory"` (never "confirmed"), `looks`
+  (the looks taken at the same content), `confirmation` (`sealed`, `opened` or `unsealed`) and
+  `cells[]` with each `question`, `summary`, `part`, `looks` and `correction`: Benjamini-Hochberg
+  `{method, m, column, p_values, adjusted, label: "corrected"}` when the result has a p value
+  column, else `{method: null, m, label: "uncorrected"}`. The link's item preview shows the
+  statement, the claim level, the looks, the confirmation state and each cell's correction label.
+- Refusals: 409 `EXPLORE_SEALED_VERSION` for a sealed version published before the part was
+  written, 409 `EXPLORE_SEAL_BROKEN` when the part does not match what was recorded, 422
+  `REASON_TOO_SHORT`, 409 `ALREADY_OPENED`, 409 `EXPLORE_NOT_SEALED`, 422
+  `EXPLORE_CELL_NOT_ANSWERED`.
+
 ## Frontend defects, not fixed here
 
 - It never calls the research package, report or export routes.

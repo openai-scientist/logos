@@ -47,6 +47,21 @@ TEXTS: dict[str, dict[str, str]] = {
         "error.sandbox_failed": "The code could not be run again in the sandbox ({error}).",
         "error.code_failed": "The code failed when run again on the table: {error}",
         "error.result_unreadable": "The result of the code could not be read ({error}).",
+        "part.exploration": "Read the exploration rows of a sealed version.",
+        "part.all_opened": "Read every row: the confirmation part was opened with a reason.",
+        "part.all_unsealed": "Read every row of a version that was never sealed.",
+        "issue.here": (
+            "An open data issue reaches this answer: {column} holds {values} in {rows} rows, and "
+            "the code does not handle them."
+        ),
+        "data_issue.preview": "{column} holds {values} in {rows} rows of the published version.",
+        "replay.answer_same": "Run again on the new version: the answer is the same.",
+        "replay.answer_changed": "Run again on the new version: the answer changed.",
+        "replay.rows_read": "Rows read: {before} then {after}.",
+        "replay.effect": "{kind} on {column}: {before} rows, now {after}.",
+        "replay.data_changed": (
+            "What the code had to handle in the data changed, even where the answer did not."
+        ),
     },
     "vi": {
         "answer.distribution": ("{x}: {rows} giá trị, trung vị {median}, từ {min} đến {max}."),
@@ -79,6 +94,21 @@ TEXTS: dict[str, dict[str, str]] = {
         "error.sandbox_failed": "Không chạy lại được code trong sandbox ({error}).",
         "error.code_failed": "Code lỗi khi chạy lại trên bảng: {error}",
         "error.result_unreadable": "Không đọc được kết quả của code ({error}).",
+        "part.exploration": "Đọc các dòng khám phá của một phiên bản có niêm phong.",
+        "part.all_opened": "Đọc mọi dòng: phần xác nhận đã được mở kèm lý do.",
+        "part.all_unsealed": "Đọc mọi dòng của một phiên bản chưa từng niêm phong.",
+        "issue.here": (
+            "Một vấn đề dữ liệu đang mở chạm tới câu trả lời này: {column} có {values} ở {rows} "
+            "dòng, và code không xử lý chúng."
+        ),
+        "data_issue.preview": "{column} có {values} ở {rows} dòng của phiên bản đã publish.",
+        "replay.answer_same": "Chạy lại trên phiên bản mới: câu trả lời không đổi.",
+        "replay.answer_changed": "Chạy lại trên phiên bản mới: câu trả lời đã đổi.",
+        "replay.rows_read": "Số dòng đọc: {before} rồi {after}.",
+        "replay.effect": "{kind} ở {column}: {before} dòng, nay {after}.",
+        "replay.data_changed": (
+            "Dữ liệu mà code phải xử lý đã đổi, kể cả khi câu trả lời không đổi."
+        ),
     },
 }
 
@@ -163,6 +193,23 @@ def present(cell: Mapping[str, Any], language: str) -> dict[str, Any]:
     if isinstance(effects, dict):
         for effect in effects.get("effects") or []:
             effect["text"] = _effect_text(effect, language)
+    if out.get("part"):
+        out["part_text"] = text(f"part.{out['part']}", {}, language)
+    for item in out.get("issues_here") or []:
+        item["text"] = text("issue.here", item, language)
+    change = out.get("diff")
+    if isinstance(change, dict):
+        key = "replay.answer_changed" if change.get("answer_changed") else "replay.answer_same"
+        before, after = (list(change.get("rows_read") or []) + [None, None])[:2]
+        notes = [text(key, {}, language)]
+        if before != after:
+            notes.append(text("replay.rows_read", {"before": before, "after": after}, language))
+        for item in change.get("effects_change") or []:
+            item["text"] = text("replay.effect", item, language)
+            notes.append(item["text"])
+        if change.get("data_changed") and not change.get("answer_changed"):
+            notes.append(text("replay.data_changed", {}, language))
+        change["text"] = " ".join(notes)
     if out.get("error_key"):
         out["error_text"] = text(out["error_key"], out.get("error_params"), language)
     out["shown_language"] = language if language in TEXTS else DEFAULT_LANGUAGE

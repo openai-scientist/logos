@@ -40,6 +40,7 @@ LINK = runs.LINK
 #: Which kind of Workspace hands on to which, and the kind of object it hands on.
 LINKS = {
     ("data", "question"): "data.handoff",
+    ("explore", "question"): "explore.nomination",
 }
 SUBMITTED, CHANGES, APPROVED, REJECTED = "submitted", "changes_requested", "approved", "rejected"
 WITHDRAWN, ACCEPTED, DECLINED = "withdrawn", "accepted", "declined"
@@ -131,8 +132,25 @@ async def _items(
 def preview(row: StudyRecord) -> dict[str, Any]:
     """What a reviewer reads of a handoff before deciding: the dataset version, its quality
     label, the readiness, the outcome, the constraints and limitations it carries, the candidate
-    questions. Facts of the published version, never a row of data."""
+    questions. Facts of the published version, never a row of data. A nomination of an Explore
+    Workspace: its statement, claim level, looks, the state of the confirmation part and each
+    cell's question, summary and correction."""
     data = (row.payload or {}).get("data") or {}
+    if row.object_kind == "explore.nomination":
+        return {
+            "statement": data.get("statement"),
+            "claim_level": data.get("claim_level"),
+            "looks": data.get("looks"),
+            "confirmation": data.get("confirmation"),
+            "cells": [
+                {
+                    "question": c.get("question"),
+                    "summary": c.get("summary"),
+                    "correction": (c.get("correction") or {}).get("label"),
+                }
+                for c in data.get("cells") or []
+            ],
+        }
     contract = data.get("research_contract") or {}
     label = data.get("quality_label") or {}
     readiness = contract.get("readiness") or {}

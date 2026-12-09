@@ -412,3 +412,73 @@ class SealGate:
             )
         )
         return self.frame.iloc[positions]
+
+
+# ---- the part of each row of a published version ------------------------------------------------
+
+
+def _split_groups(frame: pd.DataFrame, part: np.ndarray) -> int:
+    """Groups of identical rows that sit on both sides: a copy of a confirmation row in the
+    exploration part."""
+    hashes = pd.util.hash_pandas_object(frame, index=False).to_numpy()
+    rows = pd.DataFrame({"row": hashes, "part": part})
+    copies = rows[rows["row"].duplicated(keep=False)]
+    if copies.empty:
+        return 0
+    return int((copies.groupby("row")["part"].nunique() > 1).sum())
+
+
+def published_part(
+    parent: pd.DataFrame,
+    seal: Seal,
+    recipe: list[dict],
+    outcomes: list[str],
+    child: pd.DataFrame,
+) -> tuple[np.ndarray, dict] | None:
+    """The part of each row of ``child`` (True: confirmation), followed from the parent row it
+    came from, never computed again on the child: a recipe that drops rows shifts every position
+    after them. None when it cannot be followed (the parent is not the content of the seal, a
+    step does not keep the parent's row labels, or the recipe does not give ``child`` again):
+    a reader then cannot open the confirmation part, and nothing is guessed."""
+    from logos_dataset.rebuild import table_bytes, table_from_bytes
+    from logos_dataset.steps import apply_recipe
+
+    if seal.method == "none" or frame_sha256(parent) != seal.tier1_sha256:
+        return None
+    mask = seal_mask(parent, seal)
+    if len(parent) != seal.rows or rows_digest(np.flatnonzero(~mask)) != seal.exploration_digest:
+        return None
+    built = apply_recipe(parent, recipe, outcomes)
+    labels = built.index
+    if not labels.is_unique or not labels.isin(parent.index).all():
+        return None
+    if frame_sha256(table_from_bytes(table_bytes(built))) != frame_sha256(child):
+        return None
+    part = mask[parent.index.get_indexer(labels)]
+    return part, {
+        "rows": len(part),
+        "confirmation_rows": int(part.sum()),
+        "exploration_digest": rows_digest(np.flatnonzero(~part)),
+        "split_duplicate_groups": _split_groups(child, part),
+    }
+
+
+class PartGate:
+    """The only way a reader of a published version opens its rows when the version was sealed:
+    the exploration rows, checked against the digest written at publication."""
+
+    def __init__(self, frame: pd.DataFrame, part: np.ndarray | None, recorded: dict | None):
+        self.frame = frame
+        self.part = part
+        self.recorded = recorded
+
+    def exploration(self) -> pd.DataFrame:
+        if self.recorded is None or self.part is None:
+            raise NotSealed("the version records no part for its rows")
+        part = np.asarray(self.part, dtype=bool)
+        if len(part) != len(self.frame) or len(self.frame) != self.recorded.get("rows"):
+            raise SealBroken("the part does not cover the version's rows")
+        positions = np.flatnonzero(~part)
+        if rows_digest(positions) != self.recorded.get("exploration_digest"):
+            raise SealBroken("the exploration rows are not those recorded at publication")
+        return self.frame.iloc[positions]

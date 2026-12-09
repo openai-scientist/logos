@@ -227,7 +227,7 @@ def _without_text(value):
         return {
             k: _without_text(v)
             for k, v in value.items()
-            if k not in ("text", "error_text", "shown_language", "created_at")
+            if k not in ("text", "error_text", "part_text", "shown_language", "created_at")
         }
     if isinstance(value, list):
         return [_without_text(v) for v in value]

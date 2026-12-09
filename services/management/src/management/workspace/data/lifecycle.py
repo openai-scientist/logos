@@ -30,6 +30,7 @@ recipes, never a byte of data.
 from __future__ import annotations
 
 import asyncio
+import io
 import logging
 from dataclasses import dataclass, field
 from typing import Any
@@ -58,8 +59,9 @@ from logos_dataset.rebuild import (
     rebuild_table_elsewhere,
     recipe_sha256,
     table_bytes,
+    table_from_bytes,
 )
-from logos_dataset.seal import UNSEALED
+from logos_dataset.seal import UNSEALED, published_part
 from logos_dataset.steps import CODE, CodeRunner, StepRefused, code_runner, fresh
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -725,6 +727,52 @@ async def handoff_of(db: AsyncSession, workspace_id: UUID, dataset_id: UUID) -> 
     return None
 
 
+def _part_bytes(part) -> bytes:
+    buffer = io.BytesIO()
+    pd.DataFrame({"confirmation": part}).to_parquet(buffer, index=False)
+    return buffer.getvalue()
+
+
+async def _sealed_part(
+    db: AsyncSession,
+    store: FileStore,
+    workspace: Workspace,
+    assessment: Assessment,
+    recipe: list[dict[str, Any]],
+    key: str,
+) -> dict[str, Any] | None:
+    """The part of each published row when the Workspace sealed its data, stored beside the table
+    (``published.part.parquet``, one column ``confirmation``) so the table itself is unchanged
+    for every reader; a reader opens it only through ``PartGate``. None without a seal, or when
+    the part cannot be followed from the parent rows: a reader then cannot open the version's
+    confirmation rows, and nothing is guessed."""
+    seal = sealing(await core_items(db, workspace.id)).seal
+    if seal is None or assessment.table is None or assessment.child is None:
+        return None
+    if any(step.get("kind") == CODE for step in recipe):
+        # a step written as code runs only in the sandbox: its rows are not followed here
+        return None
+    parent = await run_in_threadpool(table_from_bytes, assessment.table)
+    try:
+        found = await run_in_threadpool(
+            published_part, parent, seal, recipe, list(assessment.outcomes), assessment.child
+        )
+    except (StepRefused, ValueError, KeyError) as error:
+        logger.warning("seal part not followed: %s", type(error).__name__)
+        found = None
+    if found is None:
+        return None
+    part, facts = found
+    data = await run_in_threadpool(_part_bytes, part)
+
+    async def chunks():
+        yield data
+
+    part_key = key.removesuffix("published.parquet") + "published.part.parquet"
+    stored = await store.put(part_key, chunks())
+    return {"seal_id": seal.id, "storage_key": part_key, "sha256": stored.sha256, **facts}
+
+
 async def publish(
     db: AsyncSession,
     store: FileStore,
@@ -758,6 +806,7 @@ async def publish(
 
     stored = await store.put(key, chunks())
     recipe = recipe_of(revision.steps)
+    sealed = await _sealed_part(db, store, workspace, assessment, recipe, key)
     env = environment()
     try:
         version = DatasetVersion(
@@ -790,6 +839,8 @@ async def publish(
                 # the other files the line's table was made of (``tables.line_table``)
                 **({"inputs": revision.inputs} if revision.inputs else {}),
                 **({"research_contract": contract} if contract else {}),
+                # the part of each row, followed from its parent row (``published_part``)
+                **({"seal_part": sealed} if sealed else {}),
             },
             recipe_sha256=recipe_sha256(recipe),
             output_sha256=assessment.output_sha256,

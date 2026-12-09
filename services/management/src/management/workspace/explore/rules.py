@@ -6,7 +6,8 @@ researcher reads is the explorer's ``language_instruction``.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+import json
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 #: The name the explorer gives the pinned table.
@@ -30,8 +31,18 @@ def _column(item: Mapping[str, Any]) -> str:
     return f"  - {named}): {meaning or 'meaning not recorded'}"
 
 
-def coding_rules(contract: Mapping[str, Any]) -> str:
-    """The coding rules of ``contract`` as lines the explorer adds to its prompt."""
+def _values(values: Sequence[Any]) -> str:
+    return ", ".join(json.dumps(v, ensure_ascii=False) for v in values)
+
+
+def coding_rules(
+    contract: Mapping[str, Any],
+    missing_values: Sequence[Mapping[str, Any]] = (),
+    keep_values: Sequence[Mapping[str, Any]] = (),
+) -> str:
+    """The coding rules of ``contract`` as lines the explorer adds to its prompt. The researcher
+    may ask again with values of a column to treat as missing (``missing_values``) or to keep
+    (``keep_values``), such as the values of an open data issue."""
     lines = [f"- The table `{TABLE_NAME}` is a published version of the researcher's dataset."]
     domain = str(((contract.get("context") or {}).get("domain")) or "").strip()
     if domain:
@@ -51,4 +62,14 @@ def coding_rules(contract: Mapping[str, Any]) -> str:
         "- Never guess which values code a missing value. Every filter and every replacement of a "
         "value must be written in the code.",
     ]
+    for item in missing_values:
+        lines.append(
+            f"- In `{item['column']}`, treat the values {_values(item['values'])} as missing "
+            "(empty): the researcher asked so."
+        )
+    for item in keep_values:
+        lines.append(
+            f"- In `{item['column']}`, keep the rows whose value is one of "
+            f"{_values(item['values'])}; do not drop or blank them: the researcher asked so."
+        )
     return "\n".join(lines)

@@ -12,6 +12,8 @@ code or lease is logged.
 from __future__ import annotations
 
 import base64
+import hashlib
+import io
 import json
 import logging
 from collections.abc import Mapping
@@ -23,18 +25,20 @@ import pandas as pd
 from fastapi.concurrency import run_in_threadpool
 from logos_contract.language import DEFAULT_LANGUAGE, code_language_rule
 from logos_dataset.answer import answer_chart, read_answer
-from logos_dataset.rebuild import table_from_bytes
+from logos_dataset.rebuild import table_bytes, table_from_bytes
+from logos_dataset.seal import NotSealed, PartGate, SealBroken
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.core.errors import APIError
+from management.datasets.governance import ensure_data_use
 from management.datasets.models import DatasetVersion
 from management.projects.settings_service import effective_section
 from management.workspace import objects
 from management.workspace.data.lifecycle import HANDOFF
 from management.workspace.data.sandbox import client_and_options
 from management.workspace.data.tables import ParentUnreadable, cached_parent
-from management.workspace.explore import catalog, rules
+from management.workspace.explore import catalog, issues, rules
 from management.workspace.explore.sandbox_run import Rerun, SandboxFailed, rerun
 from management.workspace.model_lease import (
     gateway_url,
@@ -43,7 +47,7 @@ from management.workspace.model_lease import (
     workspace_usage,
 )
 from management.workspace.models import StudyRecord, Workspace
-from management.workspace.record import study_writes
+from management.workspace.record import append_record, study_writes
 
 logger = logging.getLogger("management.workspace.explore")
 
@@ -55,8 +59,11 @@ RESULT_ROWS = 500
 FOLLOWUP_SAMPLE_ROWS = 10
 #: The explorer's own name for the result when its answer names none.
 DEFAULT_OUTPUT = "result_df"
-#: Every row of the pinned version is read: the chart's subtitle says so.
-PART = "all"
+LOOK = "explore.look"
+OPENED = "explore.confirmation_opened"
+#: The rows a cell read: the exploration rows of a sealed version, every row once its
+#: confirmation part was opened with a reason, or every row of a version never sealed.
+EXPLORATION, ALL_OPENED, ALL_UNSEALED = "exploration", "all_opened", "all_unsealed"
 
 
 def ensure_explore(workspace: Workspace) -> None:
@@ -69,7 +76,7 @@ async def language_of(db: AsyncSession, project_id: UUID) -> str:
     return str(general.get("language") or DEFAULT_LANGUAGE)
 
 
-async def _handoff_input(db: AsyncSession, workspace: Workspace, input_id: UUID | None):
+async def handoff_input(db: AsyncSession, workspace: Workspace, input_id: UUID | None):
     """The pinned ``data.handoff`` the question reads, and its creation record."""
     pinned = []
     for item in await objects.active_inputs(db, workspace.id):
@@ -92,10 +99,113 @@ def _sealed(contract: Mapping[str, Any]) -> bool:
     return any(c.get("kind") == "sealed_part" for c in contract.get("constraints") or [])
 
 
+def ensure_unsealed(contract: Mapping[str, Any]) -> None:
+    if _sealed(contract):
+        raise APIError(
+            409, "EXPLORE_SEALED_VERSION", "This version has a sealed part: it is not explored yet."
+        )
+
+
+async def version_table(
+    db: AsyncSession, app_state, workspace: Workspace, handed: Mapping[str, Any]
+) -> tuple[DatasetVersion, bytes]:
+    """The version a handoff names and its table, once the project may still use its data. A
+    sealed version without the part of its rows is refused before its table is read."""
+    try:
+        version = await db.get(DatasetVersion, UUID(str(handed.get("dataset_version_id"))))
+    except ValueError:
+        version = None
+    if _sealed(handed.get("research_contract") or {}) and not (
+        version is not None and (version.source_details or {}).get("seal_part")
+    ):
+        ensure_unsealed(handed.get("research_contract") or {})
+    if version is None:
+        raise APIError(409, "EXPLORE_TABLE_UNREADABLE", "The version handed on no longer exists")
+    await ensure_data_use(db, workspace.project_id, version.dataset_id)
+    try:
+        return version, await cached_parent(app_state, db, version)
+    except ParentUnreadable as error:
+        raise APIError(409, "EXPLORE_TABLE_UNREADABLE", str(error)) from None
+
+
+async def opened_seals(db: AsyncSession, workspace: Workspace) -> dict[str, dict[str, Any]]:
+    """The seals whose confirmation part this Workspace opened, with why."""
+    rows = await db.scalars(
+        select(StudyRecord).where(
+            StudyRecord.workspace_id == workspace.id, StudyRecord.kind == OPENED
+        )
+    )
+    return {str((r.payload or {}).get("seal_id")): dict(r.payload or {}) for r in rows}
+
+
+async def _part_file(app_state, recorded: Mapping[str, Any]) -> bytes:
+    data = b"".join([chunk async for chunk in app_state.file_store.open(recorded["storage_key"])])
+    if hashlib.sha256(data).hexdigest() != recorded.get("sha256"):
+        raise APIError(409, "EXPLORE_SEAL_BROKEN", "The part of the version's rows was changed")
+    return data
+
+
+def _exploration(frame: pd.DataFrame, data: bytes, recorded: Mapping[str, Any]) -> pd.DataFrame:
+    part = pd.read_parquet(io.BytesIO(data))["confirmation"].to_numpy(dtype=bool)
+    try:
+        rows = PartGate(frame, part, dict(recorded)).exploration()
+    except (NotSealed, SealBroken) as error:
+        raise APIError(409, "EXPLORE_SEAL_BROKEN", str(error)) from None
+    return rows.reset_index(drop=True)
+
+
+async def readable(
+    db: AsyncSession,
+    app_state,
+    workspace: Workspace,
+    version: DatasetVersion,
+    contract: Mapping[str, Any],
+    table: bytes,
+) -> tuple[bytes, pd.DataFrame, dict[str, Any]]:
+    """The rows a question may read and which they are: of a sealed version, its exploration
+    rows through ``PartGate`` until its confirmation part is opened with a reason."""
+    frame = await run_in_threadpool(table_from_bytes, table)
+    if not _sealed(contract):
+        return table, frame, {"part": ALL_UNSEALED, "seal_id": None}
+    recorded = (version.source_details or {}).get("seal_part")
+    if not recorded:
+        # published before the part was written beside the table: its rows cannot be told apart
+        ensure_unsealed(contract)
+    seal_id = str(recorded["seal_id"])
+    if seal_id in await opened_seals(db, workspace):
+        return table, frame, {"part": ALL_OPENED, "seal_id": seal_id}
+    data = await _part_file(app_state, recorded)
+    rows = await run_in_threadpool(_exploration, frame, data, recorded)
+    shown = await run_in_threadpool(table_bytes, rows)
+    return shown, rows, {"part": EXPLORATION, "seal_id": seal_id}
+
+
+async def record_look(
+    db: AsyncSession, workspace_id: UUID, user_id: UUID, cell: StudyRecord
+) -> None:
+    """One look at the data per question asked or run again: what FDR counts when a finding is
+    nominated."""
+    data = (cell.payload or {}).get("data") or {}
+    await append_record(
+        db,
+        workspace_id,
+        kind=LOOK,
+        payload={
+            "seal_id": data.get("seal_id"),
+            "dataset_version_id": data.get("dataset_version_id"),
+            "part": data.get("part"),
+            "rows_read": data.get("rows_read"),
+            "comparisons": 1,
+            "cell": cell.object_id,
+        },
+        actor_kind="user",
+        actor_user_id=user_id,
+        refs=[objects.ref(CELL, cell.object_id, cell.version)],
+    )
+
+
 async def _parent(db: AsyncSession, workspace: Workspace, cell_id: str) -> dict[str, Any]:
-    row = await objects.creation(db, workspace.project_id, cell_id, 1)
-    if row is None or row.workspace_id != workspace.id or row.object_kind != CELL:
-        raise APIError(404, "NOT_FOUND", "The cell was not found")
+    row = await one_cell(db, workspace, cell_id)
     data = (row.payload or {}).get("data") or {}
     if data.get("status") != "ok" or not data.get("dialog"):
         raise APIError(409, "EXPLORE_PARENT_UNANSWERED", "Ask again from an answered cell")
@@ -137,16 +247,17 @@ async def _call_explorer(app_state, request: dict[str, Any], token: str):
 
 
 def _read(
-    rerun_: Rerun, answer: Mapping[str, Any], question: str, rows_read: int, units: list[str]
+    rerun_: Rerun, cell: Mapping[str, Any], question: str, rows_read: int, units: list[str]
 ) -> dict[str, Any]:
     """What the cell shows of a re-run that gave a result."""
     result = rerun_.result
-    intent = answer.get("chart") or None
+    intent = cell.get("chart_intent") or None
     reading = read_answer(result, intent, rows_read, rerun_.effects, units)
     support = rerun_.effects.get("support") or {}
     if support.get("agrees") is False:
         reading["flags"].append("n_disagrees")
-    chart, problems = answer_chart(result, reading, intent, question[:80], rows_read, PART)
+    shown_part = "exploration" if cell.get("part") == EXPLORATION else "all"
+    chart, problems = answer_chart(result, reading, intent, question[:80], rows_read, shown_part)
     return {
         "result": {
             "columns": [str(c) for c in result.columns],
@@ -167,8 +278,11 @@ async def ask(
     question: str,
     input_id: UUID | None = None,
     parent_cell_id: str | None = None,
+    missing_values: list[dict[str, Any]] | None = None,
+    keep_values: list[dict[str, Any]] | None = None,
 ) -> StudyRecord:
-    """Answer ``question`` and keep the answer as a cell of the Workspace."""
+    """Answer ``question`` and keep the answer as a cell of the Workspace. ``missing_values`` and
+    ``keep_values``: values of a column the code must treat as missing, or keep."""
     from logos_agent.config import AgentConfig, ConfigError
 
     ensure_explore(workspace)
@@ -183,19 +297,11 @@ async def ask(
     if sandbox is None:
         raise APIError(503, "EXPLORE_SANDBOX_OFF", "No sandbox runs code on this server.")
 
-    item, handoff = await _handoff_input(db, workspace, input_id)
+    item, handoff = await handoff_input(db, workspace, input_id)
     handed = (handoff.payload or {}).get("data") or {}
     contract = handed.get("research_contract") or {}
-    if _sealed(contract):
-        raise APIError(
-            409, "EXPLORE_SEALED_VERSION", "This version has a sealed part: it is not explored yet."
-        )
-    try:
-        version = await db.get(DatasetVersion, UUID(str(handed.get("dataset_version_id"))))
-        table = await cached_parent(app_state, db, version)
-    except (ParentUnreadable, ValueError) as error:
-        raise APIError(409, "EXPLORE_TABLE_UNREADABLE", str(error)) from None
-    frame = await run_in_threadpool(table_from_bytes, table)
+    version, table = await version_table(db, app_state, workspace, handed)
+    table, frame, part = await readable(db, app_state, workspace, version, contract, table)
     units = rules.units(contract)
     language = await language_of(db, workspace.project_id)
     parent = None if parent_cell_id is None else await _parent(db, workspace, parent_cell_id)
@@ -210,7 +316,14 @@ async def ask(
         "input_id": str(item.id),
         "dataset_version_id": str(version.id),
         "language": language,
+        "rows_read": len(frame),
+        **part,
     }
+    asked_with = {
+        k: v for k, v in (("missing_values", missing_values), ("keep_values", keep_values)) if v
+    }
+    if asked_with:
+        cell["asked_with"] = asked_with
 
     before = await workspace_usage(db, workspace_id)
     token = await lease_for_workspace(db, settings, workspace)
@@ -223,7 +336,7 @@ async def ask(
         "gateway_base": gateway_url(settings),
         "lease": token,
         "model": model,
-        "coding_rules": rules.coding_rules(contract),
+        "coding_rules": rules.coding_rules(contract, missing_values or (), keep_values or ()),
         "language_instruction": code_language_rule(language),
     }
     if parent is not None:
@@ -245,11 +358,12 @@ async def ask(
             output_variable=output_variable,
             dialog=answer.get("dialog"),
             model_saw=answer.get("model_saw"),
+            chart_intent=answer.get("chart") or None,
         )
         if not cell["code"] or not output_variable.isidentifier():
             failed = ("error.no_code", {})
         else:
-            failed = await _rerun_into(cell, sandbox, table, answer, question, len(frame), units)
+            failed = await rerun_into(cell, sandbox, table, question, len(frame), units)
     if failed is not None:
         cell.update(status="error", error_key=failed[0], error_params=failed[1])
 
@@ -266,14 +380,14 @@ async def ask(
             based_on=based_on,
             refs=refs,
         )
+        await record_look(writes, workspace_id, user_id, row)
     return row
 
 
-async def _rerun_into(
+async def rerun_into(
     cell: dict[str, Any],
     sandbox,
     table: bytes,
-    answer: Mapping[str, Any],
     question: str,
     rows_read: int,
     units: list[str],
@@ -290,7 +404,7 @@ async def _rerun_into(
     if ran.effects.get("status") != "ok" or ran.result is None:
         return "error.code_failed", {"error": str(ran.effects.get("error") or "error")[:300]}
     try:
-        shown = await run_in_threadpool(_read, ran, answer, question, rows_read, units)
+        shown = await run_in_threadpool(_read, ran, cell, question, rows_read, units)
     except Exception as exc:  # noqa: BLE001 - a result the reading cannot take is said so
         logger.warning("explore reading failed: %s", type(exc).__name__)
         return "error.result_unreadable", {"error": type(exc).__name__}
@@ -309,29 +423,55 @@ def cell_of(row: StudyRecord) -> dict[str, Any]:
     }
 
 
-async def presented(db: AsyncSession, project_id: UUID, rows: list[StudyRecord]) -> list[dict]:
-    language = await language_of(db, project_id)
-    return [catalog.present(cell_of(row), language) for row in rows]
+async def presented(db: AsyncSession, workspace: Workspace, rows: list[StudyRecord]) -> list[dict]:
+    """The cells with their words, and the open data issues that reach each."""
+    language = await language_of(db, workspace.project_id)
+    sent = await issues.open_issues(db, workspace)
+    out = []
+    for row in rows:
+        cell = cell_of(row)
+        cell["issues_here"] = issues.reaching(cell, sent)
+        out.append(catalog.present(cell, language))
+    return out
 
 
-async def cells(db: AsyncSession, workspace: Workspace) -> list[StudyRecord]:
-    """The Workspace's cells, newest first."""
+async def _cell_rows(db: AsyncSession, workspace: Workspace) -> list[StudyRecord]:
     return list(
         await db.scalars(
             select(StudyRecord)
             .where(
                 StudyRecord.workspace_id == workspace.id,
                 StudyRecord.object_kind == CELL,
-                StudyRecord.version == 1,
                 StudyRecord.kind == "object.committed",
             )
-            .order_by(StudyRecord.seq.desc())
+            .order_by(StudyRecord.seq)
         )
     )
 
 
+async def cells(db: AsyncSession, workspace: Workspace) -> list[StudyRecord]:
+    """The newest version of each cell of the Workspace, the newest question first."""
+    first: dict[str, int] = {}
+    latest: dict[str, StudyRecord] = {}
+    for row in await _cell_rows(db, workspace):
+        first.setdefault(row.object_id, row.seq)
+        latest[row.object_id] = row
+    return sorted(latest.values(), key=lambda r: first[r.object_id], reverse=True)
+
+
 async def one_cell(db: AsyncSession, workspace: Workspace, object_id: str) -> StudyRecord:
-    row = await objects.creation(db, workspace.project_id, object_id, 1)
-    if row is None or row.workspace_id != workspace.id or row.object_kind != CELL:
+    """The newest version of one cell."""
+    row = await db.scalar(
+        select(StudyRecord)
+        .where(
+            StudyRecord.workspace_id == workspace.id,
+            StudyRecord.object_kind == CELL,
+            StudyRecord.object_id == object_id,
+            StudyRecord.kind == "object.committed",
+        )
+        .order_by(StudyRecord.version.desc())
+        .limit(1)
+    )
+    if row is None:
         raise APIError(404, "NOT_FOUND", "The cell was not found")
     return row

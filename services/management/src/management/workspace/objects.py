@@ -44,8 +44,9 @@ STATUS_TEXT = {
 #: to make a new one.
 FROZEN = ("critic.blind_analysis",)
 FROZEN_TEXT = "A committed blind analysis is never changed; run the critique again for a new one"
-REQUEST_KINDS = ("xin_du_lieu", "doi_pham_vi", "sai_lech_thiet_ke")
+REQUEST_KINDS = ("xin_du_lieu", "doi_pham_vi", "sai_lech_thiet_ke", "data_issue")
 REQUEST_NAMES = {
+    "data_issue": "vấn đề dữ liệu",
     "xin_du_lieu": "xin dữ liệu",
     "doi_pham_vi": "đổi phạm vi",
     "sai_lech_thiet_ke": "sai lệch thiết kế",
@@ -471,12 +472,14 @@ async def create_request(
     message: str,
     based_on: Iterable[Mapping[str, Any]],
     actor_user_id: UUID,
+    extra: Mapping[str, Any] | None = None,
 ) -> StudyRecord:
     """A request back up the chain: proposed in the target's stream with the target's preview of
-    its impact, and noted in the source's stream."""
+    its impact, and noted in the source's stream. ``extra``: what else the request carries (the
+    evidence of a data issue)."""
     if source.project_id != target.project_id or source.id == target.id:
         raise APIError(422, "INVALID_TARGET", "A request goes to another Workspace of the Study")
-    body = {"message": message, "from_workspace_id": str(source.id)}
+    body = {**(extra or {}), "message": message, "from_workspace_id": str(source.id)}
     preview_fn = IMPACT_PREVIEWS.get((target.kind, kind))
     preview = (
         dict(preview_fn(target, body))
