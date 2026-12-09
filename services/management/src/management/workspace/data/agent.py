@@ -141,12 +141,14 @@ class MeaningItem(BaseModel):
 
 
 class ClassifyItem(BaseModel):
-    """One finding of ``data_classify_finding`` with its class, reason and evidence."""
+    """One finding of ``data_classify_finding`` with its class, reason and evidence; ``also``:
+    other findings the same class, reason and evidence decide, each classified on its own."""
 
     finding_id: str
     status: Literal["error", "signal", "unknown"]
     reason: str
     evidence_json: str
+    also: list[str] = []
 
 
 class ExtractItem(BaseModel):
@@ -656,8 +658,11 @@ def agent_toolkit(context) -> list[ToolSpec]:
         unknown (the evidence leaves it open: it stays, goes into the multiverse and the
         limitations). Evidence as for data_confirm_role: a finding id, column:<name>, a
         document's sha256 with a word-for-word quote, a run id of yours, or answer:<call_id> of
-        the researcher. An item without evidence or reason is refused alone. The researcher may
-        correct any; you never need their confirmation for a technical classification."""
+        the researcher. An item without evidence or reason is refused alone. Findings that one
+        reason and one evidence decide alike (the same kind and reading on several columns) go
+        in one item: the first as finding_id, the others in ``also``; write each its own item
+        when the reason differs. The researcher may correct any; you never need their
+        confirmation for a technical classification."""
         if not items:
             raise Refused("give at least one item")
         checked: list[tuple[ClassifyItem, list[dict[str, Any]] | str]] = []
@@ -665,9 +670,12 @@ def agent_toolkit(context) -> list[ToolSpec]:
             try:
                 if not item.reason.strip():
                     raise Refused("a classification needs its reason")
-                checked.append((item, await evidenced(item.evidence_json)))
+                evidence: list[dict[str, Any]] | str = await evidenced(item.evidence_json)
             except Refused as refused:
-                checked.append((item, refused.reason))
+                evidence = refused.reason
+            for finding_id in dict.fromkeys([item.finding_id, *item.also]):
+                one = item.model_copy(update={"finding_id": finding_id, "also": []})
+                checked.append((one, evidence))
 
         def classify_all(r) -> list[tuple[ClassifyItem, Any]]:
             out: list[tuple[ClassifyItem, Any]] = []
@@ -1591,7 +1599,8 @@ def agent_toolkit(context) -> list[ToolSpec]:
         that run's id. ``source_json`` says where the range comes from: {"kind": "document",
         "ref": <sha256>, "quote": <word for word>}, {"kind": "context", "ref": <context id>} or
         {"kind": "reasoning", "said": <your reasoning>}. A range without a source is refused.
-        Nothing is changed in the data; the finding keeps its readings open."""
+        Nothing is changed in the data; the finding keeps its readings open. With no value
+        outside the range, the finding is "clear": the check passed, nothing to classify."""
         try:
             source = json.loads(source_json or "{}")
             counts = json.loads(counts_json or "{}")
@@ -1608,10 +1617,11 @@ def agent_toolkit(context) -> list[ToolSpec]:
                 counts=counts if isinstance(counts, dict) else {},
             )
         )  # fmt: skip
+        # "clear": no value of the exploration rows is outside, nothing to classify
         return Result(
-            {"added": {"n": 1}, "runs": {"n": made.attempts["runs"]},
+            {"added": {"n": 1, "label": made.kind}, "runs": {"n": made.attempts["runs"]},
              "looks": {"n": made.attempts["looks"]}},
-            refs=[ref("finding", made.id)],
+            refs=[ref("finding", made.id)], words=[made.kind],
         )  # fmt: skip
 
     @tool(

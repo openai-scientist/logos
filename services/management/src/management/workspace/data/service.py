@@ -1147,10 +1147,15 @@ def keep_as_is(record: WorkspaceRecord, finding_id: str, reason: str, by: str) -
     return dump(cleaning(record).keep_as_is(core_id(finding_id), reason, by))  # type: ignore[return-value]
 
 
-def treatment_options(record: WorkspaceRecord, finding_id: str) -> list[dict[str, Any]]:
+def treatment_options(
+    record: WorkspaceRecord, finding_ids: list[str]
+) -> dict[str, list[dict[str, Any]]]:
+    """The options of each finding, keyed by the id it was asked by."""
     from logos_data.multiverse import treatment_options as options
 
-    return options(cleaning(record), core_id(finding_id))
+    core = [core_id(i) for i in finding_ids]
+    made = options(cleaning(record), core)
+    return {asked: made[c] for asked, c in zip(finding_ids, core, strict=True)}
 
 
 def multiverse(record: WorkspaceRecord) -> dict[str, Any]:

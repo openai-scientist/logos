@@ -172,7 +172,8 @@ def _treat(cleaning: Cleaning, steps: list[dict[str, Any]]) -> list[dict[str, An
         _item(
             f"error {f.kind} on {', '.join(f.columns[:4])} has no step: weigh the options side "
             "by side, ask the researcher, then propose the chosen one (Skill cleaning-decisions)",
-            "data_treatment_options, ask_researcher, data_propose_step",
+            "data_treatment_options (every finding of this list in one call), ask_researcher, "
+            "data_propose_step",
             finding=f.id,
         )
         for f in errors
@@ -194,7 +195,8 @@ def _treat(cleaning: Cleaning, steps: list[dict[str, Any]]) -> list[dict[str, An
                 f"{f.kind} on {', '.join(f.columns[:1])} ({f.status}) stays among the values: an "
                 "analysis reads it as one. Weigh re-encoding it (its flag keeps the meaning) "
                 "against keeping it, with the reason",
-                "data_treatment_options, then data_propose_step or data_keep_as_is",
+                "data_treatment_options (with the others in one call), then data_propose_step or "
+                "data_keep_as_is",
                 finding=f.id,
             )
             for f in coded

@@ -30,6 +30,7 @@ outcome are hypotheses for phase 6, not problems of the data, and are no limitat
 
 from __future__ import annotations
 
+from collections import OrderedDict
 from typing import Any
 
 from logos_data.cleaning import Cleaning, current
@@ -205,18 +206,38 @@ def _rerun(
     return detail, new
 
 
+#: the suite's findings on a layer 2, by what they depend on: the data version, the layer's
+#: digest, the columns set aside and the parameters. Verifying a version again with nothing of
+#: these changed reads them here instead of running the suite again.
+_TIER2_FOUND: OrderedDict[tuple[str, ...], list[Finding]] = OrderedDict()
+TIER2_FOUND_KEPT = 8
+
+
+def _suite_on_tier2(cleaning: Cleaning, version: CleanVersion, aside: list[str]) -> list[Finding]:
+    key = (
+        cleaning.version.id,
+        version.tier2_sha256,
+        version.suite_version,
+        *sorted(set(aside)),
+        repr(cleaning.p),
+    )
+    if key not in _TIER2_FOUND:
+        _TIER2_FOUND[key] = findings_of(
+            cleaning.tier2(version), cleaning.version, cleaning.ingested.readable, aside,
+            cleaning.p,
+        )  # fmt: skip
+        while len(_TIER2_FOUND) > TIER2_FOUND_KEPT:
+            _TIER2_FOUND.popitem(last=False)
+    _TIER2_FOUND.move_to_end(key)
+    return list(_TIER2_FOUND[key])
+
+
 def verify(cleaning: Cleaning, version: CleanVersion) -> Verification:
     """The five conditions on ``version``, recorded with its label. Layer 2 is built again
     with every outcome the version's steps were kept from (``outcome_columns``) hidden, and the
     raw file read with the header the data version was read with."""
     outcomes = version.outcome_columns()
-    found = findings_of(
-        cleaning.tier2(version),
-        cleaning.version,
-        cleaning.ingested.readable,
-        [*outcomes, *cleaning.protected],
-        cleaning.p,
-    )
+    found = _suite_on_tier2(cleaning, version, [*outcomes, *cleaning.protected])
     treated, unknown, unseen = _treatments(cleaning, version, found)
     holds = not treated["errors_unfixed"] and not treated["not_rechecked"]
     conditions: list[dict[str, Any]] = [{"name": "findings", "holds": holds, **treated}]

@@ -91,21 +91,28 @@ async def test_the_agent_mines_and_a_pattern_rests_on_the_run(harness: Harness):
         assert question["text"] == "Do the three groups differ in what they buy?"
 
 
-async def test_the_options_of_a_finding_reach_the_model_side_by_side(harness: Harness):
+async def test_the_options_of_several_findings_come_side_by_side_in_one_call(harness: Harness):
     from tests.integration.workspace.test_workspace_documents import bank
 
     async with harness.client() as client:
-        w = await checked(harness, client, bank())
+        frame = bank()
+        w = await checked(harness, client, pd.concat([frame, frame.head(12)], ignore_index=True))
         found = (await client.get(f"{w.base}/findings")).json()["data"]
         code = next(f for f in found if f["kind"] == "end_code" and f["columns"] == ["pdays"])
+        dup = next(f for f in found if f["kind"] == "exact_duplicates")
+        outliers = [f["id"] for f in found if f["kind"] == "multivariate_outlier"]
         script(harness, w, [
             [function_call("data_findings", {}, call_id="list")],
-            [function_call("data_treatment_options", {"finding_id": code["id"]}, call_id="opt")],
+            [function_call("data_treatment_options", {"finding_ids": [code["id"], dup["id"]]},
+                           call_id="opt")],
             [function_call("data_classify_finding", {"items": [
                 {"finding_id": code["id"], "status": "error", "reason": "999 is a code",
                  "evidence_json": json.dumps([{"ref": "column:pdays"}])},
                 {"finding_id": code["id"], "status": "signal", "reason": "no evidence",
                  "evidence_json": "[]"},
+                # one reason and one evidence decide two findings of one kind alike
+                {"finding_id": outliers[0], "status": "unknown", "reason": "rare, not wrong",
+                 "evidence_json": json.dumps([{"ref": "column:age"}]), "also": outliers[1:]},
             ]}, call_id="classify")],
             [assistant_message("weighed")],
         ])  # fmt: skip
@@ -113,13 +120,19 @@ async def test_the_options_of_a_finding_reach_the_model_side_by_side(harness: Ha
         listed = json.loads(sent(w.s.model, "list"))
         assert listed["findings"][code["id"]]["label"] == "end_code"
         options = json.loads(sent(w.s.model, "opt"))
-        assert set(options["options"]) == {"keep", "to_missing"}
-        assert options["change"]["keep"]["count"] == 0
+        keep, missing = f"{code['id']}:keep", f"{code['id']}:to_missing"
+        # two findings weighed in one call, each with its own options
+        assert set(options["options"]) == {keep, missing, f"{dup['id']}:keep",
+                                           f"{dup['id']}:drop_duplicates"}  # fmt: skip
+        assert options["change"][keep]["count"] == 0
+        assert options["change"][f"{dup['id']}:drop_duplicates"]["statistic"] > 0
         classified = json.loads(sent(w.s.model, "classify"))
-        assert classified["classified"] == {"n": 1} and classified["error"] == {"n": 1}
+        assert len(outliers) == 2
+        assert classified["classified"] == {"n": 3} and classified["error"] == {"n": 1}
+        assert classified["unknown"] == {"n": 2}
         assert classified["refused"] == {"n": 1} and "evidence" in classified["why_refused"][0]
-        made_missing = options["columns"]["to_missing"]["pdays"]["missing"]
-        assert made_missing == options["change"]["to_missing"]["missing"] > 0
+        made_missing = options["columns"][missing]["pdays"]["missing"]
+        assert made_missing == options["change"][missing]["missing"] > 0
 
 
 class HereRunner:

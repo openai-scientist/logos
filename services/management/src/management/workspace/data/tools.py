@@ -23,6 +23,8 @@ from management.workspace.data.store import Actor, core_id, object_id
 STATES = ("checked", "not_applicable", "unchecked")
 #: the most findings one read lists by id; the rest are counted (read again after classifying)
 FINDINGS_SHOWN = 80
+#: the most findings one call of data_treatment_options weighs (its docstring says the number)
+OPTIONS_AT_ONCE = 20
 
 
 def data_toolkit(context) -> list[ToolSpec]:
@@ -504,42 +506,48 @@ def data_toolkit(context) -> list[ToolSpec]:
         changes_data=False,
         decision=False,
         words=["options", "change", "columns", "step", "keep"],
-        title="So sánh cách xử lý {finding_id}",
+        title="So sánh cách xử lý {finding_ids}",
     )
-    async def data_treatment_options(finding_id: str) -> Result:
-        """The ways to treat one finding side by side, measured on the exploration rows before
-        anyone decides: keep it as it is, and the catalogue's standard treatment for its kind,
-        each with the rows and cells it changes and the finding's columns after it. Put them to
-        the researcher as the options of one question (ask_researcher), with your recommendation
-        and why; then propose the chosen one (data_propose_step with the step shown). A kind with
-        only "keep" needs a step you write (data_propose_code_step) or stays as it is."""
-        made = await run(lambda r: service.treatment_options(r, finding_id))
+    async def data_treatment_options(finding_ids: list[str]) -> Result:
+        """The ways to treat each finding of ``finding_ids`` side by side (ask for every finding
+        you are about to decide in one call, at most 20), measured on the exploration
+        rows before anyone decides: keep it as it is, and the catalogue's standard treatment for
+        its kind, each with the rows and cells it changes and the finding's columns after it. Each
+        option is named "<finding id>:<option>". Put them to the researcher as the options of one
+        question (ask_researcher), with your recommendation and why; then propose the chosen one
+        (data_propose_step with the step shown). A kind with only "keep" needs a step you write
+        (data_propose_code_step) or stays as it is."""
+        asked = list(dict.fromkeys(finding_ids))
+        if not asked or len(asked) > OPTIONS_AT_ONCE:
+            raise Refused(f"ask for 1 to {OPTIONS_AT_ONCE} findings at once")
+        made = await run(lambda r: service.treatment_options(r, asked))
         out: dict[str, Any] = {"options": {}, "change": {}, "columns": {}}
         words: list[str] = []
-        for o in made:
-            name, change = o["option"], o["change"]
-            label = json.dumps(o["step"], ensure_ascii=False) if o["step"] else "keep"
-            words += [name, label, *o["columns"]]
-            out["options"][name] = {"n": change["rows_after"], "label": label}
-            out["change"][name] = {
-                "n": change["rows_after"],
-                "count": change["cells_changed"],
-                "missing": change["cells_to_missing"],
-                "statistic": change["rows_dropped"],
-            }
-            out["columns"][name] = {
-                c: {
-                    "n": v["n"],
-                    "missing": v["missing"],
-                    **(
-                        {"mean": v["mean"], "median": v["quantiles_0_25_50_75_100"][2]}
-                        if "mean" in v
-                        else {"distinct": v.get("distinct")}
-                    ),
-                }  # fmt: skip
-                for c, v in o["columns"].items()
-            }
-        return Result(out, refs=[ref("finding", finding_id)], words=words)
+        for finding_id, options in made.items():
+            for o in options:
+                name, change = f"{finding_id}:{o['option']}", o["change"]
+                label = json.dumps(o["step"], ensure_ascii=False) if o["step"] else "keep"
+                words += [name, label, *o["columns"]]
+                out["options"][name] = {"n": change["rows_after"], "label": label}
+                out["change"][name] = {
+                    "n": change["rows_after"],
+                    "count": change["cells_changed"],
+                    "missing": change["cells_to_missing"],
+                    "statistic": change["rows_dropped"],
+                }
+                out["columns"][name] = {
+                    c: {
+                        "n": v["n"],
+                        "missing": v["missing"],
+                        **(
+                            {"mean": v["mean"], "median": v["quantiles_0_25_50_75_100"][2]}
+                            if "mean" in v
+                            else {"distinct": v.get("distinct")}
+                        ),
+                    }  # fmt: skip
+                    for c, v in o["columns"].items()
+                }
+        return Result(out, refs=[ref("finding", f) for f in asked], words=words)
 
     @tool(
         reads_outcome=False,

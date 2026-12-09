@@ -325,3 +325,14 @@ def test_a_valid_range_the_agent_writes_is_a_finding_with_its_source(worked):
     assert len(made.statistics["readings"]) == 3
     assert run.id in made.based_on
     assert (cleaning.frame["age"] == 140).sum() == 3  # nothing in the data changed
+    # no value outside the range: the check passed, and there is nothing to classify
+    wide = add_range_check(
+        cleaning, column="age", low=0, high=200, source={"kind": "reasoning", "said": "wide"},
+        evidence=[run.id], reason="No age outside.",
+    )  # fmt: skip
+    assert wide.kind == "clear" and wide.statistics["range_source"]["kind"] == "reasoning"
+    with pytest.raises(ContextRefused, match="no column"):
+        add_range_check(
+            cleaning, column="nope", low=0, high=1, source={"kind": "reasoning", "said": "x"},
+            evidence=[run.id], reason="x",
+        )  # fmt: skip

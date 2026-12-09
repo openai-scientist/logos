@@ -21,7 +21,7 @@ from typing import Any
 import pandas as pd
 
 from logos_data.cleaning import Cleaning
-from logos_data.objects import Column, Multiverse
+from logos_data.objects import Column, Finding, Multiverse
 from logos_data.params import Params
 from logos_data.rebuild import recipe_sha256
 from logos_data.steps import CATALOGUE, apply_recipe
@@ -265,20 +265,27 @@ def spelling_variants(cells: pd.Series) -> dict[str, str]:
     return mapping
 
 
-def treatment_options(cleaning: Cleaning, finding_id: str) -> list[dict[str, Any]]:
-    """What can be done about one finding, measured before anyone decides: keeping it as it is,
+def treatment_options(
+    cleaning: Cleaning, finding_ids: list[str]
+) -> dict[str, list[dict[str, Any]]]:
+    """What can be done about each finding, measured before anyone decides: keeping it as it is,
     and the standard treatment the catalogue offers for its kind (a code or a missing word made
     missing, its flag kept so nothing is lost; exact duplicates dropped) and, in a text column,
     its spellings that differ only by case or spaces mapped to the common one, each with its effect
     on the exploration rows (rows and cells changed, the finding's columns before and after).
     The outcome is never read. A kind with no standard treatment has only "keep": a step for it
     is written as code (``data_propose_code_step``)."""
-    from logos_data.impact import frame_change, summary
-
-    finding = cleaning.finding(finding_id)
+    findings = {i: cleaning.finding(i) for i in finding_ids}  # an unknown id is refused first
+    # the rows every option starts from are built once, whatever the number of findings
     base = cleaning.exploration(
         apply_recipe(cleaning.frame, cleaning.recipe(), cleaning.protected)
     ).drop(columns=[o for o in cleaning.protected if o in cleaning.frame.columns])
+    return {i: _options(cleaning, f, base) for i, f in findings.items()}
+
+
+def _options(cleaning: Cleaning, finding: Finding, base: pd.DataFrame) -> list[dict[str, Any]]:
+    from logos_data.impact import frame_change, summary
+
     columns = [c for c in finding.columns if c in base.columns]
     treated = _treatment(finding)
     steps: list[tuple[str, dict[str, Any] | None]] = [("keep", None)]

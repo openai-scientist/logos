@@ -39,7 +39,8 @@ refused from the clean version.
 ## Each proposal
 
 - Weigh the options first (`data_treatment_options`: keeping it, and the catalogue's treatment,
-  each measured), and put them to the researcher as one question with your recommendation.
+  each measured; list every finding you are about to decide in the same call), and put them to
+  the researcher as one question with your recommendation.
 - Say which findings it answers, what it changes (cells, rows) from the preview
   (`data_preview_step`), and one other reasonable step and why not that one. A step the
   researcher rejects stays as a branch: the multiverse weighs it against the one approved.

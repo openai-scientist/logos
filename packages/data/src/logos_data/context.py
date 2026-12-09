@@ -19,8 +19,10 @@ from __future__ import annotations
 
 from typing import Any
 
+import pandas as pd
+
 from logos_data.cleaning import CleaningError
-from logos_data.findings import READINGS
+from logos_data.findings import CLEAR, READINGS
 from logos_data.numbers import unknown, warn
 from logos_data.objects import Column, DataContext, Document
 from logos_data.quotes import quoted
@@ -229,12 +231,22 @@ def add_range_check(
     """What the agent's own code found outside a valid range of ``column`` (run in the sandbox;
     ``evidence`` its run ids), as a finding of the agent with the range, its source and the
     readings of a value outside it. The data are not changed. A number no run gives, the bounds
-    included, is warned about: the code prints the range it checked."""
+    included, is warned about: the code prints the range it checked. Whether any value is
+    outside is counted here on the exploration rows: with none, the check passed and its finding
+    is clear, with nothing to classify."""
     if low is None and high is None:
         raise ContextRefused("a valid range has a lower bound, an upper bound or both")
     if low is not None and high is not None and low > high:
         raise ContextRefused("the lower bound of a range is above its upper bound")
     checked = range_source(cleaning.record, source)
+    if column not in cleaning.frame.columns:
+        raise ContextRefused(f"no column {column}")
+    values = pd.to_numeric(cleaning.exploration(cleaning.frame)[column], errors="coerce")
+    outside = pd.Series(False, index=values.index)
+    if low is not None:
+        outside |= values < low
+    if high is not None:
+        outside |= values > high
     readings, skill = READINGS[OUT_OF_RANGE]
     statistics: dict[str, Any] = {
         "low": low,
@@ -245,7 +257,7 @@ def add_range_check(
     }
     return cleaning.add_finding(
         name="valid_range",
-        kind=OUT_OF_RANGE,
+        kind=OUT_OF_RANGE if outside.any() else CLEAR,
         columns=[column],
         evidence_id=evidence,
         counts=counts,
