@@ -1762,6 +1762,7 @@ dependencies = [
 
 [package.dev-dependencies]
 dev = [
+    { name = "logos-agent" },
     { name = "pytest" },
     { name = "ruff" },
 ]
@@ -1787,6 +1788,7 @@ requires-dist = [
 
 [package.metadata.requires-dev]
 dev = [
+    { name = "logos-agent", editable = "packages/agent" },
     { name = "pytest", specifier = ">=8" },
     { name = "ruff", specifier = ">=0.5" },
 ]

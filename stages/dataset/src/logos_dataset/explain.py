@@ -225,6 +225,18 @@ def _key_candidate(f: Finding) -> tuple[str, str]:
 
 
 def _unit_candidate(f: Finding) -> tuple[str, str]:
+    held = f.statistics.get("attributes_held")
+    if held:
+        varying = f.statistics.get("units_varying", {})
+        fewest = min(varying, key=varying.get) if varying else None
+        but = f"; {fewest} varies in {count(varying[fewest])} of them" if fewest is not None else ""
+        return (
+            f"{f.columns[0]} takes {count(f.counts.get('n_units'))} values over "
+            f"{count(f.counts.get('n_rows'))} rows and {names(held)} is constant within each, but "
+            f"the unit check needs {f.statistics.get('attributes_needed')} such columns{but}.",
+            "Whether it names the unit is for someone who knows the data to say: declared the "
+            "unit, its rows stay on one side of a split.",
+        )
     return (
         f"{f.columns[0]} takes {count(f.counts.get('n_units'))} values over "
         f"{count(f.counts.get('n_rows'))} rows: it may name the unit measured several times.",

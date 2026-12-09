@@ -254,6 +254,24 @@ def test_a_panel_with_its_unit_is_sealed_by_group_and_a_series_by_time_in_any_fo
             assert bare.method != "by_time"
 
 
+def test_a_unit_whose_attribute_varies_is_named_and_asked_never_sealed_by_its_configuration(
+    tmp_path,
+):
+    frame = schools(np.random.default_rng(11), True)
+    bare = _check(tmp_path, frame, "bare")
+    found = bare.profile.recommendation
+    assert found.method != "by_group" and found.columns == []
+    (unit,) = [f for f in bare.profile.findings if f.kind == "unit_candidate"]
+    assert unit.columns == ["school_id"] and unit.id in found.based_on
+    assert unit.statistics["attributes_held"] == ["region"]
+    assert unit.statistics["attributes_needed"] == 2
+    assert unit.statistics["units_varying"]["school_type"] == 6
+    assert "school_id" in found.reason and "region" in found.reason
+    assert bare.profile.units == []  # a candidate that did not hold names no unit
+    declared = _check(tmp_path, frame, "declared", {"school_id": "unit"}).profile.recommendation
+    assert (declared.method, declared.columns) == ("by_group", ["school_id"])
+
+
 def test_concrete_with_its_strength_a_measure_and_no_outcome_is_split_by_its_mixes():
     path = RAW / TABLES["concrete"][0]
     if not path.exists():

@@ -30,6 +30,7 @@ with only its empty cells counted, and in no frame of the view, so no check read
 from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
+from typing import Any
 
 import numpy as np
 import pandas as pd
@@ -366,7 +367,8 @@ def _keys_and_units(view: View, based_on: list[str]) -> list[Finding]:
             )
     identifiers = view.of("identifier")
     measured = [*identifiers, *view.of(*MEASURED, "text")]
-    for unit in units.unit_candidates(view.typed[measured], identifiers):
+    candidates = units.unit_candidates(view.typed[measured], identifiers)
+    for unit in candidates:
         found.append(
             make(
                 "unit_candidates",
@@ -377,7 +379,65 @@ def _keys_and_units(view: View, based_on: list[str]) -> list[Finding]:
                 based_on=based_on,
             )
         )
+    taken = {*identifiers, *(u["column"] for u in candidates)}
+    for unit in _unheld_units(view.typed[measured], taken):
+        found.append(
+            make(
+                "unit_candidates",
+                "unit_candidate",
+                [unit.pop("column")],
+                counts={"n_units": unit.pop("n_units"), "n_rows": unit.pop("n_rows")},
+                statistics=unit,
+                based_on=based_on,
+            )
+        )
     return found
+
+
+def _unheld_units(frame: pd.DataFrame, taken: set[str]) -> list[dict[str, Any]]:
+    """The columns that repeat as a unit does and that some other column is constant within, but
+    fewer of them than ``units.unit_candidates`` asks: a school whose type varies inside a few of
+    its schools, with only its region left constant. Each entry names the columns constant within
+    every unit (``attributes_held``), how many the unit check needs (``attributes_needed``) and,
+    for every other column, in how many units it varies (``units_varying``): the reason the unit
+    check did not hold, for someone who knows the data to read."""
+    if frame.empty:
+        return []
+    answers = np.column_stack([pd.factorize(frame[c])[0] for c in frame.columns]).astype(np.int32)
+    found: list[dict[str, Any]] = []
+    for place, name in enumerate(frame.columns):
+        if name in taken:
+            continue
+        codes = answers[:, place]
+        valid = codes >= 0
+        n_valid = int(valid.sum())
+        n_units = len(np.unique(codes[valid]))
+        if n_units < 2 or n_units * 2 > n_valid:
+            continue
+        rows = np.flatnonzero(valid)
+        constant = units._constant_within(codes, rows, answers)
+        constant[place] = False
+        held = [str(c) for c, kept in zip(frame.columns, constant, strict=True) if kept]
+        if not held or len(held) >= units._MIN_SUPPORT:
+            continue
+        others = frame.loc[valid, [c for c in frame.columns if c != name and c not in held]]
+        spread = others.groupby(codes[valid]).nunique()
+        found.append(
+            {
+                "column": str(name),
+                "n_units": n_units,
+                "n_rows": n_valid,
+                "attributes_held": held,
+                "attributes_needed": units._MIN_SUPPORT,
+                "units_varying": {str(c): int((spread[c] > 1).sum()) for c in spread.columns},
+            }
+        )
+    return found
+
+
+def unheld(finding: Finding) -> bool:
+    """A unit candidate that did not hold the unit check (``_unheld_units``)."""
+    return "attributes_held" in finding.statistics
 
 
 def _within_units(view: View, unit: str) -> dict[str, float | int]:
@@ -404,10 +464,15 @@ def _within_units(view: View, unit: str) -> dict[str, float | int]:
     return {"icc_median": round(float(np.median(held)), 3), "icc_columns": len(held)}
 
 
-def real_units(findings: list[Finding]) -> list[Finding]:
+def _steady_units(findings: list[Finding]) -> list[Finding]:
     """The unit candidates whose values do not drift along the row order."""
     periods = {f.columns[0] for f in findings if f.kind == "drift" and len(f.columns) == 1}
     return [f for f in findings if f.kind == "unit_candidate" and f.columns[0] not in periods]
+
+
+def real_units(findings: list[Finding]) -> list[Finding]:
+    """The unit candidates that held the unit check and do not drift along the row order."""
+    return [f for f in _steady_units(findings) if not unheld(f)]
 
 
 def recommend(view: View, findings: list[Finding], p: Params) -> Recommendation:
@@ -419,7 +484,6 @@ def recommend(view: View, findings: list[Finding], p: Params) -> Recommendation:
     if times:
         why = f"{times[0]} is the time of each row: the latest times stay aside"
         return Recommendation("by_time", p.seal_fraction, [times[0]], why)
-    n = len(view.raw)
     dates = [d for d in view.of("datetime") if orderable(view.raw[d])]
     drifting = [f for f in findings if f.kind == "drift" and len(f.columns) == 1]
     unit_hits = real_units(findings)
@@ -431,11 +495,20 @@ def recommend(view: View, findings: list[Finding], p: Params) -> Recommendation:
         unit = unit_hits[0]
         why = f"rows repeat units of {unit.columns[0]}: whole units stay on one side"
         return Recommendation("by_group", p.seal_fraction, list(unit.columns), why, [unit.id])
+    unheld_units = [f for f in _steady_units(findings) if unheld(f)]
+    if repeated and unheld_units:
+        # a repeated configuration is evidence of a unit only when no column may name one
+        return _asking(_recommend_rest(view, drifting, p), unheld_units)
     if repeated:
         best = repeated[0]
         group = list(best.statistics["configuration_columns"])
         why = f"the same configuration is measured at several {best.statistics['varies']}"
         return Recommendation("by_group", p.seal_fraction, group, why, [best.id])
+    return _recommend_rest(view, drifting, p)
+
+
+def _recommend_rest(view: View, drifting: list[Finding], p: Params) -> Recommendation:
+    n = len(view.raw)
     if n < p.small_n:
         why = f"{n} rows are too few to keep a confirmation part: the study stays exploratory"
         return Recommendation("none", 0.0, [], why)
@@ -443,6 +516,21 @@ def recommend(view: View, findings: list[Finding], p: Params) -> Recommendation:
         why = f"{len(drifting)} measured columns drift along the row order: the last rows go aside"
         return Recommendation("tail_by_order", p.seal_fraction, [], why, [f.id for f in drifting])
     return Recommendation("random", p.seal_fraction, [], "no order and no repeated unit found")
+
+
+def _asking(rest: Recommendation, unheld_units: list[Finding]) -> Recommendation:
+    """``rest`` with the unit candidates that did not hold named: whether one names the unit is a
+    question for whoever declares the role ``unit``, never a split by a repeated configuration."""
+    parts = []
+    for f in unheld_units:
+        s = f.statistics
+        held = ", ".join(s["attributes_held"])
+        parts.append(
+            f"{f.columns[0]} may name the unit, but only {held} is constant within it "
+            f"({s['attributes_needed']} needed)"
+        )
+    why = "; ".join(parts) + "; declare the unit to seal by it. Until then: " + rest.reason
+    return replace(rest, reason=why, based_on=[*rest.based_on, *(f.id for f in unheld_units)])
 
 
 def profile(
