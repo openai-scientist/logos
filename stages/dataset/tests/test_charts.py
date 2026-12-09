@@ -117,3 +117,17 @@ def test_a_schema_file_that_is_not_the_pinned_one_is_refused(monkeypatch):
             charts.schema_errors(_bars())
     finally:
         charts._validator.cache_clear()
+
+
+def test_a_line_may_run_over_a_time_axis_and_defaults_to_numbers():
+    records = [
+        {"x": "2024-01-01", "y": 1.0, "series": "m"},
+        {"x": "2024-02-01", "y": 2.0, "series": "m"},
+    ]
+    kw = {"x_title": "day", "y_title": "m", "n": 2, "part": "all", "layer": "explore"}
+    timed = charts.lines("t", records, x_type="temporal", **kw)
+    assert timed["encoding"]["x"]["type"] == "temporal"
+    assert {t["field"]: t["type"] for t in timed["encoding"]["tooltip"]}["x"] == "temporal"
+    assert charts.honesty(timed) == [] and charts.schema_errors(timed) == []
+    plain = charts.lines("t", [{"x": 1, "y": 1.0, "series": "m"}], **kw)
+    assert plain["encoding"]["x"]["type"] == "quantitative"
