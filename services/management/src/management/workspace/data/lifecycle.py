@@ -83,6 +83,10 @@ logger = logging.getLogger("management.workspace.data")
 
 RECIPE = "recipe"
 PUBLISHED = "dataset.published"
+#: The object a published version hands on: its research contract, committed in the Workspace's
+#: Study Record so another Workspace (a question Workspace) can pin it once the selection is
+#: approved. The Workspace states facts; the Workspace that pins it decides what they mean.
+HANDOFF = "data.handoff"
 STALE = "input.stale"
 WITHDRAWN = "input.withdrawn"
 #: ``describe``: a description of one population, maybe weighted; it needs no outcome.
@@ -706,7 +710,8 @@ async def publish(
 ) -> DatasetVersion:
     """Record a published version of ``revision`` (its assessment has no error), supersede the
     older published versions of its line and tell the Workspaces on them. ``contract``: the
-    research contract the next stages read (``service.research_contract``), frozen with it."""
+    research contract (``service.research_contract``), frozen with the version and committed as
+    a ``data.handoff`` object another Workspace can pin."""
     parent = await db.get(DatasetVersion, revision.opened_from_version_id)
     # the row lock numbers the versions: two Workspaces may publish into one dataset at once
     dataset = await db.get(Dataset, parent.dataset_id, with_for_update=True)
@@ -839,6 +844,16 @@ async def publish(
             actor_kind="user",
             actor_user_id=user_id,
         )
+        if contract:
+            await objects.create_object(
+                db, workspace, object_kind=HANDOFF, status="committed",
+                data={"dataset_version_id": str(version.id), "dataset": dataset.name,
+                      "version_number": number, "quality_label": version.quality_label,
+                      "research_contract": contract},
+                actor_kind="user", actor_user_id=user_id,
+                summary=f"Bàn giao {dataset.name} v{number}: hợp đồng nghiên cứu để Workspace khác "
+                "ghim khi được duyệt.",
+            )  # fmt: skip
         await db.flush()
     except BaseException:
         await asyncio.shield(_discard(store, key))

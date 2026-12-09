@@ -29,8 +29,6 @@ jobs:
         include:
           - image: capstone-be
             dockerfile: services/management/Dockerfile
-          - image: capstone-dataset
-            dockerfile: stages/dataset/Dockerfile
           - image: capstone-hypothesis
             dockerfile: stages/hypothesis/Dockerfile
           - image: capstone-experiment-design

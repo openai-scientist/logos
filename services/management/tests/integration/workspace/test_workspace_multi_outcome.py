@@ -145,6 +145,16 @@ async def test_a_step_on_the_second_outcome_is_built_published_and_rebuilt_with_
         )
         assert published.status_code == 201, published.text
         made = published.json()["data"]
+        # the contract is a committed object another Workspace pins: a question Workspace here
+        rows = await records(harness, ws["id"])
+        (handoff,) = [r for r in rows if r.object_kind == "data.handoff"]
+        assert handoff.status == "committed"
+        question = await workspace(client, s, kind="question", name="Câu hỏi")
+        pinned = await client.post(
+            f"{s.base}/{question['id']}/inputs",
+            json={"object_id": handoff.object_id, "version": 1}, headers=s.headers,
+        )  # fmt: skip
+        assert pinned.status_code == 201, pinned.text
 
     async with harness.factory() as db:
         version = await db.get(DatasetVersion, UUID(made["id"]))
@@ -154,6 +164,8 @@ async def test_a_step_on_the_second_outcome_is_built_published_and_rebuilt_with_
         contract = version.source_details["research_contract"]
         assert contract["schema_version"] == "1.3" and contract["outcome"] == "y"
         assert {"constraints", "candidate_questions", "limitations", "dictionary"} <= set(contract)
+        assert handoff.payload["data"]["research_contract"] == contract
+        assert handoff.payload["data"]["dataset_version_id"] == made["id"]
         stored = b"".join([c async for c in harness.app.state.file_store.open(version.storage_key)])
     assert str(table_from_bytes(stored)["y2"].dtype) in ("object", "string")
 

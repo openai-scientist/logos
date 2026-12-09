@@ -359,12 +359,6 @@ async def first_stage_inputs(db, app_state, run) -> Inputs:
             "disclosure": version.disclosure,
             **connection_provenance(version.source_type, version.source_details),
             **public_provenance(version.source_type, version.source_details),
-            # a version published from a data Workspace hands its research contract on
-            **(
-                {"research_contract": contract}
-                if (contract := (version.source_details or {}).get("research_contract"))
-                else {}
-            ),
         },
     }
     validation = (
