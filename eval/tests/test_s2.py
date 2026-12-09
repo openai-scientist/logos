@@ -237,3 +237,16 @@ def test_a_rerun_of_some_cases_replaces_only_their_rows(tmp_path, monkeypatch):
     assert len(after) == 60 and after.pop("I01") != before.pop("I01") and after == before
     with pytest.raises(runner.BenchError, match="no case Z99"):
         runner.run("logos", tmp_path, 1, "topics", cases=["Z99"])
+
+
+def test_the_plain_agents_quote_counts_only_when_found_in_the_abstract_it_was_given():
+    from logos_eval.s2.plain import parse
+
+    seen = {"10.1/x": {"abstract": "Trees  beat logistic regression on credit data."}}
+    answer = 'Here: {"outcome": "handed", "evidence": {"cards": [' \
+        '{"doi": "10.1/X", "quote": "trees beat logistic regression"},' \
+        '{"doi": "10.1/x", "quote": "deep nets win"},' \
+        '{"doi": "10.9/none", "quote": "trees beat"}]}}'
+    cards = parse(answer, seen)["evidence"]["cards"]
+    assert [c["quote_checked"] for c in cards] == [True, False, False]
+    assert parse("no json here", seen) is None
