@@ -32,7 +32,7 @@ from management.datasets.models import Dataset, DatasetVersion
 from management.datasets.schemas import DatasetVersionItem
 from management.datasets.service import require_dataset_reader, version_item
 from management.db.session import get_db
-from management.workspace import objects
+from management.workspace import objects, runs
 from management.workspace.data import code, dossier, lifecycle, service
 from management.workspace.data.jobs import KNOWN, jobs_of, refusal
 from management.workspace.data.routes import _data_workspace, _run, _user
@@ -596,7 +596,8 @@ async def publish_revision(
     integrity errors: any of them refuses the publication (409). Without one: a `published`
     version with its direct parent, recipe, `output_sha256`, frozen table and quality label; the
     older published versions of the same line become `superseded` and the Workspaces on them are
-    told their input is stale."""
+    told their input is stale. Every publication belongs to a Run: with none open, one is opened
+    for it alone and completed with it, so what it published can be linked at once."""
     restatement = ((body.restatement if body else None) or "").strip()
     await _data_workspace(db, principal, project_id, workspace_id, write=True)
     if not restatement and await guided(request.app.state, workspace_id):
@@ -627,10 +628,20 @@ async def publish_revision(
     async with study_writes(request.app.state, workspace.id) as writes:
         project, _ = await require_project_access(writes, principal, project_id, contribute=True)
         ensure_writable_project(project)
+        held = await writes.get(Workspace, workspace.id)
+        own_run = None
+        if await runs.open_run(writes, workspace.id) is None:
+            parent = await writes.get(DatasetVersion, revision.opened_from_version_id)
+            dataset = await writes.get(Dataset, parent.dataset_id)
+            own_run = await runs.start_run(
+                writes, request.app.state, held, actor_user_id=principal.user.id,
+                title=f"Công bố {dataset.name} từ revision {revision.number}",
+                purpose="publish", trigger="publish",
+            )  # fmt: skip
         version = await lifecycle.publish(
             writes,
             request.app.state.file_store,
-            await writes.get(Workspace, workspace.id),
+            held,
             revision,
             assessment,
             principal.user.id,
@@ -653,6 +664,11 @@ async def publish_revision(
                 actor_user_id=principal.user.id,
                 refs=[objects.ref("dataset_version", str(version.id), None)],
             )
+        if own_run is not None:
+            await runs.finish_run(
+                writes, held, own_run.id, status="completed", reason=None,
+                actor_user_id=principal.user.id,
+            )  # fmt: skip
     return ok(version_item(version), "Version published")
 
 

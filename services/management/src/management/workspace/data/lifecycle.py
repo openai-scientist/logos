@@ -699,6 +699,26 @@ async def tell(
         )
 
 
+async def handoff_of(db: AsyncSession, workspace_id: UUID, dataset_id: UUID) -> str | None:
+    """The Workspace's ``data.handoff`` object for ``dataset_id``, if it handed it on before: each
+    dataset a Workspace publishes into has its own, so one never supersedes another's. A handoff
+    written before it named its dataset is known by the version it hands on."""
+    rows = await db.scalars(
+        select(StudyRecord)
+        .where(StudyRecord.workspace_id == workspace_id, StudyRecord.object_kind == HANDOFF)
+        .order_by(StudyRecord.seq.desc())
+    )
+    for row in rows:
+        data = (row.payload or {}).get("data") or {}
+        named = data.get("dataset_id")
+        if named is None and data.get("dataset_version_id"):
+            version = await db.get(DatasetVersion, UUID(str(data["dataset_version_id"])))
+            named = None if version is None else str(version.dataset_id)
+        if named == str(dataset_id):
+            return row.object_id
+    return None
+
+
 async def publish(
     db: AsyncSession,
     store: FileStore,
@@ -846,17 +866,13 @@ async def publish(
             actor_user_id=user_id,
         )
         if contract:
-            # one handoff per Workspace, a new version at each publication: a Workspace that
-            # pinned an earlier one is told its input is stale
-            earlier = await db.scalar(
-                select(StudyRecord.object_id)
-                .where(StudyRecord.workspace_id == workspace.id, StudyRecord.object_kind == HANDOFF)
-                .order_by(StudyRecord.seq.desc())
-                .limit(1)
-            )
+            # one handoff per dataset of the Workspace, a new version at each publication: a
+            # Workspace that pinned an earlier one is told its input is stale
+            earlier = await handoff_of(db, workspace.id, dataset.id)
             await objects.create_object(
                 db, workspace, object_kind=HANDOFF, status="committed", object_id=earlier,
-                data={"dataset_version_id": str(version.id), "dataset": dataset.name,
+                data={"dataset_version_id": str(version.id), "dataset_id": str(dataset.id),
+                      "dataset": dataset.name,
                       "version_number": number, "quality_label": version.quality_label,
                       "research_contract": contract},
                 actor_kind="user", actor_user_id=user_id,

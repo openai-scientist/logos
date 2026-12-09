@@ -17,6 +17,7 @@ from agents.testing import assistant_message, function_call
 from httpx import AsyncClient
 from sqlalchemy import update
 
+from management.workspace.data import lifecycle
 from management.workspace.models import AgentSession
 from tests.helpers.harness import Harness
 from tests.helpers.identity import login, mutation_headers
@@ -266,6 +267,12 @@ async def test_a_declined_or_rejected_or_withdrawn_link_starts_nothing(harness: 
         approved = await _post(client, f"{projects}/links/{first['id']}/decision",
                                {"version": 1, "decision": "approve"}, s.headers)  # fmt: skip
         assert approved.json()["data"]["decision"]["self_approved"] is True
+        # the list shows it too, and the Study Record says it in words
+        (listed,) = [x for x in (await client.get(f"{projects}/links")).json()["data"]
+                     if x["id"] == first["id"]]  # fmt: skip
+        assert listed["decision"]["self_approved"] is True
+        said = [r.payload.get("summary", "") for r in await records(harness, ws["id"])]
+        assert any("tự duyệt" in t for t in said)
         declined = await _post(client, f"{projects}/links/{first['id']}/response",
                                {"accept": False, "note": "chưa cần"}, s.headers)  # fmt: skip
         assert declined.json()["data"]["status"] == "declined"
@@ -400,3 +407,44 @@ async def test_only_the_requester_answers_and_a_manager_closes_with_a_reason(har
             late = await _post(ana, f"{projects}/links/{link['id']}/response", {"accept": True},
                                ana_headers)  # fmt: skip
             assert late.status_code == 409
+
+
+async def test_a_publication_with_no_run_open_has_its_own_run_and_can_be_linked_at_once(
+    harness: Harness,
+):
+    async with harness.client() as client:
+        s, ws, base, opened_from = await _two_outcome_workspace(harness, client, "explore")
+        published = await client.post(f"{base}/revisions/1/publish", headers=s.headers)
+        assert published.status_code == 201, published.text
+        version_id = published.json()["data"]["id"]
+        (own,) = (await client.get(_runs_base(s, ws))).json()["data"]
+        assert (own["trigger"], own["status"], own["purpose"]) == (
+            "publish", "completed", "publish")  # fmt: skip
+        assert "revision 1" in own["title"] and own["datasets"][0]["version_id"] == opened_from
+        assert own["outputs"]["published_versions"] == [version_id]
+        (handoff,) = [o for o in own["outputs"]["objects"] if o["kind"] == "data.handoff"]
+        # its own Run is completed with it: what it published is linkable at once
+        question = await workspace(client, s, kind="question", name="Giả thuyết")
+        asked = await _post(
+            client, f"{s.base[: -len('/workspaces')]}/links",
+            {"source_workspace_id": ws["id"], "target_workspace_id": question["id"],
+             "run_id": own["id"], "message": "Dùng bản vừa công bố"}, s.headers,
+        )  # fmt: skip
+        assert asked.status_code == 201, asked.text
+        assert asked.json()["data"]["items"][0]["object_id"] == handoff["id"]
+        # a publication inside an open Run belongs to that Run: no second Run is opened
+        held = await _start(client, s, ws, title="Làm tiếp")
+        again = await client.post(f"{base}/revisions/1/publish", headers=s.headers)
+        assert again.status_code == 201, again.text
+        listed = (await client.get(_runs_base(s, ws))).json()["data"]
+        assert [(r["number"], r["status"]) for r in listed] == [(2, "running"), (1, "completed")]
+        assert listed[0]["id"] == held["id"]
+        # each dataset has its own handoff: the second publication is a new version of the
+        # first's, and another dataset would start its own
+        async with harness.factory() as db:
+            dataset_id = UUID(own["datasets"][0]["dataset_id"])
+            assert await lifecycle.handoff_of(db, UUID(ws["id"]), dataset_id) == handoff["id"]
+            assert await lifecycle.handoff_of(db, UUID(ws["id"]), UUID(int=1)) is None
+        detail = (await client.get(f"{_runs_base(s, ws)}/{held['id']}")).json()["data"]
+        (newer,) = [o for o in detail["outputs"]["objects"] if o["kind"] == "data.handoff"]
+        assert (newer["id"], newer["version"]) == (handoff["id"], 2)

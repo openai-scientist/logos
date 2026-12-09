@@ -54,7 +54,9 @@ STARTED, FINISHED = "run.started", "run.finished"
 #: How a Run ends: its work done; a failure it could not get past; the researcher stopped it on
 #: purpose; or left with nothing to keep.
 ENDS = ("completed", "failed", "stopped", "abandoned")
-TRIGGERS = ("user", "turn", "link")
+#: Who opened a Run: the user, a turn of the agent, an accepted link, or a publication made with
+#: no Run open (that Run holds the publication alone and ends with it).
+TRIGGERS = ("user", "turn", "link", "publish")
 #: Sessions in one of these states are inside a turn: their Run cannot end under them.
 BUSY = ("running", "waiting_approval")
 #: The packages whose versions say which code a Run ran on.

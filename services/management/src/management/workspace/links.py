@@ -355,7 +355,9 @@ async def decide(
         actor_user_id=actor_user_id,
         summary=f"Yêu cầu liên kết {data['source']['workspace_name']} → "
         f"{data['target']['workspace_name']} {STATUS_TEXT[status]}"
-        + (f": {data['decision']['reason']}" if data["decision"]["reason"] else "."),
+        + (f": {data['decision']['reason']}" if data["decision"]["reason"] else ".")
+        + (" Người quản lý tự duyệt yêu cầu của chính mình."
+           if data["decision"]["self_approved"] else ""),
     )  # fmt: skip
     await notify_project_members(
         db, study_id, "link_decided", actor_user_id=actor_user_id,
