@@ -18,7 +18,7 @@ from management.core.sessions import Principal, require_active_csrf, require_act
 from management.db.session import get_db
 from management.workspace import links
 from management.workspace.models import Workspace
-from management.workspace.record import study_writes
+from management.workspace.record import hub_of, study_writes
 
 router = APIRouter(tags=["workspace links"])
 
@@ -75,8 +75,22 @@ async def _member(db, principal, project_id, *, manage=False) -> None:
 
 
 async def _source_id(app_state, project_id: UUID, link_id: str) -> UUID:
+    """The link's source Workspace, whose lock its steps take (a link never changes Workspace)."""
     async with app_state.session_factory() as db:
         return (await links.current(db, project_id, link_id)).workspace_id
+
+
+async def _target_id(app_state, project_id: UUID, link_id: str) -> UUID:
+    async with app_state.session_factory() as db:
+        return links._target_id(await links.current(db, project_id, link_id))
+
+
+async def _manages(db, principal, project_id) -> bool:
+    try:
+        await require_project_access(db, principal, project_id, manage=True)
+    except APIError:
+        return False
+    return True
 
 
 @router.post(
@@ -192,7 +206,7 @@ async def revise_link(
 @router.post(
     "/{project_id}/links/{link_id}/withdraw",
     response_model=ApiResponse[dict[str, Any]],
-    summary="The requester withdraws a request not yet approved",
+    summary="The requester, or a manager with a reason, closes a request not yet answered",
 )
 async def withdraw_link(
     project_id: UUID,
@@ -203,11 +217,13 @@ async def withdraw_link(
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[dict[str, Any]]:
     await _member(db, principal, project_id)
+    manager = await _manages(db, principal, project_id)
     source_id = await _source_id(request.app.state, project_id, link_id)
     async with study_writes(request.app.state, source_id) as writes:
         row = await links.withdraw(
-            writes, project_id, link_id, reason=body.reason, actor_user_id=principal.user.id
-        )
+            writes, project_id, link_id, reason=body.reason, actor_user_id=principal.user.id,
+            manager=manager,
+        )  # fmt: skip
         made = links.item(row)
     return ok(made, "Link withdrawn")
 
@@ -229,7 +245,12 @@ async def respond_link(
     ``TARGET_RUN_OPEN`` while one is open)."""
     await _member(db, principal, project_id)
     source_id = await _source_id(request.app.state, project_id, link_id)
-    async with study_writes(request.app.state, source_id) as writes:
+    target_id = await _target_id(request.app.state, project_id, link_id)
+    # accepting writes in the target too: its lock is held, as a turn there holds it
+    async with (
+        hub_of(request.app.state).lock_of(target_id),
+        study_writes(request.app.state, source_id) as writes,
+    ):
         row = await links.respond(
             writes, request.app.state, project_id, link_id, accept=body.accept, note=body.note,
             actor_user_id=principal.user.id,

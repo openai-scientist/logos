@@ -851,6 +851,7 @@ async def publish(
             earlier = await db.scalar(
                 select(StudyRecord.object_id)
                 .where(StudyRecord.workspace_id == workspace.id, StudyRecord.object_kind == HANDOFF)
+                .order_by(StudyRecord.seq.desc())
                 .limit(1)
             )
             await objects.create_object(

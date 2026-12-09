@@ -456,14 +456,15 @@ async def send_turn(
     workspace = await _workspace(db, project_id, workspace_id)
     session = await _session(db, workspace, session_id)
     await ensure_turn_allowed(request.app.state, db, project_id)
-    runtime = await make_runtime(request.app.state, workspace, session, principal.user.id)
-    session = await _set_running(request.app.state, workspace_id, session.id, waiting=False)
-    # no work goes outside a Run: the first turn with none open opens one
+    # no work goes outside a Run: the first turn with none open opens one, before the session is
+    # set running, so a Run that cannot open leaves no session stuck
     async with study_writes(request.app.state, workspace_id) as writes:
         await runs.ensure_open(
             writes, request.app.state, await writes.get(Workspace, workspace_id),
             actor_user_id=principal.user.id, title=body.text,
         )  # fmt: skip
+    runtime = await make_runtime(request.app.state, workspace, session, principal.user.id)
+    session = await _set_running(request.app.state, workspace_id, session.id, waiting=False)
     turns_of(request.app.state).start(
         request.app.state,
         session.id,

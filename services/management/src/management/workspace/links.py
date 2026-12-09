@@ -36,7 +36,7 @@ from management.workspace import objects, runs
 from management.workspace.models import StudyRecord, Workspace
 from management.workspace.record import append_record
 
-LINK = "link.request"
+LINK = runs.LINK
 #: Which kind of Workspace hands on to which, and the kind of object it hands on.
 LINKS = {
     ("data", "question"): "data.handoff",
@@ -97,15 +97,21 @@ async def _items(
 ) -> list[dict[str, Any]]:
     """The items the link hands on: each a committed object of ``kind`` made in ``run`` (the
     last one when none is named), with what a reviewer reads of it."""
-    rows = [
-        r
-        for r in await db.scalars(
-            select(StudyRecord)
-            .where(StudyRecord.workspace_id == source.id, StudyRecord.object_kind == kind)
-            .order_by(StudyRecord.seq.asc())
+    # the records that made a version during the Run: a later record of an older version (its
+    # supersession by this Run's newer one) stands for nothing the Run made
+    made: dict[tuple[str, int], StudyRecord] = {}
+    for r in await db.scalars(
+        select(StudyRecord)
+        .where(
+            StudyRecord.workspace_id == source.id,
+            StudyRecord.object_kind == kind,
+            StudyRecord.kind == "object.committed",
         )
-        if run.holds(r.seq)
-    ]
+        .order_by(StudyRecord.seq.asc())
+    ):
+        if run.holds(r.seq):
+            made.setdefault((str(r.object_id), int(r.version or 0)), r)
+    rows = list(made.values())
     if not rows:
         raise APIError(422, "NOTHING_TO_HAND_ON", f"Run #{run.number:03d} made no {kind}")
     if asked:
@@ -268,8 +274,11 @@ async def history(db: AsyncSession, study_id: UUID, link_id: str) -> dict[str, A
     versions = await _versions(db, study_id, link_id)
     if not versions:
         raise APIError(404, "NOT_FOUND", "Link request was not found")
+    shown = item(versions[-1])
+    for i in shown.get("items") or []:
+        i["current_status"] = await objects.status_of(db, study_id, i["object_id"], i["version"])
     return {
-        **item(versions[-1]),
+        **shown,
         "versions": [
             {"version": r.version, "status": r.status, "kind": r.kind,
              "at": r.created_at.isoformat(),
@@ -318,7 +327,10 @@ async def decide(
     data = dict(row.payload.get("data") or {})
     asked = {(i["object_id"], i["version"]): i for i in data["items"]}
     if decision == "approve":
-        wanted = [(str(a["object_id"]), int(a["version"])) for a in approved or []] or list(asked)
+        wanted = list(
+            dict.fromkeys((str(a["object_id"]), int(a["version"])) for a in approved or [])
+        )
+        wanted = wanted or list(asked)
         if any(w not in asked for w in wanted):
             raise APIError(422, "NOT_ASKED", "Only an item the request names can be approved")
         approved_items = [asked[w] for w in wanted]
@@ -347,7 +359,7 @@ async def decide(
     )  # fmt: skip
     await notify_project_members(
         db, study_id, "link_decided", actor_user_id=actor_user_id,
-        only_user_id=UUID(data["requested_by"]),
+        only_user_id=UUID(data["requested_by"]), exclude_user_id=actor_user_id,
         note=f"{STATUS_TEXT[status]}" + (f": {data['decision']['reason']}"
                                          if data["decision"]["reason"] else ""),
     )  # fmt: skip
@@ -407,16 +419,32 @@ async def revise(
 
 
 async def withdraw(
-    db: AsyncSession, study_id: UUID, link_id: str, *, reason: str | None, actor_user_id: UUID
+    db: AsyncSession,
+    study_id: UUID,
+    link_id: str,
+    *,
+    reason: str | None,
+    actor_user_id: UUID,
+    manager: bool = False,
 ) -> StudyRecord:
+    """The requester, or a Project Manager (so a link whose requester left never stays open),
+    closes a link not yet answered; a manager says why."""
     row = await current(db, study_id, link_id)
-    data = _requester(row, actor_user_id)
-    if row.status not in (SUBMITTED, CHANGES):
+    data = dict(row.payload.get("data") or {})
+    if data.get("requested_by") != str(actor_user_id):
+        if not manager:
+            raise APIError(403, "NOT_REQUESTER", "Only who sent the request or a manager closes it")
+        if not (reason or "").strip():
+            raise APIError(422, "REASON_REQUIRED", "A manager closing a request says why")
+    if row.status not in OPEN:
         raise APIError(409, "NOT_OPEN", f"This request is {STATUS_TEXT[str(row.status)]}")
-    data["withdrawn"] = {"reason": (reason or "").strip() or None, "at": _now()}
+    data["withdrawn"] = {"reason": (reason or "").strip() or None, "at": _now(),
+                         "by": str(actor_user_id)}  # fmt: skip
     return await _write(
         db, await _source_of(db, row), _target_id(row), link_id, row.version + 1, WITHDRAWN,
-        data, actor_user_id=actor_user_id, summary="Người gửi đã rút yêu cầu liên kết.",
+        data, actor_user_id=actor_user_id,
+        summary="Yêu cầu liên kết đã được rút"
+        + (f": {data['withdrawn']['reason']}" if data["withdrawn"]["reason"] else "."),
     )  # fmt: skip
 
 
@@ -451,8 +479,23 @@ async def respond(
                 409, "TARGET_RUN_OPEN", "A Run of the target Workspace is open: finish it first"
             )
         decision = data["decision"]
+        for i in decision["approved_items"]:
+            state = await objects.status_of(db, study_id, i["object_id"], i["version"])
+            if state != "committed":
+                raise APIError(
+                    409, "ITEM_SUPERSEDED",
+                    f"{i['kind']} v{i['version']} was replaced since the approval: withdraw this "
+                    "request and ask again from the Run that made the newer version",
+                )  # fmt: skip
+        held = {p.object_id: p for p in await objects.active_inputs(db, target.id)}
         pins = []
         for i in decision["approved_items"]:
+            older = held.get(i["object_id"])
+            if older is not None and older.version == i["version"]:
+                pins.append(str(older.id))
+                continue
+            if older is not None:  # the accepted version replaces the one pinned before
+                await objects.unpin_input(db, target, older.id, actor_user_id=actor_user_id)
             pin = await objects.pin_input(
                 db, target, actor_user_id=actor_user_id, object_id=i["object_id"],
                 version=i["version"],

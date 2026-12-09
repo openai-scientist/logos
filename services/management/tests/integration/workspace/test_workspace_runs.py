@@ -269,3 +269,119 @@ async def test_a_declined_or_rejected_or_withdrawn_link_starts_nothing(harness: 
                     (await client.get(f"{projects}/links")).json()["data"]}  # fmt: skip
         assert statuses == {first["id"]: "declined", second["id"]: "rejected",
                             third["id"]: "withdrawn"}  # fmt: skip
+
+
+async def test_a_later_run_hands_on_its_own_version_and_an_approval_overtaken_is_not_run(
+    harness: Harness,
+):
+    async with harness.client() as client:
+        s, ws, question, run1 = await _published_run(harness, client)
+        projects = s.base[: -len("/workspaces")]
+        body = {"source_workspace_id": ws["id"], "target_workspace_id": question["id"],
+                "run_id": run1["id"], "message": "Lập giả thuyết"}  # fmt: skip
+        first = (await _post(client, f"{projects}/links", body, s.headers)).json()["data"]
+        approved = await _post(client, f"{projects}/links/{first['id']}/decision",
+                               {"version": 1, "decision": "approve"}, s.headers)  # fmt: skip
+        assert approved.status_code == 200
+        # the data Workspace publishes again in Run #002: the approved v1 is replaced
+        run2 = await _start(client, s, ws, title="Công bố lại")
+        again = await client.post(f"{s.base}/{ws['id']}/data/revisions/1/publish",
+                                  headers=s.headers)  # fmt: skip
+        assert again.status_code == 201, again.text
+        ended = (await _finish(client, s, ws, run2["id"])).json()["data"]
+        (made,) = [o for o in ended["outputs"]["objects"] if o["kind"] == "data.handoff"]
+        assert (made["version"], made["status"]) == (2, "committed")
+        overtaken = await _post(client, f"{projects}/links/{first['id']}/response",
+                                {"accept": True}, s.headers)  # fmt: skip
+        assert overtaken.status_code == 409 and "ITEM_SUPERSEDED" in overtaken.text
+        shown = (await client.get(f"{projects}/links/{first['id']}")).json()["data"]
+        assert shown["items"][0]["current_status"] == "superseded"
+        closed = await _post(client, f"{projects}/links/{first['id']}/withdraw",
+                             {"reason": "đã có bản mới"}, s.headers)  # fmt: skip
+        assert closed.json()["data"]["status"] == "withdrawn"
+        # Run #002 hands on what it made, never Run #001's version
+        wrong = await _post(
+            client, f"{projects}/links",
+            {**body, "run_id": run2["id"], "items": [{"object_id": made["id"], "version": 1}]},
+            s.headers,
+        )  # fmt: skip
+        assert wrong.status_code == 422 and "NOT_IN_RUN" in wrong.text
+        second = (await _post(client, f"{projects}/links", {**body, "run_id": run2["id"]},
+                              s.headers)).json()["data"]  # fmt: skip
+        (item,) = second["items"]
+        assert item["version"] == 2 and item["preview"]["quality_label"]
+        await _post(client, f"{projects}/links/{second['id']}/decision",
+                    {"version": 1, "decision": "approve", "conditions": ["Chỉ dùng y"]},
+                    s.headers)  # fmt: skip
+        blocking = await _start(client, s, question, title="Việc riêng")
+        busy = await _post(client, f"{projects}/links/{second['id']}/response",
+                           {"accept": True}, s.headers)  # fmt: skip
+        assert busy.status_code == 409 and "TARGET_RUN_OPEN" in busy.text
+        await _finish(client, s, question, blocking["id"], "abandoned", "nhường chỗ")
+        accepted = await _post(client, f"{projects}/links/{second['id']}/response",
+                               {"accept": True}, s.headers)  # fmt: skip
+        assert accepted.status_code == 200, accepted.text
+        runs = (await client.get(_runs_base(s, question))).json()["data"]
+        linked = runs[0]
+        assert linked["inputs"][0]["version"] == 2
+        assert linked["inputs"][0]["source_run"]["number"] == 2
+        # the manager's conditions bind the next Run too, while it reads what the link pinned
+        await _finish(client, s, question, linked["id"])
+        nxt = await _start(client, s, question, title="Tiếp tục")
+        assert nxt["conditions"] == ["Chỉ dùng y"]
+        assert nxt["lineage"]["bound_by_links"] == [second["id"]]
+
+
+async def test_a_run_that_cannot_open_leaves_no_session_stuck(
+    harness: Harness, monkeypatch
+):
+    from management.workspace import runs as runs_module
+
+    async with harness.client() as client:
+        s, ws, _ = await _prepared(harness, client)
+        sess = await agent_session(client, s, ws["id"])
+
+        def broken(app_state):
+            raise RuntimeError("no environment")
+
+        monkeypatch.setattr(runs_module, "environment_of", broken)
+        turns = f"{s.base}/{ws['id']}/sessions/{sess['id']}/turns"
+        try:
+            failed = await client.post(turns, json={"text": "go"}, headers=s.headers)
+            assert failed.status_code >= 500
+        except RuntimeError:
+            pass  # the test transport raises the app's error
+        monkeypatch.undo()
+        # the session was never set running: the next turn goes, and opens the Run
+        await _say(harness, client, s, ws, sess, function_call("data_findings", {}, call_id="f2"))
+        (opened,) = (await client.get(_runs_base(s, ws))).json()["data"]
+        assert opened["trigger"] == "turn"
+
+
+async def test_only_the_requester_answers_and_a_manager_closes_with_a_reason(harness: Harness):
+    async with harness.client() as client:
+        s, ws, question, run = await _published_run(harness, client)
+        projects = s.base[: -len("/workspaces")]
+        async with AsyncClient(transport=client._transport, base_url=ORIGIN) as ana:
+            signed = await login(harness, ana, uid="ana", email="ana@example.com")
+            ana_headers = mutation_headers(signed["csrf_token"])
+            await add_member(client, s.session, s.project["id"], "ana@example.com", "researcher")
+            link = (await _post(
+                ana, f"{projects}/links",
+                {"source_workspace_id": ws["id"], "target_workspace_id": question["id"],
+                 "run_id": run["id"], "message": "Lập giả thuyết"}, ana_headers,
+            )).json()["data"]  # fmt: skip
+            await _post(client, f"{projects}/links/{link['id']}/decision",
+                        {"version": 1, "decision": "approve"}, s.headers)  # fmt: skip
+            not_theirs = await _post(client, f"{projects}/links/{link['id']}/response",
+                                     {"accept": True}, s.headers)  # fmt: skip
+            assert not_theirs.status_code == 403 and "NOT_REQUESTER" in not_theirs.text
+            silent = await _post(client, f"{projects}/links/{link['id']}/withdraw", {},
+                                 s.headers)  # fmt: skip
+            assert silent.status_code == 422 and "REASON_REQUIRED" in silent.text
+            closed = await _post(client, f"{projects}/links/{link['id']}/withdraw",
+                                 {"reason": "người gửi đã rời dự án"}, s.headers)  # fmt: skip
+            assert closed.json()["data"]["status"] == "withdrawn"
+            late = await _post(ana, f"{projects}/links/{link['id']}/response", {"accept": True},
+                               ana_headers)  # fmt: skip
+            assert late.status_code == 409

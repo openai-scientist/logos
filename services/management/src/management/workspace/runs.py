@@ -42,6 +42,9 @@ from management.workspace.objects import active_inputs, creation, ref
 from management.workspace.record import append_record, record_item
 
 RUN = "workspace.run"
+#: The object a link between Workspaces is (``links``); an accepted one binds the Runs that read
+#: what it pinned.
+LINK = "link.request"
 STARTED, FINISHED = "run.started", "run.finished"
 #: How a Run ends: its work done; a failure it could not get past; the researcher stopped it on
 #: purpose; or left with nothing to keep.
@@ -232,10 +235,38 @@ async def _inputs(db: AsyncSession, workspace: Workspace) -> tuple[list[dict], l
                 sources.append(
                     {"workspace_id": str(made.workspace_id), "run_id": source.id,
                      "number": source.number, "object_id": pin.object_id,
-                     "version": pin.version}
+                     "version": pin.version,
+                     "run_version": 1 if source.finished is None else 2}
                 )  # fmt: skip
         inputs.append(entry)
     return inputs, sources
+
+
+async def _binding_links(
+    db: AsyncSession, workspace: Workspace, inputs: list[dict]
+) -> tuple[list[str], list[str]]:
+    """The conditions of the accepted links whose pins this Workspace still holds, and those
+    links: a manager's conditions bind every Run that reads what the link pinned, not only the
+    first one."""
+    held = {i["input_id"] for i in inputs}
+    if not held:
+        return [], []
+    conditions: list[str] = []
+    bound: list[str] = []
+    for row in await db.scalars(
+        select(StudyRecord).where(
+            StudyRecord.study_id == workspace.project_id,
+            StudyRecord.object_kind == LINK,
+            StudyRecord.status == "accepted",
+        )
+    ):
+        data = row.payload.get("data") or {}
+        if data.get("target", {}).get("workspace_id") != str(workspace.id):
+            continue
+        if held & set((data.get("response") or {}).get("pins") or []):
+            conditions += list((data.get("decision") or {}).get("conditions") or [])
+            bound.append(str(row.object_id))
+    return list(dict.fromkeys(conditions)), bound
 
 
 async def start_run(
@@ -254,11 +285,17 @@ async def start_run(
     lock). Refused while another Run is open: a Workspace's Runs follow one another."""
     if trigger not in TRIGGERS:
         raise ValueError(f"no trigger {trigger}")
+    # the Workspace's row, locked before the check: two processes never open two Runs at once
+    await db.scalar(select(Workspace).where(Workspace.id == workspace.id).with_for_update())
     runs = await runs_of(db, workspace.id)
     if any(r.finished is None for r in runs):
         raise APIError(409, "RUN_OPEN", "A Run of this Workspace is open: finish it first")
     title = " ".join(str(title).split())[:120] or "Run"
     inputs, sources = await _inputs(db, workspace)
+    if conditions is None:
+        conditions, bound = await _binding_links(db, workspace, inputs)
+        if bound:
+            lineage = {**(lineage or {}), "bound_by_links": bound}
     number = len(runs) + 1
     data = {
         "number": number,
@@ -267,7 +304,7 @@ async def start_run(
         "trigger": trigger,
         "inputs": inputs,
         "lineage": {**(lineage or {}), "from_runs": sources},
-        "conditions": list(conditions or []),
+        "conditions": list(dict.fromkeys(conditions or [])),
         "environment": environment_of(app_state),
     }
     run_id = str(uuid4())
@@ -287,7 +324,7 @@ async def start_run(
             for s in inputs
             if s.get("source_workspace_id")
         ],  # fmt: skip
-        based_on=[{"kind": RUN, "id": s["run_id"], "version": 2} for s in sources],
+        based_on=[{"kind": RUN, "id": s["run_id"], "version": s["run_version"]} for s in sources],
     )
     return Run(run_id, workspace.id, number, row, data=data)
 
@@ -364,9 +401,15 @@ def outputs_of(rows: list[StudyRecord]) -> dict[str, Any]:
     """What a Run made: the objects written during it, each at its last version and state (the
     data core's own objects counted by kind, the others listed), and the dataset versions it
     published."""
+    # each object at the highest version written during the Run, with the last state that
+    # version reached in it: a newer version supersedes the older in a later record, and that
+    # record must not stand for the object
     latest: dict[str, StudyRecord] = {}
     for row in rows:
-        if row.object_id and row.object_kind and row.object_kind != RUN:
+        if not (row.object_id and row.object_kind and row.object_kind != RUN):
+            continue
+        seen = latest.get(row.object_id)
+        if seen is None or (row.version or 0) >= (seen.version or 0):
             latest[row.object_id] = row
     core = Counter(r.object_kind for r in latest.values() if "core" in (r.payload or {}))
     listed = [
@@ -391,10 +434,9 @@ async def metrics_of(
     turns = [str(r.payload.get("turn_id")) for r in rows if r.kind == "turn.started"]
     ends = Counter(str(r.payload.get("status")) for r in rows if r.kind == "turn.finished")
     tools = Counter(str(r.payload.get("status")) for r in rows if r.kind == "tool.finished")
-    last_timing: dict[str, dict] = {}
-    for r in rows:
-        if r.kind == "usage" and r.payload.get("turn_id") is not None:
-            last_timing[str(r.payload["turn_id"])] = r.payload.get("timing") or {}
+    # a turn that waited for an approval goes on in a new trace: each usage event times its own
+    # part, so the parts are added
+    timings = [r.payload.get("timing") or {} for r in rows if r.kind == "usage"]
     tokens: dict[str, dict[str, int]] = {}
     credits = 0.0
     if turns:
@@ -424,8 +466,8 @@ async def metrics_of(
         "errors": tools.get("failed", 0) + ends.get("failed", 0),
         "tokens": tokens,
         "credits": round(credits, 4),
-        "model_ms": sum(int(t.get("model_ms") or 0) for t in last_timing.values()),
-        "tool_ms": sum(int(t.get("tool_ms") or 0) for t in last_timing.values()),
+        "model_ms": sum(int(t.get("model_ms") or 0) for t in timings),
+        "tool_ms": sum(int(t.get("tool_ms") or 0) for t in timings),
         "records": len(rows),
         "wall_seconds": None
         if ended is None
