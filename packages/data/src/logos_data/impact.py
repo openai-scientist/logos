@@ -8,6 +8,7 @@ and writes no look."""
 
 from __future__ import annotations
 
+from collections import OrderedDict
 from typing import Any
 
 import numpy as np
@@ -15,7 +16,7 @@ import pandas as pd
 
 from logos_data import suite
 from logos_data.findings import CLEAR, SKIPPED
-from logos_data.layers import Ingested, Readable
+from logos_data.layers import Ingested, Readable, frame_sha256
 from logos_data.objects import DatasetVersion, Finding
 from logos_data.params import Params
 from logos_data.profile import profile
@@ -39,6 +40,25 @@ def findings_of(
     repeats the finding its step answered."""
     frame = frame.reset_index(drop=True)
     frame = frame.drop(columns=sorted(flag_columns(frame.columns)))
+    key = (version.id, frame_sha256(frame), repr(outcome), repr(p))
+    if key not in _FOUND:
+        _FOUND[key] = _suite(frame, version, readable, outcome, p)
+        while len(_FOUND) > FOUND_KEPT:
+            _FOUND.popitem(last=False)
+    _FOUND.move_to_end(key)
+    return list(_FOUND[key])
+
+
+#: the suite's findings on a table, by what they depend on: the data version (its reader), the
+#: table's content, the columns set aside and the parameters. A preview, a comparison or a
+#: verification of a table already checked reads them here instead of running the suite again.
+_FOUND: OrderedDict[tuple[str, ...], list[Finding]] = OrderedDict()
+FOUND_KEPT = 16
+
+
+def _suite(
+    frame: pd.DataFrame, version: DatasetVersion, readable: Readable, outcome: Outcomes, p: Params
+) -> list[Finding]:
     table = Readable(
         frame,
         readable.reader,
