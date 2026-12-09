@@ -57,7 +57,7 @@ class Table:
     with_outcome: bool
 
 
-def table(record: WorkspaceRecord, *, allow_unsealed: bool) -> Table:
+def table(record: WorkspaceRecord, *, allow_unsealed: bool, check: str = LOOK_CHECK) -> Table:
     """The table the explorer may read now, under the seal's rules (see the module)."""
     work = service.cleaning(record)
     outcome = work.outcome
@@ -66,7 +66,7 @@ def table(record: WorkspaceRecord, *, allow_unsealed: bool) -> Table:
         part, with_outcome = "all", False
     else:
         gate = SealGate(work.frame, work.seal, record, allow_unsealed=allow_unsealed)
-        frame = gate.exploration(LOOK_CHECK, list(work.frame.columns))
+        frame = gate.exploration(check, list(work.frame.columns))
         part, with_outcome = ("exploration" if work.seal is not None else "all"), True
     frame = frame.reset_index(drop=True)
     frame.columns = [str(c) for c in frame.columns]
@@ -136,6 +136,7 @@ async def ask(
     parent: tuple[list[dict[str, Any]], list[dict[str, Any]]] | None = None,
     *,
     extra_tables: list[tuple[str, Table]] | None = None,
+    name: str = TABLE_NAME,
 ) -> dict[str, Any]:
     """The explorer's answer to ``question`` over ``read``: status, code, rows, chart and the
     agent's ``dialog`` (to be kept server-side, never returned). A failed or timed-out call is an
@@ -144,7 +145,7 @@ async def ask(
     settings = app_state.settings
     request = {
         "table": base64.b64encode(read.parquet).decode(),
-        "table_name": TABLE_NAME,
+        "table_name": name,
         "question": question,
         "gateway_base": model.base_url,
         "lease": model.api_key,
@@ -156,8 +157,8 @@ async def ask(
         request.pop("table")
         request.pop("table_name")
         request["tables"] = [
-            {"name": name, "table": base64.b64encode(item.parquet).decode()}
-            for name, item in [(TABLE_NAME, read), *extra_tables]
+            {"name": label, "table": base64.b64encode(item.parquet).decode()}
+            for label, item in [(name, read), *extra_tables]
         ]
     if parent is not None:
         request["dialog"] = parent[0]

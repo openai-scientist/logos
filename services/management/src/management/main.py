@@ -47,6 +47,7 @@ from management.datasets.governance_router import router as data_governance_rout
 from management.datasets.personal_columns import router as personal_columns_router
 from management.datasets.router import router as datasets_router
 from management.db.session import get_db
+from management.explore.routes import router as explore_router
 from management.identity.default_admin import ensure_default_admin
 from management.identity.google_oauth import build_google_oauth
 from management.identity.router.auth import router as auth_router
@@ -200,6 +201,7 @@ v1_router.include_router(run_ledger_router)
 v1_router.include_router(system_router)
 v1_router.include_router(model_gateway_router)
 v1_router.include_router(workspaces_router)
+v1_router.include_router(explore_router)
 v1_router.include_router(skills_router)
 
 

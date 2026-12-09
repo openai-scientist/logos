@@ -219,6 +219,62 @@ under the seal's rules, so after the seal it is one more look at the outcome. Er
 (503 `FORMULATOR_OFF`, 409 `NOT_SEALED` / `DATA_REFUSED`). The model's key and Data Formulator's
 dialog (kept only to ask follow-ups) are never returned. `POST /ask` stays as it is, stateless.
 
+## Project Explore (Data Formulator over the project's library)
+
+Data Formulator moves out of the data Workspace into a page of the project: a researcher asks
+anything about one to five dataset versions of the library, outside every workflow. All routes are
+under `/api/v1/projects/{project_id}/explore`. Reading (sources, threads) needs a member who may
+preview datasets (a Reviewer is refused with 403 `DATASET_ACCESS_DENIED` while the project hides
+data from reviewers); creating, renaming, deleting and asking need the role that may contribute
+(Project Manager or Researcher) and CSRF. The workspace routes `/data/ask` and `/data/threads` still
+work, but the frontend should stop using them.
+
+| Route | Answer |
+|---|---|
+| `GET /sources` | `[Source]`: every platform-stored dataset version, latest first within a dataset |
+| `GET /threads` | `[Thread]`, newest first |
+| `POST /threads` `{title?: string<=200, dataset_version_ids: [uuid] (1..5, distinct)}` | `Thread` (201); the title defaults to `Thread N` |
+| `GET /threads/{thread_id}` | `{thread: Thread, steps: [Step]}`, steps oldest first |
+| `PATCH /threads/{thread_id}` `{title?, dataset_version_ids?}` | `Thread` (the versions the next questions read) |
+| `DELETE /threads/{thread_id}` | 204; its steps go with it |
+| `POST /threads/{thread_id}/ask` `{question: 1..4000, parent_step_id?: uuid}` | `Step` (201) |
+
+`Source` = `{dataset_id, dataset_name, version_id, version_label, rows, columns (count),
+source_kind (raw|intake|published), readable (bool), reason | null, sealed_in: [{workspace_id,
+workspace_name}]}`. `reason` when not readable: `DATASET_FILE_MISSING` (raw file gone from storage)
+or `PARENT_UNREADABLE` (an intake whose raw file, or a published version whose file, is gone).
+Versions kept on a runner (not on the platform) are not listed. An upload gives a raw version and
+its intake: both are sources.
+
+`Thread` = `{id, title, created_at, created_by, step_count, last_step_at | null,
+dataset_version_ids: [uuid]}`.
+`Step` = the Workspace step (`id, thread_id, parent_step_id | null, question, status (ok|error),
+message | null, code | null, rows (<=200), rows_hidden, row_count | null, columns, chart | null,
+refined_goal | null, explanation | null, part, rows_read, with_outcome, label, df_version | null,
+created_at, created_by`) plus `tables: [{dataset_version_id, name, part, rows_read, with_outcome}]`,
+what each table read. `name` is the table name the code of the answer uses (from the dataset's
+name). At the step level `part` is `exploration` when any table was, `rows_read` is the sum and
+`with_outcome` is true when any table carried an outcome. A follow-up (`parent_step_id`) and
+branches work as in the Workspace; a failed or timed-out explorer is a stored step with `status`
+`error` (HTTP 201) that cannot be followed up. Data Formulator's dialog and the model's key are
+never returned. An answer that is only a table read shown again has `rows: []` and `rows_hidden:
+true`.
+
+What a question may read (the seal is never weakened):
+
+- a version sealed in no data Workspace: every row and column, `part: "all"`, no Look (an outcome
+  column that a Workspace declared for it before sealing is left out);
+- a version sealed in exactly one data Workspace: that Workspace's exploration rows only
+  (`part: "exploration"`), with the outcome (`with_outcome: true`, `label: "khám phá"`); each read
+  is a Look (check `explore_project`) in that Workspace's study record;
+- a version sealed in several Workspaces: 409 `SEALED_IN_SEVERAL`, the message names the
+  Workspaces. Nothing is read. Tell the user to explore inside one of them or pick another version.
+
+Errors: 404 `NOT_FOUND` (thread, step or version not in this project), 403, 409
+`DATASET_FILE_MISSING` / `PARENT_UNREADABLE` / `SEALED_IN_SEVERAL` / `PARENT_NOT_ANSWERED`, 422
+(none, more than five, or repeated versions; a version not stored on the platform: 422
+`PLATFORM_STORAGE_REQUIRED`), 503 `FORMULATOR_OFF`.
+
 ## Frontend defects, not fixed here
 
 - It never calls the research package, report or export routes.
