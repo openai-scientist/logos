@@ -335,3 +335,33 @@ The preview contains at most 50 rows. Outcome columns are hidden from preview;
 sealed versions expose exploration rows only and record a Look. A table that
 cannot be read instead contains `dataset_version_id`, `dataset_name`, `table`,
 and `error` (such as `SEALED_IN_SEVERAL` or `DATASET_FILE_MISSING`).
+
+### Project Explore: reports and chart insights
+
+All routes below are under `/api/v1/projects/{project_id}/explore`, use the normal `data`
+response envelope, and mutations require the CSRF header. `POST /sessions/{id}/analyze` accepts
+`{question, parent_step_id?: UUID, max_steps?: 1..8}` (default 6) and returns HTTP 202 with a
+Step whose `kind` is `report`, `status` is `running`, `progress` is `[]` and `report` is null.
+Poll `GET /sessions/{id}/steps/{step_id}` while running. A second report in the same session
+returns 409 `REPORT_RUNNING`; a session without data returns 409 `SESSION_HAS_NO_DATA`.
+
+Every step now includes `kind: answer | report`, `progress`, `report` and `insight`. Progress is
+an array of `{at, type: explore | chart | summary | report | error, label}`. A completed report
+is `{title, summary, blocks}`, with markdown `{type: markdown, text}`, chart `{type: chart,
+chart_id, title, chart, rows, row_count, columns, code, insight}`, and table `{type: table, title,
+rows, row_count, columns}` blocks. Chart rows are capped at 200 and table rows at 50. To cancel,
+`POST /sessions/{id}/steps/{step_id}/cancel` returns 202 `{cancelled: true}` and the step becomes
+`cancelled`, retaining its progress and any charts already produced; otherwise it returns 404
+`STEP_NOT_RUNNING`. On server restart an unfinished report becomes `error` with message
+`interrupted`. Runs and cancellation are local to the management process.
+
+`POST /sessions/{id}/steps/{step_id}/insight` accepts `{chart_id?: string}` and returns
+`{title, takeaways: string[]}`. Omit `chart_id` for an answer; provide a report chart's ID for a
+report. The result is cached in `step.insight` or the corresponding chart block. Missing charts
+and models unable to interpret an image return 422 `INSIGHT_UNAVAILABLE`.
+
+Report reads follow the same version and Look checks as ask; for a sealed version the report
+receives only exploration rows and the outcome column is removed. The explorer runs one sandbox
+at a time. While a report is running, a concurrent ask fails promptly with 409 `EXPLORER_BUSY`;
+another session's report can be accepted and then finish as `error` with message
+`EXPLORER_BUSY` if the explorer was occupied. Retry after the current run completes.

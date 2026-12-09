@@ -44,7 +44,10 @@ class ProjectExploreSession(Base):
 class ProjectExploreStep(Base):
     __tablename__ = "project_explore_steps"
     __table_args__ = (
-        CheckConstraint("status IN ('ok', 'error')", name="ck_project_explore_steps_status"),
+        CheckConstraint(
+            "status IN ('ok', 'error', 'running', 'cancelled')",
+            name="ck_project_explore_steps_status",
+        ),
         Index("ix_project_explore_steps_session", "session_id", "created_at"),
     )
 
@@ -58,7 +61,13 @@ class ProjectExploreStep(Base):
         Uuid(as_uuid=True), ForeignKey("project_explore_steps.id", ondelete="CASCADE")
     )
     question: Mapped[str] = mapped_column(Text, nullable=False)
-    status: Mapped[str] = mapped_column(String(8), nullable=False)
+    status: Mapped[str] = mapped_column(String(10), nullable=False)
+    kind: Mapped[str] = mapped_column(
+        String(10), nullable=False, default="answer", server_default="answer"
+    )
+    progress: Mapped[list[dict[str, Any]] | None] = mapped_column(JSON)
+    report: Mapped[dict[str, Any] | None] = mapped_column(JSON)
+    insight: Mapped[dict[str, Any] | None] = mapped_column(JSON)
     message: Mapped[str | None] = mapped_column(String(300))
     code: Mapped[str | None] = mapped_column(Text)
     rows: Mapped[list[dict[str, Any]] | None] = mapped_column(JSON)

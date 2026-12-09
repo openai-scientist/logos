@@ -292,6 +292,9 @@ def create_app(
                 )
         await ensure_default_admin(app_session_factory, settings)
         await seed_on_start(app_session_factory, app.state)
+        from management.explore.reports import interrupt_stale
+
+        await interrupt_stale(app_session_factory)
         # the sandboxes an earlier start left are held by no turn of this one
         held = sandbox_registry()
         LIVE_SANDBOXES.on_open, LIVE_SANDBOXES.on_close = held.opened, held.closed

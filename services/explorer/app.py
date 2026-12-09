@@ -10,6 +10,7 @@ import io
 import json
 import logging
 import os
+import re
 import shutil
 import tempfile
 import threading
@@ -21,8 +22,10 @@ from typing import Any
 
 os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
 
+import anyio
 import pandas as pd
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
+from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field, model_validator
 
 log = logging.getLogger("explorer")
@@ -74,6 +77,94 @@ class ExploreRequest(BaseModel):
         if self.tables is not None:
             return self.tables
         return [NamedTable(name=self.table_name, table=self.table)]
+
+
+class InsightRequest(BaseModel):
+    chart: dict[str, Any]
+    rows: list[dict[str, Any]] = Field(max_length=MAX_ROWS)
+    gateway_base: str
+    lease: str
+    model: str
+
+
+class AnalyzeRequest(ExploreRequest):
+    max_steps: int = Field(default=6, ge=1, le=8)
+
+
+class _SafeClient:
+    """Keep provider exception text away from agent logs and responses."""
+
+    def __init__(self, client):
+        self.client = client
+
+    def __getattr__(self, name):
+        attribute = getattr(self.client, name)
+        if name not in ("get_completion", "get_completion_with_tools"):
+            return attribute
+
+        def call(*args, **kwargs):
+            try:
+                result = attribute(*args, **kwargs)
+            except Exception:  # noqa: BLE001 - upstream errors may contain credentials
+                raise RuntimeError("Model request failed") from None
+            if not kwargs.get("stream"):
+                return result
+
+            def stream():
+                try:
+                    yield from result
+                except Exception:  # noqa: BLE001 - upstream stream may contain credentials
+                    raise RuntimeError("Model stream failed") from None
+
+            return stream()
+
+        return call
+
+
+@app.post("/insight")
+def insight(req: InsightRequest) -> dict[str, Any]:
+    """Render the supplied result and ask the image-capable model for an insight."""
+    from data_formulator.agents.agent_chart_insight import ChartInsightAgent
+    from data_formulator.agents.client_utils import Client
+    from vl_convert import vegalite_to_png
+
+    try:
+        spec = dict(req.chart)
+        if "chart_type" in spec:
+            block, _ = _chart_result(
+                {"content": {"rows": req.rows}, "refined_goal": {"chart": spec}}, 1
+            )
+            spec = block["chart"]
+        spec["data"] = {"values": req.rows}
+        png = vegalite_to_png(spec)
+    except Exception as exc:
+        raise HTTPException(422, detail={"code": "INSIGHT_UNAVAILABLE"}) from exc
+    encoding = spec.get("encoding") or {}
+    fields = [
+        value["field"]
+        for value in encoding.values()
+        if isinstance(value, dict) and isinstance(value.get("field"), str)
+    ]
+    mark = spec.get("mark", "chart")
+    chart_type = str(mark.get("type", "chart") if isinstance(mark, dict) else mark)
+    try:
+        client = _SafeClient(Client("openai", req.model, req.lease, req.gateway_base))
+        results = ChartInsightAgent(client=client).run(
+            base64.b64encode(png).decode(), chart_type, fields
+        )
+    except Exception as exc:
+        # Providers can include credentials in errors. Do not return or log the exception.
+        raise HTTPException(422, detail={"code": "INSIGHT_UNAVAILABLE"}) from exc
+    result = results[0] if results else {}
+    if result.get("status") != "ok":
+        raise HTTPException(422, detail={"code": "INSIGHT_UNAVAILABLE"})
+    title, takeaways = result.get("title"), result.get("takeaways")
+    if not isinstance(title, str) or not isinstance(takeaways, list):
+        raise HTTPException(422, detail={"code": "INSIGHT_UNAVAILABLE"})
+    if req.lease:
+        title = title.replace(req.lease, "[lease]")
+        takeaways = [str(item).replace(req.lease, "[lease]") for item in takeaways]
+    return {"title": title, "takeaways": takeaways}
 
 
 def _frame(table: list[dict[str, Any]] | str) -> pd.DataFrame:
@@ -179,7 +270,9 @@ def _run_agent(req: ExploreRequest, root: str) -> dict[str, Any]:
     from data_formulator.agents.client_utils import Client
     from data_formulator.datalake.workspace import Workspace
 
-    with _run_lock:
+    if not _run_lock.acquire(blocking=False):
+        return {"status": "error", "code": "EXPLORER_BUSY", "message": "Explorer is busy."}
+    try:
         explanation = None
         try:
             workspace = Workspace("local:explorer", root_dir=root)
@@ -187,7 +280,7 @@ def _run_agent(req: ExploreRequest, root: str) -> dict[str, Any]:
             frames = [_frame(item.table) for item in inputs]
             for item, frame in zip(inputs, frames, strict=True):
                 workspace.write_parquet(frame, item.name)
-            client = Client("openai", req.model, req.lease, req.gateway_base)
+            client = _SafeClient(Client("openai", req.model, req.lease, req.gateway_base))
             agent = DataTransformationAgent(client=client, workspace=workspace)
             tables = [{"name": item.name} for item in inputs]
             if req.dialog:
@@ -205,6 +298,8 @@ def _run_agent(req: ExploreRequest, root: str) -> dict[str, Any]:
                     explanation = _explain(client, req, result.get("refined_goal") or {}, got_rows)
         finally:
             _release_sandbox_workers()
+    finally:
+        _run_lock.release()
     if result.get("status") != "ok":
         return _error(str(result.get("content") or "The agent did not produce a result."))
     content = result["content"]
@@ -251,3 +346,223 @@ def explore(req: ExploreRequest) -> dict[str, Any]:
         time.monotonic() - started,
     )
     return out
+
+
+def _chart_result(result: dict[str, Any], number: int) -> tuple[dict, dict]:
+    from data_formulator.workflows.create_vl_plots import (
+        assemble_vegailte_chart,
+        coerce_field_type,
+        resolve_field_type,
+    )
+
+    content = result["content"]
+    rows = content.get("rows", [])[:MAX_ROWS]
+    frame = pd.DataFrame.from_records(rows)
+    chart = (result.get("refined_goal") or {}).get("chart") or {}
+    chart_type = chart.get("chart_type", "Bar Chart")
+    encodings = chart.get("encodings") or {}
+    channels = {
+        channel: {
+            "field": field,
+            "type": coerce_field_type(chart_type, channel, resolve_field_type(frame[field], field)),
+        }
+        for channel, field in encodings.items()
+        if field and field in frame.columns
+    }
+    spec = assemble_vegailte_chart(frame, chart_type, channels, config=chart.get("config"))
+    spec.pop("data", None)
+    identifier = f"chart-{number}"
+    title = (result.get("refined_goal") or {}).get("display_instruction") or identifier
+    block = {
+        "type": "chart",
+        "chart_id": identifier,
+        "title": title,
+        "chart": spec,
+        "rows": rows,
+        "row_count": int(content.get("virtual", {}).get("row_count", len(rows))),
+        "columns": list(frame.columns),
+        "code": result.get("code", ""),
+        "insight": None,
+    }
+    table_ref = content.get("virtual", {}).get("table_name", identifier)
+    descriptor = {
+        "chart_id": identifier,
+        "chart_type": chart_type,
+        "encodings": encodings,
+        "table_ref": table_ref,
+        "chart_data": {"name": table_ref, "rows": rows},
+        "code": result.get("code", ""),
+    }
+    return block, descriptor
+
+
+def _report_blocks(
+    text: str, charts: list[dict], tables: dict[str, dict] | None = None
+) -> list[dict]:
+    by_id = {chart["chart_id"]: chart for chart in charts} | (tables or {})
+    used = set()
+    blocks = []
+    last = 0
+    for match in re.finditer(r"!\[([^\]]*)\]\((?:chart|table)://([^\)]+)\)", text):
+        if text[last : match.start()].strip():
+            blocks.append({"type": "markdown", "text": text[last : match.start()].strip()})
+        if match.group(2) in by_id:
+            blocks.append(by_id[match.group(2)])
+            used.add(match.group(2))
+        last = match.end()
+    if text[last:].strip():
+        blocks.append({"type": "markdown", "text": text[last:].strip()})
+    blocks.extend(c for c in charts if c["chart_id"] not in used)
+    return blocks
+
+
+def _release_report(state):
+    if not state["released"]:
+        state["released"] = True
+        _run_lock.release()
+
+
+def _analyze(req: AnalyzeRequest, state: dict):
+    from data_formulator.agents.agent_report_gen import ReportGenAgent
+    from data_formulator.agents.client_utils import Client
+    from data_formulator.agents.data_agent import DataAgent
+    from data_formulator.datalake.workspace import Workspace
+
+    root = None
+
+    def emit(event):
+        payload = json.dumps(event, default=str, ensure_ascii=False)
+        return (payload.replace(req.lease, "[lease]") if req.lease else payload) + "\n"
+
+    try:
+        root = tempfile.mkdtemp(prefix="explorer_report_")
+        workspace = Workspace("local:explorer", root_dir=root)
+        inputs = req.inputs()
+        for item in inputs:
+            workspace.write_parquet(_frame(item.table), item.name)
+        tables = [{"name": item.name} for item in inputs]
+        client = _SafeClient(Client("openai", req.model, req.lease, req.gateway_base))
+        agent = DataAgent(client=client, workspace=workspace, max_iterations=req.max_steps)
+        charts, descriptors = [], []
+        for event in agent.run(tables, req.question):
+            kind = event.get("type")
+            if kind in ("clarify", "delegate"):
+                break
+            if kind == "tool_start" and event.get("tool") == "explore":
+                yield emit(
+                    {
+                        "type": "progress",
+                        "phase": "explore",
+                        "label": event.get("purpose") or "Exploring",
+                    }
+                )
+            elif kind == "action":
+                yield emit(
+                    {
+                        "type": "progress",
+                        "phase": "explore",
+                        "label": event.get("display_instruction") or "Exploring",
+                    }
+                )
+            elif kind == "result" and event.get("status") == "success":
+                block, descriptor = _chart_result(event["content"]["result"], len(charts) + 1)
+                charts.append(block)
+                descriptors.append(descriptor)
+                yield emit({"type": "chart", "chart": block})
+            elif kind in ("completion", "explain"):
+                yield emit(
+                    {"type": "progress", "phase": "summary", "label": "Exploration complete"}
+                )
+            elif kind == "error":
+                yield emit(
+                    {"type": "progress", "phase": "error", "label": "An exploration step failed"}
+                )
+        yield emit({"type": "progress", "phase": "report", "label": "Writing report"})
+        chunks, report_tables = [], {}
+        for event in ReportGenAgent(client=client, workspace=workspace).run(
+            tables, descriptors, req.question
+        ):
+            if event.get("type") == "text_delta":
+                chunks.append(event.get("content", ""))
+            elif event.get("type") == "embed_chart":
+                chunks.append(f"![{event.get('caption', '')}](chart://{event.get('chart_id', '')})")
+            elif event.get("type") == "embed_table":
+                table_id = str(event.get("table_id", ""))
+                rows = list(event.get("rows") or [])
+                report_tables[table_id] = {
+                    "type": "table",
+                    "title": event.get("title") or table_id,
+                    "rows": rows[:50],
+                    "row_count": event.get("row_count", len(rows)),
+                    "columns": event.get("columns") or (list(rows[0]) if rows else []),
+                }
+                chunks.append(f"![](table://{table_id})")
+        narrative = "".join(chunks)
+        if narrative.startswith("Error generating report:"):
+            raise ValueError("report generation failed")
+        summary = next(
+            (
+                line.strip()
+                for line in narrative.splitlines()
+                if line.strip() and not line.lstrip().startswith(("#", "!["))
+            ),
+            "",
+        )[:500]
+        report = {
+            "title": req.question,
+            "summary": summary,
+            "blocks": _report_blocks(narrative, charts, report_tables),
+        }
+        for block in report["blocks"]:
+            yield emit({"type": "report_block", "block": block})
+        yield emit({"type": "report", "report": report})
+        yield emit({"type": "final", "status": "ok"})
+    except Exception as exc:  # noqa: BLE001 - agent failures are sanitized at this boundary
+        log.warning("report failed: %s", type(exc).__name__)
+        yield emit({"type": "error", "message": "Report generation failed."})
+        yield emit({"type": "final", "status": "error"})
+    finally:
+        try:
+            _release_sandbox_workers()
+        finally:
+            if root is not None:
+                _remove(root)
+            _release_report(state)
+
+
+@app.post("/analyze")
+def analyze(req: AnalyzeRequest):
+    if not _run_lock.acquire(blocking=False):
+        return JSONResponse(status_code=409, content={"code": "EXPLORER_BUSY"})
+    state = {"released": False}
+    return _ReportResponse(_stream_analyze(req, state), state)
+
+
+async def _stream_analyze(req: AnalyzeRequest, state: dict):
+    iterator = _analyze(req, state)
+    try:
+        while True:
+            event = await anyio.to_thread.run_sync(next, iterator, None)
+            if event is None:
+                break
+            yield event
+    finally:
+        # A disconnect can happen while the agent is in a model call. Wait for that call before
+        # closing its generator, so its sandbox is never cleaned up while it is still in use.
+        with anyio.CancelScope(shield=True):
+            await anyio.to_thread.run_sync(iterator.close)
+            _release_report(state)
+
+
+class _ReportResponse(StreamingResponse):
+    def __init__(self, content, state):
+        super().__init__(content, media_type="application/x-ndjson")
+        self.state = state
+
+    async def __call__(self, scope, receive, send):
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            with anyio.CancelScope(shield=True):
+                await self.body_iterator.aclose()
+                _release_report(self.state)

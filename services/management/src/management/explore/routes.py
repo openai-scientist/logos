@@ -12,9 +12,10 @@ from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
+import httpx
 from fastapi import APIRouter, Depends, Request, Response
 from pydantic import BaseModel, Field
-from sqlalchemy import update
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.access.service import ensure_writable_project, require_project_access
@@ -23,8 +24,8 @@ from management.core.responses import ApiResponse, ok
 from management.core.sessions import Principal, require_active_csrf, require_active_principal
 from management.datasets.service import require_dataset_reader
 from management.db.session import get_db
-from management.explore import service
-from management.explore.models import ProjectExploreSession
+from management.explore import reports, service
+from management.explore.models import ProjectExploreSession, ProjectExploreStep
 from management.workspace.data import formulator
 
 _running: dict[tuple[UUID, UUID], asyncio.Task] = {}
@@ -46,6 +47,16 @@ class SessionAsk(BaseModel):
     question: str = Field(min_length=1, max_length=4000)
     parent_step_id: UUID | None = None
     request_id: UUID | None = None
+
+
+class SessionAnalyze(BaseModel):
+    question: str = Field(min_length=1, max_length=4000)
+    parent_step_id: UUID | None = None
+    max_steps: int = Field(default=6, ge=1, le=8)
+
+
+class InsightBody(BaseModel):
+    chart_id: str | None = None
 
 
 async def _reader(db: AsyncSession, principal: Principal, project_id: UUID) -> None:
@@ -274,3 +285,204 @@ async def ask_in_session(
     finally:
         if key is not None and _running.get(key) is task:
             _running.pop(key, None)
+
+
+async def _step(db, project_id, session_id, step_id):
+    await service.session_of(db, project_id, session_id)
+    step = await db.get(ProjectExploreStep, step_id)
+    if step is None or step.session_id != session_id:
+        raise APIError(404, "NOT_FOUND", "Step was not found in this session")
+    return step
+
+
+@router.post(
+    "/sessions/{session_id}/analyze", status_code=202, response_model=ApiResponse[dict[str, Any]]
+)
+async def analyze_session(
+    project_id: UUID,
+    session_id: UUID,
+    body: SessionAnalyze,
+    request: Request,
+    principal: Principal = Depends(require_active_csrf),
+    db: AsyncSession = Depends(get_db, scope="function"),
+):
+    await _writer(db, principal, project_id)
+    session = await db.scalar(
+        select(ProjectExploreSession)
+        .where(
+            ProjectExploreSession.id == session_id, ProjectExploreSession.project_id == project_id
+        )
+        .with_for_update()
+    )
+    if session is None:
+        raise APIError(404, "NOT_FOUND", "Session was not found")
+    if await db.scalar(
+        select(ProjectExploreStep.id).where(
+            ProjectExploreStep.session_id == session_id,
+            ProjectExploreStep.kind == "report",
+            ProjectExploreStep.status == "running",
+        )
+    ):
+        raise APIError(409, "REPORT_RUNNING", "A report is already running in this session.")
+    parent = (
+        await service.parent_of(db, session, body.parent_step_id) if body.parent_step_id else None
+    )
+    if not session.dataset_version_ids:
+        raise APIError(
+            409, "SESSION_HAS_NO_DATA", "Load a dataset version into this session before asking."
+        )
+    if not request.app.state.settings.explorer_url:
+        raise APIError(503, "FORMULATOR_OFF", "Data Formulator is not available on this server.")
+    versions = await service.versions_of(
+        db, project_id, [UUID(v) for v in session.dataset_version_ids]
+    )
+    model = await formulator.model(db, request.app.state)
+    reads = await service.read_all(
+        request, db, project_id, versions, principal.user.id, hide_outcome=True
+    )
+    names = service.table_names([dataset for _, dataset in versions])
+    tables = service.tables_of(versions, names, reads)
+    step = service.keep(
+        session, {"status": "error"}, body.question, parent, tables, principal.user.id
+    )
+    step.kind, step.status, step.progress, step.started_at = (
+        "report",
+        "running",
+        [],
+        datetime.now(UTC),
+    )
+    db.add(step)
+    await db.commit()
+    result = service.step_item(step)
+    task = asyncio.create_task(
+        reports.run(
+            request.app.state,
+            step.id,
+            reports.payload(model, names, reads, body.question, body.max_steps),
+        )
+    )
+    reports.running[step.id] = task
+    return ok(result)
+
+
+@router.get("/sessions/{session_id}/steps/{step_id}", response_model=ApiResponse[dict[str, Any]])
+async def read_step(
+    project_id: UUID,
+    session_id: UUID,
+    step_id: UUID,
+    principal: Principal = Depends(require_active_principal),
+    db: AsyncSession = Depends(get_db, scope="function"),
+):
+    await _reader(db, principal, project_id)
+    return ok(service.step_item(await _step(db, project_id, session_id, step_id)))
+
+
+@router.post(
+    "/sessions/{session_id}/steps/{step_id}/cancel",
+    status_code=202,
+    response_model=ApiResponse[dict[str, Any]],
+)
+async def cancel_report(
+    project_id: UUID,
+    session_id: UUID,
+    step_id: UUID,
+    principal: Principal = Depends(require_active_csrf),
+    db: AsyncSession = Depends(get_db, scope="function"),
+):
+    await _writer(db, principal, project_id)
+    step = await _step(db, project_id, session_id, step_id)
+    task = reports.running.get(step_id)
+    if step.status != "running" or task is None or task.done() or task.cancelling():
+        raise APIError(404, "STEP_NOT_RUNNING", "Report is not running")
+    task.cancel()
+    try:
+        await task
+    except asyncio.CancelledError:
+        pass
+    reports.running.pop(step_id, None)
+    await db.refresh(step)
+    if step.status == "running":
+        step.status = "cancelled"
+        await db.commit()
+    return ok({"cancelled": True})
+
+
+@router.post(
+    "/sessions/{session_id}/steps/{step_id}/insight", response_model=ApiResponse[dict[str, Any]]
+)
+async def chart_insight(
+    project_id: UUID,
+    session_id: UUID,
+    step_id: UUID,
+    body: InsightBody,
+    request: Request,
+    principal: Principal = Depends(require_active_csrf),
+    db: AsyncSession = Depends(get_db, scope="function"),
+):
+    await _writer(db, principal, project_id)
+    step = await _step(db, project_id, session_id, step_id)
+    block = None
+    if step.kind == "report":
+        block = next(
+            (
+                b
+                for b in (step.report or {}).get("blocks", [])
+                if b.get("type") == "chart" and b.get("chart_id") == body.chart_id
+            ),
+            None,
+        )
+        chart, rows, cached = (
+            (block.get("chart"), block.get("rows"), block.get("insight"))
+            if block
+            else (None, None, None)
+        )
+    else:
+        chart, rows, cached = step.chart, step.rows, step.insight
+    if not chart or rows is None or (step.kind == "answer" and body.chart_id is not None):
+        raise APIError(422, "INSIGHT_UNAVAILABLE", "There is no chart to analyze.")
+    if cached:
+        return ok(cached)
+    if not request.app.state.settings.explorer_url:
+        raise APIError(503, "FORMULATOR_OFF", "Data Formulator is not available on this server.")
+    model = await formulator.model(db, request.app.state)
+    try:
+        async with httpx.AsyncClient(
+            timeout=request.app.state.settings.explorer_timeout_seconds,
+            transport=getattr(request.app.state, "explorer_transport", None),
+        ) as client:
+            response = await client.post(
+                f"{request.app.state.settings.explorer_url.rstrip('/')}/insight",
+                json={
+                    "chart": chart,
+                    "rows": rows,
+                    "gateway_base": model.base_url,
+                    "lease": model.api_key,
+                    "model": model.model,
+                },
+            )
+        if not response.is_success:
+            raise APIError(422, "INSIGHT_UNAVAILABLE", "Chart insight is unavailable.")
+        result = response.json()
+        if not isinstance(result.get("title"), str) or not isinstance(
+            result.get("takeaways"), list
+        ):
+            raise ValueError("invalid insight")
+        result = {
+            "title": result["title"].replace(model.api_key, "[key]"),
+            "takeaways": [str(v).replace(model.api_key, "[key]") for v in result["takeaways"]],
+        }
+    except (httpx.HTTPError, ValueError, TypeError):
+        raise APIError(422, "INSIGHT_UNAVAILABLE", "Chart insight is unavailable.") from None
+    if block is not None:
+        report = dict(step.report)
+        report["blocks"] = [
+            {**b, "insight": result}
+            if b.get("type") == "chart" and b.get("chart_id") == body.chart_id
+            else b
+            for b in report["blocks"]
+        ]
+        step.report = report
+    else:
+        step.insight = result
+    await db.commit()
+    return ok(result)

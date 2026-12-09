@@ -184,6 +184,10 @@ def step_item(step: ProjectExploreStep) -> dict[str, Any]:
         "parent_step_id": step.parent_step_id,
         "question": step.question,
         "status": step.status,
+        "kind": step.kind,
+        "progress": step.progress or [],
+        "report": step.report,
+        "insight": step.insight,
         "message": step.message,
         "code": step.code,
         "rows": step.rows or [],
@@ -418,14 +422,25 @@ async def _plain(
     return await run_in_threadpool(_unsealed, frame, hidden)
 
 
-async def _sealed(request, workspace_id: UUID, version_id: UUID, user_id: UUID) -> formulator.Table:
+async def _sealed(
+    request, workspace_id: UUID, version_id: UUID, user_id: UUID, *, hide_outcome: bool = False
+) -> formulator.Table:
     """The exploration rows of a version sealed in one Workspace, with a Look in its record."""
     wanted = str(version_id)
 
     def work(record):
         if record.opened_from != wanted:
             record.opened_from, record.outcome = wanted, None
-        return formulator.table(record, allow_unsealed=False, check=LOOK_CHECK)
+        from management.workspace.data import service as data_service
+
+        outcome = data_service.cleaning(record).outcome
+        read = formulator.table(record, allow_unsealed=False, check=LOOK_CHECK)
+        if not hide_outcome:
+            return read
+        frame = pd.read_parquet(io.BytesIO(read.parquet))
+        if outcome and outcome in frame.columns:
+            frame = frame.drop(columns=[outcome])
+        return formulator.Table(_parquet(frame), read.rows, list(frame.columns), read.part, False)
 
     try:
         return await jobs_of(request.app.state).run(
@@ -441,6 +456,8 @@ async def read_all(
     project_id: UUID,
     versions: list[tuple[DatasetVersion, Dataset]],
     user_id: UUID,
+    *,
+    hide_outcome: bool = False,
 ) -> list[formulator.Table]:
     """The table of each version under the seal's rules; nothing is read (and no Look written)
     when one of them is sealed in several Workspaces."""
@@ -461,7 +478,9 @@ async def read_all(
         mine = held.get(str(version.id), Holding())
         if mine.sealed:
             (workspace_id,) = mine.sealed
-            reads.append(await _sealed(request, workspace_id, version.id, user_id))
+            reads.append(
+                await _sealed(request, workspace_id, version.id, user_id, hide_outcome=hide_outcome)
+            )
         else:
             reads.append(await _plain(db, store, version, mine.outcomes))
     return reads

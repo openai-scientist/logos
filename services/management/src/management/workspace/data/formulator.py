@@ -196,6 +196,10 @@ async def ask(
         ) as client:
             url = f"{settings.explorer_url.rstrip('/')}/explore"
             response = await client.post(url, json=request)
+        if response.status_code == 409:
+            body = response.json()
+            if body.get("code") == "EXPLORER_BUSY":
+                raise APIError(409, "EXPLORER_BUSY", "Data Formulator is busy; try again later.")
         body = response.json() if response.is_success else None
         if isinstance(body, dict):
             answer = body
@@ -212,6 +216,8 @@ async def ask(
         "label": "khám phá" if read.with_outcome else None,
     }
     if answer is None or answer.get("status") != "ok":
+        if (answer or {}).get("code") == "EXPLORER_BUSY":
+            raise APIError(409, "EXPLORER_BUSY", "Data Formulator is busy; try again later.")
         said = str((answer or {}).get("message") or message)
         return {"status": "error", "message": said.replace(model.api_key, "[key]")[:300], **shown}
     rows = list(answer.get("rows") or [])[:ROWS_SHOWN]
