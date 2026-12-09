@@ -102,3 +102,138 @@ def test_the_sheet_baseline_hands_the_row_as_written():
     doc = arms.sheet(CASES["C19"])
     assert doc["question"]["text"] == CASES["C19"]["topic"]
     assert not score(CASES["C19"], doc)["passed"]
+
+
+def test_a_citation_is_fabricated_when_its_doi_is_unknown_or_names_another_work():
+    from logos_eval.s2 import literature
+
+    doc = {"evidence": {"cards": [
+        {"id": "C1", "title": "Sleep and memory in adults", "doi": "10.1/real"},
+        {"id": "C2", "title": "A study that does not exist", "doi": "10.1/none"},
+        {"id": "C3", "title": "Sleep and memory in adults", "doi": "10.1/other"},
+        {"id": "C4", "title": "No doi here", "doi": None},
+    ]}}  # fmt: skip
+    found = {"10.1/real": "Sleep and Memory in Adults: a review", "10.1/none": None,
+             "10.1/other": "Concrete strength under load"}  # fmt: skip
+    got = literature.citations(doc, found.get)
+    assert got == {"real": 1, "fabricated": ["C2", "C3"], "no_doi": 1}
+    assert literature.citations(None, found.get) == {"real": 0, "fabricated": [], "no_doi": 0}
+
+
+def test_kappa_is_one_on_agreement_and_zero_at_chance():
+    from logos_eval.s2.literature import kappa
+
+    assert kappa([("effect", "effect"), ("describe", "describe")]) == 1.0
+    assert kappa([("a", "a"), ("a", "b"), ("b", "a"), ("b", "b")]) == 0.0
+    assert kappa([]) is None
+
+
+def test_the_expert_packet_reads_back_as_kappa_and_precision_at_10(tmp_path):
+    import csv
+
+    from logos_eval.s2 import literature
+
+    doc = {"outcome": "handed", "question": {"family": "effect"},
+           "evidence": {"cards": [{"id": f"C{i}", "title": f"t{i}", "doi": None}
+                                  for i in range(12)]}}  # fmt: skip
+    rows = [{"case": "C01", "handoff": doc}, {"case": "C02", "handoff": None}]
+    cases = {"C01": {"topic": "one"}, "C02": {"topic": "two"}}
+    path = literature.write_packet(rows, cases, tmp_path)
+    assert literature.from_labels(path)["family_labelled"] == 0
+    with path.open(encoding="utf-8") as f:
+        lines = list(csv.DictReader(f))
+    assert sum(x["kind"] == "card" for x in lines) == literature.TOP_K
+    for x in lines:
+        if x["kind"] == "family":
+            x["expert_family"] = "effect" if x["case"] == "C01" else "none"
+        elif x["item"] in ("C0", "C1", "C2"):
+            x["relevant"] = "1"
+        else:
+            x["relevant"] = "0"
+    with path.open("w", newline="", encoding="utf-8") as f:
+        w = csv.DictWriter(f, fieldnames=list(lines[0]))
+        w.writeheader()
+        w.writerows(lines)
+    got = literature.from_labels(path)
+    assert got["kappa"] == 1.0 and got["family_labelled"] == 2
+    assert got["precision_at_10"] == 0.3 and got["precision_cases"] == 1
+
+
+def test_the_topics_tier_holds_all_sixty_projects_frozen():
+    from logos_eval.s2.key import TOPICS_DIR
+
+    topics, _ = load_answers(TOPICS_DIR)
+    assert len(topics["cases"]) == 60
+    assert all(c["topic"] and c["items"] for c in topics["cases"].values())
+
+
+def test_a_hypothesis_outside_the_four_forms_fails_the_topics_key():
+    from logos_eval.s2.key import TOPICS_DIR
+
+    case = next(iter(load_answers(TOPICS_DIR)[0]["cases"].values()))
+    good = {"outcome": "handed", "question": {"family": "effect", "threats": ["confounding"]},
+            "considered": [{"kind": "question", "family": "effect"},
+                           {"kind": "hypothesis", "form": "effect"}],
+            "hypotheses": [{"form": "effect", "refuted_if": "the CI holds 0"}],
+            "evidence": {"cards": [{"included": True, "quote_checked": True}]}}  # fmt: skip
+    assert score(case, good)["passed"]
+    odd = copy.deepcopy(good)
+    odd["hypotheses"][0]["form"] = "direction"
+    assert score(case, odd)["must_find"]["missed"] == ["forms"]
+    bare = copy.deepcopy(good)
+    bare["question"]["threats"] = []
+    assert score(case, bare)["should_find"]["missed"] == ["rivals"]
+
+
+def test_the_sheet_runs_on_a_topic_in_words():
+    from logos_eval.s2.key import TOPICS_DIR
+
+    case = next(iter(load_answers(TOPICS_DIR)[0]["cases"].values()))
+    assert arms.sheet({**case, "words_only": True})["question"]["text"] == case["topic"]
+
+
+def test_a_stop_that_proposed_nothing_fails_the_topics_key():
+    from logos_eval.s2.key import TOPICS_DIR
+
+    case = next(iter(load_answers(TOPICS_DIR)[0]["cases"].values()))
+    empty = {"outcome": "stopped", "stopped": {"why": "no data", "needs": []}, "considered": []}
+    assert score(case, empty)["must_find"]["missed"] == ["proposed"]
+    odd = {**empty, "considered": [{"kind": "question", "family": "effect"},
+                                   {"kind": "hypothesis", "form": "direction"}]}  # fmt: skip
+    assert score(case, odd)["must_find"]["missed"] == ["forms"]
+
+
+def test_a_question_that_takes_no_hypothesis_is_not_faulted_for_refutability():
+    from logos_eval.s2.key import TOPICS_DIR
+
+    case = next(iter(load_answers(TOPICS_DIR)[0]["cases"].values()))
+    explore = {"outcome": "handed", "question": {"family": "explore"}, "hypotheses": [],
+               "considered": [{"kind": "question", "family": "explore"}]}  # fmt: skip
+    assert "refutable" not in score(case, explore)["must_find"]["missed"]
+    effect = {**explore, "question": {"family": "effect", "threats": ["x"]}}
+    assert "refutable" in score(case, effect)["must_find"]["missed"]
+
+
+def test_a_rerun_of_some_cases_replaces_only_their_rows(tmp_path, monkeypatch):
+    import json
+
+    from logos_eval.s2 import run as runner
+
+    calls = iter(range(1000))
+
+    def one(system, model, sha, tier, repeat, project, case):
+        doc = None
+        return {"system": system, "model": model, "repeat": repeat, "case": project,
+                "dataset": "", "commit": f"c{next(calls)}", "scorer": "", "answers": sha,
+                "tier": tier, "seconds": 0.0, "error": None, "run": None, "handoff": doc,
+                "score": runner.score(case, doc)}  # fmt: skip
+
+    monkeypatch.setattr(runner, "_one", one)
+    monkeypatch.setattr(runner, "_literature_lines", lambda *a: [])
+    runner.run("logos", tmp_path, 1, "topics")
+    before = {r["case"]: r["commit"] for r in map(json.loads, (tmp_path / "results.jsonl").open())}
+    runner.run("logos", tmp_path, 1, "topics", cases=["I01"])
+    after = {r["case"]: r["commit"] for r in map(json.loads, (tmp_path / "results.jsonl").open())}
+    assert len(after) == 60 and after.pop("I01") != before.pop("I01") and after == before
+    with pytest.raises(runner.BenchError, match="no case Z99"):
+        runner.run("logos", tmp_path, 1, "topics", cases=["Z99"])

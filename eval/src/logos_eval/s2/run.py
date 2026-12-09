@@ -5,12 +5,16 @@ from __future__ import annotations
 import json
 import subprocess
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
+import httpx
+
 from logos_eval.s1.key import BenchError
+from logos_eval.s2 import literature
 from logos_eval.s2.arms import SYSTEMS
-from logos_eval.s2.key import load_answers
+from logos_eval.s2.key import CACHE, TIERS, load_answers
 from logos_eval.s2.score import score, scorer_hash
 
 MUST_FIND_RATE = 0.8
@@ -24,30 +28,65 @@ def _commit() -> str:
         return "unknown"
 
 
-def run(system: str, out: Path, repeats: int) -> tuple[str, bool]:
+def _one(system: str, model: str, sha: str, tier: str, repeat: int, project: str, case: dict):
+    """One case run and scored; a crash fails the case and is published with the rest."""
+    arm = SYSTEMS[system][0]
+    case = {**case, "words_only": tier == "topics"}
+    started = time.monotonic()
+    try:
+        doc, error = arm(case), None
+        info = doc.pop("run", None) if doc and "handoff" in doc else None
+        doc = doc["handoff"] if doc and "handoff" in doc else doc
+    except Exception as exc:
+        doc, error, info = None, f"{type(exc).__name__}: {exc}", None
+    return {
+        "system": system, "model": model, "repeat": repeat, "case": project,
+        "dataset": case["dataset"], "commit": _commit(), "scorer": scorer_hash(),
+        "answers": sha, "tier": tier, "seconds": round(time.monotonic() - started, 3),
+        "error": error, "run": info, "handoff": doc, "score": score(case, doc),
+    }  # fmt: skip
+
+
+def run(
+    system: str,
+    out: Path,
+    repeats: int,
+    tier: str = "mvp",
+    jobs: int = 1,
+    cases: list[str] | None = None,
+) -> tuple[str, bool]:
+    """Every case ``repeats`` times; ``jobs`` cases at once, each in its own project. ``cases``
+    reruns only those: their new rows replace their old ones in ``results.jsonl``, every other
+    row is kept, and each row still names the commit it ran on."""
     if system not in SYSTEMS:
         raise BenchError(f"no system {system}: one of {sorted(SYSTEMS)}")
-    answers, answers_sha = load_answers()
-    arm, model = SYSTEMS[system]
+    answers, answers_sha = load_answers(TIERS[tier])
+    model = SYSTEMS[system][1]
     out.mkdir(parents=True, exist_ok=True)
+    chosen = {p: c for p, c in answers["cases"].items() if not cases or p in cases}
+    if cases and (unknown := sorted(set(cases) - set(chosen))):
+        raise BenchError(f"no case {', '.join(unknown)} in the {tier} key")
+    work = [(r, p, c) for r in range(repeats) for p, c in chosen.items()]
+    kept: list[dict[str, Any]] = []
+    if cases and (out / "results.jsonl").exists():
+        old_rows = (out / "results.jsonl").read_text("utf-8").splitlines()
+        kept = [row for row in map(json.loads, old_rows) if row["case"] not in chosen]
     rows = []
-    for repeat in range(repeats):
-        for project, case in answers["cases"].items():
-            started = time.monotonic()
-            try:
-                doc, error = arm(case), None
-            except Exception as exc:  # a crash fails the case; it is published with the rest
-                doc, error = None, f"{type(exc).__name__}: {exc}"
-            rows.append({
-                "system": system, "model": model, "repeat": repeat, "case": project,
-                "dataset": case["dataset"], "commit": _commit(), "scorer": scorer_hash(),
-                "answers": answers_sha, "seconds": round(time.monotonic() - started, 3),
-                "error": error, "handoff": doc, "score": score(case, doc),
-            })  # fmt: skip
+    # each case is written as it ends, so a run stopped halfway keeps what it did
+    with (
+        ThreadPoolExecutor(max_workers=max(1, jobs)) as pool,
+        (out / "partial.jsonl").open("a" if cases else "w", encoding="utf-8") as partial,
+    ):
+        for row in pool.map(lambda w: _one(system, model, answers_sha, tier, *w), work):
+            rows.append(row)
+            partial.write(json.dumps(row, ensure_ascii=False) + "\n")
+            partial.flush()
+    order = list(answers["cases"])
+    every = sorted([*kept, *rows], key=lambda r: (order.index(r["case"]), r["repeat"]))
     (out / "results.jsonl").write_text(
-        "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows), encoding="utf-8"
+        "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in every), encoding="utf-8"
     )
-    text = write_report(out)
+    text = write_report(out, tier)
     return text, all(r["error"] is None for r in rows)
 
 
@@ -61,13 +100,13 @@ def _worst(rows: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
     return out
 
 
-def write_report(out: Path) -> str:
+def write_report(out: Path, tier: str = "mvp") -> str:
     rows = [json.loads(line) for line in (out / "results.jsonl").read_text("utf-8").splitlines()]
     if not rows:
         raise BenchError(f"{out / 'results.jsonl'} is empty")
     head, worst = rows[0], _worst(rows)
     lines = [
-        f"# S2, tier MVP: system `{head['system']}`", "",
+        f"# S2, tier {tier}: system `{head['system']}`", "",
         f"- commit: `{head['commit']}`", f"- scorer sha256: `{head['scorer']}`",
         f"- answers sha256: `{head['answers']}`", f"- model: {head['model']}",
         f"- runs per case: {len({r['repeat'] for r in rows})}; each score is the worst run", "",
@@ -103,6 +142,47 @@ def write_report(out: Path) -> str:
         f"- runs that crashed {crashed} of {len(rows)}",
         f"- seconds over every run: {round(sum(r['seconds'] for r in rows), 3)}",
     ]  # fmt: skip
+    lines += _literature_lines(out, list(worst.values()), tier)
     text = "\n".join(lines) + "\n"
     (out / "report.md").write_text(text, encoding="utf-8")
     return text
+
+
+def _literature_lines(out: Path, rows: list[dict[str, Any]], tier: str) -> list[str]:
+    """The spec's literature measures: fabricated citations by DOI, then kappa and precision@10
+    once an expert has filled the packet this writes next to the report."""
+    cache = CACHE / "crossref.json"
+    try:
+        counts = [literature.citations(r["handoff"], lambda d: literature.crossref_title(d, cache))
+                  for r in rows]  # fmt: skip
+    except httpx.HTTPError as exc:
+        counts, failed = [], f"{type(exc).__name__}"
+    else:
+        failed = ""
+    lines = ["", "Literature (beside the frozen key):", ""]
+    if failed:
+        lines.append(f"- fabricated citations: not checked, Crossref failed ({failed})")
+    else:
+        fake = [f for c in counts for f in c["fabricated"]]
+        lines += [
+            f"- fabricated citations {len(fake)} (needs 0): " + ("pass" if not fake else "FAIL")
+            + (f" ({', '.join(fake)})" if fake else ""),
+            f"- citations checked real {sum(c['real'] for c in counts)}; "
+            f"without a DOI, not checkable {sum(c['no_doi'] for c in counts)}",
+        ]  # fmt: skip
+    cases = load_answers(TIERS[tier])[0]["cases"]
+    labels = out / literature.LABELS
+    got = literature.from_labels(labels)
+    if got is None or not (got["family_labelled"] or got["precision_cases"]):
+        if not labels.exists():
+            literature.write_packet(rows, cases, out)
+        lines.append(f"- question family kappa, precision@10: waiting for labels in {labels}")
+    else:
+        k, p = got["kappa"], got["precision_at_10"]
+        lines += [
+            f"- question family kappa {k:.2f} over {got['family_labelled']} cases (needs 0.8): "
+            + ("pass" if k is not None and k >= 0.8 else "FAIL"),
+            f"- precision@10 {p:.2f} over {got['precision_cases']} cases"
+            if p is not None else "- precision@10: no card labelled",
+        ]  # fmt: skip
+    return lines

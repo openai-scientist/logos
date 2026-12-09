@@ -9,6 +9,9 @@ from logos_eval.s1.key import ROOT
 from logos_eval.s1.key import load_answers as _load
 
 KEY_DIR = ROOT / "eval" / "s2"
+#: the spec's S2: every project of the workbook as a topic in words, with no data
+TOPICS_DIR = KEY_DIR / "topics"
+TIERS = {"mvp": KEY_DIR, "topics": TOPICS_DIR}
 CACHE = ROOT / ".cache" / "bench" / "s2"
 
 

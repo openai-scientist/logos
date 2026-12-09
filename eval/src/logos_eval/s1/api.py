@@ -17,7 +17,7 @@ import asyncio
 import os
 import re
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -66,9 +66,16 @@ async def _data(response: httpx.Response) -> Any:
 
 
 class Platform:
-    def __init__(self, client: httpx.AsyncClient, meter: Meter) -> None:
+    def __init__(
+        self,
+        client: httpx.AsyncClient,
+        meter: Meter,
+        decider: Callable[[str, dict[str, Any]], dict[str, Any]] | None = None,
+    ) -> None:
         self.client = client
         self.meter = meter
+        # who answers the approvals of a turn: S1's researcher unless a bench brings its own
+        self.decider = decider or person.decide
 
     async def get(self, path: str, **params: Any) -> Any:
         return await _data(await self.client.get(f"{PREFIX}{path}", params=params))
@@ -181,7 +188,7 @@ class Platform:
                     if status == "paused":  # the budget paused it: approving goes on
                         self.meter.extra["continues"] = self.meter.extra.get("continues", 0) + 1
                     turn.wait()
-                    decisions = [person.decide(dataset, request) for request in waiting]
+                    decisions = [self.decider(dataset, request) for request in waiting]
                     waiting = []
                     await self.decide(session, decisions)
                     turn.resume()

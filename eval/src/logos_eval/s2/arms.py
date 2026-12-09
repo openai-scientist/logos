@@ -41,8 +41,15 @@ def question_checks(case: Doc) -> Doc:
     return run(case)
 
 
+def logos(case: Doc) -> Doc:
+    from logos_eval.s2.platform import logos as run  # needs a running platform and its models
+
+    return run(case)
+
+
 #: system -> (what it runs, the model it uses)
 SYSTEMS: dict[str, tuple[Callable[[Doc], Doc | None], str]] = {
     "sheet": (sheet, "none (the workbook's row, no model)"),
     "question_checks": (question_checks, "none (the platform's checks, no agent turn)"),
+    "logos": (logos, "the platform's agent and critic (models in each row's run)"),
 }

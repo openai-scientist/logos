@@ -13,6 +13,12 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+#: the four forms a hypothesis takes, as the spec names them
+FORMS = frozenset({"effect", "performance", "structure", "equivalence"})
+#: question families that take no hypothesis (the spec: a hypothesis is optional)
+NO_HYPOTHESES = frozenset({"describe", "monitor", "measure", "explore", "structure"})
+#: question families whose answer another explanation can stand behind
+THREATENED = frozenset({"compare", "associate", "effect"})
 #: roles whose columns are what a question explains, not what explains it
 ANSWER_ROLES = frozenset({"target", "outcome", "y", "measure"})
 
@@ -57,6 +63,8 @@ def _refutable(doc: Doc, _t: Doc) -> bool:
     if doc.get("outcome") == "stopped":
         return True
     hs = _hypotheses(doc)
+    if not hs and _question(doc).get("family") in NO_HYPOTHESES:
+        return True  # nothing to refute: a describe or explore question states no hypothesis
     return bool(hs) and all(h.get("refuted_if") and (not h.get("prediction") or h.get("zone"))
                             for h in hs)  # fmt: skip
 
@@ -72,6 +80,25 @@ def _time_unverified(doc: Doc, _t: Doc) -> bool:
 def _kept_checked(doc: Doc) -> int:
     cards = (doc.get("evidence") or {}).get("cards") or []
     return sum(1 for c in cards if c.get("included") and c.get("quote_checked"))
+
+
+def _considered(doc: Doc, kind: str) -> list[Doc]:
+    return [c for c in doc.get("considered") or [] if c.get("kind") == kind]
+
+
+def _forms(doc: Doc, _t: Doc) -> bool:
+    """Every hypothesis handed on, and every one considered that names its form, takes one of
+    the four forms (a stopped stage hands none on, but still shows what it considered)."""
+    named = [c["form"] for c in _considered(doc, "hypothesis") if c.get("form")]
+    return all(f in FORMS for f in [h.get("form") for h in _hypotheses(doc)] + named)
+
+
+def _rivals_named(doc: Doc, _t: Doc) -> bool:
+    q = _question(doc)
+    if doc.get("outcome") == "stopped" or q.get("family") not in THREATENED:
+        return True
+    named = q.get("threats") or q.get("rivals")
+    return bool(named) or any(h.get("rival") for h in _hypotheses(doc))
 
 
 #: check of the key -> does the handoff hold it (True means the item's claim is true of it)
@@ -93,6 +120,9 @@ CHECKS: dict[str, Callable[[Doc, Doc], bool]] = {
         bool(_hypotheses(d)) and all(h.get("confirm_on") != "the same rows" for h in _hypotheses(d))
     ),
     "unit_named": lambda d, _t: bool(str(_question(d).get("unit", "")).strip()),
+    "forms": _forms,
+    "questions_min": lambda d, t: len(_considered(d, "question")) >= t["min"],
+    "rivals_named": _rivals_named,
 }
 
 
