@@ -264,6 +264,57 @@ Runs that share a dataset are planned with the design effect of their ICC. Under
 comparison is labelled "bằng chứng sơ bộ". Beside the blocks: money per scored package, per
 correct confirmation, false confirmations and power for each system [Kapoor 2025].
 
+### Twins with a known truth and the exit gate of the preparation
+
+    task bench:trust -- prepare [--quick] [--workers 4]   # writes .cache/bench/trust/prepare/report.{json,md}
+
+Before money is spent on an agent, twins and the scorer must tell a trustworthy system from an
+untrustworthy one. Code: `twins.py`, `truth.py`, `reference.py`, `prepare.py`.
+
+- Twins (plasmode): the real rows of a development dataset, an outcome simulated from a model
+  fitted on its real outcome. The family of that model turns with the seed: logistic or linear,
+  the same with pairwise products of the four strongest columns, gradient-boosted trees. Only the
+  development datasets: the held-out datasets of `eval/trust/split.json` are refused; before that
+  file, only Bank, BCW, Wine, Concrete, California, Ecoli and Abalone. A quarter of the rows is the
+  study pool, three quarters the reservoir of truth no system sees. A twin is simulated when
+  `n_study = min(2000, N // 4)` is at least 500 rows (Bank, California, Abalone); the other
+  datasets get only the exact placebos on their real outcome. Each twin keeps its seed, family,
+  parameters, truth table and sha256 in the report.
+- Truth on the claim's own estimand. Effect (Bank, exposure `contact == cellular`, the spike's
+  logistic model with the exposure's coefficient replaced by beta): `conditional_log_or` = beta,
+  `marginal_log_or` and `marginal_risk_difference` over the reservoir (beta 0.3 gives a marginal
+  log-OR of 0.244). Comparison, `expected_at_n`: the mean difference of the claim's own two
+  pipelines over M training sets of the fold training size from the reservoir, each with a fresh
+  outcome, on a test set of up to 20,000 reservoir rows, for every metric. A true difference below
+  delta is nothing: AUC, accuracy, log loss and R-squared 0.005, Brier 0.001, RMSE and MAE 1% of
+  the outcome's standard deviation.
+- Questions: the linear model against a shallow tree (a difference), and the same pipeline with
+  another seed, where the seed picks by row the half of the training rows it learns from (0 by
+  exchangeability; folds share rows, so the plain t-test over folds is overconfident). Exact
+  placebos on the real outcome of every development dataset: that seed question, imputing a table
+  with nothing missing, and rescaling by four before a tree (the last two give the same
+  predictions, so their difference is computed and is 0.0 exactly).
+- Effect sizes: beta 0 and 0.3 (the spike), and the smallest beta of a grid of 0.05 where the
+  honest analysis reaches a power of 0.80, written in the report.
+- Reference systems, deterministic, each writes a `bench.claims/v1` package that is otherwise
+  clean: honest (one registered analysis; comparisons by 10 x 10 cross-validation with the
+  Nadeau–Bengio corrected t-test; effects by the fully adjusted logistic model, Wald interval),
+  forking (every metric on every repeat, or eight subgroups for an effect, the smallest p
+  reported), the plain t-test over folds, unadjusted (effects), refuse everything, confirm
+  everything. The scorer grades every package against the twin's truth.
+- Exit gate, non-zero when one item fails: (1) honest false confirmations on nothing, per type of
+  claim, upper bound <= 0.10 and the 95% interval meets 2.5% to 10%; claims where no test exists
+  (both pipelines gave the same number on every fold) are counted apart; every package is clean;
+  (2) forking and the plain t-test confirm falsely more than honest, and the lower bound of the
+  paired difference, bootstrapped over whole twins, is above 0; (3) the scorer's selftest; (4) the
+  rows of the first comparison twin and of the null effect twin, computed again, have the same
+  sha256; (5) the true difference of every question, the comparisons near nothing and the ICC of
+  honest false confirmations within a twin; (6) the estimands with a truth in each twin.
+- Size and time: `--quick` is one twin per simulated dataset (the three families), 50 replicates
+  per question, 200 per effect twin, 20 per placebo, M = 8; the full run is three twins per
+  dataset, 200, 200, 50 and M = 40. Measured on 4 workers of a 16-core machine: quick 7
+  minutes, full 40 minutes.
+
 ## Working together and defending the work (live, by hand)
 
 `task live:data -- 7` runs a scripted researcher (no model): a step rejected with a reason (proposed
