@@ -221,40 +221,33 @@ dialog (kept only to ask follow-ups) are never returned. `POST /ask` stays as it
 
 ## Project Explore (Data Formulator over the project's library)
 
-Data Formulator moves out of the data Workspace into a page of the project, built as in Data
-Formulator itself: an analysis **session** holds the loaded data (one to five dataset versions, or
-none yet) and has **many threads**; a thread is a line of question steps over the session's data,
-outside every workflow. All routes are under `/api/v1/projects/{project_id}/explore`. Reading
-(sources, sessions, threads) needs a member who may preview datasets (a Reviewer is refused with
-403 `DATASET_ACCESS_DENIED` while the project hides data from reviewers); creating, renaming,
-deleting and asking need the role that may contribute (Project Manager or Researcher) and CSRF. The
-workspace routes `/data/ask` and `/data/threads` still work, but the frontend should stop using
-them.
+Data Formulator moves out of the data Workspace into a page of the project. An analysis **session**
+holds the loaded data (one to five dataset versions, or none yet) and its questions directly: there
+is no thread. Each question is a step; a step with a `parent_step_id` follows up on that step's
+answer, and several steps may share a parent, so the steps of a session form a tree. All routes
+are under `/api/v1/projects/{project_id}/explore`. Reading (sources, sessions) needs a member who
+may preview datasets (a Reviewer is refused with 403 `DATASET_ACCESS_DENIED` while the project
+hides data from reviewers); creating, renaming, deleting and asking need the role that may
+contribute (Project Manager or Researcher) and CSRF. The workspace routes `/data/ask` and
+`/data/threads` still work, but the frontend should stop using them. All `.../explore/threads`
+routes are gone.
 
 | Route | Answer |
 |---|---|
 | `GET /sources` | `[Source]`: every platform-stored dataset version, latest first within a dataset |
 | `GET /sessions` | `[Session]`, the most recently active first |
 | `POST /sessions` `{title?: string<=200, dataset_version_ids?: [uuid] (0..5, distinct)}` | `Session` (201); may start empty; title defaults to `Session N` |
-| `GET /sessions/{session_id}` | `{session: Session, threads: [Thread]}` (newest thread first) |
-| `PATCH /sessions/{session_id}` `{title?, dataset_version_ids?}` | `Session`; changing the data keeps the threads, and their steps keep the tables they read |
-| `DELETE /sessions/{session_id}` | 204; its threads and steps go with it |
-| `POST /sessions/{session_id}/threads` `{title?}` | `Thread` (201); title defaults to `Thread N` |
-| `GET /threads?session_id=` | `[Thread]` of that session (without it, every thread of the project) |
-| `GET /threads/{thread_id}` | `{thread: Thread, steps: [Step]}`, steps oldest first |
-| `PATCH /threads/{thread_id}` `{title}` | `Thread` |
-| `DELETE /threads/{thread_id}` | 204; its steps go with it |
-| `POST /threads/{thread_id}/ask` `{question: 1..4000, parent_step_id?: uuid}` | `Step` (201); reads the **session's** data as it is now |
-
-`POST /threads` (a thread with its own versions) is gone: create a session, then a thread in it.
+| `GET /sessions/{session_id}` | `{session: Session, steps: [Step]}`, steps oldest first; build the tree from `parent_step_id` |
+| `PATCH /sessions/{session_id}` `{title?, dataset_version_ids?}` | `Session`; changing the data keeps the steps, and each keeps the tables it read |
+| `DELETE /sessions/{session_id}` | 204; its steps go with it |
+| `POST /sessions/{session_id}/ask` `{question: 1..4000, parent_step_id?: uuid}` | `Step` (201); reads the session's data as it is now |
 
 `Session` = `{id, title, created_at, created_by, last_activity_at, dataset_version_ids: [uuid],
-thread_count, step_count}` (`last_activity_at`: the latest of the session, its threads and steps).
-`Thread` = `{id, session_id, title, created_at, created_by, step_count, last_step_at | null,
-dataset_version_ids}`; the last field is the session's data, kept for one release.
+step_count}` (`last_activity_at`: the later of the session and its last step).
 An ask in a session with no data is 409 `SESSION_HAS_NO_DATA`: load versions with the session's
-PATCH first. Threads that existed before sessions were each moved into a session of their own, with
-the thread's title and data.
+PATCH first. A `parent_step_id` that is not a step of this session is 404 `NOT_FOUND`; one that is
+an error step is 409 `PARENT_NOT_ANSWERED`. Threads that existed before this change were each
+turned into a session (title and data kept) with their steps.
 
 `Source` = `{dataset_id, dataset_name, version_id, version_label, rows, columns (count),
 source_kind (raw|intake|published), readable (bool), reason | null, sealed_in: [{workspace_id,
@@ -263,7 +256,7 @@ or `PARENT_UNREADABLE` (an intake whose raw file, or a published version whose f
 Versions kept on a runner (not on the platform) are not listed. An upload gives a raw version and
 its intake: both are sources.
 
-`Step` = the Workspace step (`id, thread_id, parent_step_id | null, question, status (ok|error),
+`Step` = the Workspace step (`id, session_id, parent_step_id | null, question, status (ok|error),
 message | null, code | null, rows (<=200), rows_hidden, row_count | null, columns, chart | null,
 refined_goal | null, explanation | null, part, rows_read, with_outcome, label, df_version | null,
 created_at, created_by`) plus `tables: [{dataset_version_id, name, part, rows_read, with_outcome}]`,
@@ -285,7 +278,7 @@ What a question may read (the seal is never weakened):
 - a version sealed in several Workspaces: 409 `SEALED_IN_SEVERAL`, the message names the
   Workspaces. Nothing is read. Tell the user to explore inside one of them or pick another version.
 
-Errors: 404 `NOT_FOUND` (session, thread, step or version not in this project), 403, 409 `SESSION_HAS_NO_DATA`,
+Errors: 404 `NOT_FOUND` (session, step or version not in this project), 403, 409 `SESSION_HAS_NO_DATA`,
 `DATASET_FILE_MISSING` / `PARENT_UNREADABLE` / `SEALED_IN_SEVERAL` / `PARENT_NOT_ANSWERED`, 422
 (more than five or repeated versions; a version not stored on the platform: 422
 `PLATFORM_STORAGE_REQUIRED`), 503 `FORMULATOR_OFF`.

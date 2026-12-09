@@ -1,5 +1,5 @@
 """The project exploration migrations match their models, are reversible, and move each existing
-thread into a session of its own."""
+thread into a session of its own and its steps into that session."""
 
 import importlib.util
 import json
@@ -11,11 +11,7 @@ import sqlalchemy as sa
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
 
-from management.explore.models import (
-    ProjectExploreSession,
-    ProjectExploreStep,
-    ProjectExploreThread,
-)
+from management.explore.models import ProjectExploreSession, ProjectExploreStep
 
 VERSIONS = Path(__file__).parents[3] / "alembic/versions"
 
@@ -39,63 +35,111 @@ def _compare(conn, tables):
         }, table.name
 
 
+def _run(conn, step):
+    with Operations.context(MigrationContext.configure(conn)):
+        step()
+
+
 def test_project_explore_migrations_match_the_models_and_backfill():
     first = _load("20261209_0116_project_explore")
     second = _load("20261209_0117_explore_sessions")
-    assert first.down_revision == "20261209_0115" and second.down_revision == first.revision
-    tables = (
-        ProjectExploreSession.__table__,
-        ProjectExploreThread.__table__,
-        ProjectExploreStep.__table__,
-    )
+    third = _load("20261209_0118_explore_no_threads")
+    assert second.down_revision == first.revision and third.down_revision == second.revision
+    tables = (ProjectExploreSession.__table__, ProjectExploreStep.__table__)
     engine = sa.create_engine("sqlite://")
-    project, user = uuid4(), uuid4()
+    project, user, now = uuid4(), uuid4(), datetime.now(UTC)
     versions = [str(uuid4()), str(uuid4())]
+    threads = sa.table(
+        "project_explore_threads",
+        sa.column("id", sa.Uuid()),
+        sa.column("project_id", sa.Uuid()),
+        sa.column("title", sa.String()),
+        sa.column("dataset_version_ids", sa.JSON()),
+        sa.column("created_by", sa.Uuid()),
+        sa.column("created_at", sa.DateTime(timezone=True)),
+    )
+    old_steps = sa.table(
+        "project_explore_steps",
+        sa.column("id", sa.Uuid()),
+        sa.column("thread_id", sa.Uuid()),
+        sa.column("parent_step_id", sa.Uuid()),
+        sa.column("question", sa.String()),
+        sa.column("status", sa.String()),
+        sa.column("part", sa.String()),
+        sa.column("rows_read", sa.Integer()),
+        sa.column("with_outcome", sa.Boolean()),
+        sa.column("tables", sa.JSON()),
+        sa.column("created_by", sa.Uuid()),
+        sa.column("created_at", sa.DateTime(timezone=True)),
+    )
+    ids = [uuid4(), uuid4()]
+    step_ids = [uuid4(), uuid4(), uuid4()]
     with engine.begin() as conn:
         conn.execute(sa.text("CREATE TABLE projects (id CHAR(32) PRIMARY KEY)"))
-        with Operations.context(MigrationContext.configure(conn)):
-            first.upgrade()
-        old = sa.table(
-            "project_explore_threads",
-            sa.column("id", sa.Uuid()),
-            sa.column("project_id", sa.Uuid()),
-            sa.column("title", sa.String()),
-            sa.column("dataset_version_ids", sa.JSON()),
-            sa.column("created_by", sa.Uuid()),
-            sa.column("created_at", sa.DateTime(timezone=True)),
-        )
-        ids = [uuid4(), uuid4()]
+        _run(conn, first.upgrade)
         for thread_id, title, held in zip(
             ids, ("One", "Two"), (versions, versions[:1]), strict=True
         ):
             conn.execute(
-                sa.insert(old).values(
+                sa.insert(threads).values(
                     id=thread_id,
                     project_id=project,
                     title=title,
                     dataset_version_ids=held,
                     created_by=user,
-                    created_at=datetime.now(UTC),
+                    created_at=now,
                 )
             )
-        with Operations.context(MigrationContext.configure(conn)):
-            second.upgrade()
+        _run(conn, second.upgrade)
+        # a root and its follow-up in thread One, one step in thread Two
+        for step_id, thread_id, parent in (
+            (step_ids[0], ids[0], None),
+            (step_ids[1], ids[0], step_ids[0]),
+            (step_ids[2], ids[1], None),
+        ):
+            conn.execute(
+                sa.insert(old_steps).values(
+                    id=step_id,
+                    thread_id=thread_id,
+                    parent_step_id=parent,
+                    question="q",
+                    status="ok",
+                    part="all",
+                    rows_read=1,
+                    with_outcome=False,
+                    tables=[],
+                    created_by=user,
+                    created_at=now,
+                )
+            )
+        _run(conn, third.upgrade)
         _compare(conn, tables)
+        assert "project_explore_threads" not in sa.inspect(conn).get_table_names()
         rows = conn.execute(
             sa.text(
-                "SELECT t.title, s.title, s.dataset_version_ids, t.session_id, s.id "
-                "FROM project_explore_threads t JOIN project_explore_sessions s "
-                "ON s.id = t.session_id ORDER BY t.title"
+                "SELECT st.id, st.parent_step_id, s.title, s.dataset_version_ids "
+                "FROM project_explore_steps st JOIN project_explore_sessions s "
+                "ON s.id = st.session_id ORDER BY st.question, s.title"
             )
         ).all()
-        assert [(r[0], r[1]) for r in rows] == [("One", "One"), ("Two", "Two")]
-        assert [json.loads(r[2]) for r in rows] == [versions, versions[:1]]
-        assert len({r[3] for r in rows}) == 2
-        with Operations.context(MigrationContext.configure(conn)):
-            second.downgrade()
-        names = set(sa.inspect(conn).get_table_names())
-        assert "project_explore_sessions" not in names
-        assert "session_id" not in {c["name"] for c in sa.inspect(conn).get_columns(old.name)}
-        with Operations.context(MigrationContext.configure(conn)):
-            first.downgrade()
+        by_title = {}
+        for _step, _parent, title, held in rows:
+            by_title.setdefault(title, []).append(json.loads(held))
+        assert {k: len(v) for k, v in by_title.items()} == {"One": 2, "Two": 1}
+        assert by_title["One"][0] == versions and by_title["Two"][0] == versions[:1]
+        assert len([r for r in rows if r[1] is not None]) == 1  # parent links stay
+        _run(conn, third.downgrade)
+        columns = {c["name"] for c in sa.inspect(conn).get_columns("project_explore_steps")}
+        assert "thread_id" in columns and "session_id" not in columns
+        made = conn.execute(
+            sa.text(
+                "SELECT t.title, count(*) FROM project_explore_steps st "
+                "JOIN project_explore_threads t ON t.id = st.thread_id GROUP BY t.id "
+                "ORDER BY t.title"
+            )
+        ).all()
+        assert [tuple(r) for r in made] == [("One", 2), ("Two", 1)]
+        _run(conn, second.downgrade)
+        assert "project_explore_sessions" not in sa.inspect(conn).get_table_names()
+        _run(conn, first.downgrade)
         assert not {t.name for t in tables} & set(sa.inspect(conn).get_table_names())

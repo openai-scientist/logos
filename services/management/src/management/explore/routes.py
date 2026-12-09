@@ -1,5 +1,5 @@
 """The routes of Project Explore (see ``service``): the dataset versions of the library that can be
-explored, and the threads of questions asked of one to five of them with Data Formulator. The
+explored, and the sessions that hold them and the questions asked of them with Data Formulator. The
 model's key and Data Formulator's dialog never leave. A person outside the project gets the same
 refusal as on the other routes of the project."""
 
@@ -34,15 +34,7 @@ class SessionUpdate(BaseModel):
     dataset_version_ids: list[UUID] | None = Field(default=None, max_length=service.MAX_VERSIONS)
 
 
-class ThreadCreate(BaseModel):
-    title: str | None = Field(default=None, max_length=200)
-
-
-class ThreadUpdate(BaseModel):
-    title: str | None = Field(default=None, min_length=1, max_length=200)
-
-
-class ThreadAsk(BaseModel):
+class SessionAsk(BaseModel):
     question: str = Field(min_length=1, max_length=4000)
     parent_step_id: UUID | None = None
 
@@ -111,7 +103,7 @@ async def read_session(
     return ok(
         {
             "session": (await service.session_items(db, [session]))[0],
-            "threads": await service.threads(db, project_id, session.id),
+            "steps": [service.step_item(s) for s in await service.steps(db, session.id)],
         }
     )
 
@@ -124,7 +116,7 @@ async def update_session(
     principal: Principal = Depends(require_active_csrf),
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[dict[str, Any]]:
-    """Rename a session or change its data; threads stay, and their steps keep the tables they
+    """Rename a session or change its data; its steps keep the tables they
     read."""
     await _writer(db, principal, project_id)
     session = await service.session_of(db, project_id, session_id)
@@ -147,7 +139,7 @@ async def delete_session(
     principal: Principal = Depends(require_active_csrf),
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> Response:
-    """Remove the session with its threads and steps."""
+    """Remove the session with its steps."""
     await _writer(db, principal, project_id)
     session = await service.session_of(db, project_id, session_id)
     await service.delete_session(db, session)
@@ -156,110 +148,26 @@ async def delete_session(
 
 
 @router.post(
-    "/sessions/{session_id}/threads",
-    status_code=201,
-    response_model=ApiResponse[dict[str, Any]],
+    "/sessions/{session_id}/ask", status_code=201, response_model=ApiResponse[dict[str, Any]]
 )
-async def create_thread(
+async def ask_in_session(
     project_id: UUID,
     session_id: UUID,
-    body: ThreadCreate,
-    principal: Principal = Depends(require_active_csrf),
-    db: AsyncSession = Depends(get_db, scope="function"),
-) -> ApiResponse[dict[str, Any]]:
-    """A new thread in the session; its title defaults to ``Thread N``."""
-    await _writer(db, principal, project_id)
-    session = await service.session_of(db, project_id, session_id)
-    thread = await service.create(db, session, body.title, principal.user.id)
-    await db.commit()
-    return ok(await service.item_of(db, thread))
-
-
-@router.get("/threads", response_model=ApiResponse[list[dict[str, Any]]])
-async def list_threads(
-    project_id: UUID,
-    session_id: UUID | None = None,
-    principal: Principal = Depends(require_active_principal),
-    db: AsyncSession = Depends(get_db, scope="function"),
-) -> ApiResponse[list[dict[str, Any]]]:
-    """The threads of the project, or of one session with ``session_id``."""
-    await _reader(db, principal, project_id)
-    return ok(await service.threads(db, project_id, session_id))
-
-
-@router.get("/threads/{thread_id}", response_model=ApiResponse[dict[str, Any]])
-async def read_thread(
-    project_id: UUID,
-    thread_id: UUID,
-    principal: Principal = Depends(require_active_principal),
-    db: AsyncSession = Depends(get_db, scope="function"),
-) -> ApiResponse[dict[str, Any]]:
-    await _reader(db, principal, project_id)
-    thread = await service.thread_of(db, project_id, thread_id)
-    return ok(
-        {
-            "thread": await service.item_of(db, thread),
-            "steps": [service.step_item(s) for s in await service.steps(db, thread.id)],
-        }
-    )
-
-
-@router.patch("/threads/{thread_id}", response_model=ApiResponse[dict[str, Any]])
-async def update_thread(
-    project_id: UUID,
-    thread_id: UUID,
-    body: ThreadUpdate,
-    principal: Principal = Depends(require_active_csrf),
-    db: AsyncSession = Depends(get_db, scope="function"),
-) -> ApiResponse[dict[str, Any]]:
-    """Rename a thread; the data its questions read is the session's."""
-    await _writer(db, principal, project_id)
-    thread = await service.thread_of(db, project_id, thread_id)
-    if body.title is not None:
-        title = body.title.strip()
-        if not title:
-            raise APIError(422, "VALIDATION_ERROR", "A title is required")
-        thread.title = title
-    await db.commit()
-    return ok(await service.item_of(db, thread))
-
-
-@router.delete("/threads/{thread_id}", status_code=204)
-async def delete_thread(
-    project_id: UUID,
-    thread_id: UUID,
-    principal: Principal = Depends(require_active_csrf),
-    db: AsyncSession = Depends(get_db, scope="function"),
-) -> Response:
-    await _writer(db, principal, project_id)
-    thread = await service.thread_of(db, project_id, thread_id)
-    await service.delete_thread(db, thread)
-    await db.commit()
-    return Response(status_code=204)
-
-
-@router.post(
-    "/threads/{thread_id}/ask", status_code=201, response_model=ApiResponse[dict[str, Any]]
-)
-async def ask_in_thread(
-    project_id: UUID,
-    thread_id: UUID,
-    body: ThreadAsk,
+    body: SessionAsk,
     request: Request,
     principal: Principal = Depends(require_active_csrf),
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[dict[str, Any]]:
-    """Ask Data Formulator about the thread's versions; with ``parent_step_id`` the question
+    """Ask Data Formulator about the session's data; with ``parent_step_id`` the question
     follows up on that step's answer. Each version is read under the seal's rules (a Look in the
     Workspace that sealed it). A failed or timed-out call is a stored step with status "error".
     404 NOT_FOUND, 409 DATASET_FILE_MISSING, PARENT_UNREADABLE, SEALED_IN_SEVERAL,
     PARENT_NOT_ANSWERED; 503 FORMULATOR_OFF."""
     await _writer(db, principal, project_id)
-    thread = await service.thread_of(db, project_id, thread_id)
+    session = await service.session_of(db, project_id, session_id)
     parent = None
     if body.parent_step_id is not None:
-        parent = await service.parent_of(db, thread, body.parent_step_id)
-    session = await service.session_of(db, project_id, thread.session_id)
+        parent = await service.parent_of(db, session, body.parent_step_id)
     if not session.dataset_version_ids:
         raise APIError(
             409, "SESSION_HAS_NO_DATA", "Load a dataset version into this session before asking."
@@ -284,7 +192,7 @@ async def ask_in_thread(
         name=names[0],
     )
     tables = service.tables_of(versions, names, reads)
-    step = service.keep(thread, answer, body.question, parent, tables, principal.user.id)
+    step = service.keep(session, answer, body.question, parent, tables, principal.user.id)
     db.add(step)
     await db.commit()
     return ok(service.step_item(step))
