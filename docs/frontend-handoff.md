@@ -153,6 +153,43 @@ The Evidence Registry (`GET /workspaces/{w}/data/evidence?type=&verification=&st
 "Xem bằng chứng": each entry has `claim`, `type`, `source`, `method`, `version`,
 `verification`, `limitation`, `stale`, `values` and `warnings`; `counts` covers every entry.
 
+## Explore Workspace (new routes)
+
+A Workspace of kind `explore` (`POST /workspaces` `{kind: "explore", name}`) asks questions of a
+version a data Workspace published. Pin that version's `data.handoff` object as an input
+(`POST /workspaces/{w}/inputs`), then ask. All under `/api/v1/projects/{project_id}`.
+
+| Route | Returns |
+|---|---|
+| `POST /workspaces/{w}/explore/cells` `{question, input_id?, parent_cell_id?}` | The new cell. `parent_cell_id` asks a follow-up of that cell. |
+| `GET /workspaces/{w}/explore/cells` | Every cell, newest first. |
+| `GET /workspaces/{w}/explore/cells/{cell_id}` | One cell. |
+
+Refusals: 409 `EXPLORE_NO_INPUT` (nothing pinned), 422 `EXPLORE_INPUT_REQUIRED` (several inputs:
+send `input_id`), 409 `EXPLORE_SEALED_VERSION` (the version has a sealed part), 409
+`WRONG_WORKSPACE_KIND`, 503 `EXPLORER_OFF` or `EXPLORE_SANDBOX_OFF`. A failure after the question
+reached the explorer is a cell with `status: "error"`, answered with 200.
+
+A cell holds:
+
+- `status` (`ok` or `error`), `question`, `parent_cell_id`, `input_id`, `dataset_version_id`,
+  `language`, `created_at`.
+- `result`: `columns`, `rows` (at most 500) and `rows_total`. Every number was computed by the
+  Platform's own re-run of the code, never by the model.
+- `code`, `output_variable`: the code that ran.
+- `effects`: what the code did to the data. `effects[]` items have `kind` (`rows_dropped` or
+  `cells_blanked`), `line`, `code`, counts, `marks` (values only the dropped rows hold) and
+  `sample` (dropped rows the researcher may open). Also `grain`, `support` (`agrees`: the `n` the
+  code wrote matches the rows counted again) and `limits`.
+- `reading`: `summary` `{key, params, text}`, `flags` and `flag_notes[]` `{key, params, text}`,
+  `small` (small groups), `x`, `y`, `n_column`.
+- `chart` (Vega-Lite) and `chart_problems` (empty when the chart keeps the honesty rules).
+- `model_saw`, `usage` (model calls and tokens of this question), `dialog`.
+- On error: `error_key`, `error_params`, `error_text`.
+
+Every `text` is in the project's language (`general.language`, English by default); keys and
+params are the same in every language. `shown_language` names the language of the texts.
+
 ## Frontend defects, not fixed here
 
 - It never calls the research package, report or export routes.
@@ -169,3 +206,4 @@ The Evidence Registry (`GET /workspaces/{w}/data/evidence?type=&verification=&st
 | 1. Handoff defects | written | no | no |
 | 2. Stage reports | written | no | no |
 | 3. Workspaces, Runs and links | written | no | no |
+| 4. Explore Workspace | written | no | no |
