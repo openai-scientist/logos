@@ -75,6 +75,30 @@ def resource_item(resource):
     }
 
 
+def synchronize_relations(descriptor, resources):
+    """Write lookup roles as Table Schema foreign keys on the primary table."""
+    entries = {entry["name"]: entry for entry in descriptor["resources"]}
+    primary = next(resource for resource in resources if resource.role == "primary")
+    schema = dict(entries[primary.name].get("schema") or {})
+    names = {resource.name for resource in resources}
+    foreign_keys = [
+        foreign_key
+        for foreign_key in schema.get("foreignKeys", [])
+        if foreign_key.get("reference", {}).get("resource") not in names
+    ]
+    foreign_keys.extend(
+        {"fields": resource.key, "reference": {"resource": resource.name, "fields": resource.key}}
+        for resource in resources
+        if resource.role == "lookup" and resource.key
+    )
+    if foreign_keys:
+        schema["foreignKeys"] = foreign_keys
+    else:
+        schema.pop("foreignKeys", None)
+    primary.schema_ = schema
+    entries[primary.name]["schema"] = schema
+
+
 async def resource_bytes(store, resource):
     try:
         content = b"".join([chunk async for chunk in store.open(resource.storage_key)])
@@ -483,6 +507,7 @@ async def upload_package(
         )
         for item, r in zip(files, resources, strict=True)
     ]
+    synchronize_relations(descriptor, resources)
     canonical = json.dumps(
         descriptor, sort_keys=True, ensure_ascii=False, separators=(",", ":")
     ).encode()

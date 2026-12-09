@@ -97,6 +97,21 @@ async def test_upload_package_files_and_described_zip(harness):
             ("primary", None),
             ("lookup", "id"),
         ]
+        assert declared[0]["schema"]["foreignKeys"][0]["reference"]["resource"] == "lookup"
+        relations["resources"][0]["schema"] = {"fields": []}
+        relations["resources"][0]["logos:role"] = "primary"
+        relations["resources"][1].update({"logos:role": "lookup", "logos:key": "id"})
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w") as archive:
+            archive.writestr("datapackage.json", json.dumps(relations))
+            archive.writestr("main.csv", "id,x\n1,2\n")
+            archive.writestr("lookup.csv", "id,y\n1,3\n")
+        response = await client.post(
+            url, files={"files": ("roles.zip", buffer.getvalue())}, headers=headers
+        )
+        assert response.status_code == 201, response.text
+        primary_schema = response.json()["data"]["descriptor"]["resources"][0]["schema"]
+        assert primary_schema["foreignKeys"][0]["reference"]["resource"] == "lookup"
 
         buffer = io.BytesIO()
         with zipfile.ZipFile(buffer, "w") as archive:

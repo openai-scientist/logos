@@ -61,6 +61,7 @@ from management.datasets.package import (
     package_resources,
     resource_bytes,
     resource_item,
+    synchronize_relations,
     upload_package,
     workbook_rows,
 )
@@ -1254,26 +1255,8 @@ async def patch_dataset_package(
         entry["logos:role"] = resource.role
         entry["logos:key"] = resource.key
     primary = next(resource for resource in resources if resource.role == "primary")
-    primary_entry = entries[primary.name]
-    primary_schema = dict(primary_entry.get("schema") or {})
-    lookup_names = {resource.name for resource in resources}
-    foreign_keys = [
-        foreign_key
-        for foreign_key in primary_schema.get("foreignKeys", [])
-        if foreign_key.get("reference", {}).get("resource") not in lookup_names
-    ]
-    foreign_keys.extend(
-        {"fields": resource.key, "reference": {"resource": resource.name, "fields": resource.key}}
-        for resource in resources
-        if resource.role == "lookup" and resource.key
-    )
-    if foreign_keys:
-        primary_schema["foreignKeys"] = foreign_keys
-    else:
-        primary_schema.pop("foreignKeys", None)
-    primary.schema_ = primary_schema
-    primary_entry["schema"] = primary_schema
     descriptor["resources"] = [entries[resource.name] for resource in resources]
+    synchronize_relations(descriptor, resources)
     key, digest, size = await descriptor_write(
         store, f"projects/{project_id}/datasets/{dataset_id}/{version_id}", descriptor
     )
