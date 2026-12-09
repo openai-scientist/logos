@@ -284,7 +284,8 @@ async def datasets_of(
     db: AsyncSession, workspace: Workspace, inputs: list[dict]
 ) -> list[dict[str, Any]]:
     """The dataset versions ``workspace`` reads now: for a data Workspace, the version it was
-    opened from (``primary``) with the recipe revision it stands at; for any Workspace, the
+    opened from (``primary``) with the recipe revision it stands at, and the files its line
+    stacks or joins (``stack``, ``lookup``); for any Workspace, the
     version each pinned object names (``linked``: a data handoff names the version it hands
     on)."""
     found: list[dict[str, Any]] = []
@@ -300,6 +301,13 @@ async def datasets_of(
             )  # fmt: skip
             if entry is not None:
                 found.append(entry)
+            for spec in revision.inputs:
+                other = await describe_version(
+                    db, spec["version_id"], spec["role"],
+                    **({"key": spec["key"]} if spec.get("key") else {}),
+                )  # fmt: skip
+                if other is not None:
+                    found.append(other)
     for pin in inputs:
         made = await creation(db, workspace.project_id, pin["object_id"], pin["version"])
         named = ((made.payload or {}).get("data") or {}).get("dataset_version_id") if made else None
@@ -666,3 +674,63 @@ async def project_history(db: AsyncSession, project_id: UUID) -> list[dict[str, 
                                              "name": None if w is None else w.name}}
             )  # fmt: skip
     return sorted(items, key=lambda i: i["started_at"], reverse=True)
+
+
+#: The modules of the platform, each a kind of Workspace, in the order the work goes through them.
+MODULES = ("data", "question", "design", "execution")
+
+
+def summary(item: dict[str, Any]) -> dict[str, Any]:
+    """A Run as a list shows it: what it read and what it made, without its environment and
+    metrics (``detail`` has them)."""
+    outputs = item.get("outputs") or {}
+    return {
+        **{
+            k: item.get(k)
+            for k in (
+                "id",
+                "number",
+                "title",
+                "status",
+                "trigger",
+                "started_at",
+                "finished_at",
+                "reason",
+            )
+        },  # fmt: skip
+        "reads": [
+            {k: d.get(k) for k in ("dataset_name", "kind", "number", "role", "version_id")}
+            for d in item.get("datasets") or []
+        ],
+        "made": [
+            {k: d.get(k) for k in ("dataset_name", "kind", "number", "version_id")}
+            for d in outputs.get("published_datasets") or []
+        ],
+        "objects_made": len(outputs.get("objects") or []),
+        "until": (item.get("plan") or {}).get("until"),
+    }
+
+
+async def modules(db: AsyncSession, project_id: UUID) -> list[dict[str, Any]]:
+    """The project by module: each module with its Workspaces (research lines), each with how
+    many Runs it has, its open Run and its latest Runs (``summary``, the latest first)."""
+    history = await project_history(db, project_id)
+    by_workspace: dict[str, list[dict[str, Any]]] = {}
+    for item in history:
+        by_workspace.setdefault(item["workspace"]["id"], []).append(item)
+    workspaces = await db.scalars(
+        select(Workspace).where(Workspace.project_id == project_id).order_by(Workspace.name)
+    )
+    lines: dict[str, list[dict[str, Any]]] = {kind: [] for kind in MODULES}
+    for w in workspaces:
+        own = by_workspace.get(str(w.id), [])
+        open_run = next((r for r in own if r["status"] == "running"), None)
+        lines.setdefault(w.kind, []).append(
+            {
+                "workspace": {"id": str(w.id), "kind": w.kind, "name": w.name},
+                "runs": len(own),
+                "open_run": None if open_run is None else summary(open_run),
+                "latest": [summary(r) for r in own[:5]],
+            }
+        )
+    return [{"kind": kind, "lines": found} for kind, found in lines.items()]

@@ -249,6 +249,7 @@ async def request_link(
         db, source.project_id, "link_requested", actor_user_id=actor_user_id,
         roles=[ProjectRole.MANAGER], exclude_user_id=actor_user_id,
         note=f"{source.name} Run #{run.number:03d} → {target.name}",
+        workspace_id=source.id, subject_id=row.object_id,
     )  # fmt: skip
     return row
 
@@ -364,6 +365,7 @@ async def decide(
         only_user_id=UUID(data["requested_by"]), exclude_user_id=actor_user_id,
         note=f"{STATUS_TEXT[status]}" + (f": {data['decision']['reason']}"
                                          if data["decision"]["reason"] else ""),
+        workspace_id=source.id, subject_id=link_id,
     )  # fmt: skip
     return made
 
@@ -416,6 +418,7 @@ async def revise(
         db, study_id, "link_requested", actor_user_id=actor_user_id,
         roles=[ProjectRole.MANAGER], exclude_user_id=actor_user_id,
         note=f"{source.name} Run #{run.number:03d} → {target.name} (lần {data['submission']})",
+        workspace_id=source.id, subject_id=link_id,
     )  # fmt: skip
     return made
 
@@ -528,6 +531,6 @@ async def respond(
     await notify_project_members(
         db, study_id, "link_answered", actor_user_id=actor_user_id,
         roles=[ProjectRole.MANAGER], exclude_user_id=actor_user_id,
-        note=STATUS_TEXT[status],
+        note=STATUS_TEXT[status], workspace_id=source.id, subject_id=link_id,
     )  # fmt: skip
     return made

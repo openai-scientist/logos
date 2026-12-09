@@ -43,7 +43,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.datasets.models import DatasetVersion as PlatformVersion
 from management.workspace import objects
-from management.workspace.data.tables import ParentUnreadable, cached_parent
+from management.workspace.data.tables import ParentUnreadable, workspace_table
 from management.workspace.models import StudyRecord, Workspace
 from management.workspace.objects import OFFICIAL
 from management.workspace.record import append_record
@@ -235,7 +235,9 @@ async def _tail(db: AsyncSession, workspace_id: UUID) -> tuple[int, int]:
     return int(row[0] or 0), int(row[1] or 0)
 
 
-async def _raws(db: AsyncSession, app_state, lines: list[str], raws: dict[str, bytes]) -> None:
+async def _raws(
+    db: AsyncSession, app_state, workspace_id: UUID, lines: list[str], raws: dict[str, bytes]
+) -> None:
     """The raw bytes of the data versions ``lines`` name, added to ``raws``; a parent's table
     comes from the cache by hash, so a call does not build the Intake again from its raw
     file."""
@@ -251,7 +253,9 @@ async def _raws(db: AsyncSession, app_state, lines: list[str], raws: dict[str, b
         if platform is not None and platform.kind != "raw":
             # an intake or a published version: its table, read as the checks read it
             try:
-                raws[item["raw_sha256"]] = await cached_parent(app_state, db, platform)
+                raws[item["raw_sha256"]] = await workspace_table(
+                    app_state, db, workspace_id, platform
+                )
             except ParentUnreadable:
                 continue
         elif platform is not None and platform.storage_key:
@@ -280,7 +284,7 @@ async def load(db: AsyncSession, app_state, workspace: Workspace) -> WorkspaceRe
         )
         if held.seq <= seq and held.rows + len(later) == rows:
             lines = _core_lines(later)
-            await _raws(db, app_state, lines, held.record.raws)
+            await _raws(db, app_state, workspace.id, lines, held.record.raws)
             held.record.extend(lines)
             held.seq, held.rows = seq, rows
             projections.applied += len(lines)
@@ -290,7 +294,7 @@ async def load(db: AsyncSession, app_state, workspace: Workspace) -> WorkspaceRe
         found = await db.scalars(_data_rows(workspace.id).order_by(StudyRecord.seq.asc()))
         lines = _core_lines(found)
         raws: dict[str, bytes] = {}
-        await _raws(db, app_state, lines, raws)
+        await _raws(db, app_state, workspace.id, lines, raws)
         held = projections.held[workspace.id] = Projection(WorkspaceRecord(lines, raws), seq, rows)
         projections.built += 1
     held.record.begin()

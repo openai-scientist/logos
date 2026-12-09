@@ -12,7 +12,10 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
+import pandas as pd
+
 from logos_dataset.cards import measured
+from logos_dataset.combine import Part, combine
 from logos_dataset.intake import build_intake
 from logos_dataset.rebuild import table_bytes, table_from_bytes
 from logos_dataset.steps import apply_step
@@ -55,6 +58,23 @@ class Stage:
 
 
 @dataclass
+class FilePart:
+    """A file a research line's table is made of besides the primary one (``combine``): its
+    role (``stack`` or ``lookup``), the label its rows carry, its ``key`` for a lookup, and the
+    file that gives it back: an intake is built again from its raw file (``kind`` intake), a
+    published version is its stored table, checked against ``output_sha256``."""
+
+    role: str
+    label: str
+    key: str | None
+    file_name: str
+    stored_name: str
+    file_sha256: str
+    kind: str
+    output_sha256: str | None
+
+
+@dataclass
 class Study:
     title: str
     origin: Origin
@@ -66,6 +86,10 @@ class Study:
     folds: list[dict[str, Any]] = field(default_factory=list)
     #: Every column declared an outcome, ``outcome`` first: no step sees one.
     outcomes: list[str] = field(default_factory=list)
+    #: The other files of the line, combined with the primary table before the last stage.
+    parts: list[FilePart] = field(default_factory=list)
+    #: The label of the primary table's rows when files are stacked.
+    line_label: str = ""
 
     def hidden(self) -> list[str]:
         """The columns the steps are kept from: ``outcomes``, else the one ``outcome``."""
@@ -78,13 +102,30 @@ def recipe_entry(step: dict[str, Any]) -> dict[str, Any]:
     return {k: step[k] for k in ("kind", "step_class", "columns", "params")}
 
 
-def replay(data: bytes, study: Study, *, min_cell: int) -> None:
-    """Build the stages again from the raw bytes and put each step's measured effect on it."""
+def part_table(part: FilePart, data: bytes) -> pd.DataFrame:
+    """A part's table from its file, as the Platform read it."""
+    if part.kind == "intake":
+        return table_from_bytes(build_intake(data, part.stored_name, header=True).table_bytes())
+    return table_from_bytes(data)
+
+
+def replay(
+    data: bytes, study: Study, *, min_cell: int, parts: list[pd.DataFrame] | None = None
+) -> None:
+    """Build the stages again from the raw bytes and put each step's measured effect on it.
+    ``parts``: the tables of ``study.parts``, in their order, combined with the table before
+    the last stage (the revision's), as the line's table was."""
     # the Platform's Intake reads the first row as the header: built again the same way
     intake = build_intake(data, study.origin.stored_name, header=True)
     frame = table_from_bytes(intake.table_bytes())
     hidden = study.hidden()
-    for stage in study.stages:
+    for position, stage in enumerate(study.stages):
+        if study.parts and position == len(study.stages) - 1:
+            frame, _ = combine(
+                frame, study.line_label,
+                [Part(p.role, p.label, t, key=p.key) for p, t in zip(study.parts, parts or [],
+                                                                     strict=True)],
+            )  # fmt: skip
         for step in stage.steps:
             after = apply_step(frame, recipe_entry(step), hidden)
             step["impact"] = measured(frame, after, step["columns"], hidden, min_cell)
@@ -226,6 +267,47 @@ def _origin_text(study: Study) -> str:
     return "\n".join(lines)
 
 
+def _part_cells(study: Study) -> list[tuple[str, str]]:
+    """The cells that read the line's other files and combine them with the table, the way the
+    Platform did (``logos_dataset.combine``)."""
+    listed = [
+        f"- `{p.file_name}`: {p.role} ({p.label}"
+        + (f", joined by `{p.key}`" if p.key else "")
+        + f"), sha256 `{p.file_sha256}`"
+        for p in study.parts
+    ]
+    code = [
+        "from logos_dataset.combine import Part, combine",
+        "from logos_dataset.notebook import FilePart, part_table",
+        "",
+        "parts = []",
+    ]
+    for p in study.parts:
+        code += [
+            f"data = Path({p.file_name!r}).read_bytes()",
+            f"assert hashlib.sha256(data).hexdigest() == {p.file_sha256!r}, "
+            f"'not the same file: {p.file_name}'",
+            f"part = FilePart({p.role!r}, {p.label!r}, {p.key!r}, {p.file_name!r}, "
+            f"{p.stored_name!r}, {p.file_sha256!r}, {p.kind!r}, {p.output_sha256!r})",
+            "table = part_table(part, data)",
+        ]
+        if p.kind == "published":
+            code.append(f"assert frame_sha256(table) == {p.output_sha256!r}, {p.label!r}")
+        code.append(f"parts.append(Part({p.role!r}, {p.label!r}, table, key={p.key!r}))")
+    code.append(f"df, combined = combine(df, {study.line_label!r}, parts)")
+    code.append("print(combined)")
+    return [
+        (
+            "markdown",
+            "## The other files of this line\n\nThe table this revision cleans is made of "
+            "several files: put each beside this notebook. Stacked files add rows (the column "
+            "`source_file` names each row's file); lookups add columns by their key.\n\n"
+            + "\n".join(listed),
+        ),
+        ("code", "\n".join(code)),
+    ]
+
+
 def _step_text(number: int, stage: Stage, step: dict[str, Any]) -> str:
     lines = [
         f"### Step {number}: {step['kind']} on {', '.join(step['columns'])} ({stage.label})",
@@ -271,6 +353,8 @@ def _cells(study: Study) -> list[tuple[str, str]]:
     ]
     number = 0
     for position, stage in enumerate(study.stages):
+        if study.parts and position == len(study.stages) - 1:
+            cells += _part_cells(study)
         for step in stage.steps:
             number += 1
             cells.append(("markdown", _step_text(number, stage, step)))

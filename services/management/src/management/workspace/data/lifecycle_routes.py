@@ -106,6 +106,12 @@ class RevisionItem(BaseModel):
     output_sha256: str | None = Field(
         description="Hash of the revision's table; null until it could be computed."
     )
+    inputs: list[dict[str, Any]] = Field(
+        default_factory=list,
+        description="The other files the research line's table is made of, fixed when it "
+        "opened: each `{version_id, dataset_id, role, label, output_sha256}`, `key` for a "
+        "`lookup`. Empty for a line of one file.",
+    )
 
 
 class OpenedWorkspace(BaseModel):
@@ -210,6 +216,7 @@ def _revision_item(revision: lifecycle.Revision, outcomes: list[str]) -> Revisio
         outcomes=outcomes,
         steps=[StepItem(**step) for step in revision.steps],
         output_sha256=revision.output_sha256,
+        inputs=revision.inputs,
     )
 
 
@@ -265,11 +272,13 @@ async def open_version(
     version_id: UUID,
     purpose: str,
     outcome: str | None,
+    inputs: list[dict[str, Any]] | None = None,
 ) -> tuple[lifecycle.Revision, list[str], list[dict]]:
     """Open ``workspace`` on a version of its project: revision 1 of its ``recipe`` object, with
     its outcomes and the warnings the version carries. Refused for a raw file (409
     ``VERSION_NOT_OPENABLE``) and for a Workspace already opened (409
-    ``WORKSPACE_ALREADY_OPENED``). Commits ``db``'s reads before writing."""
+    ``WORKSPACE_ALREADY_OPENED``). ``inputs``: the other files of the research line, kept by
+    every revision (``lifecycle.Revision.inputs``). Commits ``db``'s reads before writing."""
     version = await _project_version(db, workspace.project_id, version_id)
     if version.kind not in lifecycle.OPENABLE:
         raise APIError(
@@ -281,7 +290,7 @@ async def open_version(
         raise APIError(409, "WORKSPACE_ALREADY_OPENED", "This Workspace is already open")
     warnings = lifecycle.warnings_for(version, await lifecycle.replacement(db, version))
     outcomes = await lifecycle.outcomes(db, workspace.id, version.id, outcome)
-    output = await lifecycle.revision_output(app_state, db, version.id, [], outcomes)
+    output = await lifecycle.revision_output(app_state, db, version.id, [], outcomes, inputs)
     await db.commit()
     async with study_writes(app_state, workspace.id) as writes:
         held = await writes.get(Workspace, workspace.id)
@@ -296,6 +305,7 @@ async def open_version(
             outcome=outcome,
             steps=[],
             output_sha256=output,
+            inputs=list(inputs or []),
         )
         made = await lifecycle.commit_revision(
             writes,
@@ -417,7 +427,7 @@ async def undo_step(
         request, db, principal, project_id, workspace_id, number,
         lambda r: removed.extend(service.undo(r, step_id)),
     )  # fmt: skip
-    async with study_writes(request.app.state) as writes:
+    async with study_writes(request.app.state, workspace_id) as writes:
         await append_record(
             writes,
             workspace_id,
@@ -525,7 +535,7 @@ async def _assessed(
     revision = await _revision(db, workspace, number)
     assessment = await lifecycle.assess(
         db,
-        request.app.state.file_store,
+        request.app.state,
         workspace,
         revision,
         rebuild=rebuild,

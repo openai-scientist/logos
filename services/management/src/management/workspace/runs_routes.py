@@ -5,10 +5,12 @@ project; starting and finishing need a member who contributes."""
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Any, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, Request
+from logos_dataset.combine import CombineRefused
 from logos_dataset.handoff import PHASES
 from pydantic import BaseModel, Field
 from sqlalchemy import select
@@ -18,12 +20,13 @@ from management.access.service import ensure_writable_project, require_project_a
 from management.core.errors import APIError
 from management.core.responses import ApiResponse, ok
 from management.core.sessions import Principal, require_active_csrf, require_active_principal
-from management.datasets.models import Dataset
+from management.datasets.models import Dataset, DatasetVersion
 from management.db.session import get_db
 from management.workspace import runs
 from management.workspace.data import lifecycle
 from management.workspace.data.lifecycle_routes import open_version
 from management.workspace.data.routes import submit_checks
+from management.workspace.data.tables import ParentUnreadable, label_of, measure_line
 from management.workspace.models import AgentSession, StudyRecord, Workspace
 from management.workspace.record import study_writes
 from management.workspace.turns import ensure_turn_allowed, make_runtime, set_running, turns_of
@@ -37,8 +40,14 @@ PHASE_KEYS = tuple(key for key, _ in PHASES)
 
 class RunInput(BaseModel):
     dataset_version_id: UUID = Field(description="An `intake` or `published` version.")
-    role: Literal["primary"] = Field(
-        default="primary", description="`primary`: the table the research line studies."
+    role: Literal["primary", "stack", "lookup"] = Field(
+        default="primary",
+        description="`primary`: the table the research line studies. `stack`: a file with the "
+        "same columns, its rows added under it (a `source_file` column names each row's file). "
+        "`lookup`: a table joined to it by `key`, its columns added to every row.",
+    )
+    key: str | None = Field(
+        default=None, max_length=200, description="For a `lookup`: the column both tables share."
     )
 
 
@@ -53,8 +62,9 @@ class RunStart(BaseModel):
     )
     inputs: list[RunInput] = Field(
         default_factory=list, max_length=20,
-        description="The dataset versions it works on. Opens a Workspace not yet opened on the "
-        "`primary` one; an opened Workspace takes only the version it was opened on.",
+        description="The dataset versions it works on: one `primary`, and the files stacked "
+        "under it or joined to it. They open a Workspace not yet opened, and are then fixed: a "
+        "later Run names the same ones or none.",
     )  # fmt: skip
     aim: Literal["explore", "predict_or_test", "describe", "prepare_for_others"] | None = Field(
         default=None, description="How the data will be used; needed to open the Workspace."
@@ -119,59 +129,43 @@ async def start_run(
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[dict[str, Any]]:
     """Refused (409 ``RUN_OPEN``) while another Run of the Workspace is open. For a data
-    Workspace, in this order: the Run opens naming the chosen versions; the Workspace opens on
-    the `primary` one if it was not opened; the check suite is queued if it never ran; with
-    ``until``, the agent starts a turn on the phases up to it (it reads the work of each phase
-    the code lists and asks the researcher on cards). If a step fails after the Run opened, the
-    Run ends `failed` with the reason. ``work`` in the answer: what was started."""
+    Workspace, in this order: the files are checked and their combination measured (422
+    ``INPUTS_DO_NOT_COMBINE`` with the rule it breaks, before anything opens); the Run opens
+    naming the chosen versions; the Workspace opens on them if it was not opened; the check
+    suite is queued if it never ran; with ``until``, the agent starts a turn on the phases up
+    to it (it reads the work of each phase the code lists and asks the researcher on cards). If
+    a step fails after the Run opened, the Run ends `failed` with the reason. ``work`` in the
+    answer: what was started."""
     app_state = request.app.state
     await _contributes(db, principal, project_id)
     workspace = await _workspace(db, project_id, workspace_id)
-    primary = _primary(workspace, body)
-    opened = await lifecycle.opening(db, workspace)
-    if primary is not None and opened is not None:
-        if primary.dataset_version_id != opened.opened_from_version_id:
-            raise APIError(
-                409, "INPUT_NOT_IN_WORKSPACE",
-                "This research line studies the version it was opened on; other data is another "
-                "Workspace",
-            )  # fmt: skip
-    if opened is None and primary is not None and body.aim is None:
-        raise APIError(422, "AIM_REQUIRED", "Say how the data will be used to open the Workspace")
-    if opened is None and primary is None and body.until:
-        raise APIError(422, "INPUT_REQUIRED", "Choose the data the Workspace opens on")
+    chosen = await _resolve(app_state, db, project_id, workspace, body)
     if body.until:
         await ensure_turn_allowed(app_state, db, project_id)
-    chosen = None
-    if primary is not None and opened is None:
-        described = await runs.describe_version(db, primary.dataset_version_id, primary.role)
-        if described is None or not await _in_project(db, project_id, described):
-            raise APIError(404, "NOT_FOUND", "Dataset version was not found")
-        if described["kind"] not in lifecycle.OPENABLE:
-            raise APIError(409, "VERSION_NOT_OPENABLE", "Open an intake or a published version")
-        chosen = [described]
     plan = {k: v for k, v in (("until", body.until), ("aim", body.aim),
-                              ("outcome", body.outcome), ("mode", body.mode)) if v}  # fmt: skip
+                              ("outcome", body.outcome), ("mode", body.mode),
+                              ("combination", chosen.report)) if v}  # fmt: skip
     await db.commit()
     async with study_writes(app_state, workspace_id) as writes:
         held = await _workspace(writes, project_id, workspace_id)
         made = await runs.start_run(
             writes, app_state, held, actor_user_id=principal.user.id, title=body.title,
-            purpose=body.purpose, datasets=chosen, plan=plan or None,
+            purpose=body.purpose, datasets=chosen.described if chosen.opened is None else None,
+            plan=plan or None,
         )  # fmt: skip
     work: dict[str, Any] = {"opened": False, "checks_job_id": None, "session_id": None,
                             "turn_id": None}  # fmt: skip
     session = None
     try:
-        if workspace.kind == "data" and (primary is not None or body.until):
-            if opened is None:
+        if workspace.kind == "data" and (chosen.primary is not None or body.until):
+            if chosen.opened is None:
                 revision, _, _ = await open_version(
-                    app_state, db, principal, workspace, primary.dataset_version_id, body.aim,
-                    body.outcome,
+                    app_state, db, principal, workspace, chosen.primary.dataset_version_id,
+                    body.aim, body.outcome, chosen.specs,
                 )  # fmt: skip
                 work["opened"] = True
             else:
-                revision = opened
+                revision = chosen.opened
             if not await _checked(db, workspace.id):
                 work["checks_job_id"] = await submit_checks(
                     app_state, db, principal, workspace, revision.opened_from_version_id
@@ -189,6 +183,118 @@ async def start_run(
         await _fail(app_state, workspace.id, made.id, session, principal, error)
         raise
     return ok({**made.item(), "work": work}, "Run started")
+
+
+@router.post(
+    "/{project_id}/workspaces/{workspace_id}/runs/preview",
+    response_model=ApiResponse[dict[str, Any]],
+    summary="What starting a Run with these files would do, written nowhere",
+)
+async def preview_run(
+    project_id: UUID,
+    workspace_id: UUID,
+    body: RunStart,
+    request: Request,
+    principal: Principal = Depends(require_active_csrf),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[dict[str, Any]]:
+    """The same checks as starting it, and the measure of the combination: the rows each
+    stacked file adds, the rows each lookup finds and misses, the columns it brings and the
+    columns of the table the line would study. The researcher reads it before starting."""
+    await _contributes(db, principal, project_id)
+    workspace = await _workspace(db, project_id, workspace_id)
+    chosen = await _resolve(request.app.state, db, project_id, workspace, body)
+    return ok(
+        {
+            "datasets": chosen.described,
+            "combination": chosen.report,
+            "opens_workspace": chosen.opened is None and chosen.primary is not None,
+            "queues_checks": workspace.kind == "data"
+            and (chosen.primary is not None or bool(body.until))
+            and not await _checked(db, workspace.id),
+            "starts_agent": bool(body.until),
+        }
+    )
+
+
+@dataclass
+class Chosen:
+    """The files of a Run, checked: the primary one, the latest revision of a Workspace already
+    opened, each version described, the specs its revision keeps and the measured
+    combination."""
+
+    primary: RunInput | None
+    opened: lifecycle.Revision | None
+    described: list[dict[str, Any]]
+    specs: list[dict[str, Any]]
+    report: dict[str, Any] | None
+
+
+async def _resolve(
+    app_state, db: AsyncSession, project_id: UUID, workspace: Workspace, body: RunStart
+) -> Chosen:
+    primary = _primary(workspace, body)
+    others = [i for i in body.inputs if i.role != "primary"]
+    ids = [i.dataset_version_id for i in body.inputs]
+    if len(set(ids)) != len(ids):
+        raise APIError(422, "INPUT_TWICE", "Each dataset version is chosen once")
+    if any(i.role == "lookup" and not (i.key or "").strip() for i in others):
+        raise APIError(422, "KEY_REQUIRED", "A lookup names the column both tables share")
+    opened = await lifecycle.latest_revision(db, workspace) if workspace.kind == "data" else None
+    if opened is None and primary is not None and body.aim is None:
+        raise APIError(422, "AIM_REQUIRED", "Say how the data will be used to open the Workspace")
+    if opened is None and primary is None and body.until:
+        raise APIError(422, "INPUT_REQUIRED", "Choose the data the Workspace opens on")
+    if opened is not None and primary is not None:
+        if primary.dataset_version_id != opened.opened_from_version_id:
+            raise APIError(
+                409, "INPUT_NOT_IN_WORKSPACE",
+                "This research line studies the version it was opened on; other data is another "
+                "Workspace",
+            )  # fmt: skip
+        declared = sorted((s["version_id"], s["role"], s.get("key")) for s in opened.inputs)
+        asked = sorted((str(i.dataset_version_id), i.role, i.key) for i in others)
+        if others and asked != declared:
+            raise APIError(
+                409, "INPUTS_FIXED",
+                "The files of a research line are fixed when it opens: the checks, the seal and "
+                "the steps read the table they make. Other files are another Workspace",
+            )  # fmt: skip
+    if opened is not None or primary is None:
+        return Chosen(primary, opened, [], [], None)
+    described, specs, versions = [], [], {}
+    for chosen in [primary, *others]:
+        entry = await runs.describe_version(
+            db, chosen.dataset_version_id, chosen.role,
+            **({"key": chosen.key.strip()} if chosen.key else {}),
+        )  # fmt: skip
+        if entry is None or not await _in_project(db, project_id, entry):
+            raise APIError(404, "NOT_FOUND", "Dataset version was not found")
+        if entry["kind"] not in lifecycle.OPENABLE:
+            raise APIError(409, "VERSION_NOT_OPENABLE", "Choose an intake or a published version")
+        version = await db.get(DatasetVersion, chosen.dataset_version_id)
+        versions[chosen.dataset_version_id] = version
+        described.append(entry)
+        if chosen.role != "primary":
+            spec = {
+                "version_id": entry["version_id"],
+                "dataset_id": entry["dataset_id"],
+                "role": chosen.role,
+                "label": label_of(await db.get(Dataset, version.dataset_id), version),
+                "output_sha256": entry["output_sha256"],
+            }
+            if chosen.key:
+                spec["key"] = chosen.key.strip()
+            specs.append(spec)
+    report = None
+    if specs:
+        try:
+            report = await measure_line(app_state, db, versions[primary.dataset_version_id], specs)
+        except CombineRefused as error:
+            raise APIError(422, "INPUTS_DO_NOT_COMBINE", str(error), reason=error.reason) from error
+        except ParentUnreadable as error:
+            raise APIError(409, "PARENT_UNREADABLE", str(error), reason=error.code) from error
+    return Chosen(primary, None, described, specs, report)
 
 
 def _primary(workspace: Workspace, body: RunStart) -> RunInput | None:
@@ -336,8 +442,31 @@ async def read_run(
 )
 async def project_history(
     project_id: UUID,
+    brief: bool = Query(
+        default=False, description="Each Run as `summary`: what it read and made, no metrics."
+    ),
     principal: Principal = Depends(require_active_principal),
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[list[dict[str, Any]]]:
     await require_project_access(db, principal, project_id)
-    return ok(await runs.project_history(db, project_id))
+    found = await runs.project_history(db, project_id)
+    if brief:
+        found = [{**runs.summary(i), "workspace": i["workspace"]} for i in found]
+    return ok(found)
+
+
+@router.get(
+    "/{project_id}/modules",
+    response_model=ApiResponse[list[dict[str, Any]]],
+    summary="The project by module: each module's Workspaces with their Runs",
+)
+async def project_modules(
+    project_id: UUID,
+    principal: Principal = Depends(require_active_principal),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[list[dict[str, Any]]]:
+    """Every module (`data`, `question`, `design`, `execution`, in that order), each with its
+    Workspaces (research lines): how many Runs, the open one, the five latest as summaries
+    (`reads` → `made`)."""
+    await require_project_access(db, principal, project_id)
+    return ok(await runs.modules(db, project_id))

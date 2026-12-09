@@ -98,7 +98,7 @@ async def test_a_workspace_keeps_its_runs_one_after_another_and_never_rewrites_o
         history = (await client.get(f"{s.base[: -len('/workspaces')]}/history")).json()["data"]
         assert [(h["number"], h["workspace"]["name"]) for h in history][:2] == [
             (2, ws["name"]), (1, ws["name"])]  # fmt: skip
-        page = (await client.get(f"{_runs_base(s, ws)}/{first['id']}", params={"limit": 2}))
+        page = await client.get(f"{_runs_base(s, ws)}/{first['id']}", params={"limit": 2})
         detail = page.json()["data"]
         assert len(detail["records"]) == 2 and detail["next_after"] == detail["records"][-1]["seq"]
         assert all(first["seq"]["from"] < r["seq"] < ended["seq"]["to"]
@@ -354,9 +354,7 @@ async def test_a_later_run_hands_on_its_own_version_and_an_approval_overtaken_is
         assert nxt["lineage"]["bound_by_links"] == [second["id"]]
 
 
-async def test_a_run_that_cannot_open_leaves_no_session_stuck(
-    harness: Harness, monkeypatch
-):
+async def test_a_run_that_cannot_open_leaves_no_session_stuck(harness: Harness, monkeypatch):
     from management.workspace import runs as runs_module
 
     async with harness.client() as client:
@@ -448,3 +446,47 @@ async def test_a_publication_with_no_run_open_has_its_own_run_and_can_be_linked_
         detail = (await client.get(f"{_runs_base(s, ws)}/{held['id']}")).json()["data"]
         (newer,) = [o for o in detail["outputs"]["objects"] if o["kind"] == "data.handoff"]
         assert (newer["id"], newer["version"]) == (handoff["id"], 2)
+
+
+async def test_the_project_by_module_the_brief_history_and_each_ones_link_inbox(
+    harness: Harness,
+):
+    async with harness.client() as client:
+        s, ws, question, run = await _published_run(harness, client)
+        projects = s.base[: -len("/workspaces")]
+        by_module = (await client.get(f"{projects}/modules")).json()["data"]
+        assert [m["kind"] for m in by_module] == ["data", "question", "design", "execution"]
+        (line,) = by_module[0]["lines"]
+        assert (line["workspace"]["id"], line["runs"], line["open_run"]) == (ws["id"], 1, None)
+        (latest,) = line["latest"]
+        assert latest["reads"][0]["role"] == "primary"
+        assert latest["made"][0]["kind"] == "published" and latest["objects_made"] >= 1
+        assert by_module[1]["lines"][0]["runs"] == 0
+        brief = (await client.get(f"{projects}/history", params={"brief": True})).json()["data"]
+        assert "environment" not in brief[0] and brief[0]["workspace"]["id"] == ws["id"]
+        async with AsyncClient(transport=client._transport, base_url=ORIGIN) as ana:
+            signed = await login(harness, ana, uid="ana", email="ana@example.com")
+            ana_headers = mutation_headers(signed["csrf_token"])
+            await add_member(client, s.session, s.project["id"], "ana@example.com", "researcher")
+            asked = await _post(
+                ana, f"{projects}/links",
+                {"source_workspace_id": ws["id"], "target_workspace_id": question["id"],
+                 "run_id": run["id"], "message": "Dùng dữ liệu"}, ana_headers,
+            )  # fmt: skip
+            link = asked.json()["data"]
+            # the manager's notice opens the request: its Workspace and the link's id
+            notices = (await client.get("/api/v1/notifications")).json()["data"]
+            (told,) = [n for n in notices if n["kind"] == "link_requested"]
+            assert (told["workspace_id"], told["subject_id"]) == (ws["id"], link["id"])
+            inbox = f"{projects}/links"
+            assert [x["id"] for x in (await client.get(inbox, params={"for_me": "decide"})).json()[
+                "data"]] == [link["id"]]  # fmt: skip
+            assert (await ana.get(inbox, params={"for_me": "decide"})).json()["data"] == []
+            await _post(client, f"{inbox}/{link['id']}/decision",
+                        {"version": 1, "decision": "approve"}, s.headers)  # fmt: skip
+            waiting = (await ana.get(inbox, params={"for_me": "answer"})).json()["data"]
+            assert [x["id"] for x in waiting] == [link["id"]]
+            assert (await client.get(inbox, params={"for_me": "answer"})).json()["data"] == []
+            (decided,) = [n for n in (await ana.get("/api/v1/notifications")).json()["data"]
+                          if n["kind"] == "link_decided"]  # fmt: skip
+            assert decided["subject_id"] == link["id"]

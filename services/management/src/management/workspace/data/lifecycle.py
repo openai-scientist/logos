@@ -71,22 +71,21 @@ from management.infra.file_store import FileStore
 from management.workspace import objects
 from management.workspace.data.store import CORE, KIND_PREFIX, SOURCE_PREFIX, Actor, parse
 from management.workspace.data.tables import (
+    RECIPE,
     ParentUnreadable,
     cache_of,
-    cached_parent,
-    parent_table,
+    line_table,
 )
 from management.workspace.models import StudyRecord, Workspace
 from management.workspace.record import append_record
 
 logger = logging.getLogger("management.workspace.data")
 
-RECIPE = "recipe"
 PUBLISHED = "dataset.published"
 #: The object a published version hands on: its research contract, committed in the Workspace's
 #: Study Record so another Workspace (a question Workspace) can pin it once a link is approved
-#: and accepted. One per Workspace, a new version at each publication. The Workspace states
-#: facts; the Workspace that pins it decides what they mean.
+#: and accepted. One per dataset of the Workspace, a new version at each publication. The
+#: Workspace states facts; the Workspace that pins it decides what they mean.
 HANDOFF = "data.handoff"
 STALE = "input.stale"
 WITHDRAWN = "input.withdrawn"
@@ -116,6 +115,10 @@ class Revision:
     outcome: str | None
     steps: list[dict[str, Any]]
     output_sha256: str | None
+    #: The other files of the research line, declared when it opened and kept by every
+    #: revision: each ``{version_id, dataset_id, role, label, output_sha256}`` and, for a
+    #: lookup, its ``key`` (``tables.line_table``). Empty for a line of one file.
+    inputs: list[dict[str, Any]] = field(default_factory=list)
 
     def data(self) -> dict[str, Any]:
         return {
@@ -124,6 +127,7 @@ class Revision:
             "outcome": self.outcome,
             "steps": self.steps,
             "output_sha256": self.output_sha256,
+            "inputs": self.inputs,
         }
 
 
@@ -138,6 +142,7 @@ def _revision(row: StudyRecord) -> Revision:
         outcome=data.get("outcome"),
         steps=list(data["steps"]),
         output_sha256=data.get("output_sha256"),
+        inputs=list(data.get("inputs") or []),
     )
 
 
@@ -354,13 +359,14 @@ async def revision_output(
     opened_from: UUID,
     steps: list[dict[str, Any]],
     outcomes: list[str],
+    inputs: list[dict[str, Any]] | None = None,
 ) -> str | None:
-    """The ``output_sha256`` of a revision's table (the parent's plus its steps, every outcome
-    hidden from them: ``outcomes_of``), kept in the cache by that hash; None when the parent
-    cannot be read now (it is computed on publishing)."""
+    """The ``output_sha256`` of a revision's table (the line's table, ``tables.line_table``,
+    plus its steps, every outcome hidden from them: ``outcomes_of``), kept in the cache by that
+    hash; None when the parent cannot be read now (it is computed on publishing)."""
     parent = await db.get(DatasetVersion, opened_from)
     try:
-        table = await cached_parent(app_state, db, parent)
+        table = await line_table(app_state, db, parent, inputs or [])
     except ParentUnreadable:
         return None
     child, made = await run_in_threadpool(build_from_table, table, recipe_of(steps), outcomes)
@@ -583,7 +589,7 @@ def _rebuild_in_sandbox(run_code: CodeRunner | None, table: bytes, recipe, hidde
 
 async def assess(
     db: AsyncSession,
-    store: FileStore,
+    app_state,
     workspace: Workspace,
     revision: Revision,
     *,
@@ -616,7 +622,7 @@ async def assess(
     table: bytes | None = None
     child: pd.DataFrame | None = None
     try:
-        table = await parent_table(db, store, parent)
+        table = await line_table(app_state, db, parent, revision.inputs, fresh=True)
     except ParentUnreadable as error:
         errors.append({"code": error.code, "message": str(error)})
     if table is not None:
@@ -781,6 +787,8 @@ async def publish(
                 "workspace_id": str(workspace.id),
                 "revision": revision.number,
                 "recipe_object_id": revision.object_id,
+                # the other files the line's table was made of (``tables.line_table``)
+                **({"inputs": revision.inputs} if revision.inputs else {}),
                 **({"research_contract": contract} if contract else {}),
             },
             recipe_sha256=recipe_sha256(recipe),

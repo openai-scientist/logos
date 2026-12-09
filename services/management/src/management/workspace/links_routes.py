@@ -7,7 +7,7 @@ from __future__ import annotations
 from typing import Any, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, Query, Request
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -128,11 +128,23 @@ async def request_link(
 async def list_links(
     project_id: UUID,
     status: str | None = None,
+    for_me: Literal["decide", "answer"] | None = Query(
+        default=None,
+        description="`decide`: the requests a Project Manager has to decide (submitted). "
+        "`answer`: my approved requests waiting for me to accept or decline.",
+    ),
     principal: Principal = Depends(require_active_principal),
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[list[dict[str, Any]]]:
     await require_project_access(db, principal, project_id)
     found = await links.links_of(db, project_id)
+    if for_me == "decide":
+        found = [x for x in found if x["status"] == "submitted"]
+        if not await _manages(db, principal, project_id):
+            found = []
+    elif for_me == "answer":
+        me = str(principal.user.id)
+        found = [x for x in found if x["status"] == "approved" and x.get("requested_by") == me]
     return ok([x for x in found if status is None or x["status"] == status])
 
 
