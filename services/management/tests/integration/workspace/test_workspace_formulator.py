@@ -40,6 +40,8 @@ def _explorer(harness: Harness, sent: list[dict], reply=None) -> None:
     harness.app.state.settings.explorer_url = "http://explorer.test"
 
     def app(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/explain":
+            return httpx.Response(503)
         body = json.loads(request.content)
         sent.append(body)
         return httpx.Response(200, json=reply or ANSWER)

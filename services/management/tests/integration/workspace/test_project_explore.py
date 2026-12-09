@@ -92,6 +92,88 @@ async def _session(client, s, versions=(), title=None):
     return made.json()["data"]
 
 
+async def test_detailed_explanation_background_and_rewrite(harness):
+    from management.explore import explanations
+
+    gate = asyncio.Event()
+    requests = []
+    fail = False
+    detail = {
+        "language": "en",
+        "result": "result",
+        "method": [],
+        "why": "why",
+        "meaning": "meaning",
+        "caveats": [],
+    }
+    harness.app.state.settings.explorer_url = "http://explorer.test"
+
+    async def explorer(request):
+        nonlocal fail
+        if request.url.path == "/explore":
+            return httpx.Response(200, json=REPLY)
+        requests.append(json.loads(request.content))
+        await gate.wait()
+        return httpx.Response(500 if fail else 200, json={"explanation_detail": detail})
+
+    harness.app.state.explorer_transport = httpx.MockTransport(explorer)
+    async with harness.client() as client:
+        s = await study(harness, client)
+        version = await _upload(client, s)
+        session = await _session(client, s, [version])
+        answer = (await _ask(client, s, session)).json()["data"]
+        assert answer["explanation_status"] == "pending"
+        path = _url(s, f"/sessions/{session['id']}/steps/{answer['id']}")
+        conflict = await client.post(path + "/explain", headers=s.headers)
+        assert (
+            conflict.status_code == 409
+            and conflict.json()["error"]["code"] == "EXPLANATION_RUNNING"
+        )
+        task = explanations.running[UUID(answer["id"])]
+        gate.set()
+        await task
+        ready = (await client.get(path)).json()["data"]
+        assert ready["explanation_status"] == "ready" and ready["explanation_detail"] == detail
+        assert requests[0]["facts"]["rows_read"] == 1200
+        assert requests[0]["rows"] == answer["rows"]
+        fail = True
+        rewritten = await client.post(path + "/explain", headers=s.headers)
+        assert (
+            rewritten.status_code == 202
+            and rewritten.json()["data"]["explanation_status"] == "pending"
+        )
+        await explanations.running[UUID(answer["id"])]
+        failed = (await client.get(path)).json()["data"]
+        assert failed["explanation_status"] == "failed" and failed["rows"] == answer["rows"]
+
+
+def test_explanation_facts_use_only_saved_result_and_table_metadata():
+    from types import SimpleNamespace
+
+    from management.explore.explanations import payload
+
+    step = SimpleNamespace(
+        question="Why?",
+        code="x",
+        refined_goal={},
+        rows=[{"x": 2}],
+        row_count=1,
+        columns=["x"],
+        rows_read=8,
+        part="exploration",
+        tables=[{"name": "data", "rows_read": 8, "hidden_columns": ["outcome"]}],
+    )
+    model = SimpleNamespace(base_url="http://gateway", api_key="secret", model="model")
+    request = payload(step, model)
+    assert request["facts"] == {
+        "rows_read": 8,
+        "part": "exploration",
+        "hidden_columns": ["outcome"],
+        "tables": [{"name": "data", "rows": 8}],
+    }
+    assert request["rows"] == [{"x": 2}]
+
+
 async def test_session_crud_and_validation(harness):
     _explorer(harness, [], REPLY)
     async with harness.client() as client:

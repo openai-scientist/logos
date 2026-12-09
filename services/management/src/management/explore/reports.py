@@ -21,6 +21,11 @@ async def interrupt_stale(factory):
             .where(ProjectExploreStep.status == "running", ProjectExploreStep.kind == "report")
             .values(status="error", message="interrupted")
         )
+        await db.execute(
+            update(ProjectExploreStep)
+            .where(ProjectExploreStep.explanation_status == "pending")
+            .values(explanation_status="failed")
+        )
         await db.commit()
 
 

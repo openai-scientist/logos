@@ -87,6 +87,48 @@ class InsightRequest(BaseModel):
     model: str
 
 
+class ExplanationTable(BaseModel):
+    name: str
+    rows: int = Field(ge=0)
+
+
+class ExplanationFacts(BaseModel):
+    rows_read: int = Field(ge=0)
+    part: str
+    hidden_columns: list[str]
+    tables: list[ExplanationTable]
+
+
+class ExplainRequest(BaseModel):
+    question: str = Field(min_length=1)
+    code: str
+    refined_goal: dict[str, Any] | None = None
+    rows: list[dict[str, Any]] = Field(max_length=MAX_ROWS)
+    row_count: int = Field(ge=0)
+    columns: list[str]
+    facts: ExplanationFacts
+    language: str | None = None
+    gateway_base: str
+    lease: str
+    model: str
+
+
+class MethodStep(BaseModel):
+    title: str
+    detail: str
+    formula: str | None
+    code_lines: tuple[int, int] | None
+
+
+class ExplanationDetail(BaseModel):
+    language: str
+    result: str
+    method: list[MethodStep]
+    why: str
+    meaning: str
+    caveats: list[str]
+
+
 class AnalyzeRequest(ExploreRequest):
     max_steps: int = Field(default=6, ge=1, le=8)
 
@@ -165,6 +207,62 @@ def insight(req: InsightRequest) -> dict[str, Any]:
         title = title.replace(req.lease, "[lease]")
         takeaways = [str(item).replace(req.lease, "[lease]") for item in takeaways]
     return {"title": title, "takeaways": takeaways}
+
+
+DETAIL_SYSTEM = (
+    "Return a JSON object with language, result, method, why, meaning and caveats. "
+    "Use the question's language. Result, why and meaning are Markdown; caveats is a list "
+    "of strings. Method is a list of objects with title, detail, formula (string or null), "
+    "and code_lines (two line numbers or null). Explain filters, grouping, aggregation and "
+    "derived formulas from the code and concepts. Use only numbers present in result rows, "
+    "row_count or facts for claims about data; code line references and formulas may use code. "
+    "Do not infer causes; explicitly mark any hypothesis. Mention relevant limitations: "
+    "rows read, missing or excluded rows when known, exploration-only data and hidden "
+    "outcomes when the facts say so; do not treat correlation as causation. "
+    "Never disclose credentials. Return only JSON."
+)
+
+
+def _detail(client: Any, req: ExplainRequest) -> dict[str, Any]:
+    from data_formulator.agents.agent_code_explanation import CodeExplanationAgent
+
+    concepts = CodeExplanationAgent(
+        client=client, workspace=None, language_instruction=req.language or ""
+    ).run([], req.code)
+    data = req.model_dump(exclude={"gateway_base", "lease", "model"})
+    data["concepts"] = concepts[0].get("concepts", []) if concepts else []
+    response = client.get_completion(
+        messages=[
+            {"role": "system", "content": DETAIL_SYSTEM},
+            {"role": "user", "content": json.dumps(data, ensure_ascii=False, default=str)},
+        ],
+        response_format={"type": "json_object"},
+    )
+    detail = ExplanationDetail.model_validate_json(
+        response.choices[0].message.content or ""
+    ).model_dump(mode="json")
+
+    def clean(value):
+        if isinstance(value, str):
+            return value.replace(req.lease, "") if req.lease else value
+        if isinstance(value, list):
+            return [clean(item) for item in value]
+        if isinstance(value, dict):
+            return {key: clean(item) for key, item in value.items()}
+        return value
+
+    return clean(detail)
+
+
+@app.post("/explain")
+def explain(req: ExplainRequest) -> dict[str, Any]:
+    from data_formulator.agents.client_utils import Client
+
+    try:
+        client = _SafeClient(Client("openai", req.model, req.lease, req.gateway_base))
+        return {"explanation_detail": _detail(client, req)}
+    except Exception:  # noqa: BLE001 - never leak provider errors or credentials
+        raise HTTPException(502, detail={"code": "EXPLANATION_FAILED"}) from None
 
 
 def _frame(table: list[dict[str, Any]] | str) -> pd.DataFrame:
