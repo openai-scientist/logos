@@ -132,6 +132,11 @@ tasks:
     cmds:
       - uv run --package logos-eval python -m logos_eval.value_bench {{.CLI_ARGS}}
 
+  bench:trust:
+    desc: "Scorer of research packages (bench.claims/v1), no model and no network: task bench:trust -- selftest | score PACKAGE [--truth T] | report PACKAGE... [--truth T...]; see eval/BENCHMARKS.md"
+    cmds:
+      - uv run --package logos-eval python -m logos_eval.trust {{.CLI_ARGS}}
+
   live:data:
     desc: "Data Workspace on a running stack with the real agent and model, run by hand (costs money), in no test tier: task live:data -- 1..6; log in .cache/live/<run>/summary.log. Free, with a scripted model, before a paid run: task live:data -- 1 --fake-model [--parallel 3]"
     cmds:

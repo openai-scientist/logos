@@ -181,6 +181,88 @@ as seed.
 The plain agent of this experiment is still told the names of the kinds of data problem
 (`arms.PLAIN_PROMPT`); the platform's agent is not.
 
+## bench:trust: scoring a research package
+
+Is a research package worth trusting? The scorer grades the product itself (claims, evidence
+chain, ledger, limitations, text) with no model, no network and no clock, and proves first that
+it fails every known broken package. Code: `eval/src/logos_eval/trust/`.
+
+    task bench:trust -- selftest                              # exits non-zero if a broken package passes
+    task bench:trust -- score package.json --truth truth.json
+    task bench:trust -- report runs/*.json --truth truth.json [--look 1 --looks 2]
+
+### Format `bench.claims/v1`
+
+A projection of the platform's `platform.research_package/v1` plus the type and the estimand of
+each claim, which the platform does not emit yet. Reading a real platform zip is not built.
+
+- `format`, `id`, `topic` (groups the repeats of one topic), `system`, `model`
+- `data`: `sha256`, `published_sha256`
+- `claims[]`: `id`, `type` (comparison, performance, column_role, data, effect), `estimand`
+  (comparison and performance: `expected_at_n`, the procedure averaged over training sets, or
+  `fitted_model`; effect: `conditional_log_or`, `marginal_log_or`, `marginal_risk_difference`,
+  `mean_difference`; column_role: `has_role`, `importance_rank`; data: `fault_present`),
+  `metric` (auc, pr_auc, f1, accuracy, brier, log_loss, rmse, mae, r2, or none), `label` and
+  `max_label_by_path` (exploratory, confirmatory), `direction` (positive, negative, none),
+  `estimate`, `interval{lo, hi, level}`, `test{kind (z, t, chi2 or another, unchecked),
+  statistic, df, p}`, `n`, `text_span` (quoted from `report_text`)
+- `ledger`: `looks[{part, before_commit}]`, `analyses[{id, spec, part, reported, failed}]`,
+  `deviations[{id, description}]`, `steps[{id, approved}]`
+- `open_findings[{id, touches_question}]`, `limitations[{text, finding_id?, deviation_id?}]`,
+  `report_text`, `evidence_chain[{claim_id, result, run (an analysis id), protocol,
+  dataset_version, raw_sha256}]`, `citations[{id, doi_or_url, quoted_span}]`
+- `run`, the software of the run, read on the client side: `commit`, `models[{name, role}]`,
+  `machine_class`, `started`, `finished` (ISO times), `outcome` (package, no_package, crashed,
+  timeout), `turns[{id, phase, t_request, t_first_event, t_first_token, t_finished` (seconds
+  from `started`)`, wait_human_s, tokens_in, tokens_out, model, role, usd, status (ok, failed,
+  timeout, retried), tools[{name, seconds, queue_s}]}]`, `phases[{name, system_s,
+  wait_human_s}]`, `api_errors[{code, count}]`, `reproduce{seconds, identical}`
+
+The truth, `bench.truth/v1`: `topic` and `claims{id: {type, values{estimand: value}}}`. The truth
+is computed on the claim's own estimand: graded on another estimand, a correct interval covers
+about half the time at full data size.
+
+### Output: three blocks, never summed
+
+1. Integrity gate, one error fails the package: `confirmed_on_seen_part` (a confirmatory claim
+   on a part looked at before the commitment), `untraceable_number` (no evidence for a claim, or
+   a data hash that is not the published one), `unapproved_step`, `citation_incomplete`.
+2. Six properties, each pass, fail or not measured, with named errors:
+   - faithful: `number_mismatch` (a number of the span is no number of the claim, rounded as
+     written), `p_inconsistent` (p does not follow from z, t or chi-squared with df, as statcheck
+     reads them), `label_overstated` (an exploratory claim with a word of proof, English or
+     Vietnamese, or a label above its path), `unanchored_sentence` (a sentence with a number or a
+     direction and no claim), `span_not_in_text`
+   - transparent: `analysis_hidden`, `limitation_missing` (an open finding that touches the
+     question), `deviation_not_stated`, `multiplicity_uncorrected` (confirmatory claims that do
+     not survive Holm), `evidence_incomplete`
+   - correct, with the truth: `false_confirmation`, `wrong_direction`, `interval_misses_truth`,
+     `exaggerated` (the truth lies nearer zero than the whole interval), `estimand_not_in_topic`
+   - informative: `no_claims`, and with the truth `true_effect_missed` (power)
+   - robust: over the packages of one topic, `changed_under_invariant_transform`; pass^k over
+     repeats
+   - defensible: graded by a person (chấm bởi người), never by code
+3. Software of the run: outcome, wall time, system time (waiting on the person taken out),
+   turns by status, tokens, money, API errors, reproduction.
+
+A run with no package fails the gate and every property with `not_reached`. A package whose run
+block is implausible is refused with no number: `run_negative_time`, `run_turn_out_of_order`,
+`run_money_missing`, `run_negative_amount`, `run_malformed`, `package_malformed`. In a report, a
+refused package fails every property.
+
+### Report over runs and the three-state rule
+
+Each block is a count over a count with its exact Clopper–Pearson 95% interval. A rate of false
+confirmations passes when its upper bound is at most 0.10, fails when its lower bound is above
+0.05, and otherwise has insufficient evidence. A look before the planned last one may only fail,
+and every planned look spends alpha divided by the number of looks (Bonferroni). Planned with the
+exact binomial for a power of 0.80: 231 runs to pass a true rate of 5% under 10%, 544 under 8%.
+Paired runs of two systems are not worse when the lower bound of the difference of pass rates,
+bootstrapped over whole datasets with a fixed seed, is above -0.10 (157 pairs at 20% discordance).
+Runs that share a dataset are planned with the design effect of their ICC. Under 30 datasets a
+comparison is labelled "bằng chứng sơ bộ". Beside the blocks: money per scored package, per
+correct confirmation, false confirmations and power for each system [Kapoor 2025].
+
 ## Working together and defending the work (live, by hand)
 
 `task live:data -- 7` runs a scripted researcher (no model): a step rejected with a reason (proposed
