@@ -1,6 +1,7 @@
 """``python -m logos_eval.trust selftest | score PACKAGE [--truth T] | report PACKAGE... | build
---xlsx FILE | split [--check]`` (``task bench:trust -- ...``); ``report`` takes ``--truth`` once per
-topic; ``build`` and ``split`` belong to ``topics.py``."""
+--xlsx FILE | split [--check] | prepare [--quick]`` (``task bench:trust -- ...``); ``report``
+takes ``--truth`` once per topic; ``build`` and ``split`` belong to ``topics.py``, ``prepare``
+to ``prepare.py``."""
 
 from __future__ import annotations
 
@@ -28,6 +29,10 @@ def main(argv: list[str] | None = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
     if argv[:1] in (["build"], ["split"]):
         return topics.main(argv)
+    if argv[:1] == ["prepare"]:
+        from logos_eval.trust import prepare  # sklearn and the datasets, only when asked
+
+        return prepare.main(argv[1:])
     parser = argparse.ArgumentParser(prog="bench:trust", description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("selftest")

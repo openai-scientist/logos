@@ -133,7 +133,7 @@ tasks:
       - uv run --package logos-eval python -m logos_eval.value_bench {{.CLI_ARGS}}
 
   bench:trust:
-    desc: "Scorer of research packages (bench.claims/v1), no model and no network: task bench:trust -- selftest | score PACKAGE [--truth T] | report PACKAGE... [--truth T...] | build --xlsx FILE | split [--check] (the sixty topics and the held-out set); see eval/BENCHMARKS.md"
+    desc: "Scorer of research packages (bench.claims/v1), no model and no network: task bench:trust -- selftest | score PACKAGE [--truth T] | report PACKAGE... [--truth T...] | build --xlsx FILE | split [--check] (the sixty topics and the held-out set) | prepare [--quick] (twins with a known truth, reference systems, the six-item exit gate; quick under 10 minutes on 4 cores); see eval/BENCHMARKS.md"
     cmds:
       - uv run --package logos-eval python -m logos_eval.trust {{.CLI_ARGS}}
 
