@@ -4,13 +4,17 @@ import hashlib
 import io
 import json
 import re
+import tempfile
 import zipfile
 from dataclasses import dataclass
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 from typing import Any
 from uuid import uuid4
 
 from fastapi import UploadFile
+from fastapi.concurrency import run_in_threadpool
+from logos_dataset.combine import CombineRefused, Part, combine
+from logos_dataset.layers import read_file
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -27,6 +31,7 @@ from management.datasets.dataset_ingest import (
     ensure_file_type_allowed,
 )
 from management.datasets.models import DatasetVersion, DatasetVersionResource
+from management.datasets.preview import _cell
 from management.datasets.table_inspection import (
     DATA_TYPES,
     MAX_ZIP_MEMBER_BYTES,
@@ -39,6 +44,96 @@ from management.datasets.table_inspection import (
 )
 from management.infra.file_store import StoredFile
 from management.projects.project_status import refresh_project_status
+
+
+async def package_resources(db: AsyncSession, version_id):
+    return list(
+        await db.scalars(
+            select(DatasetVersionResource)
+            .where(DatasetVersionResource.version_id == version_id)
+            .order_by(DatasetVersionResource.position)
+        )
+    )
+
+
+def resource_item(resource):
+    return {
+        "name": resource.name,
+        "path": resource.path,
+        "format": resource.format,
+        "mediatype": resource.mediatype,
+        "bytes": resource.bytes,
+        "sha256": resource.sha256,
+        "md5": resource.md5,
+        "row_count": resource.row_count,
+        "column_names": resource.column_names,
+        "schema": resource.schema_,
+        "role": resource.role,
+        "key": resource.key,
+        "position": resource.position,
+    }
+
+
+async def resource_bytes(store, resource):
+    try:
+        content = b"".join([chunk async for chunk in store.open(resource.storage_key)])
+    except FileNotFoundError as exc:
+        raise APIError(409, "PACKAGE_INTEGRITY_ERROR", "Resource is missing") from exc
+    if hashlib.sha256(content).hexdigest() != resource.sha256:
+        raise APIError(409, "PACKAGE_INTEGRITY_ERROR", "Resource checksum does not match")
+    return content
+
+
+def _read_frame(content, resource):
+    with tempfile.TemporaryDirectory(prefix="logos-package-") as directory:
+        path = Path(directory) / ("table." + resource.format)
+        path.write_bytes(content)
+        return read_file(path, header=True).frame
+
+
+async def combine_report(store, resources):
+    primary = next(resource for resource in resources if resource.role == "primary")
+    active = [resource for resource in resources if resource.role in ("primary", "stack", "lookup")]
+    frames = {}
+    for resource in active:
+        content = await resource_bytes(store, resource)
+        frames[resource.name] = await run_in_threadpool(_read_frame, content, resource)
+    parts = [
+        Part(resource.role, resource.name, frames[resource.name], resource.key)
+        for resource in active
+        if resource is not primary
+    ]
+    try:
+        _, report = await run_in_threadpool(combine, frames[primary.name], primary.name, parts)
+        return {"status": "ok", **report}
+    except CombineRefused as exc:
+        return {
+            "status": "refused",
+            "reason": exc.reason,
+            "message": str(exc),
+            "details": exc.details,
+        }
+
+
+async def descriptor_write(store, prefix, descriptor):
+    canonical = json.dumps(
+        descriptor, sort_keys=True, ensure_ascii=False, separators=(",", ":")
+    ).encode()
+    digest = hashlib.sha256(canonical).hexdigest()
+    key = f"{prefix}/descriptors/{digest}.json"
+
+    async def chunks():
+        yield canonical
+
+    try:
+        await store.put(key, chunks())
+    except FileExistsError:
+        existing = b"".join([chunk async for chunk in store.open(key)])
+        if hashlib.sha256(existing).hexdigest() != digest:
+            raise APIError(
+                409, "PACKAGE_INTEGRITY_ERROR", "Descriptor checksum does not match"
+            ) from None
+    return key, digest, len(canonical)
 
 
 @dataclass
@@ -75,6 +170,12 @@ def _schema(declaration: dict, summary: CsvSummary | None) -> dict | None:
     for key in ("primaryKey", "foreignKeys"):
         if key in source:
             result[key] = source[key]
+    relations = result.get("foreignKeys", [])
+    if not isinstance(relations, list) or any(
+        not isinstance(relation, dict) or not isinstance(relation.get("reference"), dict)
+        for relation in relations
+    ):
+        raise APIError(422, "INVALID_DATASET", "The resource foreign keys are invalid")
     return result
 
 
@@ -100,6 +201,22 @@ def _workbook_summary(content: bytes) -> CsvSummary:
         KeyError,
     ) as exc:
         raise InvalidCsv("The file is not a readable workbook") from exc
+
+
+def workbook_rows(content: bytes, limit: int):
+    book = open_workbook(io.BytesIO(content), len(content))
+    try:
+        rows = book.worksheets[0].iter_rows(values_only=True)
+        columns = [str(value or "").strip() for value in next(rows)]
+        result = []
+        for row in rows:
+            if any(value is not None for value in row):
+                result.append([_cell(value) for value in row[: len(columns)]])
+                if len(result) == limit:
+                    break
+        return columns, result
+    finally:
+        book.close()
 
 
 def _archive(content: bytes, limit: int) -> dict[str, bytes]:
@@ -242,6 +359,23 @@ async def upload_package(
             position=position,
         )
         resources.append(resource)
+    primary_resource = next(resource for resource in resources if resource.role == "primary")
+    primary_schema = primary_resource.schema_ or {}
+    for relation in primary_schema.get("foreignKeys", []):
+        if not isinstance(relation, dict) or not isinstance(relation.get("reference"), dict):
+            continue
+        reference = relation["reference"]
+        target = next(
+            (resource for resource in resources if resource.name == reference.get("resource")), None
+        )
+        fields = reference.get("fields")
+        if (
+            target is not None
+            and target.role == "lookup"
+            and target.key is None
+            and isinstance(fields, str)
+        ):
+            target.key = fields
     descriptor = {
         k: metadata[k]
         for k in (
@@ -277,7 +411,7 @@ async def upload_package(
         descriptor, sort_keys=True, ensure_ascii=False, separators=(",", ":")
     ).encode()
     digest = hashlib.sha256(canonical).hexdigest()
-    key = f"{prefix}/datapackage.json"
+    key = f"{prefix}/descriptors/{digest}.json"
     csv = StoredCsv(
         version_id, key, "datapackage.json", primary.summary, StoredFile(len(canonical), digest)
     )
@@ -309,6 +443,7 @@ async def upload_package(
         )
         version.layout = "package"
         version.descriptor = descriptor
+        version.descriptor_key = key
         version.package_sha256 = digest
         db.add_all(resources)
         await refresh_project_status(db, project)

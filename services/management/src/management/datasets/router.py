@@ -52,7 +52,15 @@ from management.datasets.dataset_ingest import (
     upload_target,
 )
 from management.datasets.models import Dataset, DatasetVersion, DatasetVersionResource
-from management.datasets.package import upload_package
+from management.datasets.package import (
+    combine_report,
+    descriptor_write,
+    package_resources,
+    resource_bytes,
+    resource_item,
+    upload_package,
+    workbook_rows,
+)
 from management.datasets.personal_columns import stored_overrides
 from management.datasets.preview import mask, read_rows
 from management.datasets.schemas import (
@@ -1050,6 +1058,165 @@ async def _get_version(
     return version
 
 
+async def _package_view(db, store, version):
+    item = _version_item(version).model_dump(mode="json")
+    if version.layout != "package":
+        return {**item, "layout": "file"}
+    resources = await package_resources(db, version.id)
+    return {
+        **item,
+        "layout": "package",
+        "descriptor": version.descriptor,
+        "package_sha256": version.package_sha256,
+        "resources": [resource_item(resource) for resource in resources],
+        "combine": await combine_report(store, resources),
+    }
+
+
+@router.get("/{dataset_id}/versions/{version_id}", summary="Read a dataset version")
+async def get_dataset_version(
+    project_id: UUID,
+    dataset_id: UUID,
+    version_id: UUID,
+    principal: Principal = Depends(require_active_principal),
+    db: AsyncSession = Depends(get_db, scope="function"),
+    store: FileStore = Depends(get_file_store),
+):
+    await require_dataset_reader(db, principal, project_id)
+    version = await _get_version(db, project_id, dataset_id, version_id)
+    return ok(await _package_view(db, store, version))
+
+
+@router.patch("/{dataset_id}/versions/{version_id}/package", summary="Edit an unused package")
+async def patch_dataset_package(
+    project_id: UUID,
+    dataset_id: UUID,
+    version_id: UUID,
+    body: dict,
+    request: Request,
+    principal: Principal = Depends(require_active_csrf),
+    db: AsyncSession = Depends(get_db, scope="function"),
+    store: FileStore = Depends(get_file_store),
+):
+    await lock_project_scope(db, project_id)
+    project, _ = await require_project_access(db, principal, project_id, contribute=True, lock=True)
+    ensure_writable_project(project)
+    version = await _get_version(db, project_id, dataset_id, version_id)
+    if version.layout != "package":
+        raise APIError(409, "NOT_A_PACKAGE", "This version is not a package")
+    used_run = await db.scalar(
+        select(ResearchRun.id)
+        .where(
+            or_(
+                ResearchRun.dataset_version_id == version_id,
+                ResearchRun.validation_dataset_version_id == version_id,
+            )
+        )
+        .limit(1)
+    )
+    records = await db.scalars(
+        select(StudyRecord.payload).where(StudyRecord.study_id == project_id)
+    )
+
+    def contains_version(value):
+        if isinstance(value, dict):
+            return any(contains_version(item) for item in value.values())
+        if isinstance(value, list):
+            return any(contains_version(item) for item in value)
+        return value == str(version_id)
+
+    if used_run or any(contains_version(record) for record in records):
+        raise APIError(409, "PACKAGE_IN_USE", "This package has already been used")
+    resources = await package_resources(db, version.id)
+    changes = body.get("resources", [])
+    if not isinstance(changes, list) or any(not isinstance(change, dict) for change in changes):
+        raise APIError(422, "INVALID_DATASET", "Invalid resource changes")
+    by_name = {resource.name: resource for resource in resources}
+    seen = set()
+    for change in changes:
+        name = change.get("name")
+        if (
+            not isinstance(name, str)
+            or name not in by_name
+            or name in seen
+            or change.get("role") not in ("primary", "stack", "lookup", "aside")
+            or (change.get("key") is not None and not isinstance(change.get("key"), str))
+        ):
+            raise APIError(422, "INVALID_DATASET", "Invalid or repeated resource")
+        seen.add(name)
+        resource = by_name[name]
+        if change["role"] != "aside" and resource.row_count is None:
+            raise APIError(422, "PACKAGE_NO_TABLE", "A combined resource must be a table")
+        resource.role = change["role"]
+        resource.key = change.get("key") if resource.role == "lookup" else None
+    primary_count = sum(resource.role == "primary" for resource in resources)
+    if primary_count != 1:
+        code = "PACKAGE_TWO_PRIMARY" if primary_count > 1 else "PACKAGE_NO_TABLE"
+        raise APIError(422, code, "A package needs exactly one primary resource")
+    metadata = body.get("metadata", {})
+    allowed = {
+        "name",
+        "title",
+        "description",
+        "version",
+        "licenses",
+        "contributors",
+        "keywords",
+        "sources",
+        "homepage",
+        "doi",
+        "logos:relations",
+    }
+    if not isinstance(metadata, dict) or set(metadata) - allowed:
+        raise APIError(422, "INVALID_DATASET", "Invalid package metadata")
+    descriptor = dict(version.descriptor or {})
+    descriptor.update(metadata)
+    entries = {entry["name"]: dict(entry) for entry in descriptor["resources"]}
+    for resource in resources:
+        entry = entries[resource.name]
+        entry["logos:role"] = resource.role
+        entry["logos:key"] = resource.key
+    primary = next(resource for resource in resources if resource.role == "primary")
+    primary_entry = entries[primary.name]
+    primary_schema = dict(primary_entry.get("schema") or {})
+    lookup_names = {resource.name for resource in resources}
+    foreign_keys = [
+        foreign_key
+        for foreign_key in primary_schema.get("foreignKeys", [])
+        if foreign_key.get("reference", {}).get("resource") not in lookup_names
+    ]
+    foreign_keys.extend(
+        {"fields": resource.key, "reference": {"resource": resource.name, "fields": resource.key}}
+        for resource in resources
+        if resource.role == "lookup" and resource.key
+    )
+    if foreign_keys:
+        primary_schema["foreignKeys"] = foreign_keys
+    else:
+        primary_schema.pop("foreignKeys", None)
+    primary.schema_ = primary_schema
+    primary_entry["schema"] = primary_schema
+    descriptor["resources"] = [entries[resource.name] for resource in resources]
+    key, digest, size = await descriptor_write(
+        store, f"projects/{project_id}/datasets/{dataset_id}/{version_id}", descriptor
+    )
+    version.descriptor, version.descriptor_key, version.package_sha256 = descriptor, key, digest
+    version.storage_key, version.sha256, version.size_bytes = key, digest, size
+    version.row_count, version.column_names = primary.row_count, primary.column_names
+    record_audit(
+        db,
+        actor_user_id=principal.user.id,
+        action="dataset.package_updated",
+        resource_type="dataset_version",
+        resource_id=version.id,
+        project_id=project_id,
+        request_id=getattr(request.state, "request_id", None),
+        details={"sha256": digest},
+    )
+    await db.commit()
+    return ok(await _package_view(db, store, version), "Dataset package updated")
+
+
 @router.get(
     "/{dataset_id}/versions/{version_id}/preview",
     response_model=ApiResponse[DatasetPreview],
@@ -1116,6 +1283,71 @@ async def preview_dataset_version(
             columns=columns,
             rows=masked.rows if masked else rows,
             truncated=len(rows) < version.row_count,
+            masking_applied=masking,
+            masked_cells=masked.masked_cells if masked else 0,
+            masking_available=available,
+            detection_status="ready" if masking else "off",
+            classification_stored=bool(decided),
+        )
+    )
+
+
+@router.get("/{dataset_id}/versions/{version_id}/resources/{name}/preview")
+async def preview_package_resource(
+    project_id: UUID,
+    dataset_id: UUID,
+    version_id: UUID,
+    name: str,
+    response: Response,
+    limit: int = Query(default=100, ge=1, le=500),
+    reveal: bool = Query(default=False),
+    principal: Principal = Depends(require_active_principal),
+    db: AsyncSession = Depends(get_db, scope="function"),
+    store: FileStore = Depends(get_file_store),
+):
+    await require_dataset_reader(db, principal, project_id)
+    version = await _get_version(db, project_id, dataset_id, version_id)
+    resources = await package_resources(db, version.id)
+    resource = next((item for item in resources if item.name == name), None)
+    if version.layout != "package" or resource is None or resource.row_count is None:
+        raise APIError(404, "NOT_FOUND", "Table resource was not found")
+    data = await effective_section(db, project_id, "data")
+    available = bool(data["pii"] and data["mask"])
+    masking = available and not reveal
+    record_audit(
+        db,
+        actor_user_id=principal.user.id,
+        action="data.delivered",
+        resource_type="dataset_version",
+        resource_id=version.id,
+        project_id=project_id,
+        details={
+            "what": "dataset_preview",
+            "dataset_id": str(dataset_id),
+            "resource": name,
+            "limit": limit,
+            **({"unmasked": True} if available and reveal else {}),
+        },
+    )
+    await db.commit()
+    if resource.format == "xlsx":
+        from fastapi.concurrency import run_in_threadpool
+
+        columns, rows = await run_in_threadpool(
+            workbook_rows, await resource_bytes(store, resource), limit
+        )
+    else:
+        columns, rows = await read_rows(store, resource.storage_key, limit)
+    decided = await stored_overrides(db, dataset_id)
+    masked = mask(columns, rows, decided) if masking else None
+    response.headers.update(NO_STORE)
+    return ok(
+        DatasetPreview(
+            dataset_id=str(dataset_id),
+            version_id=str(version_id),
+            columns=columns,
+            rows=masked.rows if masked else rows,
+            truncated=len(rows) < resource.row_count,
             masking_applied=masking,
             masked_cells=masked.masked_cells if masked else 0,
             masking_available=available,
