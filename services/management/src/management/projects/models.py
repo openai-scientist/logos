@@ -172,6 +172,12 @@ class Notification(Base):
         Uuid(as_uuid=True), ForeignKey("datasets.id", ondelete="CASCADE")
     )
     note: Mapped[str | None] = mapped_column(Text)
+    # A Workspace notice names its Workspace and what in it (a link's id), for the client to
+    # open; it goes with the Workspace.
+    workspace_id: Mapped[UUID | None] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("workspaces.id", ondelete="CASCADE")
+    )
+    subject_id: Mapped[str | None] = mapped_column(String(64))
 
 
 class NotificationEmail(Base):

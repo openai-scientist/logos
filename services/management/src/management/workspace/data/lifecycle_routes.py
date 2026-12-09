@@ -32,7 +32,7 @@ from management.datasets.models import Dataset, DatasetVersion
 from management.datasets.schemas import DatasetVersionItem
 from management.datasets.service import require_dataset_reader, version_item
 from management.db.session import get_db
-from management.workspace import objects
+from management.workspace import objects, runs
 from management.workspace.data import code, dossier, lifecycle, service
 from management.workspace.data.jobs import KNOWN, jobs_of, refusal
 from management.workspace.data.routes import _data_workspace, _run, _user
@@ -105,6 +105,12 @@ class RevisionItem(BaseModel):
     steps: list[StepItem]
     output_sha256: str | None = Field(
         description="Hash of the revision's table; null until it could be computed."
+    )
+    inputs: list[dict[str, Any]] = Field(
+        default_factory=list,
+        description="The other files the research line's table is made of, fixed when it "
+        "opened: each `{version_id, dataset_id, role, label, output_sha256}`, `key` for a "
+        "`lookup`. Empty for a line of one file.",
     )
 
 
@@ -210,6 +216,7 @@ def _revision_item(revision: lifecycle.Revision, outcomes: list[str]) -> Revisio
         outcomes=outcomes,
         steps=[StepItem(**step) for step in revision.steps],
         output_sha256=revision.output_sha256,
+        inputs=revision.inputs,
     )
 
 
@@ -257,6 +264,60 @@ async def _changed(
         return _revision_item(made, await _outcomes(reads, made))
 
 
+async def open_version(
+    app_state,
+    db: AsyncSession,
+    principal: Principal,
+    workspace: Workspace,
+    version_id: UUID,
+    purpose: str,
+    outcome: str | None,
+    inputs: list[dict[str, Any]] | None = None,
+) -> tuple[lifecycle.Revision, list[str], list[dict]]:
+    """Open ``workspace`` on a version of its project: revision 1 of its ``recipe`` object, with
+    its outcomes and the warnings the version carries. Refused for a raw file (409
+    ``VERSION_NOT_OPENABLE``) and for a Workspace already opened (409
+    ``WORKSPACE_ALREADY_OPENED``). ``inputs``: the other files of the research line, kept by
+    every revision (``lifecycle.Revision.inputs``). Commits ``db``'s reads before writing."""
+    version = await _project_version(db, workspace.project_id, version_id)
+    if version.kind not in lifecycle.OPENABLE:
+        raise APIError(
+            409,
+            "VERSION_NOT_OPENABLE",
+            "A raw file is not opened directly: open its intake, or a published version.",
+        )
+    if await lifecycle.recipe_id(db, workspace.id) is not None:
+        raise APIError(409, "WORKSPACE_ALREADY_OPENED", "This Workspace is already open")
+    warnings = lifecycle.warnings_for(version, await lifecycle.replacement(db, version))
+    outcomes = await lifecycle.outcomes(db, workspace.id, version.id, outcome)
+    output = await lifecycle.revision_output(app_state, db, version.id, [], outcomes, inputs)
+    await db.commit()
+    async with study_writes(app_state, workspace.id) as writes:
+        held = await writes.get(Workspace, workspace.id)
+        if await lifecycle.recipe_id(writes, held.id) is not None:
+            raise APIError(409, "WORKSPACE_ALREADY_OPENED", "This Workspace is already open")
+        first = lifecycle.Revision(
+            object_id="",
+            workspace_id=held.id,
+            number=1,
+            opened_from_version_id=version.id,
+            purpose=purpose,
+            outcome=outcome,
+            steps=[],
+            output_sha256=output,
+            inputs=list(inputs or []),
+        )
+        made = await lifecycle.commit_revision(
+            writes,
+            held,
+            None,
+            first,
+            _user(principal),
+            f"mở từ {version.kind} v{version.version_number}, mục đích {purpose}",
+        )
+    return made, outcomes, warnings
+
+
 @router.post(
     "/workspaces/{workspace_id}/data/open",
     status_code=201,
@@ -277,41 +338,9 @@ async def open_workspace(
     warning. Commits revision 1 of the Workspace's `recipe` object, with no step. A Workspace is
     opened once; another line of work on the same version is another Workspace."""
     workspace = await _data_workspace(db, principal, project_id, workspace_id, write=True)
-    version = await _project_version(db, project_id, body.version_id)
-    if version.kind not in lifecycle.OPENABLE:
-        raise APIError(
-            409,
-            "VERSION_NOT_OPENABLE",
-            "A raw file is not opened directly: open its intake, or a published version.",
-        )
-    if await lifecycle.recipe_id(db, workspace.id) is not None:
-        raise APIError(409, "WORKSPACE_ALREADY_OPENED", "This Workspace is already open")
-    warnings = lifecycle.warnings_for(version, await lifecycle.replacement(db, version))
-    outcomes = await lifecycle.outcomes(db, workspace.id, version.id, body.outcome)
-    output = await lifecycle.revision_output(request.app.state, db, version.id, [], outcomes)
-    await db.commit()
-    async with study_writes(request.app.state, workspace.id) as writes:
-        workspace = await writes.get(Workspace, workspace.id)
-        if await lifecycle.recipe_id(writes, workspace.id) is not None:
-            raise APIError(409, "WORKSPACE_ALREADY_OPENED", "This Workspace is already open")
-        first = lifecycle.Revision(
-            object_id="",
-            workspace_id=workspace.id,
-            number=1,
-            opened_from_version_id=version.id,
-            purpose=body.purpose,
-            outcome=body.outcome,
-            steps=[],
-            output_sha256=output,
-        )
-        made = await lifecycle.commit_revision(
-            writes,
-            workspace,
-            None,
-            first,
-            _user(principal),
-            f"mở từ {version.kind} v{version.version_number}, mục đích {body.purpose}",
-        )
+    made, outcomes, warnings = await open_version(
+        request.app.state, db, principal, workspace, body.version_id, body.purpose, body.outcome
+    )
     return ok(
         OpenedWorkspace(
             revision=_revision_item(made, outcomes),
@@ -398,7 +427,7 @@ async def undo_step(
         request, db, principal, project_id, workspace_id, number,
         lambda r: removed.extend(service.undo(r, step_id)),
     )  # fmt: skip
-    async with study_writes(request.app.state) as writes:
+    async with study_writes(request.app.state, workspace_id) as writes:
         await append_record(
             writes,
             workspace_id,
@@ -506,7 +535,7 @@ async def _assessed(
     revision = await _revision(db, workspace, number)
     assessment = await lifecycle.assess(
         db,
-        request.app.state.file_store,
+        request.app.state,
         workspace,
         revision,
         rebuild=rebuild,
@@ -596,7 +625,8 @@ async def publish_revision(
     integrity errors: any of them refuses the publication (409). Without one: a `published`
     version with its direct parent, recipe, `output_sha256`, frozen table and quality label; the
     older published versions of the same line become `superseded` and the Workspaces on them are
-    told their input is stale."""
+    told their input is stale. Every publication belongs to a Run: with none open, one is opened
+    for it alone and completed with it, so what it published can be linked at once."""
     restatement = ((body.restatement if body else None) or "").strip()
     await _data_workspace(db, principal, project_id, workspace_id, write=True)
     if not restatement and await guided(request.app.state, workspace_id):
@@ -627,10 +657,20 @@ async def publish_revision(
     async with study_writes(request.app.state, workspace.id) as writes:
         project, _ = await require_project_access(writes, principal, project_id, contribute=True)
         ensure_writable_project(project)
+        held = await writes.get(Workspace, workspace.id)
+        own_run = None
+        if await runs.open_run(writes, workspace.id) is None:
+            parent = await writes.get(DatasetVersion, revision.opened_from_version_id)
+            dataset = await writes.get(Dataset, parent.dataset_id)
+            own_run = await runs.start_run(
+                writes, request.app.state, held, actor_user_id=principal.user.id,
+                title=f"Công bố {dataset.name} từ revision {revision.number}",
+                purpose="publish", trigger="publish",
+            )  # fmt: skip
         version = await lifecycle.publish(
             writes,
             request.app.state.file_store,
-            await writes.get(Workspace, workspace.id),
+            held,
             revision,
             assessment,
             principal.user.id,
@@ -653,6 +693,11 @@ async def publish_revision(
                 actor_user_id=principal.user.id,
                 refs=[objects.ref("dataset_version", str(version.id), None)],
             )
+        if own_run is not None:
+            await runs.finish_run(
+                writes, held, own_run.id, status="completed", reason=None,
+                actor_user_id=principal.user.id,
+            )  # fmt: skip
     return ok(version_item(version), "Version published")
 
 

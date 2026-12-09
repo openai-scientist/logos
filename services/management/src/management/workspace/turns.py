@@ -23,7 +23,7 @@ import uuid
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from agents.extensions.memory import SQLAlchemySession
 from logos_agent import (
@@ -153,7 +153,10 @@ async def continuation(
         (
             r.payload.get("turn_id")
             for r in reversed(rows)
-            if r.kind == "turn.started" and r.payload.get("turn_id") not in running
+            if r.kind == "turn.started"
+            and r.payload.get("turn_id") not in running
+            # the critic's checks run beside the assistant's turns: theirs are not the turn before
+            and r.payload.get("role") != "critic"
         ),
         None,
     )
@@ -405,6 +408,30 @@ async def plan_of(app_state, workspace_id: UUID) -> list[dict[str, Any]]:
             .limit(1)
         )
     return list((payload or {}).get("steps") or [])
+
+
+async def set_running(
+    app_state, workspace_id: UUID, session_id: UUID, *, waiting: bool
+) -> AgentSession:
+    """Check the session's status and set it ``running`` in one transaction, its row locked (and
+    the Study Record's lock held in this process): of two requests at once, one goes on and the
+    other is refused. ``waiting``: the session must wait for a decision, else be idle."""
+    async with study_writes(app_state, workspace_id) as writes:
+        row = await writes.scalar(
+            select(AgentSession).where(AgentSession.id == session_id).with_for_update()
+        )
+        busy = turns_of(app_state).busy(session_id)
+        if waiting:
+            if row.status != "waiting_approval" or row.run_state is None or busy:
+                raise APIError(
+                    409, "NOTHING_WAITING", "No call of this session waits for a decision"
+                )
+        elif row.status != "idle" or busy:
+            raise APIError(409, "SESSION_BUSY", f"The session is {row.status}")
+        else:
+            row.turn_id = str(uuid4())
+        row.status = "running"
+    return row
 
 
 async def make_runtime(app_state, workspace: Workspace, session: AgentSession, user_id: UUID):

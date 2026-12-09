@@ -41,7 +41,7 @@ from management.workspace.data.store import (
     projections_of,
     written,
 )
-from management.workspace.data.tables import ParentUnreadable, cached_parent
+from management.workspace.data.tables import ParentUnreadable, line_table
 from management.workspace.models import StudyRecord, Workspace
 from management.workspace.record import append_record, study_reads, study_writes
 
@@ -127,10 +127,11 @@ class DataJobs:
                     for v in record.items(CoreVersion)
                 ):
                     try:
-                        record.parent_table = await cached_parent(
+                        record.parent_table = await line_table(
                             app_state,
                             db,
                             await db.get(PlatformVersion, latest.opened_from_version_id),
+                            latest.inputs,
                         )
                     except ParentUnreadable:
                         record.parent_table = None
@@ -150,7 +151,12 @@ class DataJobs:
                 with code_runner(run_code):
                     async with study_reads(app_state, workspace_id) as db:
                         output = await lifecycle.revision_output(
-                            app_state, db, latest.opened_from_version_id, record.steps, hidden
+                            app_state,
+                            db,
+                            latest.opened_from_version_id,
+                            record.steps,
+                            hidden,
+                            latest.inputs,
                         )
             except StepRefused:
                 if record.change is not None:

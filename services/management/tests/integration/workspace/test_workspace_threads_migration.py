@@ -31,7 +31,7 @@ def _load(path: Path = PATH):
 def test_upgrade_matches_the_models_and_downgrade_drops_them():
     migration = _load()
     explanation = _load(EXPLANATION_PATH)
-    assert migration.down_revision == "20261209_0115"
+    assert migration.down_revision == "20261209_0130"
     assert explanation.revision == "20261209_0117"
     assert explanation.down_revision == migration.revision == "20261209_0116"
     engine = sa.create_engine("sqlite://")

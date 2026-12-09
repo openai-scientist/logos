@@ -10,7 +10,7 @@ from logos_contract.handoff import HANDOFF_SCHEMAS, DatasetSnapshot
 
 from management.infra.file_store import put_json
 from management.research.case import add_snapshot_reference, snapshot_source
-from management.research.jobs.prior_confirmations import DATASET_ENGINE_KEY
+from management.research.explorations import DATASET_ENGINE_KEY
 from management.research.models import RunArtifact, StageRun
 from tests.helpers.research import open_pipeline
 

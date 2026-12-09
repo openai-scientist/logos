@@ -9,13 +9,16 @@ changes. The Study Record is only added to (a trigger refuses any change on Post
 finished Run is never changed; a correction is a new Run.
 
 ``run.started`` holds what the Run starts from: the inputs pinned then, each with the version it
-pins and, for another Workspace's object, the Run that made it (the lineage); the environment
+pins and, for another Workspace's object, the Run that made it (the lineage); the dataset versions
+it reads (``datasets``: each with its dataset, kind, number, file and table hashes and its role,
+the version a data Workspace was opened from with the recipe revision it stands at); the environment
 (the models and their settings, the versions of the code and its libraries, the check suite);
 who started it and why (``trigger``: the user, a turn of the agent, an accepted link). The
 ``run.finished`` holds how it ended (completed, failed, stopped or abandoned, with the reason),
 what it made (the objects and their versions, the published dataset versions) and what it cost
-(turns, tokens and credits from the cost ledger, time, errors). Failed, stopped and abandoned
-Runs are kept like completed ones.
+(turns, tokens and credits from the cost ledger, time, errors), and the dataset versions as they
+stood at its end (a data Workspace opened during the Run is read from there). Failed, stopped and
+abandoned Runs are kept like completed ones.
 
 Who may read a Run is who may read its Workspace; no row of data is copied into a Run: its
 records are the Study Record's, already disclosed by the agent's rules."""
@@ -36,7 +39,9 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.core.errors import APIError
+from management.datasets.models import Dataset, DatasetVersion
 from management.research.models import CostEntry
+from management.workspace.data import lifecycle
 from management.workspace.models import AgentSession, StudyRecord, Workspace
 from management.workspace.objects import active_inputs, creation, ref
 from management.workspace.record import append_record, record_item
@@ -49,7 +54,9 @@ STARTED, FINISHED = "run.started", "run.finished"
 #: How a Run ends: its work done; a failure it could not get past; the researcher stopped it on
 #: purpose; or left with nothing to keep.
 ENDS = ("completed", "failed", "stopped", "abandoned")
-TRIGGERS = ("user", "turn", "link")
+#: Who opened a Run: the user, a turn of the agent, an accepted link, or a publication made with
+#: no Run open (that Run holds the publication alone and ends with it).
+TRIGGERS = ("user", "turn", "link", "publish")
 #: Sessions in one of these states are inside a turn: their Run cannot end under them.
 BUSY = ("running", "waiting_approval")
 #: The packages whose versions say which code a Run ran on.
@@ -123,6 +130,10 @@ class Run:
             else str(self.finished.actor_user_id),
             "reason": ended.get("reason"),
             "inputs": started.get("inputs", []),
+            # a data Workspace opened during the Run is known from the Run's end
+            "datasets": started.get("datasets") or ended.get("datasets") or [],
+            "datasets_at_end": ended.get("datasets"),
+            "plan": started.get("plan"),
             "lineage": started.get("lineage", {}),
             "conditions": started.get("conditions", []),
             "environment": started.get("environment", {}),
@@ -242,6 +253,73 @@ async def _inputs(db: AsyncSession, workspace: Workspace) -> tuple[list[dict], l
     return inputs, sources
 
 
+async def describe_version(
+    db: AsyncSession, version_id: str | UUID, role: str, **extra: Any
+) -> dict[str, Any] | None:
+    """A dataset version as a Run names it: enough to find it again and to check it is the same
+    data (the file's and the table's hashes)."""
+    try:
+        version = await db.get(DatasetVersion, UUID(str(version_id)))
+    except ValueError:
+        return None
+    if version is None:
+        return None
+    dataset = await db.get(Dataset, version.dataset_id)
+    return {
+        "dataset_id": str(version.dataset_id),
+        "dataset_name": None if dataset is None else dataset.name,
+        "version_id": str(version.id),
+        "kind": version.kind,
+        "number": version.version_number,
+        "status": version.status,
+        "sha256": version.sha256,
+        "output_sha256": version.output_sha256,
+        "rows": version.row_count,
+        "role": role,
+        **extra,
+    }
+
+
+async def datasets_of(
+    db: AsyncSession, workspace: Workspace, inputs: list[dict]
+) -> list[dict[str, Any]]:
+    """The dataset versions ``workspace`` reads now: for a data Workspace, the version it was
+    opened from (``primary``) with the recipe revision it stands at, and the files its line
+    stacks or joins (``stack``, ``lookup``); for any Workspace, the
+    version each pinned object names (``linked``: a data handoff names the version it hands
+    on)."""
+    found: list[dict[str, Any]] = []
+    if workspace.kind == "data":
+        revision = await lifecycle.latest_revision(db, workspace)
+        if revision is not None:
+            entry = await describe_version(
+                db, revision.opened_from_version_id, "primary",
+                revision={"number": revision.number,
+                          "approved_steps": sum(1 for s in revision.steps
+                                                if s.get("state") == "approved"),
+                          "output_sha256": revision.output_sha256},
+            )  # fmt: skip
+            if entry is not None:
+                found.append(entry)
+            for spec in revision.inputs:
+                other = await describe_version(
+                    db, spec["version_id"], spec["role"],
+                    **({"key": spec["key"]} if spec.get("key") else {}),
+                )  # fmt: skip
+                if other is not None:
+                    found.append(other)
+    for pin in inputs:
+        made = await creation(db, workspace.project_id, pin["object_id"], pin["version"])
+        named = ((made.payload or {}).get("data") or {}).get("dataset_version_id") if made else None
+        if named:
+            entry = await describe_version(
+                db, named, "linked", via={"object_id": pin["object_id"], "version": pin["version"]}
+            )
+            if entry is not None:
+                found.append(entry)
+    return found
+
+
 async def _binding_links(
     db: AsyncSession, workspace: Workspace, inputs: list[dict]
 ) -> tuple[list[str], list[str]]:
@@ -280,9 +358,14 @@ async def start_run(
     trigger: str = "user",
     lineage: dict[str, Any] | None = None,
     conditions: list[str] | None = None,
+    datasets: list[dict[str, Any]] | None = None,
+    plan: dict[str, Any] | None = None,
 ) -> Run:
     """Open the next Run of ``workspace``, in ``db``'s transaction (under the Workspace's write
-    lock). Refused while another Run is open: a Workspace's Runs follow one another."""
+    lock). Refused while another Run is open: a Workspace's Runs follow one another.
+    ``datasets``: the versions the researcher chose for it (the Run then names those, before the
+    Workspace is opened on them); ``plan``: what the researcher asked of it (``until``, the
+    phase the work stops after, the aim and the outcome)."""
     if trigger not in TRIGGERS:
         raise ValueError(f"no trigger {trigger}")
     # the Workspace's row, locked before the check: two processes never open two Runs at once
@@ -303,9 +386,11 @@ async def start_run(
         "purpose": purpose,
         "trigger": trigger,
         "inputs": inputs,
+        "datasets": datasets if datasets is not None else await datasets_of(db, workspace, inputs),
         "lineage": {**(lineage or {}), "from_runs": sources},
         "conditions": list(dict.fromkeys(conditions or [])),
         "environment": environment_of(app_state),
+        **({"plan": plan} if plan else {}),
     }
     run_id = str(uuid4())
     row = await append_record(
@@ -367,7 +452,16 @@ def instructions_for(run: Run | None) -> str | None:
             "you cannot keep you say to the researcher, never work around:\n"
             + "\n".join(f"- {c}" for c in conditions)
         )
-    return "\n\n".join(lines) if link or conditions else None
+    until = (run.data.get("plan") or {}).get("until")
+    if until:
+        lines.append(
+            f'The researcher started this Run to work up to the phase "{until}". Go phase by '
+            "phase from the current one, through the work each phase lists; every change of "
+            "phase is still proposed for the researcher's approval, and every decision that is "
+            f'theirs is asked on a card. Once the phase "{until}" is done, do not propose the '
+            "next one: say what was done and what is left, and end the turn."
+        )
+    return "\n\n".join(lines) if link or conditions or until else None
 
 
 # ---- what a Run made and cost ------------------------------------------------------------------
@@ -423,6 +517,14 @@ def outputs_of(rows: list[StudyRecord]) -> dict[str, Any]:
         if r.kind == "dataset.published" and (r.payload or {}).get("dataset_version_id")
     ]
     return {"objects": listed, "core_objects": dict(core), "published_versions": published}
+
+
+async def described_outputs(db: AsyncSession, rows: list[StudyRecord]) -> dict[str, Any]:
+    """``outputs_of``, each published dataset version described as a Run names it."""
+    outputs = outputs_of(rows)
+    described = [await describe_version(db, v, "published") for v in outputs["published_versions"]]
+    outputs["published_datasets"] = [d for d in described if d is not None]
+    return outputs
 
 
 async def metrics_of(
@@ -503,10 +605,12 @@ async def finish_run(
         raise APIError(409, "RUN_BUSY", "A turn of the agent runs or waits in this Run")
     rows = await _records_between(db, workspace.id, run.start_seq, None)
     finished_at = datetime.now(UTC)
+    inputs, _ = await _inputs(db, workspace)
     data = {
         "status": status,
         "reason": (reason or "").strip() or None,
-        "outputs": outputs_of(rows),
+        "datasets": await datasets_of(db, workspace, inputs),
+        "outputs": await described_outputs(db, rows),
         "metrics": await metrics_of(db, rows, run.started.created_at, finished_at),
     }
     title = run.data.get("title")
@@ -535,7 +639,7 @@ async def detail(
     rows = await _records_between(db, workspace.id, run.start_seq, run.end_seq)
     item = run.item()
     if run.finished is None:
-        item["outputs"] = outputs_of(rows)
+        item["outputs"] = await described_outputs(db, rows)
         item["metrics"] = await metrics_of(db, rows, run.started.created_at, None)
     page = [r for r in rows if r.seq > after][: max(1, min(limit, PAGE))]
     return {
@@ -570,3 +674,63 @@ async def project_history(db: AsyncSession, project_id: UUID) -> list[dict[str, 
                                              "name": None if w is None else w.name}}
             )  # fmt: skip
     return sorted(items, key=lambda i: i["started_at"], reverse=True)
+
+
+#: The modules of the platform, each a kind of Workspace, in the order the work goes through them.
+MODULES = ("data", "question", "design", "execution")
+
+
+def summary(item: dict[str, Any]) -> dict[str, Any]:
+    """A Run as a list shows it: what it read and what it made, without its environment and
+    metrics (``detail`` has them)."""
+    outputs = item.get("outputs") or {}
+    return {
+        **{
+            k: item.get(k)
+            for k in (
+                "id",
+                "number",
+                "title",
+                "status",
+                "trigger",
+                "started_at",
+                "finished_at",
+                "reason",
+            )
+        },  # fmt: skip
+        "reads": [
+            {k: d.get(k) for k in ("dataset_name", "kind", "number", "role", "version_id")}
+            for d in item.get("datasets") or []
+        ],
+        "made": [
+            {k: d.get(k) for k in ("dataset_name", "kind", "number", "version_id")}
+            for d in outputs.get("published_datasets") or []
+        ],
+        "objects_made": len(outputs.get("objects") or []),
+        "until": (item.get("plan") or {}).get("until"),
+    }
+
+
+async def modules(db: AsyncSession, project_id: UUID) -> list[dict[str, Any]]:
+    """The project by module: each module with its Workspaces (research lines), each with how
+    many Runs it has, its open Run and its latest Runs (``summary``, the latest first)."""
+    history = await project_history(db, project_id)
+    by_workspace: dict[str, list[dict[str, Any]]] = {}
+    for item in history:
+        by_workspace.setdefault(item["workspace"]["id"], []).append(item)
+    workspaces = await db.scalars(
+        select(Workspace).where(Workspace.project_id == project_id).order_by(Workspace.name)
+    )
+    lines: dict[str, list[dict[str, Any]]] = {kind: [] for kind in MODULES}
+    for w in workspaces:
+        own = by_workspace.get(str(w.id), [])
+        open_run = next((r for r in own if r["status"] == "running"), None)
+        lines.setdefault(w.kind, []).append(
+            {
+                "workspace": {"id": str(w.id), "kind": w.kind, "name": w.name},
+                "runs": len(own),
+                "open_run": None if open_run is None else summary(open_run),
+                "latest": [summary(r) for r in own[:5]],
+            }
+        )
+    return [{"kind": kind, "lines": found} for kind, found in lines.items()]

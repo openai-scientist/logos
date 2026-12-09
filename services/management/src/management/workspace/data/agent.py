@@ -37,11 +37,22 @@ import dataclasses
 import io
 import json
 import os
-import re
 from typing import Any, Literal
 from uuid import UUID, uuid4
 
-from logos_agent import Option, PhaseNow, Refused, Result, Skill, ToolSpec, answer_of, tool
+from logos_agent import (
+    Option,
+    PhaseNow,
+    Refused,
+    Result,
+    Skill,
+    ToolSpec,
+    answer_of,
+    questions,
+    tool,
+)
+from logos_agent.questions import DECISIONS, Context, waits
+from logos_agent.questions import refusal as _refusal
 from logos_data.objects import DatasetVersion, Document
 from logos_dataset import handoff as handoff_core
 from logos_dataset.cleaning import CleaningError
@@ -76,17 +87,9 @@ SKILLS_ENV = "LOGOS_AGENT_SKILLS"
 SKILL_READ = "skill.read"
 SKILL_UPGRADE_OFFERED = "skill.upgrade_offered"
 SKILL_UPGRADED = "skill.upgraded"
-KINDS = ("self_answerable", "method", "fact", "value")
 #: What a question may settle when the researcher hands it to the system: the items of a state
 #: it leaves proposed otherwise.
 SETTLES = ("steps", "features")
-DECISIONS = ("approve", "reject")
-#: A label that asks the researcher to type: only "Other" is that way, never a listed option.
-OWN_WORDS = re.compile(
-    r"tôi sẽ (nêu|nói|viết|gõ|tự)|tự (nêu|nhập|gõ|viết)|my own words|"
-    r"i('ll| will) (state|type|write|say)|something else|^\s*(other|khác)\s*$",
-    re.IGNORECASE,
-)
 CLAIM_LOWERED = "claim.lowered"
 #: What a ``delegate`` response writes: the safe default, the claim lowered on the question's
 #: scope, the limitation, the question for the instructor.
@@ -125,7 +128,9 @@ Right: "Where does this data come from, and what is one row?" / "When is this va
 down: before or after the moment you want to predict?"
 Wrong: "Is the missingness MCAR, MAR or MNAR?" / "Is this a leakage feature?" / "What is
 the role of column y?"
-A question already answered in this Workspace is refused with its answer: do not ask it again."""
+A question already answered in this Workspace is refused with its answer: do not ask it again.
+When the critic found an answer at odds with the documents or the data, ask again in new words
+about the context and set ``follows_check`` to that check's id (your instructions give it)."""
 
 
 class MeaningItem(BaseModel):
@@ -162,13 +167,6 @@ class ExtractItem(BaseModel):
     role: str = ""
     unit: str = ""
     code: str = ""
-
-
-class Context(BaseModel):
-    """What the agent saw, and the records it saw it in."""
-
-    seen: str
-    refs: list[str]
 
 
 DOCUMENT_SOURCE = "catalogue"
@@ -303,81 +301,14 @@ async def skill_source(
     return WorkspaceSkills(app_state, workspace, actor, found, platform=platform_only)
 
 
-def _refusal(code: str, message: str, **more: Any) -> str:
-    return json.dumps({"code": code, "message": message, **more}, ensure_ascii=False)
-
-
 def _text(value: Any) -> str:
     return str(value or "").strip()
 
 
 def question_problem(arguments: dict[str, Any]) -> str | None:
-    """Why a question is not fit to ask (a JSON refusal with its ``code``), or None. Every
-    question needs its text, its context and its explanation; a ``self_answerable`` one is sent
-    back with where to look; a ``value`` or ``fact`` one needs options, each with its
-    consequence, one of them recommended and none of them a request to type (only "Other" is
-    that way, and the card adds it); a ``method`` one needs the option chosen (the recommended
-    one). A question that settles steps or features needs a safe default that closes each one
-    (``default_decision``), never "do nothing"."""
-    kind = arguments.get("kind")
-    if not _text(arguments.get("question")):
-        return _refusal("missing_question", "a question needs its text")
-    if kind not in KINDS:
-        return _refusal("unknown_kind", "kind is self_answerable, method, fact or value")
-    if kind == "self_answerable":
-        return _refusal(
-            "find_it_yourself",
-            "you can find this yourself: look it up, then settle it with its evidence",
-            sources=list(SOURCES),
-        )
-    context = arguments.get("context")
-    seen = context.get("seen") if isinstance(context, dict) else context
-    if not _text(seen):
-        return _refusal("missing_context", "say what you saw that leads to the question")
-    if not _text(arguments.get("explanation")):
-        return _refusal("missing_explanation", "say why the researcher, not you, must decide")
-    if not _text(arguments.get("safe_default")):
-        return _refusal("missing_safe_default", "say what applies if the system decides")
-    options = [o for o in arguments.get("options") or [] if isinstance(o, dict)]
-    recommended = [o for o in options if o.get("recommended")]
-    if kind in ("value", "fact") and (
-        len(options) < 2
-        or len(recommended) != 1
-        or not all(_text(o.get("label")) and _text(o.get("consequence")) for o in options)
-    ):
-        return _refusal(
-            "needs_options",
-            "a question needs two or more specific options, each with its consequence, and "
-            "exactly one recommended: the researcher chooses, never types",
-        )
-    if kind in ("value", "fact") and OWN_WORDS.search(_text(recommended[0].get("label"))):
-        return _refusal(
-            "recommended_is_typing",
-            "the recommended option is a specific answer, not a request to type: the card "
-            "already offers Other for the researcher's own words",
-        )
-    settles = [x for x in arguments.get("settles") or [] if x]
-    if settles and (
-        not set(settles) <= set(SETTLES) or arguments.get("default_decision") not in DECISIONS
-    ):
-        return _refusal(
-            "safe_default_must_close",
-            "a question that settles steps or features needs default_decision approve or "
-            "reject: handing it to the system closes every item, none stays proposed",
-        )
-    if kind == "method" and not (
-        len(recommended) == 1 and _text(recommended[0].get("consequence"))
-    ):
-        return _refusal(
-            "method_needs_choice", "a method you choose is the one recommended option, with its "
-            "consequence"
-        )  # fmt: skip
-    return None
-
-
-def waits(arguments: dict[str, Any]) -> bool:
-    """A method the agent chose does not wait: the researcher is told and may change it."""
-    return arguments.get("kind") != "method"
+    """The shared question contract (``logos_agent.questions``) with this Workspace's sources
+    and the items a question may settle."""
+    return questions.question_problem(arguments, sources=SOURCES, settles=SETTLES)
 
 
 async def _decisions(app_state, workspace_id: UUID) -> list[dict[str, Any]]:
@@ -954,7 +885,7 @@ def agent_toolkit(context) -> list[ToolSpec]:
         asks=asks_for(context.app_state, context.workspace_id),
         waits=waits,
         words=["response", "answer", "chosen", "clarify", "safe_default", "blocked", "next",
-               "contradiction", "evidence", "method", "choose", "delegate", "defer", "quotes"],
+               "method", "choose", "delegate", "defer", "check", "checking", "unchecked"],
         title="Hỏi bạn",
     )  # fmt: skip
     async def ask_researcher(
@@ -968,6 +899,7 @@ def agent_toolkit(context) -> list[ToolSpec]:
         blocks: list[str],
         settles: list[Literal["steps", "features"]] | None = None,
         default_decision: Literal["approve", "reject"] | None = None,
+        follows_check: str | None = None,
     ) -> Result:
         arguments = {
             "question": question, "kind": kind, "context": context.model_dump(),
@@ -1015,33 +947,33 @@ def agent_toolkit(context) -> list[ToolSpec]:
                 {"response": "defer", "blocked": list(blocks), "next": later},
                 words=[*blocks, later],
             )
-        await note(RESOLVED, f"Đã trả lời: {question}", question=question, response=response)
+        await note(
+            RESOLVED, f"Đã trả lời: {question}", question=question, response=response,
+            **({"follows_check": follows_check} if follows_check else {}),
+        )  # fmt: skip
         if response == "delegate":
             await _delegated(question, safe_default, scope)
             await _settled(question, list(settles or []), default_decision)
             return Result(
                 {"response": "delegate", "safe_default": safe_default}, words=[safe_default]
             )
-        found = None
+        data: dict[str, Any] = {"response": response, "answer": text}
+        words = [str(text)]
         if kind == "fact":
             from management.workspace.data import critic
 
-            found = await critic.check_answer(
+            state = await critic.start_answer_check(
                 context_of_tool, question=question, answer=str(text), seen=context.seen
             )
-        data: dict[str, Any] = {"response": response, "answer": text}
-        words = [str(text)]
-        if found is not None:
-            again = (
-                "the critic found the answer at odds with the documents or the data: ask the "
-                "researcher again about the context, in plain words, showing this evidence; "
-                "never change their answer yourself"
+            later = (
+                "the independent critic checks this answer in the background; go on with the "
+                "work. If it finds the answer at odds with the documents or the data, your "
+                "instructions will say so before your next step"
+                if state == "checking"
+                else "no independent critic could check this answer; it stands as given"
             )
-            refs = [str(e.get("ref")) for e in found["evidence"]]
-            quotes = [str(e["quote"]) for e in found["evidence"] if e.get("quote")]
-            data |= {"contradiction": found["text"], "evidence": refs, "quotes": quotes,
-                     "next": again}  # fmt: skip
-            words += [found["text"], again, *found["words"]]
+            data |= {"check": state, "next": later}
+            words += [state, later]
         return Result(data, words=words)
 
     ask_researcher.fn.__doc__ = ASK_DESCRIPTION
@@ -1798,11 +1730,14 @@ def phase_of(app_state, workspace_id: UUID, actor: Actor):
     call."""
 
     async def now() -> PhaseNow:
+        from management.workspace.data.critic import answer_checks_text
+
         published, critique = await phase_inputs(app_state, workspace_id)
         found = await jobs_of(app_state).run(
             app_state, workspace_id, lambda r: service.phase_now(r, published, critique), actor
         )
-        return PhaseNow(found["key"], found["text"])
+        checks = await answer_checks_text(app_state, workspace_id)
+        return PhaseNow(found["key"], found["text"] + (f"\n\n{checks}" if checks else ""))
 
     return now
 

@@ -300,6 +300,108 @@ the CSRF header and a recent sign-in):
 The explorer uses this model when it is saved (with a key in force); otherwise it falls back to the
 server's data-agent model, then the stage model. Research runs never need `explore`.
 
+## Workspaces, Runs and links (new routes)
+
+All under `/api/v1/projects/{project_id}`. Reading needs the project; writing needs a member who
+contributes. Every answer has the usual `{success, data}` envelope.
+
+### The model the screens follow
+
+- A **module** is a kind of Workspace: `data` (Dataset Workspace), `question` (Hypothesis),
+  `design` (Experiment Design), `execution`. Show the modules as the main sections.
+- A **Workspace** is one research line in a module ("Chuẩn bị dữ liệu Bank"). It keeps what must
+  outlive one sitting: its data files, its seal, its recipe, its decisions, its history.
+- A **Run** is one piece of work in a Workspace: the exact versions it read (with their hashes)
+  and what it made. A finished Run never changes; a correction is a new Run.
+- A **link** hands a finished Run's output to another module, after a Project Manager approves
+  it and its requester accepts.
+
+### Screens and their routes
+
+| Screen | Route |
+|---|---|
+| Project by module | `GET /modules`: each module, its Workspaces, their Run count, open Run and five latest Runs as `summary` (`reads` → `made`) |
+| Project history | `GET /history?brief=true`: every Run, latest first, as `summary` plus `workspace`; without `brief`, full items |
+| A Workspace's Runs | `GET /workspaces/{w}/runs` (full items) |
+| One Run | `GET /workspaces/{w}/runs/{run_id}?after=&limit=`: the item, its records a page at a time (`next_after`), live outputs and metrics while it runs |
+| Start a Run (preview) | `POST /workspaces/{w}/runs/preview`, same body as starting; writes nothing |
+| Start a Run | `POST /workspaces/{w}/runs` |
+| Finish a Run | `POST /workspaces/{w}/runs/{run_id}/finish` `{status, reason}`; `reason` is required unless `completed` |
+| PM inbox | `GET /links?for_me=decide` (submitted requests, managers only) |
+| My answers to give | `GET /links?for_me=answer` (my approved requests) |
+| One link | `GET /links/{id}`: every version of it, each item's `current_status` |
+
+### Starting a Run
+
+```json
+{
+  "title": "Chuẩn bị dữ liệu Clinic",
+  "purpose": "why, in the researcher's words",
+  "inputs": [
+    {"dataset_version_id": "…", "role": "primary"},
+    {"dataset_version_id": "…", "role": "stack"},
+    {"dataset_version_id": "…", "role": "lookup", "key": "patient_id"}
+  ],
+  "aim": "explore | predict_or_test | describe | prepare_for_others",
+  "outcome": "y",
+  "until": "intake | understand | survey | diagnose | treat | explore | verify | handoff",
+  "mode": "guided | together | auto"
+}
+```
+
+- `inputs`, `aim`, `until` belong to a `data` Workspace. Other modules take their inputs through
+  links (422 `NOT_A_DATA_WORKSPACE`).
+- Roles: one `primary` table; `stack` files have the same columns and add rows (a `source_file`
+  column names each row's file); `lookup` tables add columns by `key`.
+- The files are fixed when the Workspace opens. A later Run sends the same `inputs` or none
+  (409 `INPUTS_FIXED`, 409 `INPUT_NOT_IN_WORKSPACE`).
+- Show the preview before starting. `combination.parts` gives each file's rows and, for a lookup,
+  `matched_rows`, `unmatched_rows`, `columns_added`. A combination that would change the data is
+  refused with 422 `INPUTS_DO_NOT_COMBINE` and `error.reason`: `stack_columns_differ`,
+  `stack_types_differ`, `source_column_taken`, `lookup_key_missing`, `lookup_key_not_unique`,
+  `column_clash`.
+- Other refusals: `AIM_REQUIRED`, `INPUT_REQUIRED`, `ONE_PRIMARY`, `KEY_REQUIRED`, `INPUT_TWICE`,
+  `UNKNOWN_PHASE`, `VERSION_NOT_OPENABLE`, `RUN_OPEN`.
+- The answer is the Run plus `work`: `opened`, `checks_job_id`, `session_id`, `turn_id`. With
+  `until`, the agent works in that session; follow the Workspace stream and answer its cards as
+  for any turn. Without `until`, no agent runs.
+- If a step fails after the Run opened, the Run ends `failed` with `reason` (the error code
+  first) and the error is returned.
+
+### A Run item
+
+`number`, `title`, `purpose`, `trigger` (`user`, `turn`, `link`, `publish`), `status` (`running`,
+`completed`, `failed`, `stopped`, `abandoned`), `reason`, `started_at/by`, `finished_at/by`,
+`datasets` (each `dataset_name`, `kind`, `number`, `sha256`, `output_sha256`, `rows`, `role`, and
+for the primary of a data Workspace its `revision`), `datasets_at_end`, `plan` (`until`, `aim`,
+`outcome`, `mode`, `combination`), `inputs` (pins), `lineage`, `conditions` (a PM's conditions
+that bind it), `environment`, `outputs` (`objects`, `published_datasets`), `metrics`.
+
+A publication made with no Run open gets its own Run (`trigger: publish`), already completed, so
+it can be linked at once.
+
+### Notices
+
+`link_requested`, `link_decided`, `link_answered` carry `workspace_id` (the source Workspace) and
+`subject_id` (the link's id): open `/links/{subject_id}`. `note` holds the state and reason.
+`decision.self_approved` is true when a manager approved their own request: show it.
+
+### The critic's check of an answer
+
+An answer of fact goes back to the agent at once; the independent critic checks it in the
+background. Show its state from the Workspace stream: `critic.answer_checking` (under way, with
+`check_id`), then `critic.answer_checked`, `critic.answer_contradiction` (with `text` and
+`evidence`) or `critic.answer_check_failed`; `critic.answer_unchecked` when no independent critic
+exists. Each record's `summary` is the sentence to show. The researcher's answer is never
+changed; a contradiction makes the agent ask again in new words.
+The critic's check is its own turn in the same stream: its `turn.started`, tool and
+`turn.finished` records carry `role: "critic"` and their own `turn_id`. Group them under the
+answer they check, not as a turn of the assistant.
+
+The Evidence Registry (`GET /workspaces/{w}/data/evidence?type=&verification=&stale=`) backs
+"Xem bằng chứng": each entry has `claim`, `type`, `source`, `method`, `version`,
+`verification`, `limitation`, `stale`, `values` and `warnings`; `counts` covers every entry.
+
 ## Frontend defects, not fixed here
 
 - It never calls the research package, report or export routes.
@@ -315,7 +417,7 @@ server's data-agent model, then the stage model. Research runs never need `explo
 |---|---|---|---|
 | 1. Handoff defects | written | no | no |
 | 2. Stage reports | written | no | no |
-
+| 3. Workspaces, Runs and links | written | no | no |
 
 ### Project Explore: timing, cancellation and data preview
 

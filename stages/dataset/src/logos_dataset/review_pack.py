@@ -48,6 +48,15 @@ def methods(study: Study, records: Records) -> list[dict[str, Any]]:
             *o.refs,
         )
     ]
+    for part in study.parts:
+        joined = f", joined by {part.key}" if part.key else ""
+        out.append(
+            _sentence(
+                f"It was combined with {part.file_name} ({part.label}, {part.role}{joined}); "
+                f"the sha256 of that file is {part.file_sha256}.",
+                *o.refs,
+            )
+        )
     if study.row.statement:
         out.append(_sentence(study.row.statement, *study.row.refs))
     else:

@@ -40,7 +40,6 @@ from logos_contract import (
 from logos_contract.artifacts import (
     ANSWER_KEPT,
     BLIND_END_ACCEPTED_PARAM,
-    PRIOR_CONFIRMATIONS_PARAM,
     REQUEST_RAISED,
     REQUEST_SETTLED,
     InfoTier,
@@ -111,10 +110,6 @@ from management.research.healing import (
     aware,
 )
 from management.research.jobs.earlier_results import earlier_results
-from management.research.jobs.prior_confirmations import (
-    DATASET_ENGINE_KEY,
-    prior_confirmations,
-)
 from management.research.jobs.prior_unseals import (
     HYPOTHESIS_ENGINE_KEY,
     LABELLED_ENGINES,
@@ -663,12 +658,6 @@ async def start_stage(
                 "earlier_results": await earlier_results(db, app_state, run),
                 "exploration_notes": await notes_for_stage(db, run),
             }
-        )
-    if stage.engine == DATASET_ENGINE_KEY and (
-        earlier := await prior_confirmations(db, app_state, run)
-    ):
-        inputs = inputs.model_copy(
-            update={"params": {**inputs.params, PRIOR_CONFIRMATIONS_PARAM: earlier}}
         )
     pi = pi_active(app_state, run)
     if pi:

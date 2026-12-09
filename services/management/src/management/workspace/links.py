@@ -249,6 +249,7 @@ async def request_link(
         db, source.project_id, "link_requested", actor_user_id=actor_user_id,
         roles=[ProjectRole.MANAGER], exclude_user_id=actor_user_id,
         note=f"{source.name} Run #{run.number:03d} → {target.name}",
+        workspace_id=source.id, subject_id=row.object_id,
     )  # fmt: skip
     return row
 
@@ -355,13 +356,16 @@ async def decide(
         actor_user_id=actor_user_id,
         summary=f"Yêu cầu liên kết {data['source']['workspace_name']} → "
         f"{data['target']['workspace_name']} {STATUS_TEXT[status]}"
-        + (f": {data['decision']['reason']}" if data["decision"]["reason"] else "."),
+        + (f": {data['decision']['reason']}" if data["decision"]["reason"] else ".")
+        + (" Người quản lý tự duyệt yêu cầu của chính mình."
+           if data["decision"]["self_approved"] else ""),
     )  # fmt: skip
     await notify_project_members(
         db, study_id, "link_decided", actor_user_id=actor_user_id,
         only_user_id=UUID(data["requested_by"]), exclude_user_id=actor_user_id,
         note=f"{STATUS_TEXT[status]}" + (f": {data['decision']['reason']}"
                                          if data["decision"]["reason"] else ""),
+        workspace_id=source.id, subject_id=link_id,
     )  # fmt: skip
     return made
 
@@ -414,6 +418,7 @@ async def revise(
         db, study_id, "link_requested", actor_user_id=actor_user_id,
         roles=[ProjectRole.MANAGER], exclude_user_id=actor_user_id,
         note=f"{source.name} Run #{run.number:03d} → {target.name} (lần {data['submission']})",
+        workspace_id=source.id, subject_id=link_id,
     )  # fmt: skip
     return made
 
@@ -526,6 +531,6 @@ async def respond(
     await notify_project_members(
         db, study_id, "link_answered", actor_user_id=actor_user_id,
         roles=[ProjectRole.MANAGER], exclude_user_id=actor_user_id,
-        note=STATUS_TEXT[status],
+        note=STATUS_TEXT[status], workspace_id=source.id, subject_id=link_id,
     )  # fmt: skip
     return made

@@ -19,6 +19,7 @@ from logos_agent.events import PREDICTION_QUESTION
 from logos_dataset.dictionary import add_document
 from sqlalchemy import select
 
+from management.workspace.data.critic import answer_checks_text
 from management.workspace.data.jobs import jobs_of
 from management.workspace.data.store import Actor
 from management.workspace.models import AgentMemoryItem
@@ -170,7 +171,8 @@ async def test_choose_names_an_option_and_the_answer_reaches_the_tool(harness: H
         await turn(harness, client, w.s, w.ws["id"], w.session["id"])
         await _decide(client, w, "q", response="choose", answer="dong")
         await settle(harness)
-        assert json.loads(sent(w.s.model, "q")) == {"response": "choose", "answer": "dong"}
+        got = json.loads(sent(w.s.model, "q"))
+        assert (got["response"], got["answer"]) == ("choose", "dong")
         (decided,) = _payloads(await records(harness, w.ws["id"]), "approval.decided")
         assert decided["response"] == "choose" and decided["answer"] == "dong"
 
@@ -200,12 +202,76 @@ async def test_an_answer_the_documents_contradict_is_reported_with_evidence_neve
                                               "quote": "The duration is not known before"}]),
                 "why": "check"}, call_id="good")],
             [assistant_message("The answer contradicts the documentation.")],
+            [assistant_message("Nothing in the documents contradicts the new answer.")],
         ])  # fmt: skip
         critic.model = "critic-model"
         script(harness, w, [
             [function_call("ask_researcher", question, call_id="q")],
-            [assistant_message("The documentation disagrees; let me ask about the context.")],
+            [assistant_message("Noted; I go on while the critic checks it.")],
         ])  # fmt: skip
+        models = {"assistant": w.s.model}
+        harness.app.state.workspace_models = lambda role: (
+            critic if role == Role.CRITIC else models["assistant"]
+        )
+        await turn(harness, client, w.s, w.ws["id"], w.session["id"])
+        await _decide(client, w, "q", response="choose", answer="yes")
+        await settle(harness)
+        # the turn did not wait for the critic: the answer came back with the check under way
+        result = json.loads(sent(models["assistant"], "q"))
+        assert result == {"response": "choose", "answer": "yes", "check": "checking",
+                          "next": result["next"]}  # fmt: skip
+        assert "in the background" in result["next"]
+        assert sent(critic, "bad").startswith("refused: evidence that does not hold")
+        rows = await records(harness, w.ws["id"])
+        (checking,) = _payloads(rows, "critic.answer_checking")
+        (found,) = _payloads(rows, "critic.answer_contradiction")
+        assert found["check_id"] == checking["check_id"]
+        assert found["answer"] == "yes" and found["evidence"][0]["ref"] == doc.sha256
+        (decided,) = _payloads(rows, "approval.decided")
+        assert decided["answer"] == "yes"  # the researcher's answer stays as it was
+
+        # the next turn's instructions carry the contradiction and its evidence, read by code
+        again = ask(
+            "Is the call's length written down before or after the call?",
+            ["after the call", "before the call"],
+            follows_check=found["check_id"],
+        )
+        models["assistant"] = w.s.model = ScriptedModel([
+            [function_call("ask_researcher", again, call_id="q2")],
+            [assistant_message("Thank you; the length is known only after the call.")],
+        ])  # fmt: skip
+        await turn(harness, client, w.s, w.ws["id"], w.session["id"])
+        told = w.s.model.calls[0].system_instructions
+        assert 'contradiction on "Is the call\'s length known before the call?"' in told
+        assert "The duration is not known before" in told and found["check_id"] in told
+        await _decide(client, w, "q2", response="choose", answer="after the call")
+        await settle(harness)
+        rows = await records(harness, w.ws["id"])
+        assert len(_payloads(rows, "critic.answer_checked")) == 1  # the new answer holds
+        # asked again: the contradiction is no longer put to the agent
+        assert await answer_checks_text(harness.app.state, UUID(w.ws["id"])) is None
+        # the Evidence Registry shows both answers with what the critic found
+        got = await client.get(f"{w.base}/evidence", params={"type": "fact"})
+        assert got.status_code == 200, got.text
+        answers = {e["source"]["question"]: e for e in got.json()["data"]["entries"]
+                   if e["source"]["kind"] == "researcher"}  # fmt: skip
+        assert answers["Is the call's length known before the call?"]["verification"] == (
+            "contradicted")  # fmt: skip
+        # the critic found nothing against it: not a proof, so not "verified"
+        assert answers[again["question"]]["verification"] == "not_contradicted"
+
+
+async def test_a_check_that_fails_leaves_the_answer_standing_and_says_it_was_not_checked(
+    harness: Harness,
+):
+    question = ask("Is the call's length known before the call?", ["yes", "no"])
+    async with harness.client() as client:
+        w = await ready(harness, client, [
+            [function_call("ask_researcher", question, call_id="q")],
+            [assistant_message("ok")],
+        ])  # fmt: skip
+        critic = ScriptedModel([])  # it has nothing to say: the run fails
+        critic.model = "critic-model"
         assistant = w.s.model
         harness.app.state.workspace_models = lambda role: (
             critic if role == Role.CRITIC else assistant
@@ -213,16 +279,11 @@ async def test_an_answer_the_documents_contradict_is_reported_with_evidence_neve
         await turn(harness, client, w.s, w.ws["id"], w.session["id"])
         await _decide(client, w, "q", response="choose", answer="yes")
         await settle(harness)
-        assert sent(critic, "bad").startswith("refused: evidence that does not hold")
-        result = json.loads(sent(assistant, "q"))
-        assert result["answer"] == "yes"  # the researcher's answer stays as it was
-        assert "duration is not known" in result["contradiction"]
-        assert result["evidence"] == [doc.sha256] and "ask the researcher" in result["next"]
+        assert json.loads(sent(assistant, "q"))["check"] == "checking"
         rows = await records(harness, w.ws["id"])
-        (found,) = _payloads(rows, "critic.answer_contradiction")
-        assert found["answer"] == "yes" and found["evidence"][0]["ref"] == doc.sha256
-        (decided,) = _payloads(rows, "approval.decided")
-        assert decided["answer"] == "yes"
+        (failed,) = _payloads(rows, "critic.answer_check_failed")
+        assert failed["limitation"] == "chưa phản biện độc lập"
+        assert await answer_checks_text(harness.app.state, UUID(w.ws["id"])) is None
 
 
 async def test_without_an_independent_critic_the_answer_is_recorded_unchecked(harness: Harness):
@@ -235,7 +296,7 @@ async def test_without_an_independent_critic_the_answer_is_recorded_unchecked(ha
         await turn(harness, client, w.s, w.ws["id"], w.session["id"])
         await _decide(client, w, "q", response="answer", answer="yes, before")
         await settle(harness)
-        assert "contradiction" not in json.loads(sent(w.s.model, "q"))
+        assert json.loads(sent(w.s.model, "q"))["check"] == "unchecked"
         (unchecked,) = _payloads(await records(harness, w.ws["id"]), "critic.answer_unchecked")
         assert unchecked["limitation"] == "chưa phản biện độc lập"
 

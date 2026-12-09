@@ -2,7 +2,7 @@
 and their answers, with the parent step of a follow-up and the agent's dialog (server-side only).
 
 Revision ID: 20261209_0116
-Revises: 20261208_0113
+Revises: 20261209_0130
 Create Date: 2026-12-09
 """
 
@@ -11,7 +11,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision = "20261209_0116"
-down_revision = "20261209_0115"
+down_revision = "20261209_0130"
 branch_labels = None
 depends_on = None
 

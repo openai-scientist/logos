@@ -27,12 +27,12 @@ from management.datasets.models import Dataset
 from management.datasets.models import DatasetVersion as PlatformVersion
 from management.db.session import get_db
 from management.skills import service as skill_registry
-from management.workspace.data import critic, dossier, formulator, service
+from management.workspace.data import critic, dossier, evidence, formulator, service
 from management.workspace.data.agent import SKILL_UPGRADED, skill_entries, skills_off
 from management.workspace.data.jobs import KNOWN, job_state, jobs_of, refusal
 from management.workspace.data.lifecycle import opening, published_from_recipe
 from management.workspace.data.store import Actor
-from management.workspace.data.tables import TABLE_NAME, ParentUnreadable, cached_parent
+from management.workspace.data.tables import TABLE_NAME, ParentUnreadable, workspace_table
 from management.workspace.models import Workspace
 from management.workspace.record import append_record, study_reads, study_writes
 
@@ -199,14 +199,33 @@ async def run_checks(
     purpose (``data/open``): it may go without a seal, and every read of the outcome is then
     recorded as a Look on all rows. An intake or a published version is read as its table."""
     workspace = await _data_workspace(db, principal, project_id, workspace_id, write=True)
-    version = await db.get(PlatformVersion, body.dataset_version_id)
+    job_id = await submit_checks(
+        request.app.state, db, principal, workspace, body.dataset_version_id,
+        outcome=body.outcome, positive=body.positive,
+    )  # fmt: skip
+    return ok(JobItem(id=job_id, kind="checks", status="queued"))
+
+
+async def submit_checks(
+    app_state,
+    db: AsyncSession,
+    principal: Principal,
+    workspace: Workspace,
+    version_id: UUID,
+    *,
+    outcome: str | None = None,
+    positive: Any = None,
+) -> str:
+    """Queue the check suite on a version of ``workspace``'s project; the job's id. Commits
+    ``db``'s reads before queueing."""
+    version = await db.get(PlatformVersion, version_id)
     dataset = None if version is None else await db.get(Dataset, version.dataset_id)
-    if version is None or dataset is None or dataset.project_id != project_id:
+    if version is None or dataset is None or dataset.project_id != workspace.project_id:
         raise APIError(404, "NOT_FOUND", "Dataset version was not found")
-    store = request.app.state.file_store
+    store = app_state.file_store
     if version.kind != "raw":
         try:
-            data = await cached_parent(request.app.state, db, version)
+            data = await workspace_table(app_state, db, workspace.id, version)
         except ParentUnreadable as error:
             raise APIError(409, "PARENT_UNREADABLE", str(error), reason=error.code) from error
         name = TABLE_NAME
@@ -223,23 +242,17 @@ async def run_checks(
             )
         data = b"".join([chunk async for chunk in store.open(version.storage_key)])
         name = version.original_filename
-    version_id = str(version.id)
+    chosen = str(version.id)
     unsealed = await opening(db, workspace) is not None
     await db.commit()
-    return await _job(
-        request,
-        workspace,
-        principal,
+    return await jobs_of(app_state).submit(
+        app_state,
+        workspace.id,
         "checks",
         lambda r: service.run_checks(
-            r,
-            data,
-            name,
-            version_id,
-            outcome=body.outcome,
-            positive=body.positive,
-            allow_unsealed=unsealed,
+            r, data, name, chosen, outcome=outcome, positive=positive, allow_unsealed=unsealed
         ),
+        _user(principal),
     )
 
 
@@ -395,6 +408,35 @@ async def list_findings(
     if source is None:
         return ok(await _run(request, workspace, principal, service.findings))
     return ok(await _run(request, workspace, principal, lambda r: service.findings_of(r, source)))
+
+
+@router.get("/evidence", response_model=ApiResponse[dict[str, Any]])
+async def read_evidence(
+    project_id: UUID,
+    workspace_id: UUID,
+    request: Request,
+    type: Literal["fact", "calculation", "literature", "method", "inference", "value"]
+    | None = None,
+    verification: Literal[
+        "verified", "not_contradicted", "checking", "unchecked", "contradicted", "decided"
+    ]
+    | None = None,
+    stale: bool | None = None,
+    principal: Principal = Depends(require_active_principal),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[dict[str, Any]]:
+    """The Evidence Registry: everything the system told the researcher here (findings, column
+    meanings, runs of code, their answers, what the agent settled or chose), each with its
+    `type`, `source`, `method`, `version`, `verification`, `limitation` and whether it is
+    `stale` (it rests on a data version that is not the current one). Built by code; filter by
+    `type`, `verification` or `stale`. `counts` are of every entry."""
+    workspace = await _data_workspace(db, principal, project_id, workspace_id, write=False)
+    await db.commit()
+    made = await _run(request, workspace, principal, evidence.objects)
+    turns, limits = await evidence.from_turns(request.app.state, workspace.id)
+    return ok(
+        evidence.registry(made, turns, limits, type=type, verification=verification, stale=stale)
+    )
 
 
 @router.post("/findings/{finding_id}/restore", response_model=ApiResponse[dict[str, Any]])
