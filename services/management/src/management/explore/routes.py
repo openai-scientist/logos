@@ -244,8 +244,9 @@ async def ask_in_session(
         _running[key] = task
     try:
         model = await formulator.model(db, request.app.state)
-        reads = await service.read_all(request, db, project_id, versions, principal.user.id)
-        names = service.table_names([d for _v, d in versions])
+        versions, names, reads = await service.read_all(
+            request, db, project_id, versions, principal.user.id
+        )
         before = None if parent is None else (parent.dialog, parent.rows or [])
         answer = await formulator.ask(
             request.app.state,
@@ -258,7 +259,11 @@ async def ask_in_session(
         )
         tables = service.tables_of(versions, names, reads)
         for (version, _), read, table in zip(versions, reads, tables, strict=True):
-            hidden = sorted(set(version.column_names or []) - set(read.columns))
+            hidden = (
+                sorted(set(version.column_names or []) - set(read.columns))
+                if version.layout != "package"
+                else []
+            )
             if hidden:
                 table["hidden_columns"] = hidden
         step = service.keep(session, answer, body.question, parent, tables, principal.user.id)
@@ -344,10 +349,9 @@ async def analyze_session(
         db, project_id, [UUID(v) for v in session.dataset_version_ids]
     )
     model = await formulator.model(db, request.app.state)
-    reads = await service.read_all(
+    versions, names, reads = await service.read_all(
         request, db, project_id, versions, principal.user.id, hide_outcome=True
     )
-    names = service.table_names([dataset for _, dataset in versions])
     tables = service.tables_of(versions, names, reads)
     step = service.keep(
         session, {"status": "error"}, body.question, parent, tables, principal.user.id

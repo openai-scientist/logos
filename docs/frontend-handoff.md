@@ -39,7 +39,7 @@ Descriptors are write-once at
 that version's `resources/` directory. PATCH writes a descriptor and changes the DB pointer;
 older descriptor objects remain for cleanup. Export places the current descriptor at the ZIP
 root. Approval and data-use classification are dataset-wide and cover every resource. Intake,
-Workspace, Explore and runs for packages are not part of BE-1.
+Workspace and runs for packages are not part of BE-1. Explore supports package resources as described below.
 
 ## Data agent chat (data Workspace)
 
@@ -291,8 +291,12 @@ turned into a session (title and data kept) with their steps.
 source_kind (raw|intake|published), readable (bool), reason | null, sealed_in: [{workspace_id,
 workspace_name}]}`. `reason` when not readable: `DATASET_FILE_MISSING` (raw file gone from storage)
 or `PARENT_UNREADABLE` (an intake whose raw file, or a published version whose file, is gone).
+For a package, `Source` additionally has `layout: "package"` and `resources: [{name, role, row_count}]` (non-tabular resources have a null row count). `readable` is false with `DATASET_FILE_MISSING` if any tabular resource is missing.
+
 Versions kept on a runner (not on the platform) are not listed. An upload gives a raw version and
 its intake: both are sources.
+
+For a package, `GET /sessions/{session_id}/data` returns one item per tabular resource: `{dataset_version_id, dataset_name, table, row_count, part, columns: [{name, dtype, hidden}], preview}`. Table names are unique slugs of resource names across the session; non-tabular aside files are skipped. Missing files yield an item with `error: "DATASET_FILE_MISSING"` instead of preview fields. Ask and analyze read the same tables; explanations and insights use the saved results. A session still accepts up to five versions, with a maximum of ten total tables (409 `TOO_MANY_TABLES`). A sealed package is refused with 409 `PACKAGE_SEALED_UNSUPPORTED`.
 
 `Step` = the Workspace step (`id, session_id, parent_step_id | null, question, status (ok|error),
 message | null, code | null, rows (<=200), rows_hidden, row_count | null, columns, chart | null,

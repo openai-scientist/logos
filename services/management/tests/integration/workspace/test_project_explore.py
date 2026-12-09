@@ -559,3 +559,85 @@ async def test_preview_sealed_and_multiple_seals(harness):
         assert len(await _looks(harness, ws)) == before + 1
         await _seal(harness, client, s, version, "Second")
         assert (await client.get(path)).json()["data"][0]["error"] == "SEALED_IN_SEVERAL"
+
+
+async def test_package_sources_preview_ask_missing_and_seal(harness, monkeypatch):
+    from management.datasets.models import DatasetVersionResource
+    from management.explore import service
+
+    sent = []
+    _explorer(harness, sent, REPLY)
+    async with harness.client() as client:
+        s = await study(harness, client)
+        version = await _upload(client, s)
+        async with harness.app.state.session_factory() as db:
+            original = await db.get(DatasetVersion, UUID(version))
+            dataset_id = original.dataset_id
+        url = f"{PROJECTS}/{s.project['id']}/datasets/{dataset_id}/versions/package"
+        uploaded = await client.post(
+            url,
+            files=[
+                ("files", ("one.csv", b"id,x\n1,2\n", "text/csv")),
+                ("files", ("two.csv", b"id,y\n1,3\n", "text/csv")),
+                ("files", ("notes.txt", b"notes", "text/plain")),
+            ],
+            headers=s.headers,
+        )
+        assert uploaded.status_code == 201, uploaded.text
+        package = uploaded.json()["data"]["id"]
+        sources = (await client.get(_url(s, "/sources"))).json()["data"]
+        source = next(item for item in sources if item["version_id"] == package)
+        assert source["layout"] == "package" and source["readable"] is True
+        assert [(r["name"], r["row_count"]) for r in source["resources"]] == [
+            ("one", 1),
+            ("two", 1),
+            ("notes", None),
+        ]
+        session = await _session(client, s, [package])
+        data_url = _url(s, f"/sessions/{session['id']}/data")
+        data = (await client.get(data_url)).json()["data"]
+        assert [item["table"] for item in data] == ["one", "two"]
+        assert [item["preview"] for item in data] == [[{"id": 1, "x": 2}], [{"id": 1, "y": 3}]]
+        answer = await _ask(client, s, session)
+        assert answer.status_code == 201, answer.text
+        assert [item["name"] for item in sent[0]["tables"]] == ["one", "two"]
+        async with harness.app.state.session_factory() as db:
+            resource = await db.scalar(
+                select(DatasetVersionResource).where(
+                    DatasetVersionResource.version_id == UUID(package),
+                    DatasetVersionResource.name == "two",
+                )
+            )
+            await harness.app.state.file_store.delete(resource.storage_key)
+        source = next(
+            item
+            for item in (await client.get(_url(s, "/sources"))).json()["data"]
+            if item["version_id"] == package
+        )
+        assert source["readable"] is False and source["reason"] == "DATASET_FILE_MISSING"
+
+        real_resources = service.package_resources
+
+        async def many_resources(db, version_id):
+            resources = await real_resources(db, version_id)
+            return resources[:1] * 11
+
+        monkeypatch.setattr(service, "package_resources", many_resources)
+        too_many = await client.get(data_url)
+        assert too_many.status_code == 409 and too_many.json()["error"]["code"] == "TOO_MANY_TABLES"
+        too_many_ask = await _ask(client, s, session)
+        assert (
+            too_many_ask.status_code == 409
+            and too_many_ask.json()["error"]["code"] == "TOO_MANY_TABLES"
+        )
+        monkeypatch.setattr(service, "package_resources", real_resources)
+
+        async def sealed(*args):
+            return {package: service.Holding(sealed={uuid4(): "Workspace"})}
+
+        monkeypatch.setattr(service, "holdings", sealed)
+        refusal = await client.get(data_url)
+        assert (
+            refusal.status_code == 409
+            and refusal.json()["error"]["code"] == "PACKAGE_SEALED_UNSUPPORTED"
+        )

@@ -33,6 +33,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.core.errors import APIError
 from management.datasets.models import Dataset, DatasetVersion
+from management.datasets.package import package_resources
 from management.explore.models import (
     ProjectExploreSession,
     ProjectExploreStep,
@@ -47,6 +48,7 @@ from management.workspace.models import StudyRecord, Workspace
 #: The check an exploration of the project is recorded under, as a Look in a Workspace's record.
 LOOK_CHECK = "explore_project"
 MAX_VERSIONS = 5
+MAX_TABLES = 10
 LABEL = "khám phá"
 _CORE_KINDS = ("data.datasetversion", "data.seal", "data.constraint")
 
@@ -116,6 +118,12 @@ async def unreadable(db: AsyncSession, store: FileStore, version: DatasetVersion
     """Why a platform-stored version cannot be read now (None when it can)."""
     if version.storage != "platform":
         return "PLATFORM_STORAGE_REQUIRED"
+    if version.layout == "package":
+        resources = await package_resources(db, version.id)
+        for resource in resources:
+            if resource.row_count is not None and not await store.exists(resource.storage_key):
+                return "DATASET_FILE_MISSING"
+        return None
     if version.kind == "raw":
         found = bool(version.storage_key) and await store.exists(version.storage_key)
         return None if found else "DATASET_FILE_MISSING"
@@ -152,25 +160,33 @@ async def sources(db: AsyncSession, store: FileStore, project_id: UUID) -> list[
         ).all()
         for v in versions:
             reason = await unreadable(db, store, v)
-            out.append(
-                {
-                    "dataset_id": dataset.id,
-                    "dataset_name": dataset.name,
-                    "version_id": v.id,
-                    "version_label": f"{v.kind} v{v.version_number}",
-                    "rows": v.row_count,
-                    "columns": len(v.column_names or []),
-                    "source_kind": v.kind,
-                    "readable": reason is None,
-                    "reason": reason,
-                    "sealed_in": [
-                        {"workspace_id": w, "workspace_name": n}
-                        for w, n in sorted(
-                            held.get(str(v.id), Holding()).sealed.items(), key=lambda x: x[1]
-                        )
+            item = {
+                "dataset_id": dataset.id,
+                "dataset_name": dataset.name,
+                "version_id": v.id,
+                "version_label": f"{v.kind} v{v.version_number}",
+                "rows": v.row_count,
+                "columns": len(v.column_names or []),
+                "source_kind": v.kind,
+                "readable": reason is None,
+                "reason": reason,
+                "sealed_in": [
+                    {"workspace_id": w, "workspace_name": n}
+                    for w, n in sorted(
+                        held.get(str(v.id), Holding()).sealed.items(), key=lambda x: x[1]
+                    )
+                ],
+            }
+            if v.layout == "package":
+                resources = await package_resources(db, v.id)
+                item.update(
+                    layout="package",
+                    resources=[
+                        {"name": r.name, "role": r.role, "row_count": r.row_count}
+                        for r in resources
                     ],
-                }
-            )
+                )
+            out.append(item)
     return out
 
 
@@ -452,21 +468,17 @@ async def _sealed(
         raise refusal(error) from error
 
 
-async def read_all(
-    request,
-    db: AsyncSession,
-    project_id: UUID,
-    versions: list[tuple[DatasetVersion, Dataset]],
-    user_id: UUID,
-    *,
-    hide_outcome: bool = False,
-) -> list[formulator.Table]:
-    """The table of each version under the seal's rules; nothing is read (and no Look written)
-    when one of them is sealed in several Workspaces."""
+async def table_plan(db, project_id, versions, *, preview=False):
+    """Expand versions into resource tables and validate before any data is read."""
     held = await holdings(db, project_id)
+    entries = []
     for version, dataset in versions:
         sealed = held.get(str(version.id), Holding()).sealed
-        if len(sealed) > 1:
+        if version.layout == "package" and sealed:
+            raise APIError(
+                409, "PACKAGE_SEALED_UNSUPPORTED", "Sealed packages cannot be explored yet."
+            )
+        if len(sealed) > 1 and not preview:
             raise APIError(
                 409,
                 "SEALED_IN_SEVERAL",
@@ -474,18 +486,45 @@ async def read_all(
                 f"{len(sealed)} Workspaces ({', '.join(sorted(sealed.values()))}): explore it "
                 "inside one of them, or pick another version.",
             )
-    store = request.app.state.file_store
-    reads: list[formulator.Table] = []
-    for version, _dataset in versions:
+        if version.layout == "package":
+            resources = await package_resources(db, version.id)
+            entries.extend((version, dataset, r) for r in resources if r.row_count is not None)
+        else:
+            entries.append((version, dataset, None))
+    if len(entries) > MAX_TABLES:
+        raise APIError(409, "TOO_MANY_TABLES", "At most 10 tables can be explored at once.")
+    names = table_names([r if r is not None else d for _, d, r in entries])
+    return held, entries, names
+
+
+async def _resource(store, resource, hidden):
+    if not await store.exists(resource.storage_key):
+        raise APIError(409, "DATASET_FILE_MISSING", "A package resource is no longer in storage.")
+    data = b"".join([chunk async for chunk in store.open(resource.storage_key)])
+    try:
+        frame = await run_in_threadpool(_read_raw, data, resource.path)
+    except (ReadError, ValueError) as error:
+        raise APIError(
+            409, "DATA_REFUSED", "The package resource cannot be read as a table."
+        ) from error
+    return await run_in_threadpool(_unsealed, frame, hidden)
+
+
+async def read_all(request, db, project_id, versions, user_id, *, hide_outcome=False):
+    held, entries, names = await table_plan(db, project_id, versions)
+    reads = []
+    for version, _dataset, resource in entries:
         mine = held.get(str(version.id), Holding())
-        if mine.sealed:
+        if resource is not None:
+            reads.append(await _resource(request.app.state.file_store, resource, mine.outcomes))
+        elif mine.sealed:
             (workspace_id,) = mine.sealed
             reads.append(
                 await _sealed(request, workspace_id, version.id, user_id, hide_outcome=hide_outcome)
             )
         else:
-            reads.append(await _plain(db, store, version, mine.outcomes))
-    return reads
+            reads.append(await _plain(db, request.app.state.file_store, version, mine.outcomes))
+    return [(v, d) for v, d, _ in entries], names, reads
 
 
 def tables_of(
@@ -540,10 +579,9 @@ def keep(
 
 
 async def session_data(request, db, project_id, versions, user_id):
-    held = await holdings(db, project_id)
-    names = table_names([dataset for _, dataset in versions])
+    held, entries, names = await table_plan(db, project_id, versions, preview=True)
     result = []
-    for (version, dataset), name in zip(versions, names, strict=True):
+    for (version, dataset, resource), name in zip(entries, names, strict=True):
         item = {"dataset_version_id": version.id, "dataset_name": dataset.name, "table": name}
         mine = held.get(str(version.id), Holding())
         try:
@@ -569,6 +607,8 @@ async def session_data(request, db, project_id, versions, user_id):
                     raise refusal(error) from error
                 if outcome:
                     hidden.add(outcome)
+            elif resource is not None:
+                read = await _resource(request.app.state.file_store, resource, set())
             else:
                 read = await _plain(db, request.app.state.file_store, version, set())
             frame = pd.read_parquet(io.BytesIO(read.parquet))
