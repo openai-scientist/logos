@@ -10,9 +10,11 @@ project gets the same refusal as on the other routes of the project."""
 
 from __future__ import annotations
 
+import io
 from typing import Any, Literal
 from uuid import UUID
 
+import pandas as pd
 from fastapi import APIRouter, Depends, File, Request, UploadFile
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -50,6 +52,22 @@ class ChecksRun(BaseModel):
     dataset_version_id: UUID
     outcome: str | None = Field(default=None, max_length=200)
     positive: str | None = Field(default=None, max_length=200)
+
+
+class OutcomeDeclaration(BaseModel):
+    outcome: str = Field(min_length=1, max_length=200)
+
+
+class SchemaColumn(BaseModel):
+    name: str
+    type: Literal["integer", "number", "boolean", "datetime", "text"]
+
+
+class VersionSchema(BaseModel):
+    dataset_version_id: str
+    columns: list[SchemaColumn]
+    rows: int
+    column_count: int
 
 
 class SealDecision(BaseModel):
@@ -225,6 +243,112 @@ async def run_checks(
     )
 
 
+@router.post("/outcome", response_model=ApiResponse[dict[str, Any]])
+async def declare_outcome(
+    project_id: UUID,
+    workspace_id: UUID,
+    body: OutcomeDeclaration,
+    request: Request,
+    principal: Principal = Depends(require_active_csrf),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[dict[str, Any]]:
+    """Declare the outcome column of the latest data version after the checks ran without one
+    (the same declaration ``checks`` makes), before the seal. Answers
+    ``{dataset_version, outcome}``; 409 DATA_REFUSED when the column is not in the table or
+    another outcome is already declared; 409 when there are no checks yet."""
+    workspace = await _data_workspace(db, principal, project_id, workspace_id, write=True)
+    await db.commit()
+    return ok(
+        await _run(
+            request, workspace, principal, lambda r: service.declare_outcome(r, body.outcome)
+        )
+    )
+
+
+@router.get("/schema", response_model=ApiResponse[VersionSchema])
+async def read_version_schema(
+    project_id: UUID,
+    workspace_id: UUID,
+    dataset_version_id: UUID,
+    request: Request,
+    principal: Principal = Depends(require_active_principal),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[VersionSchema]:
+    """The schema of a dataset version of the project before it is loaded: column names with a
+    type (integer, number, boolean, datetime, text; inferred from the first rows), the row and
+    column counts. Never a row. 404 NOT_FOUND, 409 DATASET_FILE_MISSING (the file is gone from
+    storage), 422 PLATFORM_STORAGE_REQUIRED, as ``checks``."""
+    await _data_workspace(db, principal, project_id, workspace_id, write=False)
+    version = await db.get(PlatformVersion, dataset_version_id)
+    dataset = None if version is None else await db.get(Dataset, version.dataset_id)
+    if version is None or dataset is None or dataset.project_id != project_id:
+        raise APIError(404, "NOT_FOUND", "Dataset version was not found")
+    store = request.app.state.file_store
+    if version.kind != "raw":
+        try:
+            data = await parent_table(db, store, version)
+        except ParentUnreadable as error:
+            raise APIError(409, "PARENT_UNREADABLE", str(error), reason=error.code) from error
+        await db.commit()
+        frame = pd.read_parquet(io.BytesIO(data))
+        return ok(_schema(dataset_version_id, frame, len(frame)))
+    if version.storage != "platform" or not version.storage_key:
+        raise APIError(422, "PLATFORM_STORAGE_REQUIRED", "Only a version stored on the platform")
+    key, rows = version.storage_key, version.row_count
+    await db.commit()
+    if not await store.exists(key):
+        raise APIError(
+            409,
+            "DATASET_FILE_MISSING",
+            "The file of this dataset version is no longer in storage; upload it again.",
+        )
+    head = b""
+    async for chunk in store.open(key):
+        head += chunk
+        if len(head) >= SCHEMA_SAMPLE_BYTES:
+            break
+    if len(head) >= SCHEMA_SAMPLE_BYTES:
+        head = head[: head.rfind(b"\n") + 1] or head
+    try:
+        frame = pd.read_csv(io.BytesIO(head), nrows=SCHEMA_SAMPLE_ROWS)
+    except (ValueError, pd.errors.ParserError) as error:
+        raise APIError(
+            409, "DATA_REFUSED", "The file of this version cannot be read as a table."
+        ) from error
+    return ok(_schema(dataset_version_id, frame, rows))
+
+
+#: What the schema of a version reads of its file: the first rows, never returned.
+SCHEMA_SAMPLE_BYTES = 1 << 20
+SCHEMA_SAMPLE_ROWS = 1000
+
+
+def _kind(series: pd.Series) -> str:
+    dtype = series.dtype
+    if pd.api.types.is_bool_dtype(dtype):
+        return "boolean"
+    if pd.api.types.is_integer_dtype(dtype):
+        return "integer"
+    if pd.api.types.is_numeric_dtype(dtype):
+        return "number"
+    if pd.api.types.is_datetime64_any_dtype(dtype):
+        return "datetime"
+    values = series.dropna().astype(str).head(50)
+    if len(values) and values.str.fullmatch(_DATE).all():
+        return "datetime"
+    return "text"
+
+
+_DATE = r"\d{4}-\d{2}-\d{2}([ T]\d{2}:\d{2}(:\d{2})?)?"
+
+
+def _schema(version_id: UUID, frame: pd.DataFrame, rows: int) -> VersionSchema:
+    columns = [SchemaColumn(name=str(c), type=_kind(frame[c])) for c in frame.columns]  # type: ignore[arg-type]
+    return VersionSchema(
+        dataset_version_id=str(version_id), columns=columns, rows=rows, column_count=len(columns)
+    )
+
+
 @router.post("/seal", status_code=202, response_model=ApiResponse[JobItem])
 async def decide_seal(
     project_id: UUID,
@@ -235,9 +359,16 @@ async def decide_seal(
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[JobItem]:
     """Seal the latest data version (once: another decision on the same content is refused) and
-    run the suite again, the outcome read on the exploration rows only."""
+    run the suite again, the outcome read on the exploration rows only. The seal needs a declared
+    outcome (``checks`` with ``outcome``, or ``outcome``): 409 OUTCOME_REQUIRED without one."""
     workspace = await _data_workspace(db, principal, project_id, workspace_id, write=True)
     await db.commit()
+    if await _run(request, workspace, principal, service.declared_outcome) is None:
+        raise APIError(
+            409,
+            "OUTCOME_REQUIRED",
+            "Choose the outcome column before sealing: the seal keeps part of its rows apart.",
+        )
     return await _job(
         request,
         workspace,

@@ -66,8 +66,38 @@ the phases: the answer is kept nowhere and enters no finding, pattern or handoff
 | `label` | `khám phá` when the outcome was read; show it beside the answer. Else `null`. |
 
 Errors: 503 `FORMULATOR_OFF` when the explorer is not configured, or no model is (the data agent's `LOGOS_AGENT_*`, else the stage model saved by an admin); 409
-`NOT_SEALED` or `DATA_REFUSED` when the table cannot be read yet (for example the outcome is not
-declared). After the seal each ask is one look at the outcome in the study record.
+`NOT_SEALED` or `DATA_REFUSED` when the table cannot be read yet (there are no checks yet).
+After the seal each ask is one look at the outcome in the study record. Asking needs no outcome:
+after checks run with `outcome: null`, every ask reads every row and every column
+(`part: "all"`, `with_outcome: false`, no look). Once an outcome is declared and before the seal,
+its column is left out of what the explorer reads.
+
+### Load flow: name, add data, load, ask, seal (all under `.../workspaces/{workspace_id}/data`)
+
+1. Create the Workspace with a name and `kind: data` (existing route).
+2. Add data: a dataset version of the project, from the existing dataset routes (upload, import
+   from a connection, or an existing version). Before loading, show its schema:
+   `GET /schema?dataset_version_id={uuid}` answers `{dataset_version_id, columns: [{name,
+   type}], rows, column_count}`; `type` is `integer`, `number`, `boolean`, `datetime` or `text`
+   (inferred from the first rows). Never a row. Errors: 404 `NOT_FOUND`, 409
+   `DATASET_FILE_MISSING` (file gone from storage: upload again), 409 `PARENT_UNREADABLE`, 422
+   `PLATFORM_STORAGE_REQUIRED`.
+3. Load: `POST /checks` `{dataset_version_id, outcome: string | null, positive?: string | null}`
+   (202, `{id, kind: "checks", status: "queued"}`). The outcome is optional. Same 404/409/422
+   errors as the schema, refused before the job starts.
+4. Follow the job: `GET /jobs/{job_id}` every second or two, `{id, kind, status, result, error}`.
+   `status` is `queued` (checking), `finished` (ready; `result` has `dataset_version`, `findings`,
+   `skipped`, `looks`, `recommendation`, `seal`) or `failed` (`error` is the backend's message,
+   shown as is; for an unexpected failure only the exception's type name, e.g. `ValueError`).
+   404 when the job is unknown. Ask Data Formulator as soon as it is `finished`.
+5. Declare the outcome later (needed before the seal): `POST /outcome` `{outcome: column}`
+   answers 200 `{dataset_version, outcome}` at once (no job). 409 `DATA_REFUSED` when the column
+   is not in the table or another outcome is already declared, or when no checks ran yet.
+   Re-running `POST /checks` with the same version and an outcome also declares it, but runs the
+   whole suite again; use `/outcome`. It does not set the `positive` class.
+6. Seal (optional, later): `POST /seal` (202 job). Without a declared outcome it answers 409
+   `OUTCOME_REQUIRED` ("Choose the outcome column before sealing...") and starts nothing: show the
+   outcome picker in the seal dialog, call `/outcome`, then seal again.
 
 ### Threads: keep the questions and ask follow-ups
 

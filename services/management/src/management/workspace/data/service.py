@@ -186,6 +186,24 @@ def run_checks(
     )
 
 
+def declared_outcome(record: WorkspaceRecord) -> str | None:
+    """The outcome declared for the latest data version (a constraint of its checks), else the
+    one a Workspace opened with a purpose was opened with."""
+    version = latest(record)
+    for c in record.items(Constraint):
+        if version.id in c.based_on and c.kind == "outcome":  # type: ignore[attr-defined]
+            return c.columns[0]  # type: ignore[attr-defined,no-any-return]
+    return record.outcome
+
+
+def declare_outcome(record: WorkspaceRecord, column: str) -> dict[str, Any]:
+    """Declare ``column`` the outcome of the latest data version, before the seal."""
+    version = latest(record)
+    work = Cleaning(record, version, p=params_of(record))
+    work.declare_outcome(column)
+    return {"dataset_version": version.id, "outcome": column}
+
+
 def seal(
     record: WorkspaceRecord, method: str, fraction: float | None, columns: list[str]
 ) -> dict[str, Any]:

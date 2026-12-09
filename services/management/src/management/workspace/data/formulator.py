@@ -6,8 +6,10 @@ study's findings, patterns or handoff.
 
 The adapter reads the table of the Workspace's current data version and follows the seal:
 
-- the outcome not declared: refused, as the sandbox refuses code then;
-- no outcome, or one before the seal: every row, without the outcome column; no look;
+- no outcome declared (a Workspace loaded without one, or before it is declared): every row and
+  every column; no look. Unlike the sandbox's code, which waits for the declaration, the explorer
+  only reads: with no outcome there is nothing to keep out;
+- an outcome before the seal: every row, without the outcome column; no look;
 - after the seal (or a Workspace that goes without one): the outcome is read through the gate,
   which gives the exploration rows only and writes a ``Look`` to the study record.
 
@@ -25,7 +27,6 @@ from typing import Any
 
 import httpx
 from logos_agent.config import AgentConfig, ConfigError
-from logos_data.cleaning import CleaningError
 from logos_data.seal import SealGate
 from sqlalchemy import select
 
@@ -57,10 +58,6 @@ class Table:
 def table(record: WorkspaceRecord, *, allow_unsealed: bool) -> Table:
     """The table the explorer may read now, under the seal's rules (see the module)."""
     work = service.cleaning(record)
-    if not work.declared():
-        raise CleaningError(
-            "the outcome is not declared: declare it (or declare there is none) before asking"
-        )
     outcome = work.outcome
     if outcome is None or (work.seal is None and not allow_unsealed):
         frame = work.frame.drop(columns=[outcome]) if outcome else work.frame
