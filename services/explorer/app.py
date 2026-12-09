@@ -10,6 +10,7 @@ import io
 import json
 import logging
 import os
+import re
 import shutil
 import tempfile
 import threading
@@ -44,6 +45,14 @@ class ExploreRequest(BaseModel):
     gateway_base: str
     lease: str
     model: str
+    coding_rules: str = ""
+    language_instruction: str = ""
+    dialog: list[Any] | None = None
+    sample: list[dict[str, Any]] = Field(default_factory=list)
+
+
+_SAMPLE_ROWS = re.compile(r"Sample Data \(first (\d+) rows\)")
+FOLLOWUP_SAMPLE_ROWS = 10
 
 
 def _frame(table: list[dict[str, Any]] | str) -> pd.DataFrame:
@@ -75,18 +84,45 @@ def _release_sandbox_workers() -> None:
         proc.join(timeout=5)
 
 
+def _measured(client: Any, seen: list[dict[str, int]]) -> Any:
+    """Wrap the client's completion call to record how large each prompt was and how many sample
+    rows it carried."""
+    original = client.get_completion
+
+    def counted(*args: Any, **kwargs: Any) -> Any:
+        messages = kwargs.get("messages") or (args[0] if args else [])
+        text = "\n".join(str(m.get("content")) for m in messages if isinstance(m, dict))
+        found = _SAMPLE_ROWS.search(text)
+        seen.append({"prompt_chars": len(text), "sample_rows": int(found.group(1)) if found else 0})
+        return original(*args, **kwargs)
+
+    client.get_completion = counted
+    return client
+
+
 def _run_agent(req: ExploreRequest, root: str) -> dict[str, Any]:
     from data_formulator.agents.agent_data_transform import DataTransformationAgent
     from data_formulator.agents.client_utils import Client
     from data_formulator.datalake.workspace import Workspace
 
+    seen: list[dict[str, int]] = []
     with _run_lock:
         try:
             workspace = Workspace("local:explorer", root_dir=root)
             workspace.write_parquet(_frame(req.table), req.table_name)
-            client = Client("openai", req.model, req.lease, req.gateway_base)
-            agent = DataTransformationAgent(client=client, workspace=workspace)
-            result = agent.run([{"name": req.table_name}], req.question)[0]
+            client = _measured(Client("openai", req.model, req.lease, req.gateway_base), seen)
+            agent = DataTransformationAgent(
+                client=client,
+                workspace=workspace,
+                agent_coding_rules=req.coding_rules,
+                language_instruction=req.language_instruction,
+            )
+            tables = [{"name": req.table_name}]
+            if req.dialog:
+                sample = req.sample[:FOLLOWUP_SAMPLE_ROWS]
+                result = agent.followup(tables, req.dialog, sample, req.question)[0]
+            else:
+                result = agent.run(tables, req.question)[0]
         finally:
             _release_sandbox_workers()
     if result.get("status") != "ok":
@@ -94,7 +130,8 @@ def _run_agent(req: ExploreRequest, root: str) -> dict[str, Any]:
     content = result["content"]
     rows = content["rows"][:MAX_ROWS]
     refined = result.get("refined_goal") or {}
-    dialog = json.dumps(result.get("dialog") or [], default=str, sort_keys=True)
+    dialog = result.get("dialog") or []
+    digest = json.dumps(dialog, default=str, sort_keys=True)
     return {
         "status": "ok",
         "code": result.get("code", ""),
@@ -103,7 +140,14 @@ def _run_agent(req: ExploreRequest, root: str) -> dict[str, Any]:
         "columns": list(rows[0]) if rows else [],
         "chart": refined.get("chart"),
         "refined_goal": refined,
-        "dialog_digest": hashlib.sha256(dialog.encode()).hexdigest(),
+        "dialog": dialog,
+        "dialog_digest": hashlib.sha256(digest.encode()).hexdigest(),
+        "output_variable": refined.get("output_variable"),
+        "model_saw": {
+            "calls": len(seen),
+            "sample_rows": max((c["sample_rows"] for c in seen), default=0),
+            "prompt_chars": sum(c["prompt_chars"] for c in seen),
+        },
         "df_version": metadata.version("data_formulator"),
     }
 

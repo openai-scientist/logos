@@ -72,3 +72,45 @@ def facts(*texts: str) -> Counter[str]:
 def difference(before: Counter[str], after: Counter[str]) -> tuple[list[str], list[str]]:
     """What a rewording lost and what it added; two empty lists when it kept everything."""
     return sorted((before - after).elements()), sorted((after - before).elements())
+
+
+_RULE = """\
+Language. The researcher reads {name}. Their problem, answers and \
+notes may be in {name}: read them as they are.
+- Write in natural {name} everything the researcher will read: the questions you ask and their \
+options, proposals, the reasons and notes you give, summaries and the words of a finding.
+- Address the researcher in a professional, neutral register: the plain second-person word of \
+{name}, never a title, a role (student, learner) or a family or age-based word. Say what a thing \
+means for their study. Never show the name of a tool, a field, a status or an internal id: say \
+"it fits, with limits", not fit_with_limits.
+- Name the role of a variable in the words of the researcher's own field, not of epidemiology: an \
+"exposure" is the factor the study looks at, an "outcome" what it explains.
+- Keep exact every number, the names of the columns as the data writes them, citations and the \
+names of licences.
+- Keep in English what the code reads back: an argument that is a name, a key, an id or a choice \
+from a list, the search terms for the literature, and every field a later stage computes with.
+- A manuscript is written in English, to the journal's standard."""
+
+
+def language_rule(language: str) -> str | None:
+    """The rule to add to an agent's system prompt in ``language``; None for the default."""
+    if language == DEFAULT_LANGUAGE or language not in NAMES:
+        return None
+    return _RULE.format(name=NAMES[language])
+
+
+_CODE_NAMES = (
+    "Keep in English everything the code reads back: variable names, new column names and the "
+    "output variable name. Keep column names as the data writes them and every number exact."
+)
+
+
+def code_language_rule(language: str) -> str:
+    """The language rule for an agent that writes code: names stay English, prose follows
+    ``language``."""
+    if language == DEFAULT_LANGUAGE or language not in NAMES:
+        return _CODE_NAMES
+    return (
+        f"{_CODE_NAMES} Write `display_instruction` and every text meant for the researcher in "
+        f"natural {NAMES[language]}."
+    )
