@@ -36,6 +36,7 @@ async def test_upload_package_files_and_described_zip(harness):
         assert response.status_code == 201, response.text
         inferred = response.json()["data"]["descriptor"]["resources"]
         assert [resource["logos:role"] for resource in inferred] == ["primary", "aside"]
+        assert inferred[0]["schema"]["fields"][0] == {"name": "id", "type": "integer"}
 
         buffer = io.BytesIO()
         with zipfile.ZipFile(buffer, "w") as archive:
@@ -67,6 +68,35 @@ async def test_upload_package_files_and_described_zip(harness):
         )
         assert response.status_code == 201, response.text
         assert response.json()["data"]["descriptor"]["resources"][0]["name"] == "main"
+        relations = {
+            "resources": [
+                {
+                    "name": "main",
+                    "path": "main.csv",
+                    "schema": {
+                        "fields": [],
+                        "foreignKeys": [
+                            {"fields": "id", "reference": {"resource": "lookup", "fields": "id"}}
+                        ],
+                    },
+                },
+                {"name": "lookup", "path": "lookup.csv"},
+            ]
+        }
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w") as archive:
+            archive.writestr("datapackage.json", json.dumps(relations))
+            archive.writestr("main.csv", "id,x\n1,2\n")
+            archive.writestr("lookup.csv", "id,y\n1,3\n")
+        response = await client.post(
+            url, files={"files": ("relations.zip", buffer.getvalue())}, headers=headers
+        )
+        assert response.status_code == 201, response.text
+        declared = response.json()["data"]["descriptor"]["resources"]
+        assert [(item["logos:role"], item["logos:key"]) for item in declared] == [
+            ("primary", None),
+            ("lookup", "id"),
+        ]
 
         buffer = io.BytesIO()
         with zipfile.ZipFile(buffer, "w") as archive:

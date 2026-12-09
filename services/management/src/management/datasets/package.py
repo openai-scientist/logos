@@ -15,6 +15,7 @@ from fastapi import UploadFile
 from fastapi.concurrency import run_in_threadpool
 from logos_dataset.combine import CombineRefused, Part, combine
 from logos_dataset.layers import read_file
+from pandas.api import types as pandas_types
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -179,6 +180,29 @@ def _schema(declaration: dict, summary: CsvSummary | None) -> dict | None:
     return result
 
 
+def _inferred_schema(item: PackageFile) -> dict:
+    with tempfile.TemporaryDirectory(prefix="logos-package-schema-") as directory:
+        path = Path(directory) / f"table{extension_of(item.path)}"
+        path.write_bytes(item.content)
+        frame = read_file(path, header=True).frame
+    fields = []
+    for name in frame.columns:
+        dtype = frame[name].dtype
+        kind = (
+            "boolean"
+            if pandas_types.is_bool_dtype(dtype)
+            else "integer"
+            if pandas_types.is_integer_dtype(dtype)
+            else "number"
+            if pandas_types.is_numeric_dtype(dtype)
+            else "datetime"
+            if pandas_types.is_datetime64_any_dtype(dtype)
+            else "string"
+        )
+        fields.append({"name": str(name), "type": kind})
+    return {"fields": fields}
+
+
 def _workbook_summary(content: bytes) -> CsvSummary:
     try:
         book = open_workbook(io.BytesIO(content), len(content))
@@ -325,6 +349,23 @@ async def upload_package(
         inputs.append((upload.filename or "", content))
     metadata, files = parse_package(inputs, limit)
     tables = [item for item in files if item.summary]
+    # Table Schema foreign keys point from the main table to its lookup resources.
+    for item in tables:
+        declared_schema = item.declaration.get("schema")
+        if not isinstance(declared_schema, dict):
+            continue
+        for relation in declared_schema.get("foreignKeys", []):
+            if not isinstance(relation, dict) or not isinstance(relation.get("reference"), dict):
+                continue
+            reference = relation["reference"]
+            target = next(
+                (other for other in tables if other.name == reference.get("resource")), None
+            )
+            if target is not None and target is not item:
+                item.declaration.setdefault("logos:role", "primary")
+                target.declaration.setdefault("logos:role", "lookup")
+                if isinstance(reference.get("fields"), str):
+                    target.declaration.setdefault("logos:key", reference["fields"])
     explicit = [item for item in files if item.declaration.get("logos:role") == "primary"]
     if len(explicit) > 1:
         raise APIError(422, "PACKAGE_TWO_PRIMARY", "A package has one primary resource")
@@ -345,7 +386,11 @@ async def upload_package(
         ):
             raise APIError(422, "INVALID_DATASET", "Invalid resource role")
         sha256 = hashlib.sha256(item.content).hexdigest()
-        schema = _schema(item.declaration, item.summary)
+        schema = (
+            await run_in_threadpool(_inferred_schema, item)
+            if item.summary and "schema" not in item.declaration
+            else _schema(item.declaration, item.summary)
+        )
         resource = DatasetVersionResource(
             version_id=version_id,
             name=item.name,
@@ -408,9 +453,10 @@ async def upload_package(
             sha256=r.sha256,
             md5=r.md5,
             schema=r.schema_,
+            **{k: item.declaration[k] for k in ("title", "description") if k in item.declaration},
             **{"logos:role": r.role, "logos:key": r.key},
         )
-        for r in resources
+        for item, r in zip(files, resources, strict=True)
     ]
     canonical = json.dumps(
         descriptor, sort_keys=True, ensure_ascii=False, separators=(",", ":")
