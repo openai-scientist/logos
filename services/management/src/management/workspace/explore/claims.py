@@ -32,8 +32,6 @@ from management.workspace.models import StudyRecord, Workspace
 from management.workspace.record import append_record
 
 NOMINATION = "explore.nomination"
-#: The fewest characters of a reason for opening the confirmation part.
-MIN_REASON = 20
 #: The names a result column of p values goes by (the coding rules ask for ``p_value``; a model
 #: may still prefix it with the test, as ``chi_square_p_value``).
 P_COLUMNS = ("p", "p_value", "pvalue", "p.value")
@@ -42,6 +40,7 @@ CONFIRMATION = {
     service.EXPLORATION: "sealed",
     service.ALL_OPENED: "opened",
     service.ALL_UNSEALED: "unsealed",
+    service.UNTRACED: "untraced",
 }
 
 
@@ -51,10 +50,8 @@ async def open_confirmation(
     """Record that this Workspace reads every row of a sealed input from now on, and why."""
     service.ensure_explore(workspace)
     reason = reason.strip()
-    if len(reason) < MIN_REASON:
-        raise APIError(
-            422, "REASON_TOO_SHORT", f"Say why in at least {MIN_REASON} characters of your own"
-        )
+    if not reason:
+        raise APIError(422, "REASON_REQUIRED", "Say why the confirmation part is opened")
     item, handoff = await service.handoff_input(db, workspace, input_id)
     handed = (handoff.payload or {}).get("data") or {}
     version = await db.get(DatasetVersion, UUID(str(handed.get("dataset_version_id"))))
@@ -178,7 +175,7 @@ async def nominate(
                 "correction": correction(cell, m),
             }
         )
-    confirmation = next(s for s in ("opened", "unsealed", "sealed") if s in states)
+    confirmation = next(s for s in ("opened", "untraced", "unsealed", "sealed") if s in states)
     data = {
         "statement": statement.strip(),
         "cells": shown,

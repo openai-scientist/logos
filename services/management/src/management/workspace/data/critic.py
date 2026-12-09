@@ -83,7 +83,6 @@ from management.workspace.models import StudyRecord, Workspace
 from management.workspace.record import append_record, study_reads, study_writes
 from management.workspace.turns import (
     StudyRecordPort,
-    StudySeal,
     WorkspaceContext,
     check_api,
     critic_for,
@@ -450,7 +449,6 @@ def _runtime(model, context, tools, instructions, box, *, blind: bool, skills=No
         instructions=instructions,
         sandbox=box.sandbox() if box.available else None,
         record=StudyRecordPort(context),
-        seal=StudySeal(context),
         disclosure=CellDisclosure(),
         mode=Mode.TOGETHER,
         role=Role.CRITIC,
@@ -1073,7 +1071,6 @@ async def check_answer(
         tools=[*_reading_tools(mine, actor), critic_report_contradiction],
         instructions=ANSWER_INSTRUCTIONS,
         record=StudyRecordPort(mine),
-        seal=StudySeal(mine),
         disclosure=CellDisclosure(),
         mode=Mode.TOGETHER,
         role=Role.CRITIC,

@@ -50,6 +50,10 @@ TEXTS: dict[str, dict[str, str]] = {
         "part.exploration": "Read the exploration rows of a sealed version.",
         "part.all_opened": "Read every row: the confirmation part was opened with a reason.",
         "part.all_unsealed": "Read every row of a version that was never sealed.",
+        "part.all_untraced": (
+            "Read every row: the version was sealed, but its part cannot be traced, so what rests "
+            "on this cell is exploratory."
+        ),
         "issue.here": (
             "An open data issue reaches this answer: {column} holds {values} in {rows} rows, and "
             "the code does not handle them."
@@ -103,6 +107,10 @@ TEXTS: dict[str, dict[str, str]] = {
         "part.exploration": "Đọc các dòng khám phá của một phiên bản có niêm phong.",
         "part.all_opened": "Đọc mọi dòng: phần xác nhận đã được mở kèm lý do.",
         "part.all_unsealed": "Đọc mọi dòng của một phiên bản chưa từng niêm phong.",
+        "part.all_untraced": (
+            "Đọc mọi dòng: phiên bản đã niêm phong nhưng không lần theo được phần niêm phong, nên "
+            "những gì dựa trên ô này chỉ ở mức khám phá."
+        ),
         "issue.here": (
             "Một vấn đề dữ liệu đang mở chạm tới câu trả lời này: {column} có {values} ở {rows} "
             "dòng, và code không xử lý chúng."

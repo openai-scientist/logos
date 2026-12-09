@@ -4,8 +4,10 @@ The rules live here, in code around each tool, not in a prompt or a Skill:
 
 1. Each tool declares its labels: ``reads_outcome``, ``changes_data`` (with its tier: format,
    value, rows, outcome) and ``decision``.
-2. A ``reads_outcome`` tool is refused while the seal is undecided (``rule.seal_blocked``); when
-   it runs, the look is recorded (``rule.look_recorded``). This holds in every mode.
+2. A ``reads_outcome`` tool runs before the seal as after it: the seal protects the confirmation
+   rows and lowers the claim, it does not forbid a look. Each run is recorded as a look
+   (``rule.look_recorded``); a look before the seal makes a later seal late, so what rests on it
+   is exploratory. This holds in every mode.
 3. A data change or a decision waits for the researcher by its tier and the mode:
    guided asks every tier (and asks for a prediction first), together runs ``format`` alone,
    auto also runs ``value`` when the call carries evidence the Study Record confirms;
@@ -83,17 +85,13 @@ from pydantic import BaseModel
 from . import events as ev
 from .disclosure import is_cell
 from .events import AgentEvent, Change, Role
-from .ports import Disclosure, Record, Refused, SealState, Withheld
+from .ports import Disclosure, Record, Refused, Withheld
 from .sandbox import SUCCEEDED, Sandbox
 from .skills import SkillSource, index_text, skill_tools
 from .tracing import local_tracing
 
 logger = logging.getLogger("logos_agent.runtime")
 
-REFUSED_UNSEALED = (
-    "refused: this tool reads the outcome and the seal is not decided yet; "
-    "the seal must be decided before any look at the outcome"
-)
 BUDGET_SPENT = "refused: the budget of this turn is spent; stop and report what you have"
 REJECTED = "rejected: the researcher declined this call; it did not run"
 CANCELLED = "cancelled: the researcher cancelled this turn; the call did not run"
@@ -227,11 +225,13 @@ class PhaseNow:
 class Result:
     """A tool result with the objects it touched: ``data`` goes to ``Disclosure``, ``refs``
     (``{kind, id, version}``) go into the events so the frontend can link them. ``words``: strings
-    this result may hold that are no value of a row, such as the names a catalogue gives."""
+    this result may hold that are no value of a row, such as the names a catalogue gives.
+    ``rows``: how many rows of the data it shows, when the tool knows (the exposure ledger)."""
 
     data: Any
     refs: Sequence[Mapping[str, Any]] = ()
     words: Iterable[str] = ()
+    rows: int | None = None
 
 
 def _tier(changes_data: bool | str | Change) -> Change | None:
@@ -735,6 +735,7 @@ class _Ledger(RunHooks[Any]):
                 "output_status": output,
                 "duration_ms": duration,
                 "sent_sha256": digest(text),
+                "sent_bytes": len(text.encode("utf-8")),
                 "refs": [],
             }
         )
@@ -784,7 +785,6 @@ class Runtime:
         tools: Sequence[ToolSpec],
         instructions: str,
         record: Record,
-        seal: SealState,
         disclosure: Disclosure,
         mode: Mode = Mode.TOGETHER,
         role: Role = Role.ASSISTANT,
@@ -807,7 +807,6 @@ class Runtime:
         sandboxes: LiveSandboxes | None = None,
     ) -> None:
         self.record = record
-        self.seal = seal
         self.disclosure = disclosure
         self.mode = Mode(mode)
         self.role = Role(role)
@@ -1696,6 +1695,8 @@ class Runtime:
                 "status": status,
                 "duration_ms": duration,
                 "sent_sha256": digest(text),
+                "sent_bytes": len(text.encode("utf-8")),
+                "reads_outcome": labels.reads_outcome,
                 "refs": _refs(refs),
                 **(extra or {}),
             }
@@ -1711,11 +1712,6 @@ class Runtime:
         waiting_on = None if self.blocked is None else await _settled(self.blocked(spec.name))
         if waiting_on:
             return await finish("refused", f"refused: {waiting_on}", extra={"reason": "deferred"})
-        if labels.reads_outcome and not await _settled(self.seal.decided()):
-            await turn.channel.emit(
-                {**base(ev.SEAL_BLOCKED), **call, "summary": ev.SEAL_BLOCKED_TEXT}
-            )
-            return await finish("refused", REFUSED_UNSEALED)
         try:
             parsed = schema.params_pydantic_model.model_validate_json(arguments or "{}")
             args, kwargs = schema.to_call_args(parsed)
@@ -1755,8 +1751,9 @@ class Runtime:
             _ANSWER.reset(token)
         refs: Sequence[Mapping[str, Any]] = ()
         extra: frozenset[str] = frozenset()
+        rows_shown: int | None = None
         if isinstance(raw, Result):
-            raw, refs, extra = raw.data, raw.refs, frozenset(raw.words)
+            raw, refs, extra, rows_shown = raw.data, raw.refs, frozenset(raw.words), raw.rows
         # the model may echo its own validated arguments (a key the tool does not take is
         # dropped by the validation) and the words the tool declares
         allowed = spec.words | extra | _strings(parsed.model_dump(mode="json"))
@@ -1787,5 +1784,9 @@ class Runtime:
             "ran",
             text,
             refs=refs,
-            extra={"result_sha256": result_sha256, "result": {"cells": _cells(shown)}},
+            extra={
+                "result_sha256": result_sha256,
+                "result": {"cells": _cells(shown)},
+                "rows_shown": rows_shown,
+            },
         )

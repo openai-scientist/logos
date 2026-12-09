@@ -63,9 +63,11 @@ from management.workspace import objects
 from management.workspace.data import service
 from management.workspace.data.jobs import KNOWN, jobs_of
 from management.workspace.data.store import Actor, WorkspaceRecord, object_id
+from management.workspace.exposure import OPEN
 
 logger = logging.getLogger(__name__)
 IMAGE_ENV = "LOGOS_DATA_SANDBOX_IMAGE"
+CRITIC = "critic"  # the role of the independent review (``logos_agent.Role.CRITIC``)
 DEFAULT_IMAGE = "logos-data-sandbox:latest"
 FEATURES = "features.parquet"
 EXPLORATION = "exploration.csv"
@@ -88,11 +90,23 @@ INSTRUCTIONS = (
     "(see exec_command) comes back as a placeholder with a reason_code and safe_alternative. "
     "Each call gives a run_id: cite it as evidence when you add or reject a finding."
 )
+#: The same, in a Workspace whose data the model may see (``exposure.OPEN``).
+OPEN_INSTRUCTIONS = (
+    "Your evidence is code you write. Run python3 with pandas, scikit-learn, scipy, statsmodels, "
+    "ruptures or cleanlab through exec_command, in /workspace. features.parquet holds the table "
+    "without the outcome; data_load_outcome adds exploration.csv with the outcome: after the "
+    "seal the exploration rows, before it every row (a look before the seal makes a later seal "
+    "late, so what rests on it stays exploratory). The sandbox has no network. You may see this "
+    "Workspace's data: print what you need (rows, values, distinct levels, errors) and read it; "
+    "every run is recorded with what it showed. Each call gives a run_id: cite it as evidence "
+    "when you add or reject a finding."
+)
 
 
-def disclosure() -> ExecDisclosure:
-    """What code may print: the rules of the guardrail, with the data core's ``min_cell``."""
-    return ExecDisclosure(min_cell=Params().min_cell)
+def disclosure(open_: bool = False) -> ExecDisclosure:
+    """What code may print: the rules of the guardrail, with the data core's ``min_cell``;
+    ``open_``: the Workspace's data may reach the model, so its output comes back as printed."""
+    return ExecDisclosure(min_cell=Params().min_cell, open=open_)
 
 
 def image() -> str:
@@ -299,6 +313,13 @@ class DataSandbox:
     def _id(self, core: str) -> str:
         return object_id(core, self.context.workspace_id)
 
+    @property
+    def unsealed(self) -> bool:
+        """Whether a look at the outcome may come before the seal. The researcher's agent may
+        (the look is recorded and a later seal is late); the critic may not: it reviews the work
+        independently, and its look would make the researcher's seal late."""
+        return getattr(self.context, "role", None) != CRITIC
+
     async def on_run(self, run: ShellRun) -> str:
         """Record a run of the shell, and the look at the outcome it is when it read one; its id,
         as the Workspace knows it."""
@@ -320,7 +341,7 @@ class DataSandbox:
             )
             if reads:
                 cleaning = service.cleaning(r)
-                gate = SealGate(cleaning.frame, cleaning.seal, r)
+                gate = SealGate(cleaning.frame, cleaning.seal, r, allow_unsealed=self.unsealed)
                 gate.exploration(RUN_LOOK, cleaning.protected, based_on=[made.id])
             return made
 
@@ -333,7 +354,7 @@ class DataSandbox:
     def sandbox(self) -> Sandbox:
         assert self.found is not None
         client, options = self.found
-        policy = disclosure()
+        policy = disclosure(getattr(self.context, "scope", None) == OPEN)
         guard = shell_guardrail(
             policy,
             self.on_run,
@@ -376,11 +397,12 @@ class DataSandbox:
             changes_data=False,
             decision=False,
             words=["loaded"],
-            title="Nạp phần khám phá có outcome vào sandbox",
+            title="Nạp outcome vào sandbox",
         )
         async def data_load_outcome() -> Result:
-            """After the seal: add exploration.csv (the exploration rows, with every outcome) to
-            the sandbox. Each call is one look at the outcomes, recorded."""
+            """Add exploration.csv (the rows with their outcome) to the sandbox: after the seal
+            the exploration rows, before it every row. Each call is one look at the outcomes,
+            recorded; a look before the seal makes a later seal late (its claims exploratory)."""
             if self.session is None:
                 raise Refused(UNAVAILABLE)
 
@@ -388,7 +410,7 @@ class DataSandbox:
                 cleaning = service.cleaning(record)
                 if cleaning.outcome is None:
                     raise CleaningError("no outcome is declared for this data version")
-                gate = SealGate(cleaning.frame, cleaning.seal, record)
+                gate = SealGate(cleaning.frame, cleaning.seal, record, allow_unsealed=self.unsealed)
                 return _csv(gate.exploration("agent_sandbox", cleaning.protected))
 
             data = await self._work(read)

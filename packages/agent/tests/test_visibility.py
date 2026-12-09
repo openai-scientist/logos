@@ -21,7 +21,6 @@ from logos_agent import (
     CellDisclosure,
     ExecDisclosure,
     MemoryRecord,
-    MemorySeal,
     Result,
     Runtime,
     Sandbox,
@@ -57,7 +56,6 @@ def make(model, tools=(count_rows,), **kw) -> Runtime:
         tools=list(tools),
         instructions="You are a research assistant.",
         record=kw.pop("record", MemoryRecord()),
-        seal=MemorySeal(True),
         disclosure=CellDisclosure(),
         **kw,
     )

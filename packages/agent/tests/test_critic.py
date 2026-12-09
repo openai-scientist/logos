@@ -9,7 +9,6 @@ from logos_agent import (
     AgentConfig,
     CellDisclosure,
     MemoryRecord,
-    MemorySeal,
     Mode,
     Runtime,
     tool,
@@ -55,7 +54,6 @@ async def test_the_assistant_has_no_critic_inside_its_turn():
         tools=TOOLS,
         instructions="You are a research assistant.",
         record=record,
-        seal=MemorySeal(True),
         disclosure=CellDisclosure(),
         mode=Mode.AUTO,
     )

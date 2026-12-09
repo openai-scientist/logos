@@ -90,7 +90,7 @@ async def test_a_change_of_phase_waits_for_the_researcher_in_every_mode(harness:
     # the Skills of the phase head the index: the unit of observation in the intake
     assert "unit-of-observation:" in s.model.calls[0].system_instructions
     first = s.model.calls[0].system_instructions
-    assert first.index("unit-of-observation") < first.index("codes-and-zeros")
+    assert first.index("unit-of-observation:") < first.index("codes-and-zeros:")
     assert "dataset-context" in first
     assert "Current phase: 7 of 9" in s.model.calls[-1].system_instructions
     assert "(explore)" in s.model.calls[-1].system_instructions

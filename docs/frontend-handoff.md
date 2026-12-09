@@ -161,13 +161,12 @@ version a data Workspace published. Pin that version's `data.handoff` object as 
 
 | Route | Returns |
 |---|---|
-| `POST /workspaces/{w}/explore/cells` `{question, input_id?, parent_cell_id?}` | The new cell. `parent_cell_id` asks a follow-up of that cell. |
+| `POST /workspaces/{w}/explore/cells` `{question, input_id?, parent_cell_id?}` | The new cell. `parent_cell_id` asks a follow-up of that cell, answered or not (a failed cell is followed with its error). |
 | `GET /workspaces/{w}/explore/cells` | Every cell, newest first. |
 | `GET /workspaces/{w}/explore/cells/{cell_id}` | One cell. |
 
 Refusals: 409 `EXPLORE_NO_INPUT` (nothing pinned), 422 `EXPLORE_INPUT_REQUIRED` (several inputs:
-send `input_id`), 409 `EXPLORE_SEALED_VERSION` (the version has a sealed part), 409
-`WRONG_WORKSPACE_KIND`, 503 `EXPLORER_OFF` or `EXPLORE_SANDBOX_OFF`. A failure after the question
+send `input_id`), 409 `WRONG_WORKSPACE_KIND`, 503 `EXPLORER_OFF` or `EXPLORE_SANDBOX_OFF`. A failure after the question
 reached the explorer is a cell with `status: "error"`, answered with 200.
 
 A cell holds:
@@ -229,22 +228,42 @@ exploration rows until the confirmation part is opened.
 
 | Route | Returns |
 |---|---|
-| `POST /workspaces/{w}/explore/inputs/{input_id}/open-confirmation` `{reason}` | 201 `{seal_id, dataset_version_id}`. The reason (20 characters at least) is kept in the Study Record for good; it cannot be closed again. |
+| `POST /workspaces/{w}/explore/inputs/{input_id}/open-confirmation` `{reason}` | 201 `{seal_id, dataset_version_id}`. The reason (any, not empty) is kept in the Study Record for good; it cannot be closed again. |
 | `POST /workspaces/{w}/explore/nominations` `{cell_ids[], statement, target_workspace_id, message}` | 201 with the nomination and its `link_id`: a link to a `question` Workspace that a manager approves and the requester accepts, as every link. |
 
 - Every cell carries `part` and `part_text`: `exploration` (the exploration rows of a sealed
-  version), `all_opened` (every row, the confirmation part opened) or `all_unsealed`. Each
+  version), `all_opened` (every row, the confirmation part opened), `all_unsealed`, or
+  `all_untraced` (every row of a sealed version whose part cannot be traced: published before
+  the part was written, or a part that no longer matches its record; read, never refused). Each
   question and each cell run again is one look (`explore.look` in the stream).
 - A nomination holds `statement`, `claim_level: "exploratory"` (never "confirmed"), `looks`
-  (the looks taken at the same content), `confirmation` (`sealed`, `opened` or `unsealed`) and
+  (the looks taken at the same content), `confirmation` (`sealed`, `opened`, `untraced` or
+  `unsealed`) and
   `cells[]` with each `question`, `summary`, `part`, `looks` and `correction`: Benjamini-Hochberg
   `{method, m, column, p_values, adjusted, label: "corrected"}` when the result has a p value
   column, else `{method: null, m, label: "uncorrected"}`. The link's item preview shows the
   statement, the claim level, the looks, the confirmation state and each cell's correction label.
-- Refusals: 409 `EXPLORE_SEALED_VERSION` for a sealed version published before the part was
-  written, 409 `EXPLORE_SEAL_BROKEN` when the part does not match what was recorded, 422
-  `REASON_TOO_SHORT`, 409 `ALREADY_OPENED`, 409 `EXPLORE_NOT_SEALED`, 422
-  `EXPLORE_CELL_NOT_ANSWERED`.
+- Refusals: 422 `REASON_REQUIRED` (an empty reason), 409 `ALREADY_OPENED`, 409
+  `EXPLORE_NOT_SEALED`, 422 `EXPLORE_CELL_NOT_ANSWERED`. A sealed version is never refused for
+  its seal: `EXPLORE_SEALED_VERSION` and `EXPLORE_SEAL_BROKEN` are gone.
+
+## What the agent saw: the exposure ledger (new route)
+
+The agent of a data Workspace sees the data within the permission of its dataset: a dataset
+classified `public` or `internal` (and not held `strict` by a local runner) is `open`, any other
+`strict` (results pass the disclosure checks, as before). Whatever the scope, every tool result
+that reached the model is one line of the ledger.
+
+| Route | Returns |
+|---|---|
+| `GET /workspaces/{w}/exposures` | `{scope, n, reads_outcome, by, exposures[]}`: `scope` now (`open` or `strict`); each line `{seq, at, turn_id, call_id, tool, status, scope, part, reads_outcome, refs, rows_shown, sent_sha256, sent_bytes, result_sha256, discarded}`, oldest first. `part`: `features` (every row, outcome out), `exploration`, `unsealed` (every row with the outcome, before any seal) or null (code in the sandbox: not known). `rows_shown` is null when the tool cannot know it. Never a value of the data. |
+
+- The record also holds `exposure` lines (kind `exposure`, right after each `tool.finished`);
+  they come on the Workspace's stream like every record: a screen that does not show them skips
+  that kind.
+- `rule.seal_blocked` is gone: an agent's look at the outcome before the seal runs, is recorded
+  (`rule.look_recorded`) and makes a later seal late, so the claim stays exploratory. The critic
+  still waits for the seal.
 
 ## Frontend defects, not fixed here
 

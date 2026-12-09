@@ -15,7 +15,6 @@ from agents.usage import Usage
 from logos_agent import (
     CellDisclosure,
     MemoryRecord,
-    MemorySeal,
     Mode,
     PredictionRequired,
     Result,
@@ -33,13 +32,12 @@ def usage(i: int, o: int) -> Usage:
     return Usage(requests=1, input_tokens=i, output_tokens=o, total_tokens=i + o)
 
 
-def make(model, tools, *, record=None, seal=None, mode=Mode.TOGETHER, **kw) -> Runtime:
+def make(model, tools, *, record=None, mode=Mode.TOGETHER, **kw) -> Runtime:
     return Runtime(
         model=model,
         tools=tools,
         instructions="You are a research assistant.",
         record=record if record is not None else MemoryRecord(),
-        seal=seal if seal is not None else MemorySeal(True),
         disclosure=CellDisclosure(),
         mode=mode,
         **kw,
@@ -126,7 +124,7 @@ async def test_deltas_are_gathered_for_at_most_the_window():
 
 
 @pytest.mark.parametrize("mode", ALL_MODES)
-async def test_an_outcome_read_is_blocked_before_the_seal_and_recorded_after(mode):
+async def test_an_outcome_read_runs_before_any_seal_and_is_recorded_as_a_look(mode):
     @tool(reads_outcome=True, changes_data=False, decision=False)
     def outcome_rate(group: str) -> dict:
         """Share of positive outcomes."""
@@ -135,23 +133,14 @@ async def test_an_outcome_read_is_blocked_before_the_seal_and_recorded_after(mod
     model = ScriptedModel(
         [
             [function_call("outcome_rate", {"group": "a"}, call_id="early")],
-            [assistant_message("wait")],
-            [function_call("outcome_rate", {"group": "a"}, call_id="late")],
             [assistant_message("done")],
         ]
     )
-    seal = MemorySeal()
-    rt = make(model, [outcome_rate], seal=seal, mode=mode)
+    rt = make(model, [outcome_rate], mode=mode)
 
-    before = await collect(rt.stream("look"))
-    assert types(before)[1:4] == ["tool.started", "rule.seal_blocked", "tool.finished"]
-    assert before[3]["status"] == "refused"
-    assert before[2]["summary"] == "Chưa niêm phong nên agent chưa được xem outcome."
-
-    seal.decide()
-    after = await collect(rt.stream("look again"))
-    assert types(after)[1:4] == ["tool.started", "rule.look_recorded", "tool.finished"]
-    assert after[3]["status"] == "ran"
+    events = await collect(rt.stream("look"))
+    assert types(events)[1:4] == ["tool.started", "rule.look_recorded", "tool.finished"]
+    assert events[3]["status"] == "ran"
 
 
 def change_tool(tier, ran: list, *, target=None):

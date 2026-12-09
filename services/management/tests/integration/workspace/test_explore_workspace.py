@@ -334,6 +334,25 @@ async def test_the_cell_reads_in_the_project_language_with_the_same_keys_and_par
     ]
 
 
+async def test_a_failed_cell_can_be_followed_and_the_explorer_hears_what_failed(
+    harness: Harness, agent_env
+):
+    sent: list[dict] = []
+    failed = {"status": "error", "message": "the model failed"}
+    async with harness.client() as client:
+        s, ws, _ = await _explore(harness, client)
+        _explorer(harness, sent, answer=failed)
+        parent = (await _ask(client, s, ws, question="mean wait by clinic")).json()["data"]
+        _explorer(harness, sent)
+        child = await _ask(client, s, ws, question="try the median", parent_cell_id=parent["id"])
+    assert parent["status"] == "error"
+    assert child.status_code == 200, child.text
+    assert child.json()["data"]["parent_cell_id"] == parent["id"]
+    assert child.json()["data"]["question"] == "try the median"
+    second = sent[-1]
+    assert "dialog" not in second and "mean wait by clinic" in second["question"]
+
+
 async def test_a_follow_up_sends_the_parent_dialog_and_its_first_rows(harness: Harness, agent_env):
     sent: list[dict] = []
     async with harness.client() as client:
@@ -419,8 +438,10 @@ async def test_a_sealed_version_wrong_kind_or_unclear_input_is_refused_before_th
         harness.app.state.workspace_sandbox = lambda: None
         no_sandbox = await _ask(client, s, ws)
     assert none.status_code == 409 and none.json()["error"]["code"] == "EXPLORE_NO_INPUT"
+    # a sealed part is no refusal (test_explore_claims reads one whole when it cannot be traced):
+    # this handoff names a version that does not exist
     assert refused.status_code == 409
-    assert refused.json()["error"]["code"] == "EXPLORE_SEALED_VERSION"
+    assert refused.json()["error"]["code"] == "EXPLORE_TABLE_UNREADABLE"
     assert two.status_code == 422 and two.json()["error"]["code"] == "EXPLORE_INPUT_REQUIRED"
     assert wrong.status_code == 409 and wrong.json()["error"]["code"] == "WRONG_WORKSPACE_KIND"
     assert no_sandbox.status_code == 503

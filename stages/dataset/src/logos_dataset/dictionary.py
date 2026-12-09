@@ -264,7 +264,10 @@ def confirm_role(cleaning: Cleaning, column: str, role: str, by: str) -> ColumnM
     _role(role)
     found = [m for m in meanings(cleaning) if m.column == column]
     if not found:
-        raise CleaningError(f"no meaning of {column} yet")
+        raise CleaningError(
+            f"no meaning of {column} yet: propose its meaning, unit and role first, then confirm "
+            "the role"
+        )
     old = found[0]
     content = old.model_dump(exclude={"id"})
     content.update(

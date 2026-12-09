@@ -76,9 +76,10 @@ from management.skills import service as skills
 from management.workspace import objects
 from management.workspace.data import fetch, service
 from management.workspace.data.jobs import KNOWN, jobs_of
-from management.workspace.data.lifecycle import opening, published_from_recipe
+from management.workspace.data.lifecycle import published_from_recipe
 from management.workspace.data.store import Actor, core_id, object_id
 from management.workspace.data.tables import TABLE_NAME, cached_parent
+from management.workspace.exposure import OPEN
 from management.workspace.models import StudyRecord, Workspace
 from management.workspace.record import append_record, study_reads, study_writes
 
@@ -171,6 +172,8 @@ class ExtractItem(BaseModel):
 
 DOCUMENT_SOURCE = "catalogue"
 ANSWER_SOURCE = "researcher"  # the researcher's answer to a question, kept to be quoted
+MESSAGE = "message"  # evidence that quotes what the researcher wrote in a message
+MESSAGE_SOURCE = "researcher_message"  # that message, kept as a document to be quoted
 
 
 def skills_off(app_state) -> bool:
@@ -181,12 +184,19 @@ def skills_off(app_state) -> bool:
 
 
 async def ensure_seeded(app_state) -> None:
-    """The repository's Skills in the Registry, once per process (start-up does it too)."""
+    """The repository's Skills in the Registry, once per process (start-up does it too). Two
+    turns starting at once seed once: the second waits for the first, then finds it done."""
     if getattr(app_state, "skills_seeded", False):
         return
-    async with study_writes(app_state) as db:
-        await skills.seed(db, skills.seed_directories(app_state))
-    app_state.skills_seeded = True
+    lock = getattr(app_state, "skills_seeding", None)
+    if lock is None:
+        lock = app_state.skills_seeding = asyncio.Lock()
+    async with lock:
+        if getattr(app_state, "skills_seeded", False):
+            return
+        async with study_writes(app_state) as db:
+            await skills.seed(db, skills.seed_directories(app_state))
+        app_state.skills_seeded = True
 
 
 async def skill_entries(
@@ -511,6 +521,33 @@ def agent_toolkit(context) -> list[ToolSpec]:
         reads_outcome=False,
         changes_data=False,
         decision=False,
+        words=["columns"],
+        title="Đọc các cột của dữ liệu",
+    )
+    async def data_columns(levels: int = 20, rows: int = 5) -> Result:
+        """Every column of the data: its stored type, suggested and confirmed role, distinct and
+        missing counts, value labels and declared missing values, its meaning if one is written,
+        its ``levels`` most common values with their counts and, for numbers, min, quartiles and
+        max; then ``rows`` rows of the table. Read it first when you describe the columns or
+        need their values; a declared outcome shows its name and meaning only. Where the data's
+        classification keeps it from you, it gives each column's counts only."""
+        if context.scope != OPEN:
+            made = await run(lambda r: service.columns_view(r, 0, 0))
+            counts = {
+                c["name"]: {
+                    "n": made["n_rows"],
+                    **{k: c[k] for k in ("missing", "distinct") if c.get(k) is not None},
+                }
+                for c in made["columns"]
+            }
+            return Result({"columns": counts}, words=list(counts))
+        made = await run(lambda r: service.columns_view(r, max(0, levels), max(0, rows)))
+        return Result(made, rows=len(made["sample"]))
+
+    @tool(
+        reads_outcome=False,
+        changes_data=False,
+        decision=False,
         words=["sourced", "unsourced", "refused"],
         title="Đề xuất nghĩa của cột",
     )
@@ -558,7 +595,9 @@ def agent_toolkit(context) -> list[ToolSpec]:
     async def evidenced(evidence_json: str) -> list[dict[str, Any]]:
         """The evidence of something the agent settles: a JSON list of items with a ``ref`` (a
         finding id, ``column:<name>``, a document's sha256 with a word-for-word ``quote``, or
-        ``answer:<call_id>`` of the researcher's answer). An answer must exist."""
+        ``answer:<call_id>`` of the researcher's answer, or ``message`` with a ``quote`` of what
+        the researcher wrote in a message, word for word). An answer or a message must exist: a
+        quoted message is kept as a document and cited by its sha256 like one."""
         try:
             items = json.loads(evidence_json or "[]")
         except ValueError as error:
@@ -569,11 +608,15 @@ def agent_toolkit(context) -> list[ToolSpec]:
             or not all(isinstance(i, dict) and _text(i.get("ref")) for i in items)
         ):
             raise Refused("settling needs evidence: a JSON list of objects, each with a ref")
+        kept = []
         for item in items:
             target = str(item["ref"])
             if target.startswith("answer:"):
                 await answer_text(target.removeprefix("answer:"))
-        return items
+            if target == MESSAGE:
+                item = await quoted(item)
+            kept.append(item)
+        return kept
 
     @tool(
         reads_outcome=False,
@@ -588,8 +631,9 @@ def agent_toolkit(context) -> list[ToolSpec]:
         a code among numbers: a step must answer it), signal (it is real and usable as it is),
         unknown (the evidence leaves it open: it stays, goes into the multiverse and the
         limitations). Evidence as for data_confirm_role: a finding id, column:<name>, a
-        document's sha256 with a word-for-word quote, a run id of yours, or answer:<call_id> of
-        the researcher. An item without evidence or reason is refused alone. Findings that one
+        document's sha256 with a word-for-word quote, a run id of yours, answer:<call_id> of
+        the researcher, or "message" with a "quote" of what the researcher wrote, word for word.
+        An item without evidence or reason is refused alone. Findings that one
         reason and one evidence decide alike (the same kind and reading on several columns) go
         in one item: the first as finding_id, the others in ``also``; write each its own item
         when the reason differs. The researcher may correct any; you never need their
@@ -654,7 +698,8 @@ def agent_toolkit(context) -> list[ToolSpec]:
     async def data_confirm_role(column: str, role: str, evidence_json: str, reason: str) -> Result:
         """Settle the role of an important column yourself, with evidence (``evidence_json``: a
         JSON list of {"ref": ...}, a finding id, "column:<name>", a document's sha256 with a
-        word-for-word "quote", or "answer:<call_id>" of what the researcher told you). A role is
+        word-for-word "quote", "answer:<call_id>" of what the researcher told you, or "message"
+        with a "quote" of what they wrote in a message, word for word). A role is
         one of: outcome, measure (measured on the unit), unit (names the unit a row belongs to),
         time (when the row was observed: a date, a year, a wave), weight, stratum and cluster
         (the survey's design), identifier (names the row), other. The structural roles set how
@@ -1208,12 +1253,12 @@ def agent_toolkit(context) -> list[ToolSpec]:
     )
     async def data_mine_subgroups(columns: list[str]) -> Result:
         """Groups of rows (one condition, or two on different columns) where the outcome differs
-        from the rest, on the exploration rows after the seal: weighted relative accuracy, a test
+        from the rest, on the exploration rows (every row before the seal: a later seal is then
+        late): weighted relative accuracy, a test
         each, Benjamini-Hochberg over every group tested; the look counts them all. A subgroup is
         a hypothesis for the next stage, not a finding. Record it with data_add_pattern."""
-        async with study_reads(context.app_state, context.workspace_id) as db:
-            unsealed = await opening(db, await db.get(Workspace, context.workspace_id)) is not None
-        made = await run(lambda r: service.mine(r, "subgroups", columns, allow_unsealed=unsealed))
+        # before the seal every row is read: the look says so, and a later seal is late
+        made = await run(lambda r: service.mine(r, "subgroups", columns, allow_unsealed=True))
         return mined(made)
 
     @tool(
@@ -1242,10 +1287,8 @@ def agent_toolkit(context) -> list[ToolSpec]:
                 "no prediction: ask the researcher what they expect of the outcome "
                 "(ask_researcher) and pass their answer"
             )
-        async with study_reads(context.app_state, context.workspace_id) as db:
-            unsealed = await opening(db, await db.get(Workspace, context.workspace_id)) is not None
         view = await run(
-            lambda r: service.outcome(r, list(expected or []), prediction, allow_unsealed=unsealed)
+            lambda r: service.outcome(r, list(expected or []), prediction, allow_unsealed=True)
         )
         chart = await context.create_object(
             object_kind="data.chart",
@@ -1443,7 +1486,40 @@ def agent_toolkit(context) -> list[ToolSpec]:
                 payload = r.payload or {}
                 if payload.get("call_id") == call_id and payload.get("answer"):
                     return str(payload["answer"])
-        raise Refused(f"no answer of the researcher to {call_id}")
+        raise Refused(
+            f"no answer of the researcher to {call_id}; to cite what they wrote in a message, "
+            'give {"ref": "message", "quote": "<their words, exactly>"}'
+        )
+
+    async def quoted(item: dict[str, Any]) -> dict[str, Any]:
+        """Evidence that quotes the researcher's message: the message, kept as a document, cited
+        by its sha256 with the quote (checked word for word)."""
+        quote = _text(item.get("quote"))
+        async with study_reads(context.app_state, context.workspace_id) as db:
+            rows = await db.scalars(
+                select(StudyRecord)
+                .where(
+                    StudyRecord.workspace_id == context.workspace_id,
+                    StudyRecord.kind == "turn.started",
+                )
+                .order_by(StudyRecord.seq.desc())
+            )
+            said = [
+                (str(p.get("turn_id")), str(p.get("text") or ""))
+                for p in (r.payload or {} for r in rows)
+                if p.get("role") == "assistant"
+            ]
+        found = next(((turn, text) for turn, text in said if quote and quote in text), None)
+        if found is None:
+            raise Refused(
+                "no message of the researcher holds this quote word for word: copy their words "
+                "exactly as they wrote them, or ask them (ask_researcher)"
+            )
+        turn, text = found
+        doc = await run(
+            lambda r: add_document(r, f"researcher message {turn}", text, MESSAGE_SOURCE)
+        )
+        return {**item, "ref": doc.sha256, "quote": quote}
 
     @tool(
         reads_outcome=False,
@@ -1462,8 +1538,9 @@ def agent_toolkit(context) -> list[ToolSpec]:
     ) -> Result:
         """Settle the context of the data yourself (no one has to confirm it): the domain, the
         evidence (a JSON list of items, each {"ref": ...}: "column:<name>", a finding id, a
-        document's sha256 with a word-for-word "quote", or "answer:<call_id>" with a "quote" of
-        the researcher's answer to a plain question you asked), the readings you set aside
+        document's sha256 with a word-for-word "quote", "answer:<call_id>" with a "quote" of
+        the researcher's answer to a plain question you asked, or "message" with a "quote" of
+        what they wrote in a message), the readings you set aside
         (JSON list of {"reading", "why_not"}), certainty "settled" or "uncertain" (the evidence
         leaves it open, the researcher could not say), and the datasheet (JSON object of
         creator, purpose, funding, unit_of_observation, sampling, collection, time_and_place,
@@ -1483,6 +1560,8 @@ def agent_toolkit(context) -> list[ToolSpec]:
             if target.startswith("answer:"):
                 call_id = target.removeprefix("answer:")
                 answers.append((call_id, await answer_text(call_id)))
+            if target == MESSAGE:
+                item = await quoted(item)
             kept.append(item)
 
         def settle(r):
@@ -1638,6 +1717,7 @@ def agent_toolkit(context) -> list[ToolSpec]:
         data_settle_context,
         data_add_range_check,
         data_propose_params,
+        data_columns,
         data_propose_meaning,
         data_classify_finding,
         data_confirm_role,

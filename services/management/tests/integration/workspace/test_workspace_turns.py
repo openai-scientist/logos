@@ -65,11 +65,17 @@ async def test_a_turn_with_a_tool_fills_the_workspace_record_in_order(harness: H
         "turn.started",
         "tool.started",
         "tool.finished",
+        "exposure",  # what reached the model: one line of the ledger per result
         "message.done",
         "usage",
         "turn.finished",
     ]
     assert rows[-1].payload["status"] == "done"
+    (finished,) = [r for r in rows if r.kind == "tool.finished"]
+    (seen,) = [r for r in rows if r.kind == "exposure"]
+    assert seen.payload["call_id"] == finished.payload["call_id"]
+    assert seen.payload["sent_sha256"] == finished.payload["sent_sha256"]
+    assert seen.payload["scope"] == "strict" and seen.payload["part"] == "features"
     agent = [r for r in rows if r.actor_kind == "agent"]
     assert {(r.payload["role"], r.payload["model"], r.payload["turn_id"]) for r in agent} == {
         ("critic", "ScriptedModel", turn_id)
@@ -84,7 +90,9 @@ async def test_a_turn_with_a_tool_fills_the_workspace_record_in_order(harness: H
         "usage",
         "turn.finished",
     ]
-    assert [r.payload for r in agent] == [e for e in s.tee.sent if e["type"] != DELTA]
+    # the ledger is the record's own line, not an event of the stream
+    shown = [r.payload for r in agent if r.kind != "exposure"]
+    assert shown == [e for e in s.tee.sent if e["type"] != DELTA]
 
 
 async def test_two_workspaces_keep_their_events_and_numbers_apart(harness: Harness):
@@ -176,21 +184,24 @@ async def test_guided_mode_needs_a_prediction_before_an_approval(harness: Harnes
     assert decided.payload["prediction"] == "3 dòng"
 
 
-async def test_an_outcome_read_is_blocked_until_the_seal(harness: Harness):
+async def test_an_outcome_read_runs_before_the_seal_and_is_recorded(harness: Harness):
     async with harness.client() as client:
         s = await study(
             harness,
             client,
             steps=[
                 [function_call("outcome_rate", {"group": "a"}, call_id="c1")],
-                [assistant_message("not yet")],
+                [assistant_message("looked")],
             ],
         )
         ws = await workspace(client, s)
         sess = await agent_session(client, s, ws["id"], mode="auto")
         await turn(harness, client, s, ws["id"], sess["id"])
-    kinds = [r.kind for r in await records(harness, ws["id"])]
-    assert kinds[3:6] == ["tool.started", "rule.seal_blocked", "tool.finished"]
+    rows = await records(harness, ws["id"])
+    kinds = [r.kind for r in rows]
+    assert kinds[3:7] == ["tool.started", "rule.look_recorded", "tool.finished", "exposure"]
+    (seen,) = [r.payload for r in rows if r.kind == "exposure"]
+    assert seen["reads_outcome"] is True and seen["part"] == "unsealed"
 
 
 @pytest.mark.parametrize("mode", ["guided", "together", "auto"])
@@ -253,7 +264,7 @@ async def test_cancelling_a_turn_waits_for_the_running_tool_and_leaves_nothing_r
     assert s.ran == ["slow"]
     assert turns_of(harness.app.state).running == {}
     rows = await records(harness, ws["id"])
-    assert [r.kind for r in rows][-3:] == ["tool.finished", "usage", "turn.finished"]
+    assert [r.kind for r in rows][-4:] == ["tool.finished", "exposure", "usage", "turn.finished"]
     assert rows[-3].payload["discarded"] is True
     assert rows[-1].payload["status"] == "cancelled"
     assert s.model.remaining_steps == 1
@@ -389,7 +400,7 @@ async def test_the_claim_of_an_answer_is_read_from_the_graph(
 
     rows = await records(harness, ws["id"])
     kinds = [r.kind for r in rows]
-    rule = "rule.look_recorded" if sealed else "rule.seal_blocked"
-    assert kinds[kinds.index("tool.started") + 1] == rule
+    # a look before the seal is not refused: it is recorded, and the claim stays exploratory
+    assert kinds[kinds.index("tool.started") + 1] == "rule.look_recorded"
     (done,) = [r for r in rows if r.kind == "message.done"]
     assert done.payload["claim"] == claim

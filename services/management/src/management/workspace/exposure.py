@@ -1,0 +1,109 @@
+"""What the model may see in a Workspace, and the ledger of what it saw.
+
+The scope comes from the permission of the data, not from a rule of this module: a Workspace whose
+dataset is classified ``public`` or ``internal`` (and whose version a local runner does not hold
+``strict``) is ``open``: tool results and the output of code reach the model as they are. Any other
+Workspace, or one whose data is not known yet, is ``strict``: results pass ``CellDisclosure`` and
+code output passes ``ExecDisclosure``, as before.
+
+Whatever the scope, every tool result that reaches the model is one ``exposure`` record of the
+Study Record: which call, in which scope, on which part of the rows, whether it read the outcome,
+the objects it touched, and the hash and size of what was sent. It never holds a value; what code
+cannot know (the rows a free command printed) is recorded as unknown (``None``), never estimated.
+What leaves the Workspace (publish, handoff, nomination) is checked at its exit, not here.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from typing import Any
+from uuid import UUID
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from management.datasets.governance import classification
+from management.datasets.models import DatasetVersion
+from management.workspace.data.store import SOURCE_PREFIX
+from management.workspace.models import StudyRecord, Workspace
+
+OPEN, STRICT = "open", "strict"
+OPEN_LEVELS = frozenset({"public", "internal"})
+EXPOSURE = "exposure"
+TOOL_FINISHED = "tool.finished"
+#: The parts of the rows a result can rest on.
+FEATURES = "features"  # every row, the outcome kept out
+EXPLORATION = "exploration"  # the exploration rows, with the outcome, after the seal
+UNSEALED = "unsealed"  # every row, with the outcome, before any seal
+DATA_VERSION = "data.datasetversion"  # the data core's ``DatasetVersion`` in the record
+
+
+async def scope_of(db: AsyncSession, workspace: Workspace) -> str:
+    """``open`` when the data the Workspace reads may reach the model, else ``strict``: the newest
+    dataset version its record holds names the platform version it was read from."""
+    if workspace.kind != "data":
+        return STRICT
+    row = await db.scalar(
+        select(StudyRecord)
+        .where(StudyRecord.workspace_id == workspace.id, StudyRecord.object_kind == DATA_VERSION)
+        .order_by(StudyRecord.seq.desc())
+        .limit(1)
+    )
+    source = str(((row.payload or {}).get("data") or {}).get("source") or "") if row else ""
+    if not source.startswith(SOURCE_PREFIX):
+        return STRICT
+    try:
+        version = await db.get(DatasetVersion, UUID(source.removeprefix(SOURCE_PREFIX)))
+    except ValueError:
+        return STRICT
+    if version is None:
+        return STRICT
+    level, _ = await classification(db, version.dataset_id)
+    return OPEN if level in OPEN_LEVELS and version.disclosure != "strict" else STRICT
+
+
+def part_of(reads_outcome: bool | None, sealed: bool) -> str | None:
+    """The rows a result rests on: ``None`` when the tool does not say (code in the sandbox)."""
+    if reads_outcome is None:
+        return None
+    if not reads_outcome:
+        return FEATURES
+    return EXPLORATION if sealed else UNSEALED
+
+
+def exposure(event: Mapping[str, Any], scope: str, sealed: bool) -> dict[str, Any]:
+    """The ledger's line for one ``tool.finished`` event: what reached the model, never a value."""
+    reads = event.get("reads_outcome")
+    return {
+        "turn_id": event.get("turn_id"),
+        "role": event.get("role"),
+        "model": event.get("model"),
+        "call_id": event.get("call_id"),
+        "tool": event.get("tool"),
+        "status": event.get("status"),
+        "scope": scope,
+        "part": part_of(reads, sealed),
+        "reads_outcome": reads,
+        "refs": list(event.get("refs") or []),
+        "rows_shown": event.get("rows_shown"),
+        "sent_sha256": event.get("sent_sha256"),
+        "sent_bytes": event.get("sent_bytes"),
+        "result_sha256": event.get("result_sha256"),
+        "discarded": bool(event.get("discarded")),
+    }
+
+
+async def ledger(db: AsyncSession, workspace_id: UUID) -> dict[str, Any]:
+    """The Workspace's exposures, oldest first, with their totals by scope and part."""
+    rows = await db.scalars(
+        select(StudyRecord)
+        .where(StudyRecord.workspace_id == workspace_id, StudyRecord.kind == EXPOSURE)
+        .order_by(StudyRecord.seq.asc())
+    )
+    items = [{"seq": r.seq, "at": r.created_at, **(r.payload or {})} for r in rows]
+    totals: dict[str, int] = {}
+    for item in items:
+        for key in (f"scope:{item.get('scope')}", f"part:{item.get('part')}"):
+            totals[key] = totals.get(key, 0) + 1
+    outcome = sum(1 for i in items if i.get("reads_outcome"))
+    return {"exposures": items, "n": len(items), "reads_outcome": outcome, "by": totals}

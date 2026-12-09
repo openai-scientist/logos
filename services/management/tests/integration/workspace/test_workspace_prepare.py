@@ -188,9 +188,10 @@ async def test_a_label_encoding_waits_for_the_seal_then_looks_once_and_always_as
         )
         await _say(harness, client, s, ws, sess, early)
         before_seal = await records(harness, ws["id"])
+        # a feature learnt from the outcome is built on the exploration rows: it needs the seal,
+        # and the refusal says what to do next (a mere look at the outcome would have run)
         assert _finished(before_seal)["e1"]["status"] == "refused"
-        assert any(r.kind == "rule.seal_blocked" for r in before_seal)
-        assert "seal" in _received(s, "e1")
+        assert "data_seal" in _received(s, "e1") and "data_load_outcome" in _received(s, "e1")
         assert not any(r.object_kind == "data.feature" for r in before_seal)
 
         await _job(

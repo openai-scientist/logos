@@ -42,7 +42,6 @@ MESSAGE_DELTA = "message.delta"
 MESSAGE_DONE = "message.done"
 TOOL_STARTED = "tool.started"
 TOOL_FINISHED = "tool.finished"
-SEAL_BLOCKED = "rule.seal_blocked"
 LOOK_RECORDED = "rule.look_recorded"
 WITHHELD = "rule.withheld"
 APPROVAL_REQUESTED = "approval.requested"
@@ -71,7 +70,6 @@ FINISHED = {
     "paused": "The turn is paused: its budget is spent; raise it or send 'continue'.",
     "interrupted": "The turn was interrupted before it ended; send 'continue' to go on.",
 }
-SEAL_BLOCKED_TEXT = "Chưa niêm phong nên agent chưa được xem outcome."
 LOOK_TEXT = "Đã niêm phong; lần agent xem outcome này được ghi vào sổ nhìn."
 WITHHELD_TEXT = (
     "Kết quả có dòng dữ liệu thô nên không được gửi cho agent: dữ liệu dòng không rời sandbox."

@@ -30,6 +30,7 @@ from logos_agent import (
     CellDisclosure,
     ConfigError,
     Mode,
+    OpenDisclosure,
     Refused,
     Result,
     Role,
@@ -51,14 +52,17 @@ from management.workspace.data.agent import (
     CLAIM_LOWERED,
     agent_toolkit,
     blocked_of,
+    ensure_seeded,
     hanging_of,
     phase_of,
     skill_source,
 )
 from management.workspace.data.sandbox import INSTRUCTIONS as SANDBOX_INSTRUCTIONS
+from management.workspace.data.sandbox import OPEN_INSTRUCTIONS as OPEN_SANDBOX_INSTRUCTIONS
 from management.workspace.data.sandbox import DataSandbox, data_sandbox
 from management.workspace.data.store import Actor
 from management.workspace.data.tools import data_toolkit
+from management.workspace.exposure import EXPOSURE, OPEN, STRICT, TOOL_FINISHED, exposure, scope_of
 from management.workspace.models import AgentSession, StudyRecord, Workspace
 from management.workspace.record import append_record, hub_of, study_reads, study_writes
 from management.workspace.runs import instructions_for, open_run, turn_key
@@ -238,6 +242,8 @@ class WorkspaceContext:
     user_id: UUID
     role: str
     model: str
+    #: what the model may see (``exposure.scope_of``): ``open`` or ``strict``
+    scope: str = STRICT
 
     async def create_object(
         self,
@@ -286,19 +292,22 @@ class StudyRecordPort:
             )
             if event["type"] == USAGE:
                 await book_usage(db, self.context, event)
+            if event["type"] == TOOL_FINISHED:  # what reached the model: one line of the ledger
+                sealed = await study_sealed(db, self.context.study_id)
+                await append_record(
+                    db,
+                    self.context.workspace_id,
+                    kind=EXPOSURE,
+                    payload=exposure(event, self.context.scope, sealed),
+                    actor_kind="agent",
+                    actor_user_id=self.context.user_id,
+                    actor_label=f"{event.get('role')}:{event.get('model')}",
+                    refs=event.get("refs") or [],
+                )
 
     async def lookup(self, object_id: str) -> dict[str, Any] | None:
         async with study_reads(self.context.app_state, self.context.workspace_id) as db:
             return await objects.lookup(db, self.context.study_id, object_id)
-
-
-class StudySeal:
-    def __init__(self, context: WorkspaceContext) -> None:
-        self.context = context
-
-    async def decided(self) -> bool:
-        async with study_reads(self.context.app_state, self.context.workspace_id) as db:
-            return await study_sealed(db, self.context.study_id)
 
 
 async def study_sealed(db, study_id: UUID) -> bool:
@@ -435,12 +444,15 @@ async def make_runtime(app_state, workspace: Workspace, session: AgentSession, u
     """``build_runtime``, with the data sandbox when the data Workspace runs its default
     toolkit: the sandbox's tables are read from the Study Record first. The runtime remembers
     the session's conversation and goes on with the Workspace's plan."""
+    if workspace.kind == "data":  # the Skills first: two turns at once seed them once, in turn
+        await ensure_seeded(app_state)
     plan = await plan_of(app_state, workspace.id)
     async with study_reads(app_state, workspace.id) as db:
         run_note = instructions_for(await open_run(db, workspace.id))
+        scope = await scope_of(db, workspace)
     await check_api(app_state, Role(session.role))
     model = model_for(app_state, Role(session.role))
-    context = _context(app_state, workspace, session, user_id, model)
+    context = _context(app_state, workspace, session, user_id, model, scope)
     skills = None
     if workspace.kind == "data":
         actor = Actor("agent", user_id, f"{context.role}:{context.model}")
@@ -448,7 +460,7 @@ async def make_runtime(app_state, workspace: Workspace, session: AgentSession, u
     if workspace.kind != "data" or _kit(app_state, workspace) is not DEFAULT_TOOLKITS["data"]:
         return build_runtime(
             app_state, workspace, session, user_id, model=model, skills=skills, plan=plan,
-            run_note=run_note,
+            run_note=run_note, scope=scope,
         )  # fmt: skip
     sandbox = await data_sandbox(context)
     return build_runtime(
@@ -461,6 +473,7 @@ async def make_runtime(app_state, workspace: Workspace, session: AgentSession, u
         skills=skills,
         plan=plan,
         run_note=run_note,
+        scope=scope,
     )
 
 
@@ -518,7 +531,9 @@ def critic_for(app_state):
     return None if critic is None else build_model(critic)
 
 
-def _context(app_state, workspace: Workspace, session: AgentSession, user_id: UUID, model):
+def _context(
+    app_state, workspace: Workspace, session: AgentSession, user_id: UUID, model, scope=STRICT
+):
     return WorkspaceContext(
         app_state=app_state,
         workspace_id=workspace.id,
@@ -527,6 +542,7 @@ def _context(app_state, workspace: Workspace, session: AgentSession, user_id: UU
         user_id=user_id,
         role=str(Role(session.role)),
         model=getattr(model, "model", None) or type(model).__name__,
+        scope=scope,
     )
 
 
@@ -546,13 +562,14 @@ def build_runtime(
     skills: SkillSource | None = None,
     plan: list[dict[str, Any]] | None = None,
     run_note: str | None = None,
+    scope: str = STRICT,
 ):
     """The agent of a session. ``skills``: the Workspace's Skills from the Registry
     (``make_runtime`` reads them; none when not given). ``run_note``: what it is told of the Run
     it works in (``runs.instructions_for``)."""
     role = Role(session.role)
     model = model if model is not None else model_for(app_state, role)
-    context = _context(app_state, workspace, session, user_id, model)
+    context = _context(app_state, workspace, session, user_id, model, scope)
     kit = _kit(app_state, workspace)
     tools = [read_input_tool(context), *(kit(context) if kit else [])]
     instructions = INSTRUCTIONS
@@ -573,7 +590,8 @@ def build_runtime(
         sandbox.budget = lambda _ctx, _params, call_id: holder[0]._spent(call_id)
         sandbox.context = context
         tools += sandbox.tools()
-        instructions = f"{INSTRUCTIONS}\n\n{SANDBOX_INSTRUCTIONS}"
+        shown = OPEN_SANDBOX_INSTRUCTIONS if scope == OPEN else SANDBOX_INSTRUCTIONS
+        instructions = f"{INSTRUCTIONS}\n\n{shown}"
     if run_note:
         instructions = f"{instructions}\n\n{run_note}"
     runtime = Runtime(
@@ -582,8 +600,7 @@ def build_runtime(
         instructions=instructions,
         sandbox=sandbox.sandbox() if sandbox is not None and sandbox.available else None,
         record=StudyRecordPort(context),
-        seal=StudySeal(context),
-        disclosure=CellDisclosure(),
+        disclosure=OpenDisclosure() if scope == OPEN else CellDisclosure(),
         mode=Mode(session.mode),
         role=role,
         skills=skills,

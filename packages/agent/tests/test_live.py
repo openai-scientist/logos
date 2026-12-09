@@ -16,7 +16,6 @@ from logos_agent import (
     CellDisclosure,
     ConfigError,
     MemoryRecord,
-    MemorySeal,
     Mode,
     Runtime,
     build_model,
@@ -72,7 +71,6 @@ async def test_one_tool_round_trip_through_9router():
         tools=[add],
         instructions="Use the add tool for arithmetic. Answer with the number only.",
         record=record,
-        seal=MemorySeal(),
         disclosure=CellDisclosure(),
         mode=Mode.TOGETHER,
     )
@@ -96,7 +94,6 @@ async def test_the_answer_streams_through_9router():
         tools=[],
         instructions="Answer in two short sentences.",
         record=record,
-        seal=MemorySeal(),
         disclosure=CellDisclosure(),
         mode=Mode.TOGETHER,
     )

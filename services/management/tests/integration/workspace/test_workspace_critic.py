@@ -481,8 +481,9 @@ async def test_the_critic_runs_code_in_its_sandbox_under_the_seal_and_its_runs_r
     assert [r.payload["data"]["execution_status"] for r in runs] == ["succeeded", "succeeded"]
     assert [r.payload["data"]["output_status"] for r in runs] == ["shown", "shown"]
     assert all(r.actor_label == CRITIC for r in runs)
-    early = next(r for r in rows if r.kind == "rule.seal_blocked")
-    assert early.payload["role"] == "critic"
+    # the critic reviews independently: its look at the outcome waits for the seal
+    early = next(r for r in rows if r.kind == "tool.finished" and r.payload["call_id"] == "early")
+    assert early.payload["role"] == "critic" and early.payload["status"] == "refused"
     looks = [r for r in rows if r.object_kind == "data.look" and r.actor_label == CRITIC]
     # the load is one look and the run that read the outcome after it is another
     assert [x.payload["data"]["check"] for x in looks] == ["agent_sandbox", "agent_run"]

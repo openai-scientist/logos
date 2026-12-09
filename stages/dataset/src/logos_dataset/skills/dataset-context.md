@@ -14,7 +14,8 @@ the data or confirm your conclusion. Ask for context, not technical classificati
 ## What to look at
 
 - The catalogue description (downloaded as a document with its hash: quote it).
-- The file and column names, the value ranges and labels (from the profile, never raw rows).
+- The file and column names, their values, ranges and labels, and a few rows: `data_columns`
+  gives them all (counts only where the data's classification keeps the values from you).
 - The documents the researcher added, and what they told you.
 
 ## Ask in plain words

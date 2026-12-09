@@ -26,7 +26,7 @@ from management.core.sessions import (
     require_origin,
 )
 from management.db.session import get_db
-from management.workspace import objects, runs
+from management.workspace import exposure, objects, runs
 from management.workspace.data.lifecycle_routes import router as lifecycle_router
 from management.workspace.data.routes import router as data_router
 from management.workspace.explore.routes import router as explore_router
@@ -296,6 +296,27 @@ async def list_workspaces(
         select(Workspace).where(Workspace.project_id == project_id).order_by(Workspace.created_at)
     )
     return ok([workspace_item(row) for row in rows])
+
+
+@router.get(
+    "/{project_id}/workspaces/{workspace_id}/exposures", response_model=ApiResponse[dict[str, Any]]
+)
+async def list_exposures(
+    project_id: UUID,
+    workspace_id: UUID,
+    principal: Principal = Depends(require_active_principal),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[dict[str, Any]]:
+    """The ledger of what the Workspace's agents saw: one line per tool result that reached the
+    model (its scope, part of the rows, whether it read the outcome, hash and size), never a
+    value; with the Workspace's scope now."""
+    await require_project_access(db, principal, project_id)
+    workspace = await db.get(Workspace, workspace_id)
+    if workspace is None or workspace.project_id != project_id:
+        raise APIError(404, "NOT_FOUND", "Workspace was not found")
+    return ok(
+        {"scope": await exposure.scope_of(db, workspace), **await exposure.ledger(db, workspace.id)}
+    )
 
 
 @router.get("/{project_id}/workspaces/graph", response_model=ApiResponse[Graph])

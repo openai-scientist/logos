@@ -14,6 +14,7 @@ from uuid import UUID
 
 from logos_data.objects import (
     CleanVersion,
+    Column,
     Constraint,
     Coverage,
     DatasetVersion,
@@ -279,6 +280,77 @@ def dictionary(record: WorkspaceRecord) -> dict[str, Any]:
         "documents": [_document(d) for d in record.items(Document)],  # type: ignore[arg-type]
         "extracts": [dump(e) for e in extracts(record)],
     }
+
+
+def columns_view(record: WorkspaceRecord, levels: int, rows: int) -> dict[str, Any]:
+    """Every column of the data version as the model may see it: its profile (storage type,
+    suggested and confirmed role, distinct, missing, value labels, declared missing), its meaning
+    if one is written, and from the table its ``levels`` most common values with their counts and,
+    for numbers, its quantiles with min and max; then ``rows`` rows of the table. A declared
+    outcome shows its name and meaning only: its values are read through the seal's gate."""
+    work = cleaning(record)
+    frame, hidden = work.frame, set(work.protected)
+    meant = {m.column: m for m in meanings(work)}
+    stored: dict[str, Column] = {}
+    for item in record.items(Column):  # the newest profile of each name
+        stored[item.name] = item  # type: ignore[attr-defined]
+    columns: list[dict[str, Any]] = []
+    for name in (str(c) for c in frame.columns):
+        profile = stored.get(name)
+        item: dict[str, Any] = {"name": name}
+        if profile is not None:
+            item.update(
+                storage_type=profile.storage_type,
+                role_suggested=profile.role_suggested,
+                role_confirmed=profile.role_confirmed,
+                distinct=profile.distinct,
+                missing=profile.missing,
+                value_labels=profile.value_labels,
+                declared_missing=profile.declared_missing,
+            )
+        meaning = meant.get(name)
+        item["meaning"] = None if meaning is None else {
+            "meaning": meaning.meaning, "unit": meaning.unit, "role": meaning.role,
+            "sourced": meaning.sourced, "confirmed": meaning.confirmed_by is not None,
+        }  # fmt: skip
+        if name in hidden:
+            item["outcome"] = True
+        else:
+            item.update(_values(frame[name], levels))
+        columns.append(item)
+    shown = frame.drop(columns=list(hidden)).head(max(0, rows))
+    return {
+        "n_rows": len(frame),
+        "columns": columns,
+        "sample": json.loads(shown.to_json(orient="records", date_format="iso")),
+    }
+
+
+def _values(series: Any, levels: int) -> dict[str, Any]:
+    """The most common values of a column with their counts, and its quantiles for numbers."""
+    import pandas as pd
+
+    counts = series.value_counts(dropna=True)
+    top = counts.head(max(0, levels))
+    out: dict[str, Any] = {
+        "levels": [
+            {"value": v, "n": int(n)}
+            for v, n in zip(
+                json.loads(pd.Series(top.index).to_json(orient="values", date_format="iso")),
+                top.tolist(),
+                strict=True,
+            )
+        ],  # fmt: skip
+        "levels_total": int(counts.size),
+    }
+    if pd.api.types.is_numeric_dtype(series) and not pd.api.types.is_bool_dtype(series):
+        present = series.dropna().astype(float)
+        if len(present):
+            out["quantiles"] = {
+                q: float(present.quantile(v))
+                for q, v in (("min", 0), ("q1", 0.25), ("median", 0.5), ("q3", 0.75), ("max", 1))
+            }
+    return out
 
 
 def _document(d: Document) -> dict[str, Any]:
@@ -948,11 +1020,12 @@ def change_phase(
 
 
 PHASE_GUIDE = (
-    "Work on this phase. A tool of another phase still runs when the work needs it, but say "
-    "why. When the exit conditions hold, or the researcher wants to go on, propose the next "
-    "phase with `propose_phase_change` and a plain summary of what was done: the researcher "
-    "approves every change, and an exit condition not met becomes an open limitation carried "
-    "to the handoff. Going back to an earlier phase needs a reason. No phase changes by itself."
+    "The researcher's request comes first: do what they ask now, whatever phase it belongs to, "
+    "with the tools it needs. The phases are a map of the work, not a fence. When nothing is "
+    "asked, work on the current phase. When its exit conditions hold, or the researcher wants "
+    "to go on, propose the next phase with `propose_phase_change` and a plain summary of what "
+    "was done: the researcher approves every change, and an exit condition not met becomes an "
+    "open limitation carried to the handoff. No phase changes by itself."
 )
 
 
@@ -985,9 +1058,20 @@ def _phase_now(record: WorkspaceRecord, published: bool, critique: str | None) -
         lines.append("Open from earlier phases: " + "; ".join(left[-1].open))  # type: ignore[attr-defined]
     if any(record.items(DatasetVersion)):
         # the work the record shows is left in this phase, so the agent reasons, not searches
-        work = worklist.worklist(cleaning(record), now["key"], steps(record))
+        work_on, made = cleaning(record), steps(record)
+        work = worklist.worklist(work_on, now["key"], made)
         if work:
             lines.append("Work left in this phase (worked out by code):\n" + worklist.text(work))
+        # the work of the other phases stays in view: a request may reach any of it
+        elsewhere = [
+            f"{p['name']} ({p['key']}):\n" + worklist.text(items)
+            for p in rows
+            if p["key"] != now["key"]
+            for items in [worklist.worklist(work_on, p["key"], made)]
+            if items
+        ]
+        if elsewhere:
+            lines.append("Open in other phases (worked out by code):\n" + "\n".join(elsewhere))
     lines.append(PHASE_GUIDE)
     return {"key": now["key"], "text": "\n\n".join(lines)}
 

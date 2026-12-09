@@ -12,7 +12,6 @@ from logos_agent import (
     CellDisclosure,
     ConfigError,
     MemoryRecord,
-    MemorySeal,
     Runtime,
     build_model,
 )
@@ -32,7 +31,6 @@ async def test_the_model_returns_its_thoughts_or_says_it_does_not():
         tools=[],
         instructions="Think step by step, then answer with the number only.",
         record=record,
-        seal=MemorySeal(),
         disclosure=CellDisclosure(),
     )
     out = await rt.run("What is 17 * 23?", max_turns=1)

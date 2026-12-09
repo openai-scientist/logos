@@ -113,6 +113,16 @@ class CellDisclosure:
         return text
 
 
+@dataclass(frozen=True)
+class OpenDisclosure:
+    """The disclosure of a Workspace whose data the model may see (its dataset's classification
+    allows it): every result reaches the model as it is. What it saw is recorded, call by call,
+    in the exposure ledger; what leaves the Workspace is checked at the exit, not here."""
+
+    def check(self, payload: Any, *, allowed: frozenset[str] = frozenset()) -> Any:
+        return payload
+
+
 # --- the disclosure of the sandbox's code (exec): field by field ---------------------------------
 
 EXTREMES = frozenset({"min", "max"})  # one row's value each
@@ -152,9 +162,12 @@ UNNAMED = "unnamed_number"
 class ExecDisclosure:
     """What code in the sandbox may print, checked on each leaf field of its last JSON line: a
     field that breaks a rule is replaced by ``{"withheld": reason_code}`` and the safe fields still
-    pass. ``min_cell`` is the fewest rows a cell may have (``Params.min_cell``)."""
+    pass. ``min_cell`` is the fewest rows a cell may have (``Params.min_cell``). ``open``: the
+    Workspace's data may reach the model, so the output comes back as printed and no rule holds
+    a field back (each run is still recorded)."""
 
     min_cell: int
+    open: bool = False
 
     @property
     def rules(self) -> dict[str, Rule]:
@@ -197,6 +210,13 @@ class ExecDisclosure:
 
     def policy(self) -> str:
         """The rules as the tool's description states them, made from the rules themselves."""
+        if self.open:
+            return (
+                "Output of the command: in this Workspace you may see the data. Print what you "
+                "need (rows, values, counts, errors); the output comes back as printed, a JSON "
+                "object on the last line or else the text. Each run is recorded with what it "
+                "showed."
+            )
         names = ", ".join(sorted(EXEC_STATISTICS))
         never = "; ".join(r.reason for r in self.rules.values())
         return (
@@ -213,7 +233,9 @@ class ExecDisclosure:
         self, payload: Any, *, allowed: frozenset[str] = frozenset()
     ) -> tuple[dict[str, Any] | None, list[str]]:
         """The payload with each field that breaks a rule replaced, and the codes of the rules
-        broken (one per field). Not an object: nothing passes (``rows``)."""
+        broken (one per field). Not an object: nothing passes (``rows``). Open: all of it."""
+        if self.open:
+            return (dict(payload) if isinstance(payload, Mapping) else {"value": payload}), []
         if not isinstance(payload, Mapping):
             return None, [RAW_ROWS]
         broken: list[str] = []

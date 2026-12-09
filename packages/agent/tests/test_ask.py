@@ -15,7 +15,6 @@ from logos_agent import (
     AnswerNotOffered,
     CellDisclosure,
     MemoryRecord,
-    MemorySeal,
     Mode,
     Option,
     Refused,
@@ -67,7 +66,6 @@ def runtime(model, tools, record, mode) -> Runtime:
         tools=tools,
         instructions="ask",
         record=record,
-        seal=MemorySeal(),
         disclosure=CellDisclosure(),
         mode=mode,
     )

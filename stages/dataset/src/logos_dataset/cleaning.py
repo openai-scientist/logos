@@ -223,7 +223,10 @@ class Cleaning:
     def declare_no_outcome(self) -> Constraint:
         """The data version has no outcome (yet): code may run on every column."""
         if self.outcome is not None:
-            raise CleaningError(f"the outcome is already declared: {self.outcome}")
+            raise CleaningError(
+                f"the outcome is already declared: {self.outcome}; to change it, confirm another "
+                "column's role as the outcome"
+            )
         return self._append(Constraint(kind=NO_OUTCOME, based_on=[self.version.id]))  # type: ignore[return-value]
 
     def declare_outcome(self, column: str) -> tuple[Constraint, list[Look]]:

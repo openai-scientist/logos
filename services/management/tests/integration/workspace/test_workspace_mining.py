@@ -56,8 +56,12 @@ async def test_the_agent_mines_and_a_pattern_rests_on_the_run(harness: Harness):
         assert "region=north -> plan=gold" in rules["rules"] and rules["found"]["n"] >= 1
         # the outcome is never a column clusters or rules read
         assert "not a column of the clean version" in sent(model, "outcome")
-        # the outcome is read only after the seal: the researcher decides it, then it is read
-        assert "the seal must be decided" in sent(model, "early")
+        # a look before the seal is not refused: it reads every row and is recorded as unsealed
+        early = json.loads(sent(model, "early"))
+        assert early["rows"]["n"] == 1200
+        before = [r.payload["data"] for r in await records(harness, w.ws["id"])
+                  if r.object_kind == "data.look"]  # fmt: skip
+        assert [k["seal"] for k in before if k["check"] == "mining_subgroups"] == ["unsealed"]
         sealed = await client.post(
             f"{w.base}/seal", json={"method": "random", "fraction": 0.2}, headers=w.s.headers
         )

@@ -62,8 +62,11 @@ DEFAULT_OUTPUT = "result_df"
 LOOK = "explore.look"
 OPENED = "explore.confirmation_opened"
 #: The rows a cell read: the exploration rows of a sealed version, every row once its
-#: confirmation part was opened with a reason, or every row of a version never sealed.
+#: confirmation part was opened with a reason, every row of a version never sealed, or every row
+#: of a sealed version whose part cannot be traced (published before the part was written, or a
+#: part that no longer matches its record): read, and said, never refused.
 EXPLORATION, ALL_OPENED, ALL_UNSEALED = "exploration", "all_opened", "all_unsealed"
+UNTRACED = "all_untraced"
 
 
 def ensure_explore(workspace: Workspace) -> None:
@@ -99,26 +102,14 @@ def _sealed(contract: Mapping[str, Any]) -> bool:
     return any(c.get("kind") == "sealed_part" for c in contract.get("constraints") or [])
 
 
-def ensure_unsealed(contract: Mapping[str, Any]) -> None:
-    if _sealed(contract):
-        raise APIError(
-            409, "EXPLORE_SEALED_VERSION", "This version has a sealed part: it is not explored yet."
-        )
-
-
 async def version_table(
     db: AsyncSession, app_state, workspace: Workspace, handed: Mapping[str, Any]
 ) -> tuple[DatasetVersion, bytes]:
-    """The version a handoff names and its table, once the project may still use its data. A
-    sealed version without the part of its rows is refused before its table is read."""
+    """The version a handoff names and its table, once the project may still use its data."""
     try:
         version = await db.get(DatasetVersion, UUID(str(handed.get("dataset_version_id"))))
     except ValueError:
         version = None
-    if _sealed(handed.get("research_contract") or {}) and not (
-        version is not None and (version.source_details or {}).get("seal_part")
-    ):
-        ensure_unsealed(handed.get("research_contract") or {})
     if version is None:
         raise APIError(409, "EXPLORE_TABLE_UNREADABLE", "The version handed on no longer exists")
     await ensure_data_use(db, workspace.project_id, version.dataset_id)
@@ -138,19 +129,21 @@ async def opened_seals(db: AsyncSession, workspace: Workspace) -> dict[str, dict
     return {str((r.payload or {}).get("seal_id")): dict(r.payload or {}) for r in rows}
 
 
-async def _part_file(app_state, recorded: Mapping[str, Any]) -> bytes:
+async def _part_file(app_state, recorded: Mapping[str, Any]) -> bytes | None:
+    """The file of the part, or None when it no longer matches what was recorded."""
     data = b"".join([chunk async for chunk in app_state.file_store.open(recorded["storage_key"])])
-    if hashlib.sha256(data).hexdigest() != recorded.get("sha256"):
-        raise APIError(409, "EXPLORE_SEAL_BROKEN", "The part of the version's rows was changed")
-    return data
+    return data if hashlib.sha256(data).hexdigest() == recorded.get("sha256") else None
 
 
-def _exploration(frame: pd.DataFrame, data: bytes, recorded: Mapping[str, Any]) -> pd.DataFrame:
+def _exploration(
+    frame: pd.DataFrame, data: bytes, recorded: Mapping[str, Any]
+) -> pd.DataFrame | None:
+    """The exploration rows, or None when the part does not fit the table."""
     part = pd.read_parquet(io.BytesIO(data))["confirmation"].to_numpy(dtype=bool)
     try:
         rows = PartGate(frame, part, dict(recorded)).exploration()
-    except (NotSealed, SealBroken) as error:
-        raise APIError(409, "EXPLORE_SEAL_BROKEN", str(error)) from None
+    except (NotSealed, SealBroken):
+        return None
     return rows.reset_index(drop=True)
 
 
@@ -163,19 +156,21 @@ async def readable(
     table: bytes,
 ) -> tuple[bytes, pd.DataFrame, dict[str, Any]]:
     """The rows a question may read and which they are: of a sealed version, its exploration
-    rows through ``PartGate`` until its confirmation part is opened with a reason."""
+    rows through ``PartGate`` until its confirmation part is opened with a reason. A sealed
+    version whose part cannot be traced is read whole and says so (``UNTRACED``)."""
     frame = await run_in_threadpool(table_from_bytes, table)
     if not _sealed(contract):
         return table, frame, {"part": ALL_UNSEALED, "seal_id": None}
     recorded = (version.source_details or {}).get("seal_part")
-    if not recorded:
-        # published before the part was written beside the table: its rows cannot be told apart
-        ensure_unsealed(contract)
+    if not recorded:  # published before the part was written beside the table
+        return table, frame, {"part": UNTRACED, "seal_id": None}
     seal_id = str(recorded["seal_id"])
     if seal_id in await opened_seals(db, workspace):
         return table, frame, {"part": ALL_OPENED, "seal_id": seal_id}
     data = await _part_file(app_state, recorded)
-    rows = await run_in_threadpool(_exploration, frame, data, recorded)
+    rows = None if data is None else await run_in_threadpool(_exploration, frame, data, recorded)
+    if rows is None:  # the part no longer matches its record
+        return table, frame, {"part": UNTRACED, "seal_id": seal_id}
     shown = await run_in_threadpool(table_bytes, rows)
     return shown, rows, {"part": EXPLORATION, "seal_id": seal_id}
 
@@ -205,11 +200,9 @@ async def record_look(
 
 
 async def _parent(db: AsyncSession, workspace: Workspace, cell_id: str) -> dict[str, Any]:
+    """The cell a question follows: answered or not (a failed cell is followed with its error)."""
     row = await one_cell(db, workspace, cell_id)
-    data = (row.payload or {}).get("data") or {}
-    if data.get("status") != "ok" or not data.get("dialog"):
-        raise APIError(409, "EXPLORE_PARENT_UNANSWERED", "Ask again from an answered cell")
-    return data
+    return (row.payload or {}).get("data") or {}
 
 
 def _records(frame: pd.DataFrame, limit: int) -> list[dict[str, Any]]:
@@ -339,11 +332,16 @@ async def ask(
         "coding_rules": rules.coding_rules(contract, missing_values or (), keep_values or ()),
         "language_instruction": code_language_rule(language),
     }
-    if parent is not None:
+    if parent is not None and parent.get("dialog"):
         request["dialog"] = parent["dialog"]
         request["sample"] = list((parent.get("result") or {}).get("rows") or [])[
             :FOLLOWUP_SAMPLE_ROWS
         ]
+    elif parent is not None:  # a cell that failed: the explorer starts again, told what failed
+        request["question"] = (
+            f"{question}\n\nThis follows an earlier question that failed: "
+            f"{parent.get('question')!r} ({parent.get('error_key') or 'error'})."
+        )
     try:
         answer, failed = await _call_explorer(app_state, request, token)
     finally:

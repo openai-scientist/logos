@@ -14,6 +14,7 @@ from typing import Any
 
 from logos_agent import Refused, Result, ToolSpec, caller_of, tool
 from logos_dataset.findings import CHECKS
+from logos_dataset.seal import NotSealed
 
 from management.workspace import objects
 from management.workspace.data import service
@@ -25,6 +26,12 @@ STATES = ("checked", "not_applicable", "unchecked")
 FINDINGS_SHOWN = 80
 #: the most findings one call of data_treatment_options weighs (its docstring says the number)
 OPTIONS_AT_ONCE = 20
+#: What a tool built on the exploration rows says when the seal is not decided: what to do next.
+NEEDS_SEAL = (
+    "this is built on the exploration rows, so decide the seal first (data_seal; method none "
+    "keeps every row together). A look at the outcome needs no seal: data_load_outcome, "
+    "data_outcome_chart or data_mine_subgroups"
+)
 
 
 def data_toolkit(context) -> list[ToolSpec]:
@@ -43,6 +50,8 @@ def data_toolkit(context) -> list[ToolSpec]:
             return await jobs_of(context.app_state).run(
                 context.app_state, context.workspace_id, work, actor
             )
+        except NotSealed as error:
+            raise Refused(f"{error}: {NEEDS_SEAL}") from error
         except KNOWN as error:
             raise Refused(str(error)) from error
 

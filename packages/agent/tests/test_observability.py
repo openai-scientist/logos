@@ -16,7 +16,6 @@ from logos_agent import (
     AgentConfig,
     CellDisclosure,
     MemoryRecord,
-    MemorySeal,
     Mode,
     Runtime,
     build_model,
@@ -39,7 +38,6 @@ def make(model, tools, record, mode=Mode.TOGETHER) -> Runtime:
         tools=tools,
         instructions="You are a research assistant.",
         record=record,
-        seal=MemorySeal(True),
         disclosure=CellDisclosure(),
         mode=mode,
     )

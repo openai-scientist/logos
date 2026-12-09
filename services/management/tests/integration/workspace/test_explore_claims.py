@@ -111,9 +111,13 @@ async def test_a_sealed_version_is_read_through_its_part_and_each_question_is_a_
     assert cell["rows_read"] == ROWS - CONFIRMATION
     assert _rows_sent(sent[0]) == ROWS - CONFIRMATION
     assert cell["chart"]["usermeta"]["logos"]["part"] == "exploration"
-    assert [r.payload["cell"] for r in looks] == [cell["id"]]
+    assert [r.payload["cell"] for r in looks][0] == cell["id"]
     assert looks[0].payload["seal_id"] == recorded["seal_id"]
-    assert broken.status_code == 409 and broken.json()["error"]["code"] == "EXPLORE_SEAL_BROKEN"
+    assert [r.payload["part"] for r in looks] == ["exploration", "all_untraced"]
+    # a part that no longer matches its record is not refused: every row is read, and said
+    assert broken.status_code == 200, broken.text
+    assert broken.json()["data"]["part"] == "all_untraced"
+    assert broken.json()["data"]["rows_read"] == ROWS
 
 
 async def test_the_confirmation_part_opens_only_with_a_reason_and_stays_open(harness: Harness):
@@ -122,7 +126,7 @@ async def test_the_confirmation_part_opens_only_with_a_reason_and_stays_open(har
         s, explore, pinned, _, _ = await _sealed_setup(harness, client)
         _explorer(harness, sent)
         url = f"{s.base}/{explore['id']}/explore/inputs/{pinned['id']}/open-confirmation"
-        short = await client.post(url, json={"reason": "need it"}, headers=s.headers)
+        short = await client.post(url, json={"reason": "  "}, headers=s.headers)
         reason = "The exploration rows hold too few east clinic visits to see the wait at all."
         opened = await client.post(url, json={"reason": reason}, headers=s.headers)
         again = await client.post(url, json={"reason": reason}, headers=s.headers)
@@ -132,7 +136,7 @@ async def test_the_confirmation_part_opens_only_with_a_reason_and_stays_open(har
             if r.kind == "explore.confirmation_opened"
         ]  # fmt: skip
 
-    assert short.status_code == 422 and short.json()["error"]["code"] == "REASON_TOO_SHORT"
+    assert short.status_code == 422 and short.json()["error"]["code"] == "REASON_REQUIRED"
     assert opened.status_code == 201, opened.text
     assert again.status_code == 409 and again.json()["error"]["code"] == "ALREADY_OPENED"
     (record,) = kept

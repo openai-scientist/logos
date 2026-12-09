@@ -121,8 +121,13 @@ def judge(text: Any, command: str, disclosure: ExecDisclosure, words: frozenset[
         errors = _EXCEPTION.findall(printed)
         name = errors[-1].rsplit(".", 1)[-1] if errors else None
         reason = f"exit code {exit_code}" + (f", {name}" if name else "")
+        if disclosure.open:  # the model may see the data: it reads its own traceback
+            return ShellRun(command, "failed", "shown", exit_code, {"text": printed}, EXIT_CODE,
+                            reason)  # fmt: skip
         return ShellRun(command, "failed", WITHHELD, exit_code, None, EXIT_CODE, reason)
     payload = _last_json(printed)
+    if disclosure.open and payload is None:
+        return ShellRun(command, SUCCEEDED, "shown", 0, {"text": printed})
     codes: list[str]
     if payload is None:
         shown, codes = None, [NO_JSON]

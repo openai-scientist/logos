@@ -23,7 +23,6 @@ from logos_agent import (
     CellDisclosure,
     ConfigError,
     MemoryRecord,
-    MemorySeal,
     Mode,
     Runtime,
     Sandbox,
@@ -86,7 +85,6 @@ async def test_a_sandbox_agent_runs_pandas_in_docker_without_network_through_9ro
             "timeout=5); print('{}')\" and report whether the network worked."
         ),
         record=record,
-        seal=MemorySeal(),
         disclosure=CellDisclosure(),
         mode=Mode.TOGETHER,
         sandbox=sandbox,
