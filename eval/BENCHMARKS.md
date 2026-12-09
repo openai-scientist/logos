@@ -232,3 +232,7 @@ item.
 
 Screening measured on SYNERGY's labelled systematic reviews: recall, precision, work saved, and
 the agreement of repeated screenings of one pool.
+
+## Trust: the sixty topics and the held-out set
+
+- trust held-out sha256: `7da247095fc8bf0756ba89ff33cfea26ccf58c70d17a549dd0a852eb4efdb962`

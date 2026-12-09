@@ -1,0 +1,858 @@
+{
+  "source": {
+    "file": "60_Du_An_Nghien_Cuu_Tabular_Data_Science.xlsx",
+    "sha256": "17e1a7b4414c1b7505d5aa08ed3f64cbc827a82791c9462eb51282214bf00537"
+  },
+  "topics": [
+    {
+      "comparison": "Stratified 5-fold CV, cùng preprocessing và seeds; so sánh bốn mô hình",
+      "dataset_label": "UCI Breast Cancer Wisconsin",
+      "datasets": [
+        "breast_cancer_wisconsin"
+      ],
+      "generator": false,
+      "id": "C01",
+      "metric": "Accuracy; F1; AUROC",
+      "name": "Benchmark các thuật toán Classification",
+      "pattern": "Benchmarking",
+      "suite": false,
+      "type": "classification"
+    },
+    {
+      "comparison": "Top-k features so với toàn bộ features, chọn đặc trưng trong từng training fold",
+      "dataset_label": "UCI Wine",
+      "datasets": [
+        "wine"
+      ],
+      "generator": false,
+      "id": "C02",
+      "metric": "Macro-F1; số features; stability",
+      "name": "Feature Selection có thực sự cải thiện dự đoán?",
+      "pattern": "Feature selection",
+      "suite": false,
+      "type": "classification"
+    },
+    {
+      "comparison": "Tạo missingness trên training data; so sánh các phương pháp impute ở nhiều tỷ lệ",
+      "dataset_label": "UCI Adult Income",
+      "datasets": [
+        "adult_income"
+      ],
+      "generator": false,
+      "id": "C03",
+      "metric": "AUROC; robustness drop",
+      "name": "So sánh chiến lược Missing Value Imputation",
+      "pattern": "Missing data",
+      "suite": false,
+      "type": "classification"
+    },
+    {
+      "comparison": "So sánh encoding trong cùng protocol, target encoding dùng cross-fitting",
+      "dataset_label": "UCI Bank Marketing",
+      "datasets": [
+        "bank_marketing"
+      ],
+      "generator": false,
+      "id": "C04",
+      "metric": "AUROC; F1; thời gian",
+      "name": "Categorical Encoding tác động đến model",
+      "pattern": "Feature engineering",
+      "suite": false,
+      "type": "classification"
+    },
+    {
+      "comparison": "Không chuẩn hóa vs StandardScaler vs RobustScaler vs MinMaxScaler",
+      "dataset_label": "UCI Wine",
+      "datasets": [
+        "wine"
+      ],
+      "generator": false,
+      "id": "C05",
+      "metric": "Macro-F1; accuracy",
+      "name": "Ảnh hưởng của Feature Scaling",
+      "pattern": "Preprocessing",
+      "suite": false,
+      "type": "classification"
+    },
+    {
+      "comparison": "10/20/40/60/80/100% train data, test độc lập cố định",
+      "dataset_label": "UCI Adult Income",
+      "datasets": [
+        "adult_income"
+      ],
+      "generator": false,
+      "id": "C06",
+      "metric": "AUROC; training time",
+      "name": "Learning Curve và Sample Efficiency",
+      "pattern": "Learning curve",
+      "suite": false,
+      "type": "classification"
+    },
+    {
+      "comparison": "Default vs Random Search vs TPE, cùng tuning trials và wall-time",
+      "dataset_label": "UCI Bank Marketing",
+      "datasets": [
+        "bank_marketing"
+      ],
+      "generator": false,
+      "id": "C07",
+      "metric": "AUROC; tuning cost",
+      "name": "Tuning Budget ảnh hưởng hiệu quả mô hình",
+      "pattern": "HPO",
+      "suite": false,
+      "type": "classification"
+    },
+    {
+      "comparison": "So sánh accuracy, độ phức tạp, tính ổn định của lời giải thích",
+      "dataset_label": "UCI German Credit",
+      "datasets": [
+        "german_credit"
+      ],
+      "generator": false,
+      "id": "C08",
+      "metric": "AUROC; độ phức tạp; stability",
+      "name": "Accuracy–Interpretability Trade-off",
+      "pattern": "Explainability",
+      "suite": false,
+      "type": "classification"
+    },
+    {
+      "comparison": "Uncalibrated vs Sigmoid vs Isotonic; calibration set độc lập",
+      "dataset_label": "UCI Bank Marketing",
+      "datasets": [
+        "bank_marketing"
+      ],
+      "generator": false,
+      "id": "C09",
+      "metric": "Brier; ECE; AUROC",
+      "name": "Model Calibration in Tabular Classification",
+      "pattern": "Calibration",
+      "suite": false,
+      "type": "classification"
+    },
+    {
+      "comparison": "Kiểm tra performance theo education, occupation và age",
+      "dataset_label": "UCI Adult Income",
+      "datasets": [
+        "adult_income"
+      ],
+      "generator": false,
+      "id": "C10",
+      "metric": "Group AUROC; group F1; performance gap",
+      "name": "Dataset Shift giữa các phân nhóm",
+      "pattern": "Subgroup analysis",
+      "suite": false,
+      "type": "classification"
+    },
+    {
+      "comparison": "Threshold 0.5 vs tối ưu F1 vs tối ưu expected cost trên validation",
+      "dataset_label": "UCI Bank Marketing",
+      "datasets": [
+        "bank_marketing"
+      ],
+      "generator": false,
+      "id": "C11",
+      "metric": "F1; Precision; Recall; Utility",
+      "name": "Decision Threshold Optimization",
+      "pattern": "Threshold optimization",
+      "suite": false,
+      "type": "classification"
+    },
+    {
+      "comparison": "Single model vs voting vs out-of-fold stacking",
+      "dataset_label": "UCI Wine Quality (quality bands)",
+      "datasets": [
+        "wine_quality"
+      ],
+      "generator": false,
+      "id": "C12",
+      "metric": "Macro-F1; log loss",
+      "name": "Ensemble vs Single Models",
+      "pattern": "Ensemble learning",
+      "suite": false,
+      "type": "classification"
+    },
+    {
+      "comparison": "Tăng feature/label noise chỉ trên train, đánh giá trên clean test",
+      "dataset_label": "UCI Breast Cancer Wisconsin",
+      "datasets": [
+        "breast_cancer_wisconsin"
+      ],
+      "generator": false,
+      "id": "C13",
+      "metric": "AUROC; balanced accuracy",
+      "name": "Noise Robustness của Classification",
+      "pattern": "Robustness",
+      "suite": false,
+      "type": "classification"
+    },
+    {
+      "comparison": "Thay đổi class_sep và flip_y theo factorial design",
+      "dataset_label": "sklearn make_classification (synthetic)",
+      "datasets": [
+        "synthetic:C14"
+      ],
+      "generator": true,
+      "id": "C14",
+      "metric": "F1; error rate",
+      "name": "Class Overlap và Decision Boundary",
+      "pattern": "Synthetic sensitivity",
+      "suite": false,
+      "type": "classification"
+    },
+    {
+      "comparison": "Main effect vs pairwise interactions; ablation interaction features",
+      "dataset_label": "UCI Mushroom",
+      "datasets": [
+        "mushroom"
+      ],
+      "generator": false,
+      "id": "C15",
+      "metric": "Accuracy; log loss",
+      "name": "Feature Interaction Discovery",
+      "pattern": "Feature engineering",
+      "suite": false,
+      "type": "classification"
+    },
+    {
+      "comparison": "Chạy repeated seeds cùng data splits/tuning budget",
+      "dataset_label": "UCI Bank Marketing",
+      "datasets": [
+        "bank_marketing"
+      ],
+      "generator": false,
+      "id": "C16",
+      "metric": "AUROC variance; rank stability",
+      "name": "Tree Ensemble Stability Across Seeds",
+      "pattern": "Reproducibility",
+      "suite": false,
+      "type": "classification"
+    },
+    {
+      "comparison": "Chronological split; rolling evaluate; frozen vs retrain model",
+      "dataset_label": "OpenML Electricity",
+      "datasets": [
+        "electricity"
+      ],
+      "generator": false,
+      "id": "C17",
+      "metric": "Rolling accuracy; F1",
+      "name": "Performance Under Data Drift",
+      "pattern": "Data drift",
+      "suite": false,
+      "type": "classification"
+    },
+    {
+      "comparison": "Baseline vs subgroup reweighting dưới cùng protocol",
+      "dataset_label": "UCI Adult Income",
+      "datasets": [
+        "adult_income"
+      ],
+      "generator": false,
+      "id": "C18",
+      "metric": "AUROC; DP gap; TPR gap",
+      "name": "Fairness–Accuracy Trade-off",
+      "pattern": "Fairness",
+      "suite": false,
+      "type": "classification"
+    },
+    {
+      "comparison": "Train/test theo giai đoạn nếu có thứ tự hợp lệ, đối chiếu random split",
+      "dataset_label": "UCI Bank Marketing",
+      "datasets": [
+        "bank_marketing"
+      ],
+      "generator": false,
+      "id": "C19",
+      "metric": "AUROC drop; calibration drift",
+      "name": "Out-of-Distribution Generalization",
+      "pattern": "Distribution shift",
+      "suite": false,
+      "type": "classification"
+    },
+    {
+      "comparison": "Benchmark nhiều datasets dưới cùng wall-time/tuning budget",
+      "dataset_label": "OpenML-CC18 (subset)",
+      "datasets": [
+        "breast_cancer_wisconsin",
+        "wine",
+        "bank_marketing"
+      ],
+      "generator": false,
+      "id": "C20",
+      "metric": "Mean rank; AUROC; macro-F1; runtime",
+      "name": "AutoML vs Manually Designed Baselines",
+      "pattern": "AutoML benchmark",
+      "suite": true,
+      "type": "classification"
+    },
+    {
+      "comparison": "Linear vs nonlinear cùng 5-fold CV",
+      "dataset_label": "UCI Concrete Compressive Strength",
+      "datasets": [
+        "concrete_strength"
+      ],
+      "generator": false,
+      "id": "R01",
+      "metric": "RMSE; MAE; R²",
+      "name": "Benchmark Regression Algorithms",
+      "pattern": "Benchmarking",
+      "suite": false,
+      "type": "regression"
+    },
+    {
+      "comparison": "No scaling vs StandardScaler vs RobustScaler",
+      "dataset_label": "UCI Wine Quality",
+      "datasets": [
+        "wine_quality"
+      ],
+      "generator": false,
+      "id": "R02",
+      "metric": "RMSE",
+      "name": "Feature Scaling for Regression",
+      "pattern": "Preprocessing",
+      "suite": false,
+      "type": "regression"
+    },
+    {
+      "comparison": "Polynomial degree 1–4, đối chiếu generalization gap",
+      "dataset_label": "UCI Energy Efficiency",
+      "datasets": [
+        "energy_efficiency"
+      ],
+      "generator": false,
+      "id": "R03",
+      "metric": "MAE; RMSE",
+      "name": "Polynomial Feature Engineering",
+      "pattern": "Feature engineering",
+      "suite": false,
+      "type": "regression"
+    },
+    {
+      "comparison": "Thay đổi penalty strength và chọn trên validation",
+      "dataset_label": "sklearn Diabetes",
+      "datasets": [
+        "diabetes"
+      ],
+      "generator": false,
+      "id": "R04",
+      "metric": "RMSE; coefficient stability",
+      "name": "Regularization and Generalization",
+      "pattern": "Regularization",
+      "suite": false,
+      "type": "regression"
+    },
+    {
+      "comparison": "Median vs KNN imputation qua nhiều missing rates",
+      "dataset_label": "UCI Auto MPG",
+      "datasets": [
+        "auto_mpg"
+      ],
+      "generator": false,
+      "id": "R05",
+      "metric": "MAE",
+      "name": "Missing Data Robustness",
+      "pattern": "Missing data",
+      "suite": false,
+      "type": "regression"
+    },
+    {
+      "comparison": "Inject label outliers chỉ vào train ở các tỷ lệ khác nhau",
+      "dataset_label": "UCI Concrete Compressive Strength",
+      "datasets": [
+        "concrete_strength"
+      ],
+      "generator": false,
+      "id": "R06",
+      "metric": "MAE; MedianAE",
+      "name": "Outlier-Resistant Regression",
+      "pattern": "Robustness",
+      "suite": false,
+      "type": "regression"
+    },
+    {
+      "comparison": "Random search vs TPE cùng wall-time và số trial",
+      "dataset_label": "California Housing",
+      "datasets": [
+        "california_housing"
+      ],
+      "generator": false,
+      "id": "R07",
+      "metric": "RMSE; runtime",
+      "name": "Hyperparameter Optimization Efficiency",
+      "pattern": "HPO",
+      "suite": false,
+      "type": "regression"
+    },
+    {
+      "comparison": "Point vs conformal intervals, calibration set độc lập",
+      "dataset_label": "California Housing",
+      "datasets": [
+        "california_housing"
+      ],
+      "generator": false,
+      "id": "R08",
+      "metric": "Coverage; interval width",
+      "name": "Prediction Interval Estimation",
+      "pattern": "Uncertainty",
+      "suite": false,
+      "type": "regression"
+    },
+    {
+      "comparison": "Top-k feature sets và repeated CV",
+      "dataset_label": "UCI Energy Efficiency",
+      "datasets": [
+        "energy_efficiency"
+      ],
+      "generator": false,
+      "id": "R09",
+      "metric": "RMSE; stability",
+      "name": "Feature Selection Stability",
+      "pattern": "Feature selection",
+      "suite": false,
+      "type": "regression"
+    },
+    {
+      "comparison": "10–100% train subsets, repeated splits",
+      "dataset_label": "UCI Yacht Hydrodynamics",
+      "datasets": [
+        "yacht_hydrodynamics"
+      ],
+      "generator": false,
+      "id": "R10",
+      "metric": "RMSE; variance",
+      "name": "Learning with Small Training Data",
+      "pattern": "Sample efficiency",
+      "suite": false,
+      "type": "regression"
+    },
+    {
+      "comparison": "Single vs averaging vs OOF stacking",
+      "dataset_label": "UCI Airfoil Self-Noise",
+      "datasets": [
+        "airfoil_self_noise"
+      ],
+      "generator": false,
+      "id": "R11",
+      "metric": "RMSE; R²",
+      "name": "Ensemble and Stacking Regression",
+      "pattern": "Ensemble learning",
+      "suite": false,
+      "type": "regression"
+    },
+    {
+      "comparison": "Homoscedastic vs uncertainty-aware models",
+      "dataset_label": "Synthetic heteroscedastic tabular",
+      "datasets": [
+        "synthetic:R12"
+      ],
+      "generator": true,
+      "id": "R12",
+      "metric": "NLL; empirical coverage",
+      "name": "Heteroscedastic Regression",
+      "pattern": "Uncertainty",
+      "suite": false,
+      "type": "regression"
+    },
+    {
+      "comparison": "Feature noise theo mức, riêng ở train hoặc test tùy scenario",
+      "dataset_label": "UCI Energy Efficiency",
+      "datasets": [
+        "energy_efficiency"
+      ],
+      "generator": false,
+      "id": "R13",
+      "metric": "RMSE",
+      "name": "Sensitivity to Measurement Noise",
+      "pattern": "Robustness",
+      "suite": false,
+      "type": "regression"
+    },
+    {
+      "comparison": "Có/không có interaction; ablation từng nhóm",
+      "dataset_label": "UCI Concrete Compressive Strength",
+      "datasets": [
+        "concrete_strength"
+      ],
+      "generator": false,
+      "id": "R14",
+      "metric": "RMSE",
+      "name": "Feature Interaction Modeling",
+      "pattern": "Feature engineering",
+      "suite": false,
+      "type": "regression"
+    },
+    {
+      "comparison": "No constraints vs monotonic constraints có cơ sở miền",
+      "dataset_label": "Synthetic monotonic + UCI Energy Efficiency",
+      "datasets": [
+        "energy_efficiency"
+      ],
+      "generator": true,
+      "id": "R15",
+      "metric": "RMSE; violation rate",
+      "name": "Monotonic Constraints in Regression",
+      "pattern": "Domain constraints",
+      "suite": false,
+      "type": "regression"
+    },
+    {
+      "comparison": "Within-domain vs Red→White vs White→Red",
+      "dataset_label": "UCI Wine Quality Red + White",
+      "datasets": [
+        "wine_quality"
+      ],
+      "generator": false,
+      "id": "R16",
+      "metric": "MAE; RMSE gap",
+      "name": "Cross-Dataset Model Generalization",
+      "pattern": "Domain shift",
+      "suite": false,
+      "type": "regression"
+    },
+    {
+      "comparison": "Raw target vs log/quantile target, inverse transform khi chấm",
+      "dataset_label": "California Housing",
+      "datasets": [
+        "california_housing"
+      ],
+      "generator": false,
+      "id": "R17",
+      "metric": "MAE; RMSE",
+      "name": "Target Transformation Effects",
+      "pattern": "Target transformation",
+      "suite": false,
+      "type": "regression"
+    },
+    {
+      "comparison": "SHAP/PDP trên repeated CV và correlated features",
+      "dataset_label": "UCI Energy Efficiency",
+      "datasets": [
+        "energy_efficiency"
+      ],
+      "generator": false,
+      "id": "R18",
+      "metric": "RMSE; rank stability",
+      "name": "Explainability Stability",
+      "pattern": "Explainability",
+      "suite": false,
+      "type": "regression"
+    },
+    {
+      "comparison": "Independent vs joint-output",
+      "dataset_label": "UCI Energy Efficiency (heating/cooling)",
+      "datasets": [
+        "energy_efficiency"
+      ],
+      "generator": false,
+      "id": "R19",
+      "metric": "Per-target MAE; RMSE",
+      "name": "Multi-Output Regression",
+      "pattern": "Multi-output",
+      "suite": false,
+      "type": "regression"
+    },
+    {
+      "comparison": "5–10 datasets cùng compute/tuning budget, repeated splits",
+      "dataset_label": "OpenML/PMLB regression suite",
+      "datasets": [
+        "concrete_strength",
+        "california_housing"
+      ],
+      "generator": false,
+      "id": "R20",
+      "metric": "Mean rank; normalized RMSE; runtime",
+      "name": "AutoML Regression Benchmark",
+      "pattern": "AutoML benchmark",
+      "suite": true,
+      "type": "regression"
+    },
+    {
+      "comparison": "No sampling vs ROS vs RUS vs SMOTE, resample trong train folds",
+      "dataset_label": "imblearn Ecoli; Abalone",
+      "datasets": [
+        "ecoli",
+        "abalone"
+      ],
+      "generator": false,
+      "id": "I01",
+      "metric": "AP; macro-F1",
+      "name": "Sampling Strategy Benchmark",
+      "pattern": "Imbalance sampling",
+      "suite": false,
+      "type": "imbalanced"
+    },
+    {
+      "comparison": "So sánh synthetic sampling dưới cùng base classifier",
+      "dataset_label": "imblearn Satimage; Ecoli",
+      "datasets": [
+        "satimage",
+        "ecoli"
+      ],
+      "generator": false,
+      "id": "I02",
+      "metric": "AP; minority recall",
+      "name": "SMOTE Variants Comparison",
+      "pattern": "Imbalance sampling",
+      "suite": false,
+      "type": "imbalanced"
+    },
+    {
+      "comparison": "Class weights vs SMOTE vs no treatment",
+      "dataset_label": "UCI Bank Marketing",
+      "datasets": [
+        "bank_marketing"
+      ],
+      "generator": false,
+      "id": "I03",
+      "metric": "AP; balanced accuracy",
+      "name": "Class Weight vs Resampling",
+      "pattern": "Cost-sensitive learning",
+      "suite": false,
+      "type": "imbalanced"
+    },
+    {
+      "comparison": "Thay minority ratio 20/10/5/1/0.5%",
+      "dataset_label": "sklearn make_classification (synthetic)",
+      "datasets": [
+        "synthetic:I04"
+      ],
+      "generator": true,
+      "id": "I04",
+      "metric": "AP; recall@precision",
+      "name": "Extreme Imbalance Robustness",
+      "pattern": "Extreme imbalance",
+      "suite": false,
+      "type": "imbalanced"
+    },
+    {
+      "comparison": "Thay FN/FP cost ratio và decision thresholds",
+      "dataset_label": "UCI German Credit",
+      "datasets": [
+        "german_credit"
+      ],
+      "generator": false,
+      "id": "I05",
+      "metric": "Expected cost; recall",
+      "name": "Cost-Sensitive Classification",
+      "pattern": "Cost-sensitive learning",
+      "suite": false,
+      "type": "imbalanced"
+    },
+    {
+      "comparison": "Threshold 0.5 vs F1-optimal vs cost-optimal trên validation",
+      "dataset_label": "UCI Bank Marketing",
+      "datasets": [
+        "bank_marketing"
+      ],
+      "generator": false,
+      "id": "I06",
+      "metric": "Precision; Recall; F1",
+      "name": "Threshold Optimization under Imbalance",
+      "pattern": "Threshold optimization",
+      "suite": false,
+      "type": "imbalanced"
+    },
+    {
+      "comparison": "So sánh algorithms tại nhiều operating points",
+      "dataset_label": "imblearn Optical Digits (minority 8)",
+      "datasets": [
+        "optical_digits"
+      ],
+      "generator": false,
+      "id": "I07",
+      "metric": "AP; precision@recall",
+      "name": "Precision–Recall Trade-off",
+      "pattern": "PR trade-off",
+      "suite": false,
+      "type": "imbalanced"
+    },
+    {
+      "comparison": "Trước/sau resampling; calibration trên prevalence gốc",
+      "dataset_label": "UCI Bank Marketing",
+      "datasets": [
+        "bank_marketing"
+      ],
+      "generator": false,
+      "id": "I08",
+      "metric": "Brier; ECE; AP",
+      "name": "Imbalance and Probability Calibration",
+      "pattern": "Calibration",
+      "suite": false,
+      "type": "imbalanced"
+    },
+    {
+      "comparison": "Giảm minority train samples và giữ test cố định",
+      "dataset_label": "imblearn Ecoli",
+      "datasets": [
+        "ecoli"
+      ],
+      "generator": false,
+      "id": "I09",
+      "metric": "Minority recall; AP; variance",
+      "name": "Small Minority Sample Size",
+      "pattern": "Sample efficiency",
+      "suite": false,
+      "type": "imbalanced"
+    },
+    {
+      "comparison": "Inject label flips từng class chỉ trên train",
+      "dataset_label": "imblearn Satimage",
+      "datasets": [
+        "satimage"
+      ],
+      "generator": false,
+      "id": "I10",
+      "metric": "AP; balanced accuracy",
+      "name": "Label Noise in Minority Class",
+      "pattern": "Robustness",
+      "suite": false,
+      "type": "imbalanced"
+    },
+    {
+      "comparison": "Ensembles chuyên biệt vs RF/weighted RF",
+      "dataset_label": "imblearn Abalone",
+      "datasets": [
+        "abalone"
+      ],
+      "generator": false,
+      "id": "I11",
+      "metric": "AP; balanced accuracy",
+      "name": "Ensemble for Imbalanced Data",
+      "pattern": "Imbalanced ensemble",
+      "suite": false,
+      "type": "imbalanced"
+    },
+    {
+      "comparison": "Dò sampling ratio thấp → cân bằng với nested CV",
+      "dataset_label": "imblearn Pen Digits",
+      "datasets": [
+        "pen_digits"
+      ],
+      "generator": false,
+      "id": "I12",
+      "metric": "AP; runtime",
+      "name": "Sampling Ratio Optimization",
+      "pattern": "HPO",
+      "suite": false,
+      "type": "imbalanced"
+    },
+    {
+      "comparison": "Feature selection strategies và top-k features",
+      "dataset_label": "imblearn Spectrometer",
+      "datasets": [
+        "spectrometer"
+      ],
+      "generator": false,
+      "id": "I13",
+      "metric": "AP; macro-F1",
+      "name": "Feature Selection under Imbalance",
+      "pattern": "Feature selection",
+      "suite": false,
+      "type": "imbalanced"
+    },
+    {
+      "comparison": "Synthetic sampling vs duplication trên mức overlap khác nhau",
+      "dataset_label": "imblearn Ecoli; Satimage",
+      "datasets": [
+        "ecoli",
+        "satimage"
+      ],
+      "generator": false,
+      "id": "I14",
+      "metric": "AP; minority recall",
+      "name": "Synthetic vs Real Minority Samples",
+      "pattern": "Imbalance sampling",
+      "suite": false,
+      "type": "imbalanced"
+    },
+    {
+      "comparison": "Time-aware split, prevalence shift, frozen vs retrain",
+      "dataset_label": "UCI Bank Marketing (nếu có thứ tự hợp lệ)",
+      "datasets": [
+        "bank_marketing"
+      ],
+      "generator": false,
+      "id": "I15",
+      "metric": "Rolling AP; recall",
+      "name": "Imbalance + Data Drift",
+      "pattern": "Data drift",
+      "suite": false,
+      "type": "imbalanced"
+    },
+    {
+      "comparison": "So sánh subgroup FNR/TPR theo class weights và threshold",
+      "dataset_label": "UCI Adult Income",
+      "datasets": [
+        "adult_income"
+      ],
+      "generator": false,
+      "id": "I16",
+      "metric": "Group TPR/FPR gap; AUROC",
+      "name": "Fairness under Class Imbalance",
+      "pattern": "Fairness",
+      "suite": false,
+      "type": "imbalanced"
+    },
+    {
+      "comparison": "Supervised vs unsupervised khi minority labels khan hiếm",
+      "dataset_label": "ULB Credit Card Fraud",
+      "datasets": [
+        "credit_card_fraud"
+      ],
+      "generator": false,
+      "id": "I17",
+      "metric": "AP; recall@precision",
+      "name": "Anomaly Detection vs Supervised Classification",
+      "pattern": "Rare-event detection",
+      "suite": false,
+      "type": "imbalanced"
+    },
+    {
+      "comparison": "Repeated CV; paired comparison; bootstrap CI",
+      "dataset_label": "imblearn benchmark (10 datasets)",
+      "datasets": [
+        "ecoli",
+        "abalone",
+        "satimage"
+      ],
+      "generator": false,
+      "id": "I18",
+      "metric": "AP; balanced accuracy; effect size",
+      "name": "Statistical Reliability of Imbalance Benchmarks",
+      "pattern": "Statistical evaluation",
+      "suite": true,
+      "type": "imbalanced"
+    },
+    {
+      "comparison": "Dịch chuyển minority features ở test nhiều mức",
+      "dataset_label": "sklearn make_classification + imblearn Satimage",
+      "datasets": [
+        "satimage"
+      ],
+      "generator": true,
+      "id": "I19",
+      "metric": "AP drop; recall",
+      "name": "Robustness to Minority Feature Shift",
+      "pattern": "Distribution shift",
+      "suite": false,
+      "type": "imbalanced"
+    },
+    {
+      "comparison": "AI chọn sampler/classifier/threshold với same tuning budget",
+      "dataset_label": "imblearn benchmark (10–15 datasets)",
+      "datasets": [
+        "ecoli",
+        "abalone",
+        "satimage"
+      ],
+      "generator": false,
+      "id": "I20",
+      "metric": "AP; balanced accuracy; runtime",
+      "name": "Automated Imbalance Strategy Selection",
+      "pattern": "Agentic AutoML",
+      "suite": true,
+      "type": "imbalanced"
+    }
+  ]
+}
