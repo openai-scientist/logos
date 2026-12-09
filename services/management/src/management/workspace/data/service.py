@@ -811,8 +811,11 @@ def research_contract(record: WorkspaceRecord) -> dict[str, Any]:
     """What a published version hands the next stages, frozen with it: the handoff document of
     the data core (outcome, constraints, split, readiness, verification, timing questions,
     candidate questions, limitations), the data context and the column dictionary. Facts only:
-    what they mean for a hypothesis is the hypothesis stage's to judge."""
-    work = cleaning(record)
+    what they mean for a hypothesis is the hypothesis stage's to judge. A Workspace whose checks
+    never ran holds no facts to hand on: empty."""
+    work = _work_or_none(record)
+    if work is None:
+        return {}
     context = context_of(record)
     return {
         **handoff_core.handoff(work, gated=False, purpose=_purpose(record)),
