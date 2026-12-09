@@ -113,6 +113,19 @@ async def model(db, app_state) -> Model:
 SAMPLE_ROWS = 10
 
 
+HIDDEN_MESSAGE = "This answer is the table itself; ask for a summary, a grouping or a chart."
+
+
+def passes_through(read: Table, row_count: Any, columns: list[Any]) -> bool:
+    """Whether an answer is the table read, shown again: as many rows as were read and no column
+    that is not one of the table's (a copy, a reorder, a subset of columns, a sort). A filter, a
+    top N, a grouping or a new column is not. Such an answer's rows are never returned: raw rows
+    do not leave the Workspace."""
+    if not isinstance(row_count, int) or row_count <= 0 or row_count != read.rows:
+        return False
+    return bool(columns) and all(str(c) in read.columns for c in columns)
+
+
 async def ask(
     app_state,
     model: Model,
@@ -164,16 +177,22 @@ async def ask(
         said = str((answer or {}).get("message") or message)
         return {"status": "error", "message": said.replace(model.api_key, "[key]")[:300], **shown}
     rows = list(answer.get("rows") or [])[:ROWS_SHOWN]
+    columns = answer.get("columns") or (list(rows[0]) if rows else [])
+    hidden = passes_through(read, answer.get("row_count"), columns)
+    if hidden:
+        rows = []
     return {
         "status": "ok",
         "question": question,
         "code": answer.get("code"),
         "rows": rows,
         "row_count": answer.get("row_count"),
-        "columns": answer.get("columns") or (list(rows[0]) if rows else []),
+        "columns": columns,
         "chart": answer.get("chart"),
         "refined_goal": answer.get("refined_goal"),
         "df_version": answer.get("df_version"),
         "dialog": answer.get("dialog") or None,
+        "rows_hidden": hidden,
+        "message": HIDDEN_MESSAGE if hidden else None,
         **shown,
     }

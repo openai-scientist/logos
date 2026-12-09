@@ -28,6 +28,8 @@ def step_item(step: WorkspaceExplorationStep) -> dict[str, Any]:
         "message": step.message,
         "code": step.code,
         "rows": step.rows or [],
+        # no column for it: rows held back leave row_count above zero with no row kept
+        "rows_hidden": step.status == "ok" and not step.rows and (step.row_count or 0) > 0,
         "row_count": step.row_count,
         "columns": step.columns or [],
         "chart": step.chart,
@@ -160,7 +162,7 @@ def keep(
         parent_step_id=parent.id if parent else None,
         question=question,
         status="ok" if ok else "error",
-        message=None if ok else str(answer.get("message") or "")[:300],
+        message=str(answer.get("message") or "")[:300] or None,
         code=answer.get("code") if ok else None,
         rows=answer.get("rows") if ok else None,
         row_count=answer.get("row_count") if ok else None,
