@@ -1,0 +1,46 @@
+{
+  "components": 13,
+  "datasets": [
+    "adult_income",
+    "airfoil_self_noise",
+    "auto_mpg",
+    "credit_card_fraud",
+    "diabetes",
+    "german_credit",
+    "mushroom",
+    "optical_digits",
+    "pen_digits",
+    "synthetic:C14",
+    "synthetic:I04",
+    "synthetic:R12",
+    "wine_quality"
+  ],
+  "per_type": {
+    "classification": 8,
+    "imbalanced": 6,
+    "regression": 6
+  },
+  "rule_sha256": "3d958d231dc3327abbb9cfac1a7d68e2e16e26d8a81eaac83ffe7718ffc26780",
+  "topics": [
+    "C03",
+    "C06",
+    "C08",
+    "C10",
+    "C12",
+    "C14",
+    "C15",
+    "C18",
+    "I04",
+    "I05",
+    "I07",
+    "I12",
+    "I16",
+    "I17",
+    "R02",
+    "R04",
+    "R05",
+    "R11",
+    "R12",
+    "R16"
+  ]
+}

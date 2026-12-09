@@ -190,6 +190,7 @@ it fails every known broken package. Code: `eval/src/logos_eval/trust/`.
     task bench:trust -- selftest                              # exits non-zero if a broken package passes
     task bench:trust -- score package.json --truth truth.json
     task bench:trust -- report runs/*.json --truth truth.json [--look 1 --looks 2]
+    task bench:trust -- split --check                         # the held-out set still matches its sha256 below
 
 ### Format `bench.claims/v1`
 
@@ -314,3 +315,7 @@ item.
 
 Screening measured on SYNERGY's labelled systematic reviews: recall, precision, work saved, and
 the agreement of repeated screenings of one pool.
+
+## Trust: the sixty topics and the held-out set
+
+- trust held-out sha256: `7da247095fc8bf0756ba89ff33cfea26ccf58c70d17a549dd0a852eb4efdb962`

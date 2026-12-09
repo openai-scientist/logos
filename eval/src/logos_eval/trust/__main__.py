@@ -1,5 +1,6 @@
-"""``python -m logos_eval.trust selftest | score PACKAGE [--truth T] | report PACKAGE...``
-(``task bench:trust -- ...``); ``report`` takes ``--truth`` once per topic."""
+"""``python -m logos_eval.trust selftest | score PACKAGE [--truth T] | report PACKAGE... | build
+--xlsx FILE | split [--check]`` (``task bench:trust -- ...``); ``report`` takes ``--truth`` once per
+topic; ``build`` and ``split`` belong to ``topics.py``."""
 
 from __future__ import annotations
 
@@ -8,7 +9,7 @@ import json
 import sys
 from pathlib import Path
 
-from logos_eval.trust import broken, decide
+from logos_eval.trust import broken, decide, topics
 from logos_eval.trust import package as fmt
 from logos_eval.trust.score import score
 
@@ -24,6 +25,9 @@ def _truths(paths: list[Path]) -> dict[str, dict]:
 
 
 def main(argv: list[str] | None = None) -> int:
+    argv = sys.argv[1:] if argv is None else argv
+    if argv[:1] in (["build"], ["split"]):
+        return topics.main(argv)
     parser = argparse.ArgumentParser(prog="bench:trust", description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("selftest")
