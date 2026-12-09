@@ -83,9 +83,7 @@ from management.workspace.turns import (
     StudyRecordPort,
     StudySeal,
     WorkspaceContext,
-    check_api,
-    critic_for,
-    model_for,
+    resolved_model,
     settings_for,
 )
 
@@ -332,12 +330,11 @@ async def critique(app_state, workspace_id: UUID, user_id: UUID) -> dict[str, An
     async with study_reads(app_state, workspace_id) as db:
         workspace = await db.get(Workspace, workspace_id)
         study_id = workspace.project_id
-    await check_api(app_state, Role.CRITIC)
-    critic = critic_for(app_state)
+    critic = await resolved_model(app_state, Role.CRITIC, optional=True)
     reason = "missing" if critic is None else None
     if critic is not None:
         try:
-            assistant = model_for(app_state, Role.ASSISTANT)
+            assistant = await resolved_model(app_state, Role.ASSISTANT)
         except APIError:
             assistant = None
         if assistant is not None and _name(assistant) == _name(critic):
@@ -947,7 +944,7 @@ async def check_answer(
     contradiction``) and returned: ``text``, ``evidence`` and the ``words`` they hold. The answer
     itself is never changed. With no critic model, or the assistant's own, nothing is checked
     and the record says so."""
-    model = critic_for(context.app_state)
+    model = await resolved_model(context.app_state, Role.CRITIC, optional=True)
     name = None if model is None else _name(model)
     if model is None or name == context.model:
         async with study_writes(context.app_state) as db:

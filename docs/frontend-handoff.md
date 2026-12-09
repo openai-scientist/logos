@@ -3,6 +3,89 @@
 What the frontend can read from the backend and what it still does wrong. No HTTP route, status
 code or existing enum value changed. Every field below is additive.
 
+## Data agent chat (data Workspace)
+
+Paths below are relative to `/api/v1/projects/{project_id}/workspaces/{workspace_id}`. The
+workspace must belong to the project. Reads require an active project member; mutations require
+contributor access, a writable project, and the normal session/CSRF headers. Successful JSON is
+`{success: true, message, data, meta: {request_id, pagination}}`; errors are
+`{success: false, message, error: {code, details, reason?}, meta: {request_id}}`.
+
+| Method and path | Body | Success `data` and status |
+|---|---|---|
+| GET `/sessions` | — | 200: array of sessions for this workspace. |
+| POST `/sessions` | `{mode?: "guided"\|"together"\|"auto", role?: "guide"\|"demo"\|"tutor"\|"assistant"\|"critic"}` | 201: session; defaults `together`, `assistant`. |
+| POST `/sessions/{session_id}/turns` | `{text}` (1–20000 characters) | 202: `{turn_id}`. |
+| POST `/sessions/{session_id}/messages` | `{text}` (1–20000 characters) | 202: `{turn_id, queued: true}`; delivered before the next model call. Start a turn when idle. |
+| POST `/sessions/{session_id}/approvals` | `{decisions: [{call_id, approve, prediction?, response?, answer?}]}`; at least one decision | 202: `{turn_id}` for the resumed turn. `response` is `choose`, `answer`, `clarify`, `delegate`, or `defer`; for `choose`, `answer` is an offered option label. `answer` alone is also accepted. |
+| POST `/sessions/{session_id}/mode` | `{mode, reason?}` | 200: updated session; a running turn uses it at its next tool call. |
+| POST `/sessions/{session_id}/cancel` | — | 200: session after the running turn has ended. |
+| GET `/events?after={seq}` | — | 200: `text/event-stream`, described below. |
+| GET `/data/progress` | — | 200: `{phases, critique, critique_limitations, constraints, readiness, verification, label, coverage, clean_version}`. Fields other than `phases` may be null or empty before data is loaded. |
+
+Each session is `{id, workspace_id, mode, role, status, turn_id}`. A workspace can have multiple
+sessions; GET `/sessions` discovers them after reload, with no guaranteed order or automatic
+selection. A session is `idle`, `running`, or `waiting_approval`; `turn_id` can be null. Replay
+the workspace stream to restore waiting calls and prior messages; the session list does not
+contain them. The stream contains records from all sessions in the workspace, so use `turn_id`
+to group agent events. The stream's record does not add `session_id` to each turn event.
+
+Guided waits for every data change and decisions, and asks for a prediction before approving a
+non-question change. Together permits format changes and waits for value, row and outcome
+changes and decisions. Auto also permits an evidenced value change, but waits for an
+unevidenced value change, row/outcome changes and decisions. Questions that require a researcher
+wait regardless of mode; method questions may run without waiting. See `needs_approval` and the
+question's `responses`; do not assume all tool calls pause.
+
+Usual errors include 401 for no active session, 403 for access/CSRF, 404 `NOT_FOUND` for a
+workspace or session outside the project, 422 validation errors and `PREDICTION_REQUIRED`,
+`NOT_A_QUESTION`, `ANSWER_NOT_OFFERED`, 409 `SESSION_BUSY`, `NOTHING_WAITING`, or `NOT_RUNNING`,
+and 503 `AGENT_UNAVAILABLE` when no usable model is configured. Project budget/frozen errors may
+also refuse a turn or resume. A 202 only starts background work; completion or failure arrives
+on the stream.
+
+The stream begins `retry: 3000`. A persisted frame is `event: record`, `id: <seq>`, and
+`data: <JSON record>` with `{id, seq, study_id, workspace_id, kind, object_id, object_kind,
+version, status, refs, based_on, labels, payload, actor: {kind, user_id, label}, created_at}`.
+The sequence is per workspace. `?after=N` replays strictly after N; a valid `Last-Event-ID`
+header takes precedence. `event: delta` has no id and its data is the transient agent event
+(`type: "message.delta"`, `text` plus the common fields below); it is never persisted or
+replayed. Replace accumulated deltas with `message.done.text` when it arrives. `: keep-alive`
+is a comment every 15 seconds of silence; `event: session-ended` has `{code}` when access ends.
+
+Agent event payloads share `{v, type, summary, turn_id, role, model}`. Other workspace records
+need not have these fields. Render `summary` and preserve unknown `kind`/payload fields:
+
+| Record kind | Payload fields and use |
+|---|---|
+| `turn.started` | `mode`, `text`, `input_sha256`, `instructions_sha256`, `tools`. |
+| `message.done` | `text`, `claim`; complete answer. Live `message.delta` has `text`. |
+| `tool.started` | `tool`, `call_id`, `title`, `why`, `labels` (`reads_outcome`, `changes_data`, `decision`), `arguments`, `phase`; some shell calls omit arguments. |
+| `tool.finished` | `tool`, `call_id`, `status` (`ran`, `refused`, `withheld`, `failed`), `duration_ms`, `sent_sha256`, `refs`, optionally `result`, `result_sha256`, `discarded`, `execution_status`, `output_status`. Results are disclosure-filtered. |
+| `approval.requested` | `call_id`, `tool`, `title`, `why`, `reason`, `arguments`, `labels`; change calls may have `preview`, guided calls may have `question`. `preview` may be null or absent. |
+| `approval.requested` for `ask_researcher` | Also `question`, `kind`, `context` (`seen`, `refs`), `options` (`label`, `consequence`, `recommended`), `explanation`, `responses`; `arguments` also carries `safe_default`, `scope`, `blocks`. Submit the exact `call_id` and selected label. |
+| `approval.decided` | `call_id`, `tool`, `decision` (`approved`/`rejected`), `elapsed_ms`, optional `prediction`, `response`, `answer`. |
+| `turn.finished` | `status`: `done`, `waiting_approval`, `failed`, `cancelled`, `incomplete`, `paused`, or `interrupted`; optional `error`, `reason`, `provider`. |
+| `usage` | `calls_started`, `calls`, `requests`, `input_tokens`, `output_tokens`, `cached_tokens`, `reasoning_tokens`, `reasoning_effort`, `total_tokens`, `timing`, `spans`, `retries`. |
+| `critic.answer_unchecked` | `summary`, `question`, `limitation`; `critic.answer_contradiction` adds `answer`, `text`, `evidence`. A critique itself is an object record with `object_kind: "critic.critique"`, `payload.data` containing `state`, `model`, `dataset_version` and either `reason`, `limitation` or `blind_analysis`, `findings`, `disagreements`, `text` and counts. Refresh progress for critique state. |
+| `phase.entered`, `phase.summary` | `summary`, `phase`, `by`, `number`; entered adds `from_phase`, `reason`, and summary adds `text`, `open`, `counts`. Refresh `/data/progress` for current phase, exit conditions and limitations. |
+
+Other records include `ask.answered`, `nudge.fast_approval`, `session.mode_changed`,
+`user.message.queued`/`user.message.delivered`, `plan.updated` and seal/disclosure notices.
+The data toolkit includes `data_findings`, `data_coverage`, dictionary/role and timing tools,
+`data_add_chart`, document/search/intake tools, `data_propose_step`, `data_preview_step`,
+`data_approve_step`, `data_reject_step`, feature/pattern/verification tools,
+`propose_phase_change`, and sandbox tools; use `tool` and `title`, not a closed list.
+
+Harness observation: a scripted `ask_researcher` produced `approval.requested` with `call_id:
+"q1"`, question `What is one row?`, options `one client` (recommended) and `one call`, each
+with its consequence, followed by `turn.finished` with `waiting_approval`. Posting a `choose`
+decision for `one client` produced `approval.decided` with `decision: "approved"`,
+`response: "choose"`, `answer: "one client"`, then tool events, `message.done`, `usage`, and
+`turn.finished` with `done`. The critic was unavailable in this run (`critic.answer_unchecked`).
+Data-change previews, independent critic results and phase changes above are source-derived,
+not observed in this particular run; actual local-stack model execution was not performed.
+
 ## Handoff defects fixed at the source
 
 | Where | Field | Meaning |

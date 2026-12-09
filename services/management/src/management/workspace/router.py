@@ -362,6 +362,22 @@ async def read_graph(
     )
 
 
+@router.get(
+    "/{project_id}/workspaces/{workspace_id}/sessions",
+    response_model=ApiResponse[list[SessionItem]],
+)
+async def list_sessions(
+    project_id: UUID,
+    workspace_id: UUID,
+    principal: Principal = Depends(require_active_principal),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[list[SessionItem]]:
+    await require_project_access(db, principal, project_id)
+    await _workspace(db, project_id, workspace_id)
+    rows = await db.scalars(select(AgentSession).where(AgentSession.workspace_id == workspace_id))
+    return ok([session_item(row) for row in rows])
+
+
 @router.post(
     "/{project_id}/workspaces/{workspace_id}/inputs",
     status_code=201,

@@ -6,9 +6,9 @@ versions of its inputs, and nothing else of the Study. Each event of the turn go
 Record before it is sent (``StudyRecordPort``); the live text goes to the open streams only.
 
 The model comes from ``app.state.workspace_models`` (role → model) when set, else from the
-LOGOS_AGENT_* settings through 9Router. The critic's model is the same function's for the critic
-role, else LOGOS_AGENT_CRITIC_MODEL; with none (or the assistant's own) the critic does not run and
-the record says so.
+LOGOS_AGENT_* settings through 9Router, else the current Platform stage profile and credential.
+The critic uses the injected critic, the environment critic, or the Platform review profile;
+with none (or the assistant's own) the critic does not run and the record says so.
 
 A turn spends the project's model budget through ``app.state.workspace_spending`` (``Spending``,
 wired by the app: this layer may not import research, which keeps the budget). Before a turn,
@@ -18,6 +18,7 @@ in the cost ledger, in the transaction that writes the event, and sent to monito
 
 import asyncio
 import logging
+import os
 import uuid
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
@@ -46,6 +47,8 @@ from sqlalchemy import select
 
 from management.core.errors import APIError
 from management.core.telemetry import emit
+from management.infra.secret_box import SecretBoxError
+from management.research.models import CredentialVersion, ModelProfile
 from management.workspace import objects
 from management.workspace.data.agent import (
     CLAIM_LOWERED,
@@ -408,8 +411,7 @@ async def make_runtime(app_state, workspace: Workspace, session: AgentSession, u
     toolkit: the sandbox's tables are read from the Study Record first. The runtime remembers
     the session's conversation and goes on with the Workspace's plan."""
     plan = await plan_of(app_state, workspace.id)
-    await check_api(app_state, Role(session.role))
-    model = model_for(app_state, Role(session.role))
+    model = await resolved_model(app_state, Role(session.role))
     context = _context(app_state, workspace, session, user_id, model)
     skills = None
     if workspace.kind == "data":
@@ -430,6 +432,59 @@ async def make_runtime(app_state, workspace: Workspace, session: AgentSession, u
         skills=skills,
         plan=plan,
     )
+
+
+async def resolved_model(app_state, role: Role, *, optional: bool = False):
+    """Resolve the injected or environment model, then the current Platform profile."""
+    if getattr(app_state, "workspace_models", None) is not None:
+        return app_state.workspace_models(role)
+    try:
+        config = _config(role)
+    except ConfigError as exc:
+        if all(
+            os.environ.get(name)
+            for name in ("LOGOS_AGENT_BASE_URL", "LOGOS_AGENT_API_KEY", "LOGOS_AGENT_MODEL")
+        ):
+            raise APIError(503, "AGENT_UNAVAILABLE", str(exc)) from exc
+        config = None
+    else:
+        if config is None:
+            return None if optional else model_for(app_state, role)
+        await ensure_api(config)
+        return build_model(config)
+    profile_role = "review" if role == Role.CRITIC else "stage"
+    async with study_reads(app_state) as db:
+        profile = await db.scalar(
+            select(ModelProfile).where(
+                ModelProfile.scope == "global", ModelProfile.role == profile_role
+            )
+        )
+        version = await db.scalar(
+            select(CredentialVersion)
+            .where(CredentialVersion.role == profile_role)
+            .order_by(CredentialVersion.version.desc())
+            .limit(1)
+        )
+        box = getattr(app_state, "secret_box", None)
+        key = None
+        if (
+            profile is not None
+            and version is not None
+            and version.state != "revoked"
+            and version.ciphertext
+            and box
+        ):
+            try:
+                key = box.open(version.ciphertext).get("api_key")
+            except SecretBoxError:
+                pass
+        if profile is not None and profile.base_url and key:
+            return build_model(
+                AgentConfig(base_url=profile.base_url, model=profile.model, api_key=str(key))
+            )
+    if optional:
+        return None
+    raise APIError(503, "AGENT_UNAVAILABLE", "The agent model is not configured")
 
 
 def model_for(app_state, role: Role):
