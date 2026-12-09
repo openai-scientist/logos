@@ -23,7 +23,7 @@ os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
 
 import pandas as pd
 from fastapi import FastAPI
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 log = logging.getLogger("explorer")
 
@@ -40,11 +40,15 @@ _pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="explore")
 _run_lock = threading.Lock()  # one agent run at a time: a run's sandbox worker is stopped after it
 
 
+class NamedTable(BaseModel):
+    name: str = Field(pattern=r"^[A-Za-z_][A-Za-z0-9_]{0,63}$")
+    table: list[dict[str, Any]] | str
+
+
 class ExploreRequest(BaseModel):
-    table: list[dict[str, Any]] | str = Field(
-        description="Exploration rows as JSON records, or a base64 parquet file."
-    )
-    table_name: str = Field(pattern=r"^[A-Za-z_][A-Za-z0-9_]{0,63}$")
+    table: list[dict[str, Any]] | str | None = None
+    table_name: str | None = Field(default=None, pattern=r"^[A-Za-z_][A-Za-z0-9_]{0,63}$")
+    tables: list[NamedTable] | None = Field(default=None, min_length=1, max_length=5)
     question: str = Field(min_length=1)
     gateway_base: str
     lease: str
@@ -54,6 +58,22 @@ class ExploreRequest(BaseModel):
     #: table, so the parent's result table is rebuilt here by that script, not sent.
     dialog: list[dict[str, Any]] | None = None
     data_sample: list[dict[str, Any]] | None = None
+
+    @model_validator(mode="after")
+    def validate_tables(self):
+        if self.tables is not None:
+            if self.table is not None or self.table_name is not None:
+                raise ValueError("Use either tables or table and table_name")
+            if len({item.name for item in self.tables}) != len(self.tables):
+                raise ValueError("Table names must be unique")
+        elif self.table is None or self.table_name is None:
+            raise ValueError("table and table_name are required")
+        return self
+
+    def inputs(self) -> list[NamedTable]:
+        if self.tables is not None:
+            return self.tables
+        return [NamedTable(name=self.table_name, table=self.table)]
 
 
 def _frame(table: list[dict[str, Any]] | str) -> pd.DataFrame:
@@ -146,10 +166,13 @@ def _run_agent(req: ExploreRequest, root: str) -> dict[str, Any]:
         explanation = None
         try:
             workspace = Workspace("local:explorer", root_dir=root)
-            workspace.write_parquet(_frame(req.table), req.table_name)
+            inputs = req.inputs()
+            frames = [_frame(item.table) for item in inputs]
+            for item, frame in zip(inputs, frames, strict=True):
+                workspace.write_parquet(frame, item.name)
             client = Client("openai", req.model, req.lease, req.gateway_base)
             agent = DataTransformationAgent(client=client, workspace=workspace)
-            tables = [{"name": req.table_name}]
+            tables = [{"name": item.name} for item in inputs]
             if req.dialog:
                 result = agent.followup(tables, req.dialog, req.data_sample or [], req.question)[0]
             else:
@@ -158,8 +181,9 @@ def _run_agent(req: ExploreRequest, root: str) -> dict[str, Any]:
                 got = result["content"]
                 got_rows = got["rows"][:MAX_ROWS]
                 got_columns = list(got_rows[0]) if got_rows else []
-                if not _passes_through(
-                    _frame(req.table), int(got["virtual"]["row_count"]), got_columns
+                if not any(
+                    _passes_through(frame, int(got["virtual"]["row_count"]), got_columns)
+                    for frame in frames
                 ):
                     explanation = _explain(client, req, result.get("refined_goal") or {}, got_rows)
         finally:

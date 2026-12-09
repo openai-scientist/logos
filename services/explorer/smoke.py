@@ -37,6 +37,13 @@ CODE_FOLLOWUP = (
         'mean_by_g = df.groupby("g", as_index=False)["v"].max().rename(columns={"v": "max_v"})',
     )
 )
+CODE_TWO = CODE.replace('["t"]', '["t", "u"]').replace(
+    'mean_by_g = df.groupby("g", as_index=False)["v"].mean().rename(columns={"v": "mean_v"})',
+    'u = pd.read_parquet("data/u.parquet")\n'
+    'mean_by_g = df.merge(u, on="g").groupby("g", as_index=False)["v"].mean()'
+    '.rename(columns={"v": "mean_v"})',
+)
+USE_TWO = False
 
 
 class Gateway(BaseHTTPRequestHandler):
@@ -71,7 +78,7 @@ class Gateway(BaseHTTPRequestHandler):
                         "role": "assistant",
                         "content": EXPLANATION
                         if explain
-                        else (CODE_FOLLOWUP if followup else CODE),
+                        else (CODE_FOLLOWUP if followup else CODE_TWO if USE_TWO else CODE),
                     },
                 }
             ],
@@ -86,6 +93,7 @@ class Gateway(BaseHTTPRequestHandler):
 
 
 def main() -> int:
+    global USE_TWO
     sandbox_tmp = tempfile.mkdtemp(prefix="smoke_tmp_")
     tempfile.tempdir = sandbox_tmp  # every temp dir the service makes lands here
 
@@ -128,6 +136,22 @@ def main() -> int:
         .json()
     )
     follow_rows = {r["g"]: r["max_v"] for r in follow.get("rows", [])}
+    USE_TWO = True
+    multi = (
+        TestClient(app)
+        .post(
+            "/explore",
+            json={
+                **{k: v for k, v in body.items() if k not in ("table", "table_name")},
+                "tables": [
+                    {"name": "t", "table": body["table"]},
+                    {"name": "u", "table": [{"g": "a"}, {"g": "b"}]},
+                ],
+            },
+        )
+        .json()
+    )
+    USE_TWO = False
     followed = [e for e in LOG if e["followup"] and not e["explain"]]
     explained = [e for e in LOG if e["explain"]]
     # the explanation call sees the question and result rows, never the source table's 4 rows
@@ -168,7 +192,9 @@ def main() -> int:
         and len(followed) == 1
         and res.get("explanation") == EXPLANATION
         and follow.get("explanation") == EXPLANATION
-        and len(explained) == 2
+        and len(explained) == 3
+        and multi.get("status") == "ok"
+        and {r["g"]: r["mean_v"] for r in multi.get("rows", [])} == rows
         and not saw_source
         and not leftover
     )

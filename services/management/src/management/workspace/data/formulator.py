@@ -134,6 +134,8 @@ async def ask(
     read: Table,
     question: str,
     parent: tuple[list[dict[str, Any]], list[dict[str, Any]]] | None = None,
+    *,
+    extra_tables: list[tuple[str, Table]] | None = None,
 ) -> dict[str, Any]:
     """The explorer's answer to ``question`` over ``read``: status, code, rows, chart and the
     agent's ``dialog`` (to be kept server-side, never returned). A failed or timed-out call is an
@@ -148,6 +150,15 @@ async def ask(
         "lease": model.api_key,
         "model": model.model,
     }
+    reads = [read]
+    if extra_tables:
+        reads.extend(table for _, table in extra_tables)
+        request.pop("table")
+        request.pop("table_name")
+        request["tables"] = [
+            {"name": name, "table": base64.b64encode(item.parquet).decode()}
+            for name, item in [(TABLE_NAME, read), *extra_tables]
+        ]
     if parent is not None:
         request["dialog"] = parent[0]
         request["data_sample"] = list(parent[1])[:SAMPLE_ROWS]
@@ -188,7 +199,7 @@ async def ask(
             "message": f"{message}{names}."[:300],
             **shown,
         }
-    hidden = passes_through(read, answer.get("row_count"), columns)
+    hidden = any(passes_through(item, answer.get("row_count"), columns) for item in reads)
     explanation = None
     if hidden:
         rows = []
