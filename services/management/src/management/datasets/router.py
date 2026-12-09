@@ -1,4 +1,6 @@
 import asyncio
+import hashlib
+import json
 import logging
 import re
 import tempfile
@@ -1085,6 +1087,77 @@ async def get_dataset_version(
     await require_dataset_reader(db, principal, project_id)
     version = await _get_version(db, project_id, dataset_id, version_id)
     return ok(await _package_view(db, store, version))
+
+
+@router.get("/{dataset_id}/versions/{version_id}/export", summary="Export a Data Package")
+async def export_dataset_package(
+    project_id: UUID,
+    dataset_id: UUID,
+    version_id: UUID,
+    format: Literal["datapackage"] = Query(default="datapackage"),
+    principal: Principal = Depends(require_active_principal),
+    db: AsyncSession = Depends(get_db, scope="function"),
+    store: FileStore = Depends(get_file_store),
+):
+    await require_dataset_reader(db, principal, project_id)
+    version = await _get_version(db, project_id, dataset_id, version_id)
+    if version.layout != "package" or not version.descriptor or not version.descriptor_key:
+        raise APIError(409, "NOT_A_PACKAGE", "This version is not a package")
+    canonical = json.dumps(
+        version.descriptor, sort_keys=True, ensure_ascii=False, separators=(",", ":")
+    ).encode()
+    if hashlib.sha256(canonical).hexdigest() != version.package_sha256:
+        raise APIError(409, "PACKAGE_INTEGRITY_ERROR", "Descriptor checksum does not match")
+    try:
+        stored = b"".join([chunk async for chunk in store.open(version.descriptor_key)])
+    except FileNotFoundError as exc:
+        raise APIError(409, "PACKAGE_INTEGRITY_ERROR", "Descriptor is missing") from exc
+    if hashlib.sha256(stored).hexdigest() != version.package_sha256:
+        raise APIError(409, "PACKAGE_INTEGRITY_ERROR", "Stored descriptor checksum does not match")
+    resources = await package_resources(db, version.id)
+    entries = version.descriptor.get("resources", [])
+    if len(entries) != len(resources) or any(
+        entry.get("name") != resource.name
+        or entry.get("path") != resource.path
+        or entry.get("sha256") != resource.sha256
+        or entry.get("md5") != resource.md5
+        for entry, resource in zip(entries, resources, strict=True)
+    ):
+        raise APIError(409, "PACKAGE_INTEGRITY_ERROR", "Descriptor resources do not match")
+    archive = tempfile.SpooledTemporaryFile(max_size=8 * 1024 * 1024, mode="w+b")
+    try:
+        with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED) as output:
+            output.writestr("datapackage.json", canonical)
+            for resource in resources:
+                content = await resource_bytes(store, resource)
+                if (
+                    len(content) != resource.bytes
+                    or hashlib.md5(content, usedforsecurity=False).hexdigest() != resource.md5
+                ):
+                    raise APIError(
+                        409, "PACKAGE_INTEGRITY_ERROR", "Resource checksum does not match"
+                    )
+                output.writestr(resource.path, content)
+        archive.seek(0)
+        record_audit(
+            db,
+            actor_user_id=principal.user.id,
+            action="data.delivered",
+            resource_type="dataset_version",
+            resource_id=version.id,
+            project_id=project_id,
+            details={"what": "dataset_package", "dataset_id": str(dataset_id)},
+        )
+        await db.commit()
+        return StreamingResponse(
+            _read_chunks(archive),
+            media_type="application/zip",
+            headers={**attachment_headers("datapackage.zip"), **NO_STORE},
+            background=BackgroundTask(archive.close),
+        )
+    except BaseException:
+        archive.close()
+        raise
 
 
 @router.patch("/{dataset_id}/versions/{version_id}/package", summary="Edit an unused package")

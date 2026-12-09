@@ -265,6 +265,8 @@ def parse_package(files: list[tuple[str, bytes]], limit: int) -> tuple[dict, lis
         if len(descriptor_names) > 1:
             raise InvalidCsv("The package has two descriptors")
         descriptor = json.loads(contents.pop(descriptor_names[0])) if descriptor_names else {}
+        if len(contents) >= MAX_ZIP_MEMBERS:
+            raise InvalidCsv("The package has too many resources for a Data Package archive")
         if not isinstance(descriptor, dict) or not isinstance(
             descriptor.get("resources", []), list
         ):

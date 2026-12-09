@@ -6,7 +6,7 @@ from uuid import UUID, uuid4
 import pytest
 from sqlalchemy import select
 
-from management.datasets.models import DatasetVersion
+from management.datasets.models import DatasetVersion, DatasetVersionResource
 from management.identity.models import User
 from management.research.models import ResearchRun
 from tests.helpers.datasets import upload_dataset
@@ -107,6 +107,7 @@ async def test_patch_package_and_preview(harness):
         )
         assert response.status_code == 200, response.text
         assert response.json()["data"]["combine"]["reason"] == "lookup_key_not_unique"
+        package_hash = response.json()["data"]["package_sha256"]
         async with harness.factory() as db:
             version = await db.get(DatasetVersion, UUID(version_id))
             assert version.descriptor_key.endswith(f"/descriptors/{version.package_sha256}.json")
@@ -118,6 +119,15 @@ async def test_patch_package_and_preview(harness):
         assert response.status_code == 200, response.text
         assert len(response.json()["data"]["rows"]) == 1
         assert (await client.get(url + "/resources/main/preview?limit=501")).status_code == 422
+        exported = await client.get(url + "/export?format=datapackage")
+        assert exported.status_code == 200, exported.text
+        imported = await client.post(
+            base + "/package",
+            headers=headers,
+            files={"files": ("export.zip", exported.content, "application/zip")},
+        )
+        assert imported.status_code == 201, imported.text
+        assert imported.json()["data"]["package_sha256"] == package_hash
         async with harness.factory() as db:
             owner = await db.scalar(select(User).where(User.email == "owner@example.com"))
             db.add(
@@ -137,3 +147,23 @@ async def test_patch_package_and_preview(harness):
         )
         assert response.status_code == 409
         assert response.json()["error"]["code"] == "PACKAGE_IN_USE"
+        async with harness.factory() as db:
+            resource = await db.scalar(
+                select(DatasetVersionResource).where(
+                    DatasetVersionResource.version_id == UUID(version_id)
+                )
+            )
+            resource_path = harness.app.state.file_store._path(resource.storage_key)
+            original = resource_path.read_bytes()
+            resource_path.write_bytes(b"corrupt")
+        response = await client.get(url + "/export?format=datapackage")
+        assert response.status_code == 409
+        assert response.json()["error"]["code"] == "PACKAGE_INTEGRITY_ERROR"
+        resource_path.write_bytes(original)
+        async with harness.factory() as db:
+            version = await db.get(DatasetVersion, UUID(version_id))
+            descriptor_path = harness.app.state.file_store._path(version.descriptor_key)
+            descriptor_path.write_bytes(b"corrupt")
+        response = await client.get(url + "/export?format=datapackage")
+        assert response.status_code == 409
+        assert response.json()["error"]["code"] == "PACKAGE_INTEGRITY_ERROR"
