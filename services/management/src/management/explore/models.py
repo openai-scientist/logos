@@ -73,5 +73,7 @@ class ProjectExploreStep(Base):
     df_version: Mapped[str | None] = mapped_column(String(40))
     explanation: Mapped[str | None] = mapped_column(String(600))
     dialog: Mapped[list[dict[str, Any]] | None] = mapped_column(JSON)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    duration_ms: Mapped[int | None] = mapped_column(Integer)
     created_by: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)

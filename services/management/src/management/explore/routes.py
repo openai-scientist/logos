@@ -5,11 +5,16 @@ refusal as on the other routes of the project."""
 
 from __future__ import annotations
 
+import asyncio
+import re
+import time
+from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Request, Response
 from pydantic import BaseModel, Field
+from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.access.service import ensure_writable_project, require_project_access
@@ -19,7 +24,10 @@ from management.core.sessions import Principal, require_active_csrf, require_act
 from management.datasets.service import require_dataset_reader
 from management.db.session import get_db
 from management.explore import service
+from management.explore.models import ProjectExploreSession
 from management.workspace.data import formulator
+
+_running: dict[tuple[UUID, UUID], asyncio.Task] = {}
 
 router = APIRouter(prefix="/projects/{project_id}/explore", tags=["project explore"])
 
@@ -37,6 +45,7 @@ class SessionUpdate(BaseModel):
 class SessionAsk(BaseModel):
     question: str = Field(min_length=1, max_length=4000)
     parent_step_id: UUID | None = None
+    request_id: UUID | None = None
 
 
 async def _reader(db: AsyncSession, principal: Principal, project_id: UUID) -> None:
@@ -108,6 +117,43 @@ async def read_session(
     )
 
 
+@router.get("/sessions/{session_id}/data", response_model=ApiResponse[list[dict[str, Any]]])
+async def session_data(
+    project_id: UUID,
+    session_id: UUID,
+    request: Request,
+    principal: Principal = Depends(require_active_principal),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[list[dict[str, Any]]]:
+    await _reader(db, principal, project_id)
+    session = await service.session_of(db, project_id, session_id)
+    versions = await service.versions_of(
+        db, project_id, [UUID(v) for v in session.dataset_version_ids], minimum=0
+    )
+    return ok(await service.session_data(request, db, project_id, versions, principal.user.id))
+
+
+@router.post(
+    "/sessions/{session_id}/ask/{request_id}/cancel",
+    status_code=202,
+    response_model=ApiResponse[dict[str, Any]],
+)
+async def cancel_ask(
+    project_id: UUID,
+    session_id: UUID,
+    request_id: UUID,
+    principal: Principal = Depends(require_active_csrf),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[dict[str, Any]]:
+    await _writer(db, principal, project_id)
+    await service.session_of(db, project_id, session_id)
+    task = _running.get((session_id, request_id))
+    if task is None or task.done() or task.cancelling():
+        raise APIError(404, "ASK_NOT_RUNNING", "Ask is not running")
+    task.cancel()
+    return ok({"cancelled": True})
+
+
 @router.patch("/sessions/{session_id}", response_model=ApiResponse[dict[str, Any]])
 async def update_session(
     project_id: UUID,
@@ -163,6 +209,7 @@ async def ask_in_session(
     Workspace that sealed it). A failed or timed-out call is a stored step with status "error".
     404 NOT_FOUND, 409 DATASET_FILE_MISSING, PARENT_UNREADABLE, SEALED_IN_SEVERAL,
     PARENT_NOT_ANSWERED; 503 FORMULATOR_OFF."""
+    started_at, clock = datetime.now(UTC), time.monotonic()
     await _writer(db, principal, project_id)
     session = await service.session_of(db, project_id, session_id)
     parent = None
@@ -178,21 +225,52 @@ async def ask_in_session(
     await db.commit()
     if not request.app.state.settings.explorer_url:
         raise APIError(503, "FORMULATOR_OFF", "Data Formulator is not available on this server.")
-    model = await formulator.model(db, request.app.state)
-    reads = await service.read_all(request, db, project_id, versions, principal.user.id)
-    names = service.table_names([d for _v, d in versions])
-    before = None if parent is None else (parent.dialog, parent.rows or [])
-    answer = await formulator.ask(
-        request.app.state,
-        model,
-        reads[0],
-        body.question,
-        before,
-        extra_tables=list(zip(names[1:], reads[1:], strict=True)) or None,
-        name=names[0],
-    )
-    tables = service.tables_of(versions, names, reads)
-    step = service.keep(session, answer, body.question, parent, tables, principal.user.id)
-    db.add(step)
-    await db.commit()
-    return ok(service.step_item(step))
+    key = (session_id, body.request_id) if body.request_id is not None else None
+    task = asyncio.current_task()
+    if key is not None and key in _running:
+        raise APIError(409, "ASK_ALREADY_RUNNING", "Request is already running")
+    if key is not None and task is not None:
+        _running[key] = task
+    try:
+        model = await formulator.model(db, request.app.state)
+        reads = await service.read_all(request, db, project_id, versions, principal.user.id)
+        names = service.table_names([d for _v, d in versions])
+        before = None if parent is None else (parent.dialog, parent.rows or [])
+        answer = await formulator.ask(
+            request.app.state,
+            model,
+            reads[0],
+            body.question,
+            before,
+            extra_tables=list(zip(names[1:], reads[1:], strict=True)) or None,
+            name=names[0],
+        )
+        tables = service.tables_of(versions, names, reads)
+        step = service.keep(session, answer, body.question, parent, tables, principal.user.id)
+        step.started_at = started_at
+        step.duration_ms = int((time.monotonic() - clock) * 1000)
+        if re.fullmatch(r"Session \d+", session.title) and not await service.steps(db, session.id):
+            title = " ".join(body.question.split())
+            if len(title) > 80:
+                title = title[:81].rsplit(" ", 1)[0] or title[:80]
+            if title:
+                await db.execute(
+                    update(ProjectExploreSession)
+                    .where(
+                        ProjectExploreSession.id == session.id,
+                        ProjectExploreSession.title == session.title,
+                    )
+                    .values(title=title[:80])
+                )
+        db.add(step)
+        # Once persistence begins, the ask is no longer cancellable.
+        if key is not None and _running.get(key) is task:
+            _running.pop(key, None)
+        await db.commit()
+        return ok(service.step_item(step))
+    except asyncio.CancelledError:
+        await db.rollback()
+        raise APIError(409, "ASK_CANCELLED", "Ask was cancelled") from None
+    finally:
+        if key is not None and _running.get(key) is task:
+            _running.pop(key, None)

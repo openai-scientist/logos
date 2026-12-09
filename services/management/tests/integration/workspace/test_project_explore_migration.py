@@ -44,6 +44,8 @@ def test_project_explore_migrations_match_the_models_and_backfill():
     first = _load("20261209_0118_project_explore")
     second = _load("20261209_0119_explore_sessions")
     third = _load("20261209_0120_explore_no_threads")
+    timing = _load("20261209_0122_explore_step_timing")
+    assert timing.down_revision == "20261209_0121"
     assert second.down_revision == first.revision and third.down_revision == second.revision
     tables = (ProjectExploreSession.__table__, ProjectExploreStep.__table__)
     engine = sa.create_engine("sqlite://")
@@ -113,6 +115,16 @@ def test_project_explore_migrations_match_the_models_and_backfill():
                 )
             )
         _run(conn, third.upgrade)
+        _run(conn, timing.upgrade)
+        assert (
+            conn.execute(
+                sa.text(
+                    "SELECT count(*) FROM project_explore_steps "
+                    "WHERE started_at IS NULL AND duration_ms IS NULL"
+                )
+            ).scalar_one()
+            == 3
+        )
         _compare(conn, tables)
         assert "project_explore_threads" not in sa.inspect(conn).get_table_names()
         rows = conn.execute(
@@ -128,6 +140,7 @@ def test_project_explore_migrations_match_the_models_and_backfill():
         assert {k: len(v) for k, v in by_title.items()} == {"One": 2, "Two": 1}
         assert by_title["One"][0] == versions and by_title["Two"][0] == versions[:1]
         assert len([r for r in rows if r[1] is not None]) == 1  # parent links stay
+        _run(conn, timing.downgrade)
         _run(conn, third.downgrade)
         columns = {c["name"] for c in sa.inspect(conn).get_columns("project_explore_steps")}
         assert "thread_id" in columns and "session_id" not in columns

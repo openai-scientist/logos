@@ -1,11 +1,13 @@
 """Project Explore: Data Formulator over the dataset versions of the project's library, outside
 every Workspace. Sources, sessions, one or two versions, follow-ups, branches, and the seal."""
 
+import asyncio
 import base64
 import io
 import json
-from uuid import UUID
+from uuid import UUID, uuid4
 
+import httpx
 import pandas as pd
 from sqlalchemy import select
 
@@ -384,6 +386,8 @@ async def test_a_missing_file_and_another_projects_session(harness):
             key = (await db.get(DatasetVersion, UUID(version))).storage_key
         await harness.app.state.file_store.delete(key)
         gone = await _ask(client, s, session)
+        preview = (await client.get(_url(s, f"/sessions/{session['id']}/data"))).json()["data"]
+        assert preview[0]["error"] == "DATASET_FILE_MISSING"
         harness.app.state.settings.explorer_url = ""
         off = await _ask(client, s, session)
     assert foreign.status_code == foreign_ask.status_code == 404
@@ -405,3 +409,71 @@ async def test_a_stranger_gets_404_on_every_route(harness):
             _url(s, f"/sessions/{session['id']}/ask"), json={"question": "q"}, headers=headers
         )
         assert asked.status_code == 404
+
+
+async def test_timing_title_and_preview(harness):
+    _explorer(harness, [], REPLY)
+    async with harness.client() as client:
+        s = await study(harness, client)
+        version = await _upload(client, s)
+        session = await _session(client, s, [version])
+        preview = (await client.get(_url(s, f"/sessions/{session['id']}/data"))).json()["data"][0]
+        assert preview["part"] == "all" and preview["row_count"] == 1200
+        assert len(preview["preview"]) == 50 and preview["columns"]
+        answer = await _ask(client, s, session, "What are the jobs?")
+        step = answer.json()["data"]
+        assert step["started_at"] and step["duration_ms"] >= 0
+        got = (await client.get(_url(s, f"/sessions/{session['id']}"))).json()["data"]
+        assert got["session"]["title"] == "What are the jobs?"
+        named = await _session(client, s, [version], "My title")
+        await _ask(client, s, named, "Another question")
+        got = (await client.get(_url(s, f"/sessions/{named['id']}"))).json()["data"]
+        assert got["session"]["title"] == "My title"
+
+
+async def test_cancel_running_ask(harness):
+    entered = asyncio.Event()
+
+    async def block(request):
+        entered.set()
+        await asyncio.Event().wait()
+        return httpx.Response(200, json=REPLY)
+
+    harness.app.state.settings.explorer_url = "http://explorer.test"
+    harness.app.state.explorer_transport = httpx.MockTransport(block)
+    async with harness.client() as client:
+        s = await study(harness, client)
+        version = await _upload(client, s)
+        session = await _session(client, s, [version])
+        rid = str(uuid4())
+        path = _url(s, f"/sessions/{session['id']}/ask")
+        ask = asyncio.create_task(
+            client.post(path, json={"question": "q", "request_id": rid}, headers=s.headers)
+        )
+        await asyncio.wait_for(entered.wait(), 10)
+        cancelled = await client.post(f"{path}/{rid}/cancel", headers=s.headers)
+        answer = await ask
+        assert cancelled.status_code == 202 and cancelled.json()["data"] == {"cancelled": True}
+        assert answer.status_code == 409 and answer.json()["error"]["code"] == "ASK_CANCELLED"
+        assert (await client.get(_url(s, f"/sessions/{session['id']}"))).json()["data"][
+            "steps"
+        ] == []
+        missing = await client.post(f"{path}/{rid}/cancel", headers=s.headers)
+        assert missing.status_code == 404 and missing.json()["error"]["code"] == "ASK_NOT_RUNNING"
+
+
+async def test_preview_sealed_and_multiple_seals(harness):
+    async with harness.client() as client:
+        s = await study(harness, client)
+        version = await _upload(client, s)
+        ws = await _seal(harness, client, s, version)
+        session = await _session(client, s, [version])
+        before = len(await _looks(harness, ws))
+        path = _url(s, f"/sessions/{session['id']}/data")
+        item = (await client.get(path)).json()["data"][0]
+        assert item["part"] == "exploration" and item["row_count"] < 1200
+        assert next(c for c in item["columns"] if c["name"] == "y")["hidden"]
+        assert all("y" not in row for row in item["preview"])
+        assert len(await _looks(harness, ws)) == before + 1
+        await _seal(harness, client, s, version, "Second")
+        assert (await client.get(path)).json()["data"][0]["error"] == "SEALED_IN_SEVERAL"

@@ -200,6 +200,8 @@ def step_item(step: ProjectExploreStep) -> dict[str, Any]:
         "label": LABEL if step.with_outcome else None,
         "tables": step.tables,
         "df_version": step.df_version,
+        "started_at": step.started_at,
+        "duration_ms": step.duration_ms,
         "created_at": step.created_at,
         "created_by": step.created_by,
     }
@@ -513,3 +515,57 @@ def keep(
         dialog=answer.get("dialog") if ok else None,
         created_by=by,
     )
+
+
+async def session_data(request, db, project_id, versions, user_id):
+    held = await holdings(db, project_id)
+    names = table_names([dataset for _, dataset in versions])
+    result = []
+    for (version, dataset), name in zip(versions, names, strict=True):
+        item = {"dataset_version_id": version.id, "dataset_name": dataset.name, "table": name}
+        mine = held.get(str(version.id), Holding())
+        try:
+            if len(mine.sealed) > 1:
+                raise APIError(409, "SEALED_IN_SEVERAL", "Version is sealed in several workspaces")
+            hidden = set(mine.outcomes)
+            if mine.sealed:
+                (workspace_id,) = mine.sealed
+
+                def work(record):
+                    if record.opened_from != str(version.id):
+                        record.opened_from, record.outcome = str(version.id), None
+                    from management.workspace.data import service as data_service
+
+                    outcome = data_service.cleaning(record).outcome
+                    return formulator.table(record, allow_unsealed=False, check=LOOK_CHECK), outcome
+
+                try:
+                    read, outcome = await jobs_of(request.app.state).run(
+                        request.app.state, workspace_id, work, Actor("user", user_id, None)
+                    )
+                except KNOWN as error:
+                    raise refusal(error) from error
+                if outcome:
+                    hidden.add(outcome)
+            else:
+                read = await _plain(db, request.app.state.file_store, version, set())
+            frame = pd.read_parquet(io.BytesIO(read.parquet))
+            columns = [
+                {"name": str(c), "dtype": str(frame[c].dtype), "hidden": str(c) in hidden}
+                for c in frame.columns
+            ]
+            columns.extend(
+                {"name": c, "dtype": "unknown", "hidden": True}
+                for c in sorted(hidden - set(frame.columns))
+            )
+            preview = frame.drop(columns=[c for c in hidden if c in frame.columns]).head(50)
+            item.update(
+                row_count=read.rows,
+                part=read.part,
+                columns=columns,
+                preview=json.loads(preview.to_json(orient="records", date_format="iso")),
+            )
+        except APIError as error:
+            item["error"] = error.code
+        result.append(item)
+    return result

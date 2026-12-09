@@ -315,3 +315,23 @@ server's data-agent model, then the stage model. Research runs never need `explo
 |---|---|---|---|
 | 1. Handoff defects | written | no | no |
 | 2. Stage reports | written | no | no |
+
+
+### Project Explore: timing, cancellation and data preview
+
+Steps include `started_at` (ISO datetime, nullable for old steps) and `duration_ms`
+(integer, nullable for old steps). A session with the default title takes its first
+question as its title, trimmed to 80 characters; a custom title is retained.
+
+`POST /sessions/{id}/ask` accepts an optional UUID `request_id`. To stop an active
+request, `POST /sessions/{id}/ask/{request_id}/cancel` returns HTTP 202 with
+`data: {cancelled: true}`. The ask returns HTTP 409 `ASK_CANCELLED` and stores no
+step; an unknown or finished request returns 404 `ASK_NOT_RUNNING`. Cancellation
+is local to the server process handling the ask.
+
+`GET /sessions/{id}/data` returns a `data` array of `{dataset_version_id,
+dataset_name, table, row_count, part, columns: [{name, dtype, hidden}], preview}`.
+The preview contains at most 50 rows. Outcome columns are hidden from preview;
+sealed versions expose exploration rows only and record a Look. A table that
+cannot be read instead contains `dataset_version_id`, `dataset_name`, `table`,
+and `error` (such as `SEALED_IN_SEVERAL` or `DATASET_FILE_MISSING`).
