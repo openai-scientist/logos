@@ -1,0 +1,687 @@
+"""Step B5 read by code: the plan the sandbox runs, the static check of the run function, the
+check that what it built is what the Protocol says (BR-ED-17, EX-ED-24), the leakage checklist on
+the fitted pipeline (BR-ED-08, Kapoor & Narayanan 2023) and the estimate of Execution's time
+(EX-ED-13).
+
+The sandbox runs the platform's harness and scorer (``sandbox/``) on one split of the development
+rows with the outcome shuffled, so the dry run sees no result. What comes back is counts, names,
+times and booleans (``facts``) and the scorer's output (``scores``); this module turns them into
+the ``DryRun`` the design keeps. Pure: no library the run function uses is imported here."""
+
+from __future__ import annotations
+
+import ast
+import hashlib
+import json
+import re
+from importlib import resources
+from typing import Any
+
+from logos_design.model import ConfigRun, DryRun, Finding, LeakItem, Protocol
+from logos_design.problems import Problem
+from logos_design.runfn import NO_PREPROCESSING, configs, returns, tuned
+from logos_design.standard import Standard, load
+
+SANDBOX_FILES = ("harness.py", "score.py")
+#: Modules a run function may not import: they reach the disk, the network, the process or the
+#: scorer (EX-ED-24: a run function that reads the table or computes its own metrics).
+FORBIDDEN_MODULES = (
+    "os",
+    "sys",
+    "subprocess",
+    "socket",
+    "shutil",
+    "pathlib",
+    "io",
+    "inspect",
+    "gc",
+    "builtins",
+    "importlib",
+    "ctypes",
+    "pickle",
+    "joblib",
+    "requests",
+    "urllib",
+    "http",
+    "sklearn.metrics",
+    "scipy.stats",
+)
+FORBIDDEN_NAMES = ("open", "eval", "exec", "compile", "__import__", "globals", "locals", "input")
+FORBIDDEN_ATTRIBUTES = re.compile(
+    r"^(read_\w+|to_(csv|parquet|pickle|json|excel)|_getframe|f_back)$"
+)
+#: Sensitivity analyses that run the models again in Execution (the others reuse the folds).
+RERUNS = (
+    "other_seeds",
+    "unseen_seeds_recheck",
+    "no_tuning",
+    "other_origins",
+    "other_window",
+    "other_scaling",
+    "other_algorithm",
+)
+ENCODERS = ("OneHotEncoder", "OrdinalEncoder", "TargetEncoder")
+SCALERS = ("StandardScaler", "RobustScaler", "MinMaxScaler", "MaxAbsScaler")
+
+
+def sandbox_files() -> dict[str, bytes]:
+    """The platform's harness and scorer, as sent to the sandbox."""
+    folder = resources.files("logos_design").joinpath("sandbox")
+    return {name: folder.joinpath(name).read_bytes() for name in SANDBOX_FILES}
+
+
+def sha256(data: bytes | str) -> str:
+    raw = data.encode("utf-8") if isinstance(data, str) else data
+    return hashlib.sha256(raw).hexdigest()
+
+
+def content_hash(protocol: Protocol) -> str:
+    """What a reader of the plan reads: every part but the researcher's statement, the dry run's
+    result, the critique and the limits its answers add. The agents' reviews and the critic's
+    checks hold for this hash, so a fix in a part the dry run does not run (the family, the
+    missing-data part, a reading) still counts as a change of the plan."""
+    body = protocol.model_dump(mode="json", exclude={"statement", "dry_run", "critique", "limits"})
+    return sha256(json.dumps(body, sort_keys=True, separators=(",", ":")))
+
+
+def plan_hash(protocol: Protocol, run_sha: str) -> str:
+    """What a dry run is valid for: the Protocol without the researcher's statement and the
+    results of B5 and B6, and the run function. What only says how a result is read (the
+    diagnosis, the margins read with it, the readings, the figures, the family, the parts of the
+    analysis plan derived from the decisions) changes no line the dry run runs."""
+    body = protocol.model_dump(
+        mode="json",
+        exclude={
+            "statement",
+            "dry_run",
+            "critique",
+            "run_function_sha256",
+            "limits",
+            "choices",
+            "diagnosis",
+            "margins",
+            "readings",
+            "figures",
+            "family",
+            "missing",
+            "balance",
+            "e_value",
+            "sample_size",
+            "subgroups",
+            "tables",
+            "estimator",
+        },  # fmt: skip
+    )
+    rule = body.get("analysis", {}).get("rule", {})
+    rule.pop("family", None)  # how the rule is read with the family, as the family itself
+    text = json.dumps(body, sort_keys=True, separators=(",", ":")) + run_sha
+    return sha256(text)
+
+
+def needs_dry_run(protocol: Protocol) -> bool:
+    return protocol.question_type != "explore"
+
+
+def splits_total(protocol: Protocol) -> int:
+    v = protocol.validation
+    if v.scheme == "repeated_kfold":
+        return (v.folds or 1) * (v.repeats or 1)
+    if v.scheme == "group_kfold":
+        return v.folds or 1
+    if v.scheme.startswith("rolling"):
+        return v.origins or 1
+    if v.scheme == "bootstrap_stability":
+        return v.resamples or 1
+    return 1
+
+
+#: The question types whose dry run reads one whole repeat of the folds: the diagnosis of step 6
+#: reads the noise of the comparison from it.
+DIAGNOSED = ("predict", "compare_methods", "ablation", "forecast")
+
+
+def twin_splits(protocol: Protocol) -> int:
+    """How many splits the dry run runs: one repeat of the folds (or every origin) for a
+    comparison of models under a nine-step standard, else one."""
+    if protocol.question_type not in DIAGNOSED or protocol.diagnosis is None:
+        return 1
+    v = protocol.validation
+    return max(1, int(v.folds or v.origins or 1))
+
+
+def columns(protocol: Protocol) -> list[str]:
+    """The columns the sandbox gets: the predictors, the outcome, the keys of the splits, the
+    columns that define the groups and the adjustment. Nothing else leaves the data host."""
+    found = list(protocol.features)
+    if protocol.decisions.outcome or protocol.data.outcome:
+        found.append(protocol.decisions.outcome or protocol.data.outcome or "")
+    found += protocol.validation.time_by + protocol.validation.group_by
+    if protocol.decisions.groups is not None:
+        found += [f.column for f in protocol.decisions.groups.a + protocol.decisions.groups.b]
+    found += protocol.adjust_for
+    return list(dict.fromkeys(c for c in found if c))
+
+
+def plan(protocol: Protocol, standard: Standard | None = None, *, dry: bool = True) -> dict:
+    """The plan.json the harness and the scorer read."""
+    s = standard or load(protocol.standard)
+    v = protocol.validation
+    kind = (
+        "none"
+        if protocol.question_type == "cluster"
+        else ("binary" if protocol.data.outcome_kind == "binary" else "continuous")
+    )
+    metrics = [
+        m for m in [protocol.analysis.primary_metric, *protocol.analysis.secondary_metrics] if m
+    ]
+    groups = None
+    if protocol.decisions.groups is not None:
+        groups = protocol.decisions.groups.model_dump(mode="json")
+    return {
+        "mode": "dry" if dry else "full",
+        "question_type": protocol.question_type,
+        "returns": returns(protocol),
+        "kind": kind,
+        "outcome": protocol.decisions.outcome or protocol.data.outcome,
+        "positive_class": protocol.data.positive_class,
+        "features": list(protocol.features),
+        "time_by": list(v.time_by),
+        "group_by": list(v.group_by),
+        "scheme": v.scheme,
+        "folds": v.folds,
+        "repeats": v.repeats,
+        "origins": v.origins,
+        "resamples": v.resamples,
+        "seed_base": int(s.execution["seed_base"]),
+        "forecast_lags": int(s.execution["forecast_lags"]),
+        "limit_splits": twin_splits(protocol) if dry else None,
+        "configs": [
+            {"id": c.id, "model": c.model, "steps": c.steps, "arm": c.arm}
+            for c in protocol.matrix
+            if c.role != "estimate"
+        ],
+        "metrics": metrics,
+        "groups": groups,
+        "adjust_for": list(protocol.adjust_for),
+    }
+
+
+# ---- the run function read as text --------------------------------------------------------------
+
+
+def static(source: str) -> list[Problem]:
+    """What the text of a run function may not do: read files or the process, import the
+    metrics, or lack ``build`` (EX-ED-24)."""
+    try:
+        tree = ast.parse(source)
+    except SyntaxError as error:
+        return [
+            Problem(
+                code="EX-ED-24",
+                field="run_function",
+                message=f"The run function is not valid Python (line {error.lineno}).",
+            )
+        ]
+    problems: list[Problem] = []
+
+    def refuse(what: str, line: int) -> None:
+        problems.append(
+            Problem(
+                code="EX-ED-24",
+                field="run_function",
+                message=f"Line {line}: the run function may not use {what}. It builds the models "
+                "only; the platform reads the data and scores the predictions.",
+            )
+        )
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if _forbidden_module(alias.name):
+                    refuse(f"the module {alias.name}", node.lineno)
+        elif isinstance(node, ast.ImportFrom):
+            module = node.module or ""
+            if _forbidden_module(module):
+                refuse(f"the module {module}", node.lineno)
+            elif module == "sklearn" and any(a.name == "metrics" for a in node.names):
+                refuse("the module sklearn.metrics", node.lineno)
+        elif isinstance(node, ast.Name) and node.id in FORBIDDEN_NAMES:
+            refuse(f"{node.id}()", node.lineno)
+        elif isinstance(node, ast.Attribute) and FORBIDDEN_ATTRIBUTES.match(node.attr):
+            refuse(f".{node.attr}", node.lineno)
+    if not any(isinstance(n, ast.FunctionDef) and n.name == "build" for n in tree.body):
+        problems.append(
+            Problem(
+                code="EX-ED-24",
+                field="run_function",
+                message="The run function must define build(config_id, seed).",
+            )
+        )
+    return problems
+
+
+def _forbidden_module(name: str) -> bool:
+    return any(name == m or name.startswith(m + ".") for m in FORBIDDEN_MODULES)
+
+
+# ---- what the function built, against the Protocol ----------------------------------------------
+
+
+def _has(structure: list[dict[str, Any]], pattern: str | tuple[str, ...]) -> bool:
+    names = (pattern,) if isinstance(pattern, str) else pattern
+    return any(re.search("|".join(names), part["class"]) for part in structure)
+
+
+def alignment(protocol: Protocol, facts: dict[str, Any], standard: Standard) -> list[Problem]:
+    """Each configuration of the matrix against what the run function built for it: the model,
+    the steps, the resampling, the class weights, the tuning, the inner splits and the seed."""
+    problems: list[Problem] = []
+    built = {c["id"]: c for c in facts.get("configs", [])}
+    wanted = configs(protocol, standard)
+
+    def wrong(config_id: str, message: str) -> None:
+        problems.append(
+            Problem(code="EX-ED-24", field=f"matrix.{config_id}", message=f"{config_id}: {message}")
+        )
+
+    for config in protocol.matrix:
+        if config.role == "estimate":
+            continue
+        record = built.get(config.id)
+        if record is None:
+            wrong(config.id, "the run function did not build this configuration.")
+            continue
+        structure = record.get("structure")
+        if structure is None:
+            continue  # it failed before it was built: a failed run, not a mismatch
+        model = wanted[config.id]["model"]
+        steps = config.steps
+        if record.get("unfitted") is False:
+            wrong(
+                config.id,
+                "build() returned an estimator already fitted: it may have learned outside the "
+                "training fold (BR-ED-08).",
+            )
+        pattern = standard.model_class(model)
+        if pattern and not _has(structure, pattern):
+            wrong(config.id, f"the model is not {model.replace('_', ' ')}.")
+        if model in NO_PREPROCESSING:
+            continue
+        checks = [
+            (
+                "impute_missing",
+                "SimpleImputer|IterativeImputer|KNNImputer",
+                "imputing missing values",
+            ),
+            ("encode_categories", ENCODERS, "encoding categories"),
+        ]
+        for step, classes, label in checks:
+            if step in steps and not _has(structure, classes):
+                wrong(config.id, f"the Protocol has a step for {label}; the pipeline has none.")
+        scale = "scale_numeric" in steps or "standard" in steps
+        if scale and not _has(structure, SCALERS):
+            wrong(config.id, "the Protocol scales the numbers; the pipeline does not.")
+        if not scale and _has(structure, SCALERS):
+            wrong(config.id, "the pipeline scales the numbers; the Protocol does not.")
+        smote = "smote" in steps
+        if smote != _has(structure, "SMOTE"):
+            wrong(
+                config.id,
+                "the Protocol resamples with SMOTE inside the folds; the pipeline does not."
+                if smote
+                else "the pipeline resamples the rows; the Protocol does not.",
+            )
+        balanced = any(p["params"].get("class_weight") == "balanced" for p in structure)
+        if ("class_weight" in steps) != balanced:
+            wrong(
+                config.id,
+                "the Protocol weights the classes; the model does not."
+                if "class_weight" in steps
+                else "the model weights the classes; the Protocol does not.",
+            )
+        searched = _has(structure, "SearchCV")
+        if tuned(protocol, config) != searched:
+            wrong(
+                config.id,
+                "the Protocol tunes this configuration inside its training fold; the pipeline "
+                "does not."
+                if not searched
+                else "the pipeline tunes settings the Protocol leaves at their defaults.",
+            )
+        if searched:
+            inner = next((p["params"].get("cv") for p in structure if "cv" in p["params"]), None)
+            scheme = protocol.validation.scheme
+            need = (
+                "TimeSeriesSplit"
+                if scheme.startswith("rolling")
+                else ("GroupKFold" if "group" in scheme else None)
+            )
+            if need and inner != need:
+                wrong(
+                    config.id,
+                    f"the inner search splits with {inner}; with this data it must split with "
+                    f"{need} (level 1).",
+                )
+        seed = record.get("seed")
+        for part in structure:
+            given = part["params"].get("random_state", "absent")
+            if given != "absent" and given != seed:
+                wrong(
+                    config.id,
+                    f"{part['class']} is seeded with {given}, not with the run's seed {seed}.",
+                )
+                break
+    return problems
+
+
+# ---- the leakage checklist ----------------------------------------------------------------------
+
+
+def leakage(
+    protocol: Protocol, facts: dict[str, Any], standard: Standard, mismatch: list[Problem]
+) -> list[LeakItem]:
+    texts = standard.leakage
+    splits = facts.get("splits", [])
+    records = facts.get("configs", [])
+    items: list[LeakItem] = []
+
+    def add(code: str, status: str, detail: str) -> None:
+        items.append(LeakItem(code=code, text=texts[code], status=status, detail=detail))  # type: ignore[arg-type]
+
+    if protocol.question_type in ("compare_groups", "describe"):
+        for code in texts:
+            add(
+                code,
+                "not_applicable",
+                "A method of the platform with no model fitted: nothing is trained, so nothing "
+                "can leak into training. The rule fixed before the result guards the conclusion.",
+            )
+        return items
+
+    if protocol.question_type == "cluster":
+        unfitted = all(r.get("unfitted", True) for r in records)
+        for code in texts:
+            if code == "L1.2":
+                add(
+                    code,
+                    "pass" if records and unfitted else "fail",
+                    "Each clustering came unfitted and was fitted by the platform on each "
+                    "resample; scaling is a step of the pipeline."
+                    if records and unfitted
+                    else "A clustering came already fitted.",
+                )
+            elif code == "L2":
+                add(code, "pass", "The variables clustered on are those the researcher named.")
+            else:
+                add(
+                    code,
+                    "not_applicable",
+                    "A clustering has no outcome and no scoring rows: it is judged by its "
+                    "stability across resamples of the same rows, which overlap by design.",
+                )
+        return items
+
+    if not splits:
+        add("L1.1", "fail", "No split was made: the run did not reach the models.")
+    elif all(s["test"] > 0 and s["overlap"] == 0 for s in splits):
+        add("L1.1", "pass", f"{splits[0]['test']} scoring rows, none of them trained on.")
+    else:
+        add("L1.1", "fail", "A scoring row was also a training row.")
+
+    learned_outside = [p for p in mismatch if "outside the training fold" in p.message]
+    unfitted = all(r.get("unfitted", True) for r in records)
+    if records and unfitted and not learned_outside:
+        add(
+            "L1.2",
+            "pass",
+            "Every configuration came unfitted and was fitted by the platform on the training "
+            "fold alone; its learning steps are steps of the pipeline.",
+        )
+    else:
+        add("L1.2", "fail", "A configuration came already fitted, or learned outside the fold.")
+    add(
+        "L1.3",
+        "pass",
+        f"The {len(protocol.features)} variables are fixed in the Protocol before any result; "
+        "any selection is a step of the pipeline, fitted on the training fold.",
+    )
+    copies = sum(s.get("test_rows_copying_train", 0) for s in splits)
+    if copies:
+        add(
+            "L1.4",
+            "warn",
+            f"{copies} scoring rows have the same values as a training row. If they are the "
+            "same unit measured again, ask the data stage for a unit column so the split keeps "
+            "a unit whole; otherwise state it as a limit.",
+        )
+    else:
+        add("L1.4", "pass", "No scoring row copies a training row.")
+    bad = [
+        c
+        for c in protocol.features
+        if (found := protocol.data.column(c)) is not None
+        and (found.forbidden or found.measured_after_outcome or found.timing_open)
+    ]
+    outcome = protocol.decisions.outcome or protocol.data.outcome
+    if bad or (outcome and outcome in facts.get("features", [])):
+        add(
+            "L2",
+            "fail",
+            f"Variables that may hold the answer: {', '.join(bad or [outcome or ''])}.",
+        )
+    else:
+        add(
+            "L2",
+            "pass",
+            "No forbidden column, no column measured after the outcome, no open timing question "
+            "among the variables (from the data handoff).",
+        )
+    if protocol.validation.time_by:
+        ordered = [s.get("train_before_test") for s in splits]
+        if ordered and all(o is True for o in ordered):
+            add("L3.1", "pass", f"Split by {', '.join(protocol.validation.time_by)}: training "
+                "rows all come before the scoring rows.")  # fmt: skip
+        else:
+            add("L3.1", "fail", "A training row comes after a scoring row.")
+    else:
+        add("L3.1", "not_applicable", "The data stage declared no time order.")
+    if protocol.validation.group_by:
+        both = sum(s.get("units_on_both_sides", 0) for s in splits)
+        if both == 0:
+            add("L3.2", "pass", f"Split by {', '.join(protocol.validation.group_by)}: no unit on "
+                "both sides.")  # fmt: skip
+        else:
+            add("L3.2", "fail", f"{both} units are on both sides of a split.")
+    else:
+        add("L3.2", "not_applicable", "The data stage declared no unit with several rows.")
+    add(
+        "L3.3",
+        "pass" if not protocol.question.external else "warn",
+        "The scoring rows are rows of the same table the question is about; whether that table "
+        "stands for the population the conclusion names is a limit stated in the Protocol."
+        if not protocol.question.external
+        else "The question was typed in by hand (not checked by the question stage): whether "
+        "the table stands for its population is unchecked.",
+    )
+    return items
+
+
+# ---- the report ---------------------------------------------------------------------------------
+
+
+def report(
+    protocol: Protocol,
+    facts: dict[str, Any] | None,
+    scores: dict[str, Any] | None,
+    *,
+    run_source: str,
+    sent: dict[str, bytes],
+    attempt: int,
+    standard: Standard | None = None,
+    failure: str | None = None,
+) -> DryRun:
+    """The dry run the design keeps, from what the sandbox wrote (or the reason it wrote
+    nothing)."""
+    s = standard or load(protocol.standard)
+    run_sha = sha256(run_source)
+    base = {
+        "plan_hash": plan_hash(protocol, run_sha),
+        "run_function_sha256": run_sha,
+        "attempt": attempt,
+        "budget_seconds": float(s.execution["budget_minutes"]) * 60,
+        "splits_total": splits_total(protocol),
+    }
+    if facts is None:
+        return DryRun(
+            **base,
+            status="failed",
+            rows=0,
+            problems=[
+                Finding(
+                    code="EX-ED-12",
+                    field="dry_run",
+                    message=failure or "The sandbox wrote nothing.",
+                )
+            ],
+            note=failure or "",
+        )
+    problems: list[Problem] = []
+    runs: list[ConfigRun] = []
+    load_error = facts.get("load_error")
+    if load_error:
+        where = load_error.get("where") or {}
+        problems.append(
+            Problem(
+                code="EX-ED-12",
+                field="run_function",
+                message=f"The run function did not load: {load_error['error']}"
+                + (f" at line {where['line']}" if where.get("line") else "")
+                + ".",
+            )
+        )
+    for record in facts.get("configs", []):
+        error = record.get("error")
+        schema = []
+        if not error:
+            if not record.get("predictions"):
+                schema.append("it returned no prediction")
+            if record.get("finite") is False:
+                schema.append("some predictions are not numbers")
+            if record.get("in_unit_interval") is False:
+                schema.append("some probabilities are outside 0 to 1")
+        ok = not error and not schema
+        runs.append(
+            ConfigRun(
+                id=record["id"],
+                ok=ok,
+                folds=int(record.get("folds", 0)),
+                seconds=float(record.get("seconds", 0.0)),
+                error=(error or {}).get("error") or ("; ".join(schema) if schema else None),
+                line=((error or {}).get("where") or {}).get("line"),
+                code=((error or {}).get("where") or {}).get("code"),
+            )
+        )
+        if not ok:
+            problems.append(
+                Problem(
+                    code="EX-ED-12",
+                    field=f"matrix.{record['id']}",
+                    message=f"{record['id']} failed in the dry run: "
+                    + ((error or {}).get("error") or "; ".join(schema))
+                    + ".",
+                )
+            )
+    mismatch = static(run_source) + (
+        alignment(protocol, facts, s) if returns(protocol) != "platform_method" else []
+    )
+    if returns(protocol) == "platform_method":
+        est = facts.get("estimate") or {}
+        if not est.get("finite"):
+            problems.append(
+                Problem(
+                    code="EX-ED-12",
+                    field="analysis",
+                    message="The platform's method gave no finite estimate on the rows: check "
+                    "that both groups have rows with the outcome.",
+                )
+            )
+    leak = leakage(protocol, facts, s, mismatch)
+    hashes = (scores or {}).get("hashes", {})
+    verified = all(hashes.get(name) == sha256(body) for name, body in sent.items())
+    if scores is not None and not verified:
+        problems.append(
+            Problem(
+                code="BR-ED-16",
+                field="scorer",
+                message="The harness or the scorer in the sandbox is not the platform's.",
+            )
+        )
+    per_split = sum(r.seconds / max(r.folds, 1) for r in runs) + float(
+        facts.get("method_seconds", 0.0)
+    )
+    reruns = 1 + sum(1 for a in protocol.analysis.sensitivity if a in RERUNS)
+    estimate = per_split * splits_total(protocol) * reruns + float(facts.get("load_seconds", 0.0))
+    if problems:
+        status = "failed"
+    elif mismatch:
+        status = "mismatch"
+    elif any(i.status == "fail" for i in leak):
+        status = "leak"
+    else:
+        status = "passed"
+    over = estimate > base["budget_seconds"]
+    ran = twin_splits(protocol)
+    note = (
+        f"Run on {facts.get('rows', 0)} development rows with the outcome shuffled: the scores "
+        "are not results. "
+        + ("One split" if ran == 1 else f"{ran} splits (one repeat, read by the diagnosis)")
+        + " per configuration; Execution runs "
+        f"{splits_total(protocol)} splits"
+        + (f" and {reruns - 1} sensitivity analyses that refit the models" if reruns > 1 else "")
+        + "."
+    )
+    findings = [
+        Finding(code=p.code, field=p.field, message=p.message, blocking=p.blocking)
+        for p in problems + mismatch
+    ]
+    if over:
+        findings.append(
+            Finding(
+                code="EX-ED-13",
+                field="dry_run",
+                message=f"Execution is estimated at {estimate / 60:.0f} minutes, over the "
+                f"{base['budget_seconds'] / 60:.0f} minutes budget: compare fewer arms, or "
+                "submit with a reason for the Project Manager to decide.",
+                blocking=False,
+            )
+        )
+    return DryRun(
+        **base,
+        status=status,  # type: ignore[arg-type]
+        rows=int(facts.get("rows", 0)),
+        configs=runs,
+        leakage=leak,
+        problems=findings,
+        estimate_seconds=round(estimate, 2),
+        over_budget=over,
+        scorer_verified=bool(scores is not None and verified),
+        environment=(scores or {}).get("environment", {}),
+        note=note,
+        twin_folds=_twin_folds(protocol, scores) if ran > 1 else {},
+    )
+
+
+def _twin_folds(protocol: Protocol, scores: dict[str, Any] | None) -> dict[str, Any]:
+    """The primary metric of every fold the twin ran, by configuration: the noise the diagnosis
+    reads (the outcome was shuffled, so these are not results)."""
+    metric = protocol.analysis.primary_metric
+    if not metric or not scores:
+        return {}
+    found: dict[str, Any] = {}
+    for config, folds in (scores.get("configs") or {}).items():
+        if not folds:
+            continue
+        found[config] = [
+            {"repeat": f["repeat"], "fold": f["fold"], metric: f.get(metric)} for f in folds
+        ]
+    return found

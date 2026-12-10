@@ -1,0 +1,2073 @@
+"""The routes of a design Workspace (ED spec, section 6b): create a design on a question and a
+data handoff, record the researcher's decisions, deviations and statement, read the Protocol the
+standard fills with its problems, submit it, and let the Project Manager approve (and lock) or
+return it; assignments of questions to members; comparison of two designs; the standard.
+
+Every refusal names the rule or exception of the specification in ``error.reason`` (``EX-ED-xx``
+or ``BR-ED-xx``); a refused submission lists each blocking problem in ``error.details``. No route
+returns a row of data: the data facts are names, counts and states."""
+
+from __future__ import annotations
+
+from datetime import date
+from typing import Any, Literal
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, Request, Response
+from logos_design import (
+    Decisions,
+    DesignError,
+    Deviation,
+    differences,
+    inputs,
+    load,
+    lock_hash,
+    submit_problems,
+)
+from logos_design import check as dry_check
+from logos_design import critique as review
+from logos_design.ceiling import check_pinnable
+from logos_design.fill import Filled
+from logos_design.model import Protocol
+from pydantic import BaseModel, Field, ValidationError
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from management.access.service import ensure_writable_project, require_project_access
+from management.core.errors import APIError
+from management.core.responses import ApiResponse, error_response, ok
+from management.core.roles import ProjectRole
+from management.core.sessions import Principal, require_active_csrf, require_active_principal
+from management.db.session import get_db
+from management.workspace import objects
+from management.workspace.data.store import Actor
+from management.workspace.design import (
+    aggregates,
+    assistant,
+    build,
+    critic,
+    exports,
+    facts,
+    handoff,
+    run,
+    service,
+    toolkit,
+)
+from management.workspace.design import review as step_agents
+from management.workspace.design.service import KIND, Design
+from management.workspace.models import Workspace
+from management.workspace.record import append_record, study_reads, study_writes
+
+router = APIRouter(
+    prefix="/{project_id}/workspaces/{workspace_id}/design", tags=["workspace design"]
+)
+
+
+class QuestionRef(BaseModel):
+    object_id: str = Field(min_length=1, max_length=64)
+    version: int = Field(ge=1)
+
+
+class ExternalQuestion(BaseModel):
+    question_type: Literal[
+        "describe",
+        "compare_groups",
+        "predict",
+        "compare_methods",
+        "ablation",
+        "cluster",
+        "forecast",
+        "explore",
+    ]
+    text: str = Field(min_length=1, max_length=2000)
+    looked: Literal["before", "after", "unknown"] = "unknown"
+    max_claim: str | None = Field(default=None, max_length=400)
+    why_matters: str | None = Field(default=None, max_length=2000)
+
+
+class DesignCreate(BaseModel):
+    title: str = Field(min_length=1, max_length=120)
+    data_workspace_id: UUID
+    question: QuestionRef | None = None
+    external: ExternalQuestion | None = None
+
+
+class DesignFromInput(BaseModel):
+    title: str = Field(min_length=1, max_length=120)
+    hypothesis_id: str = Field(min_length=1, max_length=120)
+    #: A document of the Design Input Standard (``logos.design-input/1.0``).
+    input: dict[str, Any]
+
+
+class DecisionsPut(BaseModel):
+    decisions: dict[str, Any]
+    base_seq: int = Field(ge=0)
+    #: The fields whose value the researcher took from the assistant's proposal (set_by
+    #: ``agent_accepted`` in the record of choices).
+    accepted: list[str] = Field(default_factory=list, max_length=20)
+
+
+class DeviationsPut(BaseModel):
+    deviations: list[dict[str, Any]]
+    base_seq: int = Field(ge=0)
+
+
+class StatementPut(BaseModel):
+    statement: str = Field(min_length=1, max_length=2000)
+    base_seq: int = Field(ge=0)
+
+
+class ReturnBody(BaseModel):
+    reason: str = Field(min_length=10, max_length=4000)
+
+
+class RunFunctionPut(BaseModel):
+    """The run function's text, or none to go back to the platform's."""
+
+    source: str | None = Field(default=None, max_length=200_000)
+    base_seq: int = Field(ge=0)
+
+
+class AnswerPut(BaseModel):
+    resolution: Literal["fixed", "limit"]
+    reason: str | None = Field(default=None, max_length=4000)
+    base_seq: int = Field(ge=0)
+
+
+class AssignBody(BaseModel):
+    question_key: str = Field(min_length=1, max_length=120)
+    assignee_user_id: UUID
+    due: date | None = None
+
+
+# --- access --------------------------------------------------------------------------------------
+
+
+async def _workspace(
+    db: AsyncSession,
+    principal: Principal,
+    project_id: UUID,
+    workspace_id: UUID,
+    *,
+    write: bool = False,
+    manage: bool = False,
+):
+    project, membership = await require_project_access(
+        db, principal, project_id, contribute=write and not manage, manage=manage
+    )
+    if write or manage:
+        ensure_writable_project(project)
+    row = await db.get(Workspace, workspace_id)
+    if row is None or row.project_id != project_id:
+        raise APIError(404, "NOT_FOUND", "Workspace was not found")
+    if row.kind != "design":
+        raise APIError(409, "NOT_A_DESIGN_WORKSPACE", "This route is for a design Workspace")
+    return row, membership
+
+
+async def _design(db: AsyncSession, workspace: Workspace, design_id: str) -> Design:
+    found = await service.design_of(db, workspace.id, design_id)
+    if found is None:
+        raise APIError(404, "NOT_FOUND", "Design was not found")
+    return found
+
+
+async def _ensure_editor(db, workspace: Workspace, design: Design, membership, user_id: UUID):
+    """The creator of the design, the member its question is assigned to, or the Project
+    Manager (EX-ED-22)."""
+    if membership.role_code == ProjectRole.MANAGER or design.created_by == str(user_id):
+        return
+    key = _question_key(design)
+    for item in await service.assignments_of(db, workspace.id):
+        if item["question_key"] == key and item["assignee_user_id"] == str(user_id):
+            return
+    raise APIError(
+        403,
+        "DESIGN_NOT_YOURS",
+        "Only the designer, the member the question is assigned to, or the Project Manager "
+        "changes this design",
+        reason="EX-ED-22",
+    )
+
+
+def _question_key(design: Design) -> str:
+    return f"{design.question.object_id}:{design.question.version}"
+
+
+def _ensure_editable(design: Design) -> None:
+    if design.status not in service.EDITABLE:
+        raise APIError(
+            409,
+            "DESIGN_SUBMITTED",
+            f"This design is {design.status}: it waits for the Project Manager and cannot change",
+            reason="BR-ED-11",
+        )
+
+
+def _ensure_fresh(design: Design, base_seq: int) -> None:
+    if base_seq != design.last_seq:
+        raise APIError(
+            409,
+            "DESIGN_CHANGED",
+            "Someone changed this design since you loaded it: reload it and apply your change "
+            "again",
+            reason="EX-ED-21",
+        )
+
+
+def _refused(error: DesignError) -> APIError:
+    return APIError(409, "DESIGN_REFUSED", error.message, reason=error.code)
+
+
+# --- views ---------------------------------------------------------------------------------------
+
+
+def _steps(design: Design, protocol: Protocol | None, problems, running: bool) -> list[dict]:
+    """Where the design stands at each step, for the screen's step list: done, open (with the
+    codes that hold it), running, or waiting for an earlier step. Nine steps under ed-1.2 and
+    later (ed-methods.html), seven under ed-1.1."""
+    from logos_design.explain import NINE_STEPS, SEVEN_STEPS, nine, step_of
+
+    nine_steps = nine(load(protocol.standard) if protocol is not None else load())
+    held: dict[str, list[str]] = {}
+    for p in problems:
+        if p.blocking:
+            held.setdefault(step_of(p.field, nine_steps=nine_steps), []).append(p.code)
+    first, dry_step, last = ("S1", "S8", "S9") if nine_steps else ("B1", "B5", "B6")
+    out = []
+    for step in NINE_STEPS if nine_steps else SEVEN_STEPS:
+        if step == "B0":
+            state = "done"
+        elif protocol is None:
+            state = "open" if step == first else "waiting"
+        elif step == dry_step:
+            dry = protocol.dry_run
+            state = (
+                "running"
+                if running
+                else ("done" if dry is not None and dry.status == "passed" else "open")
+            )
+            if protocol.question_type == "explore":
+                state = "done"
+        elif step == last:
+            state = "done" if design.status in ("proposed", "approved", "committed") else "open"
+        elif (
+            step == "S6"
+            and protocol.diagnosis is not None
+            and protocol.diagnosis.method == ("pending")
+        ):
+            state = "running" if running else "waiting"
+        else:
+            state = "open" if step in held else "done"
+        out.append({"step": step, "state": state, "held_by": sorted(set(held.get(step, [])))})
+    return out
+
+
+async def _view(
+    db: AsyncSession, workspace: Workspace, design: Design, user_id: UUID | None, membership=None
+) -> dict[str, Any]:
+    held = await service.sealed_held_by_other(db, workspace.project_id, design)
+    try:
+        made = service.filled(design, held_by=held)
+    except DesignError as error:
+        raise _refused(error) from error
+    protocol = None if made is None else made.protocol
+    problems = [] if made is None else made.problems
+    blockers = [] if made is None else submit_problems(made.protocol, made.problems)
+    locked = await service.locked_protocol(db, workspace.project_id, design)
+    if locked is not None:  # a locked design shows the Protocol it was locked with
+        protocol, problems, blockers = locked, [], []
+    current = await objects.lookup(db, workspace.project_id, design.question.object_id)
+    stale_question = (
+        not design.question.external
+        and current is not None
+        and current.get("version", design.question.version) > design.question.version
+    )
+    limits = list(protocol.limits) if protocol else []
+    spent = facts.sealed_spent(design.data)
+    if design.data.sealed is not None and spent is None:
+        limits.append(facts.SPENT_UNKNOWN)
+    running = run.running(design)
+    return {
+        "id": design.object_id,
+        "title": design.title,
+        "status": design.status,
+        "versions": design.versions,
+        "created_by": design.created_by,
+        "question": design.question.model_dump(mode="json"),
+        "data": {
+            "workspace_id": design.data_workspace_id,
+            "clean_version_id": design.data.clean_version_id,
+            "rows": design.data.rows,
+            "outcome": design.data.outcome,
+            "outcome_kind": design.data.outcome_kind,
+            "readiness": design.data.readiness,
+            "sealed_rows": None if design.data.sealed is None else design.data.sealed.rows,
+            "constraints": [c.model_dump(mode="json") for c in design.data.constraints],
+            "columns": [c.model_dump(mode="json") for c in design.data.columns],
+        },
+        "decisions": None if design.decisions is None else design.decisions.model_dump(mode="json"),
+        "deviations": [d.model_dump(mode="json") for d in design.deviations],
+        "statement": design.statement,
+        "base_seq": design.last_seq,
+        "protocol": None if protocol is None else protocol.model_dump(mode="json"),
+        "problems": [p.model_dump() for p in problems],
+        "submit_blockers": [p.model_dump() for p in blockers],
+        "limits": list(dict.fromkeys(limits)),
+        "stale": {"question": stale_question, "data": await facts.data_stale(db, design)},
+        "sealed_held_by": held,
+        "run_function": {
+            "by": design.run_by if design.run_source else "platform",
+            "sha256": None if protocol is None else protocol.run_function_sha256,
+        },
+        "dry_run": {
+            "running": running,
+            "attempts": 0 if protocol is None else len(run.failures(design, protocol)),
+            "budget": 1 + int(load().budgets["dry_run_fixes"]),
+        },
+        "critique": {
+            "runs": design.critic_runs,
+            "budget": int(load().budgets["critique_runs"]),
+        },
+        "suggestions": await toolkit.suggestions_of(db, workspace.id, design.object_id),
+        "reviews": design.reviews,
+        "drafts": design.drafts,
+        "family": await _family_light(db, workspace, design),
+        # what the agents' reviews and the critic's checks were made on: they hold for this hash
+        "plan_hash": None if protocol is None else dry_check.content_hash(protocol),
+        "fix_checks": _fix_checks(design, protocol),
+        "steps": _steps(design, protocol, problems, running),
+    }
+
+
+def _fix_checks(design: Design, protocol: Protocol | None) -> dict[str, Any]:
+    """The critic's verdict on each item marked fixed, when it read this version of the plan."""
+    if protocol is None or not design.verified:
+        return {}
+    now = dry_check.content_hash(protocol)
+    return (
+        dict(design.verified.get("checks", {})) if design.verified.get("plan_hash") == now else {}
+    )
+
+
+async def _family_light(db: AsyncSession, workspace: Workspace, design: Design):
+    """The designs made from the same input document, to move between them: none when the design
+    came alone."""
+    key = design.family_key
+    if key is None:
+        return None
+    members = service.family_of(await service.designs_of(db, workspace.id), key)
+    made = {(d.question.hypothesis or {}).get("id"): d for d in members}
+    return {
+        "key": key,
+        "members": [
+            {
+                "hypothesis": m.id,
+                "statement": m.statement,
+                "primary": m.primary,
+                "design_id": made[m.id].object_id if m.id in made else None,
+                "status": made[m.id].status if m.id in made else None,
+            }
+            for m in design.question.family.members  # type: ignore[union-attr]
+        ],
+    }
+
+
+# --- routes --------------------------------------------------------------------------------------
+
+
+@router.get("/standard", response_model=ApiResponse[dict[str, Any]])
+async def read_standard(
+    project_id: UUID,
+    workspace_id: UUID,
+    principal: Principal = Depends(require_active_principal),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[dict[str, Any]]:
+    """The ED standard the designs are filled by: metrics, models, arms, schemes and tests with
+    their texts, sensitivity analyses and budgets."""
+    await _workspace(db, principal, project_id, workspace_id)
+    await db.commit()
+    standard = load()
+    return ok({"id": standard.id, **standard.data})
+
+
+@router.post("/designs", status_code=201, response_model=ApiResponse[dict[str, Any]])
+async def create_design(
+    project_id: UUID,
+    workspace_id: UUID,
+    body: DesignCreate,
+    request: Request,
+    principal: Principal = Depends(require_active_csrf),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[dict[str, Any]]:
+    """A new design (B0): pin the question (approved or committed, or typed in by hand as an
+    external source) and the data Workspace's handoff (published). Version 1 is the draft."""
+    if (body.question is None) == (body.external is None):
+        raise APIError(
+            422, "QUESTION_REQUIRED", "Give either a question object or one typed in by hand"
+        )
+    workspace, _ = await _workspace(db, principal, project_id, workspace_id, write=True)
+    data = await facts.data_facts(
+        request.app.state, db, project_id, body.data_workspace_id, principal.user.id
+    )
+    async with study_writes(request.app.state, workspace.id) as writes:
+        if body.external is not None:
+            pinned = await objects.pin_input(
+                writes,
+                workspace,
+                actor_user_id=principal.user.id,
+                external={
+                    "title": body.external.text[:80],
+                    "source": "typed by hand",
+                    **body.external.model_dump(),
+                },
+            )
+            question = await facts.question_facts(
+                writes, project_id, pinned.object_id, pinned.version
+            )
+        else:
+            assert body.question is not None
+            question = await facts.question_facts(
+                writes, project_id, body.question.object_id, body.question.version
+            )
+        try:
+            check_pinnable(question, data)
+        except DesignError as error:
+            raise _refused(error) from error
+        if body.question is not None:
+            active = await objects.active_inputs(writes, workspace.id)
+            if not any(
+                i.object_id == question.object_id and i.version == question.version for i in active
+            ):
+                await objects.pin_input(
+                    writes,
+                    workspace,
+                    actor_user_id=principal.user.id,
+                    object_id=question.object_id,
+                    version=question.version,
+                )
+        made = await objects.create_object(
+            writes,
+            workspace,
+            object_kind=KIND,
+            data={
+                "title": body.title,
+                "created_by": str(principal.user.id),
+                "question": question.model_dump(mode="json"),
+                "data": data.model_dump(mode="json"),
+                "data_workspace_id": str(body.data_workspace_id),
+            },
+            status="draft",
+            actor_kind="user",
+            actor_user_id=principal.user.id,
+            based_on=[objects.ref("question", question.object_id, question.version)],
+            summary=f"Bản thiết kế mới: {body.title}.",
+        )
+        design = await _design(writes, workspace, made.object_id)
+        view = await _view(writes, workspace, design, principal.user.id)
+    return ok(view)
+
+
+@router.get("/sessions/waiting", response_model=ApiResponse[list[dict[str, Any]]])
+async def waiting_sessions(
+    project_id: UUID,
+    workspace_id: UUID,
+    principal: Principal = Depends(require_active_principal),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[list[dict[str, Any]]]:
+    """The sessions of this design Workspace whose turn waits for the researcher's approval, by
+    turn: the screen finds the session of an approval it shows, after a reload too."""
+    from sqlalchemy import select
+
+    from management.workspace.models import AgentSession
+
+    workspace, _ = await _workspace(db, principal, project_id, workspace_id)
+    rows = await db.scalars(
+        select(AgentSession).where(
+            AgentSession.workspace_id == workspace.id,
+            AgentSession.status == "waiting_approval",
+        )
+    )
+    found = [{"id": str(r.id), "turn_id": r.turn_id} for r in rows]
+    await db.commit()
+    return ok(found)
+
+
+@router.post(
+    "/designs/{design_id}/ask", status_code=202, response_model=ApiResponse[dict[str, Any]]
+)
+async def ask_assistant(
+    project_id: UUID,
+    workspace_id: UUID,
+    design_id: str,
+    body: assistant.Ask,
+    request: Request,
+    principal: Principal = Depends(require_active_csrf),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[dict[str, Any]]:
+    """A question to the researcher's assistant about this design, with what they have on
+    screen: the conversation goes on in their own session (its memory kept), the answer comes on
+    the Workspace's stream."""
+    workspace, _ = await _workspace(db, principal, project_id, workspace_id, write=True)
+    await db.commit()
+    async with study_reads(request.app.state, workspace.id) as reads:
+        design = await _design(reads, workspace, design_id)
+        view = await _view(reads, workspace, design, principal.user.id)
+    session = await assistant.session_for(request.app.state, workspace, principal.user.id)
+    text = assistant.prefix(design) + body.text.strip() + assistant.screen_block(view, body.screen)
+    turn_id = await assistant.start(
+        request.app.state, workspace, session, principal.user.id, text, body.text
+    )
+    return ok({"turn_id": turn_id, "session_id": str(session.id)})
+
+
+@router.get("/input-standard", response_model=ApiResponse[dict[str, Any]])
+async def read_input_standard(
+    project_id: UUID,
+    workspace_id: UUID,
+    principal: Principal = Depends(require_active_principal),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[dict[str, Any]]:
+    """The Design Input Standard as JSON Schema: what the stages before the design hand it."""
+    await _workspace(db, principal, project_id, workspace_id)
+    await db.commit()
+    return ok({"id": inputs.SCHEMA, "schema": inputs.schema()})
+
+
+@router.post("/designs/from-input", status_code=201, response_model=ApiResponse[dict[str, Any]])
+async def create_design_from_input(
+    project_id: UUID,
+    workspace_id: UUID,
+    body: DesignFromInput,
+    request: Request,
+    principal: Principal = Depends(require_active_csrf),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[dict[str, Any]]:
+    """A new design from a document of the Design Input Standard: the data version it names is
+    pinned from its data Workspace (and must be the one the document describes), the hypothesis
+    becomes the design's question, the researcher's own words its first decisions, and the
+    hypothesis stage's suggestions proposals. A required field missing refuses it, each by name."""
+    try:
+        doc = inputs.DesignInput.model_validate(body.input)
+    except ValidationError as error:
+        first = error.errors()[0]
+        where = ".".join(str(x) for x in first["loc"])
+        raise APIError(
+            422, "INPUT_INVALID", f"{where}: {first['msg']}", reason="EX-ED-31"
+        ) from error
+    hypothesis = doc.hypothesis(body.hypothesis_id)
+    if hypothesis is None:
+        raise APIError(
+            422, "INPUT_INVALID", f"No hypothesis {body.hypothesis_id!r} in the input",
+            reason="EX-ED-31",
+        )  # fmt: skip
+    missing = inputs.required_gaps(doc, body.hypothesis_id)
+    if missing:
+        return error_response(
+            409,
+            "INPUT_INCOMPLETE",
+            "The input lacks what the design needs: " + "; ".join(g.message for g in missing),
+            getattr(request.state, "request_id", None),
+            details=[{"field": g.field, "message": g.message} for g in missing],
+            reason="EX-ED-31",
+        )
+    workspace, _ = await _workspace(db, principal, project_id, workspace_id, write=True)
+    data = await _input_data(request, db, project_id, principal, doc)
+    object_id = await _create_from_input(
+        request, workspace, principal, doc, body.hypothesis_id, body.title, data
+    )
+    async with study_writes(request.app.state, workspace.id) as writes:
+        design = await _design(writes, workspace, object_id)
+        return ok(await _view(writes, workspace, design, principal.user.id))
+
+
+class FamilyFromInput(BaseModel):
+    #: The title of each design: the hypothesis's id is put before it.
+    title: str = Field(min_length=1, max_length=100)
+    #: The hypotheses to design; every one of the document when empty.
+    hypothesis_ids: list[str] = Field(default_factory=list, max_length=20)
+    input: dict[str, Any]
+
+
+@router.post(
+    "/designs/from-input/family", status_code=201, response_model=ApiResponse[dict[str, Any]]
+)
+async def create_family_from_input(
+    project_id: UUID,
+    workspace_id: UUID,
+    body: FamilyFromInput,
+    request: Request,
+    principal: Principal = Depends(require_active_csrf),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[dict[str, Any]]:
+    """A design for each hypothesis of a document of the Design Input Standard, read together as
+    one family. A hypothesis the input cannot design yet is refused by name; the others are
+    made. Refused as a whole only when none can be made."""
+    try:
+        doc = inputs.DesignInput.model_validate(body.input)
+    except ValidationError as error:
+        first = error.errors()[0]
+        where = ".".join(str(x) for x in first["loc"])
+        raise APIError(
+            422, "INPUT_INVALID", f"{where}: {first['msg']}", reason="EX-ED-31"
+        ) from error
+    wanted = body.hypothesis_ids or [h.id for h in doc.hypotheses]
+    unknown = [h for h in wanted if doc.hypothesis(h) is None]
+    if unknown:
+        raise APIError(
+            422, "INPUT_INVALID", f"No hypothesis {unknown[0]!r} in the input", reason="EX-ED-31"
+        )
+    workspace, _ = await _workspace(db, principal, project_id, workspace_id, write=True)
+    async with study_reads(request.app.state, workspace.id) as reads:
+        known = {
+            (d.question.hypothesis or {}).get("id")
+            for d in await service.designs_of(reads, workspace.id)
+            if d.family_key == inputs.family_key(doc)
+        }
+    refused: list[dict[str, Any]] = []
+    ready: list[str] = []
+    for hid in wanted:
+        if hid in known:
+            refused.append({"hypothesis": hid, "message": "A design of this hypothesis exists."})
+            continue
+        missing = inputs.required_gaps(doc, hid)
+        if missing:
+            refused.append({"hypothesis": hid, "message": "; ".join(g.message for g in missing)})
+            continue
+        ready.append(hid)
+    if not ready:
+        return error_response(
+            409,
+            "INPUT_INCOMPLETE",
+            "No hypothesis of the input can be designed: "
+            + "; ".join(f"{r['hypothesis']}: {r['message']}" for r in refused),
+            getattr(request.state, "request_id", None),
+            details=[{"field": r["hypothesis"], "message": r["message"]} for r in refused],
+            reason="EX-ED-31",
+        )
+    data = await _input_data(request, db, project_id, principal, doc)
+    made = []
+    for hid in ready:
+        object_id = await _create_from_input(
+            request, workspace, principal, doc, hid, f"{hid}: {body.title}"[:120], data
+        )
+        made.append({"hypothesis": hid, "id": object_id})
+    return ok({"family": inputs.family_key(doc), "created": made, "refused": refused})
+
+
+async def _input_data(request: Request, db: AsyncSession, project_id: UUID, principal, doc):
+    """The data facts of the version a document describes, tightened by its dictionary: refused
+    when the data Workspace publishes another version."""
+    try:
+        data_workspace = UUID(doc.data.workspace_id)
+    except ValueError as error:
+        raise APIError(422, "INPUT_INVALID", "data.workspace_id is not an id") from error
+    data = await facts.data_facts(
+        request.app.state, db, project_id, data_workspace, principal.user.id
+    )
+    if (data.clean_version_id, data.clean_sha256) != (
+        doc.data.clean_version_id,
+        doc.data.sha256,
+    ):
+        raise APIError(
+            409,
+            "INPUT_DATA_MISMATCH",
+            "The input describes another data version than the one the data Workspace "
+            f"publishes ({data.clean_version_id}): write the input again on the published one",
+            reason="EX-ED-31",
+        )
+    await db.commit()
+    return inputs.tightened(data, doc)
+
+
+async def _create_from_input(
+    request: Request, workspace, principal, doc, hid: str, title: str, data
+) -> str:
+    """One design from one hypothesis of a document: the hypothesis pinned as its question, the
+    researcher's own words its first decisions, the hypothesis stage's suggestions proposals."""
+    hypothesis = doc.hypothesis(hid)
+    standard = load()
+    offered = list(
+        standard.metrics(data.outcome_kind).get("offered", [])
+        + standard.metrics("compare_groups").get(data.outcome_kind, [])
+        + standard.metrics("describe").get(data.outcome_kind, [])
+    )
+    async with study_writes(request.app.state, workspace.id) as writes:
+        pinned = await objects.pin_input(
+            writes,
+            workspace,
+            actor_user_id=principal.user.id,
+            external={
+                "title": hypothesis.statement[:80],
+                "source": f"design input ({doc.produced_by})",
+                "question_type": hypothesis.question_type,
+                "text": hypothesis.statement,
+                "looked": "after" if hypothesis.origin.kind == "exploration" else "before",
+            },
+        )
+        question = inputs.question_of(doc, hid, pinned.object_id, pinned.version)
+        try:
+            check_pinnable(question, data)
+        except DesignError as error:
+            raise _refused(error) from error
+        made = await objects.create_object(
+            writes,
+            workspace,
+            object_kind=KIND,
+            data={
+                "title": title,
+                "created_by": str(principal.user.id),
+                "question": question.model_dump(mode="json"),
+                "data": data.model_dump(mode="json"),
+                "data_workspace_id": str(UUID(doc.data.workspace_id)),
+                "input": doc.model_dump(mode="json", by_alias=True),
+            },
+            status="draft",
+            actor_kind="user",
+            actor_user_id=principal.user.id,
+            based_on=[objects.ref("question", question.object_id, question.version)],
+            summary=f"Bản thiết kế mới từ đầu vào chuẩn: {title}.",
+        )
+        decisions, proposals = inputs.prefilled(doc, hid, offered)
+        # the level starts where the data allow it: confirmation only under the ceiling
+        if decisions.level == "confirmation":
+            from logos_design import fill as fill_design
+
+            try:
+                ceiling = fill_design(question, data, decisions).protocol.ceiling
+            except DesignError:
+                ceiling = None
+            if ceiling is not None and ceiling.level == "exploration":
+                decisions = decisions.model_copy(update={"level": "exploration"})
+        await append_record(
+            writes,
+            workspace.id,
+            kind="design.decided",
+            payload={
+                "summary": "Quyết định ban đầu lấy từ đầu vào chuẩn.",
+                "decisions": decisions.model_dump(mode="json"),
+                "accepted": [],
+            },
+            actor_kind="user",
+            actor_user_id=principal.user.id,
+            object_id=made.object_id,
+            object_kind=KIND,
+        )
+        for p in proposals:
+            await append_record(
+                writes,
+                workspace.id,
+                kind=toolkit.SUGGESTED,
+                payload={"summary": f"Gợi ý cho {p['field']} từ đầu vào chuẩn.", **p},
+                actor_kind="platform",
+                actor_user_id=principal.user.id,
+                actor_label=f"input:{doc.produced_by}"[:80],
+                object_id=made.object_id,
+                object_kind=KIND,
+            )
+    async with study_writes(request.app.state, workspace.id) as writes:
+        design = await _design(writes, workspace, made.object_id)
+        await aggregates.ensure(
+            request.app.state, writes, workspace, design, Actor("user", principal.user.id, None)
+        )
+    async with study_writes(request.app.state, workspace.id) as writes:
+        design = await _design(writes, workspace, made.object_id)
+        await build.record(writes, workspace, design, principal.user.id, "made")
+    # the agents read the first plan at once: the researcher meets them at work
+    if getattr(request.app.state, "design_auto_review", True):
+        try:
+            await start_review(request.app.state, workspace, design, "plan", principal.user.id)
+        except APIError:
+            pass
+    return made.object_id
+
+
+@router.get("/designs", response_model=ApiResponse[list[dict[str, Any]]])
+async def list_designs(
+    project_id: UUID,
+    workspace_id: UUID,
+    principal: Principal = Depends(require_active_principal),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[list[dict[str, Any]]]:
+    """The Design History: every design of the Workspace, grouped by question by the client, with
+    its status, versions and level; rejected ones stay (BR-ED-14)."""
+    workspace, _ = await _workspace(db, principal, project_id, workspace_id)
+    out = []
+    for design in await service.designs_of(db, workspace.id):
+        made = None
+        if design.decisions is not None:
+            try:
+                made = service.filled(design)
+            except DesignError:
+                made = None
+        locked = await service.locked_protocol(db, project_id, design)
+        if locked is not None:  # the Protocol it was locked with, not the draft filled anew
+            made = Filled(protocol=locked, problems=[])
+        out.append(
+            {
+                "id": design.object_id,
+                "title": design.title,
+                "status": design.status,
+                "version": design.latest["version"],
+                "created_by": design.created_by,
+                "question": {"key": _question_key(design), "text": design.question.text},
+                "level": None if made is None else made.protocol.level,
+                "runs": None if made is None else len(made.protocol.matrix),
+                "locked_hash": None if design.committed is None else design.committed.get("hash"),
+                "metric": None if made is None else made.protocol.analysis.primary_metric,
+                "question_type": design.question.question_type,
+                "dry_run": None
+                if made is None or made.protocol.dry_run is None
+                else made.protocol.dry_run.status,
+                "steps": [
+                    s["state"]
+                    for s in _steps(
+                        design,
+                        None if made is None else made.protocol,
+                        [] if made is None else made.problems,
+                        run.running(design),
+                    )
+                ],
+            }
+        )
+    await db.commit()
+    return ok(out)
+
+
+@router.get("/designs/{design_id}", response_model=ApiResponse[dict[str, Any]])
+async def read_design(
+    project_id: UUID,
+    workspace_id: UUID,
+    design_id: str,
+    principal: Principal = Depends(require_active_principal),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[dict[str, Any]]:
+    """One design: its inputs, decisions, the Protocol the standard fills now with every problem,
+    what blocks its submission, its versions and whether its question went stale."""
+    workspace, membership = await _workspace(db, principal, project_id, workspace_id)
+    design = await _design(db, workspace, design_id)
+    view = await _view(db, workspace, design, principal.user.id, membership)
+    await db.commit()
+    return ok(view)
+
+
+async def _record_event(
+    request: Request,
+    project_id: UUID,
+    workspace_id: UUID,
+    design_id: str,
+    principal: Principal,
+    db: AsyncSession,
+    *,
+    kind: str,
+    payload: dict[str, Any],
+    base_seq: int,
+) -> dict[str, Any]:
+    workspace, membership = await _workspace(db, principal, project_id, workspace_id, write=True)
+    await db.commit()
+    async with study_writes(request.app.state, workspace.id) as writes:
+        design = await _design(writes, workspace, design_id)
+        await _ensure_editor(writes, workspace, design, membership, principal.user.id)
+        _ensure_editable(design)
+        _ensure_fresh(design, base_seq)
+        await append_record(
+            writes,
+            workspace.id,
+            kind=kind,
+            payload=payload,
+            actor_kind="user",
+            actor_user_id=principal.user.id,
+            object_id=design_id,
+            object_kind=KIND,
+        )
+        design = await _design(writes, workspace, design_id)
+        if kind not in ("design.decided", "design.deviation"):
+            return await _view(writes, workspace, design, principal.user.id, membership)
+    # the counts step 6 reads, on the data host, after the decisions are kept; then the plan is
+    # built again part by part, for the screen to show
+    async with study_writes(request.app.state, workspace.id) as writes:
+        design = await _design(writes, workspace, design_id)
+        await aggregates.ensure(
+            request.app.state, writes, workspace, design, Actor("user", principal.user.id, None)
+        )
+    async with study_writes(request.app.state, workspace.id) as writes:
+        design = await _design(writes, workspace, design_id)
+        await build.record(writes, workspace, design, principal.user.id, kind)
+        design = await _design(writes, workspace, design_id)
+        view = await _view(writes, workspace, design, principal.user.id, membership)
+    # the agents read the plan again when it changed since their last review
+    last = design.reviews.get("plan")
+    auto = getattr(request.app.state, "design_auto_review", True)
+    if auto and design.object_id in review_jobs(request.app.state):
+        # they are reading an older plan: they read it again as soon as they finish
+        review_again(request.app.state).add(design.object_id)
+    elif auto and last is not None and last.get("plan_hash") != view.get("plan_hash"):
+        try:
+            await start_review(request.app.state, workspace, design, "plan", principal.user.id)
+            async with study_reads(request.app.state, workspace.id) as reads:
+                design = await _design(reads, workspace, design_id)
+                view = await _view(reads, workspace, design, principal.user.id, membership)
+        except APIError as error:
+            if error.code == "REVIEW_RUNNING":
+                review_again(request.app.state).add(design.object_id)
+    return view
+
+
+@router.put("/designs/{design_id}/decisions", response_model=ApiResponse[dict[str, Any]])
+async def put_decisions(
+    project_id: UUID,
+    workspace_id: UUID,
+    design_id: str,
+    body: DecisionsPut,
+    request: Request,
+    principal: Principal = Depends(require_active_csrf),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[dict[str, Any]]:
+    """The researcher's decisions (B1). They are checked as a whole: a malformed one is refused;
+    what the standard finds wrong with them comes back as problems."""
+    try:
+        decisions = Decisions.model_validate(body.decisions)
+    except ValidationError as error:
+        raise APIError(
+            422, "DECISIONS_INVALID", str(error.errors()[0]["msg"]), reason="BR-ED-03"
+        ) from error
+    return ok(
+        await _record_event(
+            request,
+            project_id,
+            workspace_id,
+            design_id,
+            principal,
+            db,
+            kind="design.decided",
+            payload={
+                "summary": "Quyết định của người nghiên cứu.",
+                "decisions": decisions.model_dump(mode="json"),
+                "accepted": [f for f in body.accepted if f in toolkit.SUGGESTIBLE],
+            },
+            base_seq=body.base_seq,
+        )
+    )
+
+
+@router.put("/designs/{design_id}/deviations", response_model=ApiResponse[dict[str, Any]])
+async def put_deviations(
+    project_id: UUID,
+    workspace_id: UUID,
+    design_id: str,
+    body: DeviationsPut,
+    request: Request,
+    principal: Principal = Depends(require_active_csrf),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[dict[str, Any]]:
+    """The deviations from the standard, each with its reason (BR-ED-10); one the standard does
+    not allow comes back as a problem (EX-ED-19)."""
+    try:
+        deviations = [Deviation.model_validate(d) for d in body.deviations]
+    except ValidationError as error:
+        raise APIError(
+            422, "DEVIATION_INVALID", str(error.errors()[0]["msg"]), reason="BR-ED-10"
+        ) from error
+    return ok(
+        await _record_event(
+            request,
+            project_id,
+            workspace_id,
+            design_id,
+            principal,
+            db,
+            kind="design.deviation",
+            payload={
+                "summary": "Lệch chuẩn có lý do.",
+                "deviations": [d.model_dump(mode="json") for d in deviations],
+            },
+            base_seq=body.base_seq,
+        )
+    )
+
+
+@router.put("/designs/{design_id}/statement", response_model=ApiResponse[dict[str, Any]])
+async def put_statement(
+    project_id: UUID,
+    workspace_id: UUID,
+    design_id: str,
+    body: StatementPut,
+    request: Request,
+    principal: Principal = Depends(require_active_csrf),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[dict[str, Any]]:
+    """The researcher's statement in their own words (B6)."""
+    return ok(
+        await _record_event(
+            request,
+            project_id,
+            workspace_id,
+            design_id,
+            principal,
+            db,
+            kind="design.statement",
+            payload={"summary": "Câu tự giải thích.", "statement": body.statement},
+            base_seq=body.base_seq,
+        )
+    )
+
+
+@router.post("/designs/{design_id}/refresh", response_model=ApiResponse[dict[str, Any]])
+async def refresh_data(
+    project_id: UUID,
+    workspace_id: UUID,
+    design_id: str,
+    request: Request,
+    principal: Principal = Depends(require_active_csrf),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[dict[str, Any]]:
+    """Read the data Workspace's handoff again (EX-ED-18). A new clean version is recorded and
+    the design is filled on it; the same one changes nothing."""
+    workspace, membership = await _workspace(db, principal, project_id, workspace_id, write=True)
+    design = await _design(db, workspace, design_id)
+    data = await facts.data_facts(
+        request.app.state, db, project_id, UUID(design.data_workspace_id), principal.user.id
+    )
+    async with study_writes(request.app.state, workspace.id) as writes:
+        design = await _design(writes, workspace, design_id)
+        await _ensure_editor(writes, workspace, design, membership, principal.user.id)
+        _ensure_editable(design)
+        if data.model_dump(mode="json") != design.data.model_dump(mode="json"):
+            await append_record(
+                writes,
+                workspace.id,
+                kind="design.refreshed",
+                payload={
+                    "summary": "Đầu vào dữ liệu đã đổi: thiết kế được điền lại trên bản mới.",
+                    "data": data.model_dump(mode="json"),
+                    "from_clean_version": design.data.clean_version_id,
+                },
+                actor_kind="user",
+                actor_user_id=principal.user.id,
+                object_id=design_id,
+                object_kind=KIND,
+            )
+            design = await _design(writes, workspace, design_id)
+        return ok(await _view(writes, workspace, design, principal.user.id, membership))
+
+
+@router.post("/designs/{design_id}/submit", response_model=ApiResponse[dict[str, Any]])
+async def submit_design(
+    project_id: UUID,
+    workspace_id: UUID,
+    design_id: str,
+    request: Request,
+    principal: Principal = Depends(require_active_csrf),
+    db: AsyncSession = Depends(get_db, scope="function"),
+):
+    """Submit the draft to the Project Manager (BR-ED-11): a new ``proposed`` version holding the
+    whole Protocol. Refused with every blocking problem listed when anything blocks it."""
+    workspace, membership = await _workspace(db, principal, project_id, workspace_id, write=True)
+    await db.commit()
+    async with study_writes(request.app.state, workspace.id) as writes:
+        design = await _design(writes, workspace, design_id)
+        await _ensure_editor(writes, workspace, design, membership, principal.user.id)
+        _ensure_editable(design)
+        held = await service.sealed_held_by_other(writes, project_id, design)
+        try:
+            made = service.filled(design, held_by=held)
+        except DesignError as error:
+            raise _refused(error) from error
+        if made is None:
+            return error_response(
+                409,
+                "DESIGN_BLOCKED",
+                "Make the decisions of the design first",
+                getattr(request.state, "request_id", None),
+                details=[{"field": "BR-ED-03", "message": "No decision is recorded yet."}],
+                reason="BR-ED-11",
+            )
+        stops = submit_problems(made.protocol, made.problems)
+        if stops:
+            return error_response(
+                409,
+                "DESIGN_BLOCKED",
+                "This design cannot be submitted yet: "
+                + ", ".join(dict.fromkeys(p.code for p in stops)),
+                getattr(request.state, "request_id", None),
+                details=[{"field": p.code, "message": p.message} for p in stops],
+                reason="BR-ED-11",
+            )
+        after_lock = design.committed is not None
+        await objects.create_object(
+            writes,
+            workspace,
+            object_kind=KIND,
+            object_id=design_id,
+            data={
+                "protocol": made.protocol.model_dump(mode="json"),
+                "warnings": [p.model_dump() for p in made.problems if not p.blocking],
+                "after_lock": after_lock,
+            },
+            status="proposed",
+            actor_kind="user",
+            actor_user_id=principal.user.id,
+            based_on=[objects.ref("question", design.question.object_id, design.question.version)],
+            labels=["sai_lech_thiet_ke"] if after_lock else [],
+            summary=f"Gửi duyệt bản thiết kế: {design.title}.",
+        )
+        design = await _design(writes, workspace, design_id)
+        return ok(await _view(writes, workspace, design, principal.user.id, membership))
+
+
+@router.post("/designs/{design_id}/approve", response_model=ApiResponse[dict[str, Any]])
+async def approve_design(
+    project_id: UUID,
+    workspace_id: UUID,
+    design_id: str,
+    request: Request,
+    principal: Principal = Depends(require_active_csrf),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[dict[str, Any]]:
+    """The Project Manager approves the submitted version; it is locked at once as a new
+    ``committed`` version with the hash of its Protocol (BR-ED-12). A confirmation on sealed
+    rows another locked design holds is refused (EX-ED-17)."""
+    workspace, membership = await _workspace(db, principal, project_id, workspace_id, manage=True)
+    await db.commit()
+    async with study_writes(request.app.state, workspace.id) as writes:
+        design = await _design(writes, workspace, design_id)
+        if design.status != "proposed":
+            raise APIError(
+                409,
+                "NOT_SUBMITTED",
+                f"This design is {design.status}, not submitted",
+                reason="BR-ED-11",
+            )
+        version = design.latest["version"]
+        # the designer does not approve their own plan when another Project Manager can (four
+        # eyes); in a project with no other, the lock says it was approved by its designer
+        me = str(principal.user.id)
+        own = me in (design.created_by, design.latest.get("by"))
+        self_approved = False
+        if own:
+            from sqlalchemy import func, select
+
+            from management.projects.models import ProjectMembership
+
+            others = await db.scalar(
+                select(func.count())
+                .select_from(ProjectMembership)
+                .where(
+                    ProjectMembership.project_id == project_id,
+                    ProjectMembership.role_code == ProjectRole.MANAGER,
+                    ProjectMembership.status == "active",
+                    ProjectMembership.user_id != principal.user.id,
+                )
+            )
+            if others:
+                raise APIError(
+                    403,
+                    "SELF_APPROVAL",
+                    "You designed or submitted this plan: another Project Manager approves it.",
+                    reason="BR-ED-12",
+                )
+            self_approved = True
+        row = await objects.creation(writes, project_id, design_id, version)
+        assert row is not None
+        protocol = Protocol.model_validate(row.payload["data"]["protocol"])
+        held = await service.sealed_held_by_other(writes, project_id, design)
+        if held is not None and protocol.level == "confirmation" and protocol.validation.sealed:
+            raise APIError(
+                409,
+                "SEALED_HELD",
+                "Another locked design already holds these sealed rows for its confirmation: "
+                "return this one, or lock it as an exploration",
+                reason="EX-ED-17",
+            )
+        await objects.transition(
+            writes,
+            project_id,
+            design_id,
+            version,
+            "approved",
+            actor_kind="user",
+            actor_user_id=principal.user.id,
+        )
+        await objects.create_object(
+            writes,
+            workspace,
+            object_kind=KIND,
+            object_id=design_id,
+            data={
+                "protocol": protocol.model_dump(mode="json"),
+                "lock_hash": lock_hash(protocol),
+                "approved_version": version,
+                **({"self_approved": True} if self_approved else {}),
+            },
+            status="committed",
+            actor_kind="user",
+            actor_user_id=principal.user.id,
+            based_on=[objects.ref(KIND, design_id, version)],
+            labels=list(row.labels or []),
+            summary=f"Khóa bản thiết kế {design.title} (phiên bản {version} đã duyệt).",
+        )
+        design = await _design(writes, workspace, design_id)
+        return ok(await _view(writes, workspace, design, principal.user.id, membership))
+
+
+@router.post("/designs/{design_id}/return", response_model=ApiResponse[dict[str, Any]])
+async def return_design(
+    project_id: UUID,
+    workspace_id: UUID,
+    design_id: str,
+    body: ReturnBody,
+    request: Request,
+    principal: Principal = Depends(require_active_csrf),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[dict[str, Any]]:
+    """The Project Manager returns the submitted version with a reason (EX-ED-16); the designer
+    goes on from the draft and submits again."""
+    workspace, membership = await _workspace(db, principal, project_id, workspace_id, manage=True)
+    await db.commit()
+    async with study_writes(request.app.state, workspace.id) as writes:
+        design = await _design(writes, workspace, design_id)
+        if design.status != "proposed":
+            raise APIError(
+                409,
+                "NOT_SUBMITTED",
+                f"This design is {design.status}, not submitted",
+                reason="EX-ED-16",
+            )
+        await objects.transition(
+            writes,
+            project_id,
+            design_id,
+            design.latest["version"],
+            "rejected",
+            actor_kind="user",
+            actor_user_id=principal.user.id,
+            payload={"reason": body.reason},
+        )
+        design = await _design(writes, workspace, design_id)
+        return ok(await _view(writes, workspace, design, principal.user.id, membership))
+
+
+@router.get("/designs/{a}/compare/{b}", response_model=ApiResponse[dict[str, Any]])
+async def compare_designs(
+    project_id: UUID,
+    workspace_id: UUID,
+    a: str,
+    b: str,
+    principal: Principal = Depends(require_active_principal),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[dict[str, Any]]:
+    """The fields two designs differ in, the researcher's decisions first (ED spec, section 14)."""
+    workspace, _ = await _workspace(db, principal, project_id, workspace_id)
+    protocols = []
+    for design_id in (a, b):
+        design = await _design(db, workspace, design_id)
+        try:
+            made = service.filled(design)
+        except DesignError as error:
+            raise _refused(error) from error
+        if made is None:
+            raise APIError(409, "NO_DECISIONS", f"Design {design.title} has no decision yet")
+        protocols.append(made.protocol)
+    await db.commit()
+    return ok({"a": a, "b": b, "differences": differences(protocols[0], protocols[1])})
+
+
+@router.post("/assignments", status_code=201, response_model=ApiResponse[dict[str, Any]])
+async def assign_question(
+    project_id: UUID,
+    workspace_id: UUID,
+    body: AssignBody,
+    request: Request,
+    principal: Principal = Depends(require_active_csrf),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[dict[str, Any]]:
+    """The Project Manager assigns a question to a member to design (EX-ED-22: a new
+    assignment replaces the last one)."""
+    workspace, _ = await _workspace(db, principal, project_id, workspace_id, manage=True)
+    await db.commit()
+    async with study_writes(request.app.state, workspace.id) as writes:
+        row = await append_record(
+            writes,
+            workspace.id,
+            kind=service.ASSIGNED,
+            payload={
+                "summary": "Giao câu hỏi để thiết kế.",
+                "question_key": body.question_key,
+                "assignee_user_id": str(body.assignee_user_id),
+                "due": None if body.due is None else body.due.isoformat(),
+                "by": str(principal.user.id),
+            },
+            actor_kind="user",
+            actor_user_id=principal.user.id,
+        )
+        return ok({**row.payload, "seq": row.seq})
+
+
+@router.get("/assignments", response_model=ApiResponse[list[dict[str, Any]]])
+async def list_assignments(
+    project_id: UUID,
+    workspace_id: UUID,
+    principal: Principal = Depends(require_active_principal),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[list[dict[str, Any]]]:
+    workspace, _ = await _workspace(db, principal, project_id, workspace_id)
+    found = await service.assignments_of(db, workspace.id)
+    await db.commit()
+    return ok(found)
+
+
+# --- B5: the run function and the dry run -----------------------------------------------------
+
+
+async def _filled_or_refused(writes, project_id: UUID, design: Design):
+    held = await service.sealed_held_by_other(writes, project_id, design)
+    try:
+        made = service.filled(design, held_by=held)
+    except DesignError as error:
+        raise _refused(error) from error
+    if made is None:
+        raise APIError(
+            409, "NO_DECISIONS", "Make the decisions of the design first", reason="BR-ED-03"
+        )
+    return made
+
+
+@router.get("/designs/{design_id}/run-function", response_model=ApiResponse[dict[str, Any]])
+async def read_run_function(
+    project_id: UUID,
+    workspace_id: UUID,
+    design_id: str,
+    principal: Principal = Depends(require_active_principal),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[dict[str, Any]]:
+    """The run function of the draft: the platform's, written from the Protocol, or the one the
+    researcher's agent wrote; with what its text may not do (EX-ED-24)."""
+    workspace, _ = await _workspace(db, principal, project_id, workspace_id)
+    design = await _design(db, workspace, design_id)
+    made = await _filled_or_refused(db, project_id, design)
+    text = service.run_source(design, made)
+    await db.commit()
+    return ok(
+        {
+            "source": text,
+            "by": design.run_by if design.run_source else "platform",
+            "sha256": dry_check.sha256(text),
+            "returns": made.protocol.execution.run_returns if made.protocol.execution else None,
+            "problems": [p.model_dump() for p in dry_check.static(text)],
+        }
+    )
+
+
+@router.put("/designs/{design_id}/run-function", response_model=ApiResponse[dict[str, Any]])
+async def put_run_function(
+    project_id: UUID,
+    workspace_id: UUID,
+    design_id: str,
+    body: RunFunctionPut,
+    request: Request,
+    principal: Principal = Depends(require_active_csrf),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[dict[str, Any]]:
+    """Replace the run function (or go back to the platform's with no source). A text that reads
+    files or the process, scores by itself or has no ``build`` is refused (EX-ED-24)."""
+    if body.source is not None:
+        found = dry_check.static(body.source)
+        if found:
+            return error_response(
+                422,
+                "RUN_FUNCTION_REFUSED",
+                "The run function may only build the models: " + found[0].message,
+                getattr(request.state, "request_id", None),
+                details=[{"field": p.field, "message": p.message} for p in found],
+                reason="EX-ED-24",
+            )
+    return ok(
+        await _record_event(
+            request,
+            project_id,
+            workspace_id,
+            design_id,
+            principal,
+            db,
+            kind="design.run_function",
+            payload={
+                "summary": "Hàm chạy mới." if body.source else "Dùng lại hàm chạy của platform.",
+                "source": body.source or "",
+                "by": "user" if body.source else "platform",
+            },
+            base_seq=body.base_seq,
+        )
+    )
+
+
+@router.post(
+    "/designs/{design_id}/dry-run", status_code=202, response_model=ApiResponse[dict[str, Any]]
+)
+async def start_dry_run(
+    project_id: UUID,
+    workspace_id: UUID,
+    design_id: str,
+    request: Request,
+    principal: Principal = Depends(require_active_csrf),
+    db: AsyncSession = Depends(get_db, scope="function"),
+):
+    """Step B5 as a job: the run function on one split of the development rows with the outcome
+    shuffled, in the sandbox; the result is written as ``design.dry_run``. Refused while the
+    decisions block, while one runs, after a pass on the same plan, and past the budget of fixes
+    (EX-ED-12)."""
+    workspace, membership = await _workspace(db, principal, project_id, workspace_id, write=True)
+    await db.commit()
+    async with study_writes(request.app.state, workspace.id) as writes:
+        design = await _design(writes, workspace, design_id)
+        await _ensure_editor(writes, workspace, design, membership, principal.user.id)
+        _ensure_editable(design)
+        made = await _filled_or_refused(writes, project_id, design)
+        try:
+            started = await run.begin(
+                request.app.state,
+                writes,
+                workspace,
+                design,
+                made,
+                Actor("user", principal.user.id, None),
+            )
+        except run.Blocked as blocked:
+            first = blocked.problems[0]
+            return error_response(
+                409,
+                "DESIGN_BLOCKED",
+                "Fix the design before the dry run: " + first.message,
+                getattr(request.state, "request_id", None),
+                details=[{"field": p.code, "message": p.message} for p in blocked.problems],
+                reason=first.code,
+            )
+        return ok(started)
+
+
+@router.get("/designs/{design_id}/dry-runs", response_model=ApiResponse[list[dict[str, Any]]])
+async def list_dry_runs(
+    project_id: UUID,
+    workspace_id: UUID,
+    design_id: str,
+    principal: Principal = Depends(require_active_principal),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[list[dict[str, Any]]]:
+    """Every dry run of the design, the latest last; each names the plan it ran on."""
+    workspace, _ = await _workspace(db, principal, project_id, workspace_id)
+    design = await _design(db, workspace, design_id)
+    await db.commit()
+    return ok(design.dry_runs)
+
+
+# --- B6: the critique ----------------------------------------------------------------------------
+
+
+@router.post("/designs/{design_id}/critique", response_model=ApiResponse[dict[str, Any]])
+async def run_critique(
+    project_id: UUID,
+    workspace_id: UUID,
+    design_id: str,
+    request: Request,
+    principal: Principal = Depends(require_active_csrf),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[dict[str, Any]]:
+    """The independent critique (B6): a model of another family reads the Protocol alone (not the
+    assistant's reasoning) and notes what it finds; once per version to submit (BR-ED-19). With
+    no independent model it records "not reviewed independently" (EX-ED-15)."""
+    workspace, membership = await _workspace(db, principal, project_id, workspace_id, write=True)
+    await db.commit()
+    async with study_reads(request.app.state, workspace.id) as reads:
+        design = await _design(reads, workspace, design_id)
+        await _ensure_editor(reads, workspace, design, membership, principal.user.id)
+        _ensure_editable(design)
+        made = await _filled_or_refused(reads, project_id, design)
+    budget = int(load(made.protocol.standard).budgets["critique_runs"])
+    if design.critic_runs >= budget:
+        raise APIError(
+            409,
+            "CRITIQUE_BUDGET",
+            "The critique already ran on this version: answer its items, then submit",
+            reason="BR-ED-19",
+        )
+    plan_hash = dry_check.content_hash(made.protocol)
+    found = await critic.run_critic(
+        request.app.state, workspace, design_id, made.protocol, principal.user.id
+    )
+    async with study_writes(request.app.state, workspace.id) as writes:
+        await append_record(
+            writes,
+            workspace.id,
+            kind=service.CRITIQUE,
+            payload={"summary": "Phản biện độc lập.", "plan_hash": plan_hash, **found},
+            actor_kind="agent" if found["independent"] else "user",
+            actor_user_id=principal.user.id,
+            actor_label=f"critic:{found['model']}" if found.get("model") else None,
+            object_id=design_id,
+            object_kind=KIND,
+        )
+        design = await _design(writes, workspace, design_id)
+        return ok(await _view(writes, workspace, design, principal.user.id, membership))
+
+
+@router.post("/designs/{design_id}/steps/{step}/review", response_model=ApiResponse[dict[str, Any]])
+async def review_step(
+    project_id: UUID,
+    workspace_id: UUID,
+    design_id: str,
+    step: str,
+    request: Request,
+    principal: Principal = Depends(require_active_csrf),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[dict[str, Any]]:
+    """The step's agents (ed-flow.html): the methodologist proposes, the skeptic challenges, code
+    checks each proposal; each proposal waits for the researcher. Changes no decision. They work
+    in the background: ``design.review_started`` now, their calls as they make them, and
+    ``design.step_review`` when they are done, on the Workspace's stream."""
+    workspace, membership = await _workspace(db, principal, project_id, workspace_id, write=True)
+    design = await _design(db, workspace, design_id)
+    await _ensure_editor(db, workspace, design, membership, principal.user.id)
+    _ensure_editable(design)
+    await db.commit()
+    await start_review(request.app.state, workspace, design, step, principal.user.id)
+    async with study_reads(request.app.state, workspace.id) as reads:
+        design = await _design(reads, workspace, design_id)
+        return ok(await _view(reads, workspace, design, principal.user.id, membership))
+
+
+def review_jobs(app_state) -> dict[str, Any]:
+    found = getattr(app_state, "design_reviews", None)
+    if found is None:
+        found = app_state.design_reviews = {}
+    return found
+
+
+def review_again(app_state) -> set[str]:
+    found = getattr(app_state, "design_reviews_again", None)
+    if found is None:
+        found = app_state.design_reviews_again = set()
+    return found
+
+
+async def _review_again(app_state, workspace, design_id: str, step: str, user_id: UUID) -> None:
+    """The plan changed while the agents read it: they read the plan as it is now."""
+    async with study_reads(app_state, workspace.id) as reads:
+        design = await _design(reads, workspace, design_id)
+    last = design.reviews.get(step)
+    made = service.filled(design)
+    if made is None:
+        return
+    if last is not None and last.get("plan_hash") == dry_check.content_hash(made.protocol):
+        return
+    try:
+        await start_review(app_state, workspace, design, step, user_id)
+    except APIError:
+        pass
+
+
+async def settle_reviews(app_state) -> None:
+    """Wait for every review of the agents running in this process (tests)."""
+    import asyncio
+
+    while review_jobs(app_state):
+        await asyncio.gather(*list(review_jobs(app_state).values()), return_exceptions=True)
+
+
+async def start_review(app_state, workspace, design, step: str, user_id: UUID) -> None:
+    """Start the step's agents in the background; refused while they work on this design."""
+    import asyncio
+
+    try:
+        made = service.filled(design)
+    except DesignError as error:
+        raise _refused(error) from error
+    if made is None:
+        raise APIError(409, "NO_DECISIONS", "Save the decisions of step 1 first")
+    step_agents.check_step(made.protocol, step)
+    jobs = review_jobs(app_state)
+    if design.object_id in jobs:
+        raise APIError(409, "REVIEW_RUNNING", "The agents are already reading this design")
+    async with study_writes(app_state, workspace.id) as writes:
+        await append_record(
+            writes,
+            workspace.id,
+            kind="design.review_started",
+            payload={"summary": f"Các agent bắt đầu đọc bước {step}.", "step": step},
+            actor_kind="platform",
+            actor_user_id=user_id,
+            actor_label="platform:step-review",
+            object_id=design.object_id,
+            object_kind=KIND,
+        )
+    task = asyncio.create_task(_review(app_state, workspace, design, made.protocol, step, user_id))
+    jobs[design.object_id] = task
+
+    def finished(_task) -> None:
+        jobs.pop(design.object_id, None)
+        if design.object_id in review_again(app_state):
+            review_again(app_state).discard(design.object_id)
+            key = f"{design.object_id}:again"
+            again = asyncio.create_task(
+                _review_again(app_state, workspace, design.object_id, step, user_id)
+            )
+            jobs[key] = again
+            again.add_done_callback(lambda _: jobs.pop(key, None))
+
+    task.add_done_callback(finished)
+
+
+async def _review(app_state, workspace, design, protocol, step: str, user_id: UUID) -> None:
+    design_id = design.object_id
+    try:
+        found = await step_agents.review_step(app_state, workspace, design, protocol, step, user_id)
+    except Exception as error:  # noqa: BLE001 - recorded, the screen offers it again
+        message = error.message if isinstance(error, APIError) else type(error).__name__
+        async with study_writes(app_state, workspace.id) as writes:
+            await append_record(
+                writes,
+                workspace.id,
+                kind="design.review_failed",
+                payload={"summary": "Các agent dừng giữa chừng.", "step": step, "message": message},
+                actor_kind="platform",
+                actor_user_id=user_id,
+                actor_label="platform:step-review",
+                object_id=design_id,
+                object_kind=KIND,
+            )
+        return
+    async with study_writes(app_state, workspace.id) as writes:
+        actor = f"methodologist:{found['models']['methodologist']}"
+        for p in found["proposals"]:
+            await append_record(
+                writes,
+                workspace.id,
+                kind=toolkit.SUGGESTED,
+                payload={
+                    "summary": f"Gợi ý cho {p['field']}, chờ người nghiên cứu.",
+                    "field": p["field"],
+                    "value": p["value"],
+                    "why": p["why"],
+                },
+                actor_kind="agent",
+                actor_user_id=user_id,
+                actor_label=actor,
+                object_id=design_id,
+                object_kind=KIND,
+            )
+        await append_record(
+            writes,
+            workspace.id,
+            kind=service.STEP_REVIEW,
+            payload={
+                "summary": f"Bước {step}: {len(found['proposals'])} đề xuất, "
+                f"{len(found['challenges'])} phản biện.",
+                **found,
+            },
+            actor_kind="platform",
+            actor_user_id=user_id,
+            actor_label="platform:step-review",
+            object_id=design_id,
+            object_kind=KIND,
+        )
+
+
+@router.put("/designs/{design_id}/critique/{item_id}", response_model=ApiResponse[dict[str, Any]])
+async def answer_critique(
+    project_id: UUID,
+    workspace_id: UUID,
+    design_id: str,
+    item_id: str,
+    body: AnswerPut,
+    request: Request,
+    principal: Principal = Depends(require_active_csrf),
+    db: AsyncSession = Depends(get_db, scope="function"),
+):
+    """The researcher's answer to one critique item: fixed (for an item of the critic: say what
+    changed), or accepted as a limit with a reason. A blocking item is never a limit (EX-ED-14)."""
+    workspace, _ = await _workspace(db, principal, project_id, workspace_id)
+    design = await _design(db, workspace, design_id)
+    made = await _filled_or_refused(db, project_id, design)
+    await db.commit()
+    items = {i.id: i for i in (made.protocol.critique.items if made.protocol.critique else [])}
+    item = items.get(item_id)
+    if item is None:
+        raise APIError(404, "NOT_FOUND", "No such critique item on this version")
+    found = review.answer_problems(item, body.resolution, body.reason)
+    if not found and item.source == "critic" and body.resolution == "fixed":
+        now = dry_check.content_hash(made.protocol)
+        if design.critic is not None and design.critic.get("plan_hash") == now:
+            raise APIError(
+                409,
+                "NOTHING_CHANGED",
+                "Nothing in the plan changed since the critique: change the part this item "
+                "points at, then mark it fixed.",
+                reason="BR-ED-11",
+            )
+    if found:
+        return error_response(
+            422,
+            "ANSWER_REFUSED",
+            found[0].message,
+            getattr(request.state, "request_id", None),
+            details=[{"field": p.field, "message": p.message} for p in found],
+            reason=found[0].code,
+        )
+    return ok(
+        await _record_event(
+            request,
+            project_id,
+            workspace_id,
+            design_id,
+            principal,
+            db,
+            kind="design.critique_answered",
+            payload={
+                "summary": "Trả lời một mục phản biện.",
+                "item_id": item_id,
+                "resolution": body.resolution,
+                "reason": body.reason,
+            },
+            base_seq=body.base_seq,
+        )
+    )
+
+
+@router.post("/designs/{design_id}/critique/verify", response_model=ApiResponse[dict[str, Any]])
+async def verify_critique_fixes(
+    project_id: UUID,
+    workspace_id: UUID,
+    design_id: str,
+    request: Request,
+    principal: Principal = Depends(require_active_csrf),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[dict[str, Any]]:
+    """The critic reads the plan as it is now and says, for each of its items the researcher
+    marked fixed, whether the plan addresses it; the answer holds for this plan hash only."""
+    workspace, membership = await _workspace(db, principal, project_id, workspace_id, write=True)
+    await db.commit()
+    async with study_reads(request.app.state, workspace.id) as reads:
+        design = await _design(reads, workspace, design_id)
+        await _ensure_editor(reads, workspace, design, membership, principal.user.id)
+        _ensure_editable(design)
+        made = await _filled_or_refused(reads, project_id, design)
+    # a verdict that found a fix resolved is shown again, so a re-check overturns it only when
+    # the plan changed where it pointed (live run v5: the same fix flipped between two checks)
+    earlier = (design.verified or {}).get("checks", {})
+    items = [
+        {
+            "id": i.id,
+            "text": i.text,
+            "reason": i.reason or "",
+            "earlier": earlier.get(i.id) if (earlier.get(i.id) or {}).get("resolved") else None,
+        }
+        for i in (made.protocol.critique.items if made.protocol.critique else [])
+        if i.source == "critic" and i.resolution == "fixed"
+    ]
+    if not items:
+        raise APIError(409, "NOTHING_TO_CHECK", "Mark an item of the critic fixed first")
+    plan_hash = dry_check.content_hash(made.protocol)
+    found = await critic.verify_fixes(
+        request.app.state, workspace, design_id, made.protocol, items, principal.user.id
+    )
+    async with study_writes(request.app.state, workspace.id) as writes:
+        await append_record(
+            writes,
+            workspace.id,
+            kind=service.VERIFIED,
+            payload={
+                "summary": "Phản biện kiểm các mục đã sửa.",
+                "plan_hash": plan_hash,
+                **found,
+            },
+            actor_kind="agent" if found["independent"] else "platform",
+            actor_user_id=principal.user.id,
+            actor_label=f"critic:{found['model']}" if found.get("model") else None,
+            object_id=design_id,
+            object_kind=KIND,
+        )
+        design = await _design(writes, workspace, design_id)
+        return ok(await _view(writes, workspace, design, principal.user.id, membership))
+
+
+# --- exports (ED spec, section 9) ----------------------------------------------------------------
+
+
+@router.get("/designs/{design_id}/export/{fmt}")
+async def export_design(
+    project_id: UUID,
+    workspace_id: UUID,
+    design_id: str,
+    fmt: Literal["tex", "pdf", "ipynb", "json"],
+    principal: Principal = Depends(require_active_principal),
+    db: AsyncSession = Depends(get_db, scope="function"),
+):
+    """The analysis plan (LaTeX, or PDF compiled by tectonic), the notebook, or the machine-
+    readable Protocol with its hash and the manifest of runs. The locked version when there is
+    one; else the draft, marked as not locked."""
+    workspace, _ = await _workspace(db, principal, project_id, workspace_id)
+    design = await _design(db, workspace, design_id)
+    made = await _filled_or_refused(db, project_id, design)
+    found = await exports.build(db, project_id, design, made, fmt)
+    await db.commit()
+    return Response(
+        content=found.body,
+        media_type=found.media_type,
+        headers={"Content-Disposition": f'attachment; filename="{found.filename}"'},
+    )
+
+
+@router.get("/designs/{design_id}/handoff", response_model=ApiResponse[dict[str, Any]])
+async def read_handoff(
+    project_id: UUID,
+    workspace_id: UUID,
+    design_id: str,
+    principal: Principal = Depends(require_active_principal),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[dict[str, Any]]:
+    """What a locked design hands on, in the shared contract: the experiment index and the
+    ``protocol`` and ``design`` sections of the result package. Only a locked design has one."""
+    workspace, _ = await _workspace(db, principal, project_id, workspace_id)
+    design = await _design(db, workspace, design_id)
+    locked = await service.locked_protocol(db, workspace.project_id, design)
+    await db.commit()
+    committed = design.committed
+    if locked is None or committed is None:
+        raise APIError(409, "NOT_LOCKED", "Only a locked design hands on a plan", reason="BR-ED-12")
+    index, built = handoff.sections(
+        locked,
+        design.object_id,
+        {
+            "hash": committed["hash"],
+            "locked_by": committed["by"],
+            "locked_at": committed["created_at"],
+            "self_approved": bool(committed.get("self_approved")),
+        },
+    )
+    return ok(
+        {
+            "experiment_index": index,
+            "sections": [x.model_dump(mode="json") for x in built],
+        }
+    )
+
+
+# --- the hypotheses of one input document, read together ----------------------------------------
+
+_FAMILY_FIXED = ("proposed", "approved", "committed")
+
+
+class FamilyPut(BaseModel):
+    combine: Literal["holm", "all", "separate"]
+    reason: str | None = Field(default=None, max_length=1200)
+
+
+async def _family_members(db: AsyncSession, workspace: Workspace, key: str) -> list[Design]:
+    members = service.family_of(await service.designs_of(db, workspace.id), key)
+    if not members:
+        raise APIError(404, "NOT_FOUND", "No design of this family was found")
+    return members
+
+
+def _member_row(design: Design) -> dict[str, Any]:
+    """What the family's table shows of one hypothesis: its plan as it stands."""
+    try:
+        made = service.filled(design)
+    except DesignError:
+        made = None
+    p = None if made is None else made.protocol
+    fits = [r.when for r in (p.readings if p else []) if r.hypothesis == "fits"]
+    against = [r.when for r in (p.readings if p else []) if r.hypothesis == "against"]
+    return {
+        "design_id": design.object_id,
+        "title": design.title,
+        "status": design.status,
+        "level": None if p is None else p.level,
+        "metric": None if p is None else p.analysis.primary_metric,
+        "rule": None if p is None else p.analysis.rule.said(),
+        "sesoi": None if p is None else p.analysis.rule.sesoi,
+        "alpha": None if p is None or p.family is None else p.family.alpha,
+        "power": None if p is None or p.diagnosis is None else p.diagnosis.power_at_sesoi,
+        "fits_when": fits,
+        "against_when": against,
+        "prediction": (design.question.hypothesis or {}).get("prediction"),
+    }
+
+
+@router.get("/families/{key}", response_model=ApiResponse[dict[str, Any]])
+async def read_family(
+    project_id: UUID,
+    workspace_id: UUID,
+    key: str,
+    principal: Principal = Depends(require_active_principal),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[dict[str, Any]]:
+    """The hypotheses one input document handed on, each with its design as it stands, and how
+    they are read together: the table of the study's conclusions, fixed before any result."""
+    workspace, _ = await _workspace(db, principal, project_id, workspace_id)
+    members = await _family_members(db, workspace, key)
+    await db.commit()
+    fam = members[0].question.family
+    by = {(d.question.hypothesis or {}).get("id"): d for d in members}
+    choice = members[0].family_choice or {}
+    rules_of = load().data.get("family", {})
+    combine = choice.get("combine") or rules_of.get("default", "holm")
+    return ok(
+        {
+            "key": key,
+            "combine": combine,
+            "combine_set_by": "researcher" if choice.get("combine") else "standard",
+            "reason": choice.get("reason"),
+            "options": [
+                {"value": k, "text": v} for k, v in (rules_of.get("combine") or {}).items()
+            ],
+            "can_change": not any(d.status in _FAMILY_FIXED for d in members),
+            "hypotheses": [
+                {
+                    "hypothesis": m.id,
+                    "statement": m.statement,
+                    "primary": m.primary,
+                    "claim": m.claim,
+                    **(_member_row(by[m.id]) if m.id in by else {"design_id": None}),
+                }
+                for m in fam.members  # type: ignore[union-attr]
+            ],
+        }
+    )
+
+
+@router.put("/families/{key}", response_model=ApiResponse[dict[str, Any]])
+async def put_family(
+    project_id: UUID,
+    workspace_id: UUID,
+    key: str,
+    body: FamilyPut,
+    request: Request,
+    principal: Principal = Depends(require_active_csrf),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[dict[str, Any]]:
+    """How the family's hypotheses are read together, set by the researcher: refused once one of
+    them was submitted, approved or locked (its plan was read with the rule it had)."""
+    workspace, membership = await _workspace(db, principal, project_id, workspace_id, write=True)
+    await db.commit()
+    async with study_writes(request.app.state, workspace.id) as writes:
+        members = await _family_members(writes, workspace, key)
+        for d in members:
+            await _ensure_editor(writes, workspace, d, membership, principal.user.id)
+        fixed = [d.title for d in members if d.status in _FAMILY_FIXED]
+        if fixed:
+            raise APIError(
+                409,
+                "FAMILY_FIXED",
+                "A hypothesis of this family was already submitted or locked: "
+                + ", ".join(fixed)
+                + ". Return it to draft before changing how the family is read.",
+                reason="EX-ED-32",
+            )
+        if body.combine == "separate" and not (body.reason or "").strip():
+            raise APIError(
+                422,
+                "REASON_REQUIRED",
+                "Say why the hypotheses are separate questions with no correction across them.",
+                reason="EX-ED-32",
+            )
+        await append_record(
+            writes,
+            workspace.id,
+            kind=service.FAMILY,
+            payload={
+                "summary": f"Cách đọc chung các giả thuyết: {body.combine}.",
+                "combine": body.combine,
+                "reason": (body.reason or "").strip() or None,
+            },
+            actor_kind="user",
+            actor_user_id=principal.user.id,
+            object_id=key,
+            object_kind=service.FAMILY_KIND,
+        )
+    async with study_writes(request.app.state, workspace.id) as writes:
+        for d in await _family_members(writes, workspace, key):
+            await build.record(writes, workspace, d, principal.user.id, "family")
+    return ok({"key": key, "combine": body.combine})
+
+
+@router.get("/families/{key}/handoff", response_model=ApiResponse[dict[str, Any]])
+async def read_family_handoff(
+    project_id: UUID,
+    workspace_id: UUID,
+    key: str,
+    principal: Principal = Depends(require_active_principal),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[dict[str, Any]]:
+    """What the family hands on once every one of its designs is locked: one experiment index
+    with an experiment per hypothesis, and the hypotheses in one ``protocol`` section."""
+    workspace, _ = await _workspace(db, principal, project_id, workspace_id)
+    members = await _family_members(db, workspace, key)
+    locked = []
+    waiting = []
+    for d in members:
+        p = await service.locked_protocol(db, workspace.project_id, d)
+        committed = d.committed
+        if p is None or committed is None:
+            waiting.append(d.title)
+            continue
+        locked.append(
+            (
+                p,
+                d.object_id,
+                {
+                    "hash": committed["hash"],
+                    "locked_by": committed["by"],
+                    "locked_at": committed["created_at"],
+                    "self_approved": bool(committed.get("self_approved")),
+                },
+            )
+        )
+    await db.commit()
+    if waiting:
+        raise APIError(
+            409,
+            "NOT_LOCKED",
+            "The family hands on once every hypothesis is locked; waiting: " + ", ".join(waiting),
+            reason="BR-ED-12",
+        )
+    index, built = handoff.family_sections(locked)
+    return ok({"experiment_index": index, "sections": [x.model_dump(mode="json") for x in built]})
+
+
+@router.get("/designs/{design_id}/document", response_model=ApiResponse[dict[str, Any]])
+async def plan_document(
+    project_id: UUID,
+    workspace_id: UUID,
+    design_id: str,
+    principal: Principal = Depends(require_active_principal),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[dict[str, Any]]:
+    """The analysis plan as sections the page prints: the same content the PDF is compiled from.
+    The locked version when there is one; else the draft, marked as not locked."""
+    workspace, _ = await _workspace(db, principal, project_id, workspace_id)
+    design = await _design(db, workspace, design_id)
+    made = await _filled_or_refused(db, project_id, design)
+    body = await exports.document(db, project_id, design, made)
+    await db.commit()
+    return ok(body)
+
+
+@router.get("/designs/{design_id}/why", response_model=ApiResponse[dict[str, Any]])
+async def explain_field(
+    project_id: UUID,
+    workspace_id: UUID,
+    design_id: str,
+    field: str,
+    principal: Principal = Depends(require_active_principal),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[dict[str, Any]]:
+    """ "Ask why" without a model (EX-ED-23): the choice for ``field``, who set it and why, what
+    was not allowed and why, and what its step teaches. The assistant answers from the same."""
+    from logos_design.explain import why
+
+    workspace, _ = await _workspace(db, principal, project_id, workspace_id)
+    design = await _design(db, workspace, design_id)
+    try:
+        made = service.filled(design)
+    except DesignError as error:
+        raise _refused(error) from error
+    await db.commit()
+    return ok(why(None if made is None else made.protocol, field[:80]))
