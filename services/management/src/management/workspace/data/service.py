@@ -509,9 +509,9 @@ def steps(record: WorkspaceRecord) -> list[dict[str, Any]]:
 def propose(record: WorkspaceRecord, by: str, **asked: Any) -> dict[str, Any]:
     asked["findings"] = [core_id(f) for f in asked.get("findings") or []]
     work = _revising(record)
-    made = work.propose(by=by, **asked)
+    made = work.propose(by=by, changes_something=True, **asked)
     _revised(record, work, f"added step {made.kind}")
-    return _step(made)
+    return {**_step(made), "effect": work.effect(made.id)}
 
 
 def propose_text_structure(record: WorkspaceRecord, by: str, **asked: Any) -> dict[str, Any]:
@@ -531,7 +531,7 @@ def propose_code(record: WorkspaceRecord, by: str, **asked: Any) -> dict[str, An
     work = _revising(record)
     made = work.propose_code(by=by, **asked)
     _revised(record, work, "added a step written as code")
-    return _step(made)
+    return {**_step(made), "effect": work.effect(made.id)}
 
 
 def preview(record: WorkspaceRecord, step_id: str) -> dict[str, Any]:

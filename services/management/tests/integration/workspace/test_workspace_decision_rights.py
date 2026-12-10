@@ -108,7 +108,11 @@ async def test_handing_a_question_about_steps_to_the_system_closes_every_step(ha
                 "columns": ["pdays"],
                 "params_json": '{"values": [999], "reason": "not_applicable"}',
             },
-            {"kind": "drop_duplicates", "columns": []},
+            {
+                "kind": "to_missing",
+                "columns": ["city"],
+                "params_json": '{"values": ["unknown"], "reason": "unknown"}',
+            },
         ]
         for n, step in enumerate(proposals):
             await _say(harness, client, s, ws, sess, function_call(
