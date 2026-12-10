@@ -778,11 +778,17 @@ async def make_decision(
                 review.check_protocol_approval(record, body.subject, body.choice)
                 if body.response not in ("choose", "answer") or not body.known:
                     raise ValueError("protocol approval must be an explicit answer or choice")
-        if body.stop == phases.PURPOSE_FIT or (
-            body.stop == phases.RIVALS and expected is not None
-        ):
-            current = phases.review_bindings(record, body.stop, body.subject)
-            if expected != current:
+        if body.stop == phases.PURPOSE_FIT or body.stop == phases.RIVALS:
+            try:
+                current = phases.review_bindings(record, body.stop, body.subject)
+            except ValueError:
+                # A rivals answer on a question with no named threats stays a plain decision,
+                # as before; it never counts as a review of threats.
+                if body.stop == phases.RIVALS and expected is None:
+                    return _dump(decisions.record_decision(record, **fields, by=_by(principal)))
+                raise
+            # Without ``expected_review`` the answer binds to the versions shown now.
+            if expected is not None and expected != current:
                 raise ValueError("review context changed: reload progress before answering")
             fields.update(current)
             if body.stop == phases.PURPOSE_FIT and "purpose" not in body.sources:

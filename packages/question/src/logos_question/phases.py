@@ -194,7 +194,8 @@ HINTS: dict[tuple[str, str], str] = {
     ("check", "critique"): "Wait for the independent critique, then read its comments.",
     ("handoff", "chosen"): "Choose one main question. If the data cannot answer any, stop and "
     "say why: that is a valid result too.",
-    ("handoff", "purpose_fit"): "Compare the chosen question with the purpose, then confirm "
+    ("handoff", "purpose_fit"): "Write the purpose first if there is none. Compare the chosen "
+    "question with the purpose, then confirm "
     "whether answering it helps that purpose; revise or stop if it does not.",
     ("handoff", "ethics"): "Now that you have a question: could it harm or stigmatise a group, "
     "and does the conclusion go beyond what the data can show?",
@@ -630,8 +631,6 @@ def progress(record: StudyRecord, data: DataView | None) -> list[dict[str, Any]]
                     for k, text in EXITS[key]
                     if key != "literature" or review.library_files(record)
                     or k not in ("library_screened", "library_guided")
-                    if key != "handoff" or framing.purpose(record) is not None
-                    or k != "purpose_fit"
                 ],
                 **counts,
             }

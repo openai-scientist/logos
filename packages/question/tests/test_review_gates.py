@@ -104,3 +104,14 @@ def test_main_threatened_question_cannot_bypass_review_by_leaving_threats_empty(
     # A chosen main takes precedence over a prior stop; the user must revise it or unselect it.
     with pytest.raises(HandoffRefused, match="threats"):
         handoff(record)
+
+
+def test_purpose_fit_shows_as_unmet_when_no_purpose_was_written():
+    """Handoff refuses without a purpose fit, so progress never hides that exit."""
+    record = MemoryRecord()
+    a = _question(record, main=True, chosen_by="person")
+    row = next(p for p in phases.progress(record, None) if p["key"] == "handoff")
+    assert {e["key"]: e["met"] for e in row["exit"]}["purpose_fit"] is False
+    with pytest.raises(HandoffRefused, match="purpose"):
+        handoff(record)
+    assert a.id

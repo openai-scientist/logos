@@ -279,9 +279,11 @@ def test_the_questions_are_read_again_against_the_gap_and_a_change_of_meaning_re
 def test_handoff_needs_one_chosen_main_question():
     record = MemoryRecord()
     chosen = record.append(_question("describe", {}, "describe", main=True, chosen_by="person:dat"))
-    assert _exit(record, "handoff") == {"chosen": True, "ethics": True, "handed": False}
+    assert _exit(record, "handoff") == {"chosen": True, "purpose_fit": False, "ethics": True,
+                                       "handed": False}
     record.append(Handed(question=chosen.id, document_sha256="a" * 64, by="person:dat"))
-    assert _exit(record, "handoff") == {"chosen": True, "ethics": True, "handed": True}
+    assert _exit(record, "handoff") == {"chosen": True, "purpose_fit": False, "ethics": True,
+                                       "handed": True}
     record.append(Decision(stop="sensitive", subject="study", choice="yes", by="person:dat"))
     # the questions about the question are asked once there is one
     record.append(Decision(stop="ethics", subject="harm", choice="no", by="person:dat"))

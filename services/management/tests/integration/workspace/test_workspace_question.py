@@ -438,6 +438,10 @@ async def test_an_effect_question_goes_through_every_phase_to_its_handoff(harnes
                                    "choice": "approve", "response": "answer",
                                    "expected_review": threat_binding}, status=422)
         assert (await phase("threats"))["state"] != "done"
+        # with no expected_review the answer binds to the versions current now, and counts
+        await post("/decisions", {"stop": "rivals", "subject": question["id"],
+                                   "choice": "approve", "response": "answer"})
+        assert (await phase("threats"))["state"] == "done"
         current_binding = next(
             q["review_binding"] for q in (await phase("threats"))["output"]["questions"]
             if q["id"] == question["id"]
