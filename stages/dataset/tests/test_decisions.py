@@ -6,6 +6,8 @@ from logos_data.objects import DocumentExtract
 from logos_dataset.cleaning import CleaningError
 from logos_dataset.decisions import CLASS_METRIC, decisions, settle_metric
 from logos_dataset.handoff import answer_timing, handoff, schema_errors
+from logos_dataset.multiverse import treatment_options
+from logos_dataset.verify import verify
 from tests.bank_like import bank_like
 from tests.test_phase_contract import _states, _study
 
@@ -76,3 +78,62 @@ def test_a_column_a_document_times_waits_for_its_answer_and_the_handoff_lists_it
     assert not schema_errors(document)
     said = {(d["key"], d["state"]) for d in document["decisions"]}
     assert ("timing", "decided") in said and ("code", "open") in said
+
+
+def test_words_for_one_reason_go_in_one_step_and_a_value_mapped_to_itself_stays(tmp_path):
+    table = bank_like(n=400)
+    table["job"] = table["job"].mask(table.index % 40 == 3, "N/A")
+    cleaning = _study(tmp_path, table, outcome="y")
+    (job,) = [d for d in _owed(cleaning, "code") if d["columns"] == ["job"]]
+    (shown,) = [
+        o for o in treatment_options(cleaning, job["findings"])[job["findings"][0]]
+        if o["option"] == "to_missing"
+    ]  # fmt: skip
+    assert len(shown["step"]["params"]["values"]) == 2
+
+    def decided() -> bool:
+        return [d for d in _owed(cleaning, "code") if d["columns"] == ["job"]][0][
+            "state"
+        ] == "decided"
+
+    def approve(kind: str, params: dict) -> None:
+        step = cleaning.propose(kind, ["job"], params, reason="r", by="agent:a",
+                                findings=job["findings"])  # fmt: skip
+        cleaning.approve(step.id, "ana", "r")
+
+    approve("map_values", {"mapping": {"unknown": "unknown", "N/A": "N/A"}})
+    assert not decided()
+    approve("to_missing", shown["step"]["params"])  # the option shown can be proposed as it is
+    assert decided()
+
+
+def test_a_step_on_a_column_named_the_outcome_later_can_be_withdrawn(tmp_path):
+    cleaning = _study(tmp_path, bank_like(n=400))
+    step = cleaning.propose("to_missing", ["y"], {"values": ["no"], "reason": "unknown"},
+                            reason="r", by="agent:a")  # fmt: skip
+    cleaning.approve(step.id, "ana", "r")
+    version = cleaning.head()
+    cleaning.declare_outcome("y")
+    broken = verify(cleaning, version)
+    held = {c["name"]: c for c in broken.conditions}
+    assert not held["rebuild"]["holds"] and held["steps"]["failing"][0]["step"] == step.id
+    cleaning.reject(step.id, "agent:a", "it changes the outcome")
+    held = {c["name"]: c["holds"] for c in verify(cleaning, cleaning.head()).conditions}
+    assert held["rebuild"] and held["steps"]
+
+
+def test_an_approved_step_another_needs_is_withdrawn_after_it(tmp_path):
+    cleaning = _study(tmp_path, bank_like(n=400), outcome="y")
+    made = []
+    for kind, columns, params in (
+        ("to_missing", ["pdays"], {"values": [999], "reason": "not_applicable"}),
+        ("map_values", ["pdays__not_applicable"], {"mapping": {"True": "never"}}),
+    ):
+        step = cleaning.propose(kind, columns, params, reason="r", by="agent:a")
+        assert cleaning.approve(step.id, "ana", "r").step.state == "approved"
+        made.append(step.id)
+    with pytest.raises(CleaningError, match=made[1]):
+        cleaning.reject(made[0], "ana", "r")
+    for step_id in reversed(made):
+        cleaning.reject(step_id, "ana", "r")
+    assert cleaning.recipe() == []

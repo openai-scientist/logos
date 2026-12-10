@@ -17,10 +17,12 @@
    step answered and layer 2 still shows is new too. A new finding is recorded; once classified
    or rejected it is handled.
 
-A finding is fixed only when a step names it (its ``findings``): a finding that is gone from layer
-2 because rows or columns went, with no step naming it, keeps its status. The ``steps`` condition
-gives, for each step, the rows it dropped, the cells it changed and the columns it dropped and
-added, and the label gives the totals.
+A finding is fixed when a step names it or works on its column, and its own condition, counted
+again on layer 2 (``recheck``), holds for no row; for a kind with no count, when the rerun spoke of
+its column and did not find it. One that went with no step on its column keeps its status. A recipe
+that can no longer be applied is recorded as not rebuilt, with the steps to withdraw. The ``steps``
+condition gives, for each step, the rows it dropped, the cells it changed and the columns it
+dropped and added, and the label gives the totals.
 
 The coverage card is no condition: every kind of error it does not check is a limitation. The
 label says "Clean vN by checks X, K limitations left", K being the unknown findings that touch
@@ -47,7 +49,7 @@ from logos_dataset.rebuild import (
     rebuild_elsewhere,
     recipe_sha256,
 )
-from logos_dataset.recheck import recheck
+from logos_dataset.recheck import COUNTS, recheck
 from logos_dataset.steps import (
     CATALOGUE,
     CODE,
@@ -119,7 +121,9 @@ def _treatments(
         if count is not None:
             detail["rechecked"][f.id] = count
             return "fixed" if count == 0 else "present"
-        if not rechecked(f):
+        # a kind with a count that cannot be taken here (a compared column is gone) is not seen:
+        # the rerun's word on the columns left is about another table
+        if not rechecked(f) or (table is not None and f.kind in COUNTS):
             return "unseen"
         if signature(f) in still:
             return "present"
@@ -275,12 +279,36 @@ def _rerun(
     return detail, new
 
 
+def _not_built(cleaning: Cleaning, version: CleanVersion, error: Exception) -> Verification:
+    """The verification of a recipe that can no longer be applied (an outcome declared after a
+    step changed it): the rebuild does not hold, and the steps to withdraw are named."""
+    failing = [{"step": s, "reason": "cannot_be_applied"} for s in cleaning.failing()]
+    result = Verification(
+        clean_version=version.id,
+        conditions=[
+            {"name": "steps", "holds": False, "failing": failing, "steps": len(version.recipe),
+             "changes": []},
+            {"name": "rebuild", "holds": False, "error": str(error)},
+        ],
+        rebuilt_sha256=None,
+        limitations=[],
+        clean=False,
+        label=f"Not clean v{version.number}: {len(failing)} steps can no longer be applied",
+        based_on=[version.id],
+    )  # fmt: skip
+    cleaning.record.append(result)
+    return result
+
+
 def verify(cleaning: Cleaning, version: CleanVersion) -> Verification:
     """The five conditions on ``version``, recorded with its label. Layer 2 is built again
     with every outcome the version's steps were kept from (``outcome_columns``) hidden, and the
     raw file read with the header the data version was read with."""
     outcomes = version.outcome_columns()
-    table = cleaning.tier2(version)
+    try:
+        table = cleaning.tier2(version)
+    except (StepRefused, KeyError) as error:
+        return _not_built(cleaning, version, error)
     found = findings_of(
         table,
         cleaning.version,

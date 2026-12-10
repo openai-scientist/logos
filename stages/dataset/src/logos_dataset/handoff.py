@@ -1125,8 +1125,10 @@ def handoff(cleaning: Cleaning, *, gated: bool = False, purpose: str = PREDICT) 
 
 #: The states of the independent critique a verification needs (the platform keeps it): run on
 #: this data version and revision, or not run because no independent model is set
-#: ("not independently critiqued", a limitation). Missing or stale, the verification is not done.
-CRITIQUE_DONE = ("done", "not_independent")
+#: ("not independently critiqued", a limitation), or it failed, was started again and failed again
+#: (``unavailable``, a limitation too: an outage of its model holds no study). Missing, stale or
+#: failed once, the verification is not done.
+CRITIQUE_DONE = ("done", "not_independent", "unavailable")
 
 
 def _criterion(state: str, why: str, **evidence: Any) -> dict[str, Any]:
@@ -1475,6 +1477,10 @@ def _rows(
                         "na", "no independent model is set: a limitation, not a critique"
                     )
                     if critique == "not_independent"
+                    else _criterion("na", "the critique failed again: carried as a limitation")
+                    if critique == "unavailable"
+                    else _criterion("unknown", "the critique failed: verify again starts it")
+                    if critique == "failed"
                     else _criterion("unknown", f"the critique is {critique or 'not run'}")
                 ),
             },
@@ -1514,7 +1520,8 @@ def readings(
     or took one in (``chosen``) and has not read it. ``published``: a version published from the
     Workspace's recipe is active (the platform knows, not the core record). ``critique``: the
     state of the independent critique of the current data version and revision (``done``,
-    ``not_independent``, ``running``, ``stale``, None when there is none); the verification is
+    ``not_independent``, ``running``, ``stale``, ``failed``, ``unavailable``, None when there is
+    none); the verification is
     done only with a clean verification and a critique in ``CRITIQUE_DONE``."""
     if cleaning is not None:
         return _rows(cleaning, published, critique)

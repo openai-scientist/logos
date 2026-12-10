@@ -20,7 +20,7 @@ import pandas as pd
 from logos_dataset import handoff
 from logos_dataset.cleaning import Cleaning
 from logos_dataset.coverage import CATALOGUE
-from logos_dataset.decisions import decisions, drifting, waiting
+from logos_dataset.decisions import class_profile, decisions, drifting, waiting
 from logos_dataset.dictionary import meanings, roles_of
 from logos_dataset.findings import CODE_KINDS, READINGS
 
@@ -182,12 +182,21 @@ def _diagnose(cleaning: Cleaning, steps: list[dict[str, Any]]) -> list[dict[str,
 
 def _treat(cleaning: Cleaning, steps: list[dict[str, Any]]) -> list[dict[str, Any]]:
     answered = {f for s in steps if s.get("state") != "rejected" for f in s.get("findings", [])}
-    errors = [f for f in _problems(cleaning) if f.status == "error" and f.id not in answered]
     pending = [s for s in steps if s.get("state") == "proposed"]
+    proposed = {f for s in pending for f in s.get("findings", [])}
+    # a code or repeated rows no step takes away and no one keeps, a step that names them included
+    waits = [d for d in waiting(cleaning) if d["state"] == "open"]
+    left = {i for d in waits for i in d["findings"]} - proposed
+    errors = [
+        f
+        for f in _problems(cleaning)
+        if f.status == "error" and (f.id not in answered or f.id in left)
+    ]
     unknown = [f for f in _problems(cleaning) if f.status == "unknown"]
     items = [
         _item(
-            f"error {f.kind} on {', '.join(f.columns[:4])} has no step: weigh the options side "
+            f"error {f.kind} on {', '.join(f.columns[:4])} has no step that takes it away: weigh "
+            "the options side "
             "by side, ask the researcher, then propose the chosen one (Skill cleaning-decisions)",
             "data_treatment_options (every finding of this list in one call), ask_researcher, "
             "data_propose_step",
@@ -198,9 +207,7 @@ def _treat(cleaning: Cleaning, steps: list[dict[str, Any]]) -> list[dict[str, An
     items = _capped(items, "errors")
     # a code kept as real information still sits among the values: read as a number, 999 days
     # since a contact is wrong whether or not 999 is an error of the data
-    proposed = {f for s in pending for f in s.get("findings", [])}
-    waits = [d for d in waiting(cleaning) if d["state"] == "open"]
-    left = {i for d in waits for i in d["findings"]} - proposed - {f.id for f in errors}
+    left -= {f.id for f in errors}
     coded = [f for f in _problems(cleaning) if f.id in left and f.kind in CODE_KINDS]
     repeats = [f for f in _problems(cleaning) if f.id in left and f.kind not in CODE_KINDS]
     said = _documented_codes(cleaning)
@@ -306,10 +313,9 @@ def _explore(cleaning: Cleaning, steps: list[dict[str, Any]]) -> list[dict[str, 
     if any(d["key"] == "class_metric" and d["state"] == "open" for d in decisions(cleaning)):
         items.append(
             _item(
-                "The outcome is a class: settle the metric and the baseline that fit its shares "
-                "(a share of right answers alone flatters a rare class)",
+                f"The outcome is a class ({_rarest(cleaning)}): settle the metric and the baseline "
+                "that fit its shares (a share of right answers alone flatters a rare class)",
                 "data_settle_metric",
-                columns=[str(cleaning.outcome)],
             )  # fmt: skip
         )
     patterns = sum(1 for _ in cleaning.record.items(_pattern_type()))
@@ -321,6 +327,22 @@ def _explore(cleaning: Cleaning, steps: list[dict[str, Any]]) -> list[dict[str, 
         )  # fmt: skip
     )
     return items
+
+
+def _rarest(cleaning: Cleaning) -> str:
+    """How rare the rarest class is, never which one, nor a share of fewer rows than may show."""
+    profile = class_profile(cleaning)
+    if profile is None:
+        return "no share measured"
+    shares = profile.statistics["shares"]
+    rows = profile.counts.get("n_filled") or 0
+    least = min(shares.values())
+    said = (
+        f"{least:.1%} of {rows} rows"
+        if least * rows >= cleaning.p.min_cell
+        else f"fewer than {cleaning.p.min_cell} of {rows} rows"
+    )
+    return f"{len(shares)} classes, the rarest {said}"
 
 
 def _measured(cells: pd.Series) -> bool:

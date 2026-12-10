@@ -12,11 +12,13 @@ order (``rows_sha256``) keep the seal first decided for them (``seal_of``), so r
 again with its rows shuffled draws no new seal. A random seal over a table whose rows repeat a
 unit (``unit_candidates``) leaves rows of one unit on both sides: ``unit_limitation`` says so.
 
-With a categorical outcome the seal is stratified (``strata``): the method runs within each class
-of the outcome (for ``by_group``, the class most of a group's rows hold), so the confirmation part
-keeps the class shares, within rounding. Only the class of each row is read to place it; no value
-leaves. When a class has too few rows to put one on each side, the seal is not stratified and
-``strata_limitation`` gives the rows of each class on each side.
+With a categorical outcome a random or by_group seal is stratified (``strata``): the method runs
+within each class of the outcome (for ``by_group``, the class most of a group's rows hold), so the
+confirmation part keeps the class shares, within rounding. Only the class of each row is read to
+place it; no value leaves. A cut by order or by time is one cut for every row: within each class,
+the rarer one's tail would start earlier and the two parts would share periods. When a class has
+too few rows to put one on each side, the seal is not stratified and ``strata_limitation`` gives the
+rows of each class on each side.
 
 A check that reads the outcome's values asks the gate for rows. With no seal the gate refuses,
 unless the Workspace chose to go without one (``allow_unsealed``): it then gives every row and still
@@ -43,6 +45,8 @@ UNSEALED = "unsealed"
 UNITS_SPLIT = "random_seal_splits_units"
 #: The limitation of a seal that could not keep the outcome's class shares.
 NOT_STRATIFIED = "seal_not_stratified"
+#: The seals that make one cut along the rows.
+ORDER_CUTS = ("tail_by_order", "by_time")
 
 
 class SealError(ValueError):
@@ -168,12 +172,10 @@ def confirmation_mask(
     columns: list[str],
     strata: str | None = None,
 ) -> np.ndarray:
-    """True for each row kept aside for confirmation; with ``strata`` (a column of classes), a
-    random or by_group seal runs within each class so both parts keep the class shares (an order
-    or a time cut does not). Raises ``SealError`` when a class cannot have a row on each side."""
-    # an order or a time cut is one cut for every row: cut within each class, the rarer class's
-    # tail starts earlier and the two parts share periods
-    if strata is None or method in ("none", "tail_by_order", "by_time"):
+    """True for each row kept aside for confirmation; with ``strata`` (a column of classes), the
+    method runs within each class so both parts keep the class shares. Raises ``SealError`` when
+    a class cannot have a row on each side."""
+    if strata is None or method == "none":
         return _plain_mask(frame, method, fraction, seed, columns)
     if strata not in frame.columns:
         raise SealError(f"no column {strata}")
@@ -307,13 +309,14 @@ def decide(
     strata: str | None = None,
 ) -> Seal:
     """The seal of ``method`` over the table of ``version``, stratified by the classes of
-    ``strata`` when every class can have a row on each side (``Seal.strata`` says whether)."""
+    ``strata`` when the method is no cut by order and every class can have a row on each side
+    (``Seal.strata`` says whether)."""
     if method not in METHODS:
         raise SealError(f"unknown method {method}")
     fraction = 0.0 if method == "none" else fraction
     columns = [] if method in ("none", "random") else list(columns or [])
     seed = seed_of(version.raw_sha256)
-    strata = None if method == "none" else strata
+    strata = None if method in ("none", *ORDER_CUTS) else strata
     try:
         confirm = confirmation_mask(frame, method, fraction, seed, columns, strata)
     except SealError:

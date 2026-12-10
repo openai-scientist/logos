@@ -27,7 +27,7 @@ from logos_dataset.rebuild import recipe_sha256
 from logos_dataset.steps import CATALOGUE, apply_recipe
 
 #: kinds of finding whose standard treatment code can write out from the finding alone
-PROBLEMS = ("end_code", "missing_word", "exact_duplicates")
+PROBLEMS = ("end_code", "zero_at_end", "missing_word", "exact_duplicates")
 
 
 def _entry(step: Any) -> dict[str, Any]:
@@ -44,7 +44,7 @@ def _treatment(finding: Any) -> dict[str, Any] | None:
     """The catalogue's step for a finding left unknown, written from the finding itself: a code
     or a missing word made missing (its flag kept), exact duplicates dropped. None for others."""
     stats, columns = finding.statistics or {}, list(finding.columns)
-    if finding.kind == "end_code" and "value" in stats:
+    if finding.kind in ("end_code", "zero_at_end") and "value" in stats:
         values = [stats["value"]]
     elif finding.kind == "missing_word" and stats.get("words"):
         values = list(stats["words"])
@@ -289,7 +289,8 @@ def _options(cleaning: Cleaning, finding: Finding, base: pd.DataFrame) -> list[d
     columns = [c for c in finding.columns if c in base.columns]
     treated = _treatment(finding)
     steps: list[tuple[str, dict[str, Any] | None]] = [("keep", None)]
-    if treated is not None:
+    # a column an approved step took away leaves nothing to treat
+    if treated is not None and set(treated["columns"]) <= set(base.columns):
         steps.append((treated["kind"], treated))
     for column in columns[:1]:
         mapping = spelling_variants(base[column])

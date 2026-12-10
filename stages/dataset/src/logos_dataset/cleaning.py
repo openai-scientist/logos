@@ -909,12 +909,31 @@ class Cleaning:
         )
         return Review(approved, None)
 
+    def failing(self, without: str | None = None) -> list[str]:
+        """The approved steps that cannot be applied, in order (``without``: a step left out)."""
+        frame, out = self.frame, []
+        for entry in self.recipe():
+            if entry["step"] == without:
+                continue
+            try:
+                frame = apply_recipe(frame, [entry], self.protected)
+            except (StepRefused, KeyError):
+                out.append(entry["step"])
+        return out
+
     def reject(self, step_id: str, reviewer: str, reason: str) -> Step:
+        """A step refused, with why: one that waits, or an approved one withdrawn (a later look
+        showed it wrong, or it can no longer be applied). An approved step that another one needs
+        waits for that one to be withdrawn first."""
         step = self.step(step_id)
-        if step.state != "proposed":
-            raise CleaningError(f"this step is {step.state}, not proposed")
+        if step.state not in ("proposed", "approved"):
+            raise CleaningError(f"this step is {step.state}: nothing to reject")
         if not reason.strip():
             raise CleaningError("a rejection needs a reason")
+        if step.state == "approved":
+            needing = set(self.failing(without=step.id)) - set(self.failing())
+            if needing:
+                raise CleaningError(f"reject first what needs this step: {', '.join(needing)}")
         return self._put(_reviewed(step, state="rejected", reviewer=reviewer, review_reason=reason))
 
     # ---- comparing two versions ------------------------------------------------------------

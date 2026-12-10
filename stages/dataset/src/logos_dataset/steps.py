@@ -129,6 +129,11 @@ def missing_flag(column: str, reason: str) -> str:
     return f"{column}__{reason}"
 
 
+def _numbered(values: list[Any]) -> bool:
+    """Whether a value is a number, or text that writes one."""
+    return bool(pd.to_numeric(pd.Series([str(v) for v in values]), errors="coerce").notna().any())
+
+
 def flag_columns(columns: Iterable[Any]) -> set[str]:
     """The columns of a table that are flags ``to_missing`` wrote beside another of its columns."""
     names = {str(c) for c in columns}
@@ -136,9 +141,11 @@ def flag_columns(columns: Iterable[Any]) -> set[str]:
 
 
 def _to_missing(frame: pd.DataFrame, columns: list[str], params: Mapping[str, Any]) -> pd.DataFrame:
-    """Cells equal to the code in ``values`` (one per step) become missing, for ``reason`` (one of
+    """Cells equal to the code in ``values`` become missing, for ``reason`` (one of
     ``MISSING_REASONS``). A flag beside each column (``missing_flag``) is true where the cell held
-    the code, so no information is lost: the cell, its flag and the code give back layer 1."""
+    the code, so no information is lost: the cell, its flag and the code give back layer 1. One
+    number per step; the words a column writes for one reason ("N/A", "NULL") go in one, since the
+    flag then says what each of them says."""
     codes = {cell_key(v) for v in params["values"]}
     out = frame.copy()
     for name in columns:
@@ -323,10 +330,12 @@ def spec(
     if kind == "flag_value" and (len(columns) != 1 or params["flag"] in frame_columns):
         raise StepRefused("bad_flag", "flag_value takes one column and a new column name")
     if kind == "to_missing":
-        if not isinstance(params["values"], list) or len(params["values"]) != 1:
+        values = params["values"]
+        if not isinstance(values, list) or not values or (len(values) > 1 and _numbered(values)):
             raise StepRefused(
                 "one_code_per_step",
-                "to_missing takes one code per step, so its flag says which code a cell held",
+                "to_missing takes one code per step, so its flag says which code a cell held "
+                "(several words for one reason may go together)",
             )
         if params["reason"] not in MISSING_REASONS:
             raise StepRefused(
