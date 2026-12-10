@@ -113,6 +113,11 @@ def test_the_preview_counts_rows_cells_and_findings_on_the_exploration_rows(tmp_
     assert seen["findings"]["new"] == []
     assert seen["distributions"]["city"]["before"]["missing"] == 0
     assert seen["distributions"]["city"]["after"]["missing"] == in_part
+    # the approval card measures it again on the same rows: kept, not measured twice
+    measured = []
+    cleaning._preview = lambda s: measured.append(s) or {}  # type: ignore[method-assign]
+    assert cleaning.preview(step.id)["cells_by_column"] == {"city": in_part} and not measured
+    del cleaning._preview
 
     units = cleaning.propose("convert_units", ["a"], {"factor": 1000}, reason="r", by="ana")
     seen = cleaning.preview(units.id)

@@ -28,7 +28,10 @@ finding the agent adds needs such evidence too."""
 
 from __future__ import annotations
 
+import copy
 import json
+import threading
+from collections import OrderedDict
 from dataclasses import dataclass
 from typing import Any
 from uuid import uuid4
@@ -78,6 +81,12 @@ from logos_dataset.steps import (
 from logos_dataset.suite import OUTCOME_CHECKS
 
 LEARNS = "learns from the data"
+
+#: Previews kept by what they were measured on: the approval card measures the step the agent
+#: has just previewed, on the same rows, and the checks on 41 thousand rows take about a minute.
+PREVIEWS_KEPT = 32
+_previews: OrderedDict[str, dict[str, Any]] = OrderedDict()
+_previews_lock = threading.Lock()
 LEARNS_FROM_OTHER_ROWS = "learns_from_other_rows"
 AFTER_SEEING = "proposed after seeing the outcome"
 #: The declaration that a data version has no outcome (yet): code may then run on every column.
@@ -863,8 +872,28 @@ class Cleaning:
         return locality(entry, before, self.protected, seed=seed)
 
     def preview(self, step_id: str) -> dict[str, Any]:
-        """The measured effect of the step on the exploration rows (all rows with no seal)."""
+        """The measured effect of the step on the exploration rows (all rows with no seal). The
+        same step on the same rows, recipe, seal and settings is measured once
+        (``PREVIEWS_KEPT``)."""
         step = self.step(step_id)
+        key = json.dumps(
+            [self.version.id, None if self.seal is None else self.seal.id, step.id, step.kind,
+             step.params, step.columns, self.recipe_before(step), sorted(self.protected),
+             repr(self.p), SUITE_VERSION],
+            sort_keys=True, default=str,
+        )  # fmt: skip
+        with _previews_lock:
+            if key in _previews:
+                _previews.move_to_end(key)
+                return copy.deepcopy(_previews[key])
+        seen = self._preview(step)
+        with _previews_lock:
+            _previews[key] = copy.deepcopy(seen)
+            while len(_previews) > PREVIEWS_KEPT:
+                _previews.popitem(last=False)
+        return seen
+
+    def _preview(self, step: Step) -> dict[str, Any]:
         before, after = self._frames(step)
         entry = {"kind": step.kind, "step_class": step.step_class, "columns": step.columns}
         try:
