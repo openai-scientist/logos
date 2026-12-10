@@ -44,7 +44,8 @@ def call(name: str, call_id: str, **arguments):
 async def test_the_agent_screens_grounds_a_gap_and_proposes_a_question(harness: Harness):
     asked = Question(
         text="How many students work?", source="agent", kind="describe", family="describe",
-        ceiling="describe", proposed_by=BY,
+        ceiling="describe", proposed_by=BY, why_it_matters="plan student support",
+        done_when="estimate the share with uncertainty",
     )  # fmt: skip
     made = card(PAPER, included=True, reason="on topic", by=BY, quote="lower grades",
                 criterion="students who work")  # fmt: skip
@@ -64,22 +65,41 @@ async def test_the_agent_screens_grounds_a_gap_and_proposes_a_question(harness: 
         [call("question_add_gap", "c5", kind="context", text="No study of Vietnam.",
               sources=[made.id])],
         [call("question_propose", "c6", text="How many students work?", kind="describe",
-              family="describe")],
+              family="describe", why_it_matters="plan student support",
+              done_when="estimate the share with uncertainty")],
         [call("question_propose_hypothesis", "c7", question_id=asked.id, form="effect",
               statement="Most students work.", refuted_if="Under half work.")],
         [assistant_message("proposed")],
     ]  # fmt: skip
     async with harness.client() as client:
-        s = await study(harness, client, steps=steps)
+        s = await study(harness, client, steps=[*steps[:2], [assistant_message("searched")]])
         harness.app.state.workspace_toolkits = None  # the platform's own toolkits
         literature = harness.app.state.question_literature = Literature()
         ws = await workspace(client, s, kind="question", name="Câu hỏi")
         sess = await agent_session(client, s, ws["id"])
         await turn(harness, client, s, ws["id"], sess["id"])
+        base = f"{s.base}/{ws['id']}"
+        for stop, choice in (("goal", "learn how many students work"), ("sensitive", "no")):
+            response = await client.post(f"{base}/question/decisions", headers=s.headers,
+                                         json={"stop": stop, "subject": "study", "choice": choice})
+            assert response.status_code == 201, response.text
+
+        async def work_in(phase, actions):
+            moved = await client.post(f"{base}/phases", headers=s.headers,
+                                      json={"to": phase, "summary": "ready to move"})
+            assert moved.status_code == 201, moved.text
+            s.model.extend([*actions, [assistant_message(f"worked in {phase}")]])
+            await turn(harness, client, s, ws["id"], sess["id"])
+
+        await work_in("question", steps[8:9])
+        await work_in("literature", steps[2:6])
+        await work_in("synthesis", steps[6:8] + steps[9:10])
 
         assert literature.asked == [["student work grades"]]
         rows = await records(harness, ws["id"])
-        kinds = [r.object_kind for r in rows if r.kind == "object.committed"]
+        kinds = [r.object_kind for r in rows if r.kind == "object.committed"
+                 and r.object_kind not in {"question.decision", "question.phasesummary",
+                                           "question.phaseentered"}]
         # every result reaches the model: the record's ids, words and counts are no data row
         assert not [
             r.payload
@@ -90,13 +110,13 @@ async def test_the_agent_screens_grounds_a_gap_and_proposes_a_question(harness: 
         ]
         assert kinds == [
             "question.searchrun",
+            "question.question",
             "question.protocol",
             "question.sourcecard",
             "question.appraisal",
             "question.gap",
-            "question.question",
         ]
-        flow = (await client.get(f"{s.base}/{ws['id']}/question/progress")).json()["data"]
+        flow = (await client.get(f"{s.base}/{ws['id']}/phases")).json()["data"]
         literature = next(p for p in flow["phases"] if p["key"] == "literature")
         assert literature["prisma"]["searches"] == 1 and literature["prisma"]["included"] == 1
         assert literature["unappraised"] == [made.id]  # proposed by the agent, not yet confirmed
@@ -139,6 +159,7 @@ async def test_an_independent_critic_objects_and_changes_nothing(harness: Harnes
         s = await study(harness, client)
         ws = await workspace(client, s, kind="question", name="Câu hỏi")
         base = f"{s.base}/{ws['id']}/question"
+        phases_url = f"{s.base}/{ws['id']}/phases"
         proposed = await client.post(
             f"{base}/questions",
             json={"text": "How many clients subscribe?", "kind": "describe", "family": "describe"},
@@ -162,7 +183,7 @@ async def test_an_independent_critic_objects_and_changes_nothing(harness: Harnes
         done = await client.post(f"{base}/critique", headers=s.headers)
         assert done.status_code == 201, done.text
         critique = done.json()["data"]
-        assert critique["state"] == "done" and critique["model"] == "critic-model"
+        assert critique["state"] == "done" and critique["model"] == "critic-model", critique
         assert critique["objections"] == [
             {
                 "subject": question["id"],
@@ -170,9 +191,18 @@ async def test_an_independent_critic_objects_and_changes_nothing(harness: Harnes
                 "text": "No population is named: clients of which campaign?",
             }
         ]
-        progress = (await client.get(f"{base}/progress")).json()["data"]["phases"]
-        check = next(p for p in progress if p["key"] == "check")
+        progress = (await client.get(phases_url)).json()["data"]["phases"]
+        check = next(p for p in progress if p["key"] == "critique")
         assert check["critique"] == "done" and len(check["objections"]) == 1
+        skipped = ScriptedModel([[assistant_message("Looks fine.")]])
+        skipped.model = "critic-without-evidence"
+        harness.app.state.workspace_models = lambda role: (
+            skipped if role == Role.CRITIC else assistant
+        )
+        unread = await client.post(f"{base}/critique", headers=s.headers)
+        assert unread.status_code == 201, unread.text
+        assert unread.json()["data"]["state"] == "failed"
+        assert "did not read" in unread.json()["data"]["reason"]
     kinds = [r.object_kind for r in await records(harness, ws["id"]) if r.object_kind]
     assert kinds.count("question.question") == 1  # the critic changed nothing
 
@@ -347,3 +377,118 @@ async def test_the_question_stage_reads_the_data_workspace_it_pinned_never_a_gue
             pinned = await store.data_workspace(db, ws)
             assert pinned is not None and str(pinned.id) == first["id"]
             assert str(pinned.id) != second["id"]  # the newer one does not take its place
+
+
+async def test_the_question_stage_reads_the_data_as_it_stood_when_pinned(harness: Harness):
+    from uuid import UUID
+
+    from logos_data.objects import DatasetVersion
+
+    from management.workspace.models import Workspace, WorkspaceInput
+    from management.workspace.question import store
+    from management.workspace.record import append_record
+
+    def line(name: str) -> dict:
+        version = DatasetVersion(id=name, raw_sha256=name, source="test", reader="csv",
+                                 tier1_sha256=name, environment={}, rows=2, columns=1)
+        return {"core": json.dumps({"type": "DatasetVersion", "object": version.model_dump()})}
+
+    async with harness.client() as client:
+        s = await study(harness, client)
+        data = await workspace(client, s, kind="data", name="data")
+        question = await workspace(client, s, kind="question", name="Câu hỏi")
+    data_id, question_id = UUID(data["id"]), UUID(question["id"])
+    async with harness.factory() as db:
+        common = {"actor_kind": "agent", "actor_user_id": None}
+        await append_record(
+            db,
+            data_id,
+            kind="object.created",
+            payload=line("before"),
+            object_id="data-before",
+            object_kind="data.datasetversion",
+            version=1,
+            **common,
+        )
+        await append_record(
+            db,
+            data_id,
+            kind="object.created",
+            payload={"data": {}},  # a legacy handoff without frozen facts
+            object_id="handoff-7",
+            object_kind="data.handoff",
+            version=1,
+            **common,
+        )
+        await append_record(
+            db,
+            data_id,
+            kind="object.created",
+            payload=line("after"),
+            object_id="data-after",
+            object_kind="data.datasetversion",
+            version=1,
+            **common,
+        )
+        db.add(WorkspaceInput(workspace_id=question_id, object_id="handoff-7", version=1,
+                              source_workspace_id=data_id))  # fmt: skip
+        await db.commit()
+        ws = await db.get(Workspace, question_id)
+        record = await store.load(db, ws)
+        assert record.facts["version"] == "before"
+    # what the data Workspace wrote after the version the question pinned is not read
+    assert record.lines == []  # data facts are inherited, not copied into the question record
+
+
+async def test_the_request_comes_first_and_the_phase_moves_once_the_researcher_approves(
+    harness: Harness,
+):
+    """In the first phase the agent still searches the literature when asked: reading is open in
+    every phase. It reads its phase before each model call, a move goes to the next phase once
+    the minimum holds, and it waits for a person."""
+    from uuid import UUID
+
+    from management.workspace.models import AgentSession, Workspace
+    from management.workspace.record import study_reads
+    from management.workspace.turns import make_runtime
+
+    steps = [
+        [call("question_search_literature", "l1", queries=["student work grades"])],
+        [call("propose_phase_change", "p1", to="question", summary="the goal is set")],
+        [assistant_message("asked to move on")],
+    ]
+    async with harness.client() as client:
+        s = await study(harness, client, steps=steps)
+        harness.app.state.workspace_toolkits = None
+        literature = harness.app.state.question_literature = Literature()
+        ws = await workspace(client, s, kind="question", name="Câu hỏi")
+        sess = await agent_session(client, s, ws["id"])
+        # the context's minimum: what the answer is for, and whether the study is sensitive
+        for stop, choice in (("goal", "learn"), ("sensitive", "no")):
+            said = await client.post(
+                f"{s.base}/{ws['id']}/question/decisions",
+                json={"stop": stop, "subject": "study", "choice": choice}, headers=s.headers,
+            )  # fmt: skip
+            assert said.status_code == 201, said.text
+        async with study_reads(harness.app.state) as db:
+            ws_row = await db.get(Workspace, UUID(ws["id"]))
+            row = await db.get(AgentSession, UUID(sess["id"]))
+        runtime = await make_runtime(harness.app.state, ws_row, row, row.created_by)
+        now = await runtime.phase()
+        assert now.key == "context" and now.text.startswith("## Current phase: 1 of 6")
+        assert "propose_phase_change" in runtime.specs
+
+        await turn(harness, client, s, ws["id"], sess["id"])
+        assert literature.asked == [["student work grades"]]  # ran in the context phase
+        flow = (await client.get(f"{s.base}/{ws['id']}/phases")).json()["data"]
+        assert flow["current"] == "context"  # the move waits for the researcher
+        decided = await client.post(
+            f"{s.base}/{ws['id']}/sessions/{sess['id']}/approvals",
+            json={"decisions": [{"call_id": "p1", "approve": True}]},
+            headers=s.headers,
+        )
+        assert decided.status_code == 202, decided.text
+        await settle(harness)
+        flow = (await client.get(f"{s.base}/{ws['id']}/phases")).json()["data"]
+    assert flow["current"] == "question"
+    assert flow["summaries"][-1]["text"] == "the goal is set"

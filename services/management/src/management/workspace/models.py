@@ -29,8 +29,6 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from management.db.base import Base
 
-WORKSPACE_KINDS = ("data", "question", "design", "execution")
-
 
 def _now() -> datetime:
     return datetime.now(UTC)
@@ -146,6 +144,8 @@ class StudyRecord(Base):
     __table_args__ = (
         Index("uq_study_records_workspace_seq", "workspace_id", "seq", unique=True),
         Index("ix_study_records_object", "study_id", "object_id", "version"),
+        # the chain of one request or turn, read as one (migration 20261210_0133)
+        Index("ix_study_records_correlation", "correlation_id"),
     )
 
     id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
@@ -171,6 +171,11 @@ class StudyRecord(Base):
     actor_label: Mapped[str | None] = mapped_column(String(120))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
     record_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    # event sourcing of the research record: the version of the event's schema, the request or
+    # agent turn the chain of events came from, and the record that caused this one
+    schema_version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    correlation_id: Mapped[str | None] = mapped_column(String(64))
+    causation_id: Mapped[UUID | None] = mapped_column(Uuid(as_uuid=True))
 
 
 # The Study Record is only added to: a kept record of a Workspace (``data.store.Projections``)

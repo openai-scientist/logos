@@ -58,9 +58,11 @@ from logos_agent.events import NOT_INDEPENDENT
 from logos_agent.sandbox import judge
 from logos_data.objects import (
     Column,
+    Constraint,
     DatasetVersion,
     Document,
     Finding,
+    Limitation,
     Look,
     Verification,
     digest,
@@ -78,16 +80,31 @@ from management.workspace.data.agent import skill_source
 from management.workspace.data.brief import brief, brief_text
 from management.workspace.data.jobs import KNOWN, jobs_of
 from management.workspace.data.lifecycle import opening, recipe_id, seal_suggestion
-from management.workspace.data.store import Actor, WorkspaceRecord, core_id, object_id
+from management.workspace.data.store import WorkspaceRecord
 from management.workspace.data.tools import data_toolkit
+from management.workspace.evidence import (  # noqa: F401 (the critic's records, kept here too)
+    ANSWER_CHECK_FAILED,
+    ANSWER_CHECKED,
+    ANSWER_CHECKING,
+    ANSWER_CONTRADICTION,
+    ANSWER_UNCHECKED,
+)
 from management.workspace.models import StudyRecord, Workspace
-from management.workspace.record import append_record, study_reads, study_writes
+from management.workspace.record import (
+    Actor,
+    append_record,
+    core_id,
+    object_id,
+    study_reads,
+    study_writes,
+)
 from management.workspace.turns import (
     StudyRecordPort,
     WorkspaceContext,
     check_api,
     critic_for,
-    model_for,
+    independent_critic,
+    model_name,
     settings_for,
 )
 
@@ -132,6 +149,9 @@ class Critics:
     """The critiques running in this process, by Workspace."""
 
     tasks: dict[UUID, asyncio.Task] = field(default_factory=dict)
+    #: the last critique of a Workspace that ended in an error, with its kind, until a new one
+    #: starts: its state reads ``failed`` and a verification starts it again
+    failed: dict[UUID, str] = field(default_factory=dict)
 
     def running(self, workspace_id: UUID) -> bool:
         return workspace_id in self.tasks
@@ -149,6 +169,7 @@ class Critics:
         when one is already running. ``only_if_needed``: skip it when a current one exists."""
         if self.running(workspace_id):
             return False
+        self.failed.pop(workspace_id, None)
 
         async def go() -> None:
             if after is not None:
@@ -157,14 +178,13 @@ class Critics:
                 async with study_reads(app_state, workspace_id) as db:
                     workspace = await db.get(Workspace, workspace_id)
                     found = await latest(db, workspace)
+                # a newer revision marks the critique stale: one still done or not independent
+                # is of the current revision, and stands while its data version is the current one
                 if found is not None and found["state"] in ("done", "not_independent"):
                     version = await jobs_of(app_state).run(
                         app_state, workspace_id, _version_id, Actor("agent", user_id, BY)
                     )
-                    if (
-                        found["dataset_version"] == version
-                        and found["revision"] == found["current_revision"]
-                    ):
+                    if found["dataset_version"] == version:
                         return
             await critique(app_state, workspace_id, user_id)
 
@@ -179,6 +199,7 @@ class Critics:
             self.tasks.pop(workspace_id, None)
             jobs.tasks.pop(key, None)
             if not t.cancelled() and t.exception() is not None:
+                self.failed[workspace_id] = type(t.exception()).__name__
                 logger.warning("critique failed: %s", type(t.exception()).__name__)
 
         task.add_done_callback(done)
@@ -252,8 +273,15 @@ async def state_of(app_state, workspace: Workspace) -> dict[str, Any] | None:
     """What ``progress`` needs: the state (``running`` while one runs) and the limitations."""
     async with study_reads(app_state, workspace.id) as db:
         found = await latest(db, workspace)
-    if critics_of(app_state).running(workspace.id):
+    critics = critics_of(app_state)
+    if critics.running(workspace.id):
         return {"state": "running", "dataset_version": None, "limitations": []}
+    if workspace.id in critics.failed:
+        return {
+            "state": "failed",
+            "dataset_version": None,
+            "limitations": [f"the critique failed ({critics.failed[workspace.id]})"],
+        }
     return found
 
 
@@ -266,11 +294,6 @@ class _Work:
 
     notes: list[dict[str, Any]] = field(default_factory=list)
     differences: list[dict[str, Any]] = field(default_factory=list)
-
-
-def _name(model: Any) -> str:
-    name = getattr(model, "model", None)
-    return name if isinstance(name, str) else type(model).__name__
 
 
 async def _refs(app_state, workspace_id: UUID, version: str | None) -> list[dict[str, Any]]:
@@ -339,16 +362,7 @@ async def critique(app_state, workspace_id: UUID, user_id: UUID) -> dict[str, An
         workspace = await db.get(Workspace, workspace_id)
         study_id = workspace.project_id
     await check_api(app_state, Role.CRITIC)
-    critic = critic_for(app_state)
-    reason = "missing" if critic is None else None
-    if critic is not None:
-        try:
-            assistant = model_for(app_state, Role.ASSISTANT)
-        except APIError:
-            assistant = None
-        if assistant is not None and _name(assistant) == _name(critic):
-            reason = "same_model"
-    name = None if critic is None else _name(critic)
+    critic, name, reason = independent_critic(app_state)
     context = WorkspaceContext(
         app_state=app_state,
         workspace_id=workspace_id,
@@ -725,26 +739,40 @@ def _assistant_tool(context, actor) -> ToolSpec:
     )
     async def critic_assistant_work() -> Result:
         """The assistant's work, after your analysis is locked: its findings (added or
-        rejected), its steps (with their state), its runs, the looks at the outcome and the
-        latest verification label."""
+        rejected), its steps (with their state and every column they change), the constraints it
+        hands on (a column not known before the outcome is forbidden), the limitations it
+        carries (an unknown unit among them), its runs, the looks at the outcome and the latest
+        verification label."""
         runs = await _runs(context.app_state, context.workspace_id)
 
         def read(record: WorkspaceRecord) -> dict[str, Any]:
             work = service.cleaning(record)
             findings = {
-                object_id(f.id, context.workspace_id): {"n": 1, "label": f.check, "group": f.kind,
-                                                        "column": (f.columns or [""])[0]}
-                for f in work.findings() if f.source != "library"
+                object_id(f.id, context.workspace_id): {"n": 1, "label": f.check,
+                                                        "group": f"{f.kind}: {f.status}",
+                                                        "column": ", ".join(f.columns)}
+                # the assistant's own findings and the library's it classified or rejected
+                for f in work.findings()
+                if f.source != "library" or f.status != "unknown" or f.reason
             }  # fmt: skip
             steps = {
-                s.id: {"n": 1, "label": s.kind, "group": s.state,
-                       "column": (s.columns or [""])[0]}
+                s.id: {"n": 1, "label": s.kind, "group": s.state, "column": ", ".join(s.columns)}
                 for s in work.steps()
             }  # fmt: skip
+            constraints = {
+                c.id: {"n": 1, "label": c.kind, "column": ", ".join(c.columns)}  # type: ignore[attr-defined]
+                for c in record.items(Constraint)
+            }
+            limitations = {
+                x.id: {"n": 1, "label": x.kind, "column": ", ".join(x.columns)}  # type: ignore[attr-defined]
+                for x in record.items(Limitation)
+            }
             labels = [v.label for v in record.items(Verification)]
             return {
                 "findings": findings,
                 "steps": steps,
+                "constraints": constraints,
+                "limitations": limitations,
                 "label": labels[-1] if labels else "",
                 "looks": record.count(Look),
             }
@@ -762,20 +790,38 @@ def _assistant_tool(context, actor) -> ToolSpec:
         }
         words = {
             w
-            for group in (seen["findings"], seen["steps"], mine)
+            for group in (
+                seen["findings"],
+                seen["steps"],
+                seen["constraints"],
+                seen["limitations"],
+                mine,
+            )
             for k, cell in group.items()
             for w in (k, *(v for v in cell.values() if isinstance(v, str)))
         }
         payload = {
             "findings": seen["findings"],
             "steps": seen["steps"],
+            "constraints": seen["constraints"],
+            "limitations": seen["limitations"],
             "runs": mine,
             "looks": {"n": seen["looks"]},
             "verification": seen["label"],
         }
         return Result(
             payload,
-            words=["findings", "steps", "runs", "looks", "verification", seen["label"], *words],
+            words=[
+                "findings",
+                "steps",
+                "constraints",
+                "limitations",
+                "runs",
+                "looks",
+                "verification",
+                seen["label"],
+                *words,
+            ],
         )
 
     return critic_assistant_work
@@ -972,12 +1018,6 @@ async def resolve(
 
 # ---- the researcher's answer, checked -----------------------------------------------------------
 
-ANSWER_CONTRADICTION = "critic.answer_contradiction"
-ANSWER_UNCHECKED = "critic.answer_unchecked"
-#: The check of an answer runs in the background: started, then one of its ends.
-ANSWER_CHECKING = "critic.answer_checking"
-ANSWER_CHECKED = "critic.answer_checked"
-ANSWER_CHECK_FAILED = "critic.answer_check_failed"
 ANSWER_ENDS = (ANSWER_CHECKED, ANSWER_CONTRADICTION, ANSWER_CHECK_FAILED)
 ANSWER_INSTRUCTIONS = (
     "You are the independent critic of a research dataset, on another model than the assistant. "
@@ -1009,7 +1049,7 @@ async def check_answer(
     itself is never changed. With no critic model, or the assistant's own, nothing is checked
     and the record says so."""
     model = critic_for(context.app_state)
-    name = None if model is None else _name(model)
+    name = None if model is None else model_name(model)
     if model is None or name == context.model:
         async with study_writes(context.app_state, context.workspace_id) as db:
             await append_record(
@@ -1130,13 +1170,13 @@ async def start_answer_check(
     agent reads what is still open in its instructions before its next model call
     (``answer_checks_text``)."""
     model = critic_for(context.app_state)
-    if model is None or _name(model) == context.model:
+    if model is None or model_name(model) == context.model:
         await check_answer(context, question=question, answer=answer, seen=seen)
         return "unchecked"
     check_id = str(uuid4())
     await _note(
         context, ANSWER_CHECKING, f"The critic is checking your answer: {question}",
-        question=question, answer=answer, check_id=check_id, critic=_name(model),
+        question=question, answer=answer, check_id=check_id, critic=model_name(model),
     )  # fmt: skip
 
     async def work() -> None:

@@ -41,6 +41,7 @@ from fastapi.concurrency import run_in_threadpool
 from logos_data.objects import DatasetVersion as CoreVersion
 from logos_data.objects import Finding, Limitation, Look, PurposeView, Seal, Stored
 from logos_data.params import SUITE_VERSION
+from logos_data.product import ProductDraft, sha256
 from logos_dataset.cleaning import current, declared_outcomes
 from logos_dataset.coverage import (
     columns_in_use,
@@ -51,6 +52,7 @@ from logos_dataset.coverage import (
     unknown_findings,
 )
 from logos_dataset.findings import CODE_KINDS, SKIPPED
+from logos_dataset.handoff import PHASE_EXIT, carried_conditions
 from logos_dataset.layers import environment
 from logos_dataset.rebuild import (
     RebuildError,
@@ -71,7 +73,7 @@ from management.core.errors import APIError
 from management.datasets.models import Dataset, DatasetVersion
 from management.infra.file_store import FileStore
 from management.workspace import objects
-from management.workspace.data.store import CORE, KIND_PREFIX, SOURCE_PREFIX, Actor, parse
+from management.workspace.data.store import KIND_PREFIX, SOURCE_PREFIX, facts_of
 from management.workspace.data.tables import (
     RECIPE,
     ParentUnreadable,
@@ -79,7 +81,7 @@ from management.workspace.data.tables import (
     line_table,
 )
 from management.workspace.models import StudyRecord, Workspace
-from management.workspace.record import append_record
+from management.workspace.record import CORE, Actor, append_record, parse
 
 logger = logging.getLogger("management.workspace.data")
 
@@ -506,6 +508,36 @@ def _limitations(
                 "columns": columns,
             }
         )
+    # an exit condition still unmet from a move forward: the version carries it on its label
+    unmet = carried_conditions(_Held(items))
+    if unmet:
+        found.append(
+            {
+                "code": PHASE_EXIT,
+                "text": f"{len(unmet)} phase conditions not met when the study moved on: "
+                + "; ".join(unmet),
+                "conditions": unmet,
+            }
+        )
+    # what the study recorded as a limit (an unknown unit, a decision to keep a value, a question
+    # left open, a seal that splits units) goes on the label as the handoff hands it on
+    # of the version the recipe was opened from: another version's limits are its own
+    source = f"{SOURCE_PREFIX}{parent.id}"
+    read = {i.id for i in items if isinstance(i, CoreVersion) and i.source == source}
+    recorded = [
+        x
+        for x in current([i for i in items if isinstance(i, Limitation)])
+        if x.kind != PHASE_EXIT and read & set(x.based_on)  # type: ignore[attr-defined]
+    ]
+    if recorded:
+        found.append(
+            {
+                "code": "recorded_limitations",
+                "text": f"{len(recorded)} limitations recorded: "
+                + "; ".join(x.text for x in recorded),  # type: ignore[attr-defined]
+                "limitations": [x.id for x in recorded],
+            }
+        )
     ran = suite_checks() if any(f.source == "library" for f in findings) else set()
     card = coverage(
         findings, target=str(parent.id), suite_version=SUITE_VERSION, ran=ran, outcome=outcome
@@ -929,12 +961,43 @@ async def publish(
             # one handoff per dataset of the Workspace, a new version at each publication: a
             # Workspace that pinned an earlier one is told its input is stale
             earlier = await handoff_of(db, workspace.id, dataset.id)
+            facts = await facts_of(db, workspace)
+            facts["columns"] = version.column_names
+            for key_name in ("roles", "confirmed", "known_before", "distinct"):
+                facts[key_name] = {
+                    column: value
+                    for column, value in facts[key_name].items()
+                    if column in version.column_names
+                }
+            if facts["seal"] is not None:
+                facts["seal"] = {
+                    "rows": version.row_count,
+                    "confirmation_rows": sealed["confirmation_rows"] if sealed else 0,
+                }
+            payload = {
+                "dataset_version_id": str(version.id),
+                "dataset_id": str(dataset.id),
+                "dataset": dataset.name,
+                "version_number": number,
+                "quality_label": version.quality_label,
+                "research_contract": contract,
+                "facts": facts,
+            }
+            product = ProductDraft(
+                product_schema="logos.data-handoff/1",
+                result={"outcome": "produced", "content_sha256": sha256(payload),
+                        "dataset_version_id": str(version.id), "dataset_sha256": version.sha256},
+                inputs=[{"kind": "dataset_version", "id": str(parent.id), "sha256": parent.sha256}],
+                exposure=facts.get("looks", []),
+                quality={"label": version.quality_label,
+                         "verification": contract.get("verification")},
+                readiness=[contract["readiness"]] if contract.get("readiness") else [],
+                constraints=contract.get("constraints", []),
+                open_items=[{"text": item} for item in contract.get("limitations", [])],
+            )  # fmt: skip
             await objects.create_object(
                 db, workspace, object_kind=HANDOFF, status="committed", object_id=earlier,
-                data={"dataset_version_id": str(version.id), "dataset_id": str(dataset.id),
-                      "dataset": dataset.name,
-                      "version_number": number, "quality_label": version.quality_label,
-                      "research_contract": contract},
+                data=payload, product=product,
                 actor_kind="user", actor_user_id=user_id,
                 summary=f"Handed off {dataset.name} v{number}: a research contract other "
                 "Workspaces pin once approved.",
@@ -979,9 +1042,12 @@ async def withdraw(
     )
 
 
-async def published_from_recipe(db: AsyncSession, workspace: Workspace) -> bool:
+async def published_from_recipe(
+    db: AsyncSession, workspace: Workspace, revision: int | None = None
+) -> bool:
     """Whether an active published version of the project was made from this Workspace's recipe
-    (``data/revisions/{n}/publish`` keeps the recipe in its source details)."""
+    (``data/revisions/{n}/publish`` keeps the recipe in its source details); with ``revision``,
+    from that revision of it."""
     recipe = await recipe_id(db, workspace.id)
     if recipe is None:
         return False
@@ -994,4 +1060,8 @@ async def published_from_recipe(db: AsyncSession, workspace: Workspace) -> bool:
             DatasetVersion.status == "active",
         )
     )
-    return any((v.source_details or {}).get("recipe_object_id") == recipe for v in versions)
+    return any(
+        (v.source_details or {}).get("recipe_object_id") == recipe
+        and (revision is None or (v.source_details or {}).get("revision") == revision)
+        for v in versions
+    )

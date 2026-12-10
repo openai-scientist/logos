@@ -21,17 +21,19 @@ from sqlalchemy import select
 
 from management.workspace.data.critic import answer_checks_text
 from management.workspace.data.jobs import jobs_of
-from management.workspace.data.store import Actor
 from management.workspace.models import AgentMemoryItem
+from management.workspace.record import Actor
 from tests.helpers.harness import Harness
 from tests.integration.workspace.helpers import (
     RAW_VALUE,
     agent_session,
+    at_phase,
     make_object,
     records,
     settle,
     study,
     turn,
+    verify,
     workspace,
 )
 from tests.integration.workspace.test_dataset_lifecycle import (
@@ -111,7 +113,7 @@ async def test_defer_blocks_only_the_work_that_depends_on_the_question(harness: 
               "evidence_json": '[{"ref": "column:previous"}]'}  # fmt: skip
     steps = [
         [function_call("ask_researcher", question, call_id="q")],
-        [function_call("data_settle_timing", timing, call_id="blocked")],
+        [function_call("data_settle_timing", {"items": [timing]}, call_id="blocked")],
         [function_call("data_documents", {}, call_id="other")],
         [assistant_message("I go on with the rest")],
     ]
@@ -315,13 +317,14 @@ async def test_the_agent_settles_role_and_timing_with_evidence_and_the_researche
                        "evidence_json": "[]", "reason": "x"}, call_id="bare")],
         [function_call("data_confirm_role", {"column": "previous", "role": "measure",
                        "evidence_json": evidence, "reason": "earlier contacts"}, call_id="role")],
-        [function_call("data_settle_timing", {"column": "previous", "known_before": True,
-                       "evidence_json": evidence, "reason": "before the campaign"},
-                       call_id="time")],
+        [function_call("data_settle_timing", {"items": [{"column": "previous",
+                       "known_before": True, "evidence_json": evidence,
+                       "reason": "before the campaign"}]}, call_id="time")],
         [assistant_message("settled")],
     ]  # fmt: skip
     async with harness.client() as client:
         w = await ready(harness, client, steps, mode="together")
+        await at_phase(harness, w.ws["id"], "understand")
         await turn(harness, client, w.s, w.ws["id"], w.session["id"])
         assert "settling needs evidence" in sent(w.s.model, "bare")
         assert json.loads(sent(w.s.model, "role")) == {"settled": {"n": 1}}
@@ -501,10 +504,11 @@ async def test_guided_mode_needs_the_researchers_own_words_before_publishing(har
         r = await _step(client, s, ws, 1, kind="to_missing", columns=["score"],
                         params={"values": [20], "reason": "invalid"})  # fmt: skip
         r = await _approve(client, s, ws, r)
-        refused = await _publish(client, s, ws, r["number"])
+        refused = await _publish(harness, client, s, ws, r["number"])
         assert refused.status_code == 422
         assert refused.json()["error"]["code"] == "RESTATEMENT_REQUIRED"
         words = "Bản này coi 20 là thiếu; giới hạn: chưa kiểm chứng với người thu thập."
+        await verify(harness, client, s, f"{s.base}/{ws['id']}/data")
         done = await client.post(
             f"{s.base}/{ws['id']}/data/revisions/{r['number']}/publish",
             json={"restatement": words}, headers=s.headers,

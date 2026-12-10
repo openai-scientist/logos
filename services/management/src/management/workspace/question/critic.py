@@ -1,7 +1,7 @@
-"""The independent critique of a question Workspace (phase 7): one run of the critic's own model,
-which reads only what is on the record (the questions, the hypotheses, the source cards, the gaps
-and what the data stage settled), never the assistant's conversation, and notes its objections,
-each on a question or hypothesis by id.
+"""The independent critique of a question Workspace (its critique phase): one run of the critic's
+own model, which reads only what is on the record (the questions, the hypotheses, the source cards,
+the gaps and what the data stage settled), never the assistant's conversation, and notes its
+objections, each on a question or hypothesis by id.
 
 It changes nothing: the researcher decides on each objection. With no critic model, or the
 assistant's own, the critique is recorded as ``not_independent`` and the phase may end without it
@@ -9,30 +9,33 @@ assistant's own, the critique is recorded as ``not_independent`` and the phase m
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any
 from uuid import UUID
 
 from logos_agent import CellDisclosure, Mode, Refused, Result, Role, Runtime, ToolSpec, tool
-from logos_question import data_view, phases, proposals, review
-from logos_question.objects import CriticCheck, Critique, Gap, Objection, SourceCard
+from logos_agent.events import TOOL_FINISHED
+from logos_question import data_view, framing, phases, proposals, review
+from logos_question.objects import CriticCheck, Critique, Gap, Objection, SearchRun, SourceCard
 
 from management.core.errors import APIError
-from management.workspace.data.store import Actor
+from management.workspace.context import context_toolkit
 from management.workspace.models import Workspace
 from management.workspace.question import store
-from management.workspace.record import study_reads, study_writes
+from management.workspace.question.agent import shown
+from management.workspace.record import Actor, study_reads, study_writes
 from management.workspace.turns import (
     StudyRecordPort,
     WorkspaceContext,
     check_api,
-    critic_for,
-    model_for,
+    independent_critic,
     settings_for,
 )
 
 INSTRUCTIONS = (
     "You are an independent reviewer of a study's research questions, on another model than the "
-    "assistant who proposed them. Read the record with question_critic_read. Then score each "
+    "assistant who proposed them. Read the record with question_critic_read and use the context "
+    "tools to read relevant source passages and missing context when needed. Then score each "
     "question and hypothesis against this checklist, one point at a time, and do not agree by "
     "default: support (do the quotes of the cited studies say what the claim or the gap says, "
     "or something near it?), chain (does the mechanism follow from the theory, and the "
@@ -47,12 +50,21 @@ INSTRUCTIONS = (
 CHECKS = frozenset(CriticCheck.__args__)  # type: ignore[attr-defined]
 
 
-def _name(model: Any) -> str:
-    return str(getattr(model, "model", None) or type(model).__name__)
+class _ReviewRecord(StudyRecordPort):
+    read_snapshot = False
+
+    async def append(self, event: Mapping[str, Any]) -> None:
+        await super().append(event)
+        if (event.get("type") == TOOL_FINISHED and event.get("tool") == "question_critic_read"
+                and event.get("status") == "ran"):
+            self.read_snapshot = True
 
 
 def _snapshot(record) -> dict[str, Any]:
-    data = data_view.read(record)
+    data = data_view.read(record, None, record.facts)
+    questions = proposals.questions(record)
+    protocol = review.protocol(record)
+    purpose = framing.purpose(record)
     return {
         "data": {
             "version": data.version,
@@ -61,36 +73,36 @@ def _snapshot(record) -> dict[str, Any]:
             "domain": data.domain,
             "domain_known": data.domain_known,
             "looks": len(data.looks),
+            "constraints": list(data.constraints),
         },
-        "questions": [q.model_dump(mode="json") for q in proposals.questions(record)],
+        "questions": [q.model_dump(mode="json") for q in questions],
         "hypotheses": [h.model_dump(mode="json") for h in proposals.hypotheses(record)],
         "sources": [c.model_dump(mode="json") for c in record.items(SourceCard)],
         "gaps": [g.model_dump(mode="json") for g in record.items(Gap)],
         "appraisals": [a.model_dump(mode="json") for a in review.appraisals(record).values()],
+        "purpose": purpose.model_dump(mode="json") if purpose else None,
+        "protocol": protocol.model_dump(mode="json") if protocol else None,
+        "searches": [r.model_dump(mode="json") for r in record.items(SearchRun)],
+        "sketches": [s.model_dump(mode="json") for q in questions
+                     if (s := framing.sketch(record, q.id)) is not None],
     }
 
 
 async def critique(app_state, workspace: Workspace, user_id: UUID) -> dict[str, Any]:
     """Run the critique of ``workspace`` now and record it; returns the critique."""
     await check_api(app_state, Role.CRITIC)
-    critic = critic_for(app_state)
-    reason = "missing" if critic is None else ""
-    if critic is not None:
-        try:
-            assistant = model_for(app_state, Role.ASSISTANT)
-        except APIError:
-            assistant = None
-        if assistant is not None and _name(assistant) == _name(critic):
-            reason = "same_model"
-    name = None if critic is None else _name(critic)
+    critic, name, why = independent_critic(app_state)
+    reason = why or ""
     actor = Actor("agent", user_id, f"{Role.CRITIC}:{name or 'none'}")
     async with study_reads(app_state, workspace.id) as db:
         record = await store.load(db, workspace)
     on = phases.subjects(record)
+    basis = phases.review_basis(record)
     if not on:
         raise APIError(409, "NOTHING_TO_CRITIQUE", "Propose a question before the critique")
     objections: list[Objection] = []
     text = ""
+    state = "not_independent" if reason else "done"
     if not reason:
         snapshot = _snapshot(record)
         context = WorkspaceContext(
@@ -102,11 +114,12 @@ async def critique(app_state, workspace: Workspace, user_id: UUID) -> dict[str, 
             role=str(Role.CRITIC),
             model=name or "none",
         )
+        review_record = _ReviewRecord(context)
         runtime = Runtime(
             model=critic,
-            tools=_tools(snapshot, on, objections),
+            tools=[*_tools(snapshot, on, objections), *context_toolkit(context)],
             instructions=INSTRUCTIONS,
-            record=StudyRecordPort(context),
+            record=review_record,
             disclosure=CellDisclosure(),
             mode=Mode.TOGETHER,
             role=Role.CRITIC,
@@ -115,13 +128,20 @@ async def critique(app_state, workspace: Workspace, user_id: UUID) -> dict[str, 
         )
         outcome = await runtime.run("Review the questions and hypotheses of this study.")
         text = outcome.output or ""
+        if outcome.status != "done":
+            state = "failed"
+            reason = f"The independent review ended with {outcome.status}. Run it again."
+        elif not review_record.read_snapshot:
+            state = "failed"
+            reason = "The critic did not read the snapshot. Run the independent review again."
     made = Critique(
-        state="not_independent" if reason else "done",
+        state=state,
         model=name,
         reason=reason,
         on=on,
         objections=objections,
         text=text,
+        basis_sha256=basis,
     )
     async with study_writes(app_state, workspace.id) as db:
         record = await store.load(db, workspace)
@@ -136,11 +156,7 @@ def _tools(snapshot: dict[str, Any], on: list[str], objections: list[Objection])
     )
     async def question_critic_read() -> Result:
         """The study's questions, hypotheses, source cards, gaps and what the data settled."""
-        words = [*snapshot["data"]["columns"], *on]
-        for group in ("questions", "hypotheses", "sources", "gaps"):
-            for item in snapshot[group]:
-                words += [str(v) for v in item.values() if isinstance(v, str)]
-        return Result(snapshot, words=words)
+        return shown(snapshot, words=on)
 
     @tool(reads_outcome=False, changes_data=False, decision=False, title="Record an objection")
     async def question_critic_object(subject: str, text: str, check: str = "other") -> Result:

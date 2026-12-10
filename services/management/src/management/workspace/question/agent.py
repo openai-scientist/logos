@@ -23,16 +23,19 @@ from logos_question import cards, data_view, ethics, framing, phases, proposals,
 from logos_question.data_view import ATTRIBUTE, ROW_ORDER
 from logos_question.literature.models import LiteraturePort, Paper
 from logos_question.literature.search import build_literature
-from logos_question.objects import Decision, Gap, Stopped
+from logos_question.objects import Decision, Gap, Stance, Stopped
 
 from management.workspace import ask as ask_flow
+from management.workspace import context as context_engine
 from management.workspace import objects
 from management.workspace.ask import Answered, Asked, AskPlan
-from management.workspace.data.store import Actor, object_id
 from management.workspace.models import Workspace
+from management.workspace.phases import PhaseAccess
 from management.workspace.question import store
-from management.workspace.record import study_reads, study_writes
+from management.workspace.record import Actor, RecordMoved, object_id, study_reads, study_writes
 
+#: the stances a card may take
+STANCES: tuple[str, ...] = Stance.__args__  # type: ignore[attr-defined]
 #: The stops the agent may ask the researcher at (``phases``).
 STOPS = frozenset(
     {
@@ -125,6 +128,26 @@ def _json(text: str, what: str) -> Any:
         raise Refused(f"{what} is not JSON: {error.msg}") from error
 
 
+def phase_access(app_state, workspace: Workspace, actor: Actor) -> PhaseAccess:
+    """How the platform's phase service reaches the question Workspace's record: with the data
+    stage's readiness and the context map, and on a write the flush of what it appended."""
+
+    async def run(work, *, write: bool):
+        async with study_reads(app_state, workspace.id) as db:
+            data_ws = await store.data_workspace(db, workspace)
+        readiness = await store.readiness_of(app_state, data_ws, actor)
+        mapped = await context_engine.view(app_state, workspace.id)
+        async with (study_writes if write else study_reads)(app_state, workspace.id) as db:
+            record = await store.load(db, workspace)
+            data = data_view.read(record, readiness, record.facts)
+            result = work(record, phases.rows(record, data, mapped))
+            if write:
+                await store.flush(db, workspace, record, actor)
+            return result
+
+    return PhaseAccess(run)
+
+
 def question_toolkit(context) -> list[ToolSpec]:
     actor = Actor("agent", context.user_id, f"{context.role}:{context.model}")
     by = f"agent:{context.role}"
@@ -139,10 +162,13 @@ def question_toolkit(context) -> list[ToolSpec]:
         async with study_writes(context.app_state, context.workspace_id) as db:
             record = await store.load(db, workspace)
             try:
-                result = work(record, data_view.read(record, readiness))
+                result = work(record, data_view.read(record, readiness, record.facts))
             except ValueError as error:
                 raise Refused(str(error)) from error
-            refs = await store.flush(db, workspace, record, actor)
+            try:
+                refs = await store.flush(db, workspace, record, actor)
+            except RecordMoved as error:
+                raise Refused(str(error)) from error
             return result, refs
 
     def ref(item) -> dict[str, Any]:
@@ -162,6 +188,7 @@ def question_toolkit(context) -> list[ToolSpec]:
             return {
                 "version": data.version,
                 "readiness": data.readiness,
+                "constraints": list(data.constraints),
                 "columns": sorted(data.columns),
                 "roles": data.roles,
                 "confirmed": data.confirmed,
@@ -175,7 +202,7 @@ def question_toolkit(context) -> list[ToolSpec]:
                 ],
                 "skipped_checks": sorted(data.skipped),
                 "row_order_verified": data.order_verified,
-                "phase": phases.current_phase(record),
+                "phase": phases.PLAN.current(record),
             }
 
         found, _ = await run(work)
@@ -263,6 +290,7 @@ def question_toolkit(context) -> list[ToolSpec]:
             lambda r, _d: review.log_search(
                 r, queries=list(queries), found=max(found, len(papers)),
                 papers=[p["id"] for p in papers], errors=report.errors, by=by,
+                sources=sorted(report.per_source),
             )
         )  # fmt: skip
         return shown(
@@ -272,14 +300,24 @@ def question_toolkit(context) -> list[ToolSpec]:
 
     @tool(reads_outcome=False, changes_data=False, decision=False, title="Screen a study")
     async def question_add_source(
-        paper_id: str, included: bool, criterion: str, reason: str, quote: str = ""
+        paper_id: str,
+        included: bool,
+        criterion: str,
+        reason: str,
+        quote: str = "",
+        stance: str = "",
     ) -> Result:
         """Screen a paper the search found into a source card: kept or set aside, by which line
         of the protocol (``criterion``, copied from its include or exclude list), and why. Write
         the protocol first with question_write_protocol. To be cited, a kept card needs
         ``quote``: a passage copied word for word from its abstract; code checks it, and a quote
         it cannot find leaves the card uncitable. A retracted paper is set aside whatever you
-        say."""
+        say. ``stance``: whether the study supports the answer the question expects, goes
+        against it, both (mixed) or neither (neutral), read from its quote; keep the good studies
+        that go against it too. Its kind of work (article, review, preprint) comes from the
+        source."""
+        if stance not in STANCES:
+            raise Refused(f"stance is one of {list(STANCES)}")
         paper = _papers(context.app_state, context.workspace_id).get(paper_id)
         if paper is None:
             raise Refused(f"no paper {paper_id} in this Workspace's searches: search first")
@@ -289,8 +327,9 @@ def question_toolkit(context) -> list[ToolSpec]:
             if found is not None and found.title.strip() and found.title != paper.title:
                 paper = dataclasses.replace(paper, title=found.title)
         made = cards.card(
-            paper, included=included, reason=reason, by=by, quote=quote, criterion=criterion
-        )
+            paper, included=included, reason=reason, by=by, quote=quote, criterion=criterion,
+            stance=stance,
+        )  # fmt: skip
         made, refs = await run(lambda r, _d: review.screen(r, made))
         return shown(
             {"card": made.id, "included": made.included, "quote_checked": made.quote_checked},
@@ -349,13 +388,17 @@ def question_toolkit(context) -> list[ToolSpec]:
         )
 
     @tool(reads_outcome=False, changes_data=False, decision=False, title="Record a gap")
-    async def question_add_gap(kind: str, text: str, sources: list[str]) -> Result:
+    async def question_add_gap(kind: str, text: str, sources: list[str], scope: str = "") -> Result:
         """Name what the literature has not answered. ``kind``: context, conflict, method,
         measurement or new. ``sources``: the ids of the cards it rests on, each kept with a
-        checked quote; a ``new`` gap cites the cards screened in the search that found nothing."""
+        checked quote; a ``new`` gap cites the cards screened in the search that found nothing.
+        ``scope``: the sources searched and up to when, so the gap claims only "not found within
+        this scope"; a gap without it stays open in the synthesis phase."""
 
         def work(record, _data):
-            gap = Gap(kind=kind, text=text, proposed_by=by, based_on=list(sources))
+            gap = Gap(
+                kind=kind, text=text, scope=scope.strip(), proposed_by=by, based_on=list(sources)
+            )
             if problems := cards.gap_problems(gap, record):
                 raise ValueError("; ".join(problems))
             return record.append(gap)
@@ -377,7 +420,9 @@ def question_toolkit(context) -> list[ToolSpec]:
         """Propose a question for the researcher to choose from. ``family``: describe, monitor,
         measure, explore, structure, compare, associate, predict, effect or other.
         ``targets_json``: the columns by role, e.g. {"outcome": ["y"], "exposure": ["pdays"]}.
-        Code sets the ceiling of the claim and refuses a question the data cannot carry; it
+        ``done_when``: what answer settles the question (its completion criteria), in plain
+        words; a question without it stays open in the question phase. Code sets the ceiling of
+        the claim and refuses a question the data cannot carry; it
         tells you why. Propose, never choose: the researcher picks the main question."""
         targets = _json(targets_json, "targets_json")
 

@@ -32,7 +32,7 @@ from management.datasets.models import Dataset
 from management.datasets.models import DatasetVersion as PlatformVersion
 from management.identity.models import User
 from management.workspace.data import lifecycle, service
-from management.workspace.data.store import object_id, object_kind
+from management.workspace.data.store import object_kind
 from management.workspace.data.tables import (
     ParentUnreadable,
     label_of,
@@ -40,6 +40,7 @@ from management.workspace.data.tables import (
     line_table,
 )
 from management.workspace.models import StudyRecord, Workspace
+from management.workspace.record import object_id
 
 UNIT_KINDS = ("key_candidate", "unit_candidate", "repeated_configuration")
 NO_UNIT = "No finding names a key or a repeated unit and nothing states it: ask the data's source."

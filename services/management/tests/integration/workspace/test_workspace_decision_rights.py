@@ -13,6 +13,7 @@ from tests.helpers.datasets import upload_dataset
 from tests.helpers.harness import Harness
 from tests.integration.workspace.helpers import (
     agent_session,
+    at_phase,
     intake_of,
     open_data,
     records,
@@ -99,6 +100,7 @@ async def test_handing_a_question_about_steps_to_the_system_closes_every_step(ha
     )
     async with harness.client() as client:
         s, ws, base = await _prepared(harness, client)
+        await at_phase(harness, ws["id"], "treat")
         sess = await agent_session(client, s, ws["id"])
         proposals = [
             {
@@ -203,6 +205,7 @@ async def test_a_workspace_opened_with_no_outcome_checks_explores_and_asks_for_t
             ),
         )
         await _approve(harness, client, s, ws, sess, "seal", "auto")
+        await at_phase(harness, ws["id"], "treat")
         await _say(
             harness, client, s, ws, sess,
             function_call("data_findings", {}, call_id="f1"),

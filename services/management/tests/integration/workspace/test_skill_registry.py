@@ -23,9 +23,8 @@ from management.skills import service as skills
 from management.skills.models import Skill, SkillVersion, WorkspaceSkillPin
 from management.workspace.data import critic
 from management.workspace.data.agent import WorkspaceSkills
-from management.workspace.data.store import Actor
 from management.workspace.models import AgentSession, Workspace
-from management.workspace.record import study_reads
+from management.workspace.record import Actor, study_reads
 from management.workspace.turns import make_runtime
 from tests.helpers.harness import Harness
 from tests.helpers.identity import login, mutation_headers

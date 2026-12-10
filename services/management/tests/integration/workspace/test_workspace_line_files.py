@@ -16,7 +16,7 @@ from management.workspace.data.jobs import jobs_of
 from tests.helpers.datasets import upload_dataset
 from tests.helpers.harness import Harness
 from tests.integration.workspace.helpers import intake_of as _intake
-from tests.integration.workspace.helpers import records, settle, study, workspace
+from tests.integration.workspace.helpers import records, settle, study, verify, workspace
 from tests.integration.workspace.test_workspace_multi_outcome import AGENT
 
 ROWS = 60
@@ -98,6 +98,7 @@ async def test_several_files_make_the_one_table_the_line_studies_publishes_and_e
             lambda r: [str(c) for c in service.cleaning(r).frame.columns], AGENT,
         )  # fmt: skip
         assert {"age", "source_file", "cost"} <= set(names), names
+        await verify(harness, client, s, base)
         published = await client.post(f"{base}/revisions/1/publish", headers=s.headers)
         assert published.status_code == 201, published.text
         version = published.json()["data"]

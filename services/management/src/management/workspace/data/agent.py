@@ -42,7 +42,6 @@ from uuid import UUID, uuid4
 
 from logos_agent import (
     Option,
-    PhaseNow,
     Refused,
     Result,
     Skill,
@@ -50,8 +49,7 @@ from logos_agent import (
     tool,
 )
 from logos_agent.questions import DECISIONS, Context
-from logos_data.objects import DatasetVersion, Document
-from logos_dataset import handoff as handoff_core
+from logos_data.objects import DatasetVersion, Document, PhaseSummary
 from logos_dataset.cleaning import CleaningError
 from logos_dataset.context import add_range_check
 from logos_dataset.dictionary import (
@@ -91,13 +89,21 @@ from management.workspace.ask import (  # noqa: F401 - names other modules read 
     waits,
 )
 from management.workspace.data import fetch, service
+from management.workspace.data.brief import brief
 from management.workspace.data.jobs import KNOWN, jobs_of
-from management.workspace.data.lifecycle import published_from_recipe
-from management.workspace.data.store import Actor, core_id, object_id
+from management.workspace.data.lifecycle import latest_revision, published_from_recipe
 from management.workspace.data.tables import TABLE_NAME, cached_parent
 from management.workspace.exposure import OPEN
 from management.workspace.models import StudyRecord, Workspace
-from management.workspace.record import append_record, study_reads, study_writes
+from management.workspace.phases import PhaseAccess
+from management.workspace.record import (
+    Actor,
+    append_record,
+    core_id,
+    object_id,
+    study_reads,
+    study_writes,
+)
 
 #: The kind of a finding of the agent: the library's word for it when there is one, so one thing
 #: has one name in the record. Read from the library's own templates, never copied.
@@ -158,6 +164,29 @@ class MeaningItem(BaseModel):
     unit: str = ""
     document: str = ""
     quote: str = ""
+
+
+class TimingItem(BaseModel):
+    """One column of ``data_settle_timing``: whether it is known before the outcome, with the
+    evidence (as for data_confirm_role) and why."""
+
+    column: str
+    known_before: bool
+    evidence_json: str
+    reason: str
+
+
+class RangeItem(BaseModel):
+    """One column of ``data_add_range_check``: the bounds, where they come from, the run that
+    counted the values outside and why."""
+
+    column: str
+    evidence: list[str]
+    source_json: str
+    reason: str
+    low: float | None = None
+    high: float | None = None
+    counts_json: str = "{}"
 
 
 class FindingItem(BaseModel):
@@ -354,6 +383,17 @@ def asks_for(app_state, workspace_id: UUID):
     return ask_flow.asks_for(app_state, workspace_id, DATA_ASK)
 
 
+STUDY_RECORD = "study_record"
+
+
+def _phase_summaries(record) -> list[dict[str, Any]]:
+    return [
+        {"phase": s.phase, "text": s.text, "open": list(s.open), "carried": list(s.carried)}
+        for s in record.items(PhaseSummary)
+        if s.plan == "data"  # type: ignore[attr-defined]
+    ]
+
+
 def agent_toolkit(context) -> list[ToolSpec]:
     actor = Actor("agent", context.user_id, f"{context.role}:{context.model}")
     by = f"agent:{context.role}"
@@ -481,6 +521,90 @@ def agent_toolkit(context) -> list[ToolSpec]:
             return Result({"columns": counts}, words=list(counts))
         made = await run(lambda r: service.columns_view(r, max(0, levels), max(0, rows)))
         return Result(made, rows=len(made["sample"]))
+
+    @tool(
+        reads_outcome=False,
+        changes_data=False,
+        decision=False,
+        name=STUDY_RECORD,
+        title="Read what was decided so far",
+    )
+    async def study_record() -> Result:
+        """What was decided so far, written by code from the Study Record: the data version, the
+        purpose, the outcome, the seal (method and part), the source documents, the context of
+        the data, the timing answers, the researcher's own answers, what each change of phase
+        left open or carried, the state of the independent critique, the number of the latest
+        Working Revision and whether a version of this recipe is published. Read it before you
+        sum up a phase or when you need an earlier decision, in place of searching for it: it is
+        open in every phase."""
+        given = await brief(context.app_state, context.workspace_id, actor)
+        given["phases"] = await run(_phase_summaries)
+        published, critique = await phase_inputs(context.app_state, context.workspace_id)
+        given["critique"] = critique or "not run"
+        given["published"] = published
+        async with study_reads(context.app_state, context.workspace_id) as db:
+            workspace = await db.get(Workspace, context.workspace_id)
+            latest = await latest_revision(db, workspace)
+        given["revision"] = None if latest is None else latest.number
+        text = json.dumps(given, ensure_ascii=False, sort_keys=True, default=str)
+        # one text of decisions and words, never rows: the critic reads the same brief
+        return Result({"record": text}, words=["record", text])
+
+    @tool(
+        reads_outcome=False,
+        changes_data=False,
+        decision=False,
+        words=[
+            "layers",
+            "charts",
+            "more",
+            "layer",
+            "state",
+            "reason",
+            "kind",
+            "title",
+            "columns",
+            "n",
+            "part",
+            "based_on",
+            "explanation",
+            "see",
+            "why",
+            "detail",
+            "summary",
+            "held_back",
+        ],
+        title="Read the EDA of the data",
+    )
+    async def data_eda() -> Result:
+        """What the EDA engine found on the latest data version, in its layers (structure,
+        columns, quality, relations, multivariate, time and groups; the outcome's chart opens
+        with ``data_outcome_chart``): each chart with what it shows, why it matters and the
+        detail, its columns, its n and the part of the rows it read, the findings it rests on
+        and, where the data's classification lets you see them, the summary numbers it draws.
+        Read it whenever you reason about the data: it is open in every phase."""
+        story = await run(service.eda)
+        charts = [*story["items"], *story["more"]]
+        if context.scope != OPEN:
+            # the names and the counts only: an explanation or a summary may hold a value
+            layers: dict[str, dict[str, int]] = {}
+            for c in charts:
+                layers.setdefault(c["layer"], {"n": 0})["n"] += 1
+            shown = {c["title"]: {"n": c["n"]} for c in charts}
+            return Result({"layers": layers, "charts": shown}, words=[*layers, *shown])
+        return Result(
+            {
+                "layers": story["layers"],
+                "charts": [
+                    {
+                        **{k: c[k] for k in ("layer", "kind", "title", "columns", "n", "part",
+                                             "based_on", "explanation", "held_back")},
+                        "summary": ((c.get("spec") or {}).get("data") or {}).get("values"),
+                    }
+                    for c in charts
+                ],
+            }
+        )  # fmt: skip
 
     @tool(
         reads_outcome=False,
@@ -679,30 +803,44 @@ def agent_toolkit(context) -> list[ToolSpec]:
         reads_outcome=False,
         changes_data=False,
         decision=False,
-        words=["settled", "forbidden"],
-        title="Settle when column {column} is known",
+        words=["settled", "forbidden", "refused", "why_refused"],
+        title="Settle when columns are known",
     )
-    async def data_settle_timing(
-        column: str, known_before: bool, evidence_json: str, reason: str
-    ) -> Result:
-        """Settle yourself whether ``column`` is known before the outcome, with evidence (as for
-        data_confirm_role); a column known only after it is handed on as a forbidden predictor.
-        Ask the researcher about the context in plain words ("when is this value written down:
-        before or after the moment you want to predict?"), never "is this column leakage"; they
-        may correct it."""
-        evidence = await evidenced(evidence_json)
-        made = await run(lambda r: service.answer_timing(r, column, known_before, reason, by))
-        await note(
-            "timing.settled",
-            f"The agent settled: column {column} is "
-            f"{'known' if known_before else 'not known'} before the outcome; you may change it.",
-            column=column, known_before=known_before, evidence=evidence, reason=reason, by=by,
-        )  # fmt: skip
-        forbidden = 0 if made["constraint"] is None else 1
-        return Result(
-            {"settled": {"n": 1}, "forbidden": {"n": forbidden}},
-            refs=[ref("timinganswer", made["answer"]["id"])],
-        )
+    async def data_settle_timing(items: list[TimingItem]) -> Result:
+        """Settle yourself, for several columns in one call, whether each is known before the
+        outcome, with evidence (as for data_confirm_role); a column known only after it is
+        handed on as a forbidden predictor. Each item is checked on its own. Ask the researcher
+        about the context in plain words ("when is this value written down: before or after the
+        moment you want to predict?"), never "is this column leakage"; they may correct it."""
+        if not items:
+            raise Refused("give at least one item")
+        settled = forbidden = 0
+        refused: list[str] = []
+        refs = []
+        for item in items:
+            try:
+                evidence = await evidenced(item.evidence_json)
+                made = await run(lambda r, i=item: service.answer_timing(
+                    r, i.column, i.known_before, i.reason, by))  # fmt: skip
+            except Refused as error:
+                refused.append(f"{item.column}: {error}")
+                continue
+            await note(
+                "timing.settled",
+                f"The agent settled: column {item.column} is "
+                f"{'known' if item.known_before else 'not known'} before the outcome; you may "
+                "change it.",
+                column=item.column, known_before=item.known_before, evidence=evidence,
+                reason=item.reason, by=by,
+            )  # fmt: skip
+            settled += 1
+            forbidden += made["constraint"] is not None
+            refs.append(ref("timinganswer", made["answer"]["id"]))
+        counts: dict[str, Any] = {"settled": {"n": settled}, "forbidden": {"n": forbidden}}
+        if refused:
+            counts["refused"] = {"n": len(refused)}
+            counts["why_refused"] = refused
+        return Result(counts, refs=refs, words=refused)
 
     @tool(
         reads_outcome=False,
@@ -722,6 +860,65 @@ def agent_toolkit(context) -> list[ToolSpec]:
             evidence=evidence, reason=reason, by=by,
         )  # fmt: skip
         return Result({"settled": {"n": 1}}, refs=[ref("constraint", made["id"])])
+
+    @tool(
+        reads_outcome=False,
+        changes_data=False,
+        decision=False,
+        words=["settled"],
+        title="Settle that the unit cannot be established",
+    )
+    async def data_declare_unit_unknown(evidence_json: str, reason: str) -> Result:
+        """Settle, with evidence (as for data_confirm_role), that what one row is cannot be
+        established: no column names a unit, the sources do not say whether rows repeat a case,
+        and the researcher does not know. The understanding goes on; the handoff carries that
+        rows may repeat one case and the version cannot confirm. Use it instead of asking again
+        when the researcher already said they do not know."""
+        evidence = await evidenced(evidence_json)
+        made = await run(lambda r: service.unit_unknown(r, reason))
+        await note(
+            "unit.unknown", "The agent settled: the unit of observation cannot be established; "
+            "you may change it.", evidence=evidence, reason=reason, by=by,
+        )  # fmt: skip
+        return Result({"settled": {"n": 1}}, refs=[ref("limitation", made["id"])])
+
+    @tool(
+        reads_outcome=False,
+        changes_data=False,
+        decision=False,
+        words=["settled"],
+        title="Settle that the rows are in time order",
+    )
+    async def data_declare_time_order(evidence_json: str, reason: str) -> Result:
+        """Settle, with evidence (a document that says the rows are ordered by date, or a column
+        of times), that the rows are in time order: the handoff then says to keep the order and
+        validate on later rows only. Read it from the sources: a document often says it."""
+        evidence = await evidenced(evidence_json)
+        made = await run(lambda r: service.time_order(r, reason, by))
+        await note(
+            "order.settled", "The agent settled: the rows are in time order; you may change it.",
+            evidence=evidence, reason=reason, by=by,
+        )  # fmt: skip
+        return Result({"settled": {"n": 1}}, refs=[ref("constraint", made["id"])])
+
+    @tool(
+        reads_outcome=False,
+        changes_data=False,
+        decision=False,
+        words=["settled"],
+        title="Settle how the outcome is scored: {metric}",
+    )
+    async def data_settle_metric(metric: str, baseline: str, reason: str) -> Result:
+        """Settle how a class outcome is to be scored by the stages after, and against which
+        baseline, from the shares of its classes (``outcome_profile``) and the researcher's
+        purpose; ``reason``: why this metric fits those shares and that purpose. It goes to the
+        handoff and on the label."""
+        made = await run(lambda r: service.settle_metric(r, metric, baseline, reason, by))
+        await note(
+            "metric.settled", f"The agent settled the score: {metric}, against {baseline}; you "
+            "may change it.", metric=metric, baseline=baseline, reason=reason, by=by,
+        )  # fmt: skip
+        return Result({"settled": {"n": 1}}, refs=[ref("limitation", made["id"])])
 
     @tool(
         reads_outcome=False,
@@ -1467,48 +1664,55 @@ def agent_toolkit(context) -> list[ToolSpec]:
         reads_outcome=False,
         changes_data=False,
         decision=False,
-        words=["added", "runs", "looks"],
-        title="Check the valid range of {column}",
+        words=["added", "refused", "why_refused", "labels"],
+        title="Check the valid ranges of columns",
     )
-    async def data_add_range_check(
-        column: str,
-        evidence: list[str],
-        source_json: str,
-        reason: str,
-        low: float | None = None,
-        high: float | None = None,
-        counts_json: str = "{}",
-    ) -> Result:
-        """Record what your own code found outside a valid range of a column (an age of 0 to
-        120, a count never below 0), set from the settled context, never from a list. Run the
-        check in the sandbox first and print the bounds you used and the counts: ``evidence`` is
-        that run's id. ``source_json`` says where the range comes from: {"kind": "document",
-        "ref": <sha256>, "quote": <word for word>}, {"kind": "context", "ref": <context id>} or
-        {"kind": "reasoning", "said": <your reasoning>}. A range without a source is refused.
-        Nothing is changed in the data; the finding keeps its readings open. With no value
+    async def data_add_range_check(items: list[RangeItem]) -> Result:
+        """Record what your own code found outside a valid range of several columns in one call
+        (an age of 0 to 120, a count never below 0), each range set from the settled context,
+        never from a list. Run the checks in the sandbox first and print the bounds you used and
+        the counts: each item's ``evidence`` is that run's id. ``source_json`` says where the
+        range comes from: {"kind": "document", "ref": <sha256>, "quote": <word for word>},
+        {"kind": "context", "ref": <context id>} or {"kind": "reasoning", "said": <your
+        reasoning>}. A range without a source is refused; each item is checked on its own.
+        Nothing is changed in the data; each finding keeps its readings open. With no value
         outside the range, the finding is "clear": the check passed, nothing to classify."""
-        try:
-            source = json.loads(source_json or "{}")
-            counts = json.loads(counts_json or "{}")
-        except ValueError as error:
-            raise Refused("source_json and counts_json are JSON") from error
-        if not isinstance(source, dict):
-            raise Refused("source_json is an object with a kind")
-        if isinstance(source.get("ref"), str):
-            source = {**source, "ref": core_id(source["ref"])}
-        made = await run(
-            lambda r: add_range_check(
-                service.cleaning(r), column=column, low=low, high=high, source=source,
-                evidence=[core_id(e) for e in evidence], reason=reason,
-                counts=counts if isinstance(counts, dict) else {},
-            )
-        )  # fmt: skip
-        # "clear": no value of the exploration rows is outside, nothing to classify
-        return Result(
-            {"added": {"n": 1, "label": made.kind}, "runs": {"n": made.attempts["runs"]},
-             "looks": {"n": made.attempts["looks"]}},
-            refs=[ref("finding", made.id)], words=[made.kind],
-        )  # fmt: skip
+        if not items:
+            raise Refused("give at least one item")
+        added, labels, refused, refs = 0, [], [], []
+        for item in items:
+            try:
+                source = json.loads(item.source_json or "{}")
+                counts = json.loads(item.counts_json or "{}")
+            except ValueError:
+                refused.append(f"{item.column}: source_json and counts_json are JSON")
+                continue
+            if not isinstance(source, dict):
+                refused.append(f"{item.column}: source_json is an object with a kind")
+                continue
+            if isinstance(source.get("ref"), str):
+                source = {**source, "ref": core_id(source["ref"])}
+            try:
+                made = await run(
+                    lambda r, i=item, s=source, c=counts: add_range_check(
+                        service.cleaning(r), column=i.column, low=i.low, high=i.high, source=s,
+                        evidence=[core_id(e) for e in i.evidence], reason=i.reason,
+                        counts=c if isinstance(c, dict) else {},
+                    )
+                )  # fmt: skip
+            except Refused as error:
+                refused.append(f"{item.column}: {error}")
+                continue
+            added += 1
+            labels.append(made.kind)  # "clear": nothing outside the range, nothing to classify
+            refs.append(ref("finding", made.id))
+        counts_out: dict[str, Any] = {"added": {"n": added}}
+        if labels:
+            counts_out["labels"] = sorted(set(labels))
+        if refused:
+            counts_out["refused"] = {"n": len(refused)}
+            counts_out["why_refused"] = refused
+        return Result(counts_out, refs=refs, words=[*labels, *refused])
 
     @tool(
         reads_outcome=False,
@@ -1536,55 +1740,92 @@ def agent_toolkit(context) -> list[ToolSpec]:
             refs=[ref("paramschange", made["change"]["id"])],
         )
 
-    # ---- the phases -------------------------------------------------------------------------
+    # ---- verify and handoff ----------------------------------------------------------------
 
-    async def phase_preview(to: str) -> Result:
-        """What the approval card shows: the phase left and entered, the direction, the counts
-        of the phase left and the exit conditions not met."""
-        published, critique = await phase_inputs(context.app_state, context.workspace_id)
-        plan = await run(lambda r: service.phase_preview(r, to, published, critique))
-        counts = {
-            k: {"n": v}
-            for k, v in plan["counts"].items()
-            if isinstance(v, int) and not isinstance(v, bool)
-        }
-        return Result(
-            {
-                "from": plan["from"],
-                "to": plan["to"],
-                "direction": "back" if plan["back"] else "forward",
-                "open": plan["open"],
-                **counts,
-            },
-            words=plan["open"],  # each the code's own words: a criterion, its state and why
-        )
+    @tool(
+        reads_outcome=False,
+        changes_data=False,
+        decision=False,
+        words=["critique"],
+        title="Wait for the independent critique",
+    )
+    async def data_wait_for_critique(seconds: int = 240) -> Result:
+        """Wait for the independent critique the verification started (at most ``seconds``, up
+        to 600), then its state: done, running, failed, stale or not_independent. Call it when
+        the critique is all the Verify phase still needs; while it runs you may read and look.
+        A failed one starts again with ``data_verify``."""
+        from management.workspace.data import critic  # it imports this module
+
+        task = critic.critics_of(context.app_state).tasks.get(context.workspace_id)
+        if task is not None:
+            try:
+                await asyncio.wait_for(asyncio.shield(task), timeout=max(1, min(seconds, 600)))
+            except Exception:  # noqa: BLE001 - a timeout or its failure: the state says which
+                pass
+        _, state = await phase_inputs(context.app_state, context.workspace_id)
+        state = state or "not_run"
+        return Result({"critique": state}, words=["critique", state])
 
     @tool(
         reads_outcome=False,
         changes_data=False,
         decision=True,
-        words=PHASE_WORDS,
-        title="Move to phase {to}",
-        preview=phase_preview,
+        words=["published"],
+        title="Publish revision {revision}",
     )
-    async def propose_phase_change(to: str, summary: str, reason: str = "") -> Result:
-        """Propose moving the study to another phase (``to``: choose, intake, understand, survey,
-        diagnose, treat, explore, verify or handoff), with a plain summary of what this phase
-        did and what stays open. The researcher approves every change, in every mode; code adds
-        the counts and the exit conditions not met, and each one not met becomes an open
-        limitation carried to the handoff. Going back to an earlier phase needs ``reason``."""
-        published, critique = await phase_inputs(context.app_state, context.workspace_id)
-        who = f"{reviewer} (proposed by {by})"
-        made = await run(
-            lambda r: service.change_phase(
-                r, to, by=who, summary=summary, reason=reason or None, published=published,
-                critique=critique,
-            )
-        )  # fmt: skip
-        return Result(
-            {"entered": {"n": 1}, "limitations": {"n": len(made["limitations"])}, "phase": to},
-            refs=[ref("phaseentered", made["entered"]["id"])],
+    async def data_request_publish(revision: int, summary: str) -> Result:
+        """Ask the researcher to publish Working Revision ``revision`` (its number is in
+        ``study_record``), the version the next stages build on, once Verify is done.
+        ``summary``: in plain words, what the version did and the limits it carries; the
+        researcher reads it on the card. A revision that is no longer the latest is refused. On
+        approval the platform publishes it as the researcher does (its integrity checked again,
+        every limitation on its label); an integrity error refuses it with its codes. In guided
+        mode the researcher publishes it themselves, with their own restatement. Once it is
+        published the handoff is done: end the turn with a short summary of what was published
+        and its limits, from this result, without reading the record again."""
+        from management.core.errors import APIError
+        from management.workspace.data.lifecycle_routes import (
+            PublishBlocked,
+            publish_revision_as,
         )
+
+        if not summary.strip():
+            raise Refused("say what the version did and the limits it carries")
+        async with context.app_state.session_factory() as db:
+            workspace = await db.get(Workspace, context.workspace_id)
+            latest = await latest_revision(db, workspace)
+            if latest is None:
+                raise Refused("no Working Revision to publish yet")
+            if await published_from_recipe(db, workspace, revision):
+                raise Refused(f"revision {revision} is already published")
+            if latest.number != revision:
+                raise Refused(
+                    f"revision {revision} is not the latest ({latest.number}): ask again for it"
+                )
+            # the researcher who approved the card is the publisher
+            principal = Principal(
+                user=await db.get(User, context.user_id), session=None, raw_secret=""
+            )
+            try:
+                version = await publish_revision_as(
+                    context.app_state, db, principal, context.study_id,
+                    context.workspace_id, revision, "", None,
+                )  # fmt: skip
+            except PublishBlocked as blocked:
+                raise Refused(str(blocked)) from blocked
+            except APIError as error:
+                raise Refused(error.message) from error
+        # what the summary rests on: the label and the limits the version carries
+        quality = version.quality_label or {}
+        label = str(quality.get("text") or "")
+        limits = "; ".join(str(x.get("text")) for x in quality.get("limitations") or [])
+        return Result(
+            {"label": label, "limitations": limits},
+            words=["label", "limitations", label, limits],
+            refs=[objects.ref("dataset_version", str(version.id), None)],
+        )
+
+    # ---- the phases -------------------------------------------------------------------------
 
     return [
         data_add_finding,
@@ -1593,11 +1834,18 @@ def agent_toolkit(context) -> list[ToolSpec]:
         data_add_range_check,
         data_propose_params,
         data_columns,
+        data_eda,
+        study_record,
+        data_wait_for_critique,
+        data_request_publish,
         data_propose_meaning,
         data_classify_finding,
         data_confirm_role,
         data_declare_no_outcome,
         data_declare_one_row_per_case,
+        data_declare_unit_unknown,
+        data_declare_time_order,
+        data_settle_metric,
         data_settle_timing,
         data_documents,
         data_read_document,
@@ -1612,31 +1860,7 @@ def agent_toolkit(context) -> list[ToolSpec]:
         data_search,
         data_choose,
         data_intake,
-        propose_phase_change,
     ]
-
-
-#: The strings a change of phase may show: the phases, the directions, the exit conditions as
-#: the preview names them and the counts of the phases.
-PHASE_WORDS = [
-    "entered",
-    "limitations",
-    "phase",
-    "from",
-    "to",
-    "direction",
-    "open",
-    "forward",
-    "back",
-    *(key for key, _ in handoff_core.PHASES),
-    *(
-        f"{name}: {text}"
-        for key, name in handoff_core.PHASES
-        for _, text in handoff_core.EXITS[key]
-    ),
-    "columns", "findings", "problems", "unclassified", "steps", "pending", "clean_versions",
-    "predictions", "outcome_looks", "patterns", "verifications", "views", "answers",
-]  # fmt: skip
 
 
 async def phase_inputs(app_state, workspace_id: UUID) -> tuple[bool, str | None]:
@@ -1649,6 +1873,27 @@ async def phase_inputs(app_state, workspace_id: UUID) -> tuple[bool, str | None]
         published = await published_from_recipe(db, workspace)
     found = await critic.state_of(app_state, workspace)
     return published, None if found is None else found["state"]
+
+
+def phase_access(app_state, workspace: Workspace, actor: Actor) -> PhaseAccess:
+    """How the platform's phase service reaches the data Workspace's record: through its job
+    queue (one operation at a time per Workspace, what it appends written), with whether a
+    version is published and the state of the critique; a move carries each unmet condition as
+    a limitation; the checks still to answer follow the phase text."""
+
+    async def run(work, *, write: bool):
+        published, critique = await phase_inputs(app_state, workspace.id)
+        return await jobs_of(app_state).run(
+            app_state, workspace.id, lambda r: work(r, service.phase_rows(r, published, critique)),
+            actor,
+        )  # fmt: skip
+
+    async def note() -> str:
+        from management.workspace.data.critic import answer_checks_text  # it imports this module
+
+        return await answer_checks_text(app_state, workspace.id)
+
+    return PhaseAccess(run, moved=service.carry, note=note)
 
 
 def hanging_of(app_state, workspace_id: UUID, actor: Actor):
@@ -1675,23 +1920,6 @@ def hanging_of(app_state, workspace_id: UUID, actor: Actor):
         )
 
     return hanging
-
-
-def phase_of(app_state, workspace_id: UUID, actor: Actor):
-    """The current phase for the agent's instructions (a ``PhaseNow``), read before each model
-    call."""
-
-    async def now() -> PhaseNow:
-        from management.workspace.data.critic import answer_checks_text
-
-        published, critique = await phase_inputs(app_state, workspace_id)
-        found = await jobs_of(app_state).run(
-            app_state, workspace_id, lambda r: service.phase_now(r, published, critique), actor
-        )
-        checks = await answer_checks_text(app_state, workspace_id)
-        return PhaseNow(found["key"], found["text"] + (f"\n\n{checks}" if checks else ""))
-
-    return now
 
 
 def _checked(record, data, filename, version_id, found, description, page) -> dict[str, Any]:

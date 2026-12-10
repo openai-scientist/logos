@@ -142,10 +142,13 @@ async def test_the_stream_ends_when_the_member_is_removed(harness: Harness, monk
 
 def test_the_migration_creates_the_tables_the_models_use_and_goes_back():
     versions = Path(__file__).resolve().parents[3] / "alembic" / "versions"
-    path = versions / "20261208_0107_workspaces_study_record.py"
-    spec = importlib.util.spec_from_file_location("workspaces_migration", path)
-    migration = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(migration)
+    loaded = []
+    # the tables' own migration, then the one that adds the event columns to the record
+    for name in ("20261208_0107_workspaces_study_record", "20261210_0133_study_record_events"):
+        spec = importlib.util.spec_from_file_location(name, versions / f"{name}.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        loaded.append(module)
     engine = sa.create_engine("sqlite://")
     models = (Workspace, WorkspaceInput, AgentSession, StudyRecord)
     with engine.begin() as connection:
@@ -153,7 +156,8 @@ def test_the_migration_creates_the_tables_the_models_use_and_goes_back():
         for parent in ("projects", "users"):
             connection.execute(sa.text(f"CREATE TABLE {parent} (id CHAR(32) PRIMARY KEY)"))
         with Operations.context(MigrationContext.configure(connection)):
-            migration.upgrade()
+            for migration in loaded:
+                migration.upgrade()
         inspector = sa.inspect(connection)
         for model in models:
             table = model.__table__
@@ -162,7 +166,8 @@ def test_the_migration_creates_the_tables_the_models_use_and_goes_back():
             indexes = {i["name"] for i in inspector.get_indexes(table.name)}
             assert indexes == {i.name for i in table.indexes}, table.name
         with Operations.context(MigrationContext.configure(connection)):
-            migration.downgrade()
+            for migration in reversed(loaded):
+                migration.downgrade()
         assert not {m.__table__.name for m in models} & set(
             sa.inspect(connection).get_table_names()
         )

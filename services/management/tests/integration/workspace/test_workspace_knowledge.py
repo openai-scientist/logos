@@ -20,9 +20,8 @@ from management.workspace import objects
 from management.workspace.data import critic, fetch, service
 from management.workspace.data.brief import brief
 from management.workspace.data.jobs import KNOWN, jobs_of
-from management.workspace.data.store import Actor, object_id
 from management.workspace.models import AgentSession, Workspace
-from management.workspace.record import study_reads
+from management.workspace.record import Actor, object_id, study_reads
 from management.workspace.turns import make_runtime
 from tests.helpers.datasets import upload_dataset
 from tests.helpers.harness import Harness

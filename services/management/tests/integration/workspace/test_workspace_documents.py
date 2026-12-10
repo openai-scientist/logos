@@ -18,11 +18,11 @@ from logos_dataset.dictionary import add_document
 from pypdf import PdfWriter
 
 from management.workspace.data.jobs import jobs_of
-from management.workspace.data.store import Actor
+from management.workspace.record import Actor
 from tests.helpers.datasets import upload_dataset
 from tests.helpers.harness import Harness
 from tests.helpers.identity import login
-from tests.integration.workspace.helpers import records, turn
+from tests.integration.workspace.helpers import at_phase, records, turn
 from tests.integration.workspace.test_workspace_data_agent import (
     _network,
     csv_bytes,
@@ -156,6 +156,7 @@ async def test_the_agent_reads_the_bank_description_and_keeps_what_it_says(harne
         def item(**args):
             return {"sha256": sha, "columns": [], "role": "", "unit": "", "code": "", **args}
 
+        await at_phase(harness, w.ws["id"], "understand")
         settle_args = {
             "domain": "bank telemarketing",
             "certainty": "settled",

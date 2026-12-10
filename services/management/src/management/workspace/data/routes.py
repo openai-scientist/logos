@@ -29,10 +29,9 @@ from management.workspace.data import critic, dossier, evidence, service
 from management.workspace.data.agent import SKILL_UPGRADED, skill_entries, skills_off
 from management.workspace.data.jobs import KNOWN, job_state, jobs_of, refusal
 from management.workspace.data.lifecycle import opening, published_from_recipe
-from management.workspace.data.store import Actor
 from management.workspace.data.tables import TABLE_NAME, ParentUnreadable, workspace_table
 from management.workspace.models import Workspace
-from management.workspace.record import append_record, study_reads, study_writes
+from management.workspace.record import Actor, append_record, study_reads, study_writes
 
 #: Mounted under the Workspace router's ``/projects``.
 router = APIRouter(prefix="/{project_id}/workspaces/{workspace_id}/data", tags=["workspace data"])
@@ -111,15 +110,6 @@ class RowFilter(BaseModel):
     op: Literal["==", "!=", "<", "<=", ">", ">=", "in", "not_in", "not_missing"]
     value: Any = None
     reason: str = Field(min_length=1, max_length=4000)
-
-
-class PhaseChange(BaseModel):
-    """A change of phase the researcher makes: where to, what was done, and why (required to go
-    back to an earlier phase)."""
-
-    to: str = Field(min_length=1, max_length=40)
-    summary: str = Field(min_length=1, max_length=4000)
-    reason: str | None = Field(default=None, max_length=4000)
 
 
 class PurposeViewCreate(BaseModel):
@@ -581,13 +571,16 @@ async def read_critic_review(
     principal: Principal = Depends(require_active_principal),
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[dict[str, Any] | None]:
-    """The latest critique: its state (running, done, not_independent, stale), the critic's
+    """The latest critique: its state (running, done, not_independent, stale, failed), the critic's
     own findings, each difference with how code judged it, and the limitations it puts on the
     label."""
     workspace = await _data_workspace(db, principal, project_id, workspace_id, write=False)
     await db.commit()
-    if critic.critics_of(request.app.state).running(workspace.id):
+    critics = critic.critics_of(request.app.state)
+    if critics.running(workspace.id):
         return ok({"state": "running"})
+    if workspace.id in critics.failed:
+        return ok(await critic.state_of(request.app.state, workspace))
     async with study_reads(request.app.state, workspace.id) as reads:
         return ok(await critic.latest(reads, workspace))
 
@@ -842,42 +835,6 @@ async def read_progress(
         await _run(
             request, workspace, principal, lambda r: service.progress(r, published, critique)
         )
-    )
-
-
-@router.post("/phase", status_code=201, response_model=ApiResponse[dict[str, Any]])
-async def change_phase(
-    project_id: UUID,
-    workspace_id: UUID,
-    body: PhaseChange,
-    request: Request,
-    principal: Principal = Depends(require_active_csrf),
-    db: AsyncSession = Depends(get_db, scope="function"),
-) -> ApiResponse[dict[str, Any]]:
-    """Move the Workspace to another phase: a summary of the phase left (with its counts and the
-    exit conditions not met, each an open limitation when moving forward) and the phase entered.
-    Going back to an earlier phase needs a reason."""
-    workspace = await _data_workspace(db, principal, project_id, workspace_id, write=True)
-    published = await published_from_recipe(db, workspace)
-    await db.commit()
-    found = await critic.state_of(request.app.state, workspace)
-    state = None if found is None else found["state"]
-    by = _by(principal)
-    return ok(
-        await _run(
-            request,
-            workspace,
-            principal,
-            lambda r: service.change_phase(
-                r,
-                body.to,
-                by=by,
-                summary=body.summary,
-                reason=body.reason,
-                published=published,
-                critique=state,
-            ),
-        )  # fmt: skip
     )
 
 

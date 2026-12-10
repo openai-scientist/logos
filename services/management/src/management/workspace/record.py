@@ -12,17 +12,81 @@ import hashlib
 import json
 from collections.abc import AsyncIterator, Iterable, Mapping
 from contextlib import asynccontextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID, uuid4
 
-from sqlalchemy import select
+from logos_data.objects import KINDS, Stored
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.audit.service import record_audit
+from management.core.responses import request_id_context
 from management.workspace.models import StudyRecord, Workspace
 
 AUDIT_ACTION = "study_record.appended"
+
+
+#: The key of a research event's payload that holds the core object's line.
+CORE = "core"
+#: What joins a core id to the Workspace in an object id.
+MARK = "~"
+
+
+def object_id(core_id: str, workspace_id: UUID) -> str:
+    return f"{core_id}{MARK}{workspace_id.hex[:8]}"
+
+
+def core_id(any_id: str) -> str:
+    """The core id of a Workspace object id, or the id itself."""
+    return any_id.split(MARK, 1)[0]
+
+
+def parse(line: str) -> Stored:
+    """The core object of a research event's line."""
+    entry = json.loads(line)
+    return KINDS[entry["type"]].model_validate(entry["object"])
+
+
+def core_events(workspace_id: UUID, prefix: str):
+    """The research events of a Workspace that hold core objects of ``prefix`` (``data.``,
+    ``question.``): what its state is rebuilt from."""
+    return select(StudyRecord).where(
+        StudyRecord.workspace_id == workspace_id, StudyRecord.object_kind.like(f"{prefix}%")
+    )
+
+
+def core_lines(rows: Iterable[StudyRecord]) -> list[str]:
+    return [row.payload[CORE] for row in rows if CORE in (row.payload or {})]
+
+
+async def replay(
+    db: AsyncSession,
+    workspace_id: UUID,
+    prefix: str,
+    *,
+    after: int | None = None,
+    until: int | None = None,
+) -> list[str]:
+    """The core lines of a Workspace's research events of ``prefix``, in order (``after`` and
+    ``until`` bound the sequence): the one replay every kind rebuilds its state from."""
+    query = core_events(workspace_id, prefix)
+    if after is not None:
+        query = query.where(StudyRecord.seq > after)
+    if until is not None:
+        query = query.where(StudyRecord.seq <= until)
+    return core_lines(await db.scalars(query.order_by(StudyRecord.seq.asc())))
+
+
+@dataclass(frozen=True)
+class Actor:
+    """Who wrote a record: a user, or an agent acting for one (``label``: its role and model)."""
+
+    kind: str  # user or agent
+    user_id: UUID | None
+    label: str | None = None
 
 
 class WorkspaceHub:
@@ -111,7 +175,55 @@ def record_content(row: StudyRecord) -> dict[str, Any]:
         "actor_kind": row.actor_kind,
         "actor_user_id": None if row.actor_user_id is None else str(row.actor_user_id),
         "actor_label": row.actor_label,
+        # added with event sourcing: a record written before them keeps the hash it had
+        **({"schema_version": row.schema_version} if (row.schema_version or 1) != 1 else {}),
+        **({"correlation_id": row.correlation_id} if row.correlation_id else {}),
+        **({"causation_id": str(row.causation_id)} if row.causation_id else {}),
     }
+
+
+#: The kinds of record that are events of the research record: what the Workspace's state is
+#: rebuilt from (event sourcing). Every other kind (``turn.*``, ``tool.*``, the exposure ledger,
+#: usage) is an audit of what happened, never read back as state.
+DOMAIN_PREFIXES = ("object.", "phase.", "input.", "ask.", "claim.", "run.")
+#: The request or agent turn a chain of records comes from, and the record that caused the next.
+CORRELATION: ContextVar[str | None] = ContextVar("study_correlation", default=None)
+CAUSATION: ContextVar[UUID | None] = ContextVar("study_causation", default=None)
+
+
+class RecordMoved(Exception):
+    """The record moved on since it was read: a write decided on an older state is refused, so
+    two people never overwrite each other's logical state; read it again and decide again."""
+
+    def __init__(self, expected: int, found: int) -> None:
+        super().__init__(
+            f"the Workspace's record moved on since it was read (at {expected}, now {found}): "
+            "read it again"
+        )
+        self.expected, self.found = expected, found
+
+
+def _domain_head(workspace_id: UUID):
+    return select(func.coalesce(func.max(StudyRecord.seq), 0)).where(
+        StudyRecord.workspace_id == workspace_id,
+        or_(*(StudyRecord.kind.like(f"{p}%") for p in DOMAIN_PREFIXES)),
+    )
+
+
+async def head(db: AsyncSession, workspace_id: UUID) -> int:
+    """The sequence of the Workspace's last research event: what a write decided on this state
+    expects to find unchanged. The audit records (an agent's turns and tools) do not count: they
+    change no state, so they never make a write conflict."""
+    return int(await db.scalar(_domain_head(workspace_id)))
+
+
+async def expect(db: AsyncSession, workspace_id: UUID, seq: int) -> None:
+    """Optimistic concurrency: lock the Workspace's record and refuse the write (``RecordMoved``)
+    when a research event came in since it was read at ``seq``."""
+    await db.scalar(select(Workspace.id).where(Workspace.id == workspace_id).with_for_update())
+    found = int(await db.scalar(_domain_head(workspace_id)))
+    if found != seq:
+        raise RecordMoved(seq, found)
 
 
 async def append_record(
@@ -130,8 +242,11 @@ async def append_record(
     object_kind: str | None = None,
     version: int | None = None,
     status: str | None = None,
+    schema_version: int = 1,
 ) -> StudyRecord:
-    """Append one record to a Workspace's part of the Study Record, in ``db``'s transaction."""
+    """Append one record to a Workspace's part of the Study Record, in ``db``'s transaction.
+    The correlation and causation come from the request or turn running (``CORRELATION``,
+    ``CAUSATION``); a writer that decided on a state it read checks it first (``expect``)."""
     workspace = await db.scalar(
         select(Workspace).where(Workspace.id == workspace_id).with_for_update()
     )
@@ -156,6 +271,9 @@ async def append_record(
         actor_user_id=actor_user_id,
         actor_label=actor_label,
         created_at=datetime.now(UTC),
+        schema_version=schema_version,
+        correlation_id=CORRELATION.get() or request_id_context.get(),
+        causation_id=CAUSATION.get(),
     )
     row.record_sha256 = _sha256(record_content(row))
     db.add(row)
@@ -203,6 +321,9 @@ def record_item(row: StudyRecord) -> dict[str, Any]:
             "label": row.actor_label,
         },
         "created_at": row.created_at.isoformat(),
+        "schema_version": row.schema_version,
+        "correlation_id": row.correlation_id,
+        "causation_id": None if row.causation_id is None else str(row.causation_id),
     }
 
 

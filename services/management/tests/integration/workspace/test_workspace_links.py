@@ -59,7 +59,7 @@ async def test_a_pinned_input_stays_on_its_version_and_nothing_else_outside_is_r
     assert finished["r2"]["status"] == "refused"  # not a pinned input
     # a kind is no id: the refusal names what may be read, so the agent need not guess again
     assert finished["r3"]["status"] == "refused"
-    assert f"{v1['id']}: pinned input" in str(s.model.last_call.input)
+    assert f"pinned input: {v1['id']}" in str(s.model.last_call.input)
 
 
 async def test_a_new_version_upstream_marks_the_pinned_input_and_what_was_built_on_it_stale(

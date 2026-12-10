@@ -24,6 +24,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.datasets.governance import classification
 from management.datasets.models import DatasetVersion
+from management.workspace import kinds
 from management.workspace.data.store import SOURCE_PREFIX
 from management.workspace.models import StudyRecord, Workspace
 
@@ -41,7 +42,7 @@ DATA_VERSION = "data.datasetversion"  # the data core's ``DatasetVersion`` in th
 async def scope_of(db: AsyncSession, workspace: Workspace) -> str:
     """``open`` when the data the Workspace reads may reach the model, else ``strict``: the newest
     dataset version its record holds names the platform version it was read from."""
-    if workspace.kind != "data":
+    if not kinds.kind_of(workspace.kind).reads_datasets:
         return STRICT
     row = await db.scalar(
         select(StudyRecord)

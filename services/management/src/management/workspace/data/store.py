@@ -24,8 +24,9 @@ from dataclasses import dataclass, field
 from typing import Any, TypeVar
 from uuid import UUID
 
+from logos_data.facts import facts as data_facts
+from logos_data.objects import DatasetVersion as CoreVersion
 from logos_data.objects import (
-    KINDS,
     Feature,
     Multiverse,
     NumberWarning,
@@ -35,7 +36,6 @@ from logos_data.objects import (
     Seal,
     Stored,
 )
-from logos_data.objects import DatasetVersion as CoreVersion
 from logos_data.record import MemoryRecord
 from logos_dataset.explore import CLAIMS
 from sqlalchemy import func, select
@@ -46,42 +46,27 @@ from management.workspace import objects
 from management.workspace.data.tables import ParentUnreadable, workspace_table
 from management.workspace.models import StudyRecord, Workspace
 from management.workspace.objects import OFFICIAL
-from management.workspace.record import append_record
+from management.workspace.record import (
+    CORE,
+    Actor,
+    append_record,
+    core_events,
+    core_lines,
+    object_id,
+    replay,
+)
 
 KIND_PREFIX = "data."
-CORE = "core"
 SOURCE_PREFIX = "platform:"
 SEAL_DECIDED = "seal.decided"
 #: The Study Record's own records of a change of phase, beside the core objects that hold it.
 PHASE_ENTERED = "phase.entered"
 PHASE_SUMMARY = "phase.summary"
-MARK = "~"
 T = TypeVar("T")
-
-
-@dataclass(frozen=True)
-class Actor:
-    kind: str  # user or agent
-    user_id: UUID | None
-    label: str | None = None
-
-
-def object_id(core_id: str, workspace_id: UUID) -> str:
-    return f"{core_id}{MARK}{workspace_id.hex[:8]}"
-
-
-def core_id(any_id: str) -> str:
-    """The core id of a Workspace object id, or the id itself."""
-    return any_id.split(MARK, 1)[0]
 
 
 def object_kind(item: Stored) -> str:
     return KIND_PREFIX + type(item).__name__.lower()
-
-
-def parse(line: str) -> Stored:
-    entry = json.loads(line)
-    return KINDS[entry["type"]].model_validate(entry["object"])
 
 
 class WorkspaceRecord(MemoryRecord):
@@ -215,13 +200,6 @@ async def _bytes(file_store, key: str) -> bytes:
     return b"".join(chunks)
 
 
-def _data_rows(workspace_id: UUID):
-    return select(StudyRecord).where(
-        StudyRecord.workspace_id == workspace_id,
-        StudyRecord.object_kind.like(f"{KIND_PREFIX}%"),
-    )
-
-
 async def _tail(db: AsyncSession, workspace_id: UUID) -> tuple[int, int]:
     """The last ``seq`` of the Workspace's data records, and how many there are."""
     row = (
@@ -262,10 +240,6 @@ async def _raws(
             raws[item["raw_sha256"]] = await _bytes(app_state.file_store, platform.storage_key)
 
 
-def _core_lines(rows) -> list[str]:
-    return [row.payload[CORE] for row in rows if CORE in (row.payload or {})]
-
-
 async def load(db: AsyncSession, app_state, workspace: Workspace) -> WorkspaceRecord:
     """The core record of ``workspace``, ready for an operation (``begin``). The record kept
     from the operation before is used as it is when no data record was written since, or with
@@ -277,13 +251,13 @@ async def load(db: AsyncSession, app_state, workspace: Workspace) -> WorkspaceRe
     if held is not None and (held.seq, held.rows) != (seq, rows):
         later = list(
             await db.scalars(
-                _data_rows(workspace.id)
+                core_events(workspace.id, KIND_PREFIX)
                 .where(StudyRecord.seq > held.seq)
                 .order_by(StudyRecord.seq.asc())
             )
         )
         if held.seq <= seq and held.rows + len(later) == rows:
-            lines = _core_lines(later)
+            lines = core_lines(later)
             await _raws(db, app_state, workspace.id, lines, held.record.raws)
             held.record.extend(lines)
             held.seq, held.rows = seq, rows
@@ -291,8 +265,10 @@ async def load(db: AsyncSession, app_state, workspace: Workspace) -> WorkspaceRe
         else:
             held = None
     if held is None:
-        found = await db.scalars(_data_rows(workspace.id).order_by(StudyRecord.seq.asc()))
-        lines = _core_lines(found)
+        found = await db.scalars(
+            core_events(workspace.id, KIND_PREFIX).order_by(StudyRecord.seq.asc())
+        )
+        lines = core_lines(found)
         raws: dict[str, bytes] = {}
         await _raws(db, app_state, workspace.id, lines, raws)
         held = projections.held[workspace.id] = Projection(WorkspaceRecord(lines, raws), seq, rows)
@@ -468,3 +444,11 @@ async def flush(
             )
         written.append(mine)
     return written
+
+
+async def facts_of(db: AsyncSession, workspace: Workspace, until: int | None = None) -> dict:
+    """What this data Workspace hands on of its data (``logos_data.facts``), as its record stands
+    up to ``until``: what a Workspace downstream reads when no package of it is frozen yet."""
+    record = MemoryRecord()
+    record.lines = await replay(db, workspace.id, KIND_PREFIX, until=until)
+    return data_facts(record)

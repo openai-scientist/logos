@@ -4,6 +4,7 @@ one live event stream each."""
 import asyncio
 import json
 import logging
+from datetime import UTC, datetime
 from typing import Any, Literal
 from uuid import UUID
 
@@ -11,6 +12,8 @@ from agents import RunState
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import StreamingResponse
 from logos_agent import RESPONSES, Mode, Role, response_of
+from logos_question import design_input
+from logos_question.objects import Handed
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -25,11 +28,13 @@ from management.core.sessions import (
     require_active_principal,
     require_origin,
 )
+from management.datasets.models import DatasetVersion
 from management.db.session import get_db
-from management.workspace import exposure, objects, runs
+from management.workspace import exposure, links, objects, runs
 from management.workspace.data.lifecycle_routes import router as lifecycle_router
 from management.workspace.data.routes import router as data_router
 from management.workspace.explore.routes import router as explore_router
+from management.workspace.kinds import Kind, kind_of
 from management.workspace.links_routes import router as links_router
 from management.workspace.models import (
     AgentSession,
@@ -37,6 +42,7 @@ from management.workspace.models import (
     Workspace,
     WorkspaceInput,
 )
+from management.workspace.phases_routes import router as phases_router
 from management.workspace.question.routes import router as question_router
 from management.workspace.record import (
     append_record,
@@ -55,6 +61,7 @@ router = APIRouter(prefix="/projects", tags=["workspaces"])
 router.include_router(data_router)
 router.include_router(lifecycle_router)
 router.include_router(runs_router)
+router.include_router(phases_router)
 router.include_router(links_router)
 router.include_router(explore_router)
 router.include_router(question_router)
@@ -64,7 +71,7 @@ STREAM_PAGE = 500
 
 
 class WorkspaceCreate(BaseModel):
-    kind: Literal["data", "question", "design", "execution", "explore"]
+    kind: Kind
     name: str = Field(min_length=1, max_length=200)
 
 
@@ -363,6 +370,93 @@ async def read_graph(
     return ok(
         Graph(workspaces=[workspace_item(w) for w in workspaces], inputs=inputs, requests=requests)
     )
+
+
+async def _received_handoffs(
+    db: AsyncSession, project_id: UUID, workspace_id: UUID, link_id: str,
+) -> list[Handed]:
+    workspace = await _workspace(db, project_id, workspace_id)
+    link = await links.current(db, project_id, link_id)
+    target_id = link.payload["data"]["target"]["workspace_id"]
+    if workspace.kind != "design" or target_id != str(workspace_id):
+        raise APIError(404, "NOT_FOUND", "Design handoff was not found")
+    if link.status != links.ACCEPTED:
+        raise APIError(409, "HANDOFF_NOT_ACCEPTED", "The design link has not been accepted")
+    return await links.question_snapshots(db, project_id, link)
+
+
+@router.get("/{project_id}/workspaces/{workspace_id}/design/handoff/{link_id}")
+async def design_handoff(
+    project_id: UUID,
+    workspace_id: UUID,
+    link_id: str,
+    principal: Principal = Depends(require_active_principal),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[list[dict[str, Any]]]:
+    await require_project_access(db, principal, project_id)
+    snapshots = await _received_handoffs(db, project_id, workspace_id, link_id)
+    return ok([{"document": s.document, "sha256": s.document_sha256} for s in snapshots])
+
+
+class DesignInputExport(BaseModel):
+    sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    fields: dict[str, Any]
+
+
+@router.post("/{project_id}/workspaces/{workspace_id}/design/handoff/{link_id}/input")
+async def export_design_input(
+    project_id: UUID,
+    workspace_id: UUID,
+    link_id: str,
+    body: DesignInputExport,
+    principal: Principal = Depends(require_active_csrf),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[dict[str, Any]]:
+    await require_project_access(db, principal, project_id, contribute=True)
+    snapshots = await _received_handoffs(db, project_id, workspace_id, link_id)
+    approved = [s for s in snapshots if s.document_sha256 == body.sha256]
+    if len(approved) != 1:
+        raise APIError(409, "HANDOFF_UNAVAILABLE", "Select one approved handoff hash")
+    snapshot = approved[0]
+    try:
+        result = design_input.build(snapshot, body.fields, at=datetime.now(UTC))
+    except design_input.InputRefused as error:
+        status = 409 if error.code == "INPUT_INCOMPLETE" else 422
+        raise APIError(status, error.code, str(error)) from error
+    document = snapshot.document or {}
+    review = document.get("critique") or {}
+    if (
+        (document.get("readiness") or {}).get("level") != "handoff"
+        or review.get("state") != "done"
+        or not review.get("basis_sha256")
+    ):
+        raise APIError(
+            409, "HANDOFF_NOT_READY", "Design input requires independent review and readiness"
+        )
+    link = await links.current(db, project_id, link_id)
+    source_id = UUID(link.payload["data"]["source"]["workspace_id"])
+    source = await _workspace(db, project_id, source_id)
+    check = kind_of(source.kind).handoff_current
+    if check is None or not await check(db, source, snapshot):
+        raise APIError(409, "HANDOFF_STALE", "The study changed. Publish and approve it again.")
+    binding = snapshot.data_handoff
+    if binding is None:
+        raise APIError(409, "INPUT_DATA_MISMATCH", "The snapshot has no pinned data handoff")
+    row = await objects.creation(db, project_id, binding.object_id, binding.version)
+    data = result["data"]
+    if (row is None or row.object_kind != "data.handoff"
+            or str(row.workspace_id) != binding.workspace_id):
+        raise APIError(409, "INPUT_DATA_MISMATCH", "The pinned data handoff is missing")
+    published_id = row.payload["data"].get("dataset_version_id")
+    if data["workspace_id"] != binding.workspace_id or data["clean_version_id"] != published_id:
+        raise APIError(409, "INPUT_DATA_MISMATCH", "Use the data version pinned by the snapshot")
+    version = await db.get(DatasetVersion, UUID(published_id))
+    if (version is None or version.kind != "published" or version.status != "active"
+            or version.sha256 != data["sha256"] or version.row_count != data["rows"]):
+        raise APIError(409, "INPUT_DATA_MISMATCH", "Input does not match the active publication")
+    if {column["name"] for column in data["dictionary"]} - set(version.column_names):
+        raise APIError(409, "INPUT_DATA_MISMATCH", "The dictionary names unpublished columns")
+    return ok(result)
 
 
 @router.post(

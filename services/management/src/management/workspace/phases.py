@@ -1,0 +1,185 @@
+"""The phases of every Workspace: a service of the platform.
+
+A kind declares its phases (``WorkspaceKind.plan``, a ``PhasePlan``) and how its record reads
+against them (``WorkspaceKind.phases``: a reading of its record with the state of each exit
+condition, and the way to write what a move appends). The platform does the rest, the same way
+for every kind: the progress, the preview of a move, the move itself (written on the kind's
+record, refused when the record moved on since it was read, or forward before the phase's
+minimum holds), the text the agent reads before each model call with the tools of other phases
+it refuses, and the agent's ``propose_phase_change``. No phase moves by itself.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import dataclass
+from typing import Any
+from uuid import UUID
+
+from logos_agent import PhaseNow, Refused, Result, ToolSpec, tool
+from logos_data.phase_plan import PhasePlan, Row
+
+from management.workspace import kinds
+from management.workspace.models import Workspace
+from management.workspace.record import Actor, RecordMoved, study_reads
+
+
+@dataclass
+class PhaseAccess:
+    """How the platform reaches a kind's record for its phases. ``run(work, write=...)`` runs
+    ``work(record, rows)`` on the kind's record read against its phases (``rows``: the state of
+    each exit condition and the work left) and, with ``write``, persists what ``work`` appended.
+    ``moved(record, summary, entered)``: what the kind adds to its record on a move (the data
+    Workspace: a limitation for each condition carried). ``note()``: what follows the phase text
+    for the agent."""
+
+    run: Callable[..., Awaitable[Any]]
+    moved: Callable[[Any, Any, Any], None] | None = None
+    note: Callable[[], Awaitable[str]] | None = None
+
+
+def _result(data: dict[str, Any], refs: Any = ()) -> Result:
+    """A phase tool's result: phase keys and the plan's own words, never a row of the data, so
+    every string is an allowed word."""
+    words = [w for v in data.values() for w in ([v] if isinstance(v, str) else v)
+             if isinstance(w, str)]  # fmt: skip
+    return Result(data, refs=refs, words=[*data, *words])
+
+
+class NoPhases(LookupError):
+    """The Workspace's kind declares no phases."""
+
+
+def _declared(workspace: Workspace) -> tuple[PhasePlan, Callable[..., PhaseAccess]]:
+    kind = kinds.kind_of(workspace.kind)
+    if kind.plan is None or kind.phases is None:
+        raise NoPhases(f"a {workspace.kind} Workspace has no phases")
+    return kind.plan, kind.phases
+
+
+def _progress(plan: PhasePlan, record: Any, rows: Mapping[str, Row]) -> list[dict[str, Any]]:
+    return plan.progress(rows, plan.current(record))
+
+
+async def progress(app_state, workspace: Workspace, actor: Actor) -> dict[str, Any]:
+    """Every phase with its value, outputs, exit conditions and state; the current phase, the
+    summaries of the moves and the limitations they carried."""
+    plan, access = _declared(workspace)
+
+    def work(record, rows):
+        return {
+            "phases": _progress(plan, record, rows),
+            "current": plan.current(record),
+            "summaries": [s.model_dump(mode="json") for s in plan.summaries(record)],
+            "limitations": plan.carried(record),
+        }
+
+    return await access(app_state, workspace, actor).run(work, write=False)
+
+
+async def preview(app_state, workspace: Workspace, actor: Actor, to: str) -> dict[str, Any]:
+    """What moving to ``to`` would record, written nowhere."""
+    plan, access = _declared(workspace)
+    return await access(app_state, workspace, actor).run(
+        lambda record, rows: plan.change(_progress(plan, record, rows), to), write=False
+    )
+
+
+async def move(
+    app_state,
+    workspace: Workspace,
+    actor: Actor,
+    to: str,
+    *,
+    by: str,
+    summary: str,
+    reason: str | None = None,
+) -> dict[str, Any]:
+    """Move to ``to`` with a summary of the phase left (``PhasePlan.move``), written on the
+    kind's record; a record that moved on since it was read refuses it (``RecordMoved``)."""
+    plan, access = _declared(workspace)
+    reached = access(app_state, workspace, actor)
+
+    def work(record, rows):
+        done, entered = plan.move(
+            record, _progress(plan, record, rows), to, by=by, summary=summary, reason=reason
+        )
+        if reached.moved is not None:
+            reached.moved(record, done, entered)
+        return {"from": done.phase, "phase": entered.phase, "carried": done.carried,
+                "entered": entered.id}  # fmt: skip
+
+    moved = await reached.run(work, write=True)
+    # what the kind starts once a phase is entered, after the move is written, whoever moved
+    started = kinds.kind_of(workspace.kind).entered
+    if started is not None and actor.user_id is not None:
+        started(app_state, workspace.id, actor.user_id, moved["phase"])
+    return moved
+
+
+def reader(app_state, workspace_id: UUID, actor: Actor) -> Callable[[], Awaitable[PhaseNow]]:
+    """The current phase for the agent's instructions, read before each model call."""
+
+    async def now() -> PhaseNow:
+        async with study_reads(app_state, workspace_id) as db:
+            workspace = await db.get(Workspace, workspace_id)
+        plan, access = _declared(workspace)
+        reached = access(app_state, workspace, actor)
+
+        def work(record, rows):
+            left = plan.summaries(record)
+            text = plan.now_text(_progress(plan, record, rows), left[-1].open if left else ())
+            return plan.current(record), text
+
+        key, text = await reached.run(work, write=False)
+        note = await reached.note() if reached.note is not None else ""
+        return PhaseNow(key, text + (f"\n\n{note}" if note else ""), plan.tools_refused(key))
+
+    return now
+
+
+def toolkit(context) -> list[ToolSpec]:
+    """``propose_phase_change``, for the agent of every kind that has phases."""
+    actor = Actor("agent", context.user_id, f"{context.role}:{context.model}")
+
+    async def workspace() -> Workspace:
+        async with study_reads(context.app_state, context.workspace_id) as db:
+            return await db.get(Workspace, context.workspace_id)
+
+    async def phase_preview(to: str) -> Result:
+        """What the approval card shows: the phase left and entered, the direction and the exit
+        conditions not met."""
+        try:
+            plan = await preview(context.app_state, await workspace(), actor, to)
+        except ValueError as error:
+            raise Refused(str(error)) from error
+        return _result(
+            {"from": plan["from"], "to": plan["to"],
+             "direction": "back" if plan["back"] else "forward", "open": plan["open"]}
+        )  # fmt: skip
+
+    @tool(
+        reads_outcome=False,
+        changes_data=False,
+        decision=True,
+        title="Move to phase {to}",
+        preview=phase_preview,
+    )
+    async def propose_phase_change(to: str, summary: str, reason: str = "") -> Result:
+        """Propose moving the Workspace to the next phase (``to``: a phase key from your phase
+        text) once the current phase's minimum holds, with a plain summary of what this phase
+        made and what stays open; or back to an earlier phase, with ``reason``. The phases are
+        done in order: a move forward past the next phase, or with a minimum condition open, is
+        refused. The researcher approves every change; each condition past the minimum not met
+        is carried to the handoff as a limitation."""
+        who = f"{context.user_id} (proposed by agent:{context.role})"
+        try:
+            moved = await move(
+                context.app_state, await workspace(), actor, to, by=who, summary=summary,
+                reason=reason or None,
+            )  # fmt: skip
+        except (ValueError, RecordMoved) as error:
+            raise Refused(str(error)) from error
+        return _result({"phase": moved["phase"], "carried": moved["carried"]})
+
+    return [propose_phase_change]

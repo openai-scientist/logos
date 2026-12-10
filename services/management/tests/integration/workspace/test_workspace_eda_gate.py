@@ -9,7 +9,7 @@ import json
 from management.workspace.data.jobs import jobs_of
 from tests.helpers.datasets import upload_dataset
 from tests.helpers.harness import Harness
-from tests.integration.workspace.helpers import records, study, workspace
+from tests.integration.workspace.helpers import phases_url, records, study, workspace
 from tests.integration.workspace.test_workspace_eda import table
 
 ROUTES = ("findings", "handoff/questions", "handoff", "progress")
@@ -155,8 +155,10 @@ async def test_the_handoff_phase_is_done_while_a_version_published_from_the_reci
     )
 
     async def handoff_state(base: str) -> str:
-        phases = (await client.get(f"{base}/progress")).json()["data"]["phases"]
-        return next(p["state"] for p in phases if p["key"] == "handoff")
+        phases = (await client.get(phases_url(base))).json()["data"]["phases"]
+        # a phase after the current one shows not_started: whether it is done is its decision
+        decision = next(p["decision"] for p in phases if p["key"] == "handoff")
+        return "done" if decision == "complete" else decision
 
     async with harness.client() as client:
         s = await study(harness, client)
@@ -179,7 +181,7 @@ async def test_the_handoff_phase_is_done_while_a_version_published_from_the_reci
         base = f"{s.base}/{ws['id']}/data"
         assert await handoff_state(base) != "done"
 
-        published = await _published(client, s, ws, 1)
+        published = await _published(harness, client, s, ws, 1)
         assert await handoff_state(base) == "done"
         # a version published from another Workspace's recipe does not count
         assert await handoff_state(f"{s.base}/{other['id']}/data") != "done"

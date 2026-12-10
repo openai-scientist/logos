@@ -16,15 +16,10 @@ from logos_dataset.facts import FACTS
 from management.workspace.data import jobs as jobs_module
 from management.workspace.data import service
 from management.workspace.data.jobs import jobs_of
-from management.workspace.data.store import (
-    CORE,
-    Actor,
-    object_id,
-    projections_of,
-)
-from management.workspace.record import append_record, study_writes
+from management.workspace.data.store import projections_of
+from management.workspace.record import CORE, Actor, append_record, object_id, study_writes
 from tests.helpers.harness import Harness
-from tests.integration.workspace.helpers import add_step, approve_step, records, study
+from tests.integration.workspace.helpers import add_step, approve_step, phases_url, records, study
 from tests.integration.workspace.test_workspace_data import _checked
 
 READS = (
@@ -137,11 +132,11 @@ async def _scenario(harness, client, s) -> tuple[dict, str]:
     await jobs.run(
         harness.app.state, workspace_id, lambda r: service.seal(r, "random", 0.2, []), _actor(s)
     )
-    rows = (await client.get(f"{base}/progress")).json()["data"]["phases"]
+    rows = (await client.get(phases_url(base))).json()["data"]["phases"]
     (now,) = [p for p in rows if p["current"]]
     to = rows[now["phase"] + 1]["key"]
     moved = await client.post(
-        f"{base}/phase", json={"to": to, "summary": "đã chọn dữ liệu"}, headers=s.headers
+        phases_url(base), json={"to": to, "summary": "đã chọn dữ liệu"}, headers=s.headers
     )
     assert moved.status_code == 201, moved.text
     return ws, base
@@ -150,7 +145,7 @@ async def _scenario(harness, client, s) -> tuple[dict, str]:
 def _state(r) -> dict:
     return {
         "progress": service.progress(r),
-        "phase_now": service.phase_now(r),
+        "phases": service.phase_rows(r),
         "handoff": service.handoff(r),
     }
 
@@ -171,7 +166,6 @@ async def test_the_kept_record_gives_what_a_record_read_from_the_start_gives(
         fresh = await jobs.run(harness.app.state, workspace_id, _state, _actor(s))
         assert projections.built == built + 1  # read from the start
     assert kept["progress"]["clean_version"] is not None
-    assert kept["phase_now"]["key"] == fresh["phase_now"]["key"]
     assert kept == fresh
 
 
@@ -236,3 +230,34 @@ async def test_a_failed_operation_leaves_the_kept_record_as_the_study_record_hol
             _actor(s),
         )
     assert "never written" not in seen
+
+
+async def test_a_seal_that_mixes_the_periods_needs_why_and_says_so_on_the_label(
+    harness: Harness, monkeypatch
+):
+    monkeypatch.setattr(service, "drifting", lambda cleaning: ["rate"])
+    async with harness.client() as client:
+        s = await study(harness, client)
+        harness.app.state.workspace_toolkits = None
+        ws, _ = await _checked(harness, client, s)
+        jobs, workspace_id = jobs_of(harness.app.state), UUID(ws["id"])
+
+        def sealed(why: str):
+            return jobs.run(
+                harness.app.state,
+                workspace_id,
+                lambda r: service.seal_knowing(r, "random", 0.2, [], why),
+                _actor(s),
+            )
+
+        with pytest.raises(service.CleaningError, match="change along the file"):
+            await sealed(" ")
+        # the refusal decided nothing: the seal can still be made
+        await sealed("the rows were shuffled at export")
+        said = await jobs.run(
+            harness.app.state,
+            workspace_id,
+            lambda r: [x for x in r.items(Limitation) if x.kind == service.SEAL_MIXES_PERIODS],
+            _actor(s),
+        )
+    assert len(said) == 1 and "shuffled at export" in said[0].text

@@ -62,8 +62,9 @@ from logos_dataset.seal import SealGate
 from management.workspace import objects
 from management.workspace.data import service
 from management.workspace.data.jobs import KNOWN, jobs_of
-from management.workspace.data.store import Actor, WorkspaceRecord, object_id
+from management.workspace.data.store import WorkspaceRecord
 from management.workspace.exposure import OPEN
+from management.workspace.record import Actor, object_id
 
 logger = logging.getLogger(__name__)
 IMAGE_ENV = "LOGOS_DATA_SANDBOX_IMAGE"

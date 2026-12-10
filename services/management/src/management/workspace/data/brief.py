@@ -19,9 +19,9 @@ from management.workspace.ask import ASK
 from management.workspace.data import service
 from management.workspace.data.jobs import jobs_of
 from management.workspace.data.lifecycle import opening
-from management.workspace.data.store import Actor, WorkspaceRecord
+from management.workspace.data.store import WorkspaceRecord
 from management.workspace.models import StudyRecord, Workspace
-from management.workspace.record import study_reads
+from management.workspace.record import Actor, study_reads
 
 
 def _context(record: WorkspaceRecord) -> dict[str, Any] | None:

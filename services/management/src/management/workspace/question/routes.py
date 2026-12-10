@@ -1,4 +1,4 @@
-"""The routes of a question Workspace: the progress of the nine phases; the questions (proposed,
+"""The routes of a question Workspace: the progress of the phases; the questions (proposed,
 edited, their threats named, one chosen by a person); the hypotheses; a source card's quote
 checked against the full text the researcher read; the decisions a person
 makes at a stop (goal, domain, sensitive, ethics, gap, theory, rivals); the independent critique;
@@ -9,10 +9,8 @@ its clean version) and writes only to its own Workspace. No route returns a row 
 
 from __future__ import annotations
 
-import hashlib
-import json
 from collections.abc import Callable
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Request
@@ -24,10 +22,13 @@ from logos_question.objects import (
     Chain,
     Decision,
     Handed,
+    Intake,
+    Outcome,
     Prediction,
     QuestionSource,
     RiskOfBias,
     Sesoi,
+    Stance,
     Stopped,
 )
 from pydantic import BaseModel, Field
@@ -38,10 +39,11 @@ from management.core.errors import APIError
 from management.core.responses import ApiResponse, ok
 from management.core.sessions import Principal, require_active_csrf, require_active_principal
 from management.db.session import get_db
-from management.workspace.data.store import Actor
+from management.workspace import evidence, runs
 from management.workspace.models import Workspace
 from management.workspace.question import critic, store
-from management.workspace.record import study_reads, study_writes
+from management.workspace.question import evidence as question_evidence
+from management.workspace.record import Actor, RecordMoved, expect, head, study_reads, study_writes
 
 #: Mounted under the Workspace router's ``/projects``.
 router = APIRouter(
@@ -116,6 +118,25 @@ class StudyRead(BaseModel):
     included: bool = True
     criterion: str = Field(min_length=1, max_length=1000)
     reason: str = Field(min_length=1, max_length=4000)
+    doc_type: str = Field(default="", max_length=100)
+    stance: Stance = ""
+
+
+class IntakeGiven(BaseModel):
+    """What the researcher brings before any phase: the problem in their words, the project
+    documents (by sha256) and the papers (DOI or title) to read first, and the scope."""
+
+    problem: str = Field(default="", max_length=8000)
+    documents: list[str] = Field(default_factory=list, max_length=200)
+    papers: list[str] = Field(default_factory=list, max_length=200)
+    scope: str = Field(default="", max_length=8000)
+
+
+class ObjectionAnswered(BaseModel):
+    """The researcher's answer to one objection of the latest critique."""
+
+    outcome: Outcome
+    why: str = Field(min_length=1, max_length=4000)
 
 
 class ProtocolWritten(BaseModel):
@@ -208,17 +229,37 @@ async def _run(
     workspace: Workspace,
     principal: Principal,
     work: Callable[[store.QuestionRecord, data_view.DataView], Any],
+    *,
+    capture_data_handoff: bool = False,
 ) -> Any:
     """Load the record with the data stage's readiness, run ``work`` on it and write what it
     appended; a refusal of the core is 422 with its reasons."""
     readiness = await _readiness(request, workspace, principal)
     async with study_writes(request.app.state, workspace.id) as db:
-        record = await store.load(db, workspace)
+        record = await store.load(db, workspace, capture_data_handoff=capture_data_handoff)
+        known = {item.id for item in record.items(Handed)} if capture_data_handoff else set()
         try:
-            result = work(record, data_view.read(record, readiness))
+            result = work(record, data_view.read(record, readiness, record.facts))
         except (ValueError, HandoffRefused) as error:
             raise APIError(422, "QUESTION_REFUSED", str(error)) from error
-        await store.flush(db, workspace, record, _actor(principal))
+        publication_run = None
+        try:
+            published = capture_data_handoff and any(
+                item.id not in known for item in record.items(Handed)
+            )
+            if published and await runs.open_run(db, workspace.id) is None:
+                await expect(db, workspace.id, record.head)
+                publication_run = await runs.start_run(
+                    db, request.app.state, workspace, actor_user_id=principal.user.id,
+                    title="Publish question handoff", purpose="publish", trigger="publish",
+                )
+                record.head = await head(db, workspace.id)
+            await store.flush(db, workspace, record, _actor(principal))
+        except RecordMoved as error:
+            raise APIError(409, "RECORD_MOVED", str(error)) from error
+        if publication_run is not None:
+            await runs.finish_run(db, workspace, publication_run.id, status="completed",
+                                  reason=None, actor_user_id=principal.user.id)  # fmt: skip
         return result
 
 
@@ -234,15 +275,12 @@ async def read_progress(
     principal: Principal = Depends(require_active_principal),
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> Item:
-    """The nine phases with their state, the current phase and what the data stage settled."""
+    """The questions, the hypotheses and what the data stage settled. The phases are the
+    platform's: ``GET .../phases``."""
     workspace = await _question_workspace(db, principal, project_id, workspace_id, write=False)
 
     def work(record, data):
         return {
-            "phases": phases.progress(record, data),
-            "current": phases.current_phase(record),
-            "summaries": [_dump(x) for x in phases.summaries(record)],
-            "limitations": phases.carried(record),
             "questions": [_dump(x) for x in proposals.questions(record)],
             "hypotheses": [_dump(x) for x in proposals.hypotheses(record)],
             "data": {
@@ -258,6 +296,37 @@ async def read_progress(
         }
 
     return ok(await _run(request, workspace, principal, work))
+
+
+@router.get("/evidence", response_model=Item)
+async def read_evidence(
+    project_id: UUID,
+    workspace_id: UUID,
+    request: Request,
+    type: Literal["fact", "calculation", "literature", "method", "inference", "value"]
+    | None = None,
+    verification: Literal[
+        "verified", "not_contradicted", "checking", "unchecked", "contradicted", "decided"
+    ]
+    | None = None,
+    stale: bool | None = None,
+    principal: Principal = Depends(require_active_principal),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> Item:
+    """The Evidence Registry: the studies kept with their checked quotes, the gaps, the
+    hypotheses, the researcher's answers and the methods the agent chose, each with its `type`,
+    `source`, `method`, `verification` and `limitation`; and the limitations: those the phases
+    carried and those inherited from the inputs the Workspace pins (`from` names where). Built by
+    code from the record; filter by `type`, `verification` or `stale`. `counts` are of every
+    entry."""
+    workspace = await _question_workspace(db, principal, project_id, workspace_id, write=False)
+    made = await _run(request, workspace, principal, question_evidence.objects)
+    turns, limits = await evidence.from_turns(request.app.state, workspace.id)
+    async with study_reads(request.app.state, workspace.id) as reads:
+        limits += await evidence.inherited(reads, workspace.id)
+    return ok(
+        evidence.registry(made, turns, limits, type=type, verification=verification, stale=stale)
+    )
 
 
 @router.get("/canvas", response_model=Item)
@@ -578,6 +647,55 @@ async def make_decision(
     return ok(await _run(request, workspace, principal, work))
 
 
+@router.post("/intake", status_code=201, response_model=Item)
+async def give_intake(
+    project_id: UUID,
+    workspace_id: UUID,
+    body: IntakeGiven,
+    request: Request,
+    principal: Principal = Depends(require_active_csrf),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> Item:
+    """The Research Intake, or a new version of it: progress checks every document and paper
+    named is read, or says why not."""
+    workspace = await _question_workspace(db, principal, project_id, workspace_id, write=True)
+    fields = body.model_dump()
+
+    def work(record, _data):
+        old = phases.intake_of(record)
+        made = Intake(
+            **fields, by=_by(principal), version=1 if old is None else old.version + 1,
+            based_on=[] if old is None else [old.id],
+        )  # fmt: skip
+        return _dump(record.append(made))
+
+    return ok(await _run(request, workspace, principal, work))
+
+
+@router.post("/objections/{number}/answer", status_code=201, response_model=Item)
+async def answer_objection(
+    project_id: UUID,
+    workspace_id: UUID,
+    number: int,
+    body: ObjectionAnswered,
+    request: Request,
+    principal: Principal = Depends(require_active_csrf),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> Item:
+    """The researcher's answer to objection ``number`` of the latest critique: fixed, carried as
+    a limitation, or disagreed with a reason. The critic changes nothing; this records that each
+    objection was answered."""
+    workspace = await _question_workspace(db, principal, project_id, workspace_id, write=True)
+
+    def work(record, _data):
+        made = phases.resolve(
+            record, objection=number, outcome=body.outcome, why=body.why, by=_by(principal)
+        )
+        return _dump(made)
+
+    return ok(await _run(request, workspace, principal, work))
+
+
 @router.post("/critique", status_code=201, response_model=Item)
 async def run_critique(
     project_id: UUID,
@@ -614,39 +732,15 @@ async def make_handoff(
     principal: Principal = Depends(require_active_csrf),
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> Item:
-    """Hand the chosen question to the design stage: the document, and its sha256 on the record
-    (phase 8 is done until the main question changes)."""
+    """Publish the document and its hash as a snapshot for a design link."""
     workspace = await _question_workspace(db, principal, project_id, workspace_id, write=True)
 
     def work(record, data):
-        document = handoff.handoff(record, data=data)
-        digest = hashlib.sha256(
-            json.dumps(document, sort_keys=True, ensure_ascii=False).encode()
-        ).hexdigest()
-        subject = (
-            document["question"]["id"]
-            if document["outcome"] == "handed"
-            else phases.stopped_of(record).id  # type: ignore[union-attr]
-        )
-        record.append(Handed(question=subject, document_sha256=digest, by=_by(principal)))
-        return {"document": document, "sha256": digest}
+        snapshot = handoff.publish(record, data=data, by=_by(principal),
+                                   data_handoff=record.data_handoff)  # fmt: skip
+        return {"document": snapshot.document, "sha256": snapshot.document_sha256}
 
-    return ok(await _run(request, workspace, principal, work))
-
-
-@router.get("/phase/preview", response_model=Item)
-async def preview_phase(
-    project_id: UUID,
-    workspace_id: UUID,
-    to: str,
-    request: Request,
-    principal: Principal = Depends(require_active_principal),
-    db: AsyncSession = Depends(get_db, scope="function"),
-) -> Item:
-    """What moving to ``to`` would record, written nowhere: the phase left, the direction, its
-    counts, the exit conditions not met and those that would be carried to the handoff."""
-    workspace = await _question_workspace(db, principal, project_id, workspace_id, write=False)
-    return ok(await _run(request, workspace, principal, lambda r, d: phases.phase_change(r, d, to)))
+    return ok(await _run(request, workspace, principal, work, capture_data_handoff=True))
 
 
 @router.post("/stop", status_code=201, response_model=Item)
@@ -665,28 +759,5 @@ async def stop_here(
 
     def work(record, _data):
         return _dump(record.append(Stopped(why=body.why, needs=body.needs, by=_by(principal))))
-
-    return ok(await _run(request, workspace, principal, work))
-
-
-@router.post("/phase", status_code=201, response_model=Item)
-async def change_phase(
-    project_id: UUID,
-    workspace_id: UUID,
-    body: PhaseChange,
-    request: Request,
-    principal: Principal = Depends(require_active_csrf),
-    db: AsyncSession = Depends(get_db, scope="function"),
-) -> Item:
-    """Move the stage to another phase with a summary of the phase left; going back needs a
-    reason. Exit conditions not met going forward are carried to the handoff as limitations."""
-    workspace = await _question_workspace(db, principal, project_id, workspace_id, write=True)
-    by = _by(principal)
-
-    def work(record, data):
-        done, entered = phases.change_phase(
-            record, data, body.to, by=by, summary=body.summary, reason=body.reason
-        )
-        return {"summary": _dump(done), "entered": _dump(entered), "carried": done.carried}
 
     return ok(await _run(request, workspace, principal, work))

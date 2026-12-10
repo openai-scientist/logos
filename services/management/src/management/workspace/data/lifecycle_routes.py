@@ -20,6 +20,7 @@ from logos_data.objects import Finding
 from logos_data.params import Params
 from logos_dataset import compare as compare_core
 from logos_dataset import notebook, review_pack
+from logos_dataset.handoff import BROKEN, DECISION_EXITS, NOT_VERIFIED
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -33,11 +34,12 @@ from management.datasets.schemas import DatasetVersionItem
 from management.datasets.service import require_dataset_reader, version_item
 from management.db.session import get_db
 from management.workspace import objects, runs
-from management.workspace.data import code, dossier, lifecycle, service
-from management.workspace.data.jobs import KNOWN, jobs_of, refusal
+from management.workspace import phases as phase_service
+from management.workspace.data import code, dossier, lifecycle, service, store
+from management.workspace.data.jobs import KNOWN, at_revision, jobs_of, refusal
 from management.workspace.data.routes import _data_workspace, _run, _user
 from management.workspace.models import AgentSession, Workspace
-from management.workspace.record import append_record, study_reads, study_writes
+from management.workspace.record import Actor, append_record, study_reads, study_writes
 
 #: Mounted under the Workspace router's ``/projects``.
 router = APIRouter(prefix="/{project_id}", tags=["dataset lifecycle"])
@@ -521,8 +523,47 @@ async def reject_step(
     return ok(made, "Step rejected")
 
 
+async def _verified(
+    app_state, workspace: Workspace, principal: Principal, assessment: lifecycle.Assessment
+) -> None:
+    """A version the next stages build on is a verified one. The Verify phase is read the way the
+    phases read it: a recipe no verification ran on, or whose rebuild or steps do not hold, is an
+    integrity error of the publication; a critique not done is a limitation its label carries,
+    as is what the verification found unclean (the quality card holds it)."""
+    read = await phase_service.progress(app_state, workspace, Actor("user", principal.user.id))
+    owed = [
+        c for p in read["phases"] for c in p["exit"] if c["key"] in DECISION_EXITS and not c["met"]
+    ]
+    if owed:
+        # carried on the label, never an error: the researcher reads them and decides
+        assessment.limitations.append(
+            {
+                "code": "decision_missing",
+                "text": f"{len(owed)} decisions not made: "
+                + "; ".join(f"{c['text']} ({c['why']})" for c in owed),
+                "conditions": [c["key"] for c in owed],
+            }
+        )
+    verify = next(p for p in read["phases"] if p["key"] == "verify")
+    for c in verify["exit"]:
+        if c["met"] or not c["minimum"]:
+            continue
+        if c["key"] == "verified" and c["why"] == NOT_VERIFIED:
+            assessment.errors.append(
+                {"code": "not_verified", "message": f"The version is not verified: {c['text']}"}
+            )
+        elif c["key"] == "verified" and c["why"].startswith(BROKEN):
+            assessment.errors.append(
+                {"code": "verification_broken", "message": f"The verification: {c['why']}"}
+            )
+        else:
+            assessment.limitations.append(
+                {"code": f"verify_{c['key']}", "text": f"{c['text']}: {c['why']}"}
+            )
+
+
 async def _assessed(
-    request: Request,
+    app_state,
     db: AsyncSession,
     principal: Principal,
     project_id: UUID,
@@ -535,12 +576,13 @@ async def _assessed(
     revision = await _revision(db, workspace, number)
     assessment = await lifecycle.assess(
         db,
-        request.app.state,
+        app_state,
         workspace,
         revision,
         rebuild=rebuild,
-        run_code=code.runner(request.app.state, asyncio.get_running_loop()),
+        run_code=code.runner(app_state, asyncio.get_running_loop()),
     )
+    await _verified(app_state, workspace, principal, assessment)
     parent = await db.get(DatasetVersion, revision.opened_from_version_id)
     dataset = await db.get(Dataset, parent.dataset_id)
     newest = await db.scalar(
@@ -573,7 +615,7 @@ async def preview_publication(
     limitations the label would carry, with the claim level and the seal. The rebuild in a new
     process runs only on publishing."""
     workspace, revision, assessment, label = await _assessed(
-        request, db, principal, project_id, workspace_id, number, rebuild=False
+        request.app.state, db, principal, project_id, workspace_id, number, rebuild=False
     )
     seal = lifecycle.sealing(await lifecycle.core_items(db, workspace.id))
     return ok(
@@ -591,6 +633,102 @@ async def preview_publication(
             label=label,
         )
     )
+
+
+class PublishBlocked(Exception):
+    """Integrity errors refuse the publication: each ``{"code", "message"}``."""
+
+    def __init__(self, errors: list[dict[str, str]]):
+        self.errors = errors
+        super().__init__(
+            "Integrity errors refuse this publication: " + ", ".join(e["code"] for e in errors)
+        )
+
+
+async def publish_revision_as(
+    app_state,
+    db: AsyncSession,
+    principal: Principal,
+    project_id: UUID,
+    workspace_id: UUID,
+    number: int,
+    restatement: str,
+    request_id: str | None,
+) -> DatasetVersion:
+    """Publish revision ``number`` as ``principal``: what the publish route does, and what an
+    approved request of the agent does (the researcher who approved is the publisher). 409
+    ``PUBLISH_BLOCKED`` on an integrity error; 422 ``RESTATEMENT_REQUIRED`` in guided mode with
+    no restatement."""
+    opened = await _data_workspace(db, principal, project_id, workspace_id, write=True)
+    # the Verify phase is read on the latest revision: only that one is published
+    lifecycle.ensure_latest(await lifecycle.latest_revision(db, opened), number)
+    if not restatement and await guided(app_state, workspace_id):
+        raise APIError(
+            422,
+            "RESTATEMENT_REQUIRED",
+            "In guided mode, say in your own words what this version did and what limits it "
+            "still has before publishing it",
+        )
+    workspace, revision, assessment, _ = await _assessed(
+        app_state, db, principal, project_id, workspace_id, number, rebuild=True
+    )
+    await db.commit()
+    if assessment.errors:
+        raise PublishBlocked(assessment.errors)
+    async with study_writes(app_state, workspace.id) as writes:
+        project, _ = await require_project_access(writes, principal, project_id, contribute=True)
+        ensure_writable_project(project)
+        held = await writes.get(Workspace, workspace.id)
+        # checked again under the lock: the contract frozen is the one of the revision verified
+        latest = lifecycle.ensure_latest(await lifecycle.latest_revision(writes, held), number)
+        if await lifecycle.published_from_recipe(writes, held, number):
+            raise APIError(409, "ALREADY_PUBLISHED", f"Revision {number} is already published")
+        record = await store.load(writes, app_state, held)
+        await at_revision(app_state, writes, record, latest)
+        contract = service.research_contract(record)
+        own_run = None
+        if await runs.open_run(writes, workspace.id) is None:
+            parent = await writes.get(DatasetVersion, revision.opened_from_version_id)
+            dataset = await writes.get(Dataset, parent.dataset_id)
+            own_run = await runs.start_run(
+                writes, app_state, held, actor_user_id=principal.user.id,
+                title=f"Publish {dataset.name} from revision {revision.number}",
+                purpose="publish", trigger="publish",
+            )  # fmt: skip
+        version = await lifecycle.publish(
+            writes,
+            app_state.file_store,
+            held,
+            revision,
+            assessment,
+            principal.user.id,
+            request_id,
+            contract=contract,
+        )
+        if restatement:
+            await append_record(
+                writes,
+                workspace.id,
+                kind="publish.restatement",
+                payload={
+                    "summary": (
+                        "You restated in your own words what this version did and what limits it."
+                    ),
+                    "text": restatement,
+                    "revision": revision.number,
+                    "version_id": str(version.id),
+                    "for_instructor": True,
+                },
+                actor_kind="user",
+                actor_user_id=principal.user.id,
+                refs=[objects.ref("dataset_version", str(version.id), None)],
+            )
+        if own_run is not None:
+            await runs.finish_run(
+                writes, held, own_run.id, status="completed", reason=None,
+                actor_user_id=principal.user.id,
+            )  # fmt: skip
+    return version
 
 
 @router.post(
@@ -628,78 +766,20 @@ async def publish_revision(
     told their input is stale. Every publication belongs to a Run: with none open, one is opened
     for it alone and completed with it, so what it published can be linked at once."""
     restatement = ((body.restatement if body else None) or "").strip()
-    await _data_workspace(db, principal, project_id, workspace_id, write=True)
-    if not restatement and await guided(request.app.state, workspace_id):
-        raise APIError(
-            422,
-            "RESTATEMENT_REQUIRED",
-            "In guided mode, say in your own words what this version did and what limits it "
-            "still has before publishing it",
-        )
-    workspace, revision, assessment, _ = await _assessed(
-        request, db, principal, project_id, workspace_id, number, rebuild=True
-    )
-    await db.commit()
-    contract = None
-    if not assessment.errors:
-        # the facts the next stages read, frozen with the version it publishes
-        contract = await _run(request, workspace, principal, service.research_contract)
-    if assessment.errors:
+    try:
+        version = await publish_revision_as(
+            request.app.state, db, principal, project_id, workspace_id, number, restatement,
+            getattr(request.state, "request_id", None),
+        )  # fmt: skip
+    except PublishBlocked as blocked:
         return error_response(
             409,
             "PUBLISH_BLOCKED",
-            "Integrity errors refuse this publication: "
-            + ", ".join(e["code"] for e in assessment.errors),
+            str(blocked),
             getattr(request.state, "request_id", None),
-            details=[{"field": e["code"], "message": e["message"]} for e in assessment.errors],
+            details=[{"field": e["code"], "message": e["message"]} for e in blocked.errors],
             reason="integrity_errors",
         )
-    async with study_writes(request.app.state, workspace.id) as writes:
-        project, _ = await require_project_access(writes, principal, project_id, contribute=True)
-        ensure_writable_project(project)
-        held = await writes.get(Workspace, workspace.id)
-        own_run = None
-        if await runs.open_run(writes, workspace.id) is None:
-            parent = await writes.get(DatasetVersion, revision.opened_from_version_id)
-            dataset = await writes.get(Dataset, parent.dataset_id)
-            own_run = await runs.start_run(
-                writes, request.app.state, held, actor_user_id=principal.user.id,
-                title=f"Publish {dataset.name} from revision {revision.number}",
-                purpose="publish", trigger="publish",
-            )  # fmt: skip
-        version = await lifecycle.publish(
-            writes,
-            request.app.state.file_store,
-            held,
-            revision,
-            assessment,
-            principal.user.id,
-            getattr(request.state, "request_id", None),
-            contract=contract,
-        )
-        if restatement:
-            await append_record(
-                writes,
-                workspace.id,
-                kind="publish.restatement",
-                payload={
-                    "summary": (
-                        "You restated in your own words what this version did and what limits it."
-                    ),
-                    "text": restatement,
-                    "revision": revision.number,
-                    "version_id": str(version.id),
-                    "for_instructor": True,
-                },
-                actor_kind="user",
-                actor_user_id=principal.user.id,
-                refs=[objects.ref("dataset_version", str(version.id), None)],
-            )
-        if own_run is not None:
-            await runs.finish_run(
-                writes, held, own_run.id, status="completed", reason=None,
-                actor_user_id=principal.user.id,
-            )  # fmt: skip
     return ok(version_item(version), "Version published")
 
 

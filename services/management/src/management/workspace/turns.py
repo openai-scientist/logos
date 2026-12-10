@@ -41,48 +41,58 @@ from logos_agent import (
     ensure_api,
     tool,
 )
-from logos_agent.events import FINISHED, PLAN_UPDATED, TURN_FINISHED, USAGE
+from logos_agent.events import FINISHED, PLAN_UPDATED, TOOL_STARTED, TURN_FINISHED, USAGE
 from logos_agent.events import VERSION as EVENTS_VERSION
+from logos_contract.language import DEFAULT_LANGUAGE, language_rule
 from sqlalchemy import select
 
 from management.core.errors import APIError
 from management.core.telemetry import emit
-from management.workspace import objects
-from management.workspace.ask import CLAIM_LOWERED, blocked_of
+from management.projects.settings_service import effective_section
+from management.workspace import context as context_engine
+from management.workspace import evidence, kinds, objects, products
+from management.workspace import phases as phase_service
+from management.workspace.ask import blocked_of
 from management.workspace.data.agent import (
+    STUDY_RECORD,
     agent_toolkit,
     ensure_seeded,
     hanging_of,
-    phase_of,
     skill_source,
 )
 from management.workspace.data.sandbox import INSTRUCTIONS as SANDBOX_INSTRUCTIONS
 from management.workspace.data.sandbox import OPEN_INSTRUCTIONS as OPEN_SANDBOX_INSTRUCTIONS
 from management.workspace.data.sandbox import DataSandbox, data_sandbox
-from management.workspace.data.store import Actor
-from management.workspace.data.tools import data_toolkit
 from management.workspace.exposure import EXPOSURE, OPEN, STRICT, TOOL_FINISHED, exposure, scope_of
 from management.workspace.models import AgentSession, StudyRecord, Workspace
-from management.workspace.question.agent import question_toolkit
-from management.workspace.record import append_record, hub_of, study_reads, study_writes
+from management.workspace.record import (
+    CAUSATION,
+    CORRELATION,
+    Actor,
+    append_record,
+    hub_of,
+    study_reads,
+    study_writes,
+)
 from management.workspace.runs import instructions_for, open_run, turn_key
 
 logger = logging.getLogger("management.workspace.turns")
 
 INSTRUCTIONS = (
     "You are the agent of one Workspace of a research Study. Use only your tools. You may read "
-    "this Workspace's objects and the pinned versions of its inputs, nothing else. Answer in "
-    "the researcher's language. What you state as found rests on the record: write it there "
-    "with its evidence before you tell it. Each step of yours is slow: put the calls that do "
-    "not depend on one another in one step, and give a tool that takes a list every item you "
-    "have ready."
+    "this Workspace's objects and the pinned versions of its inputs, nothing else. What you "
+    "state as found rests on the record: write it there with its evidence before you tell it. "
+    "Each step of yours is slow: put the calls that do not depend on one another in one step, "
+    "and give a tool that takes a list every item you have ready. Every word you write takes "
+    "time: give `why` in one short line, a reason in at most two sentences, a plan step in one "
+    "line; cite evidence by its id or ref and never quote again what the record already holds."
 )
 SEAL = "seal.decided"
 
 
-#: The tools of each Workspace kind, unless app.state sets its own. With the data kind's default
-#: toolkit come the agent's own tools (``data.agent``) and the sandbox.
-DEFAULT_TOOLKITS = {"data": data_toolkit, "question": question_toolkit}
+#: The tools of each Workspace kind (``kinds``), unless app.state sets its own. With the data
+#: kind's default toolkit come the agent's own tools (``data.agent``) and the sandbox.
+DEFAULT_TOOLKITS = kinds.toolkits()
 
 
 @dataclass(frozen=True)
@@ -282,8 +292,11 @@ class StudyRecordPort:
         self.context = context
 
     async def append(self, event: Mapping[str, Any]) -> None:
+        if event.get("turn_id"):
+            # every record of a turn shares its correlation: the turn
+            CORRELATION.set(str(event["turn_id"]))
         async with study_writes(self.context.app_state, self.context.workspace_id) as db:
-            await append_record(
+            row = await append_record(
                 db,
                 self.context.workspace_id,
                 kind=str(event["type"]),
@@ -293,6 +306,11 @@ class StudyRecordPort:
                 actor_label=f"{event.get('role')}:{event.get('model')}",
                 refs=event.get("refs") or [],
             )
+            if event["type"] == TOOL_STARTED:
+                # what the tool writes was caused by this call
+                CAUSATION.set(row.id)
+            elif event["type"] == TOOL_FINISHED:
+                CAUSATION.set(None)
             if event["type"] == USAGE:
                 await book_usage(db, self.context, event)
             if event["type"] == TOOL_FINISHED:  # what reached the model: one line of the ledger
@@ -323,23 +341,18 @@ async def study_sealed(db, study_id: UUID) -> bool:
 
 
 def claim_of(context: WorkspaceContext) -> Callable[[], Any]:
-    """The most a message may claim, read from the graph: confirmatory only after the seal and
-    when no object of the Workspace and no input it pins carries the external label (an input
-    unpinned leaves the objects built on it); the agent never sets it."""
+    """The most a message may claim, read from the graph: confirmatory only after the seal, when
+    no claim lowered on everything holds it back (its own or one of an input it pins) and when no
+    object of the Workspace and no input it pins carries the external label (an input unpinned
+    leaves the objects built on it); the agent never sets it."""
 
     async def claim() -> str:
         async with study_reads(context.app_state, context.workspace_id) as db:
             if not await study_sealed(db, context.study_id):
                 return "exploratory"
-            lowered = await db.scalars(
-                select(StudyRecord.payload).where(
-                    StudyRecord.workspace_id == context.workspace_id,
-                    StudyRecord.kind == CLAIM_LOWERED,
-                )
-            )
-            # the researcher left to the system something the whole Workspace rests on; a
-            # lowering with a scope (some columns) lowers only what rests on them
-            if any(not (p or {}).get("scope") for p in lowered):
+            # the researcher left to the system something the whole Workspace rests on, here or
+            # in a Workspace it pins an input of (as it stood at the pin)
+            if await evidence.lowered(db, context.workspace_id):
                 return "exploratory"
             if await objects.labelled(db, context.workspace_id, *objects.EXTERNAL_LABELS):
                 return "exploratory"
@@ -353,40 +366,76 @@ def claim_of(context: WorkspaceContext) -> Callable[[], Any]:
 
 
 def read_input_tool(context: WorkspaceContext) -> ToolSpec:
+    async def one(db, object_id: str) -> tuple[dict[str, Any], dict[str, Any]]:
+        """An object of this Workspace, or the pinned version of one of its inputs, and its
+        ref; ``Refused`` with what may be read instead."""
+        version = await objects.latest_version(db, context.study_id, object_id)
+        if version is None:
+            # the agent knows no id it was not shown: the refusal names what it may read
+            known = await objects.readable(db, context.workspace_id)
+            settled = (
+                f"What was decided so far is not an object: read it with `{STUDY_RECORD}`. "
+                if context.kind == "data"
+                else ""
+            )
+            raise Refused(
+                f"no object {object_id!r}: object_id is an id, not a kind. {settled}"
+                f"Newest id of each kind: {known or 'none yet'}. Findings, coverage, steps and "
+                "columns have their own tools."
+            )
+        first = await objects.creation(db, context.study_id, object_id, 1)
+        if first.workspace_id != context.workspace_id:
+            pinned = [
+                item
+                for item in await objects.active_inputs(db, context.workspace_id)
+                if item.object_id == object_id
+            ]
+            if not pinned:
+                raise Refused(
+                    "this object belongs to another Workspace and is not a pinned input; "
+                    "only pinned inputs may be read"
+                )
+            version = pinned[-1].version
+        row = await objects.creation(db, context.study_id, object_id, version)
+        data = row.payload.get("data", {})
+        try:
+            manifest = products.verified(row)
+        except APIError as error:
+            raise Refused(str(error)) from error
+        if manifest is not None:
+            data = {**data, "product": manifest}
+        return data, objects.ref(row.object_kind, object_id, version)
+
     @tool(
         reads_outcome=False,
         changes_data=False,
         decision=False,
+        words=["objects", "refused"],
         title="Read object {object_id}",
     )
-    async def read_input(object_id: str) -> Result:
-        """Read an object of this Workspace, or the pinned version of one of its inputs."""
+    async def read_input(object_id: str, also: list[str] | None = None) -> Result:
+        """Read an object of this Workspace, or the pinned version of one of its inputs. To read
+        several, give the others in ``also``: one call reads them all (each refused one says
+        why)."""
         async with study_reads(context.app_state, context.workspace_id) as db:
-            version = await objects.latest_version(db, context.study_id, object_id)
-            if version is None:
-                # the agent knows no id it was not shown: the refusal names what it may read
-                known = await objects.readable(db, context.workspace_id)
-                raise Refused(
-                    f"no object {object_id!r} in this Study; object_id is an id, not a kind. "
-                    f"Readable here (id: kind): {known or 'none yet'}. Findings, the coverage "
-                    "card, steps and the column dictionary have their own tools."
-                )
-            first = await objects.creation(db, context.study_id, object_id, 1)
-            if first.workspace_id != context.workspace_id:
-                pinned = [
-                    item
-                    for item in await objects.active_inputs(db, context.workspace_id)
-                    if item.object_id == object_id
-                ]
-                if not pinned:
-                    raise Refused(
-                        "this object belongs to another Workspace and is not a pinned input; "
-                        "only pinned inputs may be read"
-                    )
-                version = pinned[-1].version
-            row = await objects.creation(db, context.study_id, object_id, version)
-        data = row.payload.get("data", {})
-        return Result(data, refs=[objects.ref(row.object_kind, object_id, version)])
+            if not also:
+                data, ref = await one(db, object_id)
+                return Result(data, refs=[ref])
+            read: dict[str, Any] = {}
+            refused: dict[str, str] = {}
+            refs = []
+            for name in dict.fromkeys([object_id, *also]):
+                try:
+                    data, ref = await one(db, name)
+                except Refused as error:
+                    refused[name] = str(error)
+                    continue
+                read[name] = data
+                refs.append(ref)
+        return Result(
+            {"objects": read, **({"refused": refused} if refused else {})},
+            refs=refs, words=[*read, *refused, *refused.values()],
+        )  # fmt: skip
 
     return read_input
 
@@ -452,16 +501,25 @@ async def make_runtime(app_state, workspace: Workspace, session: AgentSession, u
     async with study_reads(app_state, workspace.id) as db:
         run_note = instructions_for(await open_run(db, workspace.id))
         scope = await scope_of(db, workspace)
+        general = await effective_section(db, workspace.project_id, "general")
+    # the researcher reads the project's language; the model is told it, never guesses it
+    language = str(general.get("language") or DEFAULT_LANGUAGE)
     await check_api(app_state, Role(session.role))
     model = model_for(app_state, Role(session.role))
     context = _context(app_state, workspace, session, user_id, model, scope)
     # every kind's agent reads the Skills of its stage, the platform's shared ones among them
     actor = Actor("agent", user_id, f"{context.role}:{context.model}")
     skills = await skill_source(app_state, workspace, actor)
+    # the manifest of what the agent may read, assembled for this turn (``context``)
+    shown = (
+        await context_engine.assembled(app_state, workspace.id)
+        if kinds.kind_of(workspace.kind).context
+        else None
+    )
     if workspace.kind != "data" or _kit(app_state, workspace) is not DEFAULT_TOOLKITS["data"]:
         return build_runtime(
             app_state, workspace, session, user_id, model=model, skills=skills, plan=plan,
-            run_note=run_note, scope=scope,
+            run_note=run_note, scope=scope, context_index=shown, language=language,
         )  # fmt: skip
     sandbox = await data_sandbox(context)
     return build_runtime(
@@ -475,6 +533,7 @@ async def make_runtime(app_state, workspace: Workspace, session: AgentSession, u
         plan=plan,
         run_note=run_note,
         scope=scope,
+        language=language,
     )
 
 
@@ -532,6 +591,27 @@ def critic_for(app_state):
     return None if critic is None else build_model(critic)
 
 
+def model_name(model: Any) -> str:
+    """The name a model is known by: its ``model`` id, or its type."""
+    name = getattr(model, "model", None)
+    return name if isinstance(name, str) else type(model).__name__
+
+
+def independent_critic(app_state) -> tuple[Any, str | None, str | None]:
+    """The critic of every kind of Workspace: its model, the model's name and why the critique
+    would not be independent: ``missing`` (no critic model is set) or ``same_model`` (the
+    assistant's own); None when it is independent."""
+    critic = critic_for(app_state)
+    if critic is None:
+        return None, None, "missing"
+    try:
+        assistant = model_for(app_state, Role.ASSISTANT)
+    except APIError:
+        assistant = None
+    same = assistant is not None and model_name(assistant) == model_name(critic)
+    return critic, model_name(critic), "same_model" if same else None
+
+
 def _context(
     app_state, workspace: Workspace, session: AgentSession, user_id: UUID, model, scope=STRICT
 ):
@@ -563,17 +643,22 @@ def build_runtime(
     skills: SkillSource | None = None,
     plan: list[dict[str, Any]] | None = None,
     run_note: str | None = None,
+    context_index: str | None = None,
     scope: str = STRICT,
+    language: str = DEFAULT_LANGUAGE,
 ):
-    """The agent of a session. ``skills``: the Workspace's Skills from the Registry
-    (``make_runtime`` reads them; none when not given). ``run_note``: what it is told of the Run
-    it works in (``runs.instructions_for``)."""
+    """The agent of a session. ``language``: what the researcher reads, the project's
+    ``general.language`` (``language_rule``; none for the default, English). ``skills``: the
+    Workspace's Skills from the Registry (``make_runtime`` reads them; none when not given).
+    ``run_note``: what it is told of the Run it works in (``runs.instructions_for``)."""
     role = Role(session.role)
     model = model if model is not None else model_for(app_state, role)
     context = _context(app_state, workspace, session, user_id, model, scope)
     kit = _kit(app_state, workspace)
     tools = [read_input_tool(context), *(kit(context) if kit else [])]
     instructions = INSTRUCTIONS
+    if (rule := language_rule(language)) is not None:
+        instructions = f"{instructions}\n\n{rule}"
     # a tool waits while a question it depends on is put off, whatever the Workspace's kind
     blocked = blocked_of(app_state, workspace.id) if kit else None
     settle = None
@@ -582,8 +667,13 @@ def build_runtime(
         tools += agent_toolkit(context)
         if role != Role.CRITIC:
             actor = Actor("agent", user_id, f"{context.role}:{context.model}")
-            phase = phase_of(app_state, workspace.id, actor)
+            phase = phase_service.reader(app_state, workspace.id, actor)
+            tools += phase_service.toolkit(context)
             settle = hanging_of(app_state, workspace.id, actor)
+    elif kit and kinds.kind_of(workspace.kind).phases and role != Role.CRITIC:
+        actor = Actor("agent", user_id, f"{context.role}:{context.model}")
+        phase = phase_service.reader(app_state, workspace.id, actor)
+        tools += phase_service.toolkit(context)
 
     holder: list[Runtime] = []
     if sandbox is not None:
@@ -592,7 +682,11 @@ def build_runtime(
         sandbox.context = context
         tools += sandbox.tools()
         shown = OPEN_SANDBOX_INSTRUCTIONS if scope == OPEN else SANDBOX_INSTRUCTIONS
-        instructions = f"{INSTRUCTIONS}\n\n{shown}"
+        instructions = f"{instructions}\n\n{shown}"
+    if kinds.kind_of(workspace.kind).context:
+        tools += context_engine.context_toolkit(context)
+        if context_index:
+            instructions = f"{instructions}\n\n{context_index}"
     if run_note:
         instructions = f"{instructions}\n\n{run_note}"
     runtime = Runtime(

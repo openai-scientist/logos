@@ -34,7 +34,6 @@ from management.datasets.models import DatasetVersion as PlatformVersion
 from management.workspace.data import code, lifecycle
 from management.workspace.data.store import (
     SOURCE_PREFIX,
-    Actor,
     WorkspaceRecord,
     flush,
     load,
@@ -43,7 +42,7 @@ from management.workspace.data.store import (
 )
 from management.workspace.data.tables import ParentUnreadable, line_table
 from management.workspace.models import StudyRecord, Workspace
-from management.workspace.record import append_record, study_reads, study_writes
+from management.workspace.record import Actor, append_record, study_reads, study_writes
 
 logger = logging.getLogger("management.workspace.data")
 
@@ -117,24 +116,7 @@ class DataJobs:
             if revision is not None:
                 lifecycle.ensure_latest(latest, revision)
             record = await load(db, app_state, workspace)
-            if latest is not None:
-                record.steps = [dict(s) for s in latest.steps]
-                record.opened_from = str(latest.opened_from_version_id)
-                record.outcome = latest.outcome
-                record.purpose = latest.purpose
-                if not any(
-                    v.source == f"{SOURCE_PREFIX}{record.opened_from}"
-                    for v in record.items(CoreVersion)
-                ):
-                    try:
-                        record.parent_table = await line_table(
-                            app_state,
-                            db,
-                            await db.get(PlatformVersion, latest.opened_from_version_id),
-                            latest.inputs,
-                        )
-                    except ParentUnreadable:
-                        record.parent_table = None
+            await at_revision(app_state, db, record, latest)
         before = self._outcomes(record, latest)
         run_code = code.runner(app_state, asyncio.get_running_loop())
         result = await asyncio.to_thread(_within, run_code, work, record)
@@ -268,3 +250,43 @@ def jobs_of(app_state) -> DataJobs:
     if jobs is None:
         jobs = app_state.workspace_data_jobs = DataJobs()
     return jobs
+
+
+async def readiness_level(app_state, workspace, actor: Actor) -> str | None:
+    """The level the Workspace's clean version reaches, as its handoff says; None while it has
+    no data version or its handoff cannot be made yet: what a Workspace downstream reads."""
+    from logos_data.objects import DatasetVersion
+
+    from management.workspace.data import service
+
+    def level(record) -> str | None:
+        if not any(True for _ in record.items(DatasetVersion)):
+            return None
+        return service.handoff(record)["readiness"]["level"]
+
+    try:
+        return await jobs_of(app_state).run(app_state, workspace.id, level, actor)
+    except KNOWN:
+        return None
+
+
+async def at_revision(app_state, db: AsyncSession, record, latest) -> None:
+    """The record read at revision ``latest``: its steps, the version it was opened from, its
+    outcome and purpose, and the parent's table when the core holds no layer 1 of it yet."""
+    if latest is None:
+        return
+    record.steps = [dict(s) for s in latest.steps]
+    record.opened_from = str(latest.opened_from_version_id)
+    record.outcome = latest.outcome
+    record.purpose = latest.purpose
+    source = f"{SOURCE_PREFIX}{record.opened_from}"
+    if not any(v.source == source for v in record.items(CoreVersion)):
+        try:
+            record.parent_table = await line_table(
+                app_state,
+                db,
+                await db.get(PlatformVersion, latest.opened_from_version_id),
+                latest.inputs,
+            )
+        except ParentUnreadable:
+            record.parent_table = None

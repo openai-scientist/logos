@@ -1,14 +1,14 @@
 """The Evidence Registry of a Dataset Workspace (``logos_agent.evidence``), built by code from
 its Study Record: the objects of its core (findings, column meanings, runs of code, number
-warnings, limitations) and the records of its turns (the researcher's answers and the critic's
-checks of them, what the agent settled or chose). It writes nothing."""
+warnings, limitations); the records of its turns (the researcher's answers and the critic's
+checks of them, what the agent settled or chose) are the part every kind shares
+(``management.workspace.evidence``). It writes nothing."""
 
 from __future__ import annotations
 
 from typing import Any
-from uuid import UUID
 
-from logos_agent.evidence import Entry, counts
+from logos_agent.evidence import Entry
 from logos_data.objects import (
     CleanVersion,
     ColumnMeaning,
@@ -21,31 +21,10 @@ from logos_data.objects import (
     Stored,
 )
 from logos_dataset.cleaning import current
-from sqlalchemy import select
 
-from management.workspace.ask import ASK, METHOD_CHOSEN
-from management.workspace.data.critic import (
-    ANSWER_CHECK_FAILED,
-    ANSWER_CHECKED,
-    ANSWER_CHECKING,
-    ANSWER_CONTRADICTION,
-    ANSWER_UNCHECKED,
-)
 from management.workspace.data.store import WorkspaceRecord
-from management.workspace.models import StudyRecord
-from management.workspace.record import study_reads
+from management.workspace.evidence import from_turns, registry  # noqa: F401 (shared part)
 
-#: What the critic's check of an answer says of it, by the record of the check.
-CHECKED = {
-    ANSWER_CHECKING: "checking",
-    ANSWER_CHECKED: "not_contradicted",  # a critic's silence is not a proof
-    ANSWER_CONTRADICTION: "contradicted",
-    ANSWER_CHECK_FAILED: "unchecked",
-    ANSWER_UNCHECKED: "unchecked",
-}
-SETTLED = ("role.settled", "timing.settled")
-#: Records that say what a claim may not be read as.
-LIMITS = ("claim.lowered", "ask.limitation")
 COMMAND_SHOWN = 400
 
 
@@ -154,99 +133,4 @@ def objects(record: WorkspaceRecord) -> dict[str, Any]:
         "current_version": None if latest is None else latest.id,
         "entries": entries,
         "limitations": limitations,
-    }
-
-
-async def from_turns(app_state, workspace_id: UUID) -> tuple[list[Entry], list[dict[str, Any]]]:
-    """The entries of the turns' records: each answer of the researcher (a fact with the
-    critic's check of it, or a value they decided), what the agent settled and the methods it
-    chose; and the limits the turns set."""
-    async with study_reads(app_state, workspace_id) as db:
-        rows = list(
-            await db.scalars(
-                select(StudyRecord)
-                .where(
-                    StudyRecord.workspace_id == workspace_id,
-                    StudyRecord.kind.in_(
-                        ["approval.requested", "approval.decided", *CHECKED, *SETTLED,
-                         METHOD_CHOSEN, *LIMITS]
-                    ),
-                )
-                .order_by(StudyRecord.seq.asc())
-            )
-        )  # fmt: skip
-    asked = {
-        (r.payload or {}).get("call_id"): r
-        for r in rows
-        if r.kind == "approval.requested" and (r.payload or {}).get("tool") == ASK
-    }
-    checks: dict[str, str] = {}
-    for r in rows:
-        if r.kind in CHECKED:
-            checks[str((r.payload or {}).get("question"))] = CHECKED[r.kind]
-    entries: list[Entry] = []
-    for r in rows:
-        p = r.payload or {}
-        if r.kind == "approval.decided" and p.get("call_id") in asked:
-            q = asked[p["call_id"]].payload or {}
-            if p.get("response") not in ("choose", "answer", "delegate"):
-                continue
-            fact = q.get("kind") == "fact"
-            given = p.get("answer") if p.get("response") != "delegate" else None
-            entries.append(Entry(
-                id=str(r.id),
-                claim=f"{q.get('question')} → "
-                + (str(given) if given is not None else "handed to the system"),
-                type="fact" if fact else "value",
-                source={"kind": "researcher", "question": q.get("question"),
-                        "seq": r.seq, "asked_seq": asked[p["call_id"]].seq},
-                verification=(checks.get(str(q.get("question")), "unchecked") if fact
-                              else "decided"),
-                limitation=None if given is not None else "The researcher handed it to the system: "
-                "the safe default applies, the claim is lowered on the question's scope.",
-            ))  # fmt: skip
-        elif r.kind in SETTLED:
-            entries.append(Entry(
-                id=str(r.id), claim=str(p.get("summary")), type="inference",
-                source={"kind": "agent", "by": p.get("by"), "evidence": p.get("evidence"),
-                        "seq": r.seq},
-                method=p.get("reason"), verification="unchecked",
-                limitation="The agent settled it from evidence; you may change it.",
-            ))  # fmt: skip
-        elif r.kind == METHOD_CHOSEN:
-            entries.append(Entry(
-                id=str(r.id), claim=str(p.get("chosen")), type="method",
-                source={"kind": "agent", "question": p.get("question"), "seq": r.seq},
-                method=p.get("consequence"), verification="unchecked",
-                limitation="The agent chose the method; you may change it.",
-            ))  # fmt: skip
-    limits = [
-        {"id": str(r.id), "kind": r.kind, "text": (r.payload or {}).get("summary")}
-        for r in rows
-        if r.kind in LIMITS
-    ]
-    return entries, limits
-
-
-def filtered(
-    entries: list[Entry], *, type: str | None, verification: str | None, stale: bool | None
-) -> list[Entry]:
-    return [
-        e
-        for e in entries
-        if (type is None or e.type == type)
-        and (verification is None or e.verification == verification)
-        and (stale is None or e.stale == stale)
-    ]
-
-
-def registry(made: dict[str, Any], turns: list[Entry], limits: list[dict[str, Any]], **only):
-    """The answer of the route: the entries (filtered by ``only``), the counts of all of them,
-    the limitations and the current data version."""
-    every = [*made["entries"], *turns]
-    return {
-        "current_version": made["current_version"],
-        "counts": counts(every),
-        "entries": [e.model_dump(mode="json") for e in filtered(every, **only)],
-        "limitations": [*made["limitations"], *limits],
     }

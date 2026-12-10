@@ -13,10 +13,17 @@ import pytest
 
 from management.datasets.models import DatasetVersion
 from management.workspace.data.jobs import jobs_of
-from management.workspace.data.store import Actor
+from management.workspace.record import Actor
 from tests.helpers.datasets import upload_dataset
 from tests.helpers.harness import Harness
-from tests.integration.workspace.helpers import intake_of, open_data, records, study, workspace
+from tests.integration.workspace.helpers import (
+    intake_of,
+    open_data,
+    records,
+    study,
+    verify,
+    workspace,
+)
 from tests.integration.workspace.test_explore_workspace import (  # noqa: F401 - the fixture
     DIALOG,
     LocalSandbox,
@@ -65,6 +72,7 @@ async def _sealed_setup(harness: Harness, client):
     )
     assert (await _job(harness, client, base, sealed))["seal"]["confirmation_rows"] == CONFIRMATION
     await jobs_of(harness.app.state).run(harness.app.state, UUID(data["id"]), _meanings, AGENT)
+    await verify(harness, client, s, base)
     published = await client.post(f"{base}/revisions/1/publish", headers=s.headers)
     assert published.status_code == 201, published.text
     (handoff,) = [r for r in await records(harness, data["id"]) if r.object_kind == "data.handoff"]

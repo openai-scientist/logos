@@ -15,6 +15,7 @@ from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID, uuid4
 
+from logos_data.product import ProductDraft
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -153,6 +154,7 @@ async def create_object(
     labels: Iterable[str] = (),
     object_id: str | None = None,
     summary: str | None = None,
+    product: ProductDraft | None = None,
 ) -> StudyRecord:
     """A new object, or a new version of ``object_id``, in ``workspace``."""
     if status not in ALLOWED[None]:
@@ -170,15 +172,27 @@ async def create_object(
     all_labels = sorted(
         set(labels) | set(await _inherited_labels(db, workspace.project_id, based_on))
     )
+    payload: dict[str, Any] = {
+        "summary": summary or f"Created {object_kind} version {version} ({STATUS_TEXT[status]}).",
+        "data": dict(data),
+    }
+    if product is not None:
+        from management.workspace import products
+
+        previous = None
+        if version > 1:
+            previous = await creation(db, workspace.project_id, object_id, version - 1)
+        prior = products.verified(previous) if previous is not None else None
+        payload["product"] = await products.publication(
+            db, workspace, product, kind=object_kind, product_id=object_id, version=version,
+            previous={"version": version - 1, "sha256": prior["sha256"] if prior else None}
+            if previous else None, actor_user_id=actor_user_id,
+        )  # fmt: skip
     row = await append_record(
         db,
         workspace.id,
         kind=f"object.{status}",
-        payload={
-            "summary": summary
-            or f"Created {object_kind} version {version} ({STATUS_TEXT[status]}).",
-            "data": dict(data),
-        },
+        payload=payload,
         actor_kind=actor_kind,
         actor_user_id=actor_user_id,
         actor_label=actor_label,
@@ -436,9 +450,10 @@ async def labelled(db: AsyncSession, workspace_id: UUID, *label: str) -> bool:
     return any(set(label) & set(labels) for labels in rows)
 
 
-async def readable(db: AsyncSession, workspace_id: UUID, limit: int = 40) -> str:
-    """The objects a reader of ``workspace_id`` may open, newest first, as ``id: kind`` pairs:
-    those made in it and the inputs it pins."""
+async def readable(db: AsyncSession, workspace_id: UUID) -> str:
+    """The objects a reader of ``workspace_id`` may open, by kind, newest kind first: the id of
+    the newest of each kind and how many more there are; then the inputs it pins. Short, so
+    a refusal that names them is never trimmed from the agent's history."""
     rows = await db.execute(
         select(StudyRecord.object_id, StudyRecord.object_kind, func.max(StudyRecord.seq))
         .where(
@@ -448,10 +463,15 @@ async def readable(db: AsyncSession, workspace_id: UUID, limit: int = 40) -> str
         )
         .group_by(StudyRecord.object_id, StudyRecord.object_kind)
         .order_by(func.max(StudyRecord.seq).desc())
-        .limit(limit)
     )
-    pairs = [f"{object_id}: {kind}" for object_id, kind, _ in rows]
-    pairs += [f"{item.object_id}: pinned input" for item in await active_inputs(db, workspace_id)]
+    kinds: dict[str, list[str]] = {}
+    for object_id, kind, _ in rows:
+        kinds.setdefault(kind, []).append(object_id)
+    pairs = [
+        f"{kind}: {ids[0]}" + (f" (+{len(ids) - 1} more)" if len(ids) > 1 else "")
+        for kind, ids in kinds.items()
+    ]
+    pairs += [f"pinned input: {item.object_id}" for item in await active_inputs(db, workspace_id)]
     return "; ".join(dict.fromkeys(pairs))
 
 

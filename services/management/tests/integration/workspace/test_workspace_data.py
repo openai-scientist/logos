@@ -21,10 +21,12 @@ from tests.integration.workspace.helpers import (
     RAW_VALUE,
     add_step,
     approve_step,
+    at_phase,
     intake_of,
     open_data,
     records,
     study,
+    verify,
     workspace,
 )
 
@@ -369,6 +371,7 @@ async def test_a_step_the_agent_approves_is_in_the_published_version(harness: Ha
         s = await study(harness, client)
         harness.app.state.workspace_toolkits = None  # the platform's own tools
         ws, base = await _checked(harness, client, s)
+        await at_phase(harness, ws["id"], "treat")
         s.model.extend([
             [function_call("data_propose_step", {
                 "kind": "to_missing", "columns": ["pdays"],
@@ -393,6 +396,7 @@ async def test_a_step_the_agent_approves_is_in_the_published_version(harness: Ha
         assert decided.status_code == 202, decided.text
         await settle(harness)
         number = await latest_revision(harness, ws)
+        await verify(harness, client, s, base)
         published = await client.post(f"{base}/revisions/{number}/publish", headers=s.headers)
         assert published.status_code == 201, published.text
     recipe = [{"kind": "to_missing", "step_class": step["step_class"], "columns": ["pdays"],
@@ -436,6 +440,7 @@ async def test_a_turn_never_ends_with_a_step_proposed_and_not_asked(harness: Har
         ])  # fmt: skip
         harness.app.state.workspace_models = lambda role: model
         ws, base = await _checked(harness, client, s)
+        await at_phase(harness, ws["id"], "treat")
         sess = await agent_session(client, s, ws["id"])
         await turn(harness, client, s, ws["id"], sess["id"])
         (step,) = (await client.get(f"{base}/steps")).json()["data"]

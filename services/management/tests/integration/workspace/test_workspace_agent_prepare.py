@@ -15,9 +15,18 @@ from logos_dataset import charts
 from management.workspace.data import service
 from management.workspace.data.jobs import jobs_of
 from management.workspace.data.sandbox import image
-from management.workspace.data.store import Actor
+from management.workspace.record import Actor
 from tests.helpers.harness import Harness
-from tests.integration.workspace.helpers import RAW_VALUE, agent_session, records, settle, turn
+from tests.integration.workspace.helpers import (
+    RAW_VALUE,
+    agent_session,
+    at_phase,
+    phases_url,
+    records,
+    settle,
+    turn,
+    verify,
+)
 from tests.integration.workspace.test_workspace_data import _job
 from tests.integration.workspace.test_workspace_data_agent import needs_docker
 from tests.integration.workspace.test_workspace_prepare import (
@@ -105,6 +114,7 @@ async def test_a_code_step_runs_in_the_sandbox_shows_its_effect_and_is_only_rebu
 ):
     async with harness.client() as client:
         s, ws, base = await _prepared(harness, client)
+        await at_phase(harness, ws["id"], "treat")
         harness.app.state.workspace_sandbox = _docker
         sess = await agent_session(client, s, ws["id"])
         await _say(harness, client, s, ws, sess, function_call(
@@ -130,6 +140,7 @@ async def test_a_code_step_runs_in_the_sandbox_shows_its_effect_and_is_only_rebu
         # publishing builds the table again: the code step runs anew in a sandbox, not refused
         number = max(r.version for r in await records(harness, ws["id"])
                      if r.object_kind == "recipe")  # fmt: skip
+        await verify(harness, client, s, base)
         published = await client.post(f"{base}/revisions/{number}/publish", headers=s.headers)
         assert published.status_code == 201, published.text
         drop = "def step(df):\n    return df[df['age'] < 70]\n"
@@ -154,6 +165,7 @@ async def test_a_chart_rests_on_a_run_keeps_the_honesty_rules_and_the_outcome_wa
 ):
     async with harness.client() as client:
         s, ws, base = await _prepared(harness, client)
+        await at_phase(harness, ws["id"], "explore")
         run = await _run(harness, ws, {"a": {"n": 120}, "b": {"n": 80}})
         read = await _run(harness, ws, {"a": {"n": 120}, "b": {"n": 80}}, reads_outcome=True)
         sess = await agent_session(client, s, ws["id"])
@@ -203,6 +215,8 @@ async def test_the_nine_phases_reach_the_handoff_in_every_mode(harness: Harness,
                    function_call("data_seal", {"method": "tail_by_order", "fraction": 0.2},
                                  call_id="seal"))  # fmt: skip
         await _approve(harness, client, s, ws, sess, "seal", mode)
+        # each phase's work in its phase, as the researcher moved through them
+        await at_phase(harness, ws["id"], "understand")
         await _say(harness, client, s, ws, sess, function_call(
             "data_propose_meaning", {"items": [{"column": "y", "meaning": "khách đồng ý gửi tiền",
                                                "role": "outcome"}]}, call_id="mean"))  # fmt: skip
@@ -231,6 +245,7 @@ async def test_the_nine_phases_reach_the_handoff_in_every_mode(harness: Harness,
                     json={"reason": "đọc như một mã trong phân tích"}, headers=s.headers,
                 )  # fmt: skip
                 assert kept.status_code == 200, kept.text
+        await at_phase(harness, ws["id"], "treat")
         await _say(harness, client, s, ws, sess, function_call("data_propose_step", {
             "kind": "to_missing", "columns": ["pdays"],
             "params_json": '{"values": [999], "reason": "not_applicable"}',
@@ -247,6 +262,10 @@ async def test_the_nine_phases_reach_the_handoff_in_every_mode(harness: Harness,
             function_call("data_propose_feature", {"kind": "ratio", "name": "income_per_age",
                           "columns": ["income", "age"], "reason": "thu nhập theo tuổi"},
                           call_id="ft"),
+        )  # fmt: skip
+        await at_phase(harness, ws["id"], "explore")
+        await _say(
+            harness, client, s, ws, sess,
             function_call("data_add_pattern", {"description": "3 nhóm, một nửa ở một nhóm",
                           "run_id": run, "columns": ["city"], "size": 3,
                           "question": "Vì sao một nửa ở một nhóm?"}, call_id="pt"),
@@ -260,14 +279,18 @@ async def test_the_nine_phases_reach_the_handoff_in_every_mode(harness: Harness,
         assert done.status_code == 202, done.text
         await settle(harness)
         handoff = (await client.get(f"{base}/handoff", headers=s.headers)).json()["data"]
-        progress = (await client.get(f"{base}/progress", headers=s.headers)).json()["data"]
+        progress = (await client.get(phases_url(base), headers=s.headers)).json()["data"]
         rows = await records(harness, ws["id"])
     finished = _finished(rows)
     for call in ("seal", "role", "f1", "p1", "a1", "ft", "pt", "o1", "v1"):
         assert finished[call]["status"] == "ran", (call, _received(s, call))
     states = {p["key"]: p["state"] for p in progress["phases"]}
     assert len(states) == 9
-    assert [q["text"] for q in handoff["candidate_questions"]] == ["Vì sao một nửa ở một nhóm?"]
+    asked = handoff["candidate_questions"]
+    # the pattern's question, then those the outcome's chart raised, each traced to its look
+    assert asked[0]["text"] == "Vì sao một nửa ở một nhóm?" and asked[0]["run"]
+    raised = asked[1:]
+    assert raised and all(q["look"] and q["prediction"] and q["runs"] == 0 for q in raised)
     assert handoff["verification"] is not None
     treat = next(p for p in progress["phases"] if p["key"] == "treat")
     assert states["treat"] == "done", [(c["why"], c["evidence"]) for c in treat["exit"]]

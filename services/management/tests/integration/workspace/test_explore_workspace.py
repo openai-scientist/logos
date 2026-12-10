@@ -32,12 +32,18 @@ from management.research.models import ModelLease
 from management.workspace import objects
 from management.workspace.data import service
 from management.workspace.data.jobs import jobs_of
-from management.workspace.data.store import Actor
 from management.workspace.models import Workspace
-from management.workspace.record import study_writes
+from management.workspace.record import Actor, study_writes
 from tests.helpers.datasets import upload_dataset
 from tests.helpers.harness import Harness
-from tests.integration.workspace.helpers import intake_of, open_data, records, study, workspace
+from tests.integration.workspace.helpers import (
+    intake_of,
+    open_data,
+    records,
+    study,
+    verify,
+    workspace,
+)
 from tests.integration.workspace.test_workspace_data import _job
 
 EXPLORER = "http://explorer.test"
@@ -160,10 +166,12 @@ async def _published_handoff(harness: Harness, client, s) -> str:
     assert up.status_code == 201, up.text
     version_id = await intake_of(client, s, up.json()["data"])
     await open_data(client, s, ws, version_id, outcome="no_show", purpose="explore")
-    body = {"dataset_version_id": version_id}
+    # the checks read the outcome the Workspace was opened with, as a researcher's run does
+    body = {"dataset_version_id": version_id, "outcome": "no_show"}
     await _job(harness, client, base, await client.post(f"{base}/checks", json=body,
                                                         headers=s.headers))  # fmt: skip
     await jobs_of(harness.app.state).run(harness.app.state, UUID(ws["id"]), _meanings, AGENT)
+    await verify(harness, client, s, base)
     published = await client.post(f"{base}/revisions/1/publish", headers=s.headers)
     assert published.status_code == 201, published.text
     (handoff,) = [r for r in await records(harness, ws["id"]) if r.object_kind == "data.handoff"]

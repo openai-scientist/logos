@@ -25,8 +25,10 @@ from tests.integration.workspace.helpers import (
     agent_session,
     approve_step,
     intake_of,
+    phases_url,
     records,
     study,
+    verify,
     workspace,
 )
 from tests.integration.workspace.test_workspace_data import table
@@ -191,6 +193,7 @@ async def _work(harness, client, s, ws: dict, version_id: str, name: str) -> Non
 
 async def _publish(harness, client, s, ws: dict) -> dict:
     number = max(r.version for r in await records(harness, ws["id"]) if r.object_kind == "recipe")
+    await verify(harness, client, s, f"{s.base}/{ws['id']}/data")
     answer = await client.post(
         f"{s.base}/{ws['id']}/data/revisions/{number}/publish", headers=s.headers
     )
@@ -202,7 +205,7 @@ async def _outcome(harness, client, s, ws: dict, published: dict) -> dict:
     """What a Workspace came to, in words that do not change from one run to another."""
     base = f"{s.base}/{ws['id']}/data"
     found = (await client.get(f"{base}/findings")).json()["data"]
-    progress = (await client.get(f"{base}/progress")).json()["data"]
+    flow = (await client.get(phases_url(base))).json()["data"]
     rows = await records(harness, ws["id"])
     return {
         "records": Counter((r.kind, r.object_kind) for r in rows),
@@ -210,7 +213,7 @@ async def _outcome(harness, client, s, ws: dict, published: dict) -> dict:
             json.dumps([f["kind"], f.get("columns"), f.get("counts")], sort_keys=True)
             for f in found
         ),
-        "phases": [(p["phase"], p["state"]) for p in progress["phases"]],
+        "phases": [(p["phase"], p["state"]) for p in flow["phases"]],
         "published": (published["output_sha256"], published["row_count"]),
     }
 
@@ -387,6 +390,7 @@ async def test_a_withdrawal_while_a_publication_supersedes_the_same_version_hold
         number = max(
             r.version for r in await records(harness, newer["id"]) if r.object_kind == "recipe"
         )
+        await verify(harness, client, s, f"{s.base}/{newer['id']}/data")
         published, withdrawn = await asyncio.gather(
             client.post(f"{s.base}/{newer['id']}/data/revisions/{number}/publish",
                         headers=s.headers),

@@ -19,7 +19,8 @@ from logos_dataset.seal import NotSealed
 from management.workspace import objects
 from management.workspace.data import service
 from management.workspace.data.jobs import KNOWN, jobs_of
-from management.workspace.data.store import Actor, core_id, object_id
+from management.workspace.exposure import OPEN
+from management.workspace.record import Actor, core_id, object_id
 
 STATES = ("checked", "not_applicable", "unchecked")
 #: the most findings one read lists by id; the rest are counted (read again after classifying)
@@ -68,8 +69,11 @@ def data_toolkit(context) -> list[ToolSpec]:
     async def data_findings() -> Result:
         """The findings of the latest data version that read no outcome: counted by check, and
         each by its id with its kind (``label``), first column, status (``level``: unknown,
-        error, signal, rejected) and rows, the unclassified first. Classify each with
-        data_classify_finding, reject a false alarm with data_reject_finding."""
+        error, signal, rejected) and rows, the unclassified first; where the data's
+        classification lets you see them, each finding's columns, counts, statistics and what
+        the documents say of its code (``detail``), so you classify them without reading each
+        one. Classify them with data_classify_finding, many in one call; reject a false alarm
+        with data_reject_finding."""
         found = await run(service.findings)
         shown = [
             f for f in found if f["kind"] not in ("clear", "skipped") and not f["reads_outcome"]
@@ -86,12 +90,22 @@ def data_toolkit(context) -> list[ToolSpec]:
             for f in listed[:FINDINGS_SHOWN]
         }
         words = [w for c in each.values() for w in (c["label"], c["column"], c["level"])]
+        detail = (
+            {
+                f["id"]: {k: f[k] for k in ("columns", "counts", "statistics", "documented")
+                          if f.get(k)}
+                for f in listed[:FINDINGS_SHOWN]
+            }
+            if context.scope == OPEN
+            else None
+        )  # fmt: skip
         return Result(
             {
                 "by_check": {check: {"n": n} for check, n in sorted(tally.items())},
                 "findings": each,
                 "listed": {"n": len(each)},
                 "total": {"n": len(shown)},
+                **({"detail": detail} if detail else {}),
             },
             refs=[ref("finding", f["id"]) for f in shown],
             words=[*each, *words, "findings", "listed", "total"],
@@ -320,12 +334,18 @@ def data_toolkit(context) -> list[ToolSpec]:
         title="Seal by {method}",
     )
     async def data_seal(
-        method: str, fraction: float = 0.2, columns: list[str] | None = None
+        method: str, fraction: float = 0.2, columns: list[str] | None = None, why: str = ""
     ) -> Result:
         """Decide which rows stay aside for confirmation, before any look at the outcome.
         ``columns``: the group column(s) for by_group (rows of one unit stay together), the time
-        column for by_time, the order column for tail_by_order."""
-        done = await run(lambda r: service.seal(r, method, fraction, list(columns or [])))
+        column for by_time, the order column for tail_by_order. Read the sources first: rows in
+        time order (a time column, or a document that says the rows are ordered by date) take
+        tail_by_order or by_time, since a random seal mixes the periods; rows that repeat a unit
+        take by_group. ``why``: needed for another method when columns change along the file; it
+        is carried to the handoff. A seal is decided once."""
+        done = await run(
+            lambda r: service.seal_knowing(r, method, fraction, list(columns or []), why)
+        )
         sealed = done["seal"]
         return Result(
             {
@@ -373,18 +393,25 @@ def data_toolkit(context) -> list[ToolSpec]:
         reads_outcome=False,
         changes_data=False,
         decision=False,
-        words=["clean", "limitations", "conditions_failing"],
+        words=["clean", "limitations", "conditions_failing", "critique_running"],
         title="Verify the clean version",
     )
     async def data_verify(version: str = "") -> Result:
-        """The five conditions of a clean version; the label is in the Study Record."""
+        """The conditions of a clean version; the label is in the Study Record. It starts the
+        independent critique too, by code, as the researcher's verification does (about three
+        minutes, on its own model): wait for it with ``data_wait_for_critique``."""
+        from management.workspace.data import critic  # it imports this module
+
         result = await run(lambda r: service.verify(r, version or None))
         failing = sum(1 for c in result["conditions"] if not c["holds"])
+        critics = critic.critics_of(context.app_state)
+        critics.start(context.app_state, context.workspace_id, context.user_id, only_if_needed=True)
         return Result(
             {
                 "clean": {"n": int(result["clean"])},
                 "limitations": {"n": len(result["limitations"])},
                 "conditions_failing": {"n": failing},
+                "critique_running": {"n": int(critics.running(context.workspace_id))},
             },
             refs=[ref("verification", result["id"])],
         )

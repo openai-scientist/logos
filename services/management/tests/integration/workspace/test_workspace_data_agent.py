@@ -34,6 +34,7 @@ from tests.helpers.identity import login
 from tests.integration.workspace.helpers import (
     RAW_VALUE,
     agent_session,
+    at_phase,
     records,
     settle,
     study,
@@ -200,6 +201,30 @@ async def _read_a_column(harness, client, level):
     return w, column, ledger.json()["data"], finished
 
 
+async def test_several_objects_are_read_in_one_call_and_each_findings_detail_comes_with_them(
+    harness: Harness,
+):
+    """One step reads many objects, and the findings come with their columns, counts and
+    statistics: the agent does not spend a model call on each."""
+    async with harness.client() as client:
+        w = await ready(harness, client, [])
+        columns = [r.object_id for r in await records(harness, w.ws["id"])
+                   if r.object_kind == "data.column"][:2]  # fmt: skip
+        script(harness, w, [
+            [function_call("read_input", {"object_id": columns[0],
+                           "also": [columns[1], "study_record"]}, call_id="many"),
+             function_call("data_findings", {}, call_id="f")],
+            [assistant_message("read")],
+        ])  # fmt: skip
+        await turn(harness, client, w.s, w.ws["id"], w.session["id"])
+    many = json.loads(sent(w.s.model, "many"))
+    assert sorted(many["objects"]) == sorted(columns)
+    assert "not a kind" in many["refused"]["study_record"]
+    found = json.loads(sent(w.s.model, "f"))
+    some = next(iter(found["detail"].values()))
+    assert some["columns"] and found["findings"]
+
+
 async def test_an_internal_dataset_reaches_the_model_and_the_ledger_holds_each_result(
     harness: Harness,
 ):
@@ -260,10 +285,56 @@ async def test_data_columns_gives_counts_only_where_the_data_is_kept_from_the_mo
     assert seen[0]["scope"] == "strict"
 
 
+async def _eda(harness, client, level):
+    w = await ready(harness, client, [], level=level)
+    script(harness, w, [
+        [function_call("data_eda", {}, call_id="eda")],
+        [assistant_message("read")],
+    ])  # fmt: skip
+    await turn(harness, client, w.s, w.ws["id"], w.session["id"])
+    return json.loads(sent(w.s.model, "eda"))
+
+
+async def test_the_agent_reads_what_the_eda_engine_found_in_any_phase(harness: Harness):
+    async with harness.client() as client:
+        got = await _eda(harness, client, None)
+    assert {x["layer"] for x in got["layers"]} >= {"structure", "columns", "quality"}
+    chart = next(c for c in got["charts"] if c["layer"] == "columns")
+    assert chart["explanation"]["see"] and chart["n"] > 0 and chart["summary"]
+
+
+async def test_the_eda_gives_names_and_counts_only_where_the_data_is_kept_from_the_model(
+    harness: Harness,
+):
+    async with harness.client() as client:
+        got = await _eda(harness, client, "confidential")
+    # each chart by its title with its n, each layer with how many charts: no text, no summary
+    assert got["charts"] and all(set(c) == {"n"} for c in got["charts"].values())
+    assert set(got["layers"]) >= {"structure", "columns"}
+
+
+async def test_the_agent_reads_what_was_decided_so_far_and_a_kind_named_as_an_id_points_there(
+    harness: Harness,
+):
+    async with harness.client() as client:
+        w = await ready(harness, client, [], level="confidential")
+        script(harness, w, [
+            [function_call("study_record", {}, call_id="record")],
+            [function_call("read_input", {"object_id": "study_record"}, call_id="kind")],
+            [assistant_message("read")],
+        ])  # fmt: skip
+        await turn(harness, client, w.s, w.ws["id"], w.session["id"])
+    record = json.loads(json.loads(sent(w.s.model, "record"))["record"])
+    assert {"data_version", "seal", "outcome", "researcher_answers", "phases"} <= set(record)
+    refused = sent(w.s.model, "kind")
+    assert "study_record" in refused and len(refused) < 600  # short: never trimmed
+
+
 async def test_the_researchers_own_words_in_a_message_are_evidence(harness: Harness):
     said = "previous counts the earlier visits of the client; 0 means none"
     async with harness.client() as client:
         w = await ready(harness, client, [])
+        await at_phase(harness, w.ws["id"], "diagnose")
         found = next(
             r.payload["data"]["id"]
             for r in await records(harness, w.ws["id"])
@@ -444,7 +515,7 @@ async def _record_run(harness, w, output: dict, version: str | None = "latest") 
     from logos_dataset.runs import add_run
 
     from management.workspace.data import service
-    from management.workspace.data.store import Actor, object_id
+    from management.workspace.record import Actor, object_id
 
     def work(record):
         vid = service.latest(record).id if version == "latest" else version
@@ -462,6 +533,7 @@ async def test_findings_need_evidence_a_rejection_is_kept_at_once_and_restored(
 ):
     async with harness.client() as client:
         w = await ready(harness, client, [])
+        await at_phase(harness, w.ws["id"], "diagnose")
         found = (await client.get(f"{w.base}/findings?source=library")).json()["data"]
         target = next(f for f in found if f["kind"] not in ("clear", "skipped"))
         good = await _record_run(harness, w, {"share": 0.4137, "n": 300})
@@ -832,10 +904,11 @@ async def test_the_dictionary_shows_unsourced_columns_and_an_outsider_is_refused
 ):
     from logos_dataset.dictionary import add_document
 
-    from management.workspace.data.store import Actor
+    from management.workspace.record import Actor
 
     async with harness.client() as client, harness.client() as outsider:
         w = await ready(harness, client, [])
+        await at_phase(harness, w.ws["id"], "understand")
         text = "age: the age of the client, in years.\nprevious: contacts before this campaign"
         doc = await jobs_of(harness.app.state).run(
             harness.app.state,

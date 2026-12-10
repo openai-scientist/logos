@@ -17,11 +17,13 @@ from sqlalchemy import select
 
 from management.datasets.models import DatasetVersion
 from management.main import create_app
-from management.workspace.data import lifecycle
+from management.workspace import products
+from management.workspace.data import critic, lifecycle
 from management.workspace.data.jobs import jobs_of
-from management.workspace.data.store import Actor, WorkspaceRecord, flush
-from management.workspace.models import StudyRecord, Workspace
-from management.workspace.record import study_writes
+from management.workspace.data.store import WorkspaceRecord, flush
+from management.workspace.models import StudyRecord, Workspace, WorkspaceInput
+from management.workspace.question import store as question_store
+from management.workspace.record import Actor, study_writes
 from tests.helpers.audit import audit_events
 from tests.helpers.datasets import upload_dataset
 from tests.helpers.harness import ORIGIN, Harness
@@ -118,14 +120,25 @@ async def _approve(client, s, ws: dict, revision: dict, index: int = -1) -> dict
     return answer.json()["data"]
 
 
-async def _publish(client, s, ws: dict, number: int):
+async def _verified(harness, client, s, ws: dict) -> None:
+    """The verification and the critique a publication needs, as a researcher runs them before
+    publishing; a verification that cannot run leaves the version unverified, as it is."""
+    base = f"{s.base}/{ws['id']}/data"
+    answer = await client.post(f"{base}/verify", json={}, headers=s.headers)
+    if answer.status_code == 202:
+        await jobs_of(harness.app.state).settle()
+        await critic.critics_of(harness.app.state).settle()
+
+
+async def _publish(harness, client, s, ws: dict, number: int):
+    await _verified(harness, client, s, ws)
     return await client.post(
         f"{s.base}/{ws['id']}/data/revisions/{number}/publish", headers=s.headers
     )
 
 
-async def _published(client, s, ws: dict, number: int) -> dict:
-    answer = await _publish(client, s, ws, number)
+async def _published(harness, client, s, ws: dict, number: int) -> dict:
+    answer = await _publish(harness, client, s, ws, number)
     assert answer.status_code == 201, answer.text
     return answer.json()["data"]
 
@@ -146,7 +159,8 @@ async def _job(harness, client, s, ws: dict, path: str, body: dict) -> dict:
     return job.json()["data"]["result"]
 
 
-async def _preview(client, s, ws: dict, number: int) -> dict:
+async def _preview(harness, client, s, ws: dict, number: int) -> dict:
+    await _verified(harness, client, s, ws)
     answer = await client.get(f"{s.base}/{ws['id']}/data/revisions/{number}/publish-preview")
     assert answer.status_code == 200, answer.text
     return answer.json()["data"]
@@ -273,7 +287,7 @@ async def test_a_workspace_opens_from_an_intake_or_a_published_version_never_fro
         assert again.json()["error"]["code"] == "WORKSPACE_ALREADY_OPENED"
 
         explore = await _opened(client, s, intake["id"], name="Explore")
-        published = await _published(client, s, explore, 1)
+        published = await _published(harness, client, s, explore, 1)
         from_published = await _open(client, s, await workspace(client, s), published["id"])
         assert from_published.status_code == 201, from_published.text
 
@@ -356,7 +370,7 @@ async def test_each_change_of_a_step_is_a_new_revision_and_revisions_outlive_the
     async with AsyncClient(transport=transport, base_url=ORIGIN) as client:
         client.cookies = cookies
         for revision in (two, three):
-            preview = await _preview(client, s, ws, revision["number"])
+            preview = await _preview(harness, client, s, ws, revision["number"])
             assert preview["revision"] == revision["number"]
             assert preview["output_sha256"] == revision["output_sha256"]
         five = await _step(client, s, ws, 4, kind="clip", columns=["score"], params={"upper": 14})
@@ -385,10 +399,21 @@ async def test_publishing_twice_gives_a_two_level_lineage_and_supersedes_the_old
             params={"values": [20], "reason": "not_applicable"},
         )
         revision = await _approve(client, s, first_ws, revision)
-        first = await _published(client, s, first_ws, revision["number"])
+        first = await _published(harness, client, s, first_ws, revision["number"])
         assert first["kind"] == "published" and first["version_number"] == 1
         assert first["parent_version_id"] == intake["id"]
         assert first["recipe_sha256"] and first["output_sha256"]
+        (publication,) = [
+            row
+            for row in await records(harness, first_ws["id"])
+            if row.object_kind == "data.handoff" and row.kind == "object.committed"
+        ]
+        manifest = products.verified(publication)
+        assert manifest["producer"]["run_id"]
+        assert manifest["result"]["dataset_version_id"] == first["id"]
+        package = publication.payload["data"]
+        assert sorted(package["facts"]["columns"]) == sorted(first["column_names"])
+        assert manifest["constraints"] == package["research_contract"]["constraints"]
         assert first["quality_label"]["text"].startswith(
             "Scores · v1 (published) · parent: intake v1"
         )
@@ -407,8 +432,26 @@ async def test_publishing_twice_gives_a_two_level_lineage_and_supersedes_the_old
             client, s, second_ws, 1, kind="clip", columns=["score"], params={"upper": 14}
         )
         revision = await _approve(client, s, second_ws, revision)
-        second = await _published(client, s, second_ws, revision["number"])
+        second = await _published(harness, client, s, second_ws, revision["number"])
         assert second["parent_version_id"] == first["id"] and second["version_number"] == 2
+        question = await workspace(client, s, kind="question", name="Pinned research")
+        async with harness.factory() as db:
+            target = await db.get(Workspace, UUID(question["id"]))
+            source = await db.get(Workspace, UUID(first_ws["id"]))
+            db.add(
+                WorkspaceInput(
+                    workspace_id=target.id,
+                    source_workspace_id=source.id,
+                    object_id=publication.object_id,
+                    version=publication.version,
+                )
+            )
+            await db.flush()
+            frozen, loaded = await question_store.package_facts(db, target, source)
+            assert loaded
+            assert frozen["version"] == package["facts"]["version"]
+            assert frozen["readiness"] == package["research_contract"]["readiness"]["level"]
+            assert frozen["data_constraints"] == manifest["constraints"]
 
         # two levels: the second's parent is the first, whose parent is the intake
         lineage = await _lineage(client, s, second)
@@ -423,7 +466,9 @@ async def test_publishing_twice_gives_a_two_level_lineage_and_supersedes_the_old
         assert notice.kind == "input.stale"
         assert notice.payload["dataset_version_id"] == first["id"]
         assert notice.payload["by"] == second["id"]
-        limitations = (await _preview(client, s, second_ws, revision["number"]))["limitations"]
+        limitations = (await _preview(harness, client, s, second_ws, revision["number"]))[
+            "limitations"
+        ]
         assert "parent_superseded" in {item["code"] for item in limitations}
         assert (await audit_events(harness, "dataset.version_published"))[0].details[
             "output_sha256"
@@ -445,7 +490,9 @@ async def test_a_step_waiting_for_review_refuses_the_publication(harness: Harnes
             columns=["score"],
             params={"values": [20], "reason": "not_applicable"},
         )
-        assert _blocked(await _publish(client, s, ws, revision["number"])) == {"unapproved_steps"}
+        assert _blocked(await _publish(harness, client, s, ws, revision["number"])) == {
+            "unapproved_steps"
+        }
         preview = await client.get(
             f"{s.base}/{ws['id']}/data/revisions/{revision['number']}/publish-preview"
         )
@@ -478,7 +525,9 @@ async def test_a_table_rebuilt_to_another_hash_refuses_the_publication(harness: 
             data = {**row.payload["data"], "output_sha256": "0" * 64}
             row.payload = {**row.payload, "data": data}
             await db.commit()
-        assert _blocked(await _publish(client, s, ws, revision["number"])) == {"rebuild_mismatch"}
+        assert _blocked(await _publish(harness, client, s, ws, revision["number"])) == {
+            "rebuild_mismatch"
+        }
 
 
 async def test_an_unreadable_parent_refuses_the_publication(harness: Harness):
@@ -487,7 +536,7 @@ async def test_an_unreadable_parent_refuses_the_publication(harness: Harness):
         intake = await _intake(client, s, await _upload(client, s, SCORES, "Scores"))
         ws = await _opened(client, s, intake["id"])
         _stored(harness, await _raw_key(harness, intake)).unlink()
-        assert _blocked(await _publish(client, s, ws, 1)) == {"parent_unreadable"}
+        assert _blocked(await _publish(harness, client, s, ws, 1)) == {"parent_unreadable"}
 
 
 async def test_an_intake_that_no_longer_gives_back_its_raw_file_refuses_the_publication(
@@ -499,7 +548,7 @@ async def test_an_intake_that_no_longer_gives_back_its_raw_file_refuses_the_publ
         ws = await _opened(client, s, intake["id"])
         path = _stored(harness, await _raw_key(harness, intake))
         path.write_bytes(SCORES.replace(b"hanoi", b"hcm"))
-        assert _blocked(await _publish(client, s, ws, 1)) == {"intake_not_reconstructing"}
+        assert _blocked(await _publish(harness, client, s, ws, 1)) == {"intake_not_reconstructing"}
 
 
 async def test_a_step_learning_from_the_sealed_held_out_part_refuses_the_publication(
@@ -515,19 +564,25 @@ async def test_a_step_learning_from_the_sealed_held_out_part_refuses_the_publica
         await _job(
             harness, client, s, ws, "checks", {"dataset_version_id": intake["id"], "outcome": "y"}
         )
-        state = await _preview(client, s, ws, 1)
+        state = await _preview(harness, client, s, ws, 1)
         assert state["claim_level"] == "confirmatory" and state["looks_before_seal"] == 0
         assert state["seal"]["late"] is False
         revision = await _step(client, s, ws, 1, kind="fill_mean", columns=["income"])
         # a step that learns is handed on to the fold: it never enters the table
         (fill,) = revision["steps"]
         assert fill["state"] == "in_fold" and fill["learns"] == "data"
-        assert (await _preview(client, s, ws, revision["number"]))["integrity_errors"] == []
+        assert (await _preview(harness, client, s, ws, revision["number"]))[
+            "integrity_errors"
+        ] == []
         # one approved into the table, as an older revision could hold it, refuses publishing
         number = await _commit_steps(
             harness, ws, [{**fill, "state": "approved", "reviewer": "someone"}]
         )
-        assert _blocked(await _publish(client, s, ws, number)) == {"learns_from_holdout"}
+        # the verification of this recipe found the step learns: that refuses it too
+        assert _blocked(await _publish(harness, client, s, ws, number)) == {
+            "learns_from_holdout",
+            "verification_broken",
+        }
 
 
 async def test_a_read_of_the_outcome_with_no_look_refuses_the_publication(harness: Harness):
@@ -543,7 +598,7 @@ async def test_a_read_of_the_outcome_with_no_look_refuses_the_publication(harnes
         async with study_writes(harness.app.state) as db:
             row = await db.get(Workspace, UUID(ws["id"]))
             await flush(db, row, record, Actor("agent", None, "test"))
-        assert _blocked(await _publish(client, s, ws, 1)) == {"outcome_read_without_look"}
+        assert _blocked(await _publish(harness, client, s, ws, 1)) == {"outcome_read_without_look"}
 
 
 async def test_every_quality_limitation_goes_into_the_label_and_refuses_nothing(
@@ -558,7 +613,7 @@ async def test_every_quality_limitation_goes_into_the_label_and_refuses_nothing(
             harness, client, s, ws, "checks", {"dataset_version_id": intake["id"], "outcome": "y"}
         )
         assert checked["seal"] is None and checked["looks"] > 0
-        state = await _preview(client, s, ws, 1)
+        state = await _preview(harness, client, s, ws, 1)
         assert state["looks"] > 0 and state["seal"] is None
         assert state["claim_level"] == "exploratory"
         revision = await _step(client, s, ws, 1, kind="fill_mean", columns=["income"])
@@ -589,18 +644,15 @@ async def test_every_quality_limitation_goes_into_the_label_and_refuses_nothing(
             headers=s.headers,
         )
         assert withdrawn.status_code == 200, withdrawn.text
-        preview = (
-            await client.get(
-                f"{s.base}/{ws['id']}/data/revisions/{revision['number']}/publish-preview"
-            )
-        ).json()["data"]
+        preview = await _preview(harness, client, s, ws, revision["number"])
         assert preview["integrity_errors"] == []
-        published = await _published(client, s, ws, revision["number"])
+        published = await _published(harness, client, s, ws, revision["number"])
         label = published["quality_label"]
         assert label["text"] == preview["label"]
         assert {item["code"] for item in label["limitations"]} == {
             "unknown_findings",
             "unchecked_errors",
+            "decision_missing",
             "learns_from_data",
             "learns_from_outcome",
             "no_holdout",
@@ -610,6 +662,7 @@ async def test_every_quality_limitation_goes_into_the_label_and_refuses_nothing(
         for words in (
             "unknown findings",
             "kinds of error not checked",
+            "decisions not made",
             "learn from the data",
             "learn from the outcome",
             "no held-out part",
@@ -631,12 +684,14 @@ async def test_every_quality_limitation_goes_into_the_label_and_refuses_nothing(
             {"dataset_version_id": published["id"], "outcome": "y"},
         )
         await _job(harness, client, s, late_ws, "seal", {"method": "random", "fraction": 0.2})
-        state = await _preview(client, s, late_ws, 1)
+        state = await _preview(harness, client, s, late_ws, 1)
         assert state["seal"]["late"] is True and state["looks_before_seal"] > 0
         assert state["claim_level"] == "exploratory"
         other = await _opened(client, s, published["id"], name="Other")
-        await _published(client, s, other, 1)  # supersedes the parent of the late Workspace
-        late = await _published(client, s, late_ws, 1)
+        await _published(
+            harness, client, s, other, 1
+        )  # supersedes the parent of the late Workspace
+        late = await _published(harness, client, s, late_ws, 1)
         codes = {item["code"] for item in late["quality_label"]["limitations"]}
         assert {"late_seal", "parent_superseded"} <= codes and "no_holdout" not in codes
         assert "late seal" in late["quality_label"]["text"]
@@ -675,7 +730,7 @@ async def test_withdrawing_needs_a_reason_is_audited_and_warns_the_workspaces_on
         assert notice.kind == "input.withdrawn"
         assert notice.payload["reason"] == "consent withdrawn"
         assert notice.payload["dataset_version_id"] == intake["id"]
-        limitations = (await _preview(client, s, ws, 1))["limitations"]
+        limitations = (await _preview(harness, client, s, ws, 1))["limitations"]
         (withdrawn,) = [item for item in limitations if item["code"] == "parent_withdrawn"]
         assert "consent withdrawn" in withdrawn["text"]
 
@@ -705,7 +760,7 @@ async def test_a_person_outside_the_project_is_refused_and_no_route_returns_a_ro
             answer = await client.get(path)
             assert answer.status_code == 200, (path, answer.text)
             bodies.append(answer.text)
-        published = await _publish(client, s, ws, revision["number"])
+        published = await _publish(harness, client, s, ws, revision["number"])
         bodies.append(published.text)
         bodies.extend(str(row.payload) for row in await records(harness, ws["id"]))
         assert all(RAW_VALUE not in body for body in bodies)

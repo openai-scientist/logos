@@ -11,7 +11,7 @@ import pytest
 from management.datasets.models import DatasetClassification
 from management.workspace import objects
 from management.workspace.data.jobs import jobs_of
-from management.workspace.data.store import Actor
+from management.workspace.record import Actor
 from tests.helpers.datasets import upload_dataset
 from tests.helpers.harness import Harness
 from tests.integration.workspace.helpers import (
@@ -22,6 +22,7 @@ from tests.integration.workspace.helpers import (
     open_data,
     records,
     study,
+    verify,
     workspace,
 )
 from tests.integration.workspace.test_explore_workspace import (  # noqa: F401 - the fixture
@@ -82,6 +83,7 @@ async def _setup(harness: Harness, client):
     )
     await _job(harness, client, base, checks)
     await jobs_of(harness.app.state).run(harness.app.state, UUID(data["id"]), _meanings, AGENT)
+    await verify(harness, client, s, base)
     published = await client.post(f"{base}/revisions/1/publish", headers=s.headers)
     assert published.status_code == 201, published.text
     (handoff,) = [r for r in await records(harness, data["id"]) if r.object_kind == "data.handoff"]
@@ -105,6 +107,7 @@ async def _publish_without_code(harness: Harness, client, s, data: dict) -> None
     approved = await approve_step(harness, client, s, data, step["id"], reason="checked")
     assert approved.status_code == 200, approved.text
     number = await latest_revision(harness, data)
+    await verify(harness, client, s, f"{s.base}/{data['id']}/data")
     published = await client.post(
         f"{s.base}/{data['id']}/data/revisions/{number}/publish", headers=s.headers
     )

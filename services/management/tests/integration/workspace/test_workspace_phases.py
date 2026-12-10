@@ -1,9 +1,10 @@
 """The nine phases through the API with a scripted model: a new Workspace is choosing its data and
 is in the intake once it has some; the agent's instructions name the current phase and change
 when it changes; ``propose_phase_change`` waits for the researcher in every mode and, approved,
-writes ``phase.summary`` and ``phase.entered`` with the unmet exit conditions as open
-limitations; going back needs a reason; a tool of another phase still runs and records the phase;
-``data_propose_meaning`` takes several columns, each checked on its own."""
+writes ``phase.summary`` and ``phase.entered``; the phases go in order, so a move past the next
+phase is refused; going back needs a reason; a tool that reads runs in any phase and records it,
+a tool that writes another phase's outputs is refused; ``data_propose_meaning`` takes several
+columns, each checked on its own."""
 
 import json
 from uuid import UUID
@@ -13,9 +14,15 @@ from agents.testing import function_call
 from logos_dataset.dictionary import add_document
 
 from management.workspace.data.jobs import jobs_of
-from management.workspace.data.store import Actor
+from management.workspace.record import Actor
 from tests.helpers.harness import Harness
-from tests.integration.workspace.helpers import agent_session, records, study, workspace
+from tests.integration.workspace.helpers import (
+    agent_session,
+    phases_url,
+    records,
+    study,
+    workspace,
+)
 from tests.integration.workspace.test_workspace_prepare import (
     MODES,
     _approve,
@@ -27,7 +34,7 @@ from tests.integration.workspace.test_workspace_prepare import (
 
 
 async def _progress(client, base: str) -> dict:
-    response = await client.get(f"{base}/progress")
+    response = await client.get(phases_url(base))
     assert response.status_code == 200, response.text
     return response.json()["data"]
 
@@ -44,13 +51,15 @@ async def test_a_new_workspace_chooses_its_data_then_is_in_the_intake(harness: H
         fresh = await _progress(client, f"{s.base}/{ws['id']}/data")
         assert _current(fresh)["key"] == "choose"
         assert [p["key"] for p in fresh["phases"]][-1] == "handoff"
-        assert all(p["goal"] and p["exit"] for p in fresh["phases"])
+        assert all(p["value"] and p["exit"] for p in fresh["phases"])
 
         s, ws, base = await _prepared(harness, client, sealed=False)
         now = _current(await _progress(client, base))
     assert now["key"] == "intake" and now["state"] == "in_progress"
     # the table is read; the seal is not decided yet
-    assert {c["key"]: c["met"] for c in now["exit"]} == {"layer_read": True, "seal_decided": False}
+    assert {c["key"]: c["met"] for c in now["exit"]} == {
+        "layer_read": True, "seal_decided": False, "order_read": True,
+    }  # fmt: skip
 
 
 @pytest.mark.parametrize("mode", MODES)
@@ -60,15 +69,14 @@ async def test_a_change_of_phase_waits_for_the_researcher_in_every_mode(harness:
         sess = await agent_session(client, s, ws["id"], mode=mode)
         await _say(harness, client, s, ws, sess, function_call(
             "propose_phase_change",
-            {"to": "explore", "summary": "The data is sealed and read."}, call_id="move",
+            {"to": "understand", "summary": "The data is sealed and read."}, call_id="move",
         ))  # fmt: skip
         rows = await records(harness, ws["id"])
         (asked,) = [r.payload for r in rows if r.kind == "approval.requested"]
         assert asked["call_id"] == "move"
         preview = asked["preview"]
-        assert preview["from"] == "intake" and preview["to"] == "explore"
-        assert preview["direction"] == "forward"
-        assert any("every problem finding is classified" in text for text in preview["open"])
+        assert preview["from"] == "intake" and preview["to"] == "understand"
+        assert preview["direction"] == "forward" and preview["open"] == []
         assert not [r for r in rows if r.kind == "phase.entered"]
         assert _current(await _progress(client, base))["key"] == "intake"
 
@@ -76,15 +84,12 @@ async def test_a_change_of_phase_waits_for_the_researcher_in_every_mode(harness:
         rows = await records(harness, ws["id"])
         progress = await _progress(client, base)
     assert _finished(rows)["move"]["status"] == "ran", _received(s, "move")
-    assert _current(progress)["key"] == "explore"
+    assert _current(progress)["key"] == "understand"
     (entered,) = [r.payload for r in rows if r.kind == "phase.entered"]
     (summary,) = [r.payload for r in rows if r.kind == "phase.summary"]
-    assert entered["phase"] == "explore" and entered["from_phase"] == "intake"
+    assert entered["phase"] == "understand" and entered["from_phase"] == "intake"
     assert summary["text"] == "The data is sealed and read."
-    assert summary["open"] == preview["open"] and summary["counts"] == {"sealed": True}
-    limits = [r.payload["data"] for r in rows if r.object_kind == "data.limitation"]
-    carried = [x for x in limits if x["kind"] == "phase_exit_unmet"]
-    assert len(carried) == len(summary["open"]) and carried
+    assert summary["open"] == [] and summary["counts"] == {"sealed": True}
     # the model call after the approval read the new phase in its instructions
     assert "(intake)" in s.model.calls[0].system_instructions
     # the Skills of the phase head the index: the unit of observation in the intake
@@ -92,25 +97,42 @@ async def test_a_change_of_phase_waits_for_the_researcher_in_every_mode(harness:
     first = s.model.calls[0].system_instructions
     assert first.index("unit-of-observation:") < first.index("codes-and-zeros:")
     assert "dataset-context" in first
-    assert "Current phase: 7 of 9" in s.model.calls[-1].system_instructions
-    assert "(explore)" in s.model.calls[-1].system_instructions
+    assert "Current phase: 3 of 9" in s.model.calls[-1].system_instructions
+    assert "(understand)" in s.model.calls[-1].system_instructions
+
+
+async def test_a_move_past_the_next_phase_or_before_the_minimum_is_refused(harness: Harness):
+    async with harness.client() as client:
+        s, ws, base = await _prepared(harness, client)
+        skip = await client.post(
+            phases_url(base), json={"to": "survey", "summary": "Skip."}, headers=s.headers
+        )
+        assert skip.status_code == 422 and "Intake goes on to Understand next" in skip.text
+        on = await client.post(
+            phases_url(base), json={"to": "understand", "summary": "Read."}, headers=s.headers
+        )
+        assert on.status_code == 201, on.text
+        early = await client.post(
+            phases_url(base), json={"to": "survey", "summary": "On."}, headers=s.headers
+        )
+    assert early.status_code == 422 and "its minimum is open" in early.text
 
 
 async def test_going_back_needs_a_reason_and_is_recorded(harness: Harness):
     async with harness.client() as client:
         s, ws, base = await _prepared(harness, client)
         forward = await client.post(
-            f"{base}/phase", json={"to": "survey", "summary": "Understood."}, headers=s.headers
+            phases_url(base), json={"to": "understand", "summary": "Read."}, headers=s.headers
         )
         assert forward.status_code == 201, forward.text
         bare = await client.post(
-            f"{base}/phase", json={"to": "understand", "summary": "Back."}, headers=s.headers
+            phases_url(base), json={"to": "intake", "summary": "Back."}, headers=s.headers
         )
-        assert bare.status_code == 409 and "needs a reason" in bare.text
-        assert _current(await _progress(client, base))["key"] == "survey"
+        assert bare.status_code in (409, 422) and "needs a reason" in bare.text
+        assert _current(await _progress(client, base))["key"] == "understand"
         back = await client.post(
-            f"{base}/phase",
-            json={"to": "understand", "summary": "Back.", "reason": "a code is unclear"},
+            phases_url(base),
+            json={"to": "intake", "summary": "Back.", "reason": "the seal must change"},
             headers=s.headers,
         )
         assert back.status_code == 201, back.text
@@ -118,15 +140,15 @@ async def test_going_back_needs_a_reason_and_is_recorded(harness: Harness):
         now = _current(await _progress(client, base))
     entered = [r.payload for r in rows if r.kind == "phase.entered"]
     assert [(e["phase"], e["reason"]) for e in entered] == [
-        ("survey", None),
-        ("understand", "a code is unclear"),
+        ("understand", None),
+        ("intake", "the seal must change"),
     ]
     assert entered[-1]["by"] == str(rows[-1].actor_user_id)
-    assert now["key"] == "understand"
+    assert now["key"] == "intake"
     assert not [r for r in rows if r.kind == "phase.entered" and r.actor_kind == "agent"]
 
 
-async def test_a_tool_of_another_phase_runs_and_records_the_phase(harness: Harness):
+async def test_a_tool_that_reads_runs_in_any_phase_and_records_it(harness: Harness):
     async with harness.client() as client:
         s, ws, base = await _prepared(harness, client)
         sess = await agent_session(client, s, ws["id"])
@@ -157,6 +179,14 @@ async def test_meanings_of_several_columns_in_one_call_each_checked_alone(harnes
              "quote": "y"},
         ]  # fmt: skip
         sess = await agent_session(client, s, ws["id"])
+        # the meanings are the understanding's work: refused in the intake, run once there
+        await _say(harness, client, s, ws, sess, function_call(
+            "data_propose_meaning", {"items": items}, call_id="early"))  # fmt: skip
+        assert "does the work of Understand" in _received(s, "early")
+        moved = await client.post(
+            phases_url(base), json={"to": "understand", "summary": "Read."}, headers=s.headers
+        )
+        assert moved.status_code == 201, moved.text
         await _say(harness, client, s, ws, sess, function_call(
             "data_propose_meaning", {"items": items}, call_id="m"))  # fmt: skip
         book = (await client.get(f"{base}/dictionary")).json()["data"]

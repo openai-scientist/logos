@@ -12,7 +12,7 @@ from logos_data.objects import Run
 
 from management.workspace.data import service
 from management.workspace.data.jobs import jobs_of
-from management.workspace.data.store import Actor
+from management.workspace.record import Actor
 from tests.helpers.datasets import upload_dataset
 from tests.helpers.harness import Harness
 from tests.integration.workspace.helpers import (
@@ -20,6 +20,7 @@ from tests.integration.workspace.helpers import (
     add_step,
     agent_session,
     approve_step,
+    at_phase,
     intake_of,
     open_data,
     records,
@@ -109,6 +110,7 @@ async def test_features_and_patterns_show_their_runs_and_looks_as_the_study_reco
     bodies: list[str] = []
     async with harness.client() as client:
         s, ws, base = await _prepared(harness, client)
+        await at_phase(harness, ws["id"], "treat")
         run = await jobs_of(harness.app.state).run(
             harness.app.state,
             UUID(ws["id"]),
@@ -137,6 +139,15 @@ async def test_features_and_patterns_show_their_runs_and_looks_as_the_study_reco
                  "reason": "thu nhập theo tuổi"},
                 call_id="f1",
             ),
+        )  # fmt: skip
+        # the feature is the treatment's work, the patterns the exploration's
+        await at_phase(harness, ws["id"], "explore")
+        await _say(
+            harness,
+            client,
+            s,
+            ws,
+            sess,
             function_call(
                 "data_add_pattern",
                 {"description": "ba thành phố có cỡ khác nhau", "run_id": run.id,
@@ -180,6 +191,7 @@ async def test_a_label_encoding_waits_for_the_seal_then_looks_once_and_always_as
 ):
     async with harness.client() as client:
         s, ws, base = await _prepared(harness, client, sealed=False)
+        await at_phase(harness, ws["id"], "treat")
         sess = await agent_session(client, s, ws["id"], mode=mode)
         early = function_call(
             "data_propose_outcome_feature",
@@ -244,6 +256,7 @@ async def test_changing_a_column_that_exists_from_the_outcome_is_refused_as_a_cl
 ):
     async with harness.client() as client:
         s, ws, _base = await _prepared(harness, client)
+        await at_phase(harness, ws["id"], "treat")
         looks = _count(await records(harness, ws["id"]), "data.look")
         sess = await agent_session(client, s, ws["id"], mode="auto")
         await _say(
@@ -270,6 +283,7 @@ async def test_a_mean_fill_the_agent_proposes_learns_from_the_data_and_always_as
 ):
     async with harness.client() as client:
         s, ws, base = await _prepared(harness, client)
+        await at_phase(harness, ws["id"], "treat")
         found = (await client.get(f"{base}/findings")).json()["data"]
         nines = next(f for f in found if f["kind"] == "end_code" and f["columns"] == ["pdays"])
         first = await add_step(
@@ -317,6 +331,7 @@ async def test_in_auto_mode_evidence_that_read_the_outcome_is_refused_and_rows_s
 ):
     async with harness.client() as client:
         s, ws, base = await _prepared(harness, client)
+        await at_phase(harness, ws["id"], "treat")
         rows = await records(harness, ws["id"])
         look = next(r for r in rows if r.object_kind == "data.look").payload["data"]["id"]
         sess = await agent_session(client, s, ws["id"], mode="auto")

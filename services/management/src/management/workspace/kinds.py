@@ -1,0 +1,110 @@
+"""The kinds of Workspace and what each can do, declared once: the kernel reads a kind's
+capabilities here instead of branching on its name.
+
+A ``WorkspaceKind`` says which tools its agent has, what it hands on to which other kind (the
+object a link carries, approved by the project's manager as every link is), and whether it reads
+dataset versions, so that what it reads may reach the model when the dataset's level allows it.
+A field is added when a second kind needs it, not before."""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
+from functools import cache
+from typing import Any, Literal, get_args
+
+#: Every kind of Workspace a project may hold.
+Kind = Literal["data", "question", "design", "execution", "explore"]
+NAMES: tuple[str, ...] = get_args(Kind)
+
+
+@dataclass(frozen=True)
+class WorkspaceKind:
+    name: str
+    #: the tools of its agent beside the shared ones (``read_input``, ``ask_researcher``); None:
+    #: the agent reads only
+    toolkit: Callable[[Any], list[Any]] | None = None
+    #: the kind of Workspace it hands on to -> the kind of object the link carries
+    hands_to: Mapping[str, str] = field(default_factory=dict)
+    #: it reads dataset versions: what it reads may reach the model when their level allows
+    reads_datasets: bool = False
+    #: its agent opens each turn on the context manifest (``context``) and reads further with
+    #: ``context_index``, ``context_read`` and ``context_search``
+    context: bool = False
+    #: how the platform reaches its record for its phases (``plan``): ``phases(app_state,
+    #: workspace, actor)`` gives a ``phases.PhaseAccess``; the platform's phase service serves
+    #: the progress, the moves and the agent's phase text from it
+    phases: Callable[..., Any] | None = None
+    #: its phases, declared on the shared engine (``logos_data.phase_plan.PhasePlan``): the
+    #: kernel reads its criteria, readiness and moves from it; None: the kind has none yet
+    plan: Any = None
+    #: what a Workspace downstream reads of this one when no package of it is frozen yet:
+    #: ``facts(db, workspace, until)``, built by this kind (the target never reads its record)
+    facts: Callable[..., Any] | None = None
+    #: the level of readiness of what it hands on: ``readiness(app_state, workspace, actor)``
+    readiness: Callable[..., Any] | None = None
+    handoff_current: Callable[..., Any] | None = None
+    #: what the kind starts once a phase is entered: ``entered(app_state, workspace_id,
+    #: user_id, phase)``, run after the move is written (work that may begin early)
+    entered: Callable[..., Any] | None = None
+
+
+@cache
+def registry() -> dict[str, WorkspaceKind]:
+    """Every kind, by name. The adapters are read here, once, so the kernel imports no kind."""
+    from logos_dataset.phases import PLAN as DATA_PLAN
+    from logos_question.phases import PLAN as QUESTION_PLAN
+
+    from management.workspace.data.agent import phase_access as data_phases
+    from management.workspace.data.jobs import readiness_level as data_readiness
+    from management.workspace.data.phase_hooks import entered as data_entered
+    from management.workspace.data.store import facts_of as data_facts
+    from management.workspace.data.tools import data_toolkit
+    from management.workspace.question.agent import phase_access as question_phases
+    from management.workspace.question.agent import question_toolkit
+    from management.workspace.question.store import handoff_current as question_handoff_current
+
+    kinds = [
+        WorkspaceKind(
+            "data",
+            data_toolkit,
+            {"question": "data.handoff"},
+            reads_datasets=True,
+            plan=DATA_PLAN,
+            phases=data_phases,
+            facts=data_facts,
+            readiness=data_readiness,
+            entered=data_entered,
+        ),
+        WorkspaceKind(
+            "question",
+            question_toolkit,
+            {"design": "question.handed"},
+            context=True,
+            phases=question_phases,
+            plan=QUESTION_PLAN,
+            handoff_current=question_handoff_current,
+        ),
+        WorkspaceKind("design"),
+        WorkspaceKind("execution"),
+        WorkspaceKind("explore", hands_to={"question": "explore.nomination"}),
+    ]
+    assert [k.name for k in kinds] == list(NAMES)
+    return {k.name: k for k in kinds}
+
+
+def kind_of(name: str) -> WorkspaceKind:
+    return registry()[name]
+
+
+def links() -> dict[tuple[str, str], str]:
+    """(source kind, target kind) -> the kind of object a link between them hands on."""
+    return {
+        (k.name, target): carried
+        for k in registry().values()
+        for target, carried in k.hands_to.items()
+    }
+
+
+def toolkits() -> dict[str, Callable[[Any], list[Any]]]:
+    return {k.name: k.toolkit for k in registry().values() if k.toolkit is not None}

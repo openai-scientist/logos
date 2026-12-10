@@ -12,9 +12,9 @@ from logos_agent import ShellRun
 
 from management.workspace.data.agent import CLAIM_LOWERED
 from management.workspace.data.sandbox import EXPLORATION, RUN_LOOK, data_sandbox
-from management.workspace.data.store import core_id
+from management.workspace.record import core_id
 from tests.helpers.harness import Harness
-from tests.integration.workspace.helpers import agent_session, records, settle, turn
+from tests.integration.workspace.helpers import agent_session, at_phase, records, settle, turn
 from tests.integration.workspace.test_workspace_data_agent import (
     ask,
     kinds,
@@ -60,6 +60,7 @@ async def test_a_feature_approval_and_a_role_confirmation_name_the_person(harnes
         s, ws, base = await _prepared(harness, client)
         person = s.session["user"]["id"]
         sess = await agent_session(client, s, ws["id"], mode="together")
+        await at_phase(harness, ws["id"], "treat")
         await _say(harness, client, s, ws, sess, function_call(
             "data_propose_feature",
             {"kind": "ratio", "name": "income_per_age", "columns": ["income", "age"],
@@ -72,6 +73,7 @@ async def test_a_feature_approval_and_a_role_confirmation_name_the_person(harnes
         ))  # fmt: skip
         await _approve(harness, client, s, ws, sess, "a1", "together")
         (approved,) = (await client.get(f"{base}/features")).json()["data"]
+        await at_phase(harness, ws["id"], "understand")
 
         await _say(harness, client, s, ws, sess, function_call(
             "data_propose_meaning",
@@ -168,7 +170,7 @@ async def test_no_sandbox_starts_before_the_outcome_is_declared_and_a_late_one_l
 
     from management.workspace.data import service
     from management.workspace.data.jobs import jobs_of
-    from management.workspace.data.store import Actor
+    from management.workspace.record import Actor
 
     async with harness.client() as client:
         s, ws, base, context = await _unchecked_outcome(harness, client)
@@ -191,6 +193,7 @@ async def test_no_sandbox_starts_before_the_outcome_is_declared_and_a_late_one_l
         assert box.declared and box.available
         harness.app.state.workspace_sandbox = lambda: None  # the turns below run no code
 
+        await at_phase(harness, ws["id"], "understand")
         sess = await agent_session(client, s, ws["id"], mode="together")
         await _say(harness, client, s, ws, sess, function_call(
             "data_propose_meaning",
