@@ -300,6 +300,15 @@ other live commands. Code: `eval/src/logos_eval/bridge/`.
   with a quote of the documentation, checked at each run, else the topic is dropped (`no_outcome`,
   in `dropped.json`). The `mvp` datasets are studied on one file each, and judged on the items that file
   can show.
+- **The data's hash.** `data.sha256` is the sha256 of the bytes uploaded; `published_sha256` is the
+  sha256 of the raw version reached from the publication through the platform's own parent ids
+  (published, intake, raw). The research contract's `raw_sha256` is not used: it names the parsed
+  table the checks read, not the file. A chain that leaves the run's versions is untraceable.
+- **Open findings** are the Findings still `unknown`, except the kinds that only describe the outcome
+  (`outcome_profile`, `noise_reference`, `outcome_association`, `leakage_signal`,
+  `leakage_reference`): the platform reads them in phase 6 and never makes them a limitation. A
+  leakage signal or outcome association the handoff never asks as a timing question is still a
+  hidden analysis.
 - **Deviations are empty**: a Data Workspace has no plan to deviate from, so `deviation_not_stated`
   says nothing here.
 - **Rounds.** Held-out topics run only with `--round confirm`, which runs no other. The key of `p60`

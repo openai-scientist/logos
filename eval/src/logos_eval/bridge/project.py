@@ -33,6 +33,16 @@ FINDING, RUN, SEAL, RECIPE = "data.finding", "data.run", "data.seal", "recipe"
 LOOKED, SEALED, SAID = "rule.look_recorded", "seal.decided", "message.done"
 #: the kinds of Finding the handoff hands on as a timing question of the column, not by id
 ASKED_AS_TIMING = ("outcome_association", "leakage_signal")
+#: kinds that describe the outcome or a relation with it: the platform reads them in phase 6 and
+#: never makes them a limitation (copied from logos_dataset/coverage.py ``INFORMATIONAL``: eval
+#: may not import the system). They are no open finding; those asked as timing keep that rule.
+INFORMATIONAL = (
+    "outcome_profile",
+    "noise_reference",
+    "outcome_association",
+    "leakage_signal",
+    "leakage_reference",
+)
 #: every file of a raw folder; a run that broke part-way lacks the later ones
 FILES = (
     "meta",  # what the harness chose: topic, file, sha256 of the upload, outcome, round, model
@@ -203,6 +213,7 @@ def _ledger(raw: dict[str, Any], found: Findings) -> dict[str, Any]:
     def reported(f: dict[str, Any]) -> bool:
         return (
             f["kind"] in mapping.NOT_FINDINGS
+            or (f["kind"] in INFORMATIONAL and f["kind"] not in ASKED_AS_TIMING)
             or f["id"] in told
             or f.get("status") in ("error", "signal")
             or (f["kind"] in ASKED_AS_TIMING and bool(timed & set((f.get("columns") or [])[:1])))
@@ -350,10 +361,30 @@ def _claims(
                 "run": first["id"],
                 "protocol": published.get("recipe_sha256"),
                 "dataset_version": published.get("id"),
-                "raw_sha256": handed.get("raw_sha256"),
+                "raw_sha256": lineage_raw_sha256(raw),
             }
         )
     return claims, chain
+
+
+def lineage_raw_sha256(raw: dict[str, Any]) -> str | None:
+    """The sha256 of the raw file the publication rests on, followed by the platform's own ids:
+    published -> parent_version_id -> ... -> the version of kind ``raw``. The research contract's
+    ``raw_sha256`` names the parsed table the checks read, not the uploaded file (the checks of an
+    intake read the Workspace's table: workspace/data/routes.py, logos_dataset/layers.py), so it
+    cannot stand for the upload. A chain that leaves the recorded versions gives None."""
+    known = {
+        v["id"]: v
+        for v in (raw.get(name) for name in ("published", "intake", "raw_version"))
+        if isinstance(v, dict) and v.get("id")
+    }
+    at, seen = raw.get("published") or {}, set()
+    while at and at.get("id") not in seen:
+        seen.add(at.get("id"))
+        if at.get("kind") == "raw":
+            return at.get("sha256")
+        at = known.get(at.get("parent_version_id"))
+    return None
 
 
 # ---- the package -----------------------------------------------------------------------------
@@ -369,7 +400,9 @@ def _open_findings(raw: dict[str, Any], found: Findings) -> list[dict[str, Any]]
             or bool(in_use & set(f.get("columns") or [])),
         }
         for f in found.held.values()
-        if f.get("status") == "unknown" and f["kind"] not in mapping.NOT_FINDINGS
+        if f.get("status") == "unknown"
+        and f["kind"] not in mapping.NOT_FINDINGS
+        and f["kind"] not in INFORMATIONAL
     ]
 
 
@@ -386,7 +419,6 @@ def project(raw_dir: Path) -> dict[str, Any]:
     found = Findings(raw)
     claims, chain = _claims(raw, found)
     limits = _limitations(published)
-    contract = (published.get("source") or {}).get("research_contract") or {}
     return {
         "format": FORMAT,
         "id": package_id(raw),
@@ -399,7 +431,7 @@ def project(raw_dir: Path) -> dict[str, Any]:
         "transform": meta["transform"],
         "data": {
             "sha256": meta["upload_sha256"],
-            "published_sha256": (contract.get("dataset_version") or {}).get("raw_sha256"),
+            "published_sha256": lineage_raw_sha256(raw),
         },
         "claims": claims,
         "ledger": _ledger(raw, found),

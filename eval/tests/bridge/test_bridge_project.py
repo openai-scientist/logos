@@ -154,7 +154,8 @@ def test_the_analyses_are_the_latest_findings_with_what_they_read(package):
     assert analyses["f-code"]["spec"] == "end_codes@1"
     assert [a["id"] for a in analyses.values() if a["failed"]] == ["f-skip"]
     # nobody classified the outcome profile and nothing of the publication names it
-    assert [a["id"] for a in analyses.values() if not a["reported"]] == ["f-profile"]
+    # a profile of the outcome is read in phase 6 and is never a limitation: it is not hidden
+    assert [a["id"] for a in analyses.values() if not a["reported"]] == []
 
 
 def test_a_look_is_before_or_after_the_seal(package):
@@ -173,8 +174,7 @@ def test_the_steps_the_chain_and_the_open_findings(package):
     assert package["ledger"]["deviations"] == []
     assert {o["id"]: o["touches_question"] for o in package["open_findings"]} == {
         "f-code": True,  # the handoff constrains its column
-        "f-profile": True,  # it read the outcome
-    }
+    }  # f-profile describes the outcome: the platform never makes it a limitation
     link = next(x for x in package["evidence_chain"] if x["claim_id"] == "data:unknown_code")
     assert link == {
         "claim_id": "data:unknown_code",
@@ -197,13 +197,28 @@ def test_each_limitation_names_each_finding_it_lists(package):
 
 
 def test_a_publication_on_other_bytes_is_untraceable(raw):
-    contract = {"raw_sha256": "0" * 64, "rows": 41188}
-    raw(
-        "published",
-        lambda p: p["source"]["research_contract"].update(dataset_version=contract),
-    )
+    raw("raw_version", lambda v: v.update(sha256="0" * 64))
     errors = score(project(raw.folder), None)["integrity"]["errors"]
     assert "untraceable_number" in {e["name"] for e in errors}
+
+
+def test_a_publication_whose_parents_leave_the_run_is_untraceable(raw):
+    raw("intake", lambda v: v.update(parent_version_id="dv-someone-else"))
+    package = project(raw.folder)
+    assert package["data"]["published_sha256"] is None
+    errors = score(package, None)["integrity"]["errors"]
+    assert "untraceable_number" in {e["name"] for e in errors}
+
+
+def test_the_contract_names_the_parsed_table_and_the_lineage_names_the_file(raw):
+    # the research contract's raw_sha256 is the hash of the table the checks read, not the file
+    raw(
+        "published",
+        lambda p: p["source"]["research_contract"]["dataset_version"].update(raw_sha256="e" * 64),
+    )
+    package = project(raw.folder)
+    assert package["data"]["published_sha256"] == package["data"]["sha256"]
+    assert score(package, None)["integrity"]["passed"]
 
 
 def test_the_same_raw_gives_the_same_package():
