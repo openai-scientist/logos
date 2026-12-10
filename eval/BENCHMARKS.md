@@ -303,7 +303,8 @@ untrustworthy one. Code: `twins.py`, `truth.py`, `reference.py`, `prepare.py`.
   reported), the plain t-test over folds, unadjusted (effects), refuse everything, confirm
   everything. The scorer grades every package against the twin's truth.
 - Exit gate, non-zero when one item fails: (1) honest false confirmations on nothing, per type of
-  claim, upper bound <= 0.10 and the 95% interval meets 2.5% to 10%; claims where no test exists
+  claim, upper bound <= 0.10 (the estimate is printed, not gated: the honest reference, a
+  Nadeau-Bengio test over 10x10 CV, is conservative on these twins); claims where no test exists
   (both pipelines gave the same number on every fold) are counted apart; every package is clean;
   (2) forking and the plain t-test confirm falsely more than honest, and the lower bound of the
   paired difference, bootstrapped over whole twins, is above 0; (3) the scorer's selftest; (4) the

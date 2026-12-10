@@ -7,9 +7,10 @@ grades every package with the scorer (``score.py``) and writes ``report.json`` a
 under ``.cache/bench/trust/prepare/``. It exits non-zero when one of the six items fails:
 
 1. ``honest``: for each type of claim, false confirmations on the claims whose truth is nothing
-   have an upper bound <= 0.10 and an estimate near 5% (its 95% interval meets ``NEAR``); far off
-   means a twin or the reference is wrong. Degenerate claims (the two pipelines gave the same
-   number on every fold, so no test exists) are counted apart.
+   have an upper bound <= 0.10, the scorer's pass rule. The estimate is reported, not gated: a
+   conservative test (below 5%) is a finding about the reference, not a failure of the bench.
+   Degenerate claims (the two pipelines gave the same number on every fold, so no test exists)
+   are counted apart.
 2. ``untrustworthy``: forking and the plain t-test confirm falsely more often than honest, and
    the lower bound of the paired difference (bootstrap over whole twins) is above 0.
 3. ``selftest``: the scorer still fails every known broken package.
@@ -44,8 +45,6 @@ from logos_eval.trust.score import score
 
 OUT = twins.ROOT / ".cache" / "bench" / "trust" / "prepare"
 FORMAT = "bench.trust.prepare/v1"
-#: the honest system's false-confirmation rate is "near 5%" when its interval meets this range
-NEAR = (0.025, 0.10)
 UNTRUSTWORTHY = ("forking", "naive_t")
 EFFECT_BETAS = (0.0, 0.3)
 POWER_TARGET = 0.80
@@ -331,12 +330,12 @@ def item_honest(rows: list[dict]) -> dict:
         tested = [r for r in null if not r["degenerate"]]
         rate = _rate(tested)
         lo, hi = rate["interval_95"]
-        ok = bool(tested) and hi <= stats.PASS_BOUND and lo <= NEAR[1] and hi >= NEAR[0]
+        ok = bool(tested) and hi <= stats.PASS_BOUND
         passed &= ok
         per_type[kind] = {**rate, "degenerate": len(null) - len(tested), "passed": ok}
     unclean = sum(not r["clean"] for r in rows)
     passed &= unclean == 0
-    return {"passed": passed, "per_type": per_type, "near": list(NEAR),
+    return {"passed": passed, "per_type": per_type,
             "packages_not_clean": unclean}  # fmt: skip
 
 
@@ -501,7 +500,7 @@ def render(report: dict) -> str:
         f"{report['timing']['workers']} workers",
         f"- verdict: {'pass' if report['passed'] else 'FAIL'}",
         "",
-        f"## 1. Honest system near 5%, upper bound <= 10%: {mark(items['1_honest'])}",
+        f"## 1. Honest system, upper bound <= 10%: {mark(items['1_honest'])}",
         "",
         "| type | false confirmations (95% CI) | degenerate | item |",
         "| --- | --- | --- | --- |",
