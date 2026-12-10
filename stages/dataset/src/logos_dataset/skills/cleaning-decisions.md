@@ -12,11 +12,15 @@ it is kept, and the unknown goes into the multiverse (`data_multiverse`) and the
 
 ## Prefer the step that keeps information
 
-- A code that stands for missing (999, -1, "unknown"): `to_missing`, and keep the fact that it
-  was missing (`flag_value`) when the missingness may itself carry meaning. Never treat the code
-  as a number.
-- Spellings of one category ("Male", "male ", "M"): `normalize_text`, then `map_values` with
-  the mapping written out.
+- A code that stands for missing (999, -1, "unknown"): one `to_missing` step,
+  `{"values": [999], "reason": "not_applicable"}`. It empties the cell and writes the flag
+  `<column>__<reason>` beside it, so nothing is lost: no `flag_value` before or after it. The
+  reason is what the source says the code means (`not_applicable`, `no_answer`, `not_measured`,
+  `invalid`, `unknown`). Several columns with the same code and reason go in one step. Never
+  treat the code as a number.
+- Spellings of one category ("Male", "male ", "M"): one `map_values` step with the mapping
+  written out, `{"mapping": {"Male": "male", "M": "male"}}`. `normalize_text` with
+  `{"case": "lower"}` when every level of the column is only case and spaces apart.
 - A number stored as text, a date as a string: `cast`; cells that do not convert stay in the
   exception log, they are not made empty silently.
 - Mixed units in one column: `convert_units` with the factor and the evidence for which rows
@@ -41,8 +45,9 @@ refused from the clean version.
 - Weigh the options first (`data_treatment_options`: keeping it, and the catalogue's treatment,
   each measured; list every finding you are about to decide in the same call), and put them to
   the researcher as one question with your recommendation.
-- Say which findings it answers, what it changes (cells, rows) from the preview
-  (`data_preview_step`), and one other reasonable step and why not that one. A step the
+- Say which findings it answers (all of one column's that the same code explains), what it
+  changes (the proposal answers with its cells, rows and id; `data_preview_step` adds the findings
+  it takes away), and one other reasonable step and why not that one. A step the
   researcher rejects stays as a branch: the multiverse weighs it against the one approved.
 - Ask the researcher to decide it (`data_approve_step` asks on a card); nothing changes data
   without that.

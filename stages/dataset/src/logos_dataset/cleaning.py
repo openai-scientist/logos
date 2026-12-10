@@ -665,12 +665,14 @@ class Cleaning:
         findings: list[str] | None = None,
         derived_from: list[str] | None = None,
         outcome_free_evidence: bool = False,
+        changes_something: bool = False,
     ) -> Step:
         """A proposed step, after the steps of the Working Revision. Refused at once
         (``StepRefused``, ``OutcomeUsed``) when it is not in the catalogue, names no column of the
         table, or is chosen by the outcome; with ``outcome_free_evidence`` (the agent's
-        proposals), also when an object it cites as evidence read the outcome. A kind the
-        catalogue knows learns is handed on to the fold at once."""
+        proposals), also when an object it cites as evidence read the outcome; with
+        ``changes_something`` (the platform's proposals), also when it would leave the table as it
+        is. A kind the catalogue knows learns is handed on to the fold at once."""
         protected = self.protected
         frame = apply_recipe(self.frame, self.recipe(), protected)
         names = [str(c) for c in frame.columns]
@@ -680,6 +682,8 @@ class Cleaning:
         step_class, params = spec(kind, columns, params, names, protected, derived_from)
         answered = self._answered(findings or [], outcome_free_evidence)
         learns = CATALOGUE[kind].learns
+        if changes_something and not learns:
+            self._changes_something(kind, columns, params, step_class, frame)
         step = Step(
             id=uuid4().hex[:12],
             kind=kind,
@@ -699,6 +703,46 @@ class Cleaning:
         if learns:
             self._fold(step)
         return step
+
+    def _changes_something(
+        self,
+        kind: str,
+        columns: list[str],
+        params: dict[str, Any],
+        step_class: str,
+        frame: pd.DataFrame,
+    ) -> None:
+        """Refuses a step that would leave the table as it is, as one written as code is: a code
+        an earlier step took out, a spelling no cell holds. A flag that is false on every row is
+        no change. A step that cannot be applied is left to its review, which says why."""
+        entry = {"kind": kind, "step_class": step_class, "columns": columns, "params": params}
+        try:
+            after = apply_recipe(frame, [entry], self.protected)
+        except StepRefused:
+            return
+        change = frame_change(frame, after, None)
+        added = change["columns_added"] if kind not in ("to_missing", "flag_value") else []
+        retyped = any(str(frame[c].dtype) != str(after[c].dtype) for c in columns if c in after)
+        if change["cells_changed"] or change["rows_dropped"] or added or (
+            retyped and kind == "cast"
+        ):  # fmt: skip
+            return
+        before = [
+            f"{s.kind} {json.dumps(s.params, ensure_ascii=False, default=str)} ({s.id})"
+            for s in self._steps
+            if s.state == "approved" and set(s.columns) & set(columns)
+        ]
+        done = f"; approved on it already: {'; '.join(before)}" if before else ""
+        raise StepRefused(
+            "step_changes_nothing",
+            f"this {kind} changes no cell of {', '.join(columns[:4])} as the table is now{done}",
+        )
+
+    def effect(self, step_id: str) -> dict[str, int]:
+        """What a step changes on the exploration rows, counted without running the checks."""
+        before, after = self._frames(self.step(step_id))
+        change = frame_change(before, after, self.protected)
+        return {k: change[k] for k in ("cells_changed", "cells_to_missing", "rows_dropped")}
 
     def _blind(self) -> dict[str, Any]:
         looks = seen_looks(self.record)

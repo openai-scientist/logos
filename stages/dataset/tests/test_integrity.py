@@ -494,3 +494,27 @@ def test_timing_questions_follow_the_effect_size_and_capped_columns_are_listed(t
     left = card["leakage"]["not_considered"]
     assert left["n"] == 2
     assert left["columns"] == ["strong (over_max_candidates)", "noise (over_max_candidates)"]
+
+
+def test_a_corrected_pattern_leaves_no_older_version_unchecked(tmp_path):
+    from tests.phasing import progress
+
+    record, cleaning = _checked(tmp_path, _table())
+    SealGate(cleaning.frame, cleaning.seal, record).exploration("agent_sandbox", ["y"])
+    run = add_run(
+        record, command="c", image="img", status="ok", version_id=cleaning.version.id,
+        output={"p_value": 0.01}, reads_outcome=True,
+    )  # fmt: skip
+    explore = Exploration(cleaning)
+    pattern = explore.add_pattern(
+        description="a pattern", run=run.id, columns=["age"], size=3, by="agent:x"
+    )
+
+    def state() -> dict:
+        (explored,) = [p for p in progress(cleaning) if p["key"] == "explore"]
+        return next(c for c in explored["exit"] if c["key"] == "patterns_checked")
+
+    before = state()
+    assert before["state"] == "unknown" and pattern.id in before["why"]
+    explore.correct(pattern.id, run.id)
+    assert state()["state"] == "pass"

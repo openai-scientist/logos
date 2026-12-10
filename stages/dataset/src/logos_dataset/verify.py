@@ -40,6 +40,7 @@ from logos_data.objects import CleanVersion, Finding, Verification
 from logos_dataset.cleaning import Cleaning
 from logos_dataset.cleaning import latest as newest
 from logos_dataset.coverage import INFORMATIONAL, unchecked
+from logos_dataset.decisions import same_code
 from logos_dataset.findings import CLEAR, SKIPPED
 from logos_dataset.impact import findings_of, frame_change, signature
 from logos_dataset.layers import frame_sha256
@@ -98,6 +99,7 @@ def _treatments(
     table: pd.DataFrame | None = None,
 ) -> tuple[dict, list[Finding], list[Finding]]:
     claimed = _claimed(cleaning, version)
+    every = cleaning.findings()
     still = {signature(f) for f in _problems(found)}
     # a check that could not run on layer 2 is silent, not a proof that a step fixed its finding:
     # skipped on the columns it names, or on every column when it names none
@@ -117,7 +119,8 @@ def _treatments(
     def verdict(f: Finding) -> str:
         """``fixed``, ``present`` or ``unseen``: a count of the finding's own condition on
         layer 2 where its kind has one (``recheck``), else the rerun's word on its column."""
-        count = None if table is None else recheck(table, f)
+        # a pile at an end that is the rows of a code is counted as that code
+        count = None if table is None else recheck(table, same_code(f, every) or f)
         if count is not None:
             detail["rechecked"][f.id] = count
             return "fixed" if count == 0 else "present"

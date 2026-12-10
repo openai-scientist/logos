@@ -137,3 +137,41 @@ def test_an_approved_step_another_needs_is_withdrawn_after_it(tmp_path):
     for step_id in reversed(made):
         cleaning.reject(step_id, "ana", "r")
     assert cleaning.recipe() == []
+
+
+def test_a_pile_at_an_end_that_is_a_code_is_decided_with_that_code():
+    from logos_data.objects import Finding
+    from logos_dataset.decisions import same_code
+
+    def found(kind, column, **counts):
+        return Finding(check=kind, check_version="1", kind=kind, columns=[column],
+                       counts=counts, statistics={}, based_on=["v"])  # fmt: skip
+
+    pile = found("floor_ceiling", "bp", n_at_end=20, n_rows=600)
+    code = found("end_code", "bp", n_rows=20)
+    assert same_code(pile, [found("end_code", "bp", n_rows=19), code]) is code
+    # another column, or a pile of other rows than the code's, is its own fact
+    assert same_code(pile, [found("end_code", "f2", n_rows=20)]) is None
+    assert same_code(found("floor_ceiling", "bp", n_at_end=90, n_rows=600), [code]) is None
+
+
+def test_the_platform_refuses_a_step_that_changes_nothing_and_names_what_did(tmp_path):
+    from logos_dataset.steps import StepRefused
+
+    cleaning = _study(tmp_path, bank_like(n=400), outcome="y")
+    flag = cleaning.propose("flag_value", ["pdays"], {"value": 999, "flag": "never"},
+                            reason="r", by="agent:a")  # fmt: skip
+    cleaning.approve(flag.id, "ana", "the codebook")
+    # the flag already emptied 999: the same code made missing again changes no cell
+    with pytest.raises(StepRefused, match=f"flag_value .*{flag.id}"):
+        cleaning.propose("to_missing", ["pdays"], {"values": [999], "reason": "not_applicable"},
+                         reason="r", by="agent:a", changes_something=True)  # fmt: skip
+    # a cell is read without its edge spaces: so is the key of a mapping
+    job = cleaning.frame["job"].dropna().astype(str).iloc[0]
+    mapped = cleaning.propose("map_values", ["job"], {"mapping": {f"{job} ": "x"}},
+                              reason="r", by="agent:a", changes_something=True)  # fmt: skip
+    assert mapped.params["mapping"] == {job: "x"}
+    assert cleaning.effect(mapped.id)["cells_changed"] > 0
+    with pytest.raises(StepRefused, match="mapped twice"):
+        cleaning.propose("map_values", ["job"], {"mapping": {job: "x", f" {job}": "y"}},
+                         reason="r", by="agent:a")  # fmt: skip

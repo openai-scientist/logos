@@ -159,7 +159,8 @@ def _to_missing(frame: pd.DataFrame, columns: list[str], params: Mapping[str, An
 
 def _flag_value(frame: pd.DataFrame, columns: list[str], params: Mapping[str, Any]) -> pd.DataFrame:
     """Cells equal to ``value`` mean something else than a number (999: never contacted): a new
-    column ``flag`` says so, and the cell becomes missing (not applicable)."""
+    column ``flag`` says so, and the cell becomes missing (not applicable). ``to_missing`` does the
+    same and states the reason: one or the other, never both."""
     (name,) = columns
     code = cell_key(params["value"])
     hit = frame[name].map(cell_key).eq(code).to_numpy()
@@ -347,6 +348,16 @@ def spec(
             raise StepRefused(
                 "bad_flag", f"{missing_flag(taken[0], params['reason'])} is a column already"
             )
+    if kind == "map_values":
+        # a cell is read without its edge spaces (``cell_key``): so is the key that names it
+        mapping: dict[str, Any] = {}
+        for key, value in params["mapping"].items():
+            if mapping.setdefault(str(key).strip(), value) != value:
+                raise StepRefused(
+                    "mapping_conflict",
+                    f"'{str(key).strip()}' is mapped twice: edge spaces do not tell keys apart",
+                )
+        params["mapping"] = mapping
     if kind == "structure_text":
         if len(columns) != 1 or not isinstance(params["spec"], dict):
             raise StepRefused("bad_structure", "structure_text takes one column and a spec")

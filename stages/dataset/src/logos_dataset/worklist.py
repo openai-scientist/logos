@@ -20,7 +20,7 @@ import pandas as pd
 from logos_dataset import handoff
 from logos_dataset.cleaning import Cleaning
 from logos_dataset.coverage import CATALOGUE
-from logos_dataset.decisions import class_profile, decisions, drifting, waiting
+from logos_dataset.decisions import class_profile, decisions, drifting, same_code, waiting
 from logos_dataset.dictionary import meanings, roles_of
 from logos_dataset.findings import CODE_KINDS, READINGS
 
@@ -190,7 +190,9 @@ def _treat(cleaning: Cleaning, steps: list[dict[str, Any]]) -> list[dict[str, An
     errors = [
         f
         for f in _problems(cleaning)
-        if f.status == "error" and (f.id not in answered or f.id in left)
+        if f.status == "error"
+        and (f.id not in answered or f.id in left)
+        and same_code(f, _problems(cleaning)) is None  # told with its code
     ]
     unknown = [f for f in _problems(cleaning) if f.status == "unknown"]
     items = [

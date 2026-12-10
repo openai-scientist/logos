@@ -55,10 +55,11 @@ from logos_data.objects import (
     Verification,
 )
 from logos_data.phase_plan import still_carried
+from logos_data.reads import current as newest
 from logos_data.reads import lineage
 from logos_dataset.cleaning import LATE_OUTCOME, Cleaning, CleaningError
 from logos_dataset.coverage import touches
-from logos_dataset.decisions import decisions
+from logos_dataset.decisions import decisions, same_code
 from logos_dataset.dictionary import (
     SEAL_MIXES_PERIODS,
     confirmed_roles,
@@ -1165,7 +1166,8 @@ def _rows(
     ]
     predictions = record.count(Prediction)
     outcome_looks = [k for k in record.items(Look) if k.check.startswith("eda_")]  # type: ignore[attr-defined]
-    patterns = list(record.items(Pattern))
+    # a corrected pattern is a new version of it: the one it replaces is checked no more
+    patterns = newest(list(record.items(Pattern)))
     runs = {r.id: r for r in record.items(Run)}
     mined = [r for r in runs.values() if str(getattr(r, "image", "")) in MINING_IMAGES]
     views_made = [v for v in record.items(PurposeView) if v.clean_version in clean_ids]  # type: ignore[attr-defined]
@@ -1215,7 +1217,12 @@ def _rows(
     codes = [d for d in waits if d["key"] == "code"]
     repeats = [d for d in waits if d["key"] == "duplicates"]
     asked = {i for d in owed if d["phase"] == "treat" for i in d["findings"]}
-    errors = [f for f in problems if f.status == "error" and f.id not in asked and not decided(f)]
+    # (a pile at an end that is a code's own rows waits with that code)
+    errors = [
+        f for f in problems
+        if f.status == "error" and f.id not in asked and not decided(f)
+        and same_code(f, problems) is None
+    ]  # fmt: skip
     unchecked_patterns = [
         p for p in patterns
         if not p.correction and "tests" not in (getattr(runs.get(p.run), "output", None) or {})
@@ -1244,6 +1251,9 @@ def _rows(
         for f in problems:
             ids = lineage(f, every)
             if f.status != "error" or ids & (kept | fixed) or (ids & named and ids & unseen):
+                continue
+            twin = same_code(f, problems)
+            if twin is not None and lineage(twin, every) & kept:
                 continue
             left.append(f.id)
         if left:
@@ -1435,7 +1445,8 @@ def _rows(
                     if not unchecked_patterns
                     else _criterion(
                         "unknown",
-                        f"{len(unchecked_patterns)} patterns not checked against chance",
+                        f"{len(unchecked_patterns)} patterns not checked against chance: "
+                        + ", ".join(p.id for p in unchecked_patterns[:12]),
                         patterns=[p.id for p in unchecked_patterns],
                     )
                 ),  # fmt: skip

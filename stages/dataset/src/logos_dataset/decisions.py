@@ -160,6 +160,25 @@ def treating(finding: Finding, ids: set[str], approved: Iterable[Step]) -> Step 
     return named[0] if named else None
 
 
+def same_code(finding: Finding, findings: Iterable[Finding]) -> Finding | None:
+    """The code whose rows are the pile ``finding`` (``floor_ceiling``) reports: a code on the same
+    column, held by exactly as many rows. One fact told by two checks: what decides the code
+    decides the pile."""
+    if finding.kind != "floor_ceiling" or not finding.columns:
+        return None
+    piled = finding.counts.get("n_at_end")
+    for f in findings:
+        if (
+            f.kind in ("end_code", "zero_at_end")
+            and f.columns[:1] == finding.columns[:1]
+            and piled
+            and f.counts.get("n_rows") == piled
+            and f.source != "rejected"
+        ):
+            return f
+    return None
+
+
 def _own(columns: list[str]) -> list[str]:
     """``columns`` without the flags ``to_missing`` wrote beside them: a flag follows its cell."""
     flags = flag_columns(columns)
