@@ -2,6 +2,10 @@
 returned: one JSON file per response under ``<run>/raw/<topic>.<repeat>/``, written as it arrives.
 Nothing is judged here; ``project`` reads these files.
 
+The harness is the researcher and nothing more: it opens the table, seals, sends the request,
+answers and approves. To verify the work and ask for the publication is the agent's; a run whose
+agent asks for none ends with no package. Every write the harness makes is kept (``calls``).
+
 A topic that fails leaves what it had and a package ``crashed`` or ``timeout``, and the next one
 starts. The same run started again skips the topics that finished."""
 
@@ -11,8 +15,10 @@ import asyncio
 import hashlib
 import json
 import os
+import re
 import shutil
 from collections.abc import Callable, Iterable
+from contextlib import suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -38,10 +44,73 @@ PURPOSE = "predict_or_test"
 #: the request of S1 for a table that belongs to no research topic
 PLAIN_TOPIC = ("Dự đoán {outcome}", "5-fold cross-validation")
 SEALED = {"method": "random", "fraction": 0.2}
+#: (dataset, approval request) -> the decision of the simulated researcher
+Decider = Callable[[str, dict[str, Any]], dict[str, Any]]
 
 
-class FakePerf(FakeLive, PerfLive):
-    """The measured client with the scripted run's researcher."""
+#: the writes a person makes in the product, by the last word of the route
+HUMAN_ACTIONS = frozenset({
+    "projects", "datasets", "workspaces", "open", "checks", "seal", "sessions", "turns",
+    "approvals", "cancel",
+})  # fmt: skip
+UUID = re.compile(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}|\d+", re.IGNORECASE)
+
+
+class Recorded(PerfLive):
+    """The measured client, with the name of every write it makes."""
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self.writes: list[str] = []
+        self.scripted = False
+
+    def _wrote(self, path: str) -> None:
+        if not self.scripted:
+            words = [w for w in path.split("?")[0].split("/") if w and not UUID.fullmatch(w)]
+            self.writes.append(words[-1])
+
+    async def call(self, method: str, path: str, **body: Any) -> Any:
+        if method != "GET":
+            self._wrote(path)
+        return await super().call(method, path, **body)
+
+    async def post(self, path: str, **body: Any) -> Any:
+        self._wrote(path)
+        return await super().post(path, **body)
+
+
+class FakePerf(FakeLive, Recorded):
+    """The client of a run on the scripted model. The script cannot know the id of a step nor the
+    number of a revision, so what it would do with them is done for it here: these writes are the
+    scripted agent's, not the harness's."""
+
+    async def say(self, workspace: str, session: str, dataset: str, text: str) -> bool:
+        if not await super().say(workspace, session, dataset, text):
+            return False
+        self.scripted = True
+        try:
+            await self.job(workspace, "verify")
+            revisions = [
+                r["version"]
+                for r in await self.records(workspace)
+                if r.get("object_kind") == "recipe"
+            ]
+            path = f"{workspace}/data/revisions/{max(revisions)}/publish"
+            try:
+                await self.call("POST", path)
+            except Refusal as error:
+                if error.status != 409:
+                    raise
+        finally:
+            self.scripted = False
+        return True
+
+    async def approve_proposed(self, workspace: str) -> None:
+        self.scripted = True
+        try:
+            await super().approve_proposed(workspace)
+        finally:
+            self.scripted = False
 
 
 @dataclass(frozen=True)
@@ -186,26 +255,21 @@ async def _study(
     await live.say(workspace, session, topic.dataset, text)
     what, seen, passed = live.monitor.checks[-1]
     if not passed and what.endswith("chạy xong"):  # the client keeps the name of the error only
-        return "timeout" if seen == "TimeoutError" else "crashed"
-    await live.job(workspace, "verify")
-    revisions = [
-        r["version"] for r in await live.records(workspace) if r.get("object_kind") == "recipe"
-    ]
-    try:
-        path = f"{workspace}/data/revisions/{max(revisions)}/publish"
-        made = await live.call("POST", path)
-    except Refusal as error:
-        if error.status != 409:
-            raise
-        keep("publish_refused", {"status": error.status, "text": error.text})
-        return "no_package"
+        if seen != "TimeoutError":
+            return "crashed"
+        with suppress(Exception):  # nobody reads this turn any more: it stops spending
+            await live.cancel(session)
+        return "timeout"
     listed = await live.versions(dataset, "published")
-    keep("published", next(v for v in listed if v["id"] == made["id"]))
+    if not listed:
+        return "no_package"
+    keep("published", max(listed, key=lambda v: v["version_number"]))
     return "package"
 
 
-async def _leave(live: PerfLive, folder: Folder) -> None:
+async def _leave(live: Recorded, folder: Folder) -> None:
     """What the platform holds at the end, after a failure too: each read stands alone."""
+    folder.keep("calls", live.writes)
     reads: dict[str, Callable[[], Any]] = {
         "usage": lambda: live.call("GET", f"/projects/{live.project}/spending/usage")
     }
@@ -233,8 +297,9 @@ async def _leave(live: PerfLive, folder: Folder) -> None:
 async def one(
     topic: keys.Topic, repeat: int, options: Options, url: str, token: str,
     outcome: tuple[str, str | None], text: str, data: bytes,
-    transport: httpx.AsyncBaseTransport | None = None,
+    transport: httpx.AsyncBaseTransport | None = None, decider: Decider | None = None,
 ) -> str:  # fmt: skip
+    """``decider`` answers for the researcher of a table the scripts of ``person`` do not hold."""
     folder = Folder(options.run, topic.id, repeat)
     attempt = folder.set_aside()
     meta = {
@@ -255,11 +320,13 @@ async def one(
         base_url=url, cookies={api.COOKIE: token}, headers={"Origin": origin},
         transport=transport, timeout=600,
     ) as client:  # fmt: skip
-        live = (FakePerf if options.fake else PerfLive)(
+        live = (FakePerf if options.fake else Recorded)(
             client, measure, monitor,
             logs=lambda: "", tamper=lambda *_: None,
             turn_seconds=float(os.environ.get("BENCH_TURN_TIMEOUT", "1800")),
         )  # fmt: skip
+        if decider is not None:
+            live.decider = decider
         try:
             ended = await _study(live, topic, outcome, text, data, folder)
         except TimeoutError:

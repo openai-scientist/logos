@@ -1,6 +1,7 @@
 """``task bench -- run --suite S --tier small|medium|large (--fake-model | --max-usd X)
 [--repeats K] [--jobs N] [--case ID...] [--run NAME]``; ``estimate --suite S --tier T [--from
-RUN]``; ``register --suite S``; ``report --run NAME [--before NAME]``; ``rescore --run NAME``.
+RUN]``; ``salt --to FILE``; ``register --suite S``; ``report --run NAME [--before NAME]
+[--baseline NAME]``; ``rescore --run NAME``.
 
 ``run`` needs a running platform. A run goes on when its name is given again. ``register``
 freezes a held-out run and is committed before it starts."""
@@ -14,12 +15,15 @@ from datetime import datetime
 from importlib import import_module
 from pathlib import Path
 
-from logos_eval.bench import freeze, report, runner
+from logos_eval.bench import freeze, generated, report, runner
 from logos_eval.bench.contract import TIERS, BenchRefused, Suite
-from logos_eval.s1.key import BenchError
+from logos_eval.s1.key import ROOT, BenchError
 
 #: name -> (module, function that makes the suite), imported when asked
-SUITES: dict[str, tuple[str, str]] = {}
+SUITES = {
+    "s1": ("logos_eval.bench.suites.s1", "dsw"),
+    "s1-library": ("logos_eval.bench.suites.s1", "library"),
+}
 
 
 def suite(name: str) -> Suite:
@@ -49,7 +53,10 @@ def _parser() -> argparse.ArgumentParser:
     commands.add_parser("register").add_argument("--suite", required=True)
     shown = commands.add_parser("report")
     shown.add_argument("--run", required=True)
-    shown.add_argument("--before", help="an earlier run to compare with")
+    shown.add_argument("--before", help="an earlier run of this suite to compare with")
+    shown.add_argument("--baseline", help="a run of another system on the same cases")
+    secret = commands.add_parser("salt", help="once: the seed of the held-out generated tables")
+    secret.add_argument("--to", type=Path, required=True, help="a file its keeper holds")
     commands.add_parser("rescore").add_argument("--run", required=True)
     return parser
 
@@ -65,8 +72,8 @@ def _suite_of(folder: Path) -> Suite:
     return suite(runner.read(folder / "run.json")["suite"])
 
 
-def _publish(folder: Path, before: Path | None = None) -> None:
-    made = report.publish(folder, _suite_of(folder).traces, before)
+def _publish(folder: Path, *compared: Path | None) -> None:
+    made = report.publish(folder, _suite_of(folder), *compared)
     print(f"{made['summary']['decision']['verdict']}\n{folder / 'report.html'}")
 
 
@@ -93,7 +100,12 @@ def _do(args: argparse.Namespace) -> int:
         options = runner.Options("large", runner.CACHE)
         print(freeze.register(runner.stamp(suite(args.suite), options)))
     elif args.command == "report":
-        _publish(_folder(args.run), _folder(args.before) if args.before else None)
+        others = (_folder(n) if n else None for n in (args.before, args.baseline))
+        _publish(_folder(args.run), *others)
+    elif args.command == "salt":
+        if args.to.resolve().is_relative_to(ROOT):
+            raise BenchRefused("keep the salt outside the repository")
+        print(f"sha256 {generated.new_salt(args.to)}\nkeep {args.to}: no other copy exists")
     else:
         folder = _folder(args.run)
         print(runner.rescore(_suite_of(folder), folder), "rows scored again")

@@ -188,7 +188,6 @@ def _scored(
 
 def _one(suite: Suite, case: Case, repeat: int, options: Options) -> dict[str, Any]:
     folder, error, ended = options.run / "raw" / f"{case.id}.{repeat}", None, "crashed"
-    folder.mkdir(parents=True, exist_ok=True)
     try:
         suite.run(case, RunContext(folder, repeat, options.fake))
     except Exception as failed:

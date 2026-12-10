@@ -56,7 +56,7 @@ FILES = (
     "phases",
     "steps",
     "published",
-    "publish_refused",
+    "calls",  # the writes the harness made
     "usage",
     "run",  # the software measurements, taken by the client
 )

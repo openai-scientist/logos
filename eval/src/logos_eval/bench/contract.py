@@ -7,7 +7,8 @@ so a change of the projection or of the scorer costs no model call. ``score`` re
      "audit": {...},                  # the evidence of the hard gates, see ``gates``
      "errors": [{"name", "claim", "detail"}],   # every named error of the scorers
      "confirmed": {claim type: {"confirmed": n, "false": n}},
-     "criteria": [{"id", "status", "expected", "actual"}],
+     "criteria": [{"id", "status", "expected", "actual"}],   # ``required``: detection needs it;
+                                                             # ``advisory``: a miss fails nothing
      "software": {...},               # ``trust.score.software``
      "detail": {...}}                 # what the suite's own scorer said
 
@@ -72,7 +73,9 @@ class Suite(Protocol):
         """The model and settings of the system under test; no secret."""
         ...
 
-    def run(self, case: Case, context: RunContext) -> None: ...
+    def run(self, case: Case, context: RunContext) -> None:
+        """Write the raw of one repeat into ``context.folder``, which does not exist yet."""
+        ...
 
     def spent(self, folder: Path) -> float | None:
         """The money of a raw folder, of a run that failed or was cut off too; None when the
@@ -82,3 +85,12 @@ class Suite(Protocol):
     def project(self, case: Case, folder: Path) -> Json: ...
 
     def score(self, case: Case, package: Json) -> Json: ...
+
+    def thresholds(self, rows: list[Json], baseline: list[Json] | None) -> list[Json]:
+        """The suite's own bars, each {criterion, value, bar, status}; a bar nothing measured
+        reads ``not measured``."""
+        ...
+
+    def notes(self, tier: str) -> list[str]:
+        """What a reader of the report must know of the cases."""
+        ...

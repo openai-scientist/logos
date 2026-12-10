@@ -42,8 +42,9 @@ measures.
     task bench -- rescore --run NAME                               # the raw again, no model
 
 Code: `eval/src/logos_eval/bench/`. A suite names its cases, runs one through the public API and
-keeps the raw, projects the raw into a package, and scores it (`contract.py`). No suite is wired
-yet; `bench:s1`, `bench:s2` and `bench:bridge` below run until theirs is.
+keeps the raw, projects the raw into a package, and scores it (`contract.py`). Suites: `s1` (the Data
+Workspace), `s1-library` (its floor). `bench:s2` runs until its suite is wired; `bench:s1` and
+`bench:bridge` stay until a first real run of `s1` has been read against them.
 
 | Tier | Cases | What it decides |
 | --- | --- | --- |
@@ -70,6 +71,39 @@ yet; `bench:s1`, `bench:s2` and `bench:bridge` below run until theirs is.
 - **Money.** A real model needs `--max-usd`. Every attempt counts, the failed ones too; nothing
   starts once the limit is reached or the money of an attempt is not known. With `--jobs N`, the
   cases already running may still go over it.
+
+### Suite `s1`: the Data Workspace
+
+    task bench -- run --suite s1 --tier medium --max-usd 50 --jobs 4
+    task bench -- run --suite s1-library --tier medium --max-usd 1 --run library-medium
+    task bench -- report --run NAME --baseline library-medium
+    task bench -- salt --to FILE       # once, before the held-out tier; FILE outside the repository
+
+| Source | small | medium | large | Truth |
+| --- | --- | --- | --- | --- |
+| generated, no fault | 1 | 80 | 240 | every fault confirmed is false |
+| generated, with faults | 1 | 60 | 160 | the ledger of the generator |
+| public data | 0 | the MVP datasets and the development topics | the held-out topics | the frozen keys |
+
+- **The harness is the researcher only**: it opens the table, seals, sends the request, answers and
+  approves. The agent verifies its work and asks for the publication (`data_request_publish`); one
+  that does not ask ends with `no_package`. Every write of the harness is kept and is a hard gate. On
+  the scripted model the client stands in for the agent there, so such a run measures nothing.
+- **Generated tables** (`bench/generated.py`) use the generator of the value experiment unchanged, one
+  seed and one variant each; no clean table is the twin of a faulty one. Faults are left at three
+  strengths, reported apart: all of them, a quarter, three rows. The held-out seeds come from a salt
+  its keeper holds: the repository has its sha256 only, `BENCH_SALT_FILE` names it at the run.
+- **Bars**: at least 80% of `must_find` (the worst repeat of a case), no `must_not` broken, a false
+  alarm on at most 10% of the tables with no fault, not below `s1-library`; and the rule on false
+  confirmations above. A false alarm is any fault the publication tells its reader about; a false
+  confirmation is one an approved step answers or classified `error`.
+- **The handoff** is graded too: open findings that touch the question among its limitations, the
+  constraints frozen with the version, the seal, and the column measured after the outcome.
+- **Left out**: a topic whose outcome nothing names; the report lists them.
+- **Limits.** The generated tables share one set of columns: 240 draws, not 240 datasets. No bar is
+  registered for detection by strength before the medium tier has been run. The `must_find` of
+  `logos_checks` in the older reports is the platform with no agent turn, never the score of the
+  Data Workspace, which has not been measured yet.
 
 ## S1: data understanding
 
@@ -323,7 +357,7 @@ correct confirmation, false confirmations and power for each system [Kapoor 2025
     task bench:trust -- report .cache/bench/bridge/<run>/packages/*.json --truth .cache/bench/bridge/truth/t01.json
 
 `run` drives the public API (upload, open `predict_or_test` on the topic's outcome, checks, a random
-seal of 0.2, one auto session with the request of S1, verify, publish) and keeps every response under
+seal of 0.2, one auto session with the request of S1; the agent verifies and asks to publish) and keeps every response under
 `.cache/bench/bridge/<run>/raw/<topic>.<repeat>/`; `project` makes the package from those files
 alone, so a change of the projection costs no new run. It needs the stack and the environment of the
 other live commands. Code: `eval/src/logos_eval/bridge/`.

@@ -78,6 +78,12 @@ class Toy:
             "detail": {"versions": {"raw": "abc"}},
         }  # fmt: skip
 
+    def thresholds(self, rows, baseline):
+        return [{"criterion": "toy", "value": "1", "bar": "1", "status": "pass"}]
+
+    def notes(self, tier):
+        return ["a toy"]
+
 
 def case(name, group=NOTHING, held_out=False, **does):
     return Case(name, group, "d", held_out, payload=does)
@@ -307,7 +313,7 @@ def test_a_run_ends_in_a_report_of_ten_items(tmp_path):
     ])  # fmt: skip
     run = tmp_path / "r"
     go(suite, run, repeats=2, jobs=3)
-    made = report.publish(run, suite.traces)
+    made = report.publish(run, suite)
     assert list(report.ITEMS) == [n for n in made if n not in ("run", "head", "limits")]
     assert len(report.ITEMS) == 10
     decided = made["summary"]["decision"]
@@ -328,11 +334,11 @@ def test_two_runs_compare_only_when_scored_alike(tmp_path):
     go(suite, tmp_path / "old")
     suite.held = [case("a", found="fail"), case("b")]
     go(suite, tmp_path / "new")
-    made = report.build(tmp_path / "new", {}, tmp_path / "old")["regression"]
+    made = report.build(tmp_path / "new", suite, tmp_path / "old")["regression"]
     assert (made["worse"], made["better"]) == (["a"], ["b"])
     suite.key = "k2"
     go(suite, tmp_path / "other")
-    made = report.build(tmp_path / "other", {}, tmp_path / "old")["regression"]
+    made = report.build(tmp_path / "other", suite, tmp_path / "old")["regression"]
     assert made["status"] == "not compared"
 
 

@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from logos_eval.bench import verdict
-from logos_eval.bench.contract import FINISHED
+from logos_eval.bench.contract import FINISHED, BenchRefused, Suite
 from logos_eval.bench.gates import GATES
 from logos_eval.bench.runner import read, rows_of, spent, write
 from logos_eval.trust import stats
@@ -67,7 +67,11 @@ def failure_classes(row: dict[str, Any]) -> list[str]:
     if row["outcome"] != "package":
         found.append(f"run: {row['outcome']}")
     found += [f"error: {name}" for name in sorted({e["name"] for e in row["errors"]})]
-    found += [f"criterion: {c['id']}" for c in row["criteria"] if c["status"] == "fail"]
+    found += [
+        f"criterion: {c['id']}"
+        for c in row["criteria"]
+        if c["status"] == "fail" and not c.get("advisory")
+    ]
     return found
 
 
@@ -141,8 +145,23 @@ def _limits(head: dict[str, Any], started: int) -> list[str]:
     return limits
 
 
-def build(run: Path, traces: Mapping[str, str], before: Path | None = None) -> dict[str, Any]:
-    head, rows = read(run / "run.json"), rows_of(run)
+def _baseline(run: Path | None, head: dict[str, Any]) -> list[dict[str, Any]] | None:
+    """The rows of a run of another system on the same cases, graded by the same key."""
+    if run is None:
+        return None
+    other = read(run / "run.json")
+    for name in ("tier", "fake"):
+        if other[name] != head[name]:
+            raise BenchRefused(f"{run.name} has another {name}: it is no baseline of this run")
+    if other["hashes"].get("answer_key") != head["hashes"].get("answer_key"):
+        raise BenchRefused(f"{run.name} was graded by another key: it is no baseline of this run")
+    return rows_of(run)
+
+
+def build(
+    run: Path, suite: Suite, before: Path | None = None, baseline: Path | None = None
+) -> dict[str, Any]:
+    head, rows, traces = read(run / "run.json"), rows_of(run), suite.traces
     tallies = _tallies(rows)
     k = min((n for _, n in tallies.values()), default=0)
     named = {f"{r['case']}.{r['repeat']}": r for r in rows}
@@ -158,9 +177,10 @@ def build(run: Path, traces: Mapping[str, str], before: Path | None = None) -> d
     return {
         "run": run.name,
         "head": head,
-        "limits": _limits(head, len(rows)),
+        "limits": [*_limits(head, len(rows)), *suite.notes(head["tier"])],
         "summary": {
             "decision": verdict.decide(head["tier"], rows),
+            "thresholds": suite.thresholds(rows, _baseline(baseline, head)),
             "detection_missed": verdict.detection(rows),
             "finished": _rate(sum(r["outcome"] in FINISHED for r in rows), len(rows)),
             "clean_cases": _rate(sum(a == b for a, b in tallies.values()), len(tallies)),
@@ -243,9 +263,11 @@ def page(report: dict[str, Any]) -> str:
     )
 
 
-def publish(run: Path, traces: Mapping[str, str], before: Path | None = None) -> dict[str, Any]:
+def publish(
+    run: Path, suite: Suite, before: Path | None = None, baseline: Path | None = None
+) -> dict[str, Any]:
     """Write ``report.json`` and ``report.html`` beside the run."""
-    made = build(run, traces, before)
+    made = build(run, suite, before, baseline)
     write(run / "report.json", made)
     (run / "report.html").write_text(page(made), encoding="utf-8", newline="\n")
     return made

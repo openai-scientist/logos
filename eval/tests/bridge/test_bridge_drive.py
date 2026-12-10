@@ -131,8 +131,24 @@ def test_the_workspace_is_opened_sealed_and_asked_as_the_topic_says(topics, tmp_
     assert platform.asked("seal") == [{"method": "random", "fraction": 0.2}]
     assert "Dự đoán y" in platform.asked("turns")[0]["text"]
     assert DOCUMENT in platform.asked("turns")[0]["text"]
-    published = [path for _, path, _ in platform.calls if path.endswith("/publish")]
-    assert published == ["/projects/p/workspaces/ws-1/data/revisions/3/publish"]
+
+
+def test_the_harness_writes_only_what_a_person_does(topics, tmp_path):
+    platform = Replay()
+    _, _, run = go(topics[:1], tmp_path, platform)
+    wrote = {path.rsplit("/", 1)[-1] for method, path, _ in platform.calls if method != "GET"}
+    assert wrote and wrote <= drive.HUMAN_ACTIONS
+    assert not {"verify", "publish", "approve"} & drive.HUMAN_ACTIONS
+    assert set(read(run / "raw" / "one.1" / "calls.json")) == wrote
+
+
+def test_what_the_scripted_agent_does_is_not_the_harness(topics, tmp_path):
+    platform = Replay()
+    _, lines, run = go(topics[:1], tmp_path, platform, fake=True, max_usd=None)
+    assert lines[0].startswith("one 1: package")
+    paths = [path for _, path, _ in platform.calls]
+    assert "/projects/p/workspaces/ws-1/data/revisions/3/publish" in paths
+    assert set(read(run / "raw" / "one.1" / "calls.json")) <= drive.HUMAN_ACTIONS
 
 
 def test_a_topic_that_breaks_leaves_its_raw_and_the_next_one_starts(topics, tmp_path):
@@ -154,11 +170,15 @@ def test_a_turn_out_of_time_is_a_timeout(topics, tmp_path):
     assert (code, lines[0].split(",")[0]) == (1, "one 1: timeout")
 
 
-def test_a_refused_publication_is_a_run_without_a_package(topics, tmp_path):
-    blocked = Replay(publish=lambda r: httpx.Response(409, json={"code": "PUBLISH_BLOCKED"}))
-    code, lines, run = go(topics[:1], tmp_path, blocked)
+def test_an_agent_that_never_asks_to_publish_leaves_no_package(topics, tmp_path):
+    def versions(request):
+        kind = request.url.params["kind"]
+        none = kind == "published"
+        return Replay.ok([] if none else [fixture("raw_version" if kind == "raw" else kind)])
+
+    code, lines, run = go(topics[:1], tmp_path, Replay(versions=versions))
     assert (code, lines[0].split(",")[0]) == (0, "one 1: no_package")
-    assert "PUBLISH_BLOCKED" in read(run / "raw" / "one.1" / "publish_refused.json")["text"]
+    assert not (run / "raw" / "one.1" / "published.json").exists()
 
 
 def test_the_same_run_goes_on_where_it_stopped(topics, tmp_path):
