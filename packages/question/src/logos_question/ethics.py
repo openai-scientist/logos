@@ -22,6 +22,7 @@ Each answer is a ``Decision`` at the ``ethics`` stop whose subject is the item's
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from typing import Any
 
 from logos_data.record import StudyRecord
@@ -78,6 +79,23 @@ IDENTIFIERS = ("name", "ten", "ho_ten", "mssv", "student_id", "phone", "sdt", "e
                "cmnd", "address", "dia_chi")  # fmt: skip
 #: The fewest rows per level, on average, before a level may point to one person.
 MIN_ROWS_PER_LEVEL = 5
+#: The role of a value measured on a row (a radius, a score): nearly every row holds its own
+#: value, yet it names nobody, so it is not read for small groups.
+MEASURE = "measure"
+
+
+def small_groups(data: DataView, columns: Iterable[str]) -> list[str]:
+    """The ``columns`` whose levels hold fewer than ``MIN_ROWS_PER_LEVEL`` rows on average, a
+    measured value left out: a level of a group (a hometown, a faculty) may point to a person."""
+    out = []
+    for column in sorted(columns):
+        levels = data.distinct.get(column)
+        role = data.confirmed.get(column) or data.roles.get(column)
+        if role == MEASURE or not data.rows or not levels or levels < 2:
+            continue
+        if data.rows / levels < MIN_ROWS_PER_LEVEL:
+            out.append(column)
+    return out
 
 
 def answers(record: StudyRecord) -> dict[str, Decision]:
@@ -94,14 +112,11 @@ def warnings(record: StudyRecord, questions: list[Question], data: DataView | No
     attribute."""
     out = []
     used = sorted({c for q in questions for cols in q.targets.values() for c in cols})
-    if data is not None and data.rows:
-        for column in used:
-            levels = data.distinct.get(column)
-            if levels and levels > 1 and data.rows / levels < MIN_ROWS_PER_LEVEL:
-                out.append(
-                    f"{column}: {levels} levels for {data.rows} rows; a level may point to one "
-                    "person"
-                )
+    if data is not None:
+        for column in small_groups(data, used):
+            levels = data.distinct[column]
+            out.append(f"{column}: {levels} levels for {data.rows} rows; a level may point to one "
+                       "person")  # fmt: skip
     marked = data.attributes if data is not None else frozenset()
     for q in questions:
         if q.family == "effect" and marked & set(q.targets.get("exposure", [])):
@@ -119,14 +134,7 @@ def identify_seen(data: DataView | None) -> dict[str, Any]:
         return {"identifiers": [], "small_groups": [], "text": ""}
     words = [c for c in sorted(data.columns) if any(w in c.lower().split("_") or c.lower() == w
                                                     for w in IDENTIFIERS)]  # fmt: skip
-    small = [
-        c
-        for c in sorted(data.columns)
-        if data.rows
-        and (levels := data.distinct.get(c))
-        and levels > 1
-        and data.rows / levels < MIN_ROWS_PER_LEVEL
-    ]
+    small = small_groups(data, data.columns)
     parts = [
         f"columns that may name a person: {', '.join(words)}"
         if words

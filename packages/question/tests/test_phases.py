@@ -339,3 +339,14 @@ def test_code_proposes_what_it_sees_about_identifying_a_person():
     seen = ethics.identify_seen(data)
     assert seen["identifiers"] == ["ho_ten"] and seen["small_groups"] == ["khoa"]
     assert ethics.identify_seen(None)["text"] == ""
+
+
+def test_a_measured_value_is_not_read_as_a_small_group():
+    # a radius holds nearly one value a row, yet it names nobody; a hometown with few rows may
+    data = data_view.DataView(
+        version="v1", columns=frozenset({"radius", "que_quan"}), rows=569,
+        roles={"radius": "measure"}, confirmed={"que_quan": "stratum"}, domain=None,
+        certainty=None, domain_by_person=False, distinct={"radius": 456, "que_quan": 300},
+    )  # fmt: skip
+    assert ethics.small_groups(data, data.columns) == ["que_quan"]
+    assert ethics.identify_seen(data)["small_groups"] == ["que_quan"]
