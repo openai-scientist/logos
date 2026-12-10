@@ -3,6 +3,8 @@ import json
 import zipfile
 from uuid import UUID, uuid4
 
+import pandas as pd
+import pyreadstat
 import pytest
 from sqlalchemy import select
 
@@ -21,6 +23,19 @@ def test_relation_column_preserves_leading_zeroes(tmp_path):
     path = tmp_path / "keys.csv"
     path.write_text(" id \n001\n002\n003\n", encoding="utf-8")
     assert _column(path, "id", 3).tolist() == ["001", "002", "003"]
+
+
+@pytest.mark.parametrize("extension", ["xlsx", "sav", "dta"])
+def test_relation_column_reads_supported_formats(tmp_path, extension):
+    path = tmp_path / f"keys.{extension}"
+    frame = pd.DataFrame({"id": [1, 2, 3], "other": [4, 5, 6]})
+    if extension == "xlsx":
+        frame.to_excel(path, index=False)
+    elif extension == "sav":
+        pyreadstat.write_sav(frame, str(path))
+    else:
+        pyreadstat.write_dta(frame, str(path))
+    assert _column(path, "id", 2).tolist() == [1, 2]
 
 
 @pytest.mark.asyncio
