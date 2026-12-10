@@ -21,8 +21,12 @@ it is kept, and the unknown goes into the multiverse (`data_multiverse`) and the
 - Spellings of one category ("Male", "male ", "M"): one `map_values` step with the mapping
   written out, `{"mapping": {"Male": "male", "M": "male"}}`. `normalize_text` with
   `{"case": "lower"}` when every level of the column is only case and spaces apart.
-- A number stored as text, a date as a string: `cast`; cells that do not convert stay in the
-  exception log, they are not made empty silently.
+- A number stored as text: `cast`; cells that do not convert stay in the exception log, they are
+  not made empty silently.
+- Dates written several ways: one `parse_date` step with every format the column uses,
+  `{"formats": ["%Y-%m-%d", "%d/%m/%Y"]}`; each cell becomes one day, `YYYY-MM-DD`. A cell two
+  formats read as different days refuses the step: declare only the order the document or the
+  other cells settle. Never a code step for dates.
 - Mixed units in one column: `convert_units` with the factor and the evidence for which rows
   are in which unit.
 - Exact duplicate rows: `drop_duplicates` only when the documents or the unit say one row is

@@ -229,6 +229,49 @@ def _convert_units(
     return out
 
 
+def _dates_of(text: str, formats: Sequence[str]) -> set[str]:
+    """The days ``text`` reads as under each format, written ``YYYY-MM-DD``: none, one, or more
+    when the formats disagree (03/04 as the 3rd of April and as the 4th of March)."""
+    from datetime import datetime
+
+    days = set()
+    for form in formats:
+        try:
+            days.add(datetime.strptime(text, form).strftime("%Y-%m-%d"))
+        except ValueError:
+            continue
+    return days
+
+
+def _parse_date(frame: pd.DataFrame, columns: list[str], params: Mapping[str, Any]) -> pd.DataFrame:
+    """Each cell read under the declared ``formats`` (``strptime`` codes, the whole text must
+    match) and written as one day, ``YYYY-MM-DD``. A cell no format reads, or that two formats read
+    as different days, refuses the step, with the counts and never a cell: make it missing first,
+    or declare fewer formats when the document settles the order of day and month."""
+    formats = [str(f) for f in params["formats"]]
+    out = frame.copy()
+    for name in columns:
+        values: list[Any] = []
+        unread = ambiguous = 0
+        for cell in frame[name].tolist():
+            text = cell_key(cell)
+            if text is None:
+                values.append(None)
+                continue
+            days = _dates_of(text, formats)
+            unread += not days
+            ambiguous += len(days) > 1
+            values.append(next(iter(days)) if len(days) == 1 else None)
+        if unread or ambiguous:
+            raise StepRefused(
+                "date_not_read",
+                f"{name}: {unread} cells no format reads, {ambiguous} read as more than one day "
+                f"under {formats}",
+            )
+        out[name] = pd.Series(values, index=frame.index, dtype="string")
+    return out
+
+
 def _clip(frame: pd.DataFrame, columns: list[str], params: Mapping[str, Any]) -> pd.DataFrame:
     """Numbers held between the fixed ``lower`` and ``upper`` bounds (either may be absent)."""
     out = frame.copy()
@@ -293,6 +336,7 @@ CATALOGUE: dict[str, Kind] = {
     "cast": Kind(_cast, "format", ("to",), on_outcome=True),
     "normalize_text": Kind(_normalize_text, "format", (), ("case",), on_outcome=True),
     "convert_units": Kind(_convert_units, "value", ("factor",)),
+    "parse_date": Kind(_parse_date, "format", ("formats",)),
     "clip": Kind(_clip, "value", (), ("lower", "upper")),
     "drop_duplicates": Kind(_drop_duplicates, "rows", ()),
     # text with a structure read into new columns beside it (``structured_text``)
@@ -358,6 +402,16 @@ def spec(
                     f"'{str(key).strip()}' is mapped twice: edge spaces do not tell keys apart",
                 )
         params["mapping"] = mapping
+    if kind == "parse_date":
+        formats = params["formats"]
+        if (
+            not isinstance(formats, list)
+            or not formats
+            or not all(isinstance(f, str) and "%" in f for f in formats)
+        ):
+            raise StepRefused(
+                "bad_formats", "parse_date takes a list of strptime formats, such as ['%d/%m/%Y']"
+            )
     if kind == "structure_text":
         if len(columns) != 1 or not isinstance(params["spec"], dict):
             raise StepRefused("bad_structure", "structure_text takes one column and a spec")

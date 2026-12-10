@@ -142,3 +142,20 @@ def test_a_mean_fill_learns_from_the_data_even_when_the_test_sample_misses_its_g
     assert fill.state == "in_fold" and fill.locality["label"] == "learns from the data"
     (constraint,) = [c for c in record.items(Constraint) if c.kind == "learn_in_fold"]
     assert constraint.columns == ["x"] and fill.id in constraint.based_on
+
+
+def test_dates_written_several_ways_become_one_day_and_an_ambiguous_cell_refuses_the_step():
+    from logos_dataset.steps import StepRefused, spec
+
+    frame = pd.DataFrame({"joined": ["2024-06-21", "21/06/2024", None], "y": [1, 0, 1]})
+    step = {"kind": "parse_date", "columns": ["joined"],
+            "params": {"formats": ["%Y-%m-%d", "%d/%m/%Y"]}}  # fmt: skip
+    out = apply_step(frame, step, "y")
+    assert out["joined"].tolist()[:2] == ["2024-06-21", "2024-06-21"]
+    assert out["joined"].isna().tolist()[2] and out["y"].tolist() == [1, 0, 1]
+    both = {**step, "params": {"formats": ["%d/%m/%Y", "%m/%d/%Y"]}}
+    with pytest.raises(StepRefused, match="1 read as more than one day") as refused:
+        apply_step(pd.DataFrame({"joined": ["03/04/2024"], "y": [1]}), both, "y")
+    assert "03/04" not in str(refused.value)  # counts, never a cell
+    with pytest.raises(StepRefused, match="strptime"):
+        spec("parse_date", ["joined"], {"formats": ["dd/mm/yyyy"]}, ["joined", "y"], "y")

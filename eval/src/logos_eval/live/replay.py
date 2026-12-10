@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import io
 from collections.abc import Mapping
+from datetime import datetime
 from typing import Any
 
 import numpy as np
@@ -73,6 +74,22 @@ def _numbers(series: pd.Series) -> pd.Series:
     return pd.to_numeric(series.astype("string").str.strip(), errors="coerce").astype("float64")
 
 
+def _day(text: str | None, formats: list[str]) -> str | None:
+    """The one day ``text`` reads as under the formats, ``YYYY-MM-DD``; a text read as no day or
+    as two cannot be replayed (the platform refuses such a step)."""
+    if text is None:
+        return None
+    days = set()
+    for form in formats:
+        try:
+            days.add(datetime.strptime(text, form).strftime("%Y-%m-%d"))
+        except ValueError:
+            continue
+    if len(days) != 1:
+        raise Unreplayable(f"a parse_date step reads a cell as {len(days)} days")
+    return days.pop()
+
+
 def _step(frame: pd.DataFrame, kind: str, columns: list[str], params: Mapping[str, Any]):
     out = frame.copy()
     if kind == "drop_duplicates":
@@ -103,6 +120,9 @@ def _step(frame: pd.DataFrame, kind: str, columns: list[str], params: Mapping[st
             out[name] = _numbers(cells) * float(params["factor"])
         elif kind == "clip":
             out[name] = _numbers(cells).clip(lower=params.get("lower"), upper=params.get("upper"))
+        elif kind == "parse_date":
+            days = [_day(key(c), params["formats"]) for c in cells]
+            out[name] = pd.Series(days, index=cells.index, dtype="string")
         elif kind == "structure_text":
             continue  # the column stays as it is; what is read goes to new columns, not scored
         elif kind == "fill_mean":

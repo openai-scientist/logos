@@ -155,8 +155,9 @@ def data_toolkit(context) -> list[ToolSpec]:
         (empties the code and writes its flag itself; reason not_applicable, no_answer,
         not_measured, invalid or unknown), map_values {"mapping":{"Male":"male"}}, normalize_text
         {"case":"lower"}, cast {"to":"int"}, convert_units {"factor":0.45}, clip {"lower":0},
-        drop_duplicates {}. The answer holds the step's id and what it changes on the exploration
-        rows; a step that changes nothing is refused."""
+        parse_date {"formats":["%Y-%m-%d","%d/%m/%Y"]} (dates written several ways, as one day
+        YYYY-MM-DD), drop_duplicates {}. The answer holds the step's id and what it changes on the
+        exploration rows; a step that changes nothing is refused."""
         try:
             params = json.loads(params_json or "{}")
         except json.JSONDecodeError as error:

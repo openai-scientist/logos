@@ -680,3 +680,27 @@ def test_a_provider_down_shows_its_reason_and_the_turn_is_continued_not_raised(t
     said = [line.split(" | ")[3] for line in lines]
     assert "lượt dừng: provider_unavailable (mã 503, 6 lần thử, 600s)" in said
     assert server.turns >= 2  # "continue" was sent
+
+
+def test_the_output_the_model_was_allowed_to_see_is_not_searched_for_rows_but_the_rest_is():
+    from logos_eval.live.platform import _unshown
+
+    run = {"id": "run-1", "output_status": "shown", "output": {"text": SECRET}, "command": "x"}
+    core = json.dumps({"object": {"output": {"text": SECRET}, "command": "x"}})
+    record = {"kind": "object.committed", "payload": {"data": run, "core": core}}
+    assert SECRET not in json.dumps(_unshown(record))
+    held = {**run, "output_status": "withheld"}
+    assert SECRET in json.dumps(_unshown({"payload": {"data": held}}))
+    elsewhere = {"payload": {"data": {"id": "step-1", "output_status": "shown", "why": SECRET}}}
+    assert SECRET in json.dumps(_unshown(elsewhere))
+
+
+def test_the_replay_reads_dates_as_the_platform_does_and_refuses_an_ambiguous_one():
+    frame = pd.DataFrame({"joined": ["2024-06-21", "21/06/2024", None]})
+    step = {"kind": "parse_date", "columns": ["joined"],
+            "params": {"formats": ["%Y-%m-%d", "%d/%m/%Y"]}}  # fmt: skip
+    out = replay.recipe(frame, [step], None)
+    assert out["joined"].tolist()[:2] == ["2024-06-21", "2024-06-21"]
+    with pytest.raises(replay.Unreplayable):
+        both = {**step, "params": {"formats": ["%d/%m/%Y", "%m/%d/%Y"]}}
+        replay.recipe(pd.DataFrame({"joined": ["03/04/2024"]}), [both], None)

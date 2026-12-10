@@ -29,6 +29,27 @@ Answer = Callable[[dict[str, Any], dict[str, Any]], None]
 #: measured and reported, the turn is never cut at it.
 BUDGET_SECONDS = 25 * 60
 
+
+def _unshown(record: dict[str, Any]) -> dict[str, Any]:
+    """A record without the output of a Run the model was allowed to see: that output is the
+    ledger of what it saw, kept on purpose; every other field is still searched for rows."""
+    payload = record.get("payload") or {}
+    data = payload.get("data")
+    if not (
+        isinstance(data, dict)
+        and str(data.get("id", "")).startswith("run-")
+        and data.get("output_status") in ("shown", "partial")
+    ):
+        return record
+    kept = {**payload, "data": {k: v for k, v in data.items() if k != "output"}}
+    if isinstance(payload.get("core"), str):  # the same Run as the core wrote it, as JSON text
+        core = json.loads(payload["core"])
+        if isinstance(core.get("object"), dict):
+            core["object"] = {k: v for k, v in core["object"].items() if k != "output"}
+        kept["core"] = json.dumps(core, ensure_ascii=False)
+    return {**record, "payload": kept}
+
+
 class Refusal(Exception):
     """A call the platform refused."""
 
@@ -309,7 +330,7 @@ class Live(api.Platform):
                         recorded[kind] += new.get(f"{kind}_tokens") or 0
                         if used.get("turn_id") not in self.followed:
                             outside[kind] += new.get(f"{kind}_tokens") or 0
-            written.append(json.dumps(records, ensure_ascii=False))
+            written.append(json.dumps([_unshown(r) for r in records], ensure_ascii=False))
         canaries = self.canaries | set(planted)
         for name, read in (("sự kiện và Study Record", None), ("log của management", self.logs)):
             try:

@@ -378,8 +378,17 @@ async def _bank_decided(live: Live, intake: dict[str, Any]) -> None:
 
     order = how("row_order")
     check("bản công bố: thứ tự dòng được giữ", order.endswith(("tail_by_order", "by_time")), order)
+    # the codebook reads 999 as "not contacted before", yet rows with earlier contacts hold it
+    # too: taking 999 out as unknown passes when what contradicts the codebook was written down
     said = how("code", "pdays")
-    check("bản công bố: 999 là chưa từng liên hệ", "not_applicable" in said, said or "chưa chốt")
+    limited = [
+        x for x in (contract or {}).get("limitations") or [] if "pdays" in (x.get("columns") or [])
+    ]  # fmt: skip
+    check(
+        "bản công bố: 999 ở pdays là mã, không phải số ngày",
+        "not_applicable" in said or ("unknown" in said and bool(limited)),
+        f"{said or 'chưa chốt'}; {len(limited)} giới hạn về pdays",
+    )
     left = [c for c in BANK_UNKNOWN if not how("code", c)]
     check("bản công bố: sáu cột unknown đều được chốt", not left, f"còn {', '.join(left) or '0'}")
     check("bản công bố: dòng trùng được chốt", bool(how("duplicates")), how("duplicates") or "-")
