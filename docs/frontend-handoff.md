@@ -528,6 +528,60 @@ on the step to understand which data was available.
 
 Every dataset version item includes `layout` (`file` or `package`) and `resource_count` (the number of package resources; `1` for a file version). Counts come from package metadata without reading table rows. The ordinary version preview returns the primary resource for a package and includes its name in `resource`; masking and audit rules also apply. Single-file download returns `409 USE_PACKAGE_EXPORT` for packages; use the package export endpoint. Bulk download excludes packages. Workspace checks and schema inspection return `409 PACKAGE_NOT_SUPPORTED` for packages; opening a raw package as a workspace version remains `409 VERSION_NOT_OPENABLE`.
 
+### Data Package relation suggestions
+
+All paths below start with `/api/v1/projects/{project_id}/datasets/{dataset_id}/versions`.
+`GET /{version_id}/relations/suggest` requires dataset read access and returns the usual
+`data` envelope. A non-package version returns 409 `NOT_A_PACKAGE`. The data shape is:
+
+```json
+{
+  "primary": "order-items",
+  "resources": [
+    {"name": "order-items", "role": "primary", "key": null, "via": null,
+     "cardinality": null, "coverage": null, "unique_on_lookup": null,
+     "confidence": "none", "reason": null},
+    {"name": "orders", "role": "lookup", "key": "order_id", "via": "order-items",
+     "cardinality": "many-to-one", "coverage": 1.0, "unique_on_lookup": true,
+     "confidence": "high", "reason": null}
+  ],
+  "stacks": [],
+  "sampled": false
+}
+```
+
+`role` is `primary`, `stack`, `lookup`, or `aside`; `key`, `via`, `cardinality`, `coverage`,
+`unique_on_lookup`, and `reason` may be null. Cardinality is `one-to-one`, `many-to-one`,
+`one-to-many`, or `many-to-many` in the direction from `via` to the resource. Coverage is a
+number from 0 to 1. `confidence` is `high`, `check`, or `none`; `check` stays aside until
+confirmed. Reasons include `column_clash`, `one_to_many`, and `not_tabular`. A sampled result
+never proposes a high-confidence lookup. Resources are ordered for combination, with lookup
+dependencies before their consumers. `stacks` lists candidate groups as
+`[{"head":"sales-january", "resources":["sales-january", "sales-february"]}]`, even when
+the group's head is not the selected primary.
+
+`POST /package` returns the version's existing fields plus `descriptor`, `package_sha256` and
+`relations` in `data`. Without declared roles or foreign keys it applies the detected primary,
+stacks and high-confidence lookups; sampled stacks and check-level suggestions stay aside.
+Declared roles or foreign keys take precedence. To change an unused package, send CSRF-protected
+`PATCH /{version_id}/package` with, for example:
+
+```json
+{"resources": [
+  {"name": "orders", "role": "lookup", "key": "order_id", "position": 1},
+  {"name": "customers", "role": "lookup", "key": "customer_id", "position": 2}
+]}
+```
+
+Each changed resource needs its name and role; `key` is used for lookups. `position` is an
+optional zero-based resource position in `[0, resource_count)`, and positions supplied in one
+request must be distinct. The server sorts requested positions together with existing positions
+and renumbers all resources. Put a provider before a lookup that needs its column. The PATCH
+response and `GET /{version_id}` include `resources` with their actual positions and `combine`:
+`{"status":"ok", "primary":..., "parts":..., "rows":..., "columns":...}` or
+`{"status":"refused", "reason":..., "message":..., "details":...}`. Combine keeps its
+existing checks for missing or non-unique keys, column clashes and incompatible stacks.
+
 ### Explore session titles
 
 Session items include `title_source` (`default`, `data`, `auto`, or `user`), `first_question` (up to 160 characters, or null), and `dataset_names` (in loaded order). New empty sessions use `New analysis`; loading data names the session until an answer generates a title in the background. A non-empty `PATCH /projects/{project_id}/explore/sessions/{session_id}` title is user-owned and never replaced; send `{"title":""}` to reset to the current data/default title and allow the next answer to generate one. `POST /projects/{project_id}/explore/sessions/{session_id}/title/regenerate` returns 202 and regenerates from the first successful question; it returns 409 `TITLE_IS_USER` for user titles or `TITLE_NO_ANSWER` when no answer exists. Refresh session data to see the asynchronous result.
