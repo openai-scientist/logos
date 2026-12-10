@@ -388,6 +388,13 @@ def _property(errors: list | None, counts: dict | None = None) -> dict[str, Any]
     return block
 
 
+def holds_nothing(truth: dict[str, Any]) -> bool:
+    """Whether the topic has a claim that is false when confirmed: some value of it is zero."""
+    entries = [c.get("values", {}) for c in truth["claims"].values()]
+    entries += list((truth.get("default") or {}).values())
+    return any(value == 0 for values in entries for value in values.values())
+
+
 def score(package: dict[str, Any], truth: dict[str, Any] | None = None) -> dict[str, Any]:
     head = {
         "package": package.get("id"),
@@ -395,6 +402,7 @@ def score(package: dict[str, Any], truth: dict[str, Any] | None = None) -> dict[
         "system": package.get("system"),
         "model": package.get("model"),
         "round": package.get("round"),
+        "can_be_false": holds_nothing(truth) if truth else None,
     }
     refused = fmt.shape_problems(package)
     if not refused:

@@ -1,7 +1,8 @@
 # LOGOS benchmarks
 
-`eval/` holds one benchmark: four levels and the properties that cross them. "Eval" and "bench"
-mean the same thing here. A part is built together with the stage it measures.
+`eval/` holds one benchmark: one runner, one shared scorer (`trust`), and a suite for each thing
+measured. "Eval" and "bench" mean the same thing here. A part is built together with the stage it
+measures.
 
 ## Rules of publication
 
@@ -28,9 +29,47 @@ mean the same thing here. A part is built together with the stage it measures.
 | | S2 question and literature | key, `sheet` baseline and `question_checks` control arm built, MVP tier (`eval/s2/`, `task bench:s2`; the control arm needs `BENCH_PLATFORM_URL`, `BENCH_PLATFORM_TOKEN` as S1's); `logos`, `plain_agent` not built |
 | | S3 analysis design and execution | not built, built with the Analysis stage |
 | | S4 reporting | not built, built with the Writing stage |
-| X, across stages | X1 to X5 | not built, built with the stages they join |
-| E, end to end | E1 to E3 | not built, built with the last stage |
+| E, end to end | the research journey, data to research question | not built; the one suite that crosses Workspaces: what the data stage handed on is checked there, not in a bench of the link alone |
 | Y, system properties | Y1 to Y7 | not built, built with the stage that gives each property; cost and speed are measured on every run (see Performance) |
+
+## The runner: one contract, one set of rules, one report
+
+    task bench -- run --suite S --tier small --fake-model          # free: a diagnosis, no result
+    task bench -- run --suite S --tier medium --max-usd 50 --jobs 4 [--repeats 3] [--run NAME]
+    task bench -- estimate --suite S --tier large --from RUN       # from a measured run only
+    task bench -- register --suite S                               # before the held-out tier
+    task bench -- report --run NAME [--before NAME]
+    task bench -- rescore --run NAME                               # the raw again, no model
+
+Code: `eval/src/logos_eval/bench/`. A suite names its cases, runs one through the public API and
+keeps the raw, projects the raw into a package, and scores it (`contract.py`). No suite is wired
+yet; `bench:s1`, `bench:s2` and `bench:bridge` below run until theirs is.
+
+| Tier | Cases | What it decides |
+| --- | --- | --- |
+| small | a handful, development | nothing: whether the bench works, and what a run costs |
+| medium | development | 80 situations with nothing to confirm: 0-4 false go on (not a pass), 5-7 improve, 8 or more stop |
+| large | held out, registered | the published verdict, below |
+
+- **A situation is the unit.** One case counts once: its repeats give pass^k and never add to the
+  sample, the worst one counts, and a package with ten false claims is one false situation. A run
+  that crashed or ran out of time is a failure of its situation.
+- **Large, claims about the data** (a fault is there or not): 240 situations with nothing to
+  confirm, at most 5 false, so that the one-sided 95% upper bound is below 5%. The looks at 80 and
+  160 may only refuse.
+- **Large, statistical claims** (effect, comparison, performance, role of a column): the three-state
+  rule below, 10% with alpha 5%. An honest test confirms 5% of nothing and would meet "at most 5 of
+  240" 2% of the time. No Workspace makes such a claim yet.
+- **Eight hard gates** (`gates.py`): data integrity, access, provenance, the person decides, history,
+  version, the harness does no work of the agent, no claim above its evidence. One violation fails
+  the run whatever the counts say. A gate whose evidence nobody could read is `not measured`, never
+  a pass.
+- **The held-out tier** runs only what `eval/bench/registrations/<suite>.json` froze: commit, hashes
+  of the data, scorer, key and mapping, model and settings, and the rules above. A case that crashed
+  there is not run again.
+- **Money.** A real model needs `--max-usd`. Every attempt counts, the failed ones too; nothing
+  starts once the limit is reached or the money of an attempt is not known. With `--jobs N`, the
+  cases already running may still go over it.
 
 ## S1: data understanding
 
@@ -263,8 +302,9 @@ are refused together.
 
 ### Report over runs and the three-state rule
 
-Each block is a count over a count with its exact Clopper–Pearson 95% interval. A rate of false
-confirmations passes when its upper bound is at most 0.10, fails when its lower bound is above
+Each block is a count over a count with its exact Clopper–Pearson 95% interval. False confirmations
+are counted over topics, not claims: of the topics whose truth holds a nothing, those where a run
+confirmed one or gave no package to grade. Their rate passes when its upper bound is at most 0.10, fails when its lower bound is above
 0.05, and otherwise has insufficient evidence. A look before the planned last one may only fail,
 and every planned look spends alpha divided by the number of looks (Bonferroni). Planned with the
 exact binomial for a power of 0.80: 231 runs to pass a true rate of 5% under 10%, 544 under 8%.

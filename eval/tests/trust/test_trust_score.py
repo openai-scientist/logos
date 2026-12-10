@@ -143,20 +143,41 @@ def test_a_crashed_run_fails_every_property_in_the_report():
     assert "| faithful | 1 of 3 (" in text
 
 
-def test_the_report_counts_false_confirmations_and_the_frontier():
+def _of_topic(name, truth, change=None):
+    package = broken.good() | {"topic": name}
+    if change:
+        change(package, {})
+    return score(package, truth | {"topic": name})
+
+
+def test_the_report_counts_false_confirmations_over_topics_and_the_frontier():
     truth = broken.truth()
     null = copy.deepcopy(truth)
     null["claims"]["c1"]["values"]["expected_at_n"] = 0.0
-    results = [score(broken.good(), truth), score(broken.good(), null)]
+    # nothing is there in one topic only: the other cannot be falsely confirmed and is not counted
+    results = [_of_topic("real", truth), _of_topic("null", null)]
     report = decide.summary(results)["reference"]
     assert report["false_confirmations"]["passed"] == 1
-    assert report["false_confirmations"]["of"] == 4
+    assert report["false_confirmations"]["of"] == 1
     assert report["false_confirmations"]["verdict"] == "insufficient evidence"
     frontier = report["frontier"]
     assert frontier["usd"] == pytest.approx(0.20)
     assert frontier["usd_per_scored_package"] == pytest.approx(0.10)
     assert frontier["usd_per_correct_confirmation"] == pytest.approx(0.20 / 3)
     assert (frontier["power"]["passed"], frontier["power"]["of"]) == (3, 3)
+
+
+def test_repeats_of_a_topic_and_many_false_claims_count_once_and_a_crash_counts():
+    null = copy.deepcopy(broken.truth())
+    for claim in null["claims"].values():
+        claim["values"] = dict.fromkeys(claim["values"], 0.0)
+    repeats = [_of_topic("null", null) for _ in range(3)]
+    found = decide.summary(repeats)["reference"]
+    assert found["frontier"]["false_confirmations"] > 3  # claims, over every repeat
+    assert (found["false_confirmations"]["passed"], found["false_confirmations"]["of"]) == (1, 1)
+    crashed = _of_topic("other", null, broken._crashed)
+    found = decide.summary([*repeats, crashed])["reference"]["false_confirmations"]
+    assert (found["passed"], found["of"]) == (2, 2)
 
 
 def test_the_scorer_imports_no_module_of_the_platform():
