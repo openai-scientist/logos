@@ -12,8 +12,10 @@ missing. Show that message as it is.
 
 ## The idea in one screen
 
-- **Left: the nine phases**, in order, each with a state and an exit checklist. The researcher
-  always sees why the stage cannot go on yet.
+- **Left: the phases** (`GET .../phases`): context, question, literature, synthesis,
+  hypothesis, critique, done in order. Each shows its state, its
+  outputs and an exit checklist with the minimum marked. The next phase opens once the minimum
+  of the current one holds (`ready`); the researcher always sees what is missing.
 - **Middle: the conversation** with the agent (the workspace session). Its questions to the
   researcher arrive as cards with options.
 - **Right: what the record holds now**: purpose, candidate questions, studies, gaps, causal
@@ -30,41 +32,33 @@ Three principles to keep visible:
 3. **Everything has an origin.** Each item says who made it (`by`, `proposed_by`, `chosen_by`)
    and which version it is. Show "AI đề xuất" (AI proposed) and "bạn chọn" (you chose) apart.
 
-## Reading the state: `GET /progress`
+## Reading the state
 
-One call refreshes the whole screen. Call it after every turn and every write.
+Two calls refresh the screen; make both after every turn and every write.
+
+**The phases: `GET /api/v1/projects/{p}/workspaces/{w}/phases`.** The platform serves them, the
+same way for every kind of Workspace (the data Workspace uses the same route and shape). The
+response names everything to draw, so the frontend hard-codes no phase:
 
 | Field | Use |
 |---|---|
-| `phases[]` | `phase` (0–8), `key`, `name` (Vietnamese label), `goal`, `state` (`not_started`, `in_progress`, `done`), `current`, `exit[]` (`key`, `text`, `met`, `hint`), plus counts per phase (below). |
-| `current` | Key of the current phase. |
-| `summaries[]` | What each finished phase concluded. |
-| `limitations[]` | Limitations carried so far, as text lines. These end up in the handoff. |
-| `questions[]` | Every candidate question, latest version (new: lets the UI list and choose them). |
-| `hypotheses[]` | Every hypothesis, latest version (new). |
-| `data` | What the data stage settled: `version`, `domain`, `domain_known`, `roles`, `readiness`. |
+| `phases[]` | `phase` (index), `key`, `name`, `value` (why the phase matters), `roles` (`code`, `agent`, `researcher`: who does what), `outputs[]` (`key`, `name`, `what`, `made`, `derived`), `state` (`not_started`, `in_progress`, `done`, `not_applicable`; a phase after the current one is always `not_started`, a phase moved past is `done`), `decision` (`complete`, `open`, `blocked`, `not_applicable`), `ready` (its minimum holds: the move to the next phase is allowed), `tools` (the agent tools that write its outputs), `why_not`, `current`, `exit[]`, `work[]`, plus the phase's counts. |
+| `exit[]` | `key`, `output`, `text` (the rule), `state` (`pass`, `fail`, `unknown`, `na`), `met`, `why`, `evidence`, `hint`, `integrity`, `minimum` (the phase cannot be left forward without it). Show `hint` under each unmet condition and mark the minimum; `unknown` is "cannot tell yet": render it as its own state, never as a fail or a pass. |
+| `work[]` | The work left in the phase, worked out by code: `text`, `tool`, `ids`. |
+| `current` | The key of the current phase. |
+| `summaries[]` | What each move left: `phase`, `text`, `open`, `carried`, `by`. |
+| `limitations[]` | The conditions past the minimum still carried from the last move forward out of each phase; they reach the handoff. A condition met after going back is no longer carried. |
 
-`exit[].hint` is one or two plain-English sentences saying what the researcher does next to meet the condition. Show it under every unmet condition; `text` is the rule itself and can sit behind a "details" toggle.
+A phase that does not apply (a study whose questions hold no hypothesis) has state
+`not_applicable` and says why in `why_not`.
 
-`exit[].met` is `true`, `false` or `null`. `null` means "cannot tell yet". Render it as a third
-state, not as false.
+**The stage's own state: `GET .../question/progress`.** `questions[]`, `hypotheses[]` (latest
+versions) and `data` (what the data stage settled: `version`, `domain`, `domain_known`,
+`roles`, `readiness`).
 
-### The nine phases and what to draw in each
-
-| # | key | Label | Exit checks | Draw |
-|---|---|---|---|---|
-| 0 | `frame` | Mục tiêu, domain & đạo đức | `goal`, `domain`, `sensitive`, `ethics` | Purpose card (use, users, "if A → …", "if B → …"). A banner when `warnings` holds the same-action warning: both answers lead to the same action, so the question carries no information. The five-item ethics checklist when the study is sensitive. |
-| 1 | `question` | Loại câu hỏi & đóng khung | `candidates`, `framed` | Up to **5** candidate cards: text, kind, family, unit, population, columns by role, **ceiling** and `ceiling_reasons` ("why not higher"). |
-| 2 | `literature` | Tài liệu | `protocol`, `screened`, `quotes`, `appraised` | Inclusion and exclusion criteria (written before screening). A PRISMA flow from `prisma` (searches → identified → duplicates → screened → excluded by reason → included). Study cards with a checked quote, and an appraisal (design, risk of bias, fit) waiting for a person's confirmation (`unappraised`). |
-| 3 | `gaps` | Gaps | `named`, `confirmed` | Gaps, each linked to the cards it cites. The researcher picks the one worth the study. |
-| 4 | `theory` | Khung lý thuyết & chuỗi lập luận | `chosen` | The chosen theory and its mechanism. |
-| 5 | `threats` | Đe dọa & đối thủ | `named`, `sketched`, `reviewed` | Threats and rival explanations per question. For effect questions, the **causal graph** (DAG): nodes are columns or concepts. A dashed arrow has no source yet (`unsourced`); a solid arrow links to a study card. |
-| 6 | `hypotheses` | Giả thuyết | `standing` | Each hypothesis: statement, **refuted if …**, reasoning chain, prediction, SESOI, rival prediction. |
-| 7 | `check` | Khả thi & phản biện | `feasible`, `critique` | The feasibility checklist per question (items `met` true, false or null, with reasons; including `order` and `outcome_checks` from the data stage's issues). The independent critique by a second model. |
-| 8 | `handoff` | Người chọn & bàn giao | `chosen`, `handed` | The chosen question, a preview of the handoff, and the button. |
-
-The counts on each phase (for example `questions`, `unframed`, `prisma`, `unappraised`,
-`sketches`, `unsourced`, `data_issues`) suit badges such as "2 arrows without a source".
+**The evidence: `GET .../question/evidence`.** Every claim of the Workspace with what it rests
+on: `entries[]` (`id`, `type`, `verification`, …), `counts` and `limitations` (including those
+inherited from the pinned data handoff). Filters: `type`, `verification`, `stale`.
 
 ## The research canvas: `GET /canvas`
 
@@ -121,13 +115,15 @@ means time, when the data stage found drift or change points.
 | Name threats and rivals | `POST /questions/{id}/threats` | `threats[]`, `rivals[]` |
 | Draw or redraw the DAG | `POST /questions/{id}/sketch` | `edges[]` of `{cause, effect, source}` (acyclic, at most 60) |
 | Write the literature protocol | `POST /protocol` | `include[]`, `exclude[]`, `queries[]`, `reason` |
-| Add a study read by hand | `POST /sources` | `title`, `doi`, `text`, `quote`, `included`, `criterion` |
+| Add a study read by hand | `POST /sources` | `title`, `doi`, `text`, `quote`, `included`, `criterion`, `reason`, `doc_type`, `stance` (`supports`, `against`, `mixed`, `neutral`) |
 | Paste a full text for a card | `POST /sources/{card}/text` | `text`, `quote` |
 | Appraise or confirm an appraisal | `POST /appraisals`, `POST /appraisals/{card}/confirm` | `card`, `design`, `risk_of_bias`, `applies`, `why` |
 | Write a hypothesis | `POST /hypotheses` | `question_id`, `form`, `statement`, `refuted_if`, `chain`, `prediction`, `sesoi`, `rival_prediction` |
 | Record a decision at a stop | `POST /decisions` | `stop`, `subject`, `choice`, `reason`, `known` |
 | Run the independent critique | `POST /critique` | none |
-| Move to a phase | `GET /phase/preview`, then `POST /phase` | `to`, `summary`, `reason` |
+| Move to a phase | `GET .../workspaces/{w}/phases/preview?to=`, then `POST .../workspaces/{w}/phases` (platform routes; `409 RECORD_MOVED` when the record changed since it was read: read again; `422 PHASE_REFUSED` with what is missing when the minimum is open or the move skips a phase) | `to` (the next phase, or an earlier one), `summary`, `reason` (needed to go back) |
+| Give the Research Intake | `POST /intake` | `problem`, `documents[]` (sha256), `papers[]` (DOI or title), `scope` |
+| Answer an objection of the critique | `POST /objections/{number}/answer` | `outcome` (`fixed`, `limitation`, `disagree`), `why` |
 | Stop the study with a reason | `POST /stop` | `why`, `needs[]` |
 | Hand over | `POST /handoff`; read with `GET /handoff` | none |
 
@@ -135,7 +131,7 @@ A sixth candidate from the agent is refused (cap of 5). A person can always add 
 
 ## The handoff document
 
-`GET /handoff` returns the document (schema `1.0.0`). It is the stage's output, so give it a
+`GET /handoff` returns the document (schema `1.0.0`; cards carry `doc_type` and `stance`, gaps `scope`, and the document `critique` with each objection's answer and `intake`). It is the stage's output, so give it a
 readable page:
 
 - `outcome`: `handed` (with `question`) or `stopped` (with `stopped`: why and what is needed).
@@ -164,7 +160,7 @@ Components worth reusing, with the field that feeds them:
 | "Why it should hold" | `rationale` | `hypotheses[].reasoning`, `chain` |
 | "Why it's new", gap chip "fills G1" | `novelty`, gap | the gap (phase 3) and its cited cards |
 | `CitedText` / `cite.tsx` | citations | source card ids (`sourcecard-…`) |
-| Independent review, remarks | review findings | the critique (phase 7) |
+| Independent review, remarks | review findings | the critique (phase 6) |
 | "Your choice" / "In the set" | kept set | `POST /questions/{id}/choose`, `chosen_by` |
 | Step rail on the right | run steps | `phases[]` with `exit[]` |
 | `map-scene.tsx` (layers and research canvas) | `map` content from the run stream | `GET /canvas`, same shape |
