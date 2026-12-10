@@ -546,6 +546,10 @@ async def _verified(
         )
     verify = next(p for p in read["phases"] if p["key"] == "verify")
     for c in verify["exit"]:
+        if c["key"] == "critique" and c["state"] == "na":  # no critique was possible
+            assessment.limitations.append(
+                {"code": "verify_critique", "text": f"{c['text']}: {c['why']}"}
+            )
         if c["met"] or not c["minimum"]:
             continue
         if c["key"] == "verified" and c["why"] == NOT_VERIFIED:

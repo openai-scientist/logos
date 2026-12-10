@@ -152,6 +152,8 @@ class Critics:
     #: the last critique of a Workspace that ended in an error, with its kind, until a new one
     #: starts: its state reads ``failed`` and a verification starts it again
     failed: dict[UUID, str] = field(default_factory=dict)
+    #: how many critiques of a Workspace failed one after another
+    failures: dict[UUID, int] = field(default_factory=dict)
 
     def running(self, workspace_id: UUID) -> bool:
         return workspace_id in self.tasks
@@ -198,9 +200,14 @@ class Critics:
         def done(t: asyncio.Task) -> None:
             self.tasks.pop(workspace_id, None)
             jobs.tasks.pop(key, None)
-            if not t.cancelled() and t.exception() is not None:
-                self.failed[workspace_id] = type(t.exception()).__name__
-                logger.warning("critique failed: %s", type(t.exception()).__name__)
+            if t.cancelled():
+                return
+            if t.exception() is None:
+                self.failures.pop(workspace_id, None)
+                return
+            self.failed[workspace_id] = type(t.exception()).__name__
+            self.failures[workspace_id] = self.failures.get(workspace_id, 0) + 1
+            logger.warning("critique failed: %s", type(t.exception()).__name__)
 
         task.add_done_callback(done)
         return True
@@ -278,7 +285,8 @@ async def state_of(app_state, workspace: Workspace) -> dict[str, Any] | None:
         return {"state": "running", "dataset_version": None, "limitations": []}
     if workspace.id in critics.failed:
         return {
-            "state": "failed",
+            # failed again after a new start: the study goes on, and its label says so
+            "state": "failed" if critics.failures.get(workspace.id, 1) < 2 else "unavailable",
             "dataset_version": None,
             "limitations": [f"the critique failed ({critics.failed[workspace.id]})"],
         }

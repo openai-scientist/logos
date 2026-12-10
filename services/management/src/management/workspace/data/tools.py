@@ -308,7 +308,8 @@ def data_toolkit(context) -> list[ToolSpec]:
         title="Reject step {step_id}",
     )
     async def data_reject_step(step_id: str, reason: str) -> Result:
-        """Reject a proposed step, with why."""
+        """Reject a proposed step, or withdraw an approved one (it can no longer be applied, or
+        it does not treat what it names), with why. A step that needs it is rejected first."""
         await run(lambda r: service.reject(r, step_id, reviewer, reason))
         return Result({"rejected": {"n": 1}})
 
@@ -551,7 +552,9 @@ def data_toolkit(context) -> list[ToolSpec]:
         its kind, each with the rows and cells it changes and the finding's columns after it. Each
         option is named "<finding id>:<option>". Put them to the researcher as the options of one
         question (ask_researcher), with your recommendation and why; then propose the chosen one
-        (data_propose_step with the step shown). A kind with only "keep" needs a step you write
+        (data_propose_step with the step shown; ``unknown`` as the reason of to_missing stands for
+        what the source says the code means: replace it, not_applicable for a thing that never
+        happened). A kind with only "keep" needs a step you write
         (data_propose_code_step) or stays as it is."""
         asked = list(dict.fromkeys(finding_ids))
         if not asked or len(asked) > OPTIONS_AT_ONCE:

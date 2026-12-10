@@ -910,9 +910,9 @@ def agent_toolkit(context) -> list[ToolSpec]:
     )
     async def data_settle_metric(metric: str, baseline: str, reason: str) -> Result:
         """Settle how a class outcome is to be scored by the stages after, and against which
-        baseline, from the shares of its classes (``outcome_profile``) and the researcher's
-        purpose; ``reason``: why this metric fits those shares and that purpose. It goes to the
-        handoff and on the label."""
+        baseline, from the shares of its classes (the work of the Explore phase says how rare the
+        rarest is) and the researcher's purpose; ``reason``: why this metric fits those shares
+        and that purpose. It goes to the handoff and on the label."""
         made = await run(lambda r: service.settle_metric(r, metric, baseline, reason, by))
         await note(
             "metric.settled", f"The agent settled the score: {metric}, against {baseline}; you "
@@ -1751,9 +1751,10 @@ def agent_toolkit(context) -> list[ToolSpec]:
     )
     async def data_wait_for_critique(seconds: int = 240) -> Result:
         """Wait for the independent critique the verification started (at most ``seconds``, up
-        to 600), then its state: done, running, failed, stale or not_independent. Call it when
-        the critique is all the Verify phase still needs; while it runs you may read and look.
-        A failed one starts again with ``data_verify``."""
+        to 600), then its state: done, running, failed, unavailable, stale or not_independent.
+        Call it when the critique is all the Verify phase still needs; while it runs you may
+        read and look. A failed one starts again with ``data_verify``; one that failed again is
+        ``unavailable``: go on, the label carries it."""
         from management.workspace.data import critic  # it imports this module
 
         task = critic.critics_of(context.app_state).tasks.get(context.workspace_id)

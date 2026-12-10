@@ -658,6 +658,7 @@ async def test_every_quality_limitation_goes_into_the_label_and_refuses_nothing(
             "no_holdout",
             "uncalibrated_exploration",
             "parent_withdrawn",
+            "verify_critique",  # no independent model is set here
         }
         for words in (
             "unknown findings",

@@ -571,7 +571,8 @@ async def read_critic_review(
     principal: Principal = Depends(require_active_principal),
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[dict[str, Any] | None]:
-    """The latest critique: its state (running, done, not_independent, stale, failed), the critic's
+    """The latest critique: its state (running, done, not_independent, stale, failed, or
+    unavailable once it failed again), the critic's
     own findings, each difference with how code judged it, and the limitations it puts on the
     label."""
     workspace = await _data_workspace(db, principal, project_id, workspace_id, write=False)

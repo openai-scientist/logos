@@ -39,9 +39,10 @@ from uuid import UUID, uuid4
 import pandas as pd
 from fastapi.concurrency import run_in_threadpool
 from logos_data.objects import DatasetVersion as CoreVersion
-from logos_data.objects import Finding, Limitation, Look, PurposeView, Seal, Stored
+from logos_data.objects import Finding, Limitation, Look, PurposeView, Seal, Step, Stored
 from logos_data.params import SUITE_VERSION
 from logos_data.product import ProductDraft, sha256
+from logos_data.reads import lineage
 from logos_dataset.cleaning import current, declared_outcomes
 from logos_dataset.coverage import (
     columns_in_use,
@@ -51,6 +52,7 @@ from logos_dataset.coverage import (
     unchecked,
     unknown_findings,
 )
+from logos_dataset.decisions import treating
 from logos_dataset.findings import CODE_KINDS, SKIPPED
 from logos_dataset.handoff import PHASE_EXIT, carried_conditions
 from logos_dataset.layers import environment
@@ -489,13 +491,15 @@ def _limitations(
         )
     # a code among a column's values (999, "unknown") that no approved step re-encodes stays in
     # the published table, whatever its class: an analysis reads it as a value of the measure
-    treated = {c for s in steps if s.get("state") == "approved" for c in s.get("columns", [])}
+    approved = [Step(**s) for s in steps if s.get("state") == "approved"]
+    every = [i for i in items if isinstance(i, Finding)]
     coded = [
         f
         for f in findings
         if f.kind in CODE_KINDS
         and f.status != "rejected"
-        and not set(f.columns[:1]) & treated
+        and f.columns
+        and treating(f, lineage(f, every), approved) is None
         and touches(f.columns, f.reads_outcome, in_use)
     ]
     if coded:

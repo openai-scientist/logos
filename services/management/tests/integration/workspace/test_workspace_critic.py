@@ -414,6 +414,25 @@ async def test_the_verification_waits_for_the_critic_review_and_a_new_revision_m
         assert (await client.get(f"{base}/critique")).json()["data"]["state"] == "stale"
 
 
+async def test_a_critique_that_fails_again_holds_the_study_no_more(harness: Harness, monkeypatch):
+    async def down(*args, **kwargs):
+        raise ConnectionError("no model")
+
+    monkeypatch.setattr(critic_module, "critique", down)
+    async with harness.client() as client:
+        s, ws, base = await _open_lifecycle(harness, client)
+        seen = []
+        for _ in range(2):
+            await _job(harness, client, base, await client.post(f"{base}/verify", json={},
+                                                                headers=s.headers))  # fmt: skip
+            await critic_module.critics_of(harness.app.state).settle()
+            progress = await _progress(client, base)
+            seen.append((progress["critique"], _phase(progress)["decision"]))
+        # once: the verification is asked again; twice: it goes on, and the label says so
+        assert seen == [("failed", "open"), ("unavailable", "complete")]
+        assert "critique failed" in progress["critique_limitations"][0]
+
+
 async def _critic_review_row(harness, ws):
     rows = await records(harness, ws["id"])
     return next(r for r in rows if r.object_kind == critic_module.CRITIQUE)
