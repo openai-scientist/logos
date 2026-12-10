@@ -37,6 +37,7 @@ from management.workspace.models import (
     Workspace,
     WorkspaceInput,
 )
+from management.workspace.question.routes import router as question_router
 from management.workspace.record import (
     append_record,
     hub_of,
@@ -56,6 +57,7 @@ router.include_router(lifecycle_router)
 router.include_router(runs_router)
 router.include_router(links_router)
 router.include_router(explore_router)
+router.include_router(question_router)
 
 KEEP_ALIVE_SECONDS = 15
 STREAM_PAGE = 500

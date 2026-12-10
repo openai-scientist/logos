@@ -15,6 +15,7 @@ vars:
   DIR_logos-eval: eval
   DIR_logos-tables: packages/tables
   DIR_logos-data: packages/data
+  DIR_logos-question: packages/question
   DIR_logos-runner: services/runner
   DIR_logos-execution: stages/execution
   DIR_logos-discovery: packages/discovery
@@ -126,6 +127,11 @@ tasks:
     desc: "S1 bench (data understanding) on the frozen answer key, run by hand, in no test tier (logos and plain_agent call real models and cost money): task bench:s1 -- fetch | run --system fake|library|logos|plain_agent | report; see eval/BENCHMARKS.md"
     cmds:
       - uv run --package logos-eval python -m logos_eval.s1 {{.CLI_ARGS}}
+
+  bench:s2:
+    desc: "S2 bench (question stage) on the frozen answer key, run by hand, in no test tier: task bench:s2 -- run --system sheet | report --system sheet; needs task bench:s1 -- fetch; see eval/BENCHMARKS.md"
+    cmds:
+      - uv run --package logos-eval python -m logos_eval.s2 {{.CLI_ARGS}}
 
   bench:value:
     desc: "Value experiment of the Data workspace (three arms, locked modelling), in no test tier: task bench:value -- build-dev | build-official | estimate | run --arm NAME --set dev|official | report | stages; see eval/BENCHMARKS.md"

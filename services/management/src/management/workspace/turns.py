@@ -64,6 +64,7 @@ from management.workspace.data.store import Actor
 from management.workspace.data.tools import data_toolkit
 from management.workspace.exposure import EXPOSURE, OPEN, STRICT, TOOL_FINISHED, exposure, scope_of
 from management.workspace.models import AgentSession, StudyRecord, Workspace
+from management.workspace.question.agent import question_toolkit
 from management.workspace.record import append_record, hub_of, study_reads, study_writes
 from management.workspace.runs import instructions_for, open_run, turn_key
 
@@ -79,7 +80,7 @@ SEAL = "seal.decided"
 
 #: The tools of each Workspace kind, unless app.state sets its own. With the data kind's default
 #: toolkit come the agent's own tools (``data.agent``) and the sandbox.
-DEFAULT_TOOLKITS = {"data": data_toolkit}
+DEFAULT_TOOLKITS = {"data": data_toolkit, "question": question_toolkit}
 
 
 @dataclass(frozen=True)
@@ -454,7 +455,7 @@ async def make_runtime(app_state, workspace: Workspace, session: AgentSession, u
     model = model_for(app_state, Role(session.role))
     context = _context(app_state, workspace, session, user_id, model, scope)
     skills = None
-    if workspace.kind == "data":
+    if workspace.kind in ("data", "question"):
         actor = Actor("agent", user_id, f"{context.role}:{context.model}")
         skills = await skill_source(app_state, workspace, actor)
     if workspace.kind != "data" or _kit(app_state, workspace) is not DEFAULT_TOOLKITS["data"]:

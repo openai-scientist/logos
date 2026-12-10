@@ -11,13 +11,13 @@ from typing import Any
 
 import httpx
 
-from logos_hypothesis.literature.models import (
+from logos_question.literature.models import (
     Author,
     Paper,
     SourceRecord,
     normalise_doi,
 )
-from logos_hypothesis.literature.providers.http import (
+from logos_question.literature.providers.http import (
     CircuitBreaker,
     ProviderError,
     RateSpacer,
@@ -101,13 +101,29 @@ class CrossrefProvider:
         if not isinstance(items, list):
             # An answer without a list of works is a failed request, never zero hits.
             raise ProviderError("crossref: response has no list of works")
-        papers: list[Paper] = []
-        for item in items:
-            try:
-                papers.append(parse_work(item))
-            except (AttributeError, KeyError, TypeError, ValueError):
-                logger.debug("skipping unparsable Crossref work")
-        return papers
+        return _parsed(items)
+
+    async def lookup(self, doi: str) -> list[Paper]:
+        """The work registered under ``doi``. Most DOIs are registered here, so this record is
+        what the DOI resolves to: another index may carry a preprint's title under it."""
+        params = {"filter": f"doi:{normalise_doi(doi)}", "rows": "1", "select": _SELECT}
+        body = await self._get(params)
+        message = body.get("message") if isinstance(body, dict) else None
+        items = message.get("items") if isinstance(message, dict) else None
+        if not isinstance(items, list):
+            raise ProviderError("crossref: response has no list of works")
+        return _parsed(items[:1])
+
+
+def _parsed(items: list[Any]) -> list[Paper]:
+    """The works that parse; one that does not is skipped, never a failed request."""
+    papers: list[Paper] = []
+    for item in items:
+        try:
+            papers.append(parse_work(item))
+        except (AttributeError, KeyError, TypeError, ValueError):
+            logger.debug("skipping unparsable Crossref work")
+    return papers
 
 
 def clean_abstract(raw: str) -> str:

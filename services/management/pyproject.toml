@@ -21,6 +21,7 @@ dependencies = [
     # versions, verify, exploration, mining and handoff.
     "logos-data",
     "logos-dataset",
+    "logos-question",
     # The same split and table reading as the pipeline, so an exploration reads only its rows.
     "logos-tables",
     # Shipped as source in a research package: the second computation a reader runs outside LOGOS.
@@ -51,6 +52,7 @@ logos-contract = { workspace = true }
 logos-connectors = { workspace = true }
 logos-data = { workspace = true }
 logos-dataset = { workspace = true }
+logos-question = { workspace = true }
 logos-tables = { workspace = true }
 logos-recompute = { workspace = true }
 

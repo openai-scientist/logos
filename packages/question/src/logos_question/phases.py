@@ -1,0 +1,507 @@
+"""The nine phases of the question stage (0-8), on the same frame as the data stage's.
+
+Each phase has a goal and exit conditions code checks against the study record; a phase is done
+when every condition holds. The stops where a person decides (``Decision.stop``) are exit
+conditions, so the stage cannot pass them on an agent's word. Phases 4-6 (theory, threats,
+hypotheses) are ``not_applicable`` when no question of the stage holds hypotheses: a describe,
+structure or monitor question goes on without one invented for it.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from logos_data.record import StudyRecord
+from logos_question import ethics, framing, review, rules
+from logos_question.cards import current as current_cards
+from logos_question.cards import gap_problems
+from logos_question.data_view import DataView
+from logos_question.families import HYPOTHESES
+from logos_question.feasibility import feasibility, feasible, issues_for
+from logos_question.objects import (
+    Critique,
+    Decision,
+    Gap,
+    Handed,
+    Hypothesis,
+    Question,
+    QuestionPhaseEntered,
+    QuestionPhaseSummary,
+    Stopped,
+)
+
+PHASES = (
+    ("frame", "Purpose, domain and ethics"),
+    ("question", "Question kind and framing"),
+    ("literature", "Literature"),
+    ("gaps", "Gaps"),
+    ("theory", "Theory and chain of reasoning"),
+    ("threats", "Threats and rivals"),
+    ("hypotheses", "Hypotheses"),
+    ("check", "Feasibility and critique"),
+    ("handoff", "Choice and handoff"),
+)
+GOALS: dict[str, str] = {
+    "frame": "Know what the answer is for, what the data is about and what it may touch.",
+    "question": "Name the kind of each candidate question and frame it on the data.",
+    "literature": "Find, screen and read the studies, every quote checked.",
+    "gaps": "Name what the literature has not answered, and which gap is worth the study.",
+    "theory": "Choose a theory and state the chain from it to a prediction.",
+    "threats": "Name what else could explain the answer, and the rival theories.",
+    "hypotheses": "State the hypotheses the questions need, each with how it would be refuted.",
+    "check": "Check the questions can be answered and have them critiqued independently.",
+    "handoff": "The researcher chooses the question, and the stage hands it on.",
+}
+#: The stops where a person decides, as ``Decision.stop`` reads them.
+GOAL, DOMAIN, ETHICS, GAP, THEORY, RIVALS = "goal", "domain", "ethics", "gap", "theory", "rivals"
+#: The stop where the researcher says whether the study touches sensitive data or a vulnerable
+#: group: ``choice`` "yes" or "no"; "I don't know" (``known`` False) counts as yes, so the
+#: ethics checklist is asked rather than skipped.
+SENSITIVE = "sensitive"
+EXITS: dict[str, tuple[tuple[str, str], ...]] = {
+    "frame": (
+        ("goal", "the researcher said what the answer is for and what answer A and B lead to"),
+        ("domain", "the domain is known, confirmed by a person, or there is no data"),
+        ("sensitive", "the researcher said whether the study touches sensitive data"),
+        (
+            "ethics",
+            "the five questions of the ethics checklist are answered, when the study touches "
+            "sensitive data",
+        ),
+    ),
+    "question": (
+        ("candidates", "the candidate questions are proposed"),
+        ("framed", "every candidate stands on the data: roles filled, ceiling not exceeded"),
+    ),
+    "literature": (
+        ("protocol", "the criteria were written before any study was screened"),
+        ("screened", "studies were screened"),
+        ("quotes", "every study kept has its quote checked"),
+        (
+            "appraised",
+            "every study kept has its design, risk of bias and fit to this data appraised, "
+            "confirmed by a person",
+        ),
+    ),
+    "gaps": (
+        ("named", "the gaps are named, each on the studies it cites"),
+        ("confirmed", "the researcher confirmed which gap is worth the study"),
+    ),
+    "theory": (("chosen", "the researcher chose a theory and stated the mechanism"),),
+    "threats": (
+        ("named", "every question of an association, comparison or effect names its threats"),
+        ("sketched", "every effect question draws its causal graph"),
+        ("reviewed", "the rivals and the causal diagram are reviewed by a person"),
+    ),
+    "hypotheses": (("standing", "every question holds the hypotheses its family allows"),),
+    "check": (
+        (
+            "feasible",
+            "every candidate question can be answered on the data: its columns, their time "
+            "order, its groups and, for a hypothesis stated after looking, unseen rows",
+        ),
+        ("critique", "the independent critique is done, or no independent model is set"),
+    ),
+    "handoff": (
+        (
+            "chosen",
+            "the researcher chose the main question, or stopped saying why the data cannot "
+            "answer it",
+        ),
+        (
+            "ethics",
+            "the ethics checklist is looked at again, when the study touches sensitive data",
+        ),
+        ("handed", "the stage handed it to the design stage"),
+    ),
+}
+#: What the researcher does next when an exit condition is not met, in plain words for someone
+#: new to research. Shown beside the condition; the condition's own text stays the rule.
+HINTS: dict[tuple[str, str], str] = {
+    ("frame", "goal"): "Say what the answer is for: if it comes out A, what will you do; if B, "
+    "what will you do differently. If A and B lead to the same action, the question is not worth "
+    "asking yet.",
+    ("frame", "domain"): "Confirm what the data is about (for example banking, health, "
+    "materials), so the search finds the right studies.",
+    ("frame", "sensitive"): "Say whether the data holds sensitive information or concerns a "
+    "vulnerable group. If you are not sure, say you do not know.",
+    ("frame", "ethics"): "Answer the five short ethics questions; a sentence or two each is "
+    "enough.",
+    ("question", "candidates"): "Let the agent propose a few candidate questions, or add your own.",
+    ("question", "framed"): "Each question names which column is the outcome and which are the "
+    "factors, and asks no more than the data allows (observational data cannot show cause and "
+    "effect).",
+    ("literature", "protocol"): "Write down how studies are chosen before reading any, so you "
+    "do not keep only those that agree with you. You can start from the agent's criteria.",
+    ("literature", "screened"): "Let the agent search and screen studies against the criteria.",
+    ("literature", "quotes"): "Each kept study needs a quote that matches its text word for "
+    "word. Paste the full text if the abstract does not hold the passage.",
+    ("literature", "appraised"): "Look over the quality rating the agent filled in for each kept "
+    "study, fix it if needed, then confirm.",
+    ("gaps", "named"): "Name what the studies have not answered yet (a gap), each resting on the "
+    "studies you kept.",
+    ("gaps", "confirmed"): "Choose the gap you want to study; the agent suggests one.",
+    ("theory", "chosen"): "Choose the theory that explains why you expect the result; the agent "
+    "suggests one.",
+    ("threats", "named"): "Name what else could produce the same result: a confounder, how the "
+    "sample was chosen, or the effect running the other way.",
+    ("threats", "sketched"): "For a cause-and-effect question, draw how the factors affect each "
+    "other; the agent can draft it.",
+    ("threats", "reviewed"): "Look over the other explanations and the diagram, then accept or "
+    "edit them.",
+    ("hypotheses", "standing"): "Each question needs the number of hypotheses its kind allows: "
+    "one main hypothesis, maybe rivals, each saying what result would prove it wrong.",
+    ("check", "feasible"): "A question cannot be answered on this data yet: open its feasibility "
+    "list to see what is missing, then change the question or stop and say what data is needed.",
+    ("check", "critique"): "Wait for the independent critique, then read its comments.",
+    ("handoff", "chosen"): "Choose one main question. If the data cannot answer any, stop and "
+    "say why: that is a valid result too.",
+    ("handoff", "ethics"): "Look over the ethics checklist once more before handing on.",
+    ("handoff", "handed"): "Hand the question on to the experiment design stage.",
+}
+FIRST = "frame"
+#: The phases a stage of questions with no hypothesis does not need.
+FOR_HYPOTHESES = frozenset({"theory", "threats", "hypotheses"})
+#: The families whose answer another explanation can stand behind.
+THREATENED = frozenset({"compare", "associate", "effect"})
+CRITIQUE_DONE = ("done", "not_independent")
+
+
+def latest[T](items: list[T]) -> list[T]:
+    """The latest version of each object: those no other one is based on."""
+    replaced = {ref for item in items for ref in item.based_on}  # type: ignore[attr-defined]
+    return [item for item in items if item.id not in replaced]  # type: ignore[attr-defined]
+
+
+def current_hypotheses(record: StudyRecord) -> list[Hypothesis]:
+    """The latest hypotheses, each with ``question`` the latest version of its question: a new
+    version of a question (its threats named, a person's choice, an edit) keeps its hypotheses."""
+    questions = list(record.items(Question))
+    newer = {b: q.id for q in questions for b in q.based_on}  # type: ignore[attr-defined]
+
+    def now(question_id: str) -> str:
+        seen = set()
+        while question_id in newer and question_id not in seen:
+            seen.add(question_id)
+            question_id = newer[question_id]
+        return question_id
+
+    return [
+        h.model_copy(update={"question": now(h.question)})  # type: ignore[attr-defined]
+        for h in latest(list(record.items(Hypothesis)))
+    ]
+
+
+def current_phase(record: StudyRecord) -> str:
+    entered = list(record.items(QuestionPhaseEntered))
+    return entered[-1].phase if entered else FIRST  # type: ignore[attr-defined]
+
+
+def _stopped(decisions: list[Decision], stop: str) -> bool:
+    return any(d.stop == stop for d in decisions)
+
+
+def sensitive_of(record: StudyRecord) -> bool | None:
+    """Whether the study touches sensitive data, as the researcher last said; None when not
+    asked yet. Not knowing counts as yes."""
+    said = [d for d in record.items(Decision) if d.stop == SENSITIVE]  # type: ignore[attr-defined]
+    if not said:
+        return None
+    last = said[-1]
+    return not last.known or not _says_no(last.choice)  # type: ignore[attr-defined]
+
+
+#: the first word of an answer that says no, in the languages the researcher writes in
+_NO = frozenset({"no", "không", "khong", "not", "none"})
+
+
+def _says_no(choice: str) -> bool:
+    """Whether an answer at the ``sensitive`` stop says no: "no", "No, it does not", "Không",
+    "Không có dữ liệu nhạy cảm". Anything else, or an empty answer, counts as yes."""
+    words = choice.strip().lower().replace(",", " ").replace(".", " ").split()
+    return bool(words) and words[0] in _NO
+
+
+def critique_of(record: StudyRecord) -> Critique | None:
+    """The latest critique, None when none ran."""
+    found = list(record.items(Critique))
+    return found[-1] if found else None  # type: ignore[return-value]
+
+
+def subjects(record: StudyRecord) -> list[str]:
+    """The ids a critique reads: the latest questions and hypotheses."""
+    items = latest(list(record.items(Question))) + latest(list(record.items(Hypothesis)))
+    return sorted(i.id for i in items)  # type: ignore[attr-defined]
+
+
+def critique_state(record: StudyRecord) -> str | None:
+    """``done``, ``not_independent``, ``stale`` (a question or hypothesis changed since) or None."""
+    found = critique_of(record)
+    if found is None:
+        return None
+    return found.state if sorted(found.on) == subjects(record) else "stale"
+
+
+def stopped_of(record: StudyRecord) -> Stopped | None:
+    """The researcher's stop, while no main question is chosen: a choice replaces it."""
+    main = [q for q in latest(list(record.items(Question))) if q.main and q.chosen_by]  # type: ignore[attr-defined]
+    stops = list(record.items(Stopped))
+    return None if main or not stops else stops[-1]  # type: ignore[return-value]
+
+
+def handed_of(record: StudyRecord) -> Handed | None:
+    """The handoff of the current main question (or of the current stop), None when it was not
+    handed or changed since."""
+    main = [q for q in latest(list(record.items(Question))) if q.main and q.chosen_by]  # type: ignore[attr-defined]
+    stop = stopped_of(record)
+    subject = main[0].id if main else (stop.id if stop else None)
+    found = [h for h in record.items(Handed) if subject and h.question == subject]  # type: ignore[attr-defined]
+    return found[-1] if found else None  # type: ignore[return-value]
+
+
+def _rows(
+    record: StudyRecord,
+    data: DataView | None,
+    *,
+    sensitive: bool | None,
+    critique: str | None,
+    handed: bool,
+) -> dict[str, tuple[dict[str, bool], bool, dict[str, Any]]]:
+    """Each phase's exit conditions (key -> holds), whether it started, and its counts."""
+    questions: list[Question] = latest(list(record.items(Question)))  # type: ignore[arg-type]
+    hypotheses = current_hypotheses(record)
+    decisions: list[Decision] = list(record.items(Decision))  # type: ignore[arg-type]
+    cards = current_cards(record)
+    kept = [c for c in cards if c.included]
+    gaps = [g for g in record.items(Gap) if not gap_problems(g, record)]  # type: ignore[arg-type]
+    unframed = [q for q in questions if rules.question_problems(q, data)]
+    threatened = [q for q in questions if q.family in THREATENED]
+    causal = [q for q in questions if q.family == "effect"]
+    sketches = {q.id: framing.sketch(record, q.id) for q in causal}
+    unsettled = [
+        q
+        for q in questions
+        if rules.set_problems(q, hypotheses)
+        or any(rules.hypothesis_problems(h, data) for h in hypotheses if h.question == q.id)
+    ]
+    domain = (
+        data is None or data.version is None or data.domain_known or _stopped(decisions, DOMAIN)
+    )
+    main = [q for q in questions if q.main and q.chosen_by]
+    checks = {q.id: feasibility(q, hypotheses, data) for q in questions}
+    return {
+        "frame": (
+            {
+                "goal": framing.purpose(record) is not None or _stopped(decisions, GOAL),
+                "domain": domain,
+                "sensitive": sensitive is not None,
+                "ethics": not sensitive or ethics.complete(record),
+            },
+            True,
+            {
+                "decisions": len(decisions),
+                "purpose": None if (p := framing.purpose(record)) is None else p.model_dump(),
+                "warnings": framing.warnings(record),
+                "sensitive": sensitive,
+                "ethics": ethics.checklist(record, questions, data),
+            },
+        ),
+        "question": (
+            {"candidates": bool(questions), "framed": bool(questions) and not unframed},
+            bool(questions),
+            {"questions": len(questions), "unframed": len(unframed)},
+        ),
+        "literature": (
+            {
+                "protocol": review.protocol(record) is not None,
+                "screened": bool(cards),
+                "quotes": all(c.quote_checked for c in kept),
+                "appraised": bool(kept) and not review.unappraised(record),
+            },
+            bool(cards) or review.protocol(record) is not None,
+            {
+                "screened": len(cards),
+                "kept": len(kept),
+                "prisma": review.prisma(record),
+                "unappraised": review.unappraised(record),
+            },
+        ),
+        "gaps": (
+            {"named": bool(gaps), "confirmed": _stopped(decisions, GAP)},
+            bool(gaps),
+            {"gaps": len(gaps)},
+        ),
+        "theory": ({"chosen": _stopped(decisions, THEORY)}, _stopped(decisions, THEORY), {}),
+        "threats": (
+            {
+                "named": all(q.threats or q.rivals for q in threatened),
+                "sketched": all(sketches[q.id] is not None for q in causal),
+                "reviewed": not threatened or _stopped(decisions, RIVALS),
+            },
+            any(q.threats or q.rivals for q in threatened),
+            {
+                "threatened": len(threatened),
+                "sketches": {k: None if v is None else v.model_dump() for k, v in sketches.items()},
+                "unsourced": {k: framing.unsourced(v) for k, v in sketches.items()},
+            },
+        ),
+        "hypotheses": (
+            {"standing": bool(questions) and not unsettled},
+            bool(hypotheses),
+            {"hypotheses": len(hypotheses), "unsettled": len(unsettled)},
+        ),
+        "check": (
+            {
+                "feasible": bool(questions)
+                and not unframed
+                and all(feasible(items) for items in checks.values()),
+                "critique": critique in CRITIQUE_DONE,
+            },
+            critique is not None,
+            {
+                "critique": critique,
+                "feasibility": checks,
+                "data_issues": {q.id: issues_for(q, hypotheses, data) for q in questions},
+                "objections": []
+                if critique_of(record) is None
+                else [
+                    o.model_dump()
+                    for o in critique_of(record).objections  # type: ignore[union-attr]
+                ],
+            },
+        ),
+        "handoff": (
+            {
+                "chosen": len(main) == 1 or stopped_of(record) is not None,
+                "ethics": not sensitive or ethics.reviewed(record),
+                "handed": handed,
+            },
+            bool(main) or stopped_of(record) is not None,
+            {"chosen": len(main), "stopped": stopped_of(record) is not None},
+        ),
+    }
+
+
+def _state(done: bool, started: bool) -> str:
+    return "done" if done else ("in_progress" if started else "not_started")
+
+
+def progress(record: StudyRecord, data: DataView | None) -> list[dict[str, Any]]:
+    """The nine phases, each with its goal, its exit conditions, its state, whether it is the
+    current phase and the counts it rests on. Everything is read from the record: whether the
+    study is sensitive (the researcher's answer), the state of the independent critique, and
+    whether the chosen question was handed to the design stage."""
+    rows = _rows(
+        record,
+        data,
+        sensitive=sensitive_of(record),
+        critique=critique_state(record),
+        handed=handed_of(record) is not None,
+    )
+    questions: list[Question] = latest(list(record.items(Question)))  # type: ignore[arg-type]
+    need_hypotheses = any(HYPOTHESES[q.family][1] > 0 for q in questions)
+    now = current_phase(record)
+    out = []
+    for number, (key, name) in enumerate(PHASES):
+        met, started, counts = rows[key]
+        if key in FOR_HYPOTHESES and questions and not need_hypotheses:
+            state = "not_applicable"
+        else:
+            state = _state(all(met.values()), started or key == now)
+        out.append(
+            {
+                "phase": number,
+                "key": key,
+                "name": name,
+                "goal": GOALS[key],
+                "state": state,
+                "current": key == now,
+                "exit": [
+                    {"key": k, "text": text, "met": met[k], "hint": HINTS[(key, k)]}
+                    for k, text in EXITS[key]
+                ],
+                **counts,
+            }
+        )
+    return out
+
+
+_NOT_COUNTS = {"phase", "key", "name", "goal", "state", "current", "exit"}
+
+
+def _open(phase: dict[str, Any]) -> list[str]:
+    if phase["state"] == "not_applicable":
+        return []
+    return [f"{phase['name']}: {c['text']}" for c in phase["exit"] if not c["met"]]
+
+
+def phase_change(record: StudyRecord, data: DataView | None, to: str) -> dict[str, Any]:
+    """What moving to ``to`` would record, written nowhere: the phase left, the direction, its
+    counts and the exit conditions not met (of the phase left and of every phase moved past going
+    forward, each to be carried to the handoff as a limitation; none going back)."""
+    keys = [k for k, _ in PHASES]
+    if to not in keys:
+        raise ValueError(f"no phase {to!r}: one of {', '.join(keys)}")
+    rows = progress(record, data)
+    now = next(p for p in rows if p["current"])
+    if to == now["key"]:
+        raise ValueError(f"the stage is in phase {to} already")
+    back = keys.index(to) < now["phase"]
+    passed = [now] if back else rows[now["phase"] : keys.index(to)]
+    unmet = [text for p in passed for text in _open(p)]
+    return {
+        "from": now["key"],
+        "to": to,
+        "back": back,
+        "counts": {k: v for k, v in now.items() if k not in _NOT_COUNTS},
+        "open": unmet,
+        "carried": [] if back else unmet,
+    }
+
+
+def change_phase(
+    record: StudyRecord,
+    data: DataView | None,
+    to: str,
+    *,
+    by: str,
+    summary: str,
+    reason: str | None = None,
+) -> tuple[QuestionPhaseSummary, QuestionPhaseEntered]:
+    """Move the stage to ``to``: a summary of the phase left (the words of who moved, with the
+    counts and the open conditions code adds), then the phase entered. Going back needs a reason.
+    Going forward with exit conditions not met is allowed: each is carried to the handoff as a
+    limitation, so no one is forced through a phase and nothing left open is lost."""
+    if not summary.strip():
+        raise ValueError("a change of phase needs a summary of what was done")
+    plan = phase_change(record, data, to)
+    reason = (reason or "").strip() or None
+    if plan["back"] and reason is None:
+        raise ValueError("going back to an earlier phase needs a reason")
+    number = record.count(QuestionPhaseEntered)
+    done = QuestionPhaseSummary(
+        phase=plan["from"],
+        text=summary.strip(),
+        open=plan["open"],
+        carried=plan["carried"],
+        counts=plan["counts"],
+        by=by,
+        number=number,
+    )
+    record.append(done)
+    entered = QuestionPhaseEntered(
+        phase=to, from_phase=plan["from"], reason=reason, by=by, number=number,
+        based_on=[done.id],
+    )  # fmt: skip
+    record.append(entered)
+    return done, entered
+
+
+def summaries(record: StudyRecord) -> list[QuestionPhaseSummary]:
+    return list(record.items(QuestionPhaseSummary))  # type: ignore[arg-type]
+
+
+def carried(record: StudyRecord) -> list[str]:
+    """Every exit condition left unmet on a move forward, once each, in order: the limitations
+    the handoff carries."""
+    return list(dict.fromkeys(t for s in summaries(record) for t in s.carried))

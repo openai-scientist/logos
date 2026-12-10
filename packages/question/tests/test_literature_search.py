@@ -7,8 +7,8 @@ from typing import Any
 
 import pytest
 
-from logos_hypothesis.literature.models import Paper
-from logos_hypothesis.literature.search import FileCache, MultiSourceSearch, ProviderError
+from logos_question.literature.models import Paper
+from logos_question.literature.search import FileCache, MultiSourceSearch, ProviderError
 
 
 def _paper(title: str, doi: str = "10.1000/a", *, year: int = 2020, citations: int = 0) -> Paper:
@@ -67,7 +67,7 @@ async def test_file_cache_round_trips_papers_and_ignores_bad_or_stale_entries(
     assert cache.get("demo", "query", 5, 2010, date(2020, 1, 2)) is None
     cache.put("demo", "query", 5, 2010, [paper])
     now = time.time()
-    monkeypatch.setattr("logos_hypothesis.literature.search.time.time", lambda: now + 31 * 86400)
+    monkeypatch.setattr("logos_question.literature.search.time.time", lambda: now + 31 * 86400)
     assert cache.get("demo", "query", 5, 2010) is None
 
 
@@ -145,3 +145,25 @@ async def test_circuit_breaker_is_recorded_once_when_lookup_stops_asking():
     report = await search.lookup(["10.1000/one", "10.1000/two"])
     assert report.papers == []
     assert report.per_source["demo"].errors == ["not asked: circuit breaker open"]
+
+
+async def test_the_registrar_gives_the_title_a_doi_resolves_to():
+    import httpx
+
+    from logos_question.literature.providers.crossref import CrossrefProvider
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        assert request.url.params["filter"] == "doi:10.1016/j.ejor.2021.06.053"
+        work = {"DOI": "10.1016/j.ejor.2021.06.053", "title": ["The journal's own title"]}
+        return httpx.Response(200, json={"message": {"items": [work]}})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(answer)) as client:
+        index = _Provider([_paper("A preprint's title", "10.1016/j.ejor.2021.06.053")])
+        search = MultiSourceSearch([index, CrossrefProvider(client, min_interval=0)])
+        found = await search.registered("10.1016/J.EJOR.2021.06.053")
+    assert found is not None and found.title == "The journal's own title"
+
+
+async def test_without_the_registrar_a_doi_gives_nothing_to_replace():
+    search = MultiSourceSearch([_Provider([_paper("Only an index")])])
+    assert await search.registered("10.1000/a") is None

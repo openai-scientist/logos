@@ -1,0 +1,193 @@
+from logos_data.objects import Column, DataContext, DatasetVersion, Look
+from logos_data.record import MemoryRecord
+from logos_question import data_view, rules
+from logos_question.objects import Chain, Decision, Hypothesis, Question
+
+
+def _record(*, domain_by: str | None = "agent:hoa", certainty: str = "settled", looked=()):
+    record = MemoryRecord()
+    version = record.append(
+        DatasetVersion(
+            raw_sha256="r",
+            source="survey.csv",
+            reader="csv",
+            tier1_sha256="t",
+            environment={},
+            rows=1200,
+            columns=3,
+        )
+    )
+    for name in ("work_hours", "gpa", "year"):
+        record.append(
+            Column(
+                name=name,
+                storage_type="float",
+                role_suggested="measure",
+                missing=0,
+                missing_share=0.0,
+                based_on=[version.id],
+            )
+        )
+    if domain_by is not None:
+        record.append(
+            DataContext(domain="student life", evidence=[], certainty=certainty, by=domain_by)
+        )
+    for i, columns in enumerate(looked):
+        record.append(
+            Look(
+                check="association",
+                columns=list(columns),
+                seal="s",
+                rows_read=900,
+                rows_digest="d",
+                comparisons=1,
+                sequence=i,
+            )
+        )
+    return record
+
+
+def _question(family="effect", targets=None, ceiling="adjusted_association", **extra):
+    return Question(
+        text="Does working more hours lower the GPA?",
+        source="researcher",
+        kind="causal",
+        family=family,
+        targets=targets
+        if targets is not None
+        else {"exposure": ["work_hours"], "outcome": ["gpa"]},
+        ceiling=ceiling,
+        proposed_by="agent:hypothesis",
+        **extra,
+    )
+
+
+def _hypothesis(question, *, rival=False, look="before", looked=()):
+    return Hypothesis(
+        question=question.id,
+        form="effect",
+        statement="More hours, lower GPA.",
+        refuted_if="The adjusted difference is inside the SESOI.",
+        chain=Chain(
+            theory="Time allocation",
+            theory_grounds=["sourcecard-1"],
+            mechanism="Work hours displace study hours",
+        ),
+        rival_prediction="An inverted U" if rival else "",
+        rival=rival,
+        columns={"exposure": ["work_hours"], "outcome": ["gpa"]},
+        look=look,
+        looked=list(looked),
+        proposed_by="agent:hypothesis",
+    )
+
+
+def test_a_describe_question_stands_without_a_pair_or_a_hypothesis():
+    data = data_view.read(_record())
+    question = _question("describe", {"target": ["gpa"]}, "describe")
+    assert rules.question_problems(question, data) == []
+    assert rules.set_problems(question, []) == []
+
+
+def test_an_effect_question_names_its_exposure_and_outcome():
+    data = data_view.read(_record())
+    problems = rules.question_problems(_question(targets={"outcome": ["gpa"]}), data)
+    assert problems == ["a effect question names the exposure column(s)"]
+
+
+def test_an_unknown_column_is_refused():
+    data = data_view.read(_record())
+    question = _question("describe", {"target": ["income"]}, "describe")
+    assert "not in the data version" in rules.question_problems(question, data)[0]
+
+
+def test_an_uncertain_domain_only_the_agent_read_allows_structure_questions_only():
+    data = data_view.read(_record(certainty="uncertain"))
+    assert not data.domain_known
+    claim, why = rules.ceiling("effect", data)
+    assert claim == "explore" and "domain is not known" in why[-1]
+    assert any(
+        "domain is not known" in p
+        for p in rules.question_problems(_question(ceiling="explore"), data)
+    )
+    assert (
+        rules.question_problems(_question("explore", {"features": ["gpa"]}, "explore"), data) == []
+    )
+
+
+def test_a_domain_a_person_corrected_is_known_even_when_uncertain():
+    assert data_view.read(_record(domain_by="person:dat", certainty="uncertain")).domain_known
+
+
+def test_causal_needs_a_random_assignment_or_a_reviewed_diagram():
+    data = data_view.read(_record())
+    assert rules.ceiling("effect", data)[0] == "adjusted_association"
+    assert rules.ceiling("effect", data, dag_reviewed=True)[0] == "causal"
+    assert rules.ceiling("associate", data, randomised=True)[0] == "association"
+
+
+def test_a_ceiling_above_the_computed_one_is_refused():
+    data = data_view.read(_record())
+    problems = rules.question_problems(_question(ceiling="causal"), data)
+    assert problems == ["the ceiling causal is above adjusted_association"]
+
+
+def test_readiness_of_exploration_lowers_the_ceiling():
+    claim, why = rules.ceiling("compare", data_view.read(_record()), readiness="exploration")
+    assert claim == "explore" and why == ["the data is ready for exploration only"]
+
+
+def test_no_data_lowers_the_ceiling_and_needs_no_columns():
+    question = _question(targets={}, ceiling="explore")
+    assert rules.question_problems(question, None) == []
+    assert rules.ceiling("effect", None)[0] == "explore"
+
+
+def test_the_look_is_computed_from_the_ledger():
+    data = data_view.read(_record(looked=[("gpa", "year")]))
+    question = _question()
+    look, looked = rules.look_of({"outcome": ["gpa"]}, data)
+    assert look == "after" and len(looked) == 1
+    declared_before = _hypothesis(question)
+    assert "the look is after" in rules.hypothesis_problems(declared_before, data)[0]
+    assert rules.hypothesis_problems(_hypothesis(question, look="after", looked=looked), data) == []
+
+
+def test_hypotheses_are_counted_by_family_with_one_main():
+    question = _question()
+    (problem,) = rules.set_problems(question, [])
+    assert problem.startswith("a effect question holds 1 to 3 hypotheses, not 0")
+    assert question.id in problem  # the agent is told which question needs them
+    two_main = [_hypothesis(question), _hypothesis(question).model_copy(update={"id": "x"})]
+    assert rules.set_problems(question, two_main) == [
+        "one hypothesis is the main one; the others are rivals"
+    ]
+    describe = _question("describe", {"target": ["gpa"]}, "describe")
+    assert rules.set_problems(describe, [_hypothesis(describe)]) == [
+        "a describe question holds 0 to 0 hypotheses, not 1"
+    ]
+
+
+def test_a_chosen_question_changed_in_meaning_needs_a_decision():
+    old = _question(chosen_by="person:dat")
+    new = _question(targets={"exposure": ["year"], "outcome": ["gpa"]}, based_on=[old.id])
+    assert rules.change_problems(old, new, []) != []
+    approved = Decision(
+        stop=rules.MEANING_CHANGE, subject=old.id, choice="use year", by="person:dat"
+    )
+    assert rules.change_problems(old, new, [approved]) == []
+    unknown = approved.model_copy(update={"known": False})
+    assert rules.change_problems(old, new, [unknown]) != []
+
+
+def test_the_objects_live_in_the_data_record():
+    record = _record()
+    question = record.append(_question())
+    assert list(record.items(Question)) == [question]
+
+
+def test_a_hypothesis_takes_one_of_the_four_forms():
+    q = _question()
+    assert not [p for p in rules.hypothesis_problems(_hypothesis(q), None) if "form" in p]
+    odd = _hypothesis(q).model_copy(update={"form": "direction"})
+    assert any("form" in p for p in rules.hypothesis_problems(odd, None))
