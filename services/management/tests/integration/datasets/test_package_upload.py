@@ -163,7 +163,10 @@ async def test_suggest_package_relations(harness, monkeypatch):
         response = await client.get(f"{base}/{version}/relations/suggest")
         assert response.status_code == 200, response.text
         assert response.json()["data"]["sampled"]
-        assert all(item["role"] != "lookup" for item in response.json()["data"]["resources"])
+        lookup = next(
+            item for item in response.json()["data"]["resources"] if item["name"] == "lookup"
+        )
+        assert (lookup["role"], lookup["confidence"]) == ("lookup", "high")
 
 
 @pytest.mark.asyncio

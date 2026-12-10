@@ -1,6 +1,7 @@
 """Read bounded columns for package relation suggestions."""
 
 import hashlib
+import sqlite3
 import tempfile
 from collections import Counter
 from pathlib import Path
@@ -8,8 +9,10 @@ from pathlib import Path
 import pandas as pd
 import pyreadstat
 from fastapi.concurrency import run_in_threadpool
+from logos_dataset.combine import _keys
 from logos_dataset.layers import _column_format, _delimiter, _numeric_objects, _typed_column
 from logos_dataset.relations import detect_relations
+from openpyxl import load_workbook
 
 from management.core.errors import APIError
 
@@ -52,6 +55,49 @@ def _column(path: Path, column: str, limit: int) -> pd.Series:
     return _numeric_objects(frame).iloc[:, 0]
 
 
+def _key_chunks(path: Path, column: str):
+    suffix = path.suffix.lower()
+    if suffix in (".csv", ".tsv"):
+        with path.open("rb") as stream:
+            sample = stream.read(65536)
+        delimiter = _delimiter(sample.decode("utf-8-sig", errors="replace"), suffix)
+        for chunk in pd.read_csv(
+            path,
+            encoding="utf-8-sig",
+            sep=delimiter,
+            usecols=lambda c: str(c).strip() == column,
+            keep_default_na=False,
+            dtype=str,
+            chunksize=10000,
+        ):
+            yield chunk.iloc[:, 0].replace("", None)
+    elif suffix == ".xlsx":
+        workbook = load_workbook(path, read_only=True, data_only=True)
+        try:
+            rows = workbook.worksheets[0].iter_rows(values_only=True)
+            header = next(rows)
+            index = next(i for i, name in enumerate(header) if str(name).strip() == column)
+            cells = []
+            for row in rows:
+                cells.append(row[index] if index < len(row) else None)
+                if len(cells) == 10000:
+                    yield pd.Series(cells)
+                    cells = []
+            if cells:
+                yield pd.Series(cells)
+        finally:
+            workbook.close()
+    else:
+        reader = pyreadstat.read_dta if suffix == ".dta" else pyreadstat.read_sav
+        _, metadata = reader(str(path), metadataonly=True)
+        original = next(name for name in metadata.column_names if name.strip() == column)
+        for offset in range(0, metadata.number_rows, 10000):
+            frame, _ = reader(
+                str(path), usecols=[original], row_offset=offset, row_limit=10000, user_missing=True
+            )
+            yield _numeric_objects(frame).iloc[:, 0]
+
+
 def suggest_files(files):
     """Detect from (resource, local path) pairs without loading full table bodies."""
     tables = [(resource, path) for resource, path in files if resource.row_count is not None]
@@ -71,7 +117,46 @@ def suggest_files(files):
             columns[column] = _column(path, column, wanted).reindex(range(length))
         frames[resource.name] = pd.DataFrame(columns)
         counts[resource.name] = resource.row_count
-    result = detect_relations(frames, sampled=sampled, row_counts=counts)
+    paths = {resource.name: path for resource, path in tables}
+    # Keys are scanned in chunks into a disk-backed index. This proves lookup
+    # uniqueness and compares the sample against every lookup key, without retaining
+    # the complete column in memory.
+    with tempfile.TemporaryDirectory(prefix="logos-relation-keys-") as directory:
+        db = sqlite3.connect(str(Path(directory) / "keys.sqlite"))
+        indexes = {}
+
+        def key_stats(name, column, numeric, values):
+            identity = (name, column, numeric)
+            if identity not in indexes:
+                table = f"keys_{len(indexes)}"
+                db.execute(f'CREATE TABLE "{table}" (value TEXT PRIMARY KEY) WITHOUT ROWID')
+                unique = True
+                for raw in _key_chunks(paths[name], column):
+                    keys = _keys(raw, numeric).dropna().astype(str)
+                    before = db.total_changes
+                    db.executemany(
+                        f'INSERT OR IGNORE INTO "{table}" VALUES (?)', ((value,) for value in keys)
+                    )
+                    if db.total_changes - before != len(keys):
+                        unique = False
+                indexes[identity] = (table, unique)
+            table, unique = indexes[identity]
+            matches = sum(
+                db.execute(f'SELECT 1 FROM "{table}" WHERE value = ?', (str(value),)).fetchone()
+                is not None
+                for value in values
+            )
+            return unique, matches / len(values) if len(values) else 0.0
+
+        try:
+            result = detect_relations(
+                frames,
+                sampled=sampled,
+                row_counts=counts,
+                key_stats=key_stats,
+            )
+        finally:
+            db.close()
     for resource, _ in files:
         if resource.row_count is None:
             result["resources"].append(
@@ -84,7 +169,7 @@ def suggest_files(files):
                     "coverage": None,
                     "unique_on_lookup": None,
                     "confidence": "none",
-                    "reason": "not_tabular",
+                    "reason": "This file is not tabular.",
                 }
             )
     return result

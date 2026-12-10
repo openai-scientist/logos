@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from itertools import combinations
 
@@ -57,7 +58,7 @@ def _compatible(a: pd.DataFrame, b: pd.DataFrame) -> bool:
     )
 
 
-def _edges(tables: dict[str, pd.DataFrame], heads: list[str]) -> list[_Edge]:
+def _edges(tables: dict[str, pd.DataFrame], heads: list[str], key_stats=None) -> list[_Edge]:
     edges = []
     for left, right in combinations(heads, 2):
         a, b = tables[left], tables[right]
@@ -67,14 +68,25 @@ def _edges(tables: dict[str, pd.DataFrame], heads: list[str]) -> list[_Edge]:
             numeric = _numeric_key(a[key], b[key])
             av, bv = _keys(a[key], numeric).dropna(), _keys(b[key], numeric).dropna()
             au, bu = not av.duplicated().any(), not bv.duplicated().any()
+            if key_stats:
+                au, _ = key_stats(left, key, numeric, bv)
+                bu, _ = key_stats(right, key, numeric, av)
             for source, target, values, target_values, su, tu in (
                 (left, right, av, bv, au, bu),
                 (right, left, bv, av, bu, au),
             ):
                 if su and not tu:
-                    coverage = float(target_values.isin(set(values)).mean())
+                    coverage = (
+                        key_stats(source, key, numeric, target_values)[1]
+                        if key_stats
+                        else float(target_values.isin(set(values)).mean())
+                    )
                 else:
-                    coverage = float(values.isin(set(target_values)).mean())
+                    coverage = (
+                        key_stats(target, key, numeric, values)[1]
+                        if key_stats
+                        else float(values.isin(set(target_values)).mean())
+                    )
                 if coverage >= 0.8:
                     edges.append(_Edge(source, target, str(key), su, tu, coverage))
     return edges
@@ -104,11 +116,13 @@ def detect_relations(
     *,
     sampled: bool = False,
     row_counts: dict[str, int] | None = None,
+    key_stats: Callable | None = None,
 ) -> dict:
     """Suggest a primary, stacks and ordered lookups from named frames.
 
     ``sampled`` records that the caller supplied sampled rows. The detector does not read files.
-    A sampled suggestion is check-level because uniqueness cannot be proved from a sample.
+    ``key_stats``, when supplied, checks full-column uniqueness and sample coverage.
+    Otherwise sampled suggestions are check-level because uniqueness cannot be proved.
     """
     if not tables:
         return {"primary": None, "resources": [], "stacks": [], "sampled": sampled}
@@ -127,8 +141,10 @@ def detect_relations(
         if len(group) > 1:
             stacks.append({"head": head, "resources": group})
 
-    edges = _edges(tables, heads)
-    primary = max(heads, key=lambda n: (_score(n, edges), counts[n]))
+    edges = _edges(tables, heads, key_stats)
+    stack_heads = {group["head"] for group in stacks}
+    eligible = [name for name in heads if name in stack_heads] if stack_heads else heads
+    primary = max(eligible, key=lambda n: (_score(n, edges), counts[n]))
     result = {
         n: {
             "name": n,
@@ -139,15 +155,17 @@ def detect_relations(
             "coverage": None,
             "unique_on_lookup": None,
             "confidence": "none",
-            "reason": None,
+            "reason": "No sufficiently matching shared key with the combined table was found.",
         }
         for n in names
     }
     result[primary]["role"] = "primary"
+    result[primary]["reason"] = None
     for group in stacks:
         if group["head"] == primary:
             for name in group["resources"][1:]:
                 result[name]["role"] = "stack"
+                result[name]["reason"] = None
     joined = {primary}
     join_order = []
     columns = set(tables[primary].columns)
@@ -162,8 +180,16 @@ def detect_relations(
         chosen = None
         for edge in candidates:
             clash = (set(tables[edge.target].columns) - {edge.key}) & columns
-            reason = "one_to_many" if not edge.target_unique else "column_clash" if clash else None
-            confidence = "check" if sampled or edge.coverage < 0.95 else "high"
+            reason = (
+                f"The key {edge.key} repeats in {edge.target}; joining would copy rows."
+                if not edge.target_unique
+                else "This lookup has columns already in the combined table."
+                if clash
+                else None
+            )
+            confidence = (
+                "check" if (sampled and key_stats is None) or edge.coverage < 0.95 else "high"
+            )
             entry = result[edge.target]
             if entry["confidence"] == "none":
                 entry.update(
@@ -173,7 +199,12 @@ def detect_relations(
                     coverage=edge.coverage,
                     unique_on_lookup=edge.target_unique,
                     confidence=confidence if not reason else "none",
-                    reason=reason,
+                    reason=reason
+                    or (
+                        "This relationship needs checking before joining."
+                        if confidence == "check"
+                        else None
+                    ),
                 )
             if not reason and confidence == "high":
                 chosen = edge
@@ -194,6 +225,9 @@ def detect_relations(
         joined.add(chosen.target)
         join_order.append(chosen.target)
         columns.update(tables[chosen.target].columns)
+    for entry in result.values():
+        if entry["role"] == "aside" and not entry["reason"]:
+            entry["reason"] = "This relationship could not be added to the combined table."
     ordered = (
         [result[primary]]
         + [r for r in result.values() if r["role"] == "stack"]

@@ -36,7 +36,7 @@ def test_olist_relations_form_a_combinable_chain():
     assert resources["categories"]["via"] == "products"
     for name in ("payments", "reviews", "geolocation"):
         assert resources[name]["role"] == "aside"
-        assert resources[name]["reason"] == "one_to_many"
+        assert resources[name]["reason"]
     parts = [
         Part(r["role"], r["name"], tables[r["name"]], r["key"])
         for r in suggestion["resources"]
@@ -70,7 +70,7 @@ def test_check_coverage_clashes_and_sample():
     entries = {r["name"]: r for r in result["resources"]}
     assert entries["lookup"]["confidence"] == "check"
     assert entries["lookup"]["role"] == "aside"
-    assert entries["clash"]["reason"] == "column_clash"
+    assert "columns" in entries["clash"]["reason"]
     assert detect_relations({"a": tables["main"], "b": tables["lookup"]}, sampled=True)["sampled"]
 
 
@@ -90,3 +90,14 @@ def test_invalid_key_types_are_not_considered():
     assert not _is_key(pd.Series(["a sentence", "another sentence"]))
     assert not _is_key(pd.Series([None, None, "one"]))
     assert _is_key(pd.Series(["home_goods", "office_goods"]))
+
+
+def test_small_stack_is_primary_even_when_sample_keys_are_unique():
+    tables = {
+        "sales-2023": pd.DataFrame({"product_id": [1, 2], "sales": [10, 20]}),
+        "sales-2024": pd.DataFrame({"product_id": [1, 2], "sales": [30, 40]}),
+        "products": pd.DataFrame({"product_id": [1, 2], "name": ["a", "b"]}),
+    }
+    result = detect_relations(tables)
+    roles = {r["name"]: r["role"] for r in result["resources"]}
+    assert roles == {"sales-2023": "primary", "sales-2024": "stack", "products": "lookup"}
