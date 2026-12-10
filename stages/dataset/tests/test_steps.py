@@ -159,3 +159,12 @@ def test_dates_written_several_ways_become_one_day_and_an_ambiguous_cell_refuses
     assert "03/04" not in str(refused.value)  # counts, never a cell
     with pytest.raises(StepRefused, match="strptime"):
         spec("parse_date", ["joined"], {"formats": ["dd/mm/yyyy"]}, ["joined", "y"], "y")
+
+
+def test_units_converted_only_beyond_a_fixed_bound_leave_the_other_rows_as_they_were():
+    frame = pd.DataFrame({"weight_kg": [60.0, 72000.0, None, 55.5], "y": [1, 0, 1, 0]})
+    step = {"kind": "convert_units", "columns": ["weight_kg"],
+            "params": {"factor": 0.001, "above": 1000}}  # fmt: skip
+    out = apply_step(frame, step, "y")
+    assert out["weight_kg"].tolist()[:2] == [60.0, 72.0] and out["weight_kg"].tolist()[3] == 55.5
+    assert out["weight_kg"].isna().tolist()[2]

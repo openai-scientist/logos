@@ -704,3 +704,9 @@ def test_the_replay_reads_dates_as_the_platform_does_and_refuses_an_ambiguous_on
     with pytest.raises(replay.Unreplayable):
         both = {**step, "params": {"formats": ["%d/%m/%Y", "%m/%d/%Y"]}}
         replay.recipe(pd.DataFrame({"joined": ["03/04/2024"]}), [both], None)
+
+
+def test_the_replay_converts_units_only_beyond_the_bound_the_step_names():
+    frame = pd.DataFrame({"w": [60.0, 72000.0]})
+    step = {"kind": "convert_units", "columns": ["w"], "params": {"factor": 0.001, "above": 1000}}
+    assert replay.recipe(frame, [step], None)["w"].tolist() == [60.0, 72.0]

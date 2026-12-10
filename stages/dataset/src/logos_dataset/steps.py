@@ -222,10 +222,17 @@ def _normalize_text(
 def _convert_units(
     frame: pd.DataFrame, columns: list[str], params: Mapping[str, Any]
 ) -> pd.DataFrame:
-    """Each number times ``factor`` (thousands to units, pounds to kilograms)."""
+    """Each number times ``factor`` (thousands to units, pounds to kilograms); with ``above`` or
+    ``below``, only the numbers beyond that fixed bound (grams among kilograms: above 1000)."""
     out = frame.copy()
     for name in columns:
-        out[name] = _numbers(frame[name]) * float(params["factor"])
+        numbers = _numbers(frame[name])
+        hit = pd.Series(True, index=frame.index)
+        if params.get("above") is not None:
+            hit &= numbers > float(params["above"])
+        if params.get("below") is not None:
+            hit &= numbers < float(params["below"])
+        out[name] = numbers.where(~hit, numbers * float(params["factor"]))
     return out
 
 
@@ -335,7 +342,7 @@ CATALOGUE: dict[str, Kind] = {
     "map_values": Kind(_map_values, "value", ("mapping",), on_outcome=True),
     "cast": Kind(_cast, "format", ("to",), on_outcome=True),
     "normalize_text": Kind(_normalize_text, "format", (), ("case",), on_outcome=True),
-    "convert_units": Kind(_convert_units, "value", ("factor",)),
+    "convert_units": Kind(_convert_units, "value", ("factor",), ("above", "below")),
     "parse_date": Kind(_parse_date, "format", ("formats",)),
     "clip": Kind(_clip, "value", (), ("lower", "upper")),
     "drop_duplicates": Kind(_drop_duplicates, "rows", ()),

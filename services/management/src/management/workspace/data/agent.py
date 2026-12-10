@@ -149,6 +149,9 @@ Right: "Where does this data come from, and what is one row?" / "When is this va
 down: before or after the moment you want to predict?"
 Wrong: "Is the missingness MCAR, MAR or MNAR?" / "Is this a leakage feature?" / "What is
 the role of column y?"
+Recommend the option the evidence supports. "Unclear, keep as it is" is the recommended option
+only when the evidence is truly split: a measurement that shows the defect (rows equal on every
+column, values exactly x1000 away from the rest) supports the repair.
 A question already answered in this Workspace is refused with its answer: do not ask it again.
 When the critic found an answer at odds with the documents or the data, ask again in new words
 about the context and set ``follows_check`` to that check's id (your instructions give it)."""

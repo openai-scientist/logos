@@ -10,6 +10,23 @@ phases: [treat]
 A cleaning step answers a finding classified as an error. A signal or an unknown gets no step:
 it is kept, and the unknown goes into the multiverse (`data_multiverse`) and the limitations.
 
+## Sourced or measured: both are evidence
+
+An error is settled by a source (a document quoted word for word, the researcher's answer) or by
+a measurement (a run of yours or a check, on this data version, without the outcome, that names
+the rows and counts them). Either may lead to a step; the researcher approves every step anyway.
+Say which it is in the reason: "measured: ..." or "sourced: ...". With a measured error, the
+proposal's alternative is the other reading, and it goes into the multiverse and the limitations.
+
+- Measured is enough when the data show the defect itself: rows equal on every column including
+  a reference that is otherwise unique; a group of values exactly a factor (x1000, x100) away
+  from the rest, which the factor brings back among them; dates written two ways in one column.
+- A source is needed for what the data cannot show: what a code means (999, 0, -1), whether two
+  rows are one case when no column identifies a case, when a value was written down, why cells
+  are missing. There, ask, and keep the finding `unknown` until answered.
+- A question recommends the option the evidence supports, not the most cautious one. "Unclear,
+  keep it" is recommended only when the evidence is truly split.
+
 ## Prefer the step that keeps information
 
 - A code that stands for missing (999, -1, "unknown"): one `to_missing` step,
@@ -28,9 +45,11 @@ it is kept, and the unknown goes into the multiverse (`data_multiverse`) and the
   formats read as different days refuses the step: declare only the order the document or the
   other cells settle. Never a code step for dates.
 - Mixed units in one column: `convert_units` with the factor and the evidence for which rows
-  are in which unit.
-- Exact duplicate rows: `drop_duplicates` only when the documents or the unit say one row is
-  one case. Repeated units (one patient, many visits) are structure, not duplicates.
+  are in which unit; `above` or `below` limits it to the numbers beyond a fixed bound, such as
+  `{"factor": 0.001, "above": 1000}` for grams among kilograms.
+- Exact duplicate rows: `drop_duplicates` when the documents or the unit say one row is one
+  case, or when the rows are equal on every column including a reference that is otherwise
+  unique (measured). Repeated units (one patient, many visits) are structure, not duplicates.
 - A value outside what is possible (an age of 200, a negative count): an error; set it missing.
   A value that is only rare is not an error: keep it, and say so.
 - `clip` at a fixed bound from the domain or the documents, never at a percentile of the data.

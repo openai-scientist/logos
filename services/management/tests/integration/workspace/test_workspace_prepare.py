@@ -33,7 +33,7 @@ from tests.integration.workspace.test_workspace_data import _job, table
 MODES = ["guided", "together", "auto"]
 
 
-async def _prepared(harness, client, *, sealed=True, critic=False):
+async def _prepared(harness, client, *, sealed=True, critic=False, content=None):
     s = await study(harness, client)
     harness.app.state.workspace_toolkits = None  # the platform's own tools
     if not critic:
@@ -41,7 +41,7 @@ async def _prepared(harness, client, *, sealed=True, critic=False):
     ws = await workspace(client, s)
     base = f"{s.base}/{ws['id']}/data"
     uploaded = await upload_dataset(
-        client, s.session, s.project["id"], content=table(), filename="bank.csv"
+        client, s.session, s.project["id"], content=content or table(), filename="bank.csv"
     )
     version_id = await intake_of(client, s, uploaded.json()["data"])
     await open_data(client, s, ws, version_id, outcome="y")
@@ -329,8 +329,10 @@ async def test_a_mean_fill_the_agent_proposes_learns_from_the_data_and_always_as
 async def test_in_auto_mode_evidence_that_read_the_outcome_is_refused_and_rows_steps_ask(
     harness: Harness,
 ):
+    lines = table().splitlines(keepends=True)
+    doubled = b"".join([*lines, lines[1]])  # one row twice: dropping it changes the table
     async with harness.client() as client:
-        s, ws, base = await _prepared(harness, client)
+        s, ws, base = await _prepared(harness, client, content=doubled)
         await at_phase(harness, ws["id"], "treat")
         rows = await records(harness, ws["id"])
         look = next(r for r in rows if r.object_kind == "data.look").payload["data"]["id"]

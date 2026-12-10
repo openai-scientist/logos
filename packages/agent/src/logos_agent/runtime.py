@@ -1287,7 +1287,7 @@ class Runtime:
             return ""
         if phase not in self._phase_skills:
             names = [s.name for s in self._skills if s.scope == PLATFORM and phase in s.phases]
-            read = [await self._source.read(n, turn_id=self._turn_id) for n in names]
+            read = [await self._source.read(n, turn_id=self._turn_id()) for n in names]
             texts = [f"### {s.name}\n\n{s.text.strip()}" for s in read if s is not None and s.text]
             self._phase_skills[phase] = (
                 f"## Skills of the current phase ({phase}), already read\n\n" + "\n\n".join(texts)

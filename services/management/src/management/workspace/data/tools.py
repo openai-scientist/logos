@@ -154,10 +154,11 @@ def data_toolkit(context) -> list[ToolSpec]:
         the outcome. kind and params_json: to_missing {"values":[999],"reason":"not_applicable"}
         (empties the code and writes its flag itself; reason not_applicable, no_answer,
         not_measured, invalid or unknown), map_values {"mapping":{"Male":"male"}}, normalize_text
-        {"case":"lower"}, cast {"to":"int"}, convert_units {"factor":0.45}, clip {"lower":0},
-        parse_date {"formats":["%Y-%m-%d","%d/%m/%Y"]} (dates written several ways, as one day
-        YYYY-MM-DD), drop_duplicates {}. The answer holds the step's id and what it changes on the
-        exploration rows; a step that changes nothing is refused."""
+        {"case":"lower"}, cast {"to":"int"}, convert_units {"factor":0.001,"above":1000}
+        (above/below: only the numbers beyond that bound), clip {"lower":0}, parse_date
+        {"formats":["%Y-%m-%d","%d/%m/%Y"]} (dates written several ways, as one day YYYY-MM-DD),
+        drop_duplicates {}. The answer holds the step's id and what it changes on the exploration
+        rows; a step that changes nothing is refused."""
         try:
             params = json.loads(params_json or "{}")
         except json.JSONDecodeError as error:

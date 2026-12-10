@@ -117,7 +117,12 @@ def _step(frame: pd.DataFrame, kind: str, columns: list[str], params: Mapping[st
                 text = text.str.lower()
             out[name] = text.where(text != "")
         elif kind == "convert_units":
-            out[name] = _numbers(cells) * float(params["factor"])
+            numbers, hit = _numbers(cells), pd.Series(True, index=cells.index)
+            if params.get("above") is not None:
+                hit &= numbers > float(params["above"])
+            if params.get("below") is not None:
+                hit &= numbers < float(params["below"])
+            out[name] = numbers.where(~hit, numbers * float(params["factor"]))
         elif kind == "clip":
             out[name] = _numbers(cells).clip(lower=params.get("lower"), upper=params.get("upper"))
         elif kind == "parse_date":
