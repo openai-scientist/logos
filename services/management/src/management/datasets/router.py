@@ -943,6 +943,7 @@ async def add_package_version(
             "layout": "package",
             "descriptor": version.descriptor,
             "package_sha256": version.package_sha256,
+            "relations": await suggest_resources(store, await package_resources(db, version.id)),
         },
         "Dataset package uploaded",
     )
@@ -1233,6 +1234,7 @@ async def patch_dataset_package(
         raise APIError(422, "INVALID_DATASET", "Invalid resource changes")
     by_name = {resource.name: resource for resource in resources}
     seen = set()
+    positions = {}
     for change in changes:
         name = change.get("name")
         if (
@@ -1240,6 +1242,13 @@ async def patch_dataset_package(
             or name not in by_name
             or name in seen
             or change.get("role") not in ("primary", "stack", "lookup", "aside")
+            or (
+                "position" in change
+                and (
+                    type(change["position"]) is not int
+                    or not 0 <= change["position"] < len(resources)
+                )
+            )
             or (
                 change.get("key") is not None
                 and (not isinstance(change.get("key"), str) or len(change["key"]) > 255)
@@ -1252,6 +1261,18 @@ async def patch_dataset_package(
             raise APIError(422, "PACKAGE_NO_TABLE", "A combined resource must be a table")
         resource.role = change["role"]
         resource.key = change.get("key") if resource.role == "lookup" else None
+        if "position" in change:
+            positions[name] = change["position"]
+    if len(set(positions.values())) != len(positions):
+        raise APIError(422, "INVALID_DATASET", "Resource positions must be unique")
+    resources.sort(
+        key=lambda resource: (
+            positions.get(resource.name, resource.position),
+            resource.name not in positions,
+        )
+    )
+    for position, resource in enumerate(resources):
+        resource.position = position
     primary_count = sum(resource.role == "primary" for resource in resources)
     if primary_count != 1:
         code = "PACKAGE_TWO_PRIMARY" if primary_count > 1 else "PACKAGE_NO_TABLE"

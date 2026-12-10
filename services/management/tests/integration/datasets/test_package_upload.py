@@ -17,6 +17,78 @@ from tests.helpers.research import case_dict
 
 
 @pytest.mark.asyncio
+async def test_detected_chain_and_reorder(harness):
+    async with harness.client() as client:
+        session = await login(harness, client, uid="owner", email="owner@example.com")
+        project = await create_project(client, session)
+        created = await upload_dataset(client, session, project["id"])
+        base = f"{PROJECTS}/{project['id']}/datasets/{created.json()['data']['id']}/versions"
+        headers = mutation_headers(session["csrf_token"])
+        content = {
+            "items.csv": (
+                "order_id,product_id,seller_id\n1,11,21\n1,12,21\n"
+                "2,11,22\n2,12,22\n3,11,21\n3,12,22\n"
+            ),
+            "orders.csv": "order_id,customer_id\n1,31\n2,32\n3,33\n",
+            "customers.csv": "customer_id,zip_code\n31,10\n32,20\n33,10\n",
+            "products.csv": "product_id,category_name\n11,a\n12,b\n",
+            "sellers.csv": "seller_id,city\n21,a\n22,b\n",
+            "payments.csv": "order_id,amount\n1,5\n1,6\n2,7\n3,8\n",
+            "reviews.csv": "order_id,rating\n1,5\n2,4\n2,3\n3,2\n",
+            "geolocation.csv": "zip_code,latitude\n10,1\n10,2\n20,3\n20,4\n",
+            "categories.csv": "category_name,english\na,A\nb,B\n",
+        }
+        archive = io.BytesIO()
+        with zipfile.ZipFile(archive, "w") as zipped:
+            for name, body in content.items():
+                zipped.writestr(name, body)
+        response = await client.post(
+            base + "/package", headers=headers, files={"files": ("olist.zip", archive.getvalue())}
+        )
+        assert response.status_code == 201, response.text
+        data = response.json()["data"]
+        roles = {item["name"]: item["logos:role"] for item in data["descriptor"]["resources"]}
+        assert roles == {
+            "items": "primary",
+            "orders": "lookup",
+            "customers": "lookup",
+            "products": "lookup",
+            "sellers": "lookup",
+            "categories": "lookup",
+            "payments": "aside",
+            "reviews": "aside",
+            "geolocation": "aside",
+        }
+        url = f"{base}/{data['id']}"
+        response = await client.get(url)
+        assert response.json()["data"]["combine"]["status"] == "ok"
+        response = await client.patch(
+            url + "/package",
+            headers=headers,
+            json={
+                "resources": [
+                    {"name": "customers", "role": "lookup", "key": "customer_id", "position": 1},
+                    {"name": "orders", "role": "lookup", "key": "order_id", "position": 2},
+                ]
+            },
+        )
+        assert response.status_code == 200, response.text
+        assert response.json()["data"]["combine"]["reason"] == "lookup_key_missing"
+        response = await client.patch(
+            url + "/package",
+            headers=headers,
+            json={
+                "resources": [
+                    {"name": "orders", "role": "lookup", "key": "order_id", "position": 1},
+                    {"name": "customers", "role": "lookup", "key": "customer_id", "position": 2},
+                ]
+            },
+        )
+        assert response.status_code == 200, response.text
+        assert response.json()["data"]["combine"]["status"] == "ok"
+
+
+@pytest.mark.asyncio
 async def test_suggest_package_relations(harness, monkeypatch):
     async with harness.client() as client:
         session = await login(harness, client, uid="owner", email="owner@example.com")
@@ -66,7 +138,7 @@ async def test_upload_package_files_and_described_zip(harness):
         )
         assert response.status_code == 201, response.text
         inferred = response.json()["data"]["descriptor"]["resources"]
-        assert [resource["logos:role"] for resource in inferred] == ["primary", "aside"]
+        assert [resource["logos:role"] for resource in inferred] == ["primary", "lookup"]
         assert inferred[0]["schema"]["fields"][0] == {"name": "id", "type": "integer"}
 
         buffer = io.BytesIO()
@@ -118,7 +190,7 @@ async def test_upload_package_files_and_described_zip(harness):
         with zipfile.ZipFile(buffer, "w") as archive:
             archive.writestr("datapackage.json", json.dumps(relations))
             archive.writestr("main.csv", "id,x\n1,2\n")
-            archive.writestr("lookup.csv", "id,y\n1,3\n")
+            archive.writestr("lookup.csv", "id,y\n9,3\n")
         response = await client.post(
             url, files={"files": ("relations.zip", buffer.getvalue())}, headers=headers
         )
@@ -185,7 +257,7 @@ async def test_patch_package_and_preview(harness):
             headers=headers,
             files=[
                 ("files", ("main.csv", b"id,x\n1,2\n2,3\n")),
-                ("files", ("lookup.csv", b"id,y\n1,a\n1,b\n")),
+                ("files", ("lookup.csv", b"id,y\n8,a\n8,b\n")),
             ],
         )
         assert response.status_code == 201, response.text

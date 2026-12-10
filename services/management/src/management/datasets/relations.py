@@ -8,7 +8,7 @@ from pathlib import Path
 import pandas as pd
 import pyreadstat
 from fastapi.concurrency import run_in_threadpool
-from logos_dataset.layers import _delimiter, _encoding
+from logos_dataset.layers import _delimiter
 from logos_dataset.relations import detect_relations
 
 from management.core.errors import APIError
@@ -23,23 +23,27 @@ def _column(path: Path, column: str, limit: int) -> pd.Series:
     if suffix in (".csv", ".tsv"):
         with path.open("rb") as stream:
             sample = stream.read(65536)
-        encoding = _encoding(sample)
+        encoding = "utf-8-sig"
         delimiter = _delimiter(sample.decode(encoding, errors="replace"), suffix)
         frame = pd.read_csv(
             path,
             encoding=encoding,
             sep=delimiter,
-            usecols=[column],
+            usecols=lambda name: str(name).strip() == column,
             nrows=limit,
             keep_default_na=False,
         )
-        return frame[column].replace("", None)
+        return frame.iloc[:, 0].replace("", None)
     if suffix == ".xlsx":
-        frame = pd.read_excel(path, usecols=[column], nrows=limit, engine="openpyxl")
-        return frame[column]
+        frame = pd.read_excel(
+            path, usecols=lambda name: str(name).strip() == column, nrows=limit, engine="openpyxl"
+        )
+        return frame.iloc[:, 0]
     reader = pyreadstat.read_dta if suffix == ".dta" else pyreadstat.read_sav
-    frame, _ = reader(str(path), usecols=[column], row_limit=limit)
-    return frame[column]
+    _, metadata = reader(str(path), metadataonly=True)
+    original = next(name for name in metadata.column_names if name.strip() == column)
+    frame, _ = reader(str(path), usecols=[original], row_limit=limit)
+    return frame.iloc[:, 0]
 
 
 def suggest_files(files):

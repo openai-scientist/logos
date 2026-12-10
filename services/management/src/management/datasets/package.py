@@ -8,6 +8,7 @@ import tempfile
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
+from types import SimpleNamespace
 from typing import Any
 from uuid import uuid4
 
@@ -33,6 +34,7 @@ from management.datasets.dataset_ingest import (
 )
 from management.datasets.models import DatasetVersion, DatasetVersionResource
 from management.datasets.preview import _cell
+from management.datasets.relations import suggest_files
 from management.datasets.table_inspection import (
     DATA_TYPES,
     MAX_ZIP_MEMBER_BYTES,
@@ -76,27 +78,54 @@ def resource_item(resource):
 
 
 def synchronize_relations(descriptor, resources):
-    """Write lookup roles as Table Schema foreign keys on the primary table."""
+    """Write each lookup as a foreign key on the preceding resource providing its key."""
     entries = {entry["name"]: entry for entry in descriptor["resources"]}
     primary = next(resource for resource in resources if resource.role == "primary")
-    schema = dict(entries[primary.name].get("schema") or {})
     names = {resource.name for resource in resources}
-    foreign_keys = [
-        foreign_key
-        for foreign_key in schema.get("foreignKeys", [])
-        if foreign_key.get("reference", {}).get("resource") not in names
-    ]
-    foreign_keys.extend(
-        {"fields": resource.key, "reference": {"resource": resource.name, "fields": resource.key}}
-        for resource in resources
-        if resource.role == "lookup" and resource.key
-    )
-    if foreign_keys:
-        schema["foreignKeys"] = foreign_keys
-    else:
-        schema.pop("foreignKeys", None)
-    primary.schema_ = schema
-    entries[primary.name]["schema"] = schema
+    schemas = {}
+    for resource in resources:
+        schema = dict(entries[resource.name].get("schema") or {})
+        foreign = [
+            fk
+            for fk in schema.get("foreignKeys", [])
+            if fk.get("reference", {}).get("resource") not in names
+        ]
+        if foreign:
+            schema["foreignKeys"] = foreign
+        else:
+            schema.pop("foreignKeys", None)
+        schemas[resource.name] = schema
+    providers = [primary] + [r for r in resources if r.role == "stack"]
+    for resource in resources:
+        if resource.role != "lookup" or not resource.key:
+            continue
+        provider = next((r for r in providers if resource.key in (r.column_names or [])), primary)
+        schemas[provider.name].setdefault("foreignKeys", []).append(
+            {
+                "fields": resource.key,
+                "reference": {"resource": resource.name, "fields": resource.key},
+            }
+        )
+        providers.append(resource)
+    for resource in resources:
+        if entries[resource.name].get("schema") is not None or schemas[resource.name]:
+            resource.schema_ = schemas[resource.name]
+            entries[resource.name]["schema"] = schemas[resource.name]
+
+
+def _suggest_upload(files):
+    with tempfile.TemporaryDirectory(prefix="logos-relations-upload-") as directory:
+        paths = []
+        for index, item in enumerate(files):
+            path = Path(directory) / f"{index}{extension_of(item.path)}"
+            path.write_bytes(item.content)
+            resource = SimpleNamespace(
+                name=item.name,
+                row_count=item.summary.row_count if item.summary else None,
+                column_names=item.summary.column_names if item.summary else None,
+            )
+            paths.append((resource, path))
+        return suggest_files(paths)
 
 
 async def resource_bytes(store, resource):
@@ -386,7 +415,33 @@ async def upload_package(
         inputs.append((upload.filename or "", content))
     metadata, files = parse_package(inputs, limit)
     tables = [item for item in files if item.summary]
+    has_declarations = any("logos:role" in item.declaration for item in files) or any(
+        isinstance(item.declaration.get("schema"), dict)
+        and bool(item.declaration["schema"].get("foreignKeys"))
+        for item in files
+    )
+    if not has_declarations:
+        suggestion = await run_in_threadpool(_suggest_upload, files)
+        by_name = {item.name: item for item in files}
+        files = [by_name[entry["name"]] for entry in suggestion["resources"]]
+        for entry in suggestion["resources"]:
+            item = by_name[entry["name"]]
+            role = entry["role"]
+            if role == "stack" and suggestion["sampled"]:
+                role = "aside"
+            item.declaration["logos:role"] = role
+            if role == "lookup":
+                item.declaration["logos:key"] = entry["key"]
+        tables = [item for item in files if item.summary]
     # Table Schema foreign keys point from the main table to its lookup resources.
+    targets = {
+        relation.get("reference", {}).get("resource")
+        for item in tables
+        if isinstance(item.declaration.get("schema"), dict)
+        and isinstance(item.declaration["schema"].get("foreignKeys", []), list)
+        for relation in item.declaration["schema"].get("foreignKeys", [])
+        if isinstance(relation, dict) and isinstance(relation.get("reference"), dict)
+    }
     for item in tables:
         declared_schema = item.declaration.get("schema")
         if not isinstance(declared_schema, dict):
@@ -402,7 +457,8 @@ async def upload_package(
                 (other for other in tables if other.name == reference.get("resource")), None
             )
             if target is not None and target is not item:
-                item.declaration.setdefault("logos:role", "primary")
+                if item.name not in targets:
+                    item.declaration.setdefault("logos:role", "primary")
                 target.declaration.setdefault("logos:role", "lookup")
                 if isinstance(reference.get("fields"), str):
                     target.declaration.setdefault("logos:key", reference["fields"])
