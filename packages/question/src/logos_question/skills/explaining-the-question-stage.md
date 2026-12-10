@@ -1,23 +1,14 @@
 ---
 name: explaining-the-question-stage
-when: Whenever you speak to a researcher new to research; at every stop where a person decides; when the researcher says "I do not know".
+when: At the final choice of the main question; when you plan the stops of a session.
 stages: question
 ---
 
-# Helping a beginner without deciding for them
+# The question stage with a beginner
 
-Ask only what the researcher wants and what only they know about the data. Choose methods
-yourself and say why, in one sentence. Every question offers two or three example answers in
-plain words and "I do not know"; an unknown lowers the ceiling or narrows the questions, it never
-stops the study, except at the final choice, which is theirs.
-
-## Three levels of support
-
-- **show**: you do it and explain; they confirm and add one sentence of why (choices to click).
-- **coach**: they try first; you point at what is missing.
-- **critique**: they write it; you challenge it like a reviewer.
-
-Start at show. Move up as they answer in their own words.
+How to teach (the five roles and the support that fades) is the platform's Skill
+`explaining-to-a-beginner`: read it first. This one adds what is particular to choosing a
+question.
 
 ## At the final choice
 
@@ -25,5 +16,7 @@ Put the candidate questions side by side, each with what it gains and what it co
 one easy question: "Which one is closest to what you want to know?" Never pick for them. Ask
 them to say the chosen question again in their own words.
 
+## Few stops
+
 Keep the stops few: three to five questions a session. More than that is a design fault, not
-the researcher's.
+the researcher's. Every other choice of method is yours, with one sentence of why.

@@ -48,10 +48,9 @@ from sqlalchemy import select
 from management.core.errors import APIError
 from management.core.telemetry import emit
 from management.workspace import objects
+from management.workspace.ask import CLAIM_LOWERED, blocked_of
 from management.workspace.data.agent import (
-    CLAIM_LOWERED,
     agent_toolkit,
-    blocked_of,
     ensure_seeded,
     hanging_of,
     phase_of,
@@ -73,7 +72,10 @@ logger = logging.getLogger("management.workspace.turns")
 INSTRUCTIONS = (
     "You are the agent of one Workspace of a research Study. Use only your tools. You may read "
     "this Workspace's objects and the pinned versions of its inputs, nothing else. Answer in "
-    "the researcher's language."
+    "the researcher's language. What you state as found rests on the record: write it there "
+    "with its evidence before you tell it. Each step of yours is slow: put the calls that do "
+    "not depend on one another in one step, and give a tool that takes a list every item you "
+    "have ready."
 )
 SEAL = "seal.decided"
 
@@ -445,8 +447,7 @@ async def make_runtime(app_state, workspace: Workspace, session: AgentSession, u
     """``build_runtime``, with the data sandbox when the data Workspace runs its default
     toolkit: the sandbox's tables are read from the Study Record first. The runtime remembers
     the session's conversation and goes on with the Workspace's plan."""
-    if workspace.kind == "data":  # the Skills first: two turns at once seed them once, in turn
-        await ensure_seeded(app_state)
+    await ensure_seeded(app_state)  # the Skills first: two turns at once seed them once, in turn
     plan = await plan_of(app_state, workspace.id)
     async with study_reads(app_state, workspace.id) as db:
         run_note = instructions_for(await open_run(db, workspace.id))
@@ -454,10 +455,9 @@ async def make_runtime(app_state, workspace: Workspace, session: AgentSession, u
     await check_api(app_state, Role(session.role))
     model = model_for(app_state, Role(session.role))
     context = _context(app_state, workspace, session, user_id, model, scope)
-    skills = None
-    if workspace.kind in ("data", "question"):
-        actor = Actor("agent", user_id, f"{context.role}:{context.model}")
-        skills = await skill_source(app_state, workspace, actor)
+    # every kind's agent reads the Skills of its stage, the platform's shared ones among them
+    actor = Actor("agent", user_id, f"{context.role}:{context.model}")
+    skills = await skill_source(app_state, workspace, actor)
     if workspace.kind != "data" or _kit(app_state, workspace) is not DEFAULT_TOOLKITS["data"]:
         return build_runtime(
             app_state, workspace, session, user_id, model=model, skills=skills, plan=plan,
@@ -574,12 +574,12 @@ def build_runtime(
     kit = _kit(app_state, workspace)
     tools = [read_input_tool(context), *(kit(context) if kit else [])]
     instructions = INSTRUCTIONS
-    blocked = None
+    # a tool waits while a question it depends on is put off, whatever the Workspace's kind
+    blocked = blocked_of(app_state, workspace.id) if kit else None
     settle = None
     phase = None
     if workspace.kind == "data" and kit is DEFAULT_TOOLKITS["data"]:
         tools += agent_toolkit(context)
-        blocked = blocked_of(app_state, workspace.id)
         if role != Role.CRITIC:
             actor = Actor("agent", user_id, f"{context.role}:{context.model}")
             phase = phase_of(app_state, workspace.id, actor)

@@ -14,7 +14,8 @@ def _kind_schema() -> dict:
         app_state=None, workspace_id=uuid4(), user_id=None, role="assistant", model="m"
     )
     (add,) = [t for t in agent_toolkit(context) if t.name == "data_add_finding"]
-    return function_schema(add.fn, name_override=add.name).params_json_schema["properties"]["kind"]
+    schema = function_schema(add.fn, name_override=add.name).params_json_schema
+    return schema["$defs"]["FindingItem"]["properties"]["kind"]
 
 
 def test_the_kind_of_a_finding_names_every_kind_of_the_library_and_stays_free():

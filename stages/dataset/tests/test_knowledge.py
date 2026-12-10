@@ -35,7 +35,6 @@ STARTING = {
     "codes-and-zeros",
     "leakage-and-timing",
     "structured-text",
-    "explaining-to-a-beginner",
     "dataset-context",
     "survey-design",
     "choosing-a-research-target",
@@ -76,7 +75,11 @@ def test_every_skill_loads_with_its_name_and_when():
 
 
 def test_the_five_roles_of_teaching_live_in_the_skill_not_in_the_code():
-    (beginner,) = [s for s in read_skills(SKILLS) if s.name == "explaining-to-a-beginner"]
+    from logos_agent.platform_skills import SKILLS as PLATFORM_SKILLS
+
+    # one teaching Skill for every stage: the platform's, not the data stage's own
+    (beginner,) = [s for s in read_skills(PLATFORM_SKILLS) if s.name == "explaining-to-a-beginner"]
+    assert "stages:" not in beginner.path.read_text(encoding="utf-8").split("---")[1]
     for role in ("Model", "Coach", "Scaffold", "predict", "explain back"):
         assert role in beginner.text
     code = "\n".join(p.read_text(encoding="utf-8") for p in SRC.rglob("*.py"))

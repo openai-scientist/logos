@@ -1,9 +1,10 @@
 """The question core's record kept in the platform's Study Record.
 
 The question stage reads the data stage directly: before an operation, the core lines of the
-project's data Workspace (``data.*``) and the question Workspace's own lines (``question.*``) are
-read into one ``QuestionRecord``. The core runs on it; then every object it appended becomes a
-record of the question Workspace, in order. Nothing is ever written to the data Workspace.
+data Workspace it reads (``data_workspace``: the one it pinned, ``data.*``) and the question
+Workspace's own lines (``question.*``) are read into one ``QuestionRecord``. The core runs on
+it; then every object it appended becomes a record of the question Workspace, in order.
+Nothing is ever written to the data Workspace.
 
 Each core object is a Workspace object of kind ``question.<type>`` whose id is the core's content
 id with the Workspace's mark; the core line is kept in ``payload.core``.
@@ -56,13 +57,24 @@ class QuestionRecord(MemoryRecord):
 
 
 async def data_workspace(db: AsyncSession, workspace: Workspace) -> Workspace | None:
-    """The data Workspace the question stage reads: the project's latest one."""
-    return await db.scalar(
-        select(Workspace)
-        .where(Workspace.project_id == workspace.project_id, Workspace.kind == "data")
-        .order_by(Workspace.created_at.desc())
-        .limit(1)
+    """The data Workspace the question stage reads: the one whose object this Workspace pinned
+    (a data handoff accepted through a link), the latest pin first. With no such pin, the
+    project's data Workspace when it has exactly one; with several and none pinned, none: which
+    one is the researcher's to pin, never the code's to guess."""
+    for pinned in reversed(await objects.active_inputs(db, workspace.id)):
+        if pinned.source_workspace_id is None:
+            continue
+        source = await db.get(Workspace, pinned.source_workspace_id)
+        if source is not None and source.kind == "data":
+            return source
+    found = list(
+        await db.scalars(
+            select(Workspace)
+            .where(Workspace.project_id == workspace.project_id, Workspace.kind == "data")
+            .limit(2)
+        )
     )
+    return found[0] if len(found) == 1 else None
 
 
 async def _lines(db: AsyncSession, workspace_id, prefix: str) -> list[str]:

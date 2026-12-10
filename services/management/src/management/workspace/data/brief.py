@@ -15,8 +15,8 @@ from logos_data.objects import DatasetVersion, Document, TimingAnswer
 from logos_dataset.context import context_of
 from sqlalchemy import select
 
+from management.workspace.ask import ASK
 from management.workspace.data import service
-from management.workspace.data.agent import ASK
 from management.workspace.data.jobs import jobs_of
 from management.workspace.data.lifecycle import opening
 from management.workspace.data.store import Actor, WorkspaceRecord

@@ -23,7 +23,7 @@ from logos_data.objects import (
 from logos_dataset.cleaning import current
 from sqlalchemy import select
 
-from management.workspace.data.agent import ASK, METHOD_CHOSEN
+from management.workspace.ask import ASK, METHOD_CHOSEN
 from management.workspace.data.critic import (
     ANSWER_CHECK_FAILED,
     ANSWER_CHECKED,

@@ -71,9 +71,10 @@ from sqlalchemy import func, select
 
 from management.core.errors import APIError
 from management.workspace import objects
+from management.workspace.ask import RESOLVED
 from management.workspace.data import sandbox as data_sandbox_module
 from management.workspace.data import service
-from management.workspace.data.agent import RESOLVED, skill_source
+from management.workspace.data.agent import skill_source
 from management.workspace.data.brief import brief, brief_text
 from management.workspace.data.jobs import KNOWN, jobs_of
 from management.workspace.data.lifecycle import opening, recipe_id, seal_suggestion

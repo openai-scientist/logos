@@ -470,18 +470,18 @@ async def test_findings_need_evidence_a_rejection_is_kept_at_once_and_restored(
             harness,
             w,
             [
-                [function_call("data_add_finding", {
+                [function_call("data_add_finding", {"items": [{
                     "name": "a", "kind": "post_event", "columns": ["age"], "evidence": [],
-                    "reason": "none"}, call_id="bare")],
-                [function_call("data_add_finding", {
+                    "reason": "none"}]}, call_id="bare")],
+                [function_call("data_add_finding", {"items": [{
                     "name": "a", "kind": "post_event", "columns": ["age"], "evidence": [other],
-                    "reason": "elsewhere"}, call_id="elsewhere")],
-                [function_call("data_add_finding", {
+                    "reason": "elsewhere"}]}, call_id="elsewhere")],
+                [function_call("data_add_finding", {"items": [{
                     "name": "a", "kind": "post_event", "columns": ["age"], "evidence": [good],
-                    "reason": "A share of 0.73."}, call_id="strange")],
-                [function_call("data_add_finding", {
+                    "reason": "A share of 0.73."}]}, call_id="strange")],
+                [function_call("data_add_finding", {"items": [{
                     "name": "a", "kind": "post_event", "columns": ["age"], "evidence": [good],
-                    "reason": "A share of 0.41 over 300 rows."}, call_id="added")],
+                    "reason": "A share of 0.41 over 300 rows."}]}, call_id="added")],
                 [function_call("data_reject_finding", {
                     "finding_id": target["id"], "evidence": [], "reason": "no"},
                     call_id="unbacked")],

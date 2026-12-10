@@ -47,12 +47,9 @@ from logos_agent import (
     Result,
     Skill,
     ToolSpec,
-    answer_of,
-    questions,
     tool,
 )
-from logos_agent.questions import DECISIONS, Context, waits
-from logos_agent.questions import refusal as _refusal
+from logos_agent.questions import DECISIONS, Context
 from logos_data.objects import DatasetVersion, Document
 from logos_dataset import handoff as handoff_core
 from logos_dataset.cleaning import CleaningError
@@ -74,7 +71,25 @@ from management.datasets.models import DatasetVersion as PlatformVersion
 from management.datasets.service import receive_csv
 from management.identity.models import User
 from management.skills import service as skills
+from management.workspace import ask as ask_flow
 from management.workspace import objects
+from management.workspace.ask import (  # noqa: F401 - names other modules read here
+    ASK,
+    CLAIM_LOWERED,
+    CLARIFIED,
+    DEFERRED,
+    DELEGATE_RECORDS,
+    METHOD_CHOSEN,
+    RESOLVED,
+    Answered,
+    Asked,
+    AskPlan,
+    answer_given,
+    answered,
+    blocked_of,
+    open_questions,
+    waits,
+)
 from management.workspace.data import fetch, service
 from management.workspace.data.jobs import KNOWN, jobs_of
 from management.workspace.data.lifecycle import published_from_recipe
@@ -83,8 +98,6 @@ from management.workspace.data.tables import TABLE_NAME, cached_parent
 from management.workspace.exposure import OPEN
 from management.workspace.models import StudyRecord, Workspace
 from management.workspace.record import append_record, study_reads, study_writes
-
-ASK = "ask_researcher"
 
 #: The kind of a finding of the agent: the library's word for it when there is one, so one thing
 #: has one name in the record. Read from the library's own templates, never copied.
@@ -100,14 +113,6 @@ SKILL_UPGRADED = "skill.upgraded"
 #: What a question may settle when the researcher hands it to the system: the items of a state
 #: it leaves proposed otherwise.
 SETTLES = ("steps", "features")
-CLAIM_LOWERED = "claim.lowered"
-#: What a ``delegate`` response writes: the safe default, the claim lowered on the question's
-#: scope, the limitation, the question for the instructor.
-DELEGATE_RECORDS = ("ask.safe_default", CLAIM_LOWERED, "ask.limitation", "ask.instructor")
-DEFERRED = "ask.deferred"
-RESOLVED = "ask.resolved"
-CLARIFIED = "ask.clarified"
-METHOD_CHOSEN = "ask.method_chosen"
 #: where the agent looks before it asks what it could find itself
 SOURCES = (
     "data_documents: the source documents, quoted word for word",
@@ -153,6 +158,17 @@ class MeaningItem(BaseModel):
     unit: str = ""
     document: str = ""
     quote: str = ""
+
+
+class FindingItem(BaseModel):
+    """One finding of ``data_add_finding``: its name, kind, columns, evidence and reason."""
+
+    name: str
+    kind: Annotated[str, Field(description=KIND)]
+    columns: list[str]
+    evidence: list[str]
+    reason: str
+    statistics_json: str = "{}"
 
 
 class ClassifyItem(BaseModel):
@@ -324,112 +340,18 @@ def _text(value: Any) -> str:
     return str(value or "").strip()
 
 
+#: The question flow of a data Workspace (``ask``): where its agent looks, what it may settle.
+DATA_ASK = AskPlan(sources=SOURCES, settles=SETTLES)
+
+
 def question_problem(arguments: dict[str, Any]) -> str | None:
-    """The shared question contract (``logos_agent.questions``) with this Workspace's sources
-    and the items a question may settle."""
-    return questions.question_problem(arguments, sources=SOURCES, settles=SETTLES)
-
-
-async def _decisions(app_state, workspace_id: UUID) -> list[dict[str, Any]]:
-    async with study_reads(app_state, workspace_id) as db:
-        rows = await db.scalars(
-            select(StudyRecord)
-            .where(
-                StudyRecord.workspace_id == workspace_id,
-                StudyRecord.kind.in_(("approval.requested", "approval.decided")),
-            )
-            .order_by(StudyRecord.seq.asc())
-        )
-        return [{**(r.payload or {}), "record": r.kind} for r in rows]
-
-
-async def answer_given(app_state, workspace_id: UUID, question: str) -> str | None:
-    """The researcher's answer (``choose`` or ``answer``) to the same question asked before in
-    this Workspace, or None."""
-    rows = await _decisions(app_state, workspace_id)
-    asked = {
-        r.get("call_id"): _text(r.get("question"))
-        for r in rows
-        if r["record"] == "approval.requested" and r.get("tool") == ASK
-    }
-    for r in reversed(rows):
-        if (
-            r["record"] == "approval.decided"
-            and r.get("response") in ("choose", "answer")
-            and asked.get(r.get("call_id")) == _text(question)
-        ):
-            return str(r.get("answer"))
-    return None
+    """The shared question contract with this Workspace's sources and the items it may settle."""
+    return DATA_ASK.problem(arguments)
 
 
 def asks_for(app_state, workspace_id: UUID):
-    """The check of a question in this Workspace: ``question_problem``, then a question already
-    answered here is refused with its answer."""
-
-    async def check(arguments: dict[str, Any]) -> str | None:
-        problem = question_problem(arguments)
-        if problem is not None:
-            return problem
-        given = await answer_given(app_state, workspace_id, str(arguments.get("question")))
-        if given is not None:
-            return _refusal(
-                "already_answered", "the researcher answered this already", answer=given
-            )
-        return None
-
-    return check
-
-
-async def open_questions(app_state, workspace_id: UUID) -> list[dict[str, Any]]:
-    """The questions left for later and not answered since, each with the tools it blocks."""
-    async with study_reads(app_state, workspace_id) as db:
-        rows = await db.scalars(
-            select(StudyRecord)
-            .where(
-                StudyRecord.workspace_id == workspace_id,
-                StudyRecord.kind.in_((DEFERRED, RESOLVED)),
-            )
-            .order_by(StudyRecord.seq.asc())
-        )
-        found: dict[str, dict[str, Any]] = {}
-        for r in rows:
-            question = _text((r.payload or {}).get("question"))
-            if r.kind == DEFERRED:
-                found[question] = dict(r.payload or {})
-            else:
-                found.pop(question, None)
-        return list(found.values())
-
-
-def blocked_of(app_state, workspace_id: UUID):
-    """Why a tool may not run now: a question it depends on was left for later."""
-
-    async def blocked(name: str) -> str | None:
-        for item in await open_questions(app_state, workspace_id):
-            if name in (item.get("blocks") or []):
-                return (
-                    f"this waits on a question the researcher left for later: "
-                    f"{item.get('question')}; do other work, or ask it again later"
-                )
-        return None
-
-    return blocked
-
-
-async def answered(app_state, workspace_id: UUID, answer: str) -> bool:
-    """Whether the researcher answered a question of this Workspace with ``answer`` (chosen or
-    in their own words)."""
-    async with study_reads(app_state, workspace_id) as db:
-        rows = await db.scalars(
-            select(StudyRecord).where(
-                StudyRecord.workspace_id == workspace_id,
-                StudyRecord.kind == "approval.decided",
-            )
-        )
-        return any(
-            (r.payload or {}).get("tool") == ASK and (r.payload or {}).get("answer") == answer
-            for r in rows
-        )
+    """The check of a question in a data Workspace (``ask.asks_for``)."""
+    return ask_flow.asks_for(app_state, workspace_id, DATA_ASK)
 
 
 def agent_toolkit(context) -> list[ToolSpec]:
@@ -466,38 +388,45 @@ def agent_toolkit(context) -> list[ToolSpec]:
         reads_outcome=False,
         changes_data=False,
         decision=False,
-        words=["added", "runs", "looks"],
-        title="Add finding {name}",
+        words=["added", "runs", "looks", "refused", "why_refused"],
+        title="Add findings",
     )
-    async def data_add_finding(
-        name: str,
-        kind: Annotated[str, Field(description=KIND)],
-        columns: list[str],
-        evidence: list[str],
-        reason: str,
-        statistics_json: str = "{}",
-    ) -> Result:
-        """Add a finding of yours, backed by evidence on this data version: run ids of your code
-        (that ended ok) or ids of findings of the library. Write only numbers they give."""
-        try:
-            statistics = json.loads(statistics_json or "{}")
-        except ValueError as error:
-            raise Refused("statistics_json is not JSON") from error
-        made = await run(
-            lambda r: service.cleaning(r).add_finding(
-                name=name,
-                kind=kind,
-                columns=columns,
-                evidence_id=[core_id(e) for e in evidence],
-                statistics=statistics if isinstance(statistics, dict) else {},
-                reason=reason,
-            )
-        )
-        return Result(
-            {"added": {"n": 1}, "runs": {"n": made.attempts["runs"]},
-             "looks": {"n": made.attempts["looks"]}},
-            refs=[ref("finding", made.id)],
-        )  # fmt: skip
+    async def data_add_finding(items: list[FindingItem]) -> Result:
+        """Add findings of yours, many in one call, each backed by evidence on this data version:
+        run ids of your code (that ended ok) or ids of findings of the library. Write only numbers
+        they give. An item that is refused is refused alone, with why; put every finding you have
+        ready in one call."""
+        added: list[Any] = []
+        refused: list[str] = []
+        for item in items:
+            try:
+                try:
+                    statistics = json.loads(item.statistics_json or "{}")
+                except ValueError as error:
+                    raise Refused("statistics_json is not JSON") from error
+                made = await run(
+                    lambda r, item=item, statistics=statistics: service.cleaning(r).add_finding(
+                        name=item.name,
+                        kind=item.kind,
+                        columns=item.columns,
+                        evidence_id=[core_id(e) for e in item.evidence],
+                        statistics=statistics if isinstance(statistics, dict) else {},
+                        reason=item.reason,
+                    )
+                )
+                added.append(made)
+            except Refused as error:
+                refused.append(f"{item.name}: {error.reason}")
+        if not added:
+            raise Refused("; ".join(refused) or "give at least one finding")
+        data: dict[str, Any] = {
+            "added": {"n": len(added)},
+            "runs": {"n": added[-1].attempts["runs"]},
+            "looks": {"n": added[-1].attempts["looks"]},
+        }
+        if refused:
+            data |= {"refused": {"n": len(refused)}, "why_refused": refused}
+        return Result(data, refs=[ref("finding", made.id) for made in added], words=refused)
 
     @tool(
         reads_outcome=False,
@@ -955,114 +884,51 @@ def agent_toolkit(context) -> list[ToolSpec]:
         default_decision: Literal["approve", "reject"] | None = None,
         follows_check: str | None = None,
     ) -> Result:
-        arguments = {
-            "question": question, "kind": kind, "context": context.model_dump(),
-            "options": [o.model_dump() for o in options], "explanation": explanation,
-            "safe_default": safe_default, "settles": list(settles or []),
-            "default_decision": default_decision,
-        }  # fmt: skip
-        problem = question_problem(arguments)
-        if problem:
-            raise Refused(problem)
-        if kind == "method":
-            chosen = next(o for o in options if o.recommended)
-            await note(
-                METHOD_CHOSEN,
-                f"The agent chose the method: {chosen.label}. You may change it later.",
-                question=question, chosen=chosen.label, consequence=chosen.consequence,
-            )  # fmt: skip
-            return Result(
-                {"response": "method", "chosen": chosen.label,
-                 "next": "tell the researcher what you chose and why; they may change it later"},
-                words=[chosen.label, "tell the researcher what you chose and why; they may "
-                       "change it later"],
-            )  # fmt: skip
-        given = answer_of()
-        if given is None:  # it did not wait: the check of this Workspace refused it
-            problem = await asks_for(context_of_tool.app_state, context_of_tool.workspace_id)(
-                arguments
-            )
-            raise Refused(problem or "the researcher gave no answer")
-        response, text = given["response"], given.get("text")
-        if response == "clarify":
-            again = "answer the researcher's question in plain words, then ask your question again"
-            await note(CLARIFIED, f"You asked back: {text}", question=question, clarify=text)
-            return Result(
-                {"response": "clarify", "clarify": text, "next": again},
-                words=[str(text), again],
-            )
-        if response == "defer":
-            later = "go on with other work; the blocked tools wait until the question is answered"
-            await note(
-                DEFERRED, f"Put off: {question}", question=question, blocks=list(blocks),
-                scope=list(scope),
-            )  # fmt: skip
-            return Result(
-                {"response": "defer", "blocked": list(blocks), "next": later},
-                words=[*blocks, later],
-            )
-        await note(
-            RESOLVED, f"Answered: {question}", question=question, response=response,
-            **({"follows_check": follows_check} if follows_check else {}),
+        asked = Asked(
+            question, kind, context, options, explanation, safe_default, list(scope),
+            list(blocks), list(settles or []), default_decision, follows_check,
         )  # fmt: skip
-        if response == "delegate":
-            await _delegated(question, safe_default, scope)
-            await _settled(question, list(settles or []), default_decision)
-            return Result(
-                {"response": "delegate", "safe_default": safe_default}, words=[safe_default]
-            )
-        data: dict[str, Any] = {"response": response, "answer": text}
-        words = [str(text)]
-        if kind == "fact":
-            from management.workspace.data import critic
-
-            state = await critic.start_answer_check(
-                context_of_tool, question=question, answer=str(text), seen=context.seen
-            )
-            later = (
-                "the independent critic checks this answer in the background; go on with the "
-                "work. If it finds the answer at odds with the documents or the data, your "
-                "instructions will say so before your next step"
-                if state == "checking"
-                else "no independent critic could check this answer; it stands as given"
-            )
-            data |= {"check": state, "next": later}
-            words += [state, later]
-        return Result(data, words=words)
+        made = await ask_flow.ask(context_of_tool, plan, asked)
+        return Result(made.data, words=made.words)
 
     ask_researcher.fn.__doc__ = ASK_DESCRIPTION
     context_of_tool = context
 
-    async def _delegated(question: str, safe_default: str, scope: list[str]) -> None:
-        """The system decides: the safe default, the claim lowered on the question's scope only,
-        a limitation and a question for the instructor."""
-        await note(
-            "ask.safe_default",
-            f"You handed it to the system; the safe default applies: {safe_default}.",
-            question=question,
-            safe_default=safe_default,
-        )
-        where = ", ".join(scope) if scope else "the whole Workspace"
-        await note(
-            CLAIM_LOWERED,
-            f"Claim lowered to exploratory on: {where}.",
-            question=question,
-            claim="exploratory",
-            scope=list(scope),
-        )
+    async def _limit(asked: Asked) -> None:
+        """A handed-over question is a limitation of the data version's cleaning too."""
 
         def limit(record) -> Any:
             if list(record.items(DatasetVersion)):
                 service.cleaning(record).add_limitation(
-                    "unanswered_question", f"Unknown: {question}", scope
+                    "unanswered_question", f"Unknown: {asked.question}", asked.scope
                 )
 
         await run(limit)
-        await note(
-            "ask.limitation", f"Limitation: unknown {question}", question=question,
-            scope=list(scope),
-        )  # fmt: skip
-        await note("ask.instructor", f"Question for the instructor: {question}", question=question)
+
+    async def _after(asked: Asked, made: Answered) -> None:
+        """Handed over, the steps or features it settles close; an answer of fact goes to the
+        independent critic, checked against the documents and the data."""
+        if made.response == "delegate":
+            await _settled(asked.question, asked.settles, asked.default_decision)
+            return
+        if made.response not in ("choose", "answer") or asked.kind != "fact":
+            return
+        from management.workspace.data import critic
+
+        state = await critic.start_answer_check(
+            context_of_tool, question=asked.question, answer=made.text, seen=asked.context.seen
+        )
+        later = (
+            "the independent critic checks this answer in the background; go on with the "
+            "work. If it finds the answer at odds with the documents or the data, your "
+            "instructions will say so before your next step"
+            if state == "checking"
+            else "no independent critic could check this answer; it stands as given"
+        )
+        made.data |= {"check": state, "next": later}
+        made.words += [state, later]
+
+    plan = AskPlan(sources=SOURCES, settles=SETTLES, limit=_limit, after=_after)
 
     async def _settled(question: str, items: list[str], decision: str | None) -> None:
         """Handed to the system, a question about steps or features closes each one still
