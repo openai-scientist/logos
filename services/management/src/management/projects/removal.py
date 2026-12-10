@@ -25,6 +25,7 @@ from management.datasets.models import (
     Dataset,
     DatasetVersion,
 )
+from management.papers.models import PaperEvidence, PaperIndex
 from management.projects.models import (
     Comment,
     Notification,
@@ -131,6 +132,8 @@ async def delete_project_rows(db: AsyncSession, project_id: UUID) -> list[str]:
         delete(Runner).where(Runner.project_id == project_id),
         delete(DataConnection).where(DataConnection.project_id == project_id),
         delete(GoogleConnectionGrant).where(GoogleConnectionGrant.project_id == project_id),
+        delete(PaperEvidence).where(PaperEvidence.project_id == project_id),
+        delete(PaperIndex).where(PaperIndex.project_id == project_id),
         delete(ProjectFile).where(ProjectFile.project_id == project_id),
         delete(ConfigVersion).where(
             ConfigVersion.scope_type == "project", ConfigVersion.scope_id == str(project_id)

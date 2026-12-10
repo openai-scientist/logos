@@ -40,6 +40,7 @@ class ProjectExploreSession(Base):
         String(10), nullable=False, default="default", server_default="default"
     )
     dataset_version_ids: Mapped[list[str]] = mapped_column(JSON, nullable=False)
+    paper_file_ids: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
     created_by: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
@@ -48,7 +49,7 @@ class ProjectExploreStep(Base):
     __tablename__ = "project_explore_steps"
     __table_args__ = (
         CheckConstraint(
-            "status IN ('ok', 'error', 'running', 'cancelled')",
+            "status IN ('ok', 'error', 'running', 'cancelled', 'unsupported')",
             name="ck_project_explore_steps_status",
         ),
         Index("ix_project_explore_steps_session", "session_id", "created_at"),
@@ -64,12 +65,13 @@ class ProjectExploreStep(Base):
         Uuid(as_uuid=True), ForeignKey("project_explore_steps.id", ondelete="CASCADE")
     )
     question: Mapped[str] = mapped_column(Text, nullable=False)
-    status: Mapped[str] = mapped_column(String(10), nullable=False)
+    status: Mapped[str] = mapped_column(String(16), nullable=False)
     kind: Mapped[str] = mapped_column(
-        String(10), nullable=False, default="answer", server_default="answer"
+        String(20), nullable=False, default="answer", server_default="answer"
     )
     progress: Mapped[list[dict[str, Any]] | None] = mapped_column(JSON)
     report: Mapped[dict[str, Any] | None] = mapped_column(JSON)
+    paper_answer: Mapped[dict[str, Any] | None] = mapped_column(JSON)
     insight: Mapped[dict[str, Any] | None] = mapped_column(JSON)
     message: Mapped[str | None] = mapped_column(String(300))
     code: Mapped[str | None] = mapped_column(Text)

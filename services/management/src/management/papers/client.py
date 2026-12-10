@@ -1,0 +1,52 @@
+"""Internal paper service client; project authorization stays in management."""
+
+from typing import Any
+from uuid import UUID
+
+import httpx
+
+from management.core.errors import APIError
+
+
+def papers_enabled(settings: Any) -> bool:
+    return bool(settings.papers_service_url and settings.papers_service_token)
+
+
+def client_for(state: Any) -> httpx.AsyncClient:
+    settings = state.settings
+    if not papers_enabled(settings):
+        raise APIError(503, "PAPERS_OFF", "Paper indexing is not configured")
+    return httpx.AsyncClient(
+        base_url=settings.papers_service_url.rstrip("/"),
+        headers={"X-Papers-Token": settings.papers_service_token.get_secret_value()},
+        timeout=settings.papers_timeout_seconds,
+        transport=getattr(state, "papers_transport", None),
+    )
+
+
+async def submit(state: Any, project_id: UUID, file_row: Any, content: bytes) -> dict:
+    async with client_for(state) as client:
+        response = await client.post(
+            "/index",
+            data={
+                "project_id": str(project_id),
+                "file_id": str(file_row.id),
+                "sha256": file_row.sha256,
+            },
+            files={"file": (file_row.original_filename, content, file_row.content_type)},
+        )
+        response.raise_for_status()
+        return response.json()
+
+
+async def status(state: Any, project_id: UUID, file_id: UUID) -> dict:
+    async with client_for(state) as client:
+        response = await client.get(f"/index/{file_id}", params={"project_id": str(project_id)})
+        response.raise_for_status()
+        return response.json()
+
+
+async def delete(state: Any, project_id: UUID, file_id: UUID) -> None:
+    async with client_for(state) as client:
+        response = await client.delete(f"/files/{file_id}", params={"project_id": str(project_id)})
+        response.raise_for_status()

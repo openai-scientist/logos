@@ -48,6 +48,7 @@ def test_project_explore_migrations_match_the_models_and_backfill():
     reports = _load("20261209_0123_explore_reports")
     explanations = _load("20261210_0126_explore_explanations")
     titles = _load("20261210_0127_explore_title_source")
+    papers = _load("20261211_0131_explore_papers")
     assert titles.down_revision == explanations.revision
     assert reports.down_revision == timing.revision
     assert timing.down_revision == "20261209_0121"
@@ -166,6 +167,10 @@ def test_project_explore_migrations_match_the_models_and_backfill():
         conn.execute(
             sa.text("UPDATE project_explore_sessions SET title = 'One' WHERE title_source = 'auto'")
         )
+        _run(conn, papers.upgrade)
+        assert conn.execute(
+            sa.text("SELECT count(*) FROM project_explore_sessions WHERE paper_file_ids = '[]'")
+        ).scalar_one() == 2
         _compare(conn, tables)
         assert "project_explore_threads" not in sa.inspect(conn).get_table_names()
         rows = conn.execute(
@@ -181,6 +186,7 @@ def test_project_explore_migrations_match_the_models_and_backfill():
         assert {k: len(v) for k, v in by_title.items()} == {"One": 2, "Two": 1}
         assert by_title["One"][0] == versions and by_title["Two"][0] == versions[:1]
         assert len([r for r in rows if r[1] is not None]) == 1  # parent links stay
+        _run(conn, papers.downgrade)
         _run(conn, titles.downgrade)
         _run(conn, explanations.downgrade)
         _run(conn, reports.downgrade)

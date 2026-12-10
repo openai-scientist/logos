@@ -1,0 +1,449 @@
+"""Internal, token-protected paper indexing and retrieval service."""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import hmac
+import json
+import logging
+import os
+import tempfile
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Annotated
+from uuid import UUID, uuid4
+
+import psycopg
+from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, UploadFile
+from pydantic import BaseModel, Field
+
+EMBEDDING_PROVIDER = os.environ.get("PAPERS_EMBEDDING_PROVIDER", "local")
+if EMBEDDING_PROVIDER not in ("local", "gemini"):
+    raise RuntimeError("Unsupported PAPERS_EMBEDDING_PROVIDER")
+EMBEDDING_VERSION = {"local": "bge-small-en-v1.5", "gemini": "gemini-embedding-001"}[
+    EMBEDDING_PROVIDER
+]
+PIPELINE_VERSION = f"docling-2.157-ocr0-table-accurate-hybrid512-{EMBEDDING_VERSION}-384-v1"
+logger = logging.getLogger("papers")
+
+
+def connect():
+    return psycopg.connect(os.environ["PAPERS_DATABASE_URL"])
+
+
+def authorize(x_papers_token: str = Header(default="")) -> None:
+    expected = os.environ.get("PAPERS_SERVICE_TOKEN", "")
+    if not expected or not hmac.compare_digest(expected, x_papers_token):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+
+
+def vector(values) -> str:
+    return "[" + ",".join(str(float(value)) for value in values) + "]"
+
+
+_model = None
+
+
+def embedding_model():
+    global _model
+    if _model is None:
+        if EMBEDDING_PROVIDER == "gemini":
+            _model = GeminiEmbedding()
+        else:
+            from fastembed import TextEmbedding
+
+            _model = TextEmbedding(model_name="BAAI/bge-small-en-v1.5")
+    return _model
+
+
+class GeminiEmbedding:
+    """Gemini uses the same 384 dimensions as the local store."""
+
+    def __init__(self):
+        from google import genai
+
+        self.client = genai.Client(api_key=os.environ["PAPERS_GEMINI_API_KEY"])
+
+    def embed(self, texts, batch_size=32):
+        from google.genai import types
+
+        if isinstance(texts, str):
+            texts = [texts]
+        for offset in range(0, len(texts), batch_size):
+            response = self.client.models.embed_content(
+                model="gemini-embedding-001",
+                contents=texts[offset : offset + batch_size],
+                config=types.EmbedContentConfig(
+                    output_dimensionality=384, task_type="RETRIEVAL_DOCUMENT"
+                ),
+            )
+            yield from (item.values for item in response.embeddings)
+
+    def query_embed(self, text):
+        from google.genai import types
+
+        response = self.client.models.embed_content(
+            model="gemini-embedding-001",
+            contents=text,
+            config=types.EmbedContentConfig(output_dimensionality=384, task_type="RETRIEVAL_QUERY"),
+        )
+        yield from (item.values for item in response.embeddings)
+
+
+def process_one() -> bool:
+    """Claim one durable job, fencing stale workers with a new generation token."""
+    generation = uuid4()
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute("""
+            SELECT file_id, project_id, sha256, pipeline_version, filename, content
+            FROM papers.jobs WHERE (status = 'queued' AND next_run_at <= now())
+              OR (status IN ('parsing', 'embedding') AND updated_at < now() - interval '30 minutes')
+            ORDER BY next_run_at FOR UPDATE SKIP LOCKED LIMIT 1
+        """)
+        job = cur.fetchone()
+        if job is None:
+            return False
+        file_id, project_id, sha, pipeline, filename, content = job
+        cur.execute(
+            """
+            UPDATE papers.jobs SET status='parsing', attempts=attempts+1, generation=%s,
+              updated_at=now() WHERE file_id=%s
+        """,
+            (generation, file_id),
+        )
+    try:
+        from parser import parse_paper
+
+        suffix = Path(filename).suffix.lower()
+        if suffix in (".txt", ".rst", ".tex", ".json", ".yaml", ".yml"):
+            suffix = ".md"  # Docling's Markdown reader accepts the same UTF-8 source bytes.
+        if suffix not in (".pdf", ".docx", ".md"):
+            raise ValueError("Unsupported file extension")
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / ("source" + suffix)
+            path.write_bytes(bytes(content))
+            if hashlib.sha256(path.read_bytes()).hexdigest() != sha:
+                raise ValueError("File hash does not match the submitted SHA-256")
+            nodes, _ = parse_paper(path, project_id=str(project_id), file_id=str(file_id))
+        if not nodes:
+            raise ValueError("Document has no searchable text")
+        with connect() as conn, conn.cursor() as cur:
+            cur.execute(
+                "UPDATE papers.jobs SET status='embedding', updated_at=now() "
+                "WHERE file_id=%s AND generation=%s",
+                (file_id, generation),
+            )
+            if cur.rowcount != 1:
+                return True
+        embeddings = list(embedding_model().embed([node.text for node in nodes], batch_size=32))
+        with connect() as conn, conn.cursor() as cur:
+            cur.execute(
+                "SELECT 1 FROM papers.jobs WHERE file_id=%s AND generation=%s FOR UPDATE",
+                (file_id, generation),
+            )
+            if not cur.fetchone():
+                return True
+            cur.execute(
+                "DELETE FROM papers.chunks WHERE project_id=%s AND file_id=%s",
+                (project_id, file_id),
+            )
+            for node, embedding in zip(nodes, embeddings, strict=True):
+                metadata = dict(node.metadata)
+                metadata["document_name"] = filename
+                cur.execute(
+                    """
+                    INSERT INTO papers.chunks
+                    (id, project_id, file_id, sha256, pipeline_version, content, metadata, embedding)
+                    VALUES (%s,%s,%s,%s,%s,%s,%s::jsonb,%s::vector)
+                """,
+                    (
+                        node.node_id,
+                        project_id,
+                        file_id,
+                        sha,
+                        pipeline,
+                        node.text,
+                        json.dumps(metadata),
+                        vector(embedding),
+                    ),
+                )
+            cur.execute(
+                """
+                UPDATE papers.jobs SET status='searchable', chunk_count=%s, content=NULL,
+                  last_error=NULL, updated_at=now() WHERE file_id=%s AND generation=%s
+            """,
+                (len(nodes), file_id, generation),
+            )
+    except Exception as exc:  # noqa: BLE001 - persist a failed job without stopping the worker
+        logger.warning("Paper indexing failed for %s (%s)", file_id, type(exc).__name__)
+        with connect() as conn, conn.cursor() as cur:
+            cur.execute(
+                """
+                UPDATE papers.jobs SET status=CASE WHEN attempts < 3 THEN 'queued' ELSE 'failed' END,
+                  next_run_at=now() + (power(2, attempts) * interval '30 seconds'),
+                  last_error=%s, updated_at=now() WHERE file_id=%s AND generation=%s
+            """,
+                (f"Paper indexing failed ({type(exc).__name__})", file_id, generation),
+            )
+    return True
+
+
+async def worker() -> None:
+    while True:
+        try:
+            found = await asyncio.to_thread(process_one)
+            if not found:
+                await asyncio.sleep(2)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("Paper job poll failed")
+            await asyncio.sleep(5)
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    task = asyncio.create_task(worker())
+    yield
+    task.cancel()
+    await asyncio.gather(task, return_exceptions=True)
+
+
+app = FastAPI(lifespan=lifespan, dependencies=[Depends(authorize)])
+
+
+@app.post("/index", status_code=202)
+async def index(
+    project_id: Annotated[UUID, Form()],
+    file_id: Annotated[UUID, Form()],
+    sha256: Annotated[str, Form()],
+    file: Annotated[UploadFile, File()],
+):
+    content = await file.read(100 * 1024 * 1024 + 1)
+    if len(content) > 100 * 1024 * 1024:
+        raise HTTPException(413, "File too large")
+    if hashlib.sha256(content).hexdigest() != sha256:
+        raise HTTPException(400, "SHA-256 mismatch")
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute(
+            "SELECT 1 FROM project_files WHERE id=%s AND project_id=%s AND sha256=%s",
+            (file_id, project_id, sha256),
+        )
+        if not cur.fetchone():
+            raise HTTPException(404, "File not found")
+        cur.execute(
+            "SELECT project_id, sha256, pipeline_version, status FROM papers.jobs "
+            "WHERE file_id=%s FOR UPDATE",
+            (file_id,),
+        )
+        existing = cur.fetchone()
+        if existing and existing[0] != project_id:
+            raise HTTPException(404, "File not found")
+        if (
+            existing
+            and existing[1:3] == (sha256, PIPELINE_VERSION)
+            and existing[3] in ("queued", "parsing", "embedding", "searchable")
+        ):
+            return {"status": existing[3], "pipeline_version": PIPELINE_VERSION}
+        cur.execute(
+            "DELETE FROM papers.profile_vectors WHERE file_id=%s AND project_id=%s",
+            (file_id, project_id),
+        )
+        cur.execute(
+            """
+            INSERT INTO papers.jobs (file_id, project_id, sha256, pipeline_version, filename,
+                content, status, generation) VALUES (%s,%s,%s,%s,%s,%s,'queued',%s)
+            ON CONFLICT (file_id) DO UPDATE SET sha256=EXCLUDED.sha256,
+                pipeline_version=EXCLUDED.pipeline_version, filename=EXCLUDED.filename,
+                content=EXCLUDED.content, status='queued', generation=EXCLUDED.generation,
+                attempts=0, next_run_at=now(), last_error=NULL, updated_at=now()
+        """,
+            (
+                file_id,
+                project_id,
+                sha256,
+                PIPELINE_VERSION,
+                file.filename or "source.pdf",
+                content,
+                uuid4(),
+            ),
+        )
+    return {"status": "queued", "pipeline_version": PIPELINE_VERSION}
+
+
+@app.get("/index/{file_id}")
+def status(file_id: UUID, project_id: UUID):
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute(
+            "SELECT status, chunk_count, last_error, sha256, pipeline_version "
+            "FROM papers.jobs WHERE file_id=%s AND project_id=%s",
+            (file_id, project_id),
+        )
+        row = cur.fetchone()
+    if not row:
+        raise HTTPException(404, "File not found")
+    return dict(zip(("status", "chunk_count", "error", "sha256", "pipeline_version"), row))
+
+
+@app.delete("/files/{file_id}", status_code=204)
+def delete(file_id: UUID, project_id: UUID):
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute(
+            "DELETE FROM papers.jobs WHERE file_id=%s AND project_id=%s", (file_id, project_id)
+        )
+        cur.execute(
+            "DELETE FROM papers.chunks WHERE file_id=%s AND project_id=%s", (file_id, project_id)
+        )
+
+
+class Retrieval(BaseModel):
+    project_id: UUID
+    file_ids: list[UUID] = Field(min_length=1, max_length=100)
+    question: str = Field(min_length=1, max_length=4000)
+    top_k: int = Field(default=6, ge=1, le=30)
+
+
+class ProfileEmbedding(BaseModel):
+    project_id: UUID
+    sha256: str = Field(min_length=64, max_length=64)
+    summary: str = Field(max_length=4000)
+
+
+def rerank(items: list[dict]) -> list[dict]:
+    """Identity hook for future retrieval experiments; retain the original fusion scores."""
+    return items
+
+
+@app.post("/profile-input/{file_id}")
+def profile_input(file_id: UUID, project_id: UUID):
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT c.id, c.content, c.metadata FROM papers.chunks c JOIN papers.jobs j
+              ON c.file_id=j.file_id AND c.project_id=j.project_id AND c.sha256=j.sha256
+                 AND c.pipeline_version=j.pipeline_version
+            WHERE c.project_id=%s AND c.file_id=%s AND j.status='searchable'
+            ORDER BY (c.metadata->>'chunk_index')::integer
+        """,
+            (project_id, file_id),
+        )
+        rows = cur.fetchall()
+    if not rows:
+        raise HTTPException(404, "Searchable paper not found")
+    selected = []
+    remaining = 32000
+    for i, (chunk_id, content, metadata) in enumerate(rows):
+        headings = " ".join(metadata.get("headings") or []).lower()
+        if (
+            i >= 3
+            and metadata.get("chunk_type") != "table"
+            and not any(
+                word in headings
+                for word in ("abstract", "introduction", "conclusion", "discussion")
+            )
+        ):
+            continue
+        excerpt = content[:remaining]
+        selected.append(
+            {
+                "chunk_id": chunk_id,
+                "page": metadata.get("page"),
+                "text": excerpt,
+                "headings": metadata.get("headings", []),
+            }
+        )
+        remaining -= len(excerpt)
+        if remaining <= 0:
+            break
+    return {"items": selected}
+
+
+@app.post("/profile-embedding/{file_id}", status_code=204)
+def profile_embedding(file_id: UUID, body: ProfileEmbedding):
+    embedding = vector(next(iter(embedding_model().embed(body.summary))))
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute(
+            "SELECT 1 FROM papers.jobs WHERE file_id=%s AND project_id=%s AND sha256=%s "
+            "AND status='searchable' FOR UPDATE",
+            (file_id, body.project_id, body.sha256),
+        )
+        if not cur.fetchone():
+            raise HTTPException(409, "Paper index changed")
+        cur.execute(
+            "SELECT profile->>'summary' FROM paper_profiles "
+            "WHERE project_file_id=%s AND sha256=%s FOR UPDATE",
+            (file_id, body.sha256),
+        )
+        profile = cur.fetchone()
+        if not profile or profile[0] != body.summary:
+            raise HTTPException(409, "Paper profile changed")
+        cur.execute(
+            """INSERT INTO papers.profile_vectors (file_id, project_id, sha256, embedding)
+            VALUES (%s,%s,%s,%s::vector) ON CONFLICT (file_id) DO UPDATE SET
+            sha256=EXCLUDED.sha256, embedding=EXCLUDED.embedding""",
+            (file_id, body.project_id, body.sha256, embedding),
+        )
+
+
+@app.post("/retrieve")
+def retrieve(body: Retrieval):
+    query_vector = vector(next(iter(embedding_model().query_embed(body.question))))
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute(
+            "SELECT count(*) FROM papers.jobs WHERE project_id=%s AND file_id=ANY(%s) "
+            "AND status='searchable' AND pipeline_version=%s",
+            (body.project_id, body.file_ids, PIPELINE_VERSION),
+        )
+        if cur.fetchone()[0] != len(set(body.file_ids)):
+            raise HTTPException(409, "Paper index changed or requires reindexing")
+        cur.execute(
+            """
+            WITH scoped AS (SELECT c.* FROM papers.chunks c JOIN papers.jobs j
+                  ON c.file_id=j.file_id AND c.project_id=j.project_id AND c.sha256=j.sha256
+                    AND c.pipeline_version=j.pipeline_version
+                  WHERE c.project_id=%s AND c.file_id = ANY(%s) AND j.status='searchable'),
+            dense AS (SELECT id, row_number() OVER (ORDER BY embedding <=> %s::vector) AS rank,
+                             1 - (embedding <=> %s::vector) AS similarity
+                      FROM scoped ORDER BY embedding <=> %s::vector LIMIT 90),
+            sparse AS (SELECT id, row_number() OVER (ORDER BY ts_rank(search, q) DESC) AS rank,
+                              ts_rank(search, q) AS text_rank
+                       FROM scoped, plainto_tsquery('english', %s) q WHERE search @@ q
+                       ORDER BY ts_rank(search, q) DESC LIMIT 90),
+            fused AS (SELECT id, sum(score) AS score FROM (
+                SELECT id, 1.0/(60+rank) AS score FROM dense UNION ALL
+                SELECT id, 1.0/(60+rank) AS score FROM sparse) ranks GROUP BY id)
+            SELECT c.id, c.content, c.metadata, c.sha256, c.pipeline_version, fused.score,
+                   dense.similarity, sparse.text_rank
+            FROM fused JOIN scoped c ON c.id=fused.id
+              LEFT JOIN dense ON dense.id=c.id LEFT JOIN sparse ON sparse.id=c.id
+            ORDER BY fused.score DESC, c.id LIMIT %s
+        """,
+            (
+                body.project_id,
+                body.file_ids,
+                query_vector,
+                query_vector,
+                query_vector,
+                body.question,
+                body.top_k,
+            ),
+        )
+        rows = cur.fetchall()
+    return {
+        "items": rerank(
+            [
+                {
+                    "chunk_id": row[0],
+                    "content": row[1],
+                    **row[2],
+                    "sha256": row[3],
+                    "pipeline_version": row[4],
+                    "score": float(row[5]),
+                    "vector_similarity": float(row[6]) if row[6] is not None else None,
+                    "fts_rank": float(row[7]) if row[7] is not None else None,
+                }
+                for row in rows
+            ]
+        )
+    }

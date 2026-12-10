@@ -9,6 +9,7 @@ import management.db.outbox  # noqa: F401
 import management.explore.models  # noqa: F401
 import management.identity.models  # noqa: F401
 import management.monitoring.models  # noqa: F401
+import management.papers.models  # noqa: F401
 import management.projects.models  # noqa: F401
 import management.research.jobs.models  # noqa: F401
 import management.research.models  # noqa: F401

@@ -3,9 +3,7 @@
 import re
 
 # Bound the amount of work regardless of what a model writes in a range.
-_REFERENCE = re.compile(
-    r"\[(\d+)\]\s*[\-–—]\s*\[(\d+)\]|\[(\d+(?:\s*[,\-–—]\s*\d+)*)\]"
-)
+_REFERENCE = re.compile(r"\[(\d+)\]\s*[\-–—]\s*\[(\d+)\]|\[(\d+(?:\s*[,\-–—]\s*\d+)*)\]")
 _PART = re.compile(r"(\d+)(?:\s*([\-–—])\s*(\d+))?")
 
 

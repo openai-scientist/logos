@@ -108,7 +108,7 @@ layers = [
     "management.research | management.monitoring | management.workspace",
     # The Skill Registry: the Workspaces' agents read it.
     "management.skills",
-    "management.datasets | management.runners",
+    "management.datasets | management.runners | management.papers",
     "management.connections",
     "management.projects",
     "management.authority",
@@ -142,6 +142,7 @@ source_modules = [
     "management.infra",
     "management.monitoring",
     "management.notifications",
+    "management.papers",
     "management.projects",
     "management.research",
     "management.runners",

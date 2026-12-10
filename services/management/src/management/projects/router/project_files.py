@@ -31,6 +31,7 @@ from management.infra.file_store import (
     iter_file,
     safe_filename,
 )
+from management.papers.models import PaperEvidence, PaperIndex
 from management.projects.legal_holds import ensure_no_legal_hold
 from management.projects.models import ProjectFile
 from management.research.models import ResearchRun
@@ -273,6 +274,12 @@ async def upload_project_file(
             created_by_user_id=principal.user.id,
         )
         db.add(row)
+        # The queued index references the new file; persist the parent first.
+        await db.flush()
+        if kind in ("pdf", "docx", "text") and request.app.state.papers_enabled(
+            request.app.state.settings
+        ):
+            request.app.state.queue_paper_file(db, row, principal.user.id)
         record_audit(
             db,
             actor_user_id=principal.user.id,
@@ -339,6 +346,30 @@ async def download_project_file(
     )
 
 
+@router.get("/{file_id}/content", response_class=StreamingResponse)
+async def inline_project_file(
+    project_id: UUID,
+    file_id: UUID,
+    principal: Principal = Depends(require_active_principal),
+    db: AsyncSession = Depends(get_db, scope="function"),
+    store: FileStore = Depends(get_file_store),
+) -> StreamingResponse:
+    await require_project_access(db, principal, project_id)
+    row = await _get_file(db, project_id, file_id)
+    if row.kind != "pdf" or not await store.exists(row.storage_key):
+        raise APIError(404, "NOT_FOUND", "PDF file was not found")
+    await db.commit()
+    return StreamingResponse(
+        store.open(row.storage_key),
+        media_type="application/pdf",
+        headers={
+            "Content-Disposition": "inline",
+            "Content-Length": str(row.size_bytes),
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
 @router.delete(
     "/{file_id}",
     response_model=ApiResponse[None],
@@ -362,6 +393,10 @@ async def delete_project_file(
     ensure_writable_project(project)
     await ensure_no_legal_hold(db, project_id)
     row = await _get_file(db, project_id, file_id)
+    if await db.scalar(
+        select(PaperEvidence.id).where(PaperEvidence.project_file_id == file_id).limit(1)
+    ):
+        raise APIError(409, "PAPER_HAS_EVIDENCE", "This file has confirmed paper evidence")
     named = await db.scalars(
         select(ResearchRun.documentation_file_ids).where(ResearchRun.project_id == project_id)
     )
@@ -372,6 +407,11 @@ async def delete_project_file(
             f"{row.original_filename} is the documentation of a research run and can't be deleted",
         )
     storage_key = row.storage_key
+    paper_row = await db.scalar(
+        select(PaperIndex).where(PaperIndex.project_file_id == file_id).with_for_update()
+    )
+    if paper_row is not None:
+        await db.delete(paper_row)
     await db.delete(row)
     record_audit(
         db,

@@ -8,7 +8,7 @@ from __future__ import annotations
 import asyncio
 import time
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID
 
 import httpx
@@ -23,8 +23,10 @@ from management.core.responses import ApiResponse, ok
 from management.core.sessions import Principal, require_active_csrf, require_active_principal
 from management.datasets.service import require_dataset_reader
 from management.db.session import get_db
-from management.explore import explanations, reports, service, titles
+from management.explore import explanations, paper_answers, reports, service, titles
 from management.explore.models import ProjectExploreSession, ProjectExploreStep
+from management.papers.models import PaperEvidence, PaperProfile
+from management.projects.models import ProjectFile
 from management.workspace.data import formulator
 
 _running: dict[tuple[UUID, UUID], asyncio.Task] = {}
@@ -35,17 +37,20 @@ router = APIRouter(prefix="/projects/{project_id}/explore", tags=["project explo
 class SessionCreate(BaseModel):
     title: str | None = Field(default=None, max_length=200)
     dataset_version_ids: list[UUID] = Field(default_factory=list, max_length=service.MAX_VERSIONS)
+    paper_file_ids: list[UUID] = Field(default_factory=list, max_length=100)
 
 
 class SessionUpdate(BaseModel):
     title: str | None = Field(default=None, max_length=200)
     dataset_version_ids: list[UUID] | None = Field(default=None, max_length=service.MAX_VERSIONS)
+    paper_file_ids: list[UUID] | None = Field(default=None, max_length=100)
 
 
 class SessionAsk(BaseModel):
     question: str = Field(min_length=1, max_length=4000)
     parent_step_id: UUID | None = None
     request_id: UUID | None = None
+    scope: Literal["auto", "data", "papers"] = "auto"
 
 
 class SessionAnalyze(BaseModel):
@@ -106,6 +111,8 @@ async def create_session(
     session = await service.create_session(
         db, project_id, body.title, body.dataset_version_ids, principal.user.id
     )
+    await paper_answers.sources(db, project_id, body.paper_file_ids)
+    session.paper_file_ids = [str(v) for v in body.paper_file_ids]
     await db.commit()
     return ok((await service.session_items(db, [session]))[0])
 
@@ -141,6 +148,48 @@ async def session_data(
         db, project_id, [UUID(v) for v in session.dataset_version_ids], minimum=0
     )
     return ok(await service.session_data(request, db, project_id, versions, principal.user.id))
+
+
+@router.get("/sessions/{session_id}/suggestions", response_model=ApiResponse[list[str]])
+async def suggestions(
+    project_id: UUID,
+    session_id: UUID,
+    principal: Principal = Depends(require_active_principal),
+    db: AsyncSession = Depends(get_db, scope="function"),
+):
+    await _reader(db, principal, project_id)
+    session = await service.session_of(db, project_id, session_id)
+    versions = await service.versions_of(
+        db, project_id, [UUID(value) for value in session.dataset_version_ids], minimum=0
+    )
+    chosen = await paper_answers.sources(
+        db, project_id, [UUID(value) for value in session.paper_file_ids]
+    )
+    prompts = []
+    held = await service.holdings(db, project_id)
+    for version, dataset in versions:
+        holding = held.get(str(version.id), service.Holding())
+        columns = (
+            []
+            if holding.sealed
+            else [name for name in (version.column_names or []) if name not in holding.outcomes]
+        )
+        if columns:
+            prompts.append(f"What patterns are present in {columns[0]} in {dataset.name}?")
+            prompts.append(f"How is {columns[0]} distributed in {dataset.name}?")
+            prompts.append(f"Are there unusual values in {columns[0]} in {dataset.name}?")
+    for _, file in chosen:
+        profile = await db.get(PaperProfile, file.id)
+        topics = profile.profile.get("topics", []) if profile else []
+        if topics:
+            prompts.append(f"What does {file.original_filename} report about {topics[0]}?")
+            prompts.append(f"What methods does {file.original_filename} use?")
+            prompts.append(f"What limitations does {file.original_filename} describe?")
+        else:
+            prompts.append(f"What are the main findings of {file.original_filename}?")
+            prompts.append(f"What methods does {file.original_filename} use?")
+            prompts.append(f"What limitations does {file.original_filename} describe?")
+    return ok(prompts[:4])
 
 
 @router.post(
@@ -179,6 +228,9 @@ async def update_session(
     if body.dataset_version_ids is not None:
         await service.versions_of(db, project_id, body.dataset_version_ids, minimum=0)
         session.dataset_version_ids = [str(v) for v in body.dataset_version_ids]
+    if body.paper_file_ids is not None:
+        await paper_answers.sources(db, project_id, body.paper_file_ids)
+        session.paper_file_ids = [str(v) for v in body.paper_file_ids]
     if body.title is not None and body.title.strip():
         session.title = body.title.strip()
         session.title_source = "user"
@@ -257,6 +309,65 @@ async def ask_in_session(
     parent = None
     if body.parent_step_id is not None:
         parent = await service.parent_of(db, session, body.parent_step_id)
+    paper_ids = [UUID(value) for value in session.paper_file_ids]
+    if paper_ids:
+        await paper_answers.sources(db, project_id, paper_ids)
+    if session.dataset_version_ids and paper_ids:
+        scope = body.scope
+        if scope == "auto":
+            scope = await paper_answers.route(
+                request.app.state, await formulator.model(db, request.app.state), body.question
+            )
+    elif paper_ids:
+        scope = "papers"
+    else:
+        scope = "data"
+    if scope == "both":
+        step = ProjectExploreStep(
+            session_id=session.id,
+            parent_step_id=parent.id if parent else None,
+            question=body.question,
+            status="unsupported",
+            kind="paper_answer",
+            message=(
+                "This question needs both data and papers, which is not supported yet. "
+                "Ask about one of them."
+            ),
+            part="none",
+            rows_read=0,
+            with_outcome=False,
+            tables=[],
+            created_by=principal.user.id,
+            started_at=started_at,
+            duration_ms=int((time.monotonic() - clock) * 1000),
+        )
+        db.add(step)
+        await db.commit()
+        return ok(service.step_item(step))
+    if scope == "papers":
+        payload = await paper_answers.answer(
+            request.app.state, db, project_id, paper_ids, body.question, parent
+        )
+        step = ProjectExploreStep(
+            session_id=session.id,
+            parent_step_id=parent.id if parent else None,
+            question=body.question,
+            status="ok",
+            kind="paper_answer",
+            paper_answer=payload,
+            part="none",
+            rows_read=0,
+            with_outcome=False,
+            tables=[],
+            created_by=principal.user.id,
+            started_at=started_at,
+            duration_ms=int((time.monotonic() - clock) * 1000),
+        )
+        db.add(step)
+        await db.commit()
+        return ok(service.step_item(step))
+    if parent is not None and parent.kind == "paper_answer":
+        raise APIError(409, "PARENT_NOT_ANSWERED", "Data follow-up needs a data answer")
     if not session.dataset_version_ids:
         raise APIError(
             409, "SESSION_HAS_NO_DATA", "Load a dataset version into this session before asking."
@@ -324,6 +435,64 @@ async def _step(db, project_id, session_id, step_id):
     if step is None or step.session_id != session_id:
         raise APIError(404, "NOT_FOUND", "Step was not found in this session")
     return step
+
+
+@router.post(
+    "/sessions/{session_id}/steps/{step_id}/citations/{number}/confirm",
+    response_model=ApiResponse[dict[str, Any]],
+)
+async def confirm_paper_citation(
+    project_id: UUID,
+    session_id: UUID,
+    step_id: UUID,
+    number: int,
+    principal: Principal = Depends(require_active_csrf),
+    db: AsyncSession = Depends(get_db, scope="function"),
+):
+    await _writer(db, principal, project_id)
+    await require_project_access(db, principal, project_id, contribute=True, lock=True)
+    step = await _step(db, project_id, session_id, step_id)
+    payload = step.paper_answer or {}
+    citation = next(
+        (item for item in payload.get("citations", []) if item.get("n") == number), None
+    )
+    if not citation:
+        raise APIError(404, "NOT_FOUND", "Citation was not found")
+    file_id = UUID(citation["project_file_id"])
+    file = await db.get(ProjectFile, file_id)
+    source = payload.get("snapshot", {}).get("sources", {}).get(str(file_id), {})
+    if not file or file.project_id != project_id or file.sha256 != source.get("sha256"):
+        raise APIError(409, "PAPER_SOURCE_CHANGED", "The cited file is no longer available")
+    existing = await db.scalar(
+        select(PaperEvidence).where(
+            PaperEvidence.step_id == step_id, PaperEvidence.number == number
+        )
+    )
+    if existing is None:
+        existing = PaperEvidence(
+            project_id=project_id,
+            step_id=step_id,
+            project_file_id=file_id,
+            number=number,
+            sha256=file.sha256,
+            citation=citation,
+            confirmed_by=principal.user.id,
+        )
+        db.add(existing)
+        await db.flush()
+    return ok(
+        {
+            "id": existing.id,
+            "project_id": project_id,
+            "step_id": step_id,
+            "n": number,
+            "project_file_id": file_id,
+            "sha256": existing.sha256,
+            **existing.citation,
+            "confirmed_by": existing.confirmed_by,
+            "confirmed_at": existing.confirmed_at,
+        }
+    )
 
 
 @router.post(

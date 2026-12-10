@@ -22,7 +22,9 @@ x-keys: &keys
 services:
   db:
     restart: unless-stopped
-    image: postgres:16-alpine@sha256:0cefaabd882e42bcb2a2f3dc56d3ce4770560ba62fd7f197f1a2e008fd5731ab
+    build:
+      context: ..
+      dockerfile: deploy/postgres/Dockerfile
     environment:
       POSTGRES_DB: platform
       POSTGRES_USER: platform
@@ -71,6 +73,8 @@ services:
       DEFAULT_ADMIN_EMAIL: ${DEFAULT_ADMIN_EMAIL:-admin@example.com}
       CONNECTION_SECRET_KEY: ${CONNECTION_SECRET_KEY:-}
       EXPLORER_URL: ${EXPLORER_URL:-http://explorer:8004}
+      PAPERS_SERVICE_URL: http://papers:8006
+      PAPERS_SERVICE_TOKEN: ${PAPERS_SERVICE_TOKEN:-local-only-papers-service-key-0123456789}
       # Mailed codes: the defaults are production's. Drivers that share one address over long
       # runs raise them from the shell.
       OTP_MAX_SENDS_PER_HOUR: ${OTP_MAX_SENDS_PER_HOUR:-5}
@@ -219,6 +223,24 @@ services:
       timeout: 3s
       retries: 20
 
+  papers:
+    restart: unless-stopped
+    build:
+      context: ..
+      dockerfile: services/papers/Dockerfile
+    environment:
+      PAPERS_DATABASE_URL: postgresql://platform:platform-local-only@db:5432/platform
+      PAPERS_SERVICE_TOKEN: ${PAPERS_SERVICE_TOKEN:-local-only-papers-service-key-0123456789}
+      PAPERS_EMBEDDING_PROVIDER: ${PAPERS_EMBEDDING_PROVIDER:-local}
+      PAPERS_GEMINI_API_KEY: ${PAPERS_GEMINI_API_KEY:-}
+    volumes:
+      - papers_models:/models
+    depends_on:
+      management:
+        condition: service_healthy
+    expose:
+      - "8006"
+
   explorer:
     restart: unless-stopped
     build:
@@ -332,6 +354,7 @@ networks:
     internal: true
 
 volumes:
+  papers_models:
   logos_db_data:
   logos_storage:
   logos_hypothesis_runs:

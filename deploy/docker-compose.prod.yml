@@ -28,6 +28,8 @@ x-platform-environment: &platform-environment
   DEBUG: "false"
   APP_NAME: ${APP_NAME:-AI Research Platform API}
   DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL}
+  PAPERS_SERVICE_URL: http://papers:8006
+  PAPERS_SERVICE_TOKEN: ${PAPERS_SERVICE_TOKEN:?Set PAPERS_SERVICE_TOKEN}
   CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:?Set CORS_ALLOWED_ORIGINS}
   SESSION_SIGNING_SECRET: ${SESSION_SIGNING_SECRET:?Set SESSION_SIGNING_SECRET}
   SESSION_COOKIE_NAME: ${SESSION_COOKIE_NAME:-platform_session}
@@ -102,7 +104,9 @@ x-platform-image: &platform-image ${DOCKER_USERNAME:?Set DOCKER_USERNAME}/capsto
 
 services:
   db:
-    image: postgres:16-alpine@sha256:0cefaabd882e42bcb2a2f3dc56d3ce4770560ba62fd7f197f1a2e008fd5731ab
+    build:
+      context: ..
+      dockerfile: deploy/postgres/Dockerfile
     restart: unless-stopped
     networks:
       - default
@@ -161,6 +165,26 @@ services:
       interval: 10s
       timeout: 3s
       retries: 10
+
+  papers:
+    restart: unless-stopped
+    build:
+      context: ..
+      dockerfile: services/papers/Dockerfile
+    networks:
+      - default
+    environment:
+      PAPERS_DATABASE_URL: ${PAPERS_DATABASE_URL:?Set PAPERS_DATABASE_URL}
+      PAPERS_SERVICE_TOKEN: ${PAPERS_SERVICE_TOKEN:?Set PAPERS_SERVICE_TOKEN}
+      PAPERS_EMBEDDING_PROVIDER: ${PAPERS_EMBEDDING_PROVIDER:-local}
+      PAPERS_GEMINI_API_KEY: ${PAPERS_GEMINI_API_KEY:-}
+    volumes:
+      - papers_models:/models
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    expose:
+      - "8006"
 
   # Every night: a pg_dump of the database, a copy of the stored files (local storage only), a
   # manifest, an upload off the host with rclone, and the deletion of sets older than
@@ -281,6 +305,7 @@ networks:
     external: true
 
 volumes:
+  papers_models:
   platform_db_data:
   platform_storage:
   backup_work:

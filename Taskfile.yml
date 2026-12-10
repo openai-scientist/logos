@@ -63,6 +63,11 @@ tasks:
     cmds:
       - uv run python scripts/lanes.py run --local --tier light {{.CLI_ARGS}}
 
+  test:papers:
+    desc: "Standalone paper service tests; set PAPERS_TEST_DATABASE_URL for PostgreSQL and PAPERS_PARSE_TESTS=1 for Docling"
+    cmds:
+      - uv run --project services/papers --with pytest pytest services/papers {{.CLI_ARGS}}
+
   test:impact:
     desc: "Quick tests of everything your uncommitted work can break (before a commit)"
     cmds:

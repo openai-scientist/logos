@@ -48,6 +48,7 @@ from management.datasets.governance_router import router as data_governance_rout
 from management.datasets.personal_columns import router as personal_columns_router
 from management.datasets.router import router as datasets_router
 from management.db.session import get_db
+from management.explore.paper_profiles import generate as generate_paper_profile
 from management.explore.routes import router as explore_router
 from management.identity.default_admin import ensure_default_admin
 from management.identity.google_oauth import build_google_oauth
@@ -78,6 +79,10 @@ from management.notifications.notification_stream import NotificationHub
 from management.notifications.preferences_router import router as notification_preferences_router
 from management.notifications.router import router as notifications_router
 from management.notifications.search import router as search_router
+from management.papers.client import papers_enabled
+from management.papers.jobs import poll_forever as poll_papers_forever
+from management.papers.router import router as papers_router
+from management.papers.service import queue_file as queue_paper_file
 from management.projects.invite_candidates_stream import InviteCandidatesHub
 from management.projects.legal_holds import router as legal_holds_router
 from management.projects.router.activity import router as project_activity_router
@@ -170,6 +175,7 @@ v1_router.include_router(platform_inbox_router)
 v1_router.include_router(data_governance_router)
 v1_router.include_router(runners_router)
 v1_router.include_router(project_files_router)
+v1_router.include_router(papers_router)
 v1_router.include_router(runs_router)
 v1_router.include_router(run_artifacts_router)
 v1_router.include_router(run_package_router)
@@ -307,9 +313,11 @@ def create_app(
         withdrawals = asyncio.create_task(withdrawals_forever(app.state))
         notice_emails = asyncio.create_task(dispatch_forever(app.state))
         audit_checkpoints = asyncio.create_task(checkpoint_forever(app.state))
+        paper_poller = asyncio.create_task(poll_papers_forever(app.state))
         try:
             yield
         finally:
+            paper_poller.cancel()
             audit_checkpoints.cancel()
             notice_emails.cancel()
             sweeper.cancel()
@@ -352,6 +360,9 @@ def create_app(
     app.state.session_factory = app_session_factory
     app.state.get_db = get_db
     app.state.file_store = build_file_store(settings)
+    app.state.papers_enabled = papers_enabled
+    app.state.queue_paper_file = queue_paper_file
+    app.state.generate_paper_profile = generate_paper_profile
     app.state.engines = build_engine_registry(settings)
     app.state.pi_client = build_pi_client(settings)
     app.state.writing_bank = build_writing_bank_client(settings)

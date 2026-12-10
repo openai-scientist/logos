@@ -207,6 +207,7 @@ def step_item(step: ProjectExploreStep) -> dict[str, Any]:
         "kind": step.kind,
         "progress": step.progress or [],
         "report": step.report,
+        "paper_answer": step.paper_answer,
         "insight": step.insight,
         "message": step.message,
         "code": step.code,
@@ -307,6 +308,7 @@ async def session_items(
                 "created_by": s.created_by,
                 "last_activity_at": max(moments, key=_naive),
                 "dataset_version_ids": [UUID(v) for v in s.dataset_version_ids],
+                "paper_file_ids": [UUID(v) for v in s.paper_file_ids],
                 "step_count": n_steps,
             }
         )
@@ -397,7 +399,7 @@ async def parent_of(
     parent = await db.get(ProjectExploreStep, step_id)
     if parent is None or parent.session_id != session.id:
         raise APIError(404, "NOT_FOUND", "Step was not found in this session")
-    if parent.status != "ok" or not parent.dialog:
+    if parent.status != "ok" or (parent.kind != "paper_answer" and not parent.dialog):
         raise APIError(
             409, "PARENT_NOT_ANSWERED", "A follow-up needs a parent step that was answered"
         )
