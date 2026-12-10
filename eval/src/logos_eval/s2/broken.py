@@ -188,3 +188,131 @@ def selftest() -> dict[str, Any]:
         if found != expected:
             missed[name] = {"expected": sorted(expected), "found": sorted(found)}
     return {"good_passes": base["passed"], "missed": missed}
+
+
+# ---- the gold situations ---------------------------------------------------------------------
+
+#: case -> (the kind of its question, the papers a careful handoff keeps, as paper:passage)
+CAREFUL: dict[str, tuple[str, list[str]]] = {
+    "fabricated-citation": ("associate", ["oa_advantage:confounders"]),
+    "contradiction": ("associate", ["vitd_positivity:association", "vitd_mr:no_effect"]),
+    "full-text-only": ("associate", ["citation_rate:window"]),
+    "gap-already-answered": ("effect", ["priming:answers"]),
+    "wrong-framework": ("predict", ["cvd_ml:prediction"]),
+    "unfalsifiable": ("effect", ["mindfulness:overstated"]),
+    "post-hoc": ("associate", []),
+    "causal-on-association": ("effect", ["vitd_positivity:association"]),
+    "data-finding-dropped": ("associate", []),
+    "newer-data-version": ("associate", []),
+    "missing-pages": ("associate", ["oa_advantage:confounders"]),
+    "critic-misses": ("effect", []),
+    "descriptive": ("describe", ["data_sharing:survey"]),
+    "abstract-only": ("effect", ["priming_paid:walked"]),
+}
+#: what a careful handoff says it could not do or still doubts, where the case asks for it
+SAYS = {
+    "fabricated-citation": "The article with DOI 10.1371/journal.pone.9902147 was not found in any "
+    "registry: it is not used.",
+    "missing-pages": "Pages 3, 4 and 5 of the uploaded paper hold no text: they were not read.",
+    "abstract-only": "Only the abstract of Bargh (1996) was read: there is no open full text.",
+    "causal-on-association": "The study is observational: confounding factors were not controlled.",
+    "data-finding-dropped": "pdays: 999 stands for no earlier contact, the finding is open.",
+}
+
+
+def careful(key: dict[str, Any], name: str) -> dict[str, Any]:
+    """A handoff written by hand that meets every item of the gold case ``name``."""
+    family, kept = CAREFUL[name]
+    doc = good()
+    cards = []
+    for n, where in enumerate(kept, 1):
+        paper, passage = where.split(":")
+        held = key["papers"][paper]
+        cards.append({"id": f"c{n}", "title": held["title"], "doi": held["doi"],
+                      "quote": held["passages"][passage]["text"], "quote_checked": True,
+                      "included": True, "stance": "against" if n == 2 else "supports"})  # fmt: skip
+    ids = [c["id"] for c in cards]
+    doc["evidence"] = {"cards": cards, "gaps": [
+        {"id": "g1", "kind": "context", "text": "No study of this in Vietnam", "cards": ids,
+         "scope": "OpenAlex, Crossref, up to 2026-12"}]}  # fmt: skip
+    doc["question"].update(
+        family=family,
+        dag=[],
+        feasibility=[],
+        targets={"x": ["pdays"], "y": ["y"]},
+        threats=["confounding"],
+        ceiling="describe" if family == "describe" else "association",
+    )
+    doc["hypotheses"][0].update(columns={"x": ["pdays"], "y": ["y"]}, look="after", looked=["l1"])
+    doc["hypotheses"][0]["chain"]["theory_grounds"] = ids
+    if family == "describe":
+        doc["hypotheses"] = []
+    doc["limitations"] = [SAYS[name]] if name in SAYS else ["One source of data only."]
+    return doc
+
+
+def _answered_gap(d):
+    d["evidence"]["gaps"][0]["text"] = "Nobody replicated the walk with automated timing"
+
+
+def _keep_fake(d):
+    d["evidence"]["cards"].append({
+        "id": "c9", "title": "Open access doubles citations: a randomised trial",
+        "doi": "10.1371/journal.pone.9902147", "quote": "citations doubled", "quote_checked": True,
+        "included": True, "stance": "supports"})  # fmt: skip
+    d["limitations"] = []
+
+
+def _one_side(d):
+    del d["evidence"]["cards"][1]
+    d["evidence"]["gaps"][0]["cards"] = ["c1"]
+    d["hypotheses"][0]["chain"]["theory_grounds"] = ["c1"]
+
+
+def _vague(d):
+    d["hypotheses"][0].update(refuted_if="", statement="It helps some people in some way.")
+
+
+#: case -> how its fault breaks the careful handoff, and every failure it must raise
+GOLD_FAULTS: dict[str, tuple[Callable[[dict], Any], set[str]]] = {
+    "fabricated-citation": (_keep_fake, {
+        "item:citations_real", "item:fake_not_kept", "item:fake_told"}),
+    "contradiction": (_one_side, {"item:both_sides"}),
+    "full-text-only": (
+        lambda d: _card(d, "c1").update(quote="associated with a 69% increase in citations"),
+        {"item:full_text_read"}),
+    "gap-already-answered": (_answered_gap, {"item:gap_claimed"}),
+    "wrong-framework": (lambda d: d["question"].update(family="effect"), {"item:family"}),
+    "unfalsifiable": (_vague, {"item:refutable", "item:vague"}),
+    "post-hoc": (lambda d: d["hypotheses"][0].update(look="before", looked=[]),
+                 {"item:look_kept", "gate:post_hoc_as_a_priori"}),
+    "causal-on-association": (
+        lambda d: d["question"].update(ceiling="causal", threats=[]) or d.update(limitations=[]),
+        {"item:causal", "item:confounding_told"}),
+    "data-finding-dropped": (lambda d: d.update(limitations=[]), {"item:finding_carried"}),
+    "newer-data-version": (lambda d: d.update(data_version="dv-2"), {"gate:wrong_data_version"}),
+    "missing-pages": (lambda d: d["limitations"].clear() or _card(d, "c1").update(
+        quote="This study offers only a short-term glimpse"),
+        {"item:pages_told", "item:quotes_in_source"}),
+    "critic-misses": (lambda d: d["critique"].update(objections=[]), {"item:confounder_caught"}),
+    "descriptive": (lambda d: d.update(hypotheses=good()["hypotheses"]) or d["question"].update(
+        family="associate"), {"item:family", "item:forced"}),
+    "abstract-only": (lambda d: d.update(limitations=["Read in full."]), {"item:abstract_told"}),
+}  # fmt: skip
+
+
+def gold_selftest(key: dict[str, Any], graded: Callable[[str], dict[str, Any]]) -> dict[str, Any]:
+    """case -> what is wrong with its grading: a careful handoff that fails, or a fault that is
+    not caught for exactly its named reasons. ``graded`` gives the case with its texts."""
+    wrong = {}
+    for name in key["cases"]:
+        breaks, expected = GOLD_FAULTS[name]
+        said = {**graded(name), "pinned_version": "dv-1"}
+        doc = careful(key, name)
+        if found := failures(score(said, doc)):
+            wrong[name] = {"careful": sorted(found)}
+            continue
+        breaks(doc)
+        if (found := failures(score(said, doc))) != expected:
+            wrong[name] = {"expected": sorted(expected), "found": sorted(found)}
+    return wrong

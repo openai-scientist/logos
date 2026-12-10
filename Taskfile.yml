@@ -124,7 +124,7 @@ tasks:
       - uv run --package logos-execution pytest stages/execution/tests/bench -m bench -q -s
 
   bench:
-    desc: "One runner for every bench suite, run by hand, in no test tier: task bench -- run --suite S --tier small|medium|large (--fake-model | --max-usd X) [--repeats K] [--jobs N] [--case ID...] [--run NAME] (needs a running stack; a real model costs money) | estimate --suite S --tier T [--from RUN] | register --suite S | report --run NAME [--before NAME] [--baseline NAME] | rescore --run NAME | salt --to FILE; see eval/BENCHMARKS.md"
+    desc: "One runner for every bench suite, run by hand, in no test tier: task bench -- run --suite S --tier small|medium|large (--fake-model | --max-usd X) [--repeats K] [--jobs N] [--case ID...] [--run NAME] (needs a running stack; a real model costs money) | estimate --suite S --tier T [--from RUN] | register --suite S | report --run NAME [--before NAME] [--baseline NAME] | rescore --run NAME | salt --to FILE | fetch | packet --run NAME... --to DIR | marks --packet DIR --first A --second B; suites s1, s1-library, s2, s2-plain, s2-sheet; see eval/BENCHMARKS.md"
     cmds:
       - uv run --package logos-eval python -m logos_eval.bench {{.CLI_ARGS}}
 

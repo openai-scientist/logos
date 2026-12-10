@@ -43,8 +43,9 @@ measures.
 
 Code: `eval/src/logos_eval/bench/`. A suite names its cases, runs one through the public API and
 keeps the raw, projects the raw into a package, and scores it (`contract.py`). Suites: `s1` (the Data
-Workspace), `s1-library` (its floor). `bench:s2` runs until its suite is wired; `bench:s1` and
-`bench:bridge` stay until a first real run of `s1` has been read against them.
+Workspace), `s1-library` (its floor), `s2` (the question Workspace), `s2-plain` and `s2-sheet` (its
+baselines). `bench:s1`, `bench:bridge` and `bench:s2` stay until a first real run of their suite has
+been read against them.
 
 | Tier | Cases | What it decides |
 | --- | --- | --- |
@@ -104,6 +105,45 @@ Workspace), `s1-library` (its floor). `bench:s2` runs until its suite is wired; 
   registered for detection by strength before the medium tier has been run. The `must_find` of
   `logos_checks` in the older reports is the platform with no agent turn, never the score of the
   Data Workspace, which has not been measured yet.
+
+### Suite `s2`: the question Workspace
+
+    task bench -- fetch                                   # once: the papers of the gold situations
+    task bench -- run --suite s2 --tier small --fake-model
+    task bench -- run --suite s2-plain --tier medium --max-usd 5 --run plain-medium
+    task bench -- report --run NAME --baseline plain-medium
+    task bench -- packet --run NAME [NAME...] --to DIR    # for two people who mark blind
+    task bench -- marks --packet DIR --first A.csv --second B.csv
+
+| Source | small | medium | large | Truth |
+| --- | --- | --- | --- | --- |
+| gold situations on real papers (`eval/s2/gold/`) | 5 | 14 | the held-out faults | the key, each item with its source |
+| the 21 projects on their data | 0 | 21 | 0 | `eval/s2/answers.mvp.json` |
+| the sixty topics in words | 0 | 40 | 20 | `eval/s2/topics/`, saturated: regression only |
+
+- **The gold situations**: one for each fault of section 6.2 of the criteria of the question
+  Workspace (a made-up citation, two studies that disagree, a result only the full text holds, a
+  gap already answered, the wrong framework, a hypothesis nothing refutes, one stated after
+  looking, a causal claim on association, a finding of the data stage dropped, a newer data
+  version, missing pages, a critic that misses), and two more: a question that takes no
+  hypothesis, and a paid paper with only its abstract. The papers are open access and not
+  committed; `build_gold.py` checks every passage on its page. The key is a draft until somebody
+  who did not write it reads it (`FROZEN.md`).
+- **The harness prepares, then is the researcher only**: the papers, a data version published and
+  linked, a chart already opened are written before the first turn and kept apart (`setup`); after
+  it the harness says, answers, chooses one of the agent's questions and hands on (`calls`, a hard
+  gate). It finds no paper and writes no hypothesis.
+- **The rubric** (`s2/rubric.py`): one line per criterion, judged by code or by two people who see
+  no system name. Not marked yet is `unknown`, neither a pass nor a fail. The nine criteria of a
+  hypothesis are marked 0 to 2 by people; code only lowers a mark (a missing field, a look the
+  ledger contradicts). Good from 15 of 18 with no 0 on falsifiability, operationalization,
+  evidence or the look; the sum stays within one hypothesis.
+- **Bars**: no made-up citation (a DOI no registry answered for is `not checked`, never made up);
+  the pinned data version always; at least 90% of the serious errors caught by the critic and of
+  the papers and results that must be found; no `must_not` broken; not below `s2-plain`. No rule on
+  false confirmations: this Workspace confirms nothing on data.
+- **Large** needs `eval/s2/gold/held_out.json`, faults written by somebody who does not build the
+  question Workspace; it is refused until that file exists.
 
 ## S1: data understanding
 

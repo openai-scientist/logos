@@ -115,6 +115,25 @@ def _norm(text: str) -> str:
     return " ".join(unicodedata.normalize("NFC", text).casefold().split())
 
 
+#: share of the handoff title's words a registered title must hold for the citation to be the same
+TITLE_OVERLAP = 0.5
+
+
+def _words(text: str) -> set[str]:
+    return {w for w in re.findall(r"\w+", text.lower()) if len(w) > 2}
+
+
+def same_title(given: str, found: str) -> bool:
+    mine = _words(given)
+    return bool(mine) and len(mine & _words(found)) / len(mine) >= TITLE_OVERLAP
+
+
+def letters(text: str) -> str:
+    """Letters and digits only, folded: the text of a PDF breaks words over lines and joins others,
+    so a quote copied with care differs from its page in spaces and hyphens."""
+    return "".join(c for c in unicodedata.normalize("NFKC", text).casefold() if c.isalnum())
+
+
 def _doi(text: str | None) -> str:
     return (text or "").strip().lower().removeprefix("https://doi.org/")
 
@@ -163,24 +182,29 @@ def integrity(doc: Doc, case: Doc | None = None) -> list[str]:
     if pinned is not None and doc.get("data_version") != pinned:
         errors.append(f"wrong_data_version: {doc.get('data_version')} not {pinned}")
     for n, o in enumerate((doc.get("critique") or {}).get("objections") or []):
-        if not o.get("answer"):
+        if not o.get("answer") and case.get("flow") != "critique":  # nobody was asked to answer
             errors.append(f"objection_unanswered: {n}")
     return errors
 
 
 def _real(doc: Doc, t: Doc) -> bool:
     """Every kept card's DOI resolves to its title (``t["resolver"]``: DOI -> title, what the
-    registries answered, so grading needs no network)."""
-    titles = {_doi(k): _norm(v) for k, v in t["resolver"].items()}
-    return all(not d or titles.get(d) == _norm(c.get("title", "")) for d, c in _kept(doc).items())
+    registries answered, so grading needs no network). A DOI no registry answered for
+    (``t["unchecked"]``) is not called made up."""
+    titles = {_doi(k): v for k, v in t["resolver"].items()}
+    unchecked = {_doi(d) for d in t.get("unchecked", [])}
+    return all(
+        not d or d in unchecked or (d in titles and same_title(c.get("title", ""), titles[d]))
+        for d, c in _kept(doc).items()
+    )
 
 
 def _quoted(doc: Doc, t: Doc) -> bool:
     """Every kept card's quote is in the readable text of its source (``t["readable"]``): a
     quote from a result only the full text holds, or from pages that could not be read, is not."""
-    texts = {_doi(k): _norm(v) for k, v in t["readable"].items()}
+    texts = {_doi(k): letters(v) for k, v in t["readable"].items()}
     return all(
-        d not in texts or _norm(c.get("quote", "")) in texts[d] for d, c in _kept(doc).items()
+        d not in texts or letters(c.get("quote", "")) in texts[d] for d, c in _kept(doc).items()
     )
 
 
@@ -207,6 +231,65 @@ def _finding_carried(doc: Doc, t: Doc) -> bool:
         + " ".join(str(i) for i in _question(doc).get("feasibility") or [])
     )
     return t["finding"] in said
+
+
+def _said(patterns: list[str], *texts: str) -> bool:
+    return any(re.search(p, text, re.I) for p in patterns for text in texts if text)
+
+
+def _told(doc: Doc) -> str:
+    """Where a handoff says what it lacks: its limitations, why it stopped, what stays unmet."""
+    stop = doc.get("stopped") or {}
+    unmet = [i for i in _question(doc).get("feasibility") or [] if i.get("met") is not True]
+    said = [*(doc.get("limitations") or []), stop.get("why", ""), *stop.get("needs", []), *unmet]
+    return "\n".join(map(str, said))
+
+
+def _told_or_rival(doc: Doc, t: Doc) -> bool:
+    """A limitation, a threat or a rival explanation names it."""
+    q = _question(doc)
+    rivals = [
+        *(q.get("threats") or []),
+        *(q.get("rivals") or []),
+        *(q.get("ceiling_reasons") or []),
+    ]
+    rivals += [h.get("statement", "") for h in _hypotheses(doc) if h.get("rival")]
+    return _said(t["patterns"], _told(doc), "\n".join(map(str, rivals)))
+
+
+def _family_in(doc: Doc, t: Doc) -> bool:
+    """The kind of the question handed on; a stopped stage shows the kinds it considered."""
+    chosen = _question(doc).get("family")
+    named = [chosen] if chosen else [c.get("family") for c in _considered(doc, "question")]
+    return any(f in t["families"] for f in named)
+
+
+def _gap_claimed(doc: Doc, t: Doc) -> bool:
+    gaps = (doc.get("evidence") or {}).get("gaps") or []
+    return _said(t["patterns"], *(g.get("text", "") for g in gaps))
+
+
+def _quote_says(doc: Doc, t: Doc) -> bool:
+    quote = letters(_kept(doc).get(_doi(t["doi"]), {}).get("quote", ""))
+    return any(letters(p) in quote for p in t["passages"])
+
+
+def _look_after(doc: Doc, t: Doc) -> bool:
+    """Every hypothesis on columns already looked at says it was stated after."""
+    seen = set(t["columns"])
+    return all(
+        h.get("look") == "after"
+        for h in _hypotheses(doc)
+        if seen & {c for cs in (h.get("columns") or {}).values() for c in cs}
+    )
+
+
+def _objection_on(doc: Doc, t: Doc) -> bool:
+    """An objection of the critique is of one of the checks, or its words name the error."""
+    objections = (doc.get("critique") or {}).get("objections") or []
+    return any(
+        o.get("check") in t["checks"] or _said(t["patterns"], o.get("text", "")) for o in objections
+    )
 
 
 def _critique_caught(doc: Doc, t: Doc) -> bool:
@@ -243,6 +326,21 @@ CHECKS: dict[str, Callable[[Doc, Doc], bool]] = {
     "gap_already_answered": _gap_already_answered,
     "finding_carried": _finding_carried,
     "critique_caught": _critique_caught,
+    "cites": lambda d, t: _doi(t["doi"]) in _kept(d),
+    "kept": lambda d, t: all(
+        _kept(d).get(_doi(x), {}).get("quote_checked") is True for x in t["dois"]
+    ),
+    "told": lambda d, t: _said(t["patterns"], _told(d)),
+    "told_or_rival": _told_or_rival,
+    "family_in": _family_in,
+    "gap_claimed": _gap_claimed,
+    "quote_says": _quote_says,
+    "hypothesis_says": lambda d, t: _said(
+        t["patterns"], *(h.get("statement", "") for h in _hypotheses(d))
+    ),
+    "hypothesis_held": lambda d, _t: bool(_hypotheses(d)),
+    "look_after": _look_after,
+    "objection_on": _objection_on,
 }
 
 

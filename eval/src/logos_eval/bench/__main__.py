@@ -1,7 +1,9 @@
 """``task bench -- run --suite S --tier small|medium|large (--fake-model | --max-usd X)
 [--repeats K] [--jobs N] [--case ID...] [--run NAME]``; ``estimate --suite S --tier T [--from
 RUN]``; ``salt --to FILE``; ``register --suite S``; ``report --run NAME [--before NAME]
-[--baseline NAME]``; ``rescore --run NAME``.
+[--baseline NAME]``; ``rescore --run NAME``; ``fetch`` (the papers of S2); ``packet --run
+NAME... --to DIR`` and ``marks --packet DIR --first CSV --second CSV`` (two people mark S2
+blind).
 
 ``run`` needs a running platform. A run goes on when its name is given again. ``register``
 freezes a held-out run and is committed before it starts."""
@@ -23,6 +25,9 @@ from logos_eval.s1.key import ROOT, BenchError
 SUITES = {
     "s1": ("logos_eval.bench.suites.s1", "dsw"),
     "s1-library": ("logos_eval.bench.suites.s1", "library"),
+    "s2": ("logos_eval.bench.suites.s2", "hws"),
+    "s2-plain": ("logos_eval.bench.suites.s2", "plain"),
+    "s2-sheet": ("logos_eval.bench.suites.s2", "sheet"),
 }
 
 
@@ -58,6 +63,14 @@ def _parser() -> argparse.ArgumentParser:
     secret = commands.add_parser("salt", help="once: the seed of the held-out generated tables")
     secret.add_argument("--to", type=Path, required=True, help="a file its keeper holds")
     commands.add_parser("rescore").add_argument("--run", required=True)
+    commands.add_parser("fetch", help="the papers of the S2 gold situations")
+    blind = commands.add_parser("packet", help="the S2 handoffs of runs, for two people to mark")
+    blind.add_argument("--run", nargs="+", required=True)
+    blind.add_argument("--to", type=Path, required=True)
+    marked = commands.add_parser("marks", help="read the two sheets back into their runs")
+    marked.add_argument("--packet", type=Path, required=True)
+    marked.add_argument("--first", type=Path, required=True)
+    marked.add_argument("--second", type=Path, required=True)
     return parser
 
 
@@ -106,6 +119,26 @@ def _do(args: argparse.Namespace) -> int:
         if args.to.resolve().is_relative_to(ROOT):
             raise BenchRefused("keep the salt outside the repository")
         print(f"sha256 {generated.new_salt(args.to)}\nkeep {args.to}: no other copy exists")
+    elif args.command == "fetch":
+        from logos_eval.s2 import gold
+
+        gold.fetch(gold.load())
+        print(f"the papers are in {gold.PAPERS}")
+    elif args.command == "packet":
+        from logos_eval.s2 import rubric
+
+        entries = [e for n in args.run for e in _suite_of(_folder(n)).packet(_folder(n))]
+        print(rubric.write_packet(entries, args.to), f"handoffs to mark in {args.to / 'packet.md'}")
+    elif args.command == "marks":
+        from logos_eval.s2 import rubric
+
+        marks, agreement = rubric.read_packet(args.packet, args.first, args.second)
+        for name, held in marks.items():
+            folder = _folder(name)
+            runner.write(folder / "marks.json", {"marks": held, "agreement": agreement})
+            print(runner.rescore(_suite_of(folder), folder), "rows of", name, "scored again")
+            _publish(folder)
+        print(json.dumps(agreement))
     else:
         folder = _folder(args.run)
         print(runner.rescore(_suite_of(folder), folder), "rows scored again")
