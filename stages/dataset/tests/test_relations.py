@@ -1,7 +1,7 @@
 import pandas as pd
 
 from logos_dataset.combine import Part, combine
-from logos_dataset.relations import _edges, detect_relations
+from logos_dataset.relations import _edges, _is_key, detect_relations
 
 
 def test_olist_relations_form_a_combinable_chain():
@@ -82,3 +82,11 @@ def test_one_to_many_coverage_uses_the_many_side():
     edge = next(e for e in _edges(tables, list(tables)) if e.source == "parents")
     assert edge.cardinality == "one-to-many"
     assert edge.coverage == 1.0
+
+
+def test_invalid_key_types_are_not_considered():
+    assert not _is_key(pd.Series([1.2, 2.0]))
+    assert not _is_key(pd.Series(["2025-01-01", "2025-01-02"]))
+    assert not _is_key(pd.Series(["a sentence", "another sentence"]))
+    assert not _is_key(pd.Series([None, None, "one"]))
+    assert _is_key(pd.Series(["home_goods", "office_goods"]))
