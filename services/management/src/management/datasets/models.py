@@ -137,6 +137,8 @@ class DatasetVersion(Base):
     descriptor: Mapped[dict[str, Any] | None] = mapped_column(JSON)
     descriptor_key: Mapped[str | None] = mapped_column(String(400))
     package_sha256: Mapped[str | None] = mapped_column(String(64))
+    combine_summary: Mapped[dict[str, Any] | None] = mapped_column(JSON)
+    relation_suggestions: Mapped[dict[str, Any] | None] = mapped_column(JSON)
     # Hash of the data, not of the bytes: a file saved again with its rows in another order, other
     # line ends or another encoding keeps it. None when the format has none or the file is local.
     content_sha256: Mapped[str | None] = mapped_column(String(64), index=True)

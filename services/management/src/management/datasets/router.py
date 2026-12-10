@@ -67,7 +67,11 @@ from management.datasets.package import (
 )
 from management.datasets.personal_columns import stored_overrides
 from management.datasets.preview import mask, read_rows
-from management.datasets.relations import suggest_resources
+from management.datasets.relations import (
+    cached_relations,
+    relations_cache_envelope,
+    suggest_resources,
+)
 from management.datasets.schemas import (
     BulkDatasetIds,
     BulkDeletedItem,
@@ -927,7 +931,7 @@ async def add_package_version(
     project, _ = await require_project_access(db, principal, project_id, contribute=True)
     ensure_writable_project(project)
     await _get_dataset(db, project_id, dataset_id)
-    version = await upload_package(
+    version, resources, suggestion, combine_summary = await upload_package(
         db,
         store,
         project_id,
@@ -943,7 +947,9 @@ async def add_package_version(
             "layout": "package",
             "descriptor": version.descriptor,
             "package_sha256": version.package_sha256,
-            "relations": await suggest_resources(store, await package_resources(db, version.id)),
+            "resources": [resource_item(resource) for resource in resources],
+            "combine": combine_summary,
+            "relations": suggestion,
         },
         "Dataset package uploaded",
     )
@@ -1069,18 +1075,24 @@ async def _get_version(
     return version
 
 
-async def _package_view(db, store, version):
+async def _package_view(db, store, version, resources=None):
     item = _version_item(version).model_dump(mode="json")
     if version.layout != "package":
         return {**item, "layout": "file"}
-    resources = await package_resources(db, version.id)
+    if resources is None:
+        resources = await package_resources(db, version.id)
+    combine_summary = version.combine_summary
+    if combine_summary is None:
+        combine_summary = await combine_report(store, resources)
+        version.combine_summary = combine_summary
+        await db.commit()
     return {
         **item,
         "layout": "package",
         "descriptor": version.descriptor,
         "package_sha256": version.package_sha256,
         "resources": [resource_item(resource) for resource in resources],
-        "combine": await combine_report(store, resources),
+        "combine": combine_summary,
     }
 
 
@@ -1114,7 +1126,13 @@ async def suggest_dataset_relations(
     if version.layout != "package":
         raise APIError(409, "NOT_A_PACKAGE", "This version is not a package")
     resources = await package_resources(db, version.id)
-    return ok(await suggest_resources(store, resources))
+    cached = cached_relations(version, resources)
+    if cached is not None:
+        return ok(cached)
+    suggestion = await suggest_resources(store, resources)
+    version.relation_suggestions = relations_cache_envelope(version.id, resources, suggestion)
+    await db.commit()
+    return ok(suggestion)
 
 
 @router.get("/{dataset_id}/versions/{version_id}/export", summary="Export a Data Package")
@@ -1229,6 +1247,7 @@ async def patch_dataset_package(
     if used_run or any(contains_version(record) for record in records):
         raise APIError(409, "PACKAGE_IN_USE", "This package has already been used")
     resources = await package_resources(db, version.id)
+    before_combine = [(r.name, r.role, r.key, r.position) for r in resources]
     changes = body.get("resources", [])
     if not isinstance(changes, list) or any(not isinstance(change, dict) for change in changes):
         raise APIError(422, "INVALID_DATASET", "Invalid resource changes")
@@ -1309,6 +1328,9 @@ async def patch_dataset_package(
     version.descriptor, version.descriptor_key, version.package_sha256 = descriptor, key, digest
     version.storage_key, version.sha256, version.size_bytes = key, digest, size
     version.row_count, version.column_names = primary.row_count, primary.column_names
+    after_combine = [(r.name, r.role, r.key, r.position) for r in resources]
+    if after_combine != before_combine or version.combine_summary is None:
+        version.combine_summary = await combine_report(store, resources)
     await settle_new_version(db, dataset_id, principal.user.id)
     record_audit(
         db,
@@ -1321,7 +1343,7 @@ async def patch_dataset_package(
         details={"sha256": digest},
     )
     await db.commit()
-    return ok(await _package_view(db, store, version), "Dataset package updated")
+    return ok(await _package_view(db, store, version, resources), "Dataset package updated")
 
 
 @router.get(

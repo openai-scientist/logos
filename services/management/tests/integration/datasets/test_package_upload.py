@@ -497,3 +497,91 @@ async def test_package_upload_and_edit_follow_approval(harness):
         )
         assert edited.status_code == 200, edited.text
         assert (await manager_client.get(base)).json()["data"]["approval"]["status"] == "pending"
+
+
+@pytest.mark.asyncio
+async def test_package_upload_returns_resources_and_combine_and_detail_skips_file_store(
+    harness, monkeypatch
+):
+    async with harness.client() as client:
+        session = await login(harness, client, uid="owner", email="owner@example.com")
+        project = await create_project(client, session)
+        created = await upload_dataset(client, session, project["id"])
+        base = f"{PROJECTS}/{project['id']}/datasets/{created.json()['data']['id']}/versions"
+        headers = mutation_headers(session["csrf_token"])
+        uploaded = await client.post(
+            base + "/package",
+            headers=headers,
+            files=[
+                ("files", ("main.csv", b"id,x\n1,10\n1,20\n2,30\n")),
+                ("files", ("lookup.csv", b"id,y\n1,a\n2,b\n")),
+            ],
+        )
+        assert uploaded.status_code == 201, uploaded.text
+        upload_data = uploaded.json()["data"]
+        version_id = upload_data["id"]
+        assert len(upload_data["resources"]) == 2
+        assert upload_data["combine"]["status"] == "ok"
+        assert upload_data["combine"]["rows"] == 3
+        assert upload_data["combine"]["columns"] == ["id", "x", "y"]
+        assert upload_data["relations"]["primary"] == "main"
+
+        real_store = harness.app.state.file_store
+        store_reads: list[str] = []
+
+        class _SpyStore:
+            def open(self, key: str):
+                store_reads.append(key)
+                return real_store.open(key)
+
+            async def exists(self, key: str) -> bool:
+                store_reads.append(key)
+                return await real_store.exists(key)
+
+            async def put(self, key: str, chunks):
+                return await real_store.put(key, chunks)
+
+            async def delete(self, key: str) -> None:
+                await real_store.delete(key)
+
+        harness.app.state.file_store = _SpyStore()
+        try:
+            detail = await client.get(f"{base}/{version_id}")
+            assert detail.status_code == 200, detail.text
+            assert detail.json()["data"]["resources"] == upload_data["resources"]
+            assert detail.json()["data"]["combine"] == upload_data["combine"]
+            assert store_reads == []
+
+            suggested = await client.get(f"{base}/{version_id}/relations/suggest")
+            assert suggested.status_code == 200, suggested.text
+            assert suggested.json()["data"] == upload_data["relations"]
+            assert store_reads == []
+
+            # PATCH recomputes combine only, never relation detection.
+            async def _forbid_suggest(*_args, **_kwargs):
+                raise AssertionError("PATCH must not run relation detection")
+
+            monkeypatch.setattr("management.datasets.router.suggest_resources", _forbid_suggest)
+            patched = await client.patch(
+                f"{base}/{version_id}/package",
+                headers=headers,
+                json={"resources": [{"name": "lookup", "role": "aside"}]},
+            )
+            assert patched.status_code == 200, patched.text
+            patched_combine = patched.json()["data"]["combine"]
+            assert patched_combine["columns"] == ["id", "x"]
+            assert patched_combine["parts"] == []
+
+            # Detail and suggest after PATCH still do not touch file storage.
+            store_reads.clear()
+            detail_after = await client.get(f"{base}/{version_id}")
+            assert detail_after.status_code == 200, detail_after.text
+            assert detail_after.json()["data"]["combine"] == patched_combine
+            assert store_reads == []
+
+            suggested_after = await client.get(f"{base}/{version_id}/relations/suggest")
+            assert suggested_after.status_code == 200, suggested_after.text
+            assert suggested_after.json()["data"] == upload_data["relations"]
+            assert store_reads == []
+        finally:
+            harness.app.state.file_store = real_store

@@ -42,6 +42,8 @@ def _is_key(series: pd.Series) -> bool:
         return False
     if text.str.match(r"^\d{4}-\d{2}-\d{2}(?:\b|T)").mean() > 0.5:
         return False
+    if pd.to_numeric(text.iloc[:1], errors="coerce").isna().any():
+        return True
     numeric = pd.to_numeric(text, errors="coerce")
     return not (numeric.notna().all() and (numeric % 1 != 0).any())
 
@@ -60,32 +62,40 @@ def _compatible(a: pd.DataFrame, b: pd.DataFrame) -> bool:
 
 def _edges(tables: dict[str, pd.DataFrame], heads: list[str], key_stats=None) -> list[_Edge]:
     edges = []
+    key_cache: dict[tuple[str, str], bool] = {}
+
+    def is_key_col(name: str, col: str) -> bool:
+        pair = (name, col)
+        cached = key_cache.get(pair)
+        if cached is None:
+            cached = _is_key(tables[name][col])
+            key_cache[pair] = cached
+        return cached
+
     for left, right in combinations(heads, 2):
         a, b = tables[left], tables[right]
         for key in a.columns.intersection(b.columns):
-            if not _is_key(a[key]) or not _is_key(b[key]):
+            if not is_key_col(left, key) or not is_key_col(right, key):
                 continue
             numeric = _numeric_key(a[key], b[key])
             av, bv = _keys(a[key], numeric).dropna(), _keys(b[key], numeric).dropna()
             au, bu = not av.duplicated().any(), not bv.duplicated().any()
             if key_stats:
-                au, _ = key_stats(left, key, numeric, bv)
-                bu, _ = key_stats(right, key, numeric, av)
-            for source, target, values, target_values, su, tu in (
-                (left, right, av, bv, au, bu),
-                (right, left, bv, av, bu, au),
+                au, bv_in_a = key_stats(left, key, numeric, bv)
+                bu, av_in_b = key_stats(right, key, numeric, av)
+            else:
+                av_in_b = bv_in_a = None
+            for source, target, values, target_values, su, tu, forward, reverse in (
+                (left, right, av, bv, au, bu, av_in_b, bv_in_a),
+                (right, left, bv, av, bu, au, bv_in_a, av_in_b),
             ):
                 if su and not tu:
                     coverage = (
-                        key_stats(source, key, numeric, target_values)[1]
-                        if key_stats
-                        else float(target_values.isin(set(values)).mean())
+                        reverse if key_stats else float(target_values.isin(set(values)).mean())
                     )
                 else:
                     coverage = (
-                        key_stats(target, key, numeric, values)[1]
-                        if key_stats
-                        else float(values.isin(set(target_values)).mean())
+                        forward if key_stats else float(values.isin(set(target_values)).mean())
                     )
                 if coverage >= 0.8:
                     edges.append(_Edge(source, target, str(key), su, tu, coverage))

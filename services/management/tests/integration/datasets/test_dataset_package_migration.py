@@ -47,3 +47,26 @@ def test_descriptor_pointer_migration_preserves_rows():
             migration.downgrade()
         assert connection.execute(sa.text("SELECT id FROM dataset_versions")).scalar() == "old"
     engine.dispose()
+
+
+def test_package_cached_summaries_migration_preserves_rows():
+    path = Path(__file__).parents[3] / "alembic/versions/20261210_0128_package_cached_summaries.py"
+    spec = importlib.util.spec_from_file_location("package_cached_summaries_migration", path)
+    migration = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(migration)
+    engine = sa.create_engine("sqlite://")
+    with engine.begin() as connection:
+        connection.execute(sa.text("CREATE TABLE dataset_versions (id CHAR(32) PRIMARY KEY)"))
+        connection.execute(sa.text("INSERT INTO dataset_versions (id) VALUES ('old')"))
+        with Operations.context(MigrationContext.configure(connection)):
+            migration.upgrade()
+        assert connection.execute(
+            sa.text("SELECT combine_summary, relation_suggestions FROM dataset_versions")
+        ).one() == (None, None)
+        with Operations.context(MigrationContext.configure(connection)):
+            migration.downgrade()
+        assert connection.execute(sa.text("SELECT id FROM dataset_versions")).scalar() == "old"
+        columns = {c["name"] for c in sa.inspect(connection).get_columns("dataset_versions")}
+        assert "combine_summary" not in columns
+        assert "relation_suggestions" not in columns
+    engine.dispose()
