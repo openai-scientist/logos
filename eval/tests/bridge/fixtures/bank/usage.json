@@ -1,0 +1,9 @@
+{
+ "ledger": {
+  "totals": {
+   "input_tokens": 2000,
+   "output_tokens": 300
+  }
+ },
+ "usd": 0.0
+}

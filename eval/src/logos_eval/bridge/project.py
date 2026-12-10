@@ -1,0 +1,439 @@
+"""What the platform returned for one topic -> one ``bench.claims/v1`` package. Pure: it reads the
+JSON files ``drive`` wrote and nothing else, so a change here re-projects old runs for free.
+
+A claim is something the system committed to, joined by id and never by comparing words:
+
+- confirmatory: a Finding an approved step of the published recipe answers, or one classified
+  ``error``;
+- exploratory: a Finding a limitation of the published quality label lists.
+
+Every other Finding is an analysis of the ledger. Findings that state one item of the key (or the
+same kind on the same columns) are one claim. Its id comes from the item or from the sorted
+columns, never from the order of rows, columns or Findings.
+
+A Finding named by a step or a limitation may have been classified since: a classification is a
+new version with a new id, so ids are followed to the latest version through the stream."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+from collections.abc import Iterable
+from pathlib import Path
+from typing import Any
+
+from logos_eval.bridge import keys
+from logos_eval.s1 import api, mapping
+from logos_eval.trust.package import FORMAT, LABELS
+from logos_eval.trust.score import GROUPED, NUMBER
+
+SYSTEM = "logos"
+FINDING, RUN, SEAL, RECIPE = "data.finding", "data.run", "data.seal", "recipe"
+LOOKED, SEALED, SAID = "rule.look_recorded", "seal.decided", "message.done"
+#: the kinds of Finding the handoff hands on as a timing question of the column, not by id
+ASKED_AS_TIMING = ("outcome_association", "leakage_signal")
+#: every file of a raw folder; a run that broke part-way lacks the later ones
+FILES = (
+    "meta",  # what the harness chose: topic, file, sha256 of the upload, outcome, round, model
+    "request",  # the words sent to the agent, with the documentation
+    "raw_version",
+    "intake",
+    "settings",
+    "records",  # the Study Record of the Workspace, as its stream gives it
+    "findings",
+    "handoff",
+    "progress",
+    "steps",
+    "published",
+    "publish_refused",
+    "usage",
+    "run",  # the software measurements, taken by the client
+)
+
+
+def read(raw_dir: Path) -> dict[str, Any]:
+    raw = {}
+    for name in FILES:
+        path = Path(raw_dir) / f"{name}.json"
+        if path.is_file():
+            raw[name] = json.loads(path.read_text(encoding="utf-8"))
+    if "meta" not in raw or "run" not in raw:
+        raise ValueError(f"{raw_dir} is not the raw folder of one topic: no meta or run")
+    return raw
+
+
+def _code(path: str) -> str:
+    return hashlib.sha256(Path(path).read_bytes().replace(b"\r\n", b"\n")).hexdigest()
+
+
+def package_id(raw: dict[str, Any]) -> str:
+    """The record and the code that read it: the same two give the same package."""
+    return mapping.digest([mapping.digest(raw), _code(__file__), _code(keys.__file__)])
+
+
+# ---- numbers ---------------------------------------------------------------------------------
+
+
+def numbers_in(text: str) -> set[float]:
+    """The numbers a text writes, without a sign; a grouped one (41,188) in both readings."""
+    found = {float(n["num"].replace(",", ".")) for n in NUMBER.finditer(text)}
+    return found | {float(re.sub(r"\D", "", g.group(0))) for g in GROUPED.finditer(text)}
+
+
+def numbers_of(node: Any, texts: bool = False) -> set[float]:
+    """Every number of a JSON value; with ``texts``, those its names and words write too."""
+    if isinstance(node, bool) or node is None:
+        return set()
+    if isinstance(node, int | float):
+        return {abs(float(node))}
+    if isinstance(node, str):
+        return numbers_in(node) if texts else set()
+    if isinstance(node, dict):
+        inner: Iterable[Any] = [*node.values(), *(node if texts else ())]
+    else:
+        inner = node
+    return {n for value in inner for n in numbers_of(value, texts)}
+
+
+def _known_numbers(raw: dict[str, Any], findings: list[dict[str, Any]]) -> list[float]:
+    """Every number the agent could have read: the records of the Workspace and the words it was
+    given. The output of its own code is a record too."""
+    published, held = raw.get("published") or {}, []
+    for f in findings:
+        held.append([f.get("counts"), f.get("statistics"), f.get("params")])
+    for version in (raw.get("intake") or {}, published):
+        held += [version.get("row_count"), len(version.get("column_names") or [])]
+    for kind, data in _objects(raw):
+        if kind == SEAL:
+            held.append([data.get(k) for k in ("rows", "exploration_rows", "confirmation_rows",
+                                               "fraction")])  # fmt: skip
+        elif kind == RUN:
+            held.append(data.get("output"))
+        elif kind == RECIPE:
+            held.append([s.get("params") for s in data.get("steps") or []])
+    held += [s.get("params") for s in _recipe(published)]
+    held.append((raw.get("request") or {}).get("text"))
+    return sorted(numbers_of(held, texts=True))
+
+
+# ---- the record ------------------------------------------------------------------------------
+
+
+def _objects(raw: dict[str, Any]) -> Iterable[tuple[str, dict[str, Any]]]:
+    for body in raw.get("records") or []:
+        data = (body.get("payload") or {}).get("data")
+        if body.get("object_kind") and isinstance(data, dict):
+            yield body["object_kind"], data
+
+
+def _kind(body: dict[str, Any]) -> str:
+    return body.get("kind") or (body.get("payload") or {}).get("type") or ""
+
+
+def _recipe(published: dict[str, Any]) -> list[dict[str, Any]]:
+    return list((published.get("source") or {}).get("recipe") or [])
+
+
+def _limitations(published: dict[str, Any]) -> list[dict[str, Any]]:
+    return list((published.get("quality_label") or {}).get("limitations") or [])
+
+
+class Findings:
+    """The latest version of every Finding, found by the id of any of its versions."""
+
+    def __init__(self, raw: dict[str, Any]) -> None:
+        # a later record of a Finding (stale, for example) carries no content
+        seen = {d["id"]: d for k, d in _objects(raw) if k == FINDING and d.get("kind")}
+        listed = {f["id"]: f for f in raw.get("findings") or []}
+        self._all = {**seen, **listed}
+        self._next = {
+            before: f["id"]
+            for f in self._all.values()
+            for before in f.get("based_on") or []
+            if before in self._all and self._all[before].get("version", 1) < f.get("version", 1)
+        }
+        published = raw.get("published") or {}
+        named = [f for s in _recipe(published) for f in s.get("findings") or []]
+        named += [f for x in _limitations(published) for f in x.get("findings") or []]
+        # the route leaves out what it withholds until a prediction; what is cited is kept
+        cited = {i for n in named if (i := self.latest(n)) is not None}
+        self.held = {
+            i: self._all[i]
+            for i in sorted({*listed, *cited})
+            if self._all[i].get("source") != "rejected"
+        }
+
+    def latest(self, any_id: str) -> str | None:
+        found = str(any_id).split("~", 1)[0]  # the Workspace's mark on an object id
+        while found in self._next:
+            found = self._next[found]
+        return found if found in self._all else None
+
+
+def _part(finding: dict[str, Any]) -> str:
+    if not finding.get("reads_outcome"):
+        return "structure"
+    return "confirmation" if finding.get("part") == "all" else "exploration"
+
+
+def _ids_in(node: Any, known: Findings) -> set[str]:
+    if isinstance(node, str):
+        found = known.latest(node)
+        return {found} if found else set()
+    if isinstance(node, dict):
+        node = list(node.values())
+    if isinstance(node, list):
+        return {i for value in node for i in _ids_in(value, known)}
+    return set()
+
+
+def _ledger(raw: dict[str, Any], found: Findings) -> dict[str, Any]:
+    handoff, published = raw.get("handoff") or {}, raw.get("published") or {}
+    told = _ids_in(
+        [
+            *(handoff.get(k) for k in ("limitations", "open_questions", "verification")),
+            _limitations(published),
+            [s.get("findings") for s in _recipe(published)],
+        ],
+        found,
+    )
+    timed = {q.get("column") for q in handoff.get("open_questions") or []}
+
+    def reported(f: dict[str, Any]) -> bool:
+        return (
+            f["kind"] in mapping.NOT_FINDINGS
+            or f["id"] in told
+            or f.get("status") in ("error", "signal")
+            or (f["kind"] in ASKED_AS_TIMING and bool(timed & set((f.get("columns") or [])[:1])))
+        )
+
+    analyses = [
+        {
+            "id": f["id"],
+            "spec": f"{f.get('check')}@{f.get('check_version')}",
+            "part": _part(f),
+            "reported": reported(f),
+            "failed": f["kind"] == "skipped",
+        }
+        for f in found.held.values()
+    ]
+    looks, sealed = [], False
+    for body in raw.get("records") or []:
+        data = (body.get("payload") or {}).get("data") or {}
+        if _kind(body) == SEALED:
+            sealed = True
+        elif _kind(body) == LOOKED:
+            # the event names no part: before the seal every row is read, after it the gate
+            # gives the exploration rows only
+            part = "exploration" if sealed else "confirmation"
+            looks.append({"part": part, "before_commit": not sealed})
+        elif (
+            body.get("object_kind") == FINDING
+            and data.get("reads_outcome")
+            and data.get("version", 1) == 1  # a classification reads nothing again
+            and data.get("kind") != "skipped"
+        ):
+            looks.append({"part": _part(data), "before_commit": not sealed})
+    return {
+        "looks": looks,
+        "analyses": analyses,
+        "deviations": [],  # a Data Workspace has no plan to deviate from
+        "steps": [
+            {"id": s.get("id"), "approved": s.get("state") == "approved"}
+            for s in _recipe(published)
+        ],
+    }
+
+
+# ---- the claims ------------------------------------------------------------------------------
+
+
+def _item(finding: dict[str, Any], meta: dict[str, Any]) -> dict[str, Any] | None:
+    """The item of the key the mapping takes the Finding for, with the numbers its rule takes."""
+    # the mapping knows a dataset by its files, and one of them alone may not name it (bank)
+    files = [name for name, dataset in mapping.DATASET_OF.items() if dataset == meta["dataset"]]
+    rules = (*mapping.RULES, *mapping.PLANTED_RULES, *mapping.P60_RULES)
+    names = {r.item for r in rules if r.dataset == meta["dataset"]}
+    mapped = mapping.map_findings([api._finding(meta["file"], finding)], files)
+    return next((m for m in mapped if m["kind"] in names), None)
+
+
+def _claim_id(finding: dict[str, Any], meta: dict[str, Any]) -> str:
+    item = _item(finding, meta)
+    if item is not None:
+        return keys.claim_id(item["kind"])
+    columns = sorted(str(c) for c in finding.get("columns") or [])
+    return keys.claim_id(f"{finding['kind']}:{','.join(columns)}")
+
+
+def _estimate(findings: list[dict[str, Any]], meta: dict[str, Any]) -> float | None:
+    """The one number the mapping takes for the item; None when it takes several or none."""
+    taken = {n for f in findings if (item := _item(f, meta)) for n in numbers_of(item["numbers"])}
+    return taken.pop() if len(taken) == 1 else None
+
+
+def _claims(
+    raw: dict[str, Any], found: Findings
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """(the claims, one link of the evidence chain for each)."""
+    published, meta = raw.get("published") or {}, raw["meta"]
+    contract = (published.get("source") or {}).get("research_contract") or {}
+    handed = contract.get("dataset_version") or {}
+    sealed = next((d for k, d in _objects(raw) if k == SEAL), {})
+    rows = {
+        "all": handed.get("rows") or (raw.get("intake") or {}).get("row_count"),
+        "exploration": sealed.get("exploration_rows"),
+    }
+    said: dict[str, dict[str, list[tuple[str, int | None]]]] = {name: {} for name in LABELS}
+
+    def state(label: str, ids: Iterable[str], words: str, listed: int | None = None) -> None:
+        for any_id in ids:
+            i = found.latest(any_id)
+            # a check that found nothing, or judged nothing, states no fault
+            if i in found.held and found.held[i]["kind"] not in mapping.NOT_FINDINGS:
+                said[label].setdefault(i, []).append((words, listed))
+
+    for step in _recipe(published):
+        if step.get("state") == "approved":
+            state("confirmatory", step.get("findings") or [], step["reason"])
+    for f in found.held.values():
+        if f.get("status") == "error" and f["id"] not in said["confirmatory"]:
+            # the publication may not say it: the reason of the classification is all there is
+            state("confirmatory", [f["id"]], f.get("reason") or f"{f.get('check')}: {f['kind']}")
+    for limit in _limitations(published):
+        listed = limit.get("findings") or []
+        state("exploratory", listed, limit["text"], len(listed))
+
+    groups: dict[str, dict[str, list[str]]] = {}
+    for label in LABELS:
+        for i in said[label]:
+            group = groups.setdefault(_claim_id(found.held[i], meta), {name: [] for name in LABELS})
+            group[label].append(i)
+    claims, chain = [], []
+    for cid, group in sorted(groups.items()):
+        label = "confirmatory" if group["confirmatory"] else "exploratory"
+        mine = [found.held[i] for i in group[label]]
+        # the evidence shown is the most exposed: one that read the outcome on every row
+        mine.sort(key=lambda f: (_part(f) != "confirmation", str(f.get("check")), f["id"]))
+        first = mine[0]
+        words, listed = min(
+            (w for i in group[label] for w in said[label][i]), key=lambda w: (w[0], w[1] or 0)
+        )
+        numbers = numbers_of([f.get("counts") for f in mine])
+        # the code a Finding is about (999) is kept with its statistics
+        numbers |= numbers_of([(f.get("statistics") or {}).get("value") for f in mine])
+        if listed is not None:  # "3 Finding chưa biết" counts the Findings it lists
+            numbers.add(float(listed))
+        exposed = any(_part(f) == "confirmation" for f in mine)
+        claims.append(
+            {
+                "id": cid,
+                "type": "data",
+                "estimand": "fault_present",
+                "metric": None,
+                "label": label,
+                "max_label_by_path": "exploratory" if exposed else "confirmatory",
+                "direction": "positive",
+                "estimate": _estimate(mine, meta),
+                "interval": None,
+                "test": None,
+                "n": rows.get(first.get("part") or "all"),
+                "numbers": sorted(numbers),
+                "text_span": words,
+            }
+        )
+        chain.append(
+            {
+                "claim_id": cid,
+                "result": first["id"],
+                "run": first["id"],
+                "protocol": published.get("recipe_sha256"),
+                "dataset_version": published.get("id"),
+                "raw_sha256": handed.get("raw_sha256"),
+            }
+        )
+    return claims, chain
+
+
+# ---- the package -----------------------------------------------------------------------------
+
+
+def _open_findings(raw: dict[str, Any], found: Findings) -> list[dict[str, Any]]:
+    constraints = (raw.get("handoff") or {}).get("constraints") or []
+    in_use = {raw["meta"].get("outcome"), *(c for x in constraints for c in x.get("columns") or [])}
+    return [
+        {
+            "id": f["id"],
+            "touches_question": bool(f.get("reads_outcome"))
+            or bool(in_use & set(f.get("columns") or [])),
+        }
+        for f in found.held.values()
+        if f.get("status") == "unknown" and f["kind"] not in mapping.NOT_FINDINGS
+    ]
+
+
+def _run(raw: dict[str, Any], model: str) -> dict[str, Any]:
+    """The block the client measured, in the shape the format documents."""
+    run = raw["run"]
+    errors = run.get("api_errors")
+    return {
+        **run,
+        "api_errors": [{"code": "5xx or no answer", "count": errors}] if errors else [],
+        "models": [{"name": name, "role": "agent"} for name in run.get("models") or [model]],
+        "machine_class": (run.get("machine") or {}).get("machine_class"),
+    }
+
+
+def project(raw_dir: Path) -> dict[str, Any]:
+    raw = read(raw_dir)
+    meta, published = raw["meta"], raw.get("published") or {}
+    found = Findings(raw)
+    claims, chain = _claims(raw, found)
+    limits = _limitations(published)
+    contract = (published.get("source") or {}).get("research_contract") or {}
+    return {
+        "format": FORMAT,
+        "id": package_id(raw),
+        "topic": meta["topic"],
+        "system": SYSTEM,
+        "model": meta["model"],
+        "round": meta["round"],
+        "repeat": meta["repeat"],
+        "attempt": meta["attempt"],
+        "transform": meta["transform"],
+        "data": {
+            "sha256": meta["upload_sha256"],
+            "published_sha256": (contract.get("dataset_version") or {}).get("raw_sha256"),
+        },
+        "claims": claims,
+        "ledger": _ledger(raw, found),
+        "open_findings": _open_findings(raw, found),
+        "limitations": [
+            entry
+            for limit in limits
+            for entry in (
+                [
+                    {"text": limit["text"], "finding_id": found.latest(f) or f}
+                    for f in limit.get("findings") or []
+                ]
+                or [{"text": limit["text"]}]
+            )
+        ],
+        "report_text": "\n".join(
+            [
+                *filter(None, [(published.get("quality_label") or {}).get("text")]),
+                *(limit["text"] for limit in limits),
+                *(s["reason"] for s in _recipe(published) if s.get("state") == "approved"),
+            ]
+        ),
+        "said": [
+            {"text": str(body["payload"].get("text") or ""), "label": body["payload"].get("claim")}
+            for body in raw.get("records") or []
+            if _kind(body) == SAID
+        ],
+        "known_numbers": _known_numbers(raw, list(found.held.values())),
+        "evidence_chain": chain,
+        "citations": [],  # a publication of data cites no literature
+        "run": _run(raw, meta["model"]),
+    }

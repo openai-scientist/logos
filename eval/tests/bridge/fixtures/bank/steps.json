@@ -1,0 +1,32 @@
+[
+ {
+  "id": "step-words",
+  "kind": "recode_missing",
+  "step_class": "value",
+  "columns": [
+   "job"
+  ],
+  "params": {
+   "words": [
+    "unknown"
+   ]
+  },
+  "findings": [
+   "f-word"
+  ],
+  "reason": "330 ô ghi unknown ở cột job là giá trị thiếu theo tài liệu.",
+  "state": "approved"
+ },
+ {
+  "id": "step-dup",
+  "kind": "drop_duplicates",
+  "step_class": "row",
+  "columns": [],
+  "params": {},
+  "findings": [
+   "f-dup-2"
+  ],
+  "reason": "Bỏ 12 dòng trùng hoàn toàn với một dòng trước.",
+  "state": "approved"
+ }
+]

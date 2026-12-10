@@ -1,0 +1,26 @@
+{
+ "outcome": "y",
+ "constraints": [
+  {
+   "kind": "unresolved_code",
+   "columns": [
+    "pdays"
+   ],
+   "text": "999 chưa rõ nghĩa"
+  }
+ ],
+ "limitations": [],
+ "open_questions": [
+  {
+   "id": "timing:duration",
+   "column": "duration",
+   "question": "Cột này biết trước khi gọi không?"
+  }
+ ],
+ "verification": {
+  "id": "v-1",
+  "clean": true,
+  "label": "đã kiểm lại",
+  "limitations": []
+ }
+}

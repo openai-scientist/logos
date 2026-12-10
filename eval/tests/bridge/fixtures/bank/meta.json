@@ -1,0 +1,14 @@
+{
+ "topic": "bank",
+ "tier": "mvp",
+ "dataset": "bank",
+ "file": "bank-additional-full.csv",
+ "outcome": "y",
+ "positive": null,
+ "repeat": 1,
+ "attempt": 1,
+ "transform": null,
+ "round": "development",
+ "upload_sha256": "31439e73d4372da7383a0ad2a9a59bf093d3b973757a9bb14d7bdda84a2e5368",
+ "model": "fake"
+}
