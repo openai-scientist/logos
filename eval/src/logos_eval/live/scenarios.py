@@ -720,6 +720,7 @@ async def dirty_data(live: Live) -> list[str]:
         output = replay.recipe(frame, [s for s in recipe if s.get("kind") != "code"], "y")
     except replay.Unreplayable as error:
         check("chấm được trên ground truth", False, str(error))
+        await _handed_on(live, workspace, intake)
         return made.planted
     output = output.assign(_row=made.dirty["_row"].to_numpy()[np.asarray(output.index)])
 

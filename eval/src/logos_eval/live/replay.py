@@ -81,7 +81,10 @@ def _step(frame: pd.DataFrame, kind: str, columns: list[str], params: Mapping[st
         cells = frame[name]
         if kind == "to_missing":
             codes = {key(v) for v in params["values"]}
-            out[name] = cells.mask(cells.map(key).isin(codes).to_numpy())
+            hit = cells.map(key).isin(codes).to_numpy()
+            out[name] = cells.mask(hit)
+            if params.get("reason"):  # the flag the platform writes beside the column
+                out[f"{name}__{params['reason']}"] = hit
         elif kind == "flag_value":
             hit = cells.map(key).eq(key(params["value"])).to_numpy()
             out[params["flag"]] = hit
@@ -100,6 +103,8 @@ def _step(frame: pd.DataFrame, kind: str, columns: list[str], params: Mapping[st
             out[name] = _numbers(cells) * float(params["factor"])
         elif kind == "clip":
             out[name] = _numbers(cells).clip(lower=params.get("lower"), upper=params.get("upper"))
+        elif kind == "structure_text":
+            continue  # the column stays as it is; what is read goes to new columns, not scored
         elif kind == "fill_mean":
             out[name] = _numbers(cells).fillna(_numbers(cells).mean())
         else:
@@ -108,11 +113,19 @@ def _step(frame: pd.DataFrame, kind: str, columns: list[str], params: Mapping[st
 
 
 def recipe(frame: pd.DataFrame, steps: list[Mapping[str, Any]], outcome: str | None):
-    """The steps applied in order, each to the table without the outcome."""
+    """The steps applied in order, each to the table without the outcome; a step on the outcome
+    alone sees only it."""
     out = frame
     for step in steps:
+        kind, columns, params = step["kind"], list(step["columns"]), step.get("params") or {}
+        if columns == [outcome]:
+            out = out.assign(**{outcome: _step(out[columns], kind, columns, params)[outcome]})
+            continue
         hidden = out.drop(columns=[outcome]) if outcome in out.columns else out
-        changed = _step(hidden, step["kind"], list(step["columns"]), step.get("params") or {})
+        absent = [c for c in columns if c not in hidden.columns]
+        if absent:
+            raise Unreplayable(f"a {kind} step works on {absent[0]}, a column not replayed")
+        changed = _step(hidden, kind, columns, params)
         if outcome in out.columns:
             changed = changed.assign(**{outcome: out.loc[changed.index, outcome]})
         out = changed

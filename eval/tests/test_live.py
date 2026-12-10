@@ -451,6 +451,22 @@ def test_the_dirty_table_holds_every_planted_error_and_its_truth():
     assert "_row" not in made.csv.decode().splitlines()[0]
 
 
+def test_the_replay_writes_the_flags_and_lets_a_step_on_the_outcome_see_it():
+    frame = pd.DataFrame({"days": [999, 4, 999], "y": ["a", "b", "a"]})
+    steps = [
+        {"kind": "to_missing", "columns": ["days"],
+         "params": {"values": [999], "reason": "not_applicable"}},
+        {"kind": "map_values", "columns": ["y"], "params": {"mapping": {"a": "no", "b": "yes"}}},
+        # the platform compares every column of the clean table, its flags included
+        {"kind": "drop_duplicates", "columns": ["days", "days__not_applicable"], "params": {}},
+    ]  # fmt: skip
+    out = replay.recipe(frame, steps, "y")
+    assert out["y"].tolist() == ["no", "yes"]
+    assert out["days__not_applicable"].tolist() == [True, False]
+    with pytest.raises(replay.Unreplayable, match="days_text"):
+        replay.recipe(frame, [{"kind": "cast", "columns": ["days_text"], "params": {}}], "y")
+
+
 def _monitor(tmp_path):
     lines = []
     return Monitor(tmp_path, 1, Meter(), out=lines.append), lines
