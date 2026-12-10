@@ -119,6 +119,24 @@ async def test_the_phase_heads_the_instructions_and_changes_within_a_turn():
     assert {e["status"] for e in record.of_type("tool.finished")} == {"ran"}
 
 
+async def test_the_skills_of_the_phase_come_whole_in_the_instructions_read_once():
+    skills = StaticSkills(
+        [
+            Skill(name="alpha-general", description="Any time.", text="General rule."),
+            Skill(name="zeta-survey", description="d", text="Survey rule.", phases=("survey",)),
+        ]
+    )
+    phase = PhaseNow("survey", "## Current phase")
+    model = Seen(
+        [[function_call("count_rows", {"group": "a"}, call_id="c1")], [assistant_message("ok")]]
+    )
+    await make(model, [count_rows], MemoryRecord(), skills=skills, phase=lambda: phase).run("go")
+    first, second = model.instructions
+    assert "Survey rule." in first and first == second  # the same text at each call
+    assert "General rule." not in first  # a Skill of no phase is read on demand
+    assert [r["name"] for r in skills.reads] == ["zeta-survey"]  # read once, and recorded
+
+
 async def test_a_tool_of_another_phase_is_refused_with_the_phase_it_belongs_to():
     why = "refused: count_rows does the work of Survey; the study is in Understand."
     model = Seen(
@@ -342,13 +360,13 @@ async def test_an_endpoint_without_the_responses_api_is_refused_at_once():
 
 def test_old_tool_results_are_sent_as_a_line_and_the_recent_ones_whole():
     """A long turn does not send every result it ever read at each model call: the last
-    ``KEPT_RESULTS`` go whole, an older long one becomes a line naming the tool, and what the
-    researcher answered is never shortened."""
-    from logos_agent.runtime import KEPT_RESULTS, TRIM_ABOVE, trimmed
+    ``KEPT_RESULTS`` go whole, older long ones become a line naming the tool ``TRIM_STEP`` at a
+    time, and what the researcher answered is never shortened."""
+    from logos_agent.runtime import KEPT_RESULTS, TRIM_ABOVE, TRIM_STEP, trimmed
 
     long = "x" * (TRIM_ABOVE + 1)
     items: list = [{"role": "user", "content": "go"}]
-    for n in range(KEPT_RESULTS + 3):
+    for n in range(KEPT_RESULTS + TRIM_STEP + 2):
         name = "ask_researcher" if n == 1 else "data_columns"
         items.append({"type": "function_call", "call_id": f"c{n}", "name": name,
                       "arguments": '{"levels": 3}'})  # fmt: skip
@@ -358,8 +376,11 @@ def test_old_tool_results_are_sent_as_a_line_and_the_recent_ones_whole():
     outputs = [i["output"] for i in out if i.get("type") == "function_call_output"]
     assert outputs[0].startswith('[an earlier result of data_columns({"levels": 3})')
     assert outputs[1] == long  # the researcher's answer stays whole
-    assert outputs[2].startswith("[an earlier result")
-    assert outputs[-KEPT_RESULTS:-1] == [long] * (KEPT_RESULTS - 1)
+    assert all(o.startswith("[an earlier result") for o in outputs[2:TRIM_STEP])
+    assert outputs[TRIM_STEP:-1] == [long] * (KEPT_RESULTS + 2)  # the next ones wait for a step
+    # one more result does not shorten one more: what was sent before is sent again as it was
+    later = trimmed([*items, {"type": "function_call_output", "call_id": "c1", "output": long}])
+    assert later[: len(out)] == out
     assert outputs[-1] == "short"
     assert out[0] == items[0] and len(out) == len(items)
     assert items[2]["output"] == long  # the input itself is left as it was

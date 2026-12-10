@@ -188,7 +188,10 @@ def index_text(skills: Sequence[Skill], phase: str | None = None) -> str:
         "your tools still hold."
     ]
     if phase is not None and any(phase in s.phases for s in skills):
-        parts.append(f"Read first the ones marked for the current phase ({phase}).")
+        parts.append(
+            f"Those of the platform marked for the current phase ({phase}) are given whole at the "
+            "end of these instructions: do not read them again."
+        )
     if platform:
         parts.append("\n".join(_line(s, phase) for s in platform))
     if project:

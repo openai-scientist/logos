@@ -88,7 +88,7 @@ from .disclosure import is_cell
 from .events import AgentEvent, Change, Role
 from .ports import Disclosure, Record, Refused, Withheld
 from .sandbox import SUCCEEDED, Sandbox
-from .skills import SkillSource, index_text, skill_tools
+from .skills import PLATFORM, SkillSource, index_text, skill_tools
 from .tracing import local_tracing
 
 logger = logging.getLogger("logos_agent.runtime")
@@ -408,14 +408,18 @@ PROVIDER_UNAVAILABLE = "provider_unavailable"
 #: repeated. A result shorter than ``TRIM_ABOVE`` characters is always sent as it is.
 KEPT_RESULTS = 12
 TRIM_ABOVE = 600
+#: Older results are shortened ``TRIM_STEP`` at a time, not one more at each call: what the model
+#: was sent stays the same for that many calls, so the provider's cache of it is used again.
+TRIM_STEP = 8
 #: The results never shortened: what the researcher answered, and a move between phases.
 NEVER_TRIMMED = frozenset({"ask_researcher", "propose_phase_change"})
 
 
 def trimmed(items: list[Any]) -> list[Any]:
-    """``items`` with each tool result older than the last ``KEPT_RESULTS`` (and longer than
-    ``TRIM_ABOVE``) replaced by a line naming its tool and arguments: the model calls the tool
-    again if it needs the result. Messages, calls and the researcher's answers stay as they are."""
+    """``items`` with the oldest tool results (longer than ``TRIM_ABOVE``) replaced by a line
+    naming the tool and its arguments: the model calls the tool again if it needs the result. At
+    least the last ``KEPT_RESULTS`` go whole; the older ones are shortened ``TRIM_STEP`` at a time.
+    Messages, calls and the researcher's answers stay as they are."""
     names = {
         i.get("call_id"): (i.get("name"), i.get("arguments"))
         for i in items
@@ -425,7 +429,8 @@ def trimmed(items: list[Any]) -> list[Any]:
         n for n, i in enumerate(items)
         if isinstance(i, Mapping) and i.get("type") == "function_call_output"
     ]  # fmt: skip
-    old = set(results[:-KEPT_RESULTS]) if len(results) > KEPT_RESULTS else set()
+    over = max(0, len(results) - KEPT_RESULTS)
+    old = set(results[: over // TRIM_STEP * TRIM_STEP])
     out = []
     for n, item in enumerate(items):
         output = item.get("output") if n in old else None
@@ -880,6 +885,8 @@ class Runtime:
         if skills is not None and self.role == Role.CRITIC:  # independent of what users wrote
             skills = skills.platform_only()
         self._skills = list(skills.index()) if skills is not None else []
+        self._source = skills
+        self._phase_skills: dict[str, str] = {}  # a phase's key -> the whole text of its Skills
         self._own = instructions
         guidance = index_text(self._skills)
         self.instructions = "\n\n".join(p for p in (instructions, guidance) if p)
@@ -905,7 +912,10 @@ class Runtime:
                 self.phase_now = await _settled(self.phase())
             if self.phase_now is not None:
                 guidance = index_text(self._skills, self.phase_now.key)
-                text = "\n\n".join(p for p in (self._own, self.phase_now.text, guidance) if p)
+                whole = await self._skills_of(self.phase_now.key)
+                text = "\n\n".join(
+                    p for p in (self._own, self.phase_now.text, guidance, whole) if p
+                )
             if self.mode == Mode.GUIDED and self.role != Role.CRITIC:
                 return f"{text}\n\n{GUIDED_PLAN}"
             return text
@@ -1268,6 +1278,23 @@ class Runtime:
         """Whether a tool the hooks see is the sandbox's shell: not a tool of the toolkit and not
         the runtime's own ``set_plan``, which emits its own event and is no run of code."""
         return bool(name) and name not in self.specs and name != PLAN
+
+    async def _skills_of(self, phase: str) -> str:
+        """The whole text of the platform's Skills marked for ``phase``, read once per phase
+        through the source (which records the read): the model needs no call to read them. A
+        project's Skills stay in the index, read on demand."""
+        if self._source is None:
+            return ""
+        if phase not in self._phase_skills:
+            names = [s.name for s in self._skills if s.scope == PLATFORM and phase in s.phases]
+            read = [await self._source.read(n, turn_id=self._turn_id) for n in names]
+            texts = [f"### {s.name}\n\n{s.text.strip()}" for s in read if s is not None and s.text]
+            self._phase_skills[phase] = (
+                f"## Skills of the current phase ({phase}), already read\n\n" + "\n\n".join(texts)
+                if texts
+                else ""
+            )
+        return self._phase_skills[phase]
 
     def _plan_tool(self) -> FunctionTool:
         step = {
