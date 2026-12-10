@@ -12,7 +12,7 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Callable
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, Request
@@ -20,8 +20,10 @@ from logos_question import (
     canvas,
     cards,
     data_view,
+    decisions,
     framing,
     handoff,
+    outputs,
     phases,
     proposals,
     review,
@@ -34,6 +36,7 @@ from logos_question.objects import (
     Applies,
     Chain,
     Decision,
+    DecisionOption,
     Handed,
     Prediction,
     QuestionSource,
@@ -41,7 +44,7 @@ from logos_question.objects import (
     Sesoi,
     Stopped,
 )
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.access.service import ensure_writable_project, require_project_access
@@ -173,6 +176,7 @@ class Stop(BaseModel):
 
 class Choice(BaseModel):
     reason: str = Field(min_length=1, max_length=4000)
+    own_reason: str = Field(default="", max_length=4000)
 
 
 class DecisionMade(BaseModel):
@@ -181,6 +185,21 @@ class DecisionMade(BaseModel):
     choice: str = Field(max_length=4000)
     reason: str = Field(default="", max_length=4000)
     known: bool = True
+    asked: str = Field(default="", max_length=4000)
+    options: list[DecisionOption] = Field(default_factory=list, max_length=50)
+    explanation: str = Field(default="", max_length=4000)
+    safe_default: str = Field(default="", max_length=4000)
+    response: Literal["choose", "answer", "delegate"] | None = None
+    own_reason: str = Field(default="", max_length=4000)
+    sources: list[str] = Field(default_factory=list, max_length=50)
+    kind: str | None = Field(default=None, max_length=100)
+    context: dict[str, Any] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def delegation_matches_default(self) -> DecisionMade:
+        if self.response == "delegate" and (self.known or self.choice != self.safe_default):
+            raise ValueError("delegation records known=false and the safe default as its choice")
+        return self
 
 
 class PhaseChange(BaseModel):
@@ -259,6 +278,19 @@ async def read_progress(
             "summaries": [_dump(x) for x in phases.summaries(record)],
             "inferred": sources.INFERRED,
             "limitations": phases.carried(record),
+            "unassigned_user_did": [
+                {
+                    "kind": "decision",
+                    "id": decision.id,
+                    "by": decision.by,
+                    "phase": None,
+                    "response": decision.response,
+                    "final": True,
+                    "data": outputs.decision_shown(decision, record, data),
+                }
+                for decision in record.items(Decision)
+                if decision.phase is None
+            ],
             "questions": [
                 {**_dump(x), "sources_shown": sources.resolve(x.sources, record, data)}
                 for x in proposals.questions(record)
@@ -396,8 +428,10 @@ async def choose_question(
         new = proposals.revise_question(
             record, data, chosen.id, main=True, chosen_by=by, source=source
         )
-        record.append(
-            Decision(stop="choose", subject=new.id, choice="main", reason=body.reason, by=by)
+        decisions.record_decision(
+            record, stop="choose", subject=new.id, choice="main", reason=body.reason, by=by,
+            response="choose",
+            own_reason=body.own_reason if "own_reason" in body.model_fields_set else body.reason,
         )
         return _dump(new)
 
@@ -677,8 +711,12 @@ async def make_decision(
     workspace = await _question_workspace(db, principal, project_id, workspace_id, write=True)
 
     def work(record, data):
-        decision = Decision(**body.model_dump(), by=_by(principal))
-        return _dump(record.append(decision))
+        fields = body.model_dump()
+        if "own_reason" not in body.model_fields_set:
+            fields["own_reason"] = body.reason
+        if body.sources:
+            sources.check(body.sources, record, data, _by(principal))
+        return _dump(decisions.record_decision(record, **fields, by=_by(principal)))
 
     return ok(await _run(request, workspace, principal, work))
 

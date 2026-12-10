@@ -315,4 +315,6 @@ async def test_the_agent_asks_which_gap_only_with_sources_on_the_record(harness:
     assert refused == ["none", "fake"]
     assert "at the gap stop names where its options come from" in told
     assert "no such gap on the record" in told
-    assert "question.decision" not in [r.object_kind for r in await records(harness, ws["id"])]
+    saved = await records(harness, ws["id"])
+    assert "question.decision" not in [r.object_kind for r in saved]
+    assert "question.questioninteraction" not in [r.object_kind for r in saved]

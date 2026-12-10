@@ -142,6 +142,24 @@ def caller_of() -> str | None:
     return _CALLER.get()
 
 
+@dataclass(frozen=True)
+class CallIdentity:
+    """The saved turn and SDK call being checked or invoked, stable across a resume."""
+
+    turn_id: str
+    call_id: str
+
+
+_CALL_IDENTITY: contextvars.ContextVar[CallIdentity | None] = contextvars.ContextVar(
+    "call_identity", default=None
+)
+
+
+def call_identity() -> CallIdentity | None:
+    """The current call inside an approval check or tool; None outside that context."""
+    return _CALL_IDENTITY.get()
+
+
 class Option(BaseModel):
     """One option of a question: its label, what follows if it is taken, and whether the agent
     recommends it."""
@@ -167,6 +185,14 @@ def response_of(arguments: Any, given: Any) -> dict[str, Any] | None:
     if isinstance(given, str):
         kind = "choose" if given in option_labels(arguments) else "answer"
         given = {"response": kind, "text": given}
+    if (
+        isinstance(given, Mapping)
+        and "response" not in given
+        and "own_reason" in given
+        and isinstance(given.get("text"), str)
+    ):
+        kind = "choose" if given["text"] in option_labels(arguments) else "answer"
+        given = {**given, "response": kind}
     if not isinstance(given, Mapping) or given.get("response") not in RESPONSES:
         return None
     kind = str(given["response"])
@@ -175,7 +201,13 @@ def response_of(arguments: Any, given: Any) -> dict[str, Any] | None:
         return None
     if kind in ("answer", "clarify") and text is None:
         return None
-    return {"response": kind, "text": text if kind in ("choose", "answer", "clarify") else None}
+    made = {"response": kind, "text": text if kind in ("choose", "answer", "clarify") else None}
+    if "own_reason" in given:
+        reason = given["own_reason"]
+        if not isinstance(reason, str) or len(reason) > 4000:
+            return None
+        made["own_reason"] = reason
+    return made
 
 
 class Mode(StrEnum):
@@ -1612,8 +1644,15 @@ class Runtime:
             _ctx: RunContextWrapper[Any], params: dict[str, Any], call_id: str
         ) -> bool:
             if spec.asks is not None:  # a question fit to ask waits; one that is not runs, refused
-                fit = await _settled(spec.asks(params or {})) is None
-                return fit and (spec.waits is None or spec.waits(params or {}))
+                turn = self._turn
+                identity = _CALL_IDENTITY.set(
+                    CallIdentity(turn.id, call_id) if turn is not None else None
+                )
+                try:
+                    fit = await _settled(spec.asks(params or {})) is None
+                    return fit and (spec.waits is None or spec.waits(params or {}))
+                finally:
+                    _CALL_IDENTITY.reset(identity)
             if await self._spent(call_id):
                 return True
             evidence = None
@@ -1740,6 +1779,7 @@ class Runtime:
             await turn.channel.emit({**base(ev.LOOK_RECORDED), **call, "summary": ev.LOOK_TEXT})
         token = _ANSWER.set(turn.answers.get(call_id))
         caller = _CALLER.set((who or (str(self.role), ""))[0])
+        identity = _CALL_IDENTITY.set(CallIdentity(turn.id, call_id))
         try:
             if inspect.iscoroutinefunction(spec.fn):
                 raw = await spec.fn(*args, **kwargs)
@@ -1751,6 +1791,7 @@ class Runtime:
             # the message of an exception may quote data: only its type reaches the model
             return await finish("failed", f"the tool failed ({type(exc).__name__})")
         finally:
+            _CALL_IDENTITY.reset(identity)
             _CALLER.reset(caller)
             _ANSWER.reset(token)
         refs: Sequence[Mapping[str, Any]] = ()

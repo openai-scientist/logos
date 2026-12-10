@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from logos_data.objects import KINDS, Stored
 from logos_question.families import Claim, Family
@@ -105,9 +105,23 @@ class Hypothesis(Stored):
     proposed_by: str
 
 
+class DecisionOption(BaseModel):
+    """An offered answer, its consequence, and whether the agent recommends it."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    label: str
+    consequence: str
+    recommended: bool
+
+
 class Decision(Stored):
-    """What a person decided at a stop of the stage: which stop, what, in their words. A stop
-    answered "I do not know" is a decision too; ``known`` is then False."""
+    """A final response at a stop. ``known=False`` also records handing the choice over.
+
+    ``reason`` keeps its legacy meaning: some writers put the agent's question there, others
+    the person's reason. New writers use ``asked`` and ``own_reason`` to distinguish them;
+    defaults leave that distinction unknown on old records.
+    """
 
     stop: str = Field(min_length=1)
     subject: str = Field(min_length=1)
@@ -118,6 +132,52 @@ class Decision(Stored):
     #: options came from, each found on the record when it was asked.
     sources: list[str] = []
     by: str = Field(min_length=1)
+    phase: str | None = None
+    asked: str = ""
+    options: list[DecisionOption] = Field(default_factory=list)
+    recommended: str | None = None
+    explanation: str = ""
+    safe_default: str = ""
+    response: Literal["choose", "answer", "delegate"] | None = None
+    own_reason: str = ""
+    followed_recommendation: bool | None = None
+    call_key: str | None = Field(default=None, min_length=1)
+    kind: str | None = None
+    context: dict[str, Any] = Field(default_factory=dict)
+
+
+class QuestionInteraction(Stored):
+    """An offered prompt or a non-final response; it never satisfies a Decision-based gate.
+
+    ``asked`` is an event, not proof the session is still waiting. ``by`` identifies the agent
+    for a prompt and the person for a clarification or deferral. ``call_key`` identifies the
+    original runtime call across reloads, independently of its wording.
+    """
+
+    state: Literal["asked", "clarify", "defer"]
+    response: Literal["clarify", "defer"] | None = None
+    stop: str = Field(min_length=1)
+    subject: str = Field(min_length=1)
+    by: str = Field(min_length=1)
+    call_key: str = Field(min_length=1)
+    phase: str | None = None
+    asked: str = ""
+    options: list[DecisionOption] = Field(default_factory=list)
+    recommended: str | None = None
+    explanation: str = ""
+    safe_default: str = ""
+    kind: str | None = None
+    context: dict[str, Any] = Field(default_factory=dict)
+    sources: list[str] = Field(default_factory=list)
+    text: str = ""
+    own_reason: str = ""
+
+    @model_validator(mode="after")
+    def response_matches_state(self) -> QuestionInteraction:
+        expected = None if self.state == "asked" else self.state
+        if self.response != expected:
+            raise ValueError("an interaction's response must match its state")
+        return self
 
 
 #: The five kinds of gap of the design: context, conflict, method, measurement, new.
@@ -311,6 +371,7 @@ for _cls in (
     Question,
     Hypothesis,
     Decision,
+    QuestionInteraction,
     SourceCard,
     Protocol,
     SearchRun,

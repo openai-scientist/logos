@@ -18,8 +18,7 @@ from typing import Any, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Request
-from logos_question import data_view, ethics, framing, phases
-from logos_question.objects import Decision
+from logos_question import data_view, decisions, ethics, framing, phases
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -365,14 +364,18 @@ def seed(record: store.QuestionRecord, payload: dict[str, Any], by: str) -> None
     carried over, which the stage then frames as its draft questions (after looking)."""
     framing.write_purpose(record, by=by, **payload["purpose"])
     if payload.get("domain"):
-        record.append(
-            Decision(stop=phases.DOMAIN, subject="domain", choice=payload["domain"], by=by)
+        decisions.record_decision(
+            record, stop=phases.DOMAIN, subject="domain", choice=payload["domain"], by=by
         )
     for pattern in payload.get("candidates", []):
-        record.append(Decision(stop=data_view.CARRY, subject=pattern, choice="carried", by=by))
+        decisions.record_decision(
+            record, stop=data_view.CARRY, subject=pattern, choice="carried", by=by
+        )
     for key, answer in payload.get("ethics", {}).items():
         known = answer.strip() != UNKNOWN
-        record.append(Decision(stop=ethics.ETHICS, subject=key, choice=answer, known=known, by=by))
+        decisions.record_decision(
+            record, stop=ethics.ETHICS, subject=key, choice=answer, known=known, by=by
+        )
 
 
 @router.post("/{project_id}/handoffs/{handoff_id}/accept", response_model=ApiResponse[HandoffItem])

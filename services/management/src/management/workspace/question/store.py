@@ -21,6 +21,7 @@ from logos_question.objects import (
     Decision,
     Hypothesis,
     Question,
+    QuestionInteraction,
     QuestionPhaseEntered,
     QuestionPhaseSummary,
     Stopped,
@@ -113,6 +114,8 @@ def _summary(item: Stored) -> str:
             return f"Hypothesis ({item.form}): {item.statement}"
         case Decision():
             return f"Decision at {item.stop} on {item.subject}: {item.choice}"
+        case QuestionInteraction():
+            return f"Interaction ({item.state}) at {item.stop} on {item.subject}: not final."
         case QuestionPhaseEntered():
             moved = f" from {item.from_phase}" if item.from_phase else ""
             why = f": {item.reason}" if item.reason else ""

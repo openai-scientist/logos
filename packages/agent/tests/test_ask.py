@@ -103,6 +103,24 @@ async def test_a_question_waits_shows_its_frame_and_its_response_reaches_the_too
 
 
 @pytest.mark.parametrize(
+    ("text", "expected_response"), [("yes", "choose"), ("the bank dataset", "answer")]
+)
+async def test_answer_only_reason_reaches_the_ask_function(text, expected_response):
+    got: list = []
+    model = ScriptedModel(
+        [[function_call("ask", _args(), call_id="q1")], [assistant_message("thanks")]]
+    )
+    record = MemoryRecord()
+    waiting = await runtime(model, [make_ask(got)], record, Mode.GUIDED).run("go")
+    done = await runtime(model, [make_ask(got)], record, Mode.GUIDED).resume(
+        waiting.state,
+        answers={"q1": {"text": text, "own_reason": "My study context"}},
+    )
+    assert done.status == "done"
+    assert got == [{"response": expected_response, "text": text, "own_reason": "My study context"}]
+
+
+@pytest.mark.parametrize(
     ("given", "made"),
     [
         ({"response": "choose", "text": "yes"}, {"response": "choose", "text": "yes"}),
@@ -110,6 +128,16 @@ async def test_a_question_waits_shows_its_frame_and_its_response_reaches_the_too
         ("it came from the bank", {"response": "answer", "text": "it came from the bank"}),
         ({"response": "clarify", "text": "what is pdays?"},
          {"response": "clarify", "text": "what is pdays?"}),
+        ({"response": "answer", "text": "because", "own_reason": "my reason"},
+         {"response": "answer", "text": "because", "own_reason": "my reason"}),
+        ({"text": "yes", "own_reason": "my reason"},
+         {"response": "choose", "text": "yes", "own_reason": "my reason"}),
+        ({"text": "because", "own_reason": "my reason"},
+         {"response": "answer", "text": "because", "own_reason": "my reason"}),
+        ({"response": "answer", "text": "because", "own_reason": ""},
+         {"response": "answer", "text": "because", "own_reason": ""}),
+        ({"response": "answer", "text": "because", "own_reason": 7}, None),
+        ({"response": "answer", "text": "because", "own_reason": "r" * 4001}, None),
         ({"response": "defer", "text": "ignored"}, {"response": "defer", "text": None}),
         ({"response": "answer"}, None),
         ({"response": "clarify", "text": " "}, None),

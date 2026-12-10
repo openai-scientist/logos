@@ -48,6 +48,7 @@ INFERRED: dict[str, tuple[str, ...]] = {
     "gap": ("text",),
     "appraisal": ("why",),
     "decision": ("reason",),
+    "questioninteraction": ("asked", "explanation"),
 }
 
 

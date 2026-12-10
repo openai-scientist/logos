@@ -17,14 +17,24 @@ from dataclasses import dataclass
 from typing import Any, Literal
 from uuid import UUID
 
-from logos_agent import Option, Refused, Result, ToolSpec, answer_of, tool
-from logos_question import cards, data_view, ethics, framing, phases, proposals, review, sources
+from logos_agent import Option, Refused, Result, ToolSpec, answer_of, call_identity, tool
+from logos_question import (
+    cards,
+    data_view,
+    decisions,
+    ethics,
+    framing,
+    phases,
+    proposals,
+    review,
+    sources,
+)
 from logos_question import library as qlibrary
 from logos_question import sources as sources_of
 from logos_question.data_view import ATTRIBUTE, ROW_ORDER
 from logos_question.literature.models import LiteraturePort, Paper
 from logos_question.literature.search import build_literature
-from logos_question.objects import Decision, Gap, Stopped
+from logos_question.objects import Gap, Stopped
 
 from management.workspace import objects
 from management.workspace.data.agent import Context, asks_for, waits
@@ -558,15 +568,55 @@ def question_toolkit(context) -> list[ToolSpec]:
 
     asked_well = asks_for(context.app_state, context.workspace_id)
 
+    def question_call_key() -> str:
+        identity = call_identity()
+        if identity is None:
+            raise Refused("the runtime must identify the question call")
+        return json.dumps(
+            [str(context_of_tool.workspace_id), identity.turn_id, identity.call_id],
+            separators=(",", ":"),
+        )
+
+    def prompt_fields(arguments: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "stop": arguments.get("stop", ""),
+            "subject": arguments.get("subject", ""),
+            "asked": arguments.get("question", ""),
+            **{key: arguments[key] for key in (
+                "options", "explanation", "safe_default", "kind", "context", "sources"
+            ) if key in arguments},
+        }
+
     async def asks_with_sources(arguments: dict[str, Any]) -> str | None:
         """The question's own checks, after its sources: at a choice among gaps, studies or
         rivals it names where the options come from, and every source is on the record."""
+        problem = await asked_well(arguments)
+        if problem is not None:
+            return problem
         stop, refs = str(arguments.get("stop") or ""), list(arguments.get("sources") or [])
+
+        def capture(record, data):
+            if stop not in STOPS:
+                raise ValueError(f"stop is one of {sorted(STOPS)}")
+            if stop == phases.SENSITIVE and data.version is not None:
+                raise ValueError(
+                    "the study has data: code reads its sensitive columns from the data "
+                    "(question_read_data 'sensitive'), so do not ask the researcher about the data "
+                    "again; ask the ethics checklist when a question uses one of them"
+                )
+            sources_of.check_ask(stop, refs, record, data)
+            framed = Context.model_validate(arguments.get("context"))
+            return decisions.record_interaction(
+                record, state="asked", call_key=question_call_key(),
+                by=by, **{**prompt_fields(arguments), "sources": refs,
+                          "context": framed.model_dump()},
+            )
+
         try:
-            await run(lambda r, d: sources_of.check_ask(stop, refs, r, d))
+            await run(capture)
         except Refused as error:
             return str(error)
-        return await asked_well(arguments)
+        return None
 
     @tool(
         reads_outcome=False,
@@ -613,16 +663,27 @@ def question_toolkit(context) -> list[ToolSpec]:
                     "(question_read_data 'sensitive'), so do not ask the researcher about the data "
                     "again; ask the ethics checklist when a question uses one of them"
                 )
+        arguments = {
+            "stop": stop, "subject": subject, "sources": refs, "question": question,
+            "kind": kind, "context": context.model_dump(),
+            "options": [o.model_dump() for o in options],
+            "explanation": explanation, "safe_default": safe_default,
+        }
         given = answer_of()
         if given is None:
-            problem = await asks_with_sources(
-                {"stop": stop, "sources": refs, "question": question, "kind": kind,
-                 "context": context.model_dump(), "options": [o.model_dump() for o in options],
-                 "explanation": explanation, "safe_default": safe_default}
-            )  # fmt: skip
+            problem = await asks_with_sources(arguments)
             raise Refused(problem or "the researcher gave no answer")
         response, answer = given["response"], str(given.get("text") or "")
+        fields = {
+            **prompt_fields(arguments),
+            "by": str(context_of_tool.user_id),
+            "call_key": question_call_key(),
+            "own_reason": given.get("own_reason", ""),
+        }
         if response in ("clarify", "defer"):
+            await run(lambda r, _d: decisions.record_interaction(
+                r, state=response, text=answer, **fields
+            ))
             later = (
                 "answer the researcher's question in plain words, then ask again"
                 if response == "clarify"
@@ -631,16 +692,10 @@ def question_toolkit(context) -> list[ToolSpec]:
             return shown({"response": response, "answer": answer, "next": later},
                           words=[answer, later])  # fmt: skip
         known = response in ("choose", "answer") and bool(answer.strip())
-        decision = Decision(
-            stop=stop,
-            subject=subject,
-            choice=answer if known else safe_default,
-            reason=question,
-            known=known,
-            sources=refs,
-            by=str(context_of_tool.user_id),
-        )
-        made, refs = await run(lambda r, _d: r.append(decision))
+        made, refs = await run(lambda r, _d: decisions.record_decision(
+            r, **fields, choice=answer if known else safe_default,
+            reason=question, known=known, response=response,
+        ))
         return shown(
             {"response": response, "answer": made.choice, "known": known, "decision": made.id},
             refs=refs or [ref(made)],

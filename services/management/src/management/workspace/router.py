@@ -130,14 +130,20 @@ class Decision(BaseModel):
     # ``answer`` alone is a choice when it is an option's label, else the researcher's words.
     response: Literal["choose", "answer", "clarify", "delegate", "defer"] | None = None
     answer: str | None = Field(default=None, min_length=1, max_length=4000)
+    own_reason: str = Field(default="", max_length=4000)
 
     def responded(self) -> bool:
         return self.response is not None or self.answer is not None
 
     def given(self) -> Any:
         if self.response is None:
-            return self.answer
-        return {"response": self.response, "text": self.answer}
+            if "own_reason" not in self.model_fields_set:
+                return self.answer
+            return {"text": self.answer, "own_reason": self.own_reason}
+        given = {"response": self.response, "text": self.answer}
+        if "own_reason" in self.model_fields_set:
+            given["own_reason"] = self.own_reason
+        return given
 
 
 class Decisions(BaseModel):

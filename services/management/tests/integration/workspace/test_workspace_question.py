@@ -2,6 +2,8 @@
 proposes and chooses a question, the handoff waits for that choice, going back needs a reason,
 and nothing is written to the data Workspace."""
 
+import json
+
 from tests.helpers.datasets import upload_dataset
 from tests.helpers.harness import Harness
 from tests.integration.workspace.helpers import intake_of, open_data, records, study, workspace
@@ -55,6 +57,9 @@ async def test_a_question_is_proposed_chosen_and_handed_on(harness: Harness):
         progress = (await client.get(f"{base}/progress")).json()["data"]
         assert progress["current"] == "literature"
         assert progress["summaries"][-1]["text"] == "framed"
+        frame_snapshot = progress["summaries"][-1]["output"]
+        assert set(frame_snapshot["trail"]) == {"proposed", "user_did", "output"}
+        json.dumps(frame_snapshot, allow_nan=False)
         assert progress["questions"][0]["sources_shown"][0]["kind"] == "purpose"
         shown = next(p for p in progress["phases"] if p["key"] == "question")["output"]
         assert shown["questions"][0]["sources"][0]["label"]
@@ -66,6 +71,18 @@ async def test_a_question_is_proposed_chosen_and_handed_on(harness: Harness):
             f"{base}/phase", json={"to": "frame", "summary": "back"}, headers=s.headers
         )
         assert back.status_code == 422, back.text
+        back = await client.post(
+            f"{base}/phase",
+            json={"to": "frame", "summary": "Revisit framing", "reason": "Review the purpose"},
+            headers=s.headers,
+        )
+        assert back.status_code == 201, back.text
+        after_back = (await client.get(f"{base}/progress")).json()["data"]
+        assert after_back["current"] == "frame"
+        prior_frame = next(
+            summary for summary in after_back["summaries"] if summary["phase"] == "frame"
+        )
+        assert prior_frame["output"] == frame_snapshot
 
     kinds = [r.object_kind for r in await records(harness, ws["id"]) if r.object_kind]
     assert "question.question" in kinds and "question.decision" in kinds
@@ -80,6 +97,89 @@ async def test_a_question_route_refuses_a_data_workspace(harness: Harness):
         data = await workspace(client, s)
         answer = await client.get(f"{s.base}/{data['id']}/question/progress")
         assert answer.status_code == 409, answer.text
+
+
+async def test_question_selection_reason_follows_lineage_and_not_the_current_main(harness: Harness):
+    async with harness.client() as client:
+        s = await study(harness, client)
+        ws = await workspace(client, s, kind="question", name="Câu hỏi")
+        base = f"{s.base}/{ws['id']}/question"
+
+        async def propose(text):
+            response = await client.post(
+                f"{base}/questions",
+                json={
+                    "text": text,
+                    "kind": "describe",
+                    "family": "describe",
+                    "sources": ["purpose"],
+                },
+                headers=s.headers,
+            )
+            assert response.status_code == 201, response.text
+            return response.json()["data"]
+
+        async def choose(question_id, reason):
+            response = await client.post(
+                f"{base}/questions/{question_id}/choose",
+                json={"reason": reason, "own_reason": reason},
+                headers=s.headers,
+            )
+            assert response.status_code == 201, response.text
+            return response.json()["data"]
+
+        async def questions():
+            progress = (await client.get(f"{base}/progress")).json()["data"]
+            question_phase = next(p for p in progress["phases"] if p["key"] == "question")
+            return question_phase["output"]["questions"]
+
+        a = await propose("How many people joined this service?")
+        a = await choose(a["id"], "This matches the goal.")
+        selected_a = next(q for q in await questions() if q["id"] == a["id"])
+        assert selected_a["main"] and selected_a["chosen_by"]
+        assert selected_a["selection_reason"] == "This matches the goal."
+        assert selected_a["sources"][0]["ref"] == "purpose"
+
+        edited = await client.patch(
+            f"{base}/questions/{a['id']}",
+            json={"why_it_matters": "This detail explains who is counted."},
+            headers=s.headers,
+        )
+        assert edited.status_code == 201, edited.text
+        a = edited.json()["data"]
+        selected_a = next(q for q in await questions() if q["id"] == a["id"])
+        assert selected_a["main"] is True
+        assert selected_a["selection_reason"] == "This matches the goal."
+
+        b = await propose("How often do people join this service?")
+        b = await choose(b["id"], "Frequency is the useful comparison.")
+        current = await questions()
+        unselected_a = next(q for q in current if q["id"] != b["id"])
+        selected_b = next(q for q in current if q["id"] == b["id"])
+        assert unselected_a["main"] is False and unselected_a["selection_reason"] is None
+        assert selected_b["main"] is True
+        assert selected_b["selection_reason"] == "Frequency is the useful comparison."
+
+        a = await choose(unselected_a["id"], "Return to the original goal.")
+        current = await questions()
+        selected_a = next(q for q in current if q["id"] == a["id"])
+        unselected_b = next(q for q in current if q["id"] != a["id"])
+        assert (
+            selected_a["main"] and selected_a["selection_reason"] == "Return to the original goal."
+        )
+        assert unselected_b["main"] is False and unselected_b["selection_reason"] is None
+
+        changed = await client.patch(
+            f"{base}/questions/{a['id']}",
+            json={"text": "How many new people joined this service?"},
+            headers=s.headers,
+        )
+        assert changed.status_code == 201, changed.text
+        changed_q = next(
+            q for q in await questions() if q["text"] == changed.json()["data"]["text"]
+        )
+        assert changed_q["main"] is False
+        assert changed_q["chosen_by"] is None and changed_q["selection_reason"] is None
 
 
 async def test_a_question_names_only_columns_of_the_data_version(harness: Harness):
@@ -244,6 +344,10 @@ async def test_an_effect_question_goes_through_every_phase_to_its_handoff(harnes
             "question_id": question["id"],
             "form": "effect",
             "statement": "A recent contact raises subscription.",
+            "reasoning": [
+                "Recent contact is the exposure.",
+                "The campaign context implies a temporary response.",
+            ],
             "prediction": "> 0",
             "columns": {"exposure": ["pdays"], "outcome": ["y"]},
         }
@@ -275,7 +379,9 @@ async def test_an_effect_question_goes_through_every_phase_to_its_handoff(harnes
         assert hypothesis["refuted_if"].startswith("The claim is wrong if the association of pdays")
         assert hypothesis["zone"] == [None, 0.0]
         assert hypothesis["look"] in ("before", "after")
-        assert (await phase("hypotheses"))["state"] == "done"
+        hypothesis_phase = await phase("hypotheses")
+        assert hypothesis_phase["state"] == "done"
+        assert hypothesis_phase["output"]["hypotheses"][0]["reasoning"] == body["reasoning"]
 
         critique = await post("/critique")
         assert critique["state"] == "not_independent"  # the critic is the assistant's model

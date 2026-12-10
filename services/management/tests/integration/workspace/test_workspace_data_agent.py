@@ -520,8 +520,9 @@ async def test_the_choice_of_a_dataset_scores_each_criterion_and_waits(
         assert [c["key"] for c in choice["candidates"]] == ["openml:61", "openml:62"]
 
 
+@pytest.mark.parametrize("own_reason", [None, "The first version matches the study period."])
 async def test_two_versions_of_a_name_are_asked_before_one_is_taken_in(
-    harness: Harness, monkeypatch
+    harness: Harness, monkeypatch, own_reason: str | None
 ):
     _openml(monkeypatch, [(61, 1), (62, 2)])
     data = csv_bytes(table())
@@ -541,9 +542,15 @@ async def test_two_versions_of_a_name_are_asked_before_one_is_taken_in(
         assert await _datasets(harness, w.s.project["id"]) == []
         url = f"{w.s.base}/{w.ws['id']}/sessions/{w.session['id']}/approvals"
         decision = {"call_id": "which", "approve": True, "answer": "openml:61"}
+        if own_reason is not None:
+            decision["own_reason"] = own_reason
         done = await client.post(url, json={"decisions": [decision]}, headers=w.s.headers)
         assert done.status_code == 202, done.text
         await settle(harness)
+        rows = await records(harness, w.ws["id"])
+        (decided,) = [r.payload for r in rows if r.kind == "approval.decided"]
+        assert decided["response"] == "choose"
+        assert decided["answer"] == "openml:61"
         await jobs_of(harness.app.state).settle()
         taken = json.loads(sent(w.s.model, "taken"))
         assert taken["taken_in"] == {"n": 1} and taken["rows"] == {"n": 300}

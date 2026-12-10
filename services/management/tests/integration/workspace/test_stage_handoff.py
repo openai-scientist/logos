@@ -93,6 +93,10 @@ async def test_the_question_stage_opens_only_after_approval_and_accept(harness: 
             if r.object_kind == "question.decision"
         }
         assert ("ethics", "purpose") in decisions and ("ethics", "identify") in decisions
+        seeded = [r.payload["data"] for r in rows if r.object_kind == "question.decision"]
+        assert seeded
+        assert all(d["phase"] == "frame" for d in seeded)
+        assert all(d["response"] is None and d["own_reason"] == "" for d in seeded)
 
         again = await _post(res_client, res, f"{base}/handoffs", FORM)
         assert code(again) == (409, "HANDOFF_OPEN")
