@@ -62,7 +62,7 @@ class Replay:
             made[job] = {"id": job, "status": "finished"}
         if last in made:
             return self.ok(made[last])
-        return self.ok(fixture(last))  # findings, handoff, progress, steps
+        return self.ok(fixture(last))  # findings, handoff, phases, steps
 
     @staticmethod
     def ok(data):

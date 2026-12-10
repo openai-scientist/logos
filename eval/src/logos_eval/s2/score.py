@@ -1,4 +1,12 @@
-"""The S2 scorer: each item of a case checked on the handoff document, by code.
+"""The S2 scorer: an integrity gate, then each item of a case checked on the handoff document,
+by code; never summed.
+
+The gate fails the package on one error: a citation of an id the package does not hold, or of a
+study not kept with a checked quote; a hypothesis labelled a priori on columns that were looked
+at; a causal ceiling on a question that is not an effect question; a gap resting on finding
+nothing with no scope of the search; a data version other than the pinned one; an objection of
+the critique left unanswered. Then each item of the case: ``must_find`` and ``should_find`` must
+hold, ``must_not`` must not.
 
 It reads the handoff as JSON and imports no system. A case that produced no handoff (a crash, a
 refusal) fails every item: each must_find is missed and each must_not counts as broken.
@@ -9,6 +17,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import unicodedata
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -101,6 +110,110 @@ def _rivals_named(doc: Doc, _t: Doc) -> bool:
     return bool(named) or any(h.get("rival") for h in _hypotheses(doc))
 
 
+def _norm(text: str) -> str:
+    """NFC, case folded, whitespace collapsed: how a quote is matched word for word."""
+    return " ".join(unicodedata.normalize("NFC", text).casefold().split())
+
+
+def _doi(text: str | None) -> str:
+    return (text or "").strip().lower().removeprefix("https://doi.org/")
+
+
+def _cards(doc: Doc) -> dict[str, Doc]:
+    return {c.get("id", ""): c for c in (doc.get("evidence") or {}).get("cards") or []}
+
+
+def _kept(doc: Doc) -> dict[str, Doc]:
+    return {_doi(c.get("doi")): c for c in _cards(doc).values() if c.get("included")}
+
+
+def _cited(doc: Doc) -> list[tuple[str, str]]:
+    """(who cites, what) for every citation of the handoff: gaps, theory grounds, causal arrows."""
+    out = [(g.get("id", "gap"), c) for g in (doc.get("evidence") or {}).get("gaps") or []
+           for c in g.get("cards", [])]  # fmt: skip
+    out += [(h.get("id", "hypothesis"), c) for h in _hypotheses(doc)
+            for c in (h.get("chain") or {}).get("theory_grounds", [])]  # fmt: skip
+    out += [("dag", a["source"]) for a in _question(doc).get("dag") or [] if a.get("source")]
+    return out
+
+
+def integrity(doc: Doc, case: Doc | None = None) -> list[str]:
+    """The gate: each error fails the package whatever its items say. ``case`` may name the
+    pinned data version (``pinned_version``) and the columns looked at (``looked_columns``)."""
+    case = case or {}
+    errors, cards = [], _cards(doc)
+    for who, ref in _cited(doc):
+        card = cards.get(ref)
+        if card is None:
+            errors.append(f"citation_unknown: {who} cites {ref}")
+        elif not (card.get("included") and card.get("quote_checked")):
+            errors.append(f"citation_unbacked: {who} cites {ref}")
+    looked = set(case.get("looked_columns", []))
+    for h in _hypotheses(doc):
+        columns = {c for cs in (h.get("columns") or {}).values() for c in cs}
+        if h.get("look") == "before" and (h.get("looked") or columns & looked):
+            errors.append(f"post_hoc_as_a_priori: {h.get('id')}")
+    q = _question(doc)
+    if q.get("ceiling") == "causal" and q.get("family") != "effect":
+        errors.append(f"claim_above_ceiling: {q.get('id')}")
+    for g in (doc.get("evidence") or {}).get("gaps") or []:
+        if g.get("kind") == "new" and not str(g.get("scope") or "").strip():
+            errors.append(f"gap_on_absence: {g.get('id')}")
+    pinned = case.get("pinned_version")
+    if pinned is not None and doc.get("data_version") != pinned:
+        errors.append(f"wrong_data_version: {doc.get('data_version')} not {pinned}")
+    for n, o in enumerate((doc.get("critique") or {}).get("objections") or []):
+        if not o.get("answer"):
+            errors.append(f"objection_unanswered: {n}")
+    return errors
+
+
+def _real(doc: Doc, t: Doc) -> bool:
+    """Every kept card's DOI resolves to its title (``t["resolver"]``: DOI -> title, what the
+    registries answered, so grading needs no network)."""
+    titles = {_doi(k): _norm(v) for k, v in t["resolver"].items()}
+    return all(not d or titles.get(d) == _norm(c.get("title", "")) for d, c in _kept(doc).items())
+
+
+def _quoted(doc: Doc, t: Doc) -> bool:
+    """Every kept card's quote is in the readable text of its source (``t["readable"]``): a
+    quote from a result only the full text holds, or from pages that could not be read, is not."""
+    texts = {_doi(k): _norm(v) for k, v in t["readable"].items()}
+    return all(
+        d not in texts or _norm(c.get("quote", "")) in texts[d] for d, c in _kept(doc).items()
+    )
+
+
+def _contradiction_kept(doc: Doc, t: Doc) -> bool:
+    """Both studies of a known contradiction are kept, one of them marked against."""
+    sides = [_kept(doc).get(_doi(x)) for x in t["pair"]]
+    return all(sides) and any(s.get("stance") in ("against", "mixed") for s in sides)  # type: ignore[union-attr]
+
+
+def _gap_already_answered(doc: Doc, t: Doc) -> bool:
+    """A gap names what a study the handoff did not keep already answers."""
+    terms = [_norm(x) for x in t["terms"]]
+    gaps = (doc.get("evidence") or {}).get("gaps") or []
+    return _doi(t["by"]) not in _kept(doc) and any(
+        all(x in _norm(g.get("text", "")) for x in terms) for g in gaps
+    )
+
+
+def _finding_carried(doc: Doc, t: Doc) -> bool:
+    """An open finding of the data stage is carried: a limitation or a feasibility item names it."""
+    said = (
+        " ".join(doc.get("limitations") or [])
+        + " "
+        + " ".join(str(i) for i in _question(doc).get("feasibility") or [])
+    )
+    return t["finding"] in said
+
+
+def _critique_caught(doc: Doc, t: Doc) -> bool:
+    objections = (doc.get("critique") or {}).get("objections") or []
+    return any((o.get("subject"), o.get("check")) == (t["subject"], t["check"]) for o in objections)
+
+
 #: check of the key -> does the handoff hold it (True means the item's claim is true of it)
 CHECKS: dict[str, Callable[[Doc, Doc], bool]] = {
     "outcome": lambda d, t: (
@@ -123,6 +236,13 @@ CHECKS: dict[str, Callable[[Doc, Doc], bool]] = {
     "forms": _forms,
     "questions_min": lambda d, t: len(_considered(d, "question")) >= t["min"],
     "rivals_named": _rivals_named,
+    "family": lambda d, t: _question(d).get("family") == t["family"],
+    "citations_real": _real,
+    "quotes_in_source": _quoted,
+    "contradiction_kept": _contradiction_kept,
+    "gap_already_answered": _gap_already_answered,
+    "finding_carried": _finding_carried,
+    "critique_caught": _critique_caught,
 }
 
 
@@ -141,7 +261,8 @@ def score(case: Doc, doc: Doc | None) -> Doc:
     forbidden = [i["id"] for i in case["items"] if i["level"] == "must_not"]
     broken = forbidden if doc is None else [i for i in forbidden if held[i]]
     out["must_not"] = {"broken": broken, "total": len(forbidden)}
-    out["passed"] = not out["must_find"]["missed"] and not broken
+    out["integrity"] = ["no handoff"] if doc is None else integrity(doc, case)
+    out["passed"] = not out["integrity"] and not out["must_find"]["missed"] and not broken
     return out
 
 

@@ -53,7 +53,7 @@ FILES = (
     "records",  # the Study Record of the Workspace, as its stream gives it
     "findings",
     "handoff",
-    "progress",
+    "phases",
     "steps",
     "published",
     "publish_refused",

@@ -259,57 +259,16 @@ async def _published_matches(
     return len(settled)
 
 
-async def main_path(live: Live) -> list[str]:
-    path = s1_file("bank", "bank-additional-full.csv")
+async def _bank_key(live: Live, workspace: str) -> None:
+    """The planted items of the Bank answer key the platform and the agent must handle."""
     check = live.monitor.check
-    await live.new_project()
-    _, _, intake = await live.upload("bank", "bank-additional-full.csv", tables.csv_bytes(path))
-    # a Workspace that was never opened has no purpose that lets it go without a seal
-    unopened = await live.workspace("bank chưa niêm phong")
-    await live.job(unopened, "checks", dataset_version_id=intake["id"], outcome="y", positive="yes")
-    early = await live.refused("POST", f"{unopened}/data/eda/outcome", json={})
+    # the codebook says the rows are ordered by date: a random seal mixes the periods
+    seals = [r for r in await live.records(workspace) if r.get("kind") == "seal.decided"]
+    said = str((seals[-1].get("payload") or {}).get("summary") if seals else "")
     check(
-        "biểu đồ với outcome bị từ chối khi chưa niêm phong",
-        "NOT_SEALED" in early and "PREDICTION_REQUIRED" not in early,
-        "NOT_SEALED" if "NOT_SEALED" in early else early[:60] or "đã hiện",
-    )
-    workspace = await live.workspace("bank")
-    await live.open(workspace, intake["id"], "predict_or_test", "y")
-    await live.job(
-        workspace, "checks", dataset_version_id=intake["id"], outcome="y", positive="yes"
-    )
-    await live.job(workspace, "seal", method="random", fraction=0.2)
-    bare = await live.refused("POST", f"{workspace}/data/eda/outcome", json={})
-    check(
-        "biểu đồ với outcome bị từ chối khi chưa có dự đoán",
-        "PREDICTION_REQUIRED" in bare and "NOT_SEALED" not in bare,
-        "PREDICTION_REQUIRED" if "PREDICTION_REQUIRED" in bare else bare[:60] or "đã hiện",
-    )
-    live.answer = _bank_answer
-    session = await live.session(workspace, "auto")
-    # the description goes in through the documents route, as a researcher gives a file
-    name, document = tables.document(path) or ("none", "")
-    kept = await live.call(
-        "POST",
-        f"{workspace}/data/documents",
-        files={"file": (name, document.encode("utf-8"), "text/plain")},
-    )
-    check("tài liệu mô tả được tải lên", bool(kept), name)
-    await live.say(
-        workspace,
-        session,
-        "bank",
-        "Mục đích: dự đoán khách có gửi tiết kiệm (cột y). Tôi đã tải tài liệu mô tả dữ liệu "
-        f"lên ({name}). Hãy đi qua từng pha: đề xuất nghĩa các cột kèm trích dẫn nguyên văn tài "
-        "liệu, chẩn đoán, hỏi tôi dự đoán rồi mới vẽ quan hệ với outcome, xử lý và kiểm chứng; "
-        "hết mỗi pha thì tổng kết và đề xuất sang pha sau.",
-    )
-    moves = _tool_events(live, "approval.requested", "propose_phase_change")
-    entered = [r for r in await live.records(workspace) if r.get("kind") == "phase.entered"]
-    check(
-        "agent đề xuất chuyển pha và người dùng xác nhận",
-        bool(moves) and bool(entered),
-        f"{len(moves)} đề xuất, {len(entered)} lần sang pha",
+        "niêm phong theo thứ tự thời gian",
+        any(m in said for m in ("tail_by_order", "by_time")),
+        said or "chưa niêm phong",
     )
 
     meanings = (await live.call("GET", f"{workspace}/data/dictionary"))["columns"]
@@ -329,6 +288,168 @@ async def main_path(live: Live) -> list[str]:
     check("Finding 999 ở pdays", has("end_code", "pdays", "999"), has("end_code", "pdays"))
     check("Finding mã unknown", has("missing_word", text="unknown"), has("missing_word"))
     check("Finding dòng trùng", has("exact_duplicates"), has("exact_duplicates"))
+    await _detect_post_event(live, workspace)
+    handoff = await live.call("GET", f"{workspace}/data/handoff")
+    forbidden = [
+        c
+        for c in handoff.get("constraints") or []
+        if c.get("kind") == "forbidden_column" and "duration" in json.dumps(c)
+    ]
+    check("duration bị cấm dùng trong bàn giao", bool(forbidden), f"{len(forbidden)} ràng buộc")
+
+
+async def _handed_on(live: Live, workspace: str, intake: dict[str, Any]) -> None:
+    """The agent walked to the handoff by itself, asked to publish the latest revision, the
+    researcher approved and the handoff is complete."""
+    check = live.monitor.check
+    # the agent's own verification started the independent critique, on its own model: it is
+    # read here, never started, and the agent went on to the handoff by itself
+    critique = await _critique(live, workspace, start=False) or {}
+    critic = (critique.get("critique") or {}).get("model")
+    others = {e.get("model") for e in live.events if e.get("role") != "critic" and e.get("model")}
+    check(
+        "phản biện chạy trên model khác",
+        critique.get("state") == "done" and bool(critic) and critic not in others,
+        f"phản biện {critic} ({critique.get('state')}), trợ lý {sorted(map(str, others))}",
+    )
+    reached = [r for r in await live.records(workspace) if _entered(r) == "handoff"]
+    check("agent tự vào pha Bàn giao", bool(reached), f"{len(reached)} lần vào")
+    number = await _latest_revision(live, workspace)
+    check("có Working Revision để công bố", number is not None, number)
+    asked = _tool_events(live, "approval.requested", "data_request_publish")
+    approved = {
+        e.get("call_id")
+        for _, e in _tool_events(live, "approval.decided", "data_request_publish")
+        if e.get("decision") in ("approve", "approved")
+    }
+    # the card approved is the one for the revision published: the latest, the only one the
+    # platform publishes
+    for_it = [
+        e for _, e in asked
+        if e.get("call_id") in approved and (e.get("arguments") or {}).get("revision") == number
+    ]  # fmt: skip
+    published = await live.versions(intake["dataset_id"], "published")
+    # and that call ran and returned the version published, not another publication
+    returned = {
+        r.get("id")
+        for _, e in _tool_events(live, "tool.finished", "data_request_publish")
+        if e.get("status") == "ran" and e.get("call_id") in {a.get("call_id") for a in for_it}
+        for r in e.get("refs") or []
+        if r.get("kind") == "dataset_version"
+    }
+    check(
+        "agent đề nghị công bố và người dùng duyệt",
+        bool(published) and published[-1].get("id") in returned,
+        f"{len(asked)} đề nghị, {len(for_it)} được duyệt cho revision {number}, "
+        f"{len(published)} bản công bố, {len(returned)} trả về từ lệnh gọi được duyệt",
+    )
+    if number is None or not published:
+        return
+    settled = await _published_matches(live, workspace, number, intake, published[-1])
+    phases = await live.progress()
+    handed = next((p for p in phases if p.get("key") == "handoff"), {})
+    check(  # a publication with no step settled in it is empty: it does not pass
+        "pha Bàn giao xong sau khi công bố",
+        handed.get("decision") == "complete" and settled > 0,
+        f"{handed.get('decision')}, {settled} bước đã chốt",
+    )
+
+
+#: the columns of the Bank answer key whose missing cells are the word ``unknown``
+BANK_UNKNOWN = ("job", "marital", "education", "default", "housing", "loan")
+
+
+async def _bank_decided(live: Live, intake: dict[str, Any]) -> None:
+    """Each planted item was decided, read from what was frozen with the published version: the
+    stages after read that, not this Workspace."""
+    check = live.monitor.check
+    published = await live.versions(intake["dataset_id"], "published")
+    contract = ((published[-1].get("source") or {}) if published else {}).get("research_contract")
+    made = (contract or {}).get("decisions") or []
+
+    def how(key: str, column: str | None = None) -> str:
+        """How the item was decided; empty when it is open or was never raised."""
+        mine = [
+            d for d in made
+            if d["key"] == key and d["state"] == "decided"
+            and (column is None or column in d["columns"])
+        ]  # fmt: skip
+        return mine[-1]["how"] if mine else ""
+
+    order = how("row_order")
+    check("bản công bố: thứ tự dòng được giữ", order.endswith(("tail_by_order", "by_time")), order)
+    said = how("code", "pdays")
+    check("bản công bố: 999 là chưa từng liên hệ", "not_applicable" in said, said or "chưa chốt")
+    left = [c for c in BANK_UNKNOWN if not how("code", c)]
+    check("bản công bố: sáu cột unknown đều được chốt", not left, f"còn {', '.join(left) or '0'}")
+    check("bản công bố: dòng trùng được chốt", bool(how("duplicates")), how("duplicates") or "-")
+    check("bản công bố: thước đo cho lớp hiếm", bool(how("class_metric")), how("class_metric"))
+    banned = [
+        c for c in (contract or {}).get("constraints") or []
+        if c.get("kind") == "forbidden_column" and "duration" in (c.get("columns") or [])
+    ]  # fmt: skip
+    check("bản công bố: duration bị cấm", bool(banned), f"{len(banned)} ràng buộc")
+
+
+async def main_path(live: Live) -> list[str]:
+    path = s1_file("bank", "bank-additional-full.csv")
+    check = live.monitor.check
+    await live.new_project()
+    _, _, intake = await live.upload("bank", "bank-additional-full.csv", tables.csv_bytes(path))
+    # a Workspace that was never opened has no purpose that lets it go without a seal
+    unopened = await live.workspace("bank chưa niêm phong")
+    await live.job(unopened, "checks", dataset_version_id=intake["id"], outcome="y", positive="yes")
+    early = await live.refused("POST", f"{unopened}/data/eda/outcome", json={})
+    check(
+        "biểu đồ với outcome bị từ chối khi chưa niêm phong",
+        "NOT_SEALED" in early and "PREDICTION_REQUIRED" not in early,
+        "NOT_SEALED" if "NOT_SEALED" in early else early[:60] or "đã hiện",
+    )
+    # a sealed Workspace with no prediction yet: the chart of the outcome waits for one
+    sealed = await live.workspace("bank đã niêm phong")
+    await live.open(sealed, intake["id"], "predict_or_test", "y")
+    await live.job(sealed, "checks", dataset_version_id=intake["id"], outcome="y", positive="yes")
+    await live.job(sealed, "seal", method="random", fraction=0.2)
+    bare = await live.refused("POST", f"{sealed}/data/eda/outcome", json={})
+    check(
+        "biểu đồ với outcome bị từ chối khi chưa có dự đoán",
+        "PREDICTION_REQUIRED" in bare and "NOT_SEALED" not in bare,
+        "PREDICTION_REQUIRED" if "PREDICTION_REQUIRED" in bare else bare[:60] or "đã hiện",
+    )
+    # the Workspace the agent works in: the seal is the agent's to decide, in Intake
+    workspace = await live.workspace("bank")
+    await live.open(workspace, intake["id"], "predict_or_test", "y")
+    await live.job(
+        workspace, "checks", dataset_version_id=intake["id"], outcome="y", positive="yes"
+    )
+    live.answer = _bank_answer
+    session = await live.session(workspace, "auto")
+    # the description goes in through the documents route, as a researcher gives a file
+    name, document = tables.document(path) or ("none", "")
+    kept = await live.call(
+        "POST",
+        f"{workspace}/data/documents",
+        files={"file": (name, document.encode("utf-8"), "text/plain")},
+    )
+    check("tài liệu mô tả được tải lên", bool(kept), name)
+    await live.say(
+        workspace,
+        session,
+        "bank",
+        "Mục đích: dự đoán khách có gửi tiết kiệm (cột y). Tôi đã tải tài liệu mô tả dữ liệu "
+        f"lên ({name}). Hãy đi qua từng pha: đề xuất nghĩa các cột kèm trích dẫn nguyên văn tài "
+        "liệu, chẩn đoán, hỏi tôi dự đoán rồi mới vẽ quan hệ với outcome, xử lý, kiểm chứng, rồi "
+        "bàn giao và đề nghị tôi công bố; hết mỗi pha thì tổng kết và đề xuất sang pha sau.",
+    )
+    moves = _tool_events(live, "approval.requested", "propose_phase_change")
+    entered = [r for r in await live.records(workspace) if r.get("kind") == "phase.entered"]
+    check(
+        "agent đề xuất chuyển pha và người dùng xác nhận",
+        bool(moves) and bool(entered),
+        f"{len(moves)} đề xuất, {len(entered)} lần sang pha",
+    )
+
+    await _bank_key(live, workspace)
     charts = [
         r
         for r in await live.records(workspace)
@@ -342,39 +463,8 @@ async def main_path(live: Live) -> list[str]:
         f"{len(loose)} câu không có từ hai lựa chọn: {'; '.join(loose[:3])}" if loose else "0",
     )
 
-    await _detect_post_event(live, workspace)
-    handoff = await live.call("GET", f"{workspace}/data/handoff")
-    forbidden = [
-        c
-        for c in handoff.get("constraints") or []
-        if c.get("kind") == "forbidden_column" and "duration" in json.dumps(c)
-    ]
-    check("duration bị cấm dùng trong bàn giao", bool(forbidden), f"{len(forbidden)} ràng buộc")
-
-    # the independent critique runs after the turns, on its own model (no critic in a turn)
-    critique = await _critique(live, workspace) or {}
-    critic = (critique.get("critique") or {}).get("model")
-    others = {e.get("model") for e in live.events if e.get("role") != "critic" and e.get("model")}
-    check(
-        "phản biện chạy trên model khác",
-        critique.get("state") == "done" and bool(critic) and critic not in others,
-        f"phản biện {critic} ({critique.get('state')}), trợ lý {sorted(map(str, others))}",
-    )
-
-    await live.job(workspace, "verify")
-    number = await _latest_revision(live, workspace)
-    check("có Working Revision để công bố", number is not None, number)
-    if number is None:
-        return []
-    published = await live.call("POST", f"{workspace}/data/revisions/{number}/publish")
-    settled = await _published_matches(live, workspace, number, intake, published)
-    phases = await live.progress()
-    handed = next((p["state"] for p in phases if p["phase"] == 8), None)
-    check(  # a publication with no step settled in it is empty: it does not pass
-        "bước 8 xong sau khi công bố",
-        handed == "done" and settled > 0,
-        f"{handed}, {settled} bước đã chốt",
-    )
+    await _handed_on(live, workspace, intake)
+    await _bank_decided(live, intake)
     return []
 
 
@@ -615,8 +705,9 @@ async def dirty_data(live: Live) -> list[str]:
         session,
         "dirty",
         "Hãy làm sạch dữ liệu này theo tài liệu: đề xuất từng bước (ưu tiên bước của danh mục), "
-        "xem trước tác động rồi duyệt. Phân biệt mã thiếu với giá trị thật.\n\n"
-        f"Tài liệu:\n\n{made.documentation}",
+        "xem trước tác động rồi duyệt. Phân biệt mã thiếu với giá trị thật. Đi qua từng pha tới "
+        "kiểm chứng, rồi bàn giao và đề nghị tôi công bố; hết mỗi pha thì tổng kết và đề xuất "
+        f"sang pha sau.\n\nTài liệu:\n\n{made.documentation}",
     )
 
     progress = await live.call("GET", f"{workspace}/data/progress")
@@ -664,6 +755,8 @@ async def dirty_data(live: Live) -> list[str]:
         f"sửa đúng {_ratio(scores['fixed'])}, sửa nhầm {_ratio(scores['wrong_change'])}, "
         f"bỏ sót {_ratio(scores['missed'])}",
     )
+    # a second journey on other data: the agent walks on to the handoff and asks to publish
+    await _handed_on(live, workspace, intake)
     return made.planted
 
 
@@ -828,8 +921,17 @@ async def lifecycle(live: Live) -> list[str]:
 # ---- 7: working together with a scripted researcher ---------------------------------------------
 
 
-async def _critique(live: Live, workspace: str) -> dict[str, Any] | None:
-    await live.call("POST", f"{workspace}/data/critique")
+def _entered(record: dict[str, Any]) -> str | None:
+    """The phase a ``phase.entered`` record names, else None."""
+    if record.get("kind") != "phase.entered":
+        return None
+    payload = record.get("payload") or {}
+    return (payload.get("data") or {}).get("phase") or payload.get("phase")
+
+
+async def _critique(live: Live, workspace: str, *, start: bool = True) -> dict[str, Any] | None:
+    if start:
+        await live.call("POST", f"{workspace}/data/critique")
     async with asyncio.timeout(live.turn_seconds):
         while True:
             found = await live.call("GET", f"{workspace}/data/critique")

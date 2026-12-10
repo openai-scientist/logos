@@ -212,8 +212,10 @@ async def _leave(live: PerfLive, folder: Folder) -> None:
     if live.workspaces:
         at = list(live.workspaces)[-1]
         reads["records"] = lambda: live.records(at)
-        for name in ("findings", "handoff", "progress", "steps"):
+        for name in ("findings", "handoff", "steps"):
             reads[name] = lambda name=name: live.call("GET", f"{at}/data/{name}")
+        # the phases are the platform's, the same route for every kind of Workspace
+        reads["phases"] = lambda: live.call("GET", f"{at}/phases")
     for name, read in reads.items():
         usage = None
         try:

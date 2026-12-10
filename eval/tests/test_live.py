@@ -215,6 +215,9 @@ class FakePlatform:
             for decision in body["decisions"]:
                 self.write(workspace, "approval.decided", {"type": "approval.decided", **decision})
             return self.ok({"turn_id": "t1"})
+        if rest == ["phases"]:  # the platform's phases, the same route for every kind
+            phases = [{"phase": 0, "key": "choose", "name": "Chọn dữ liệu", "state": "done"}]
+            return self.ok({"phases": phases, "current": "choose"})
         what = rest[1:]
         if what == ["open"]:
             parent = self.versions[body["version_id"]]
@@ -234,8 +237,7 @@ class FakePlatform:
             )
             return self.ok({"revision": first})
         if what == ["progress"]:
-            phases = [{"phase": 0, "key": "choose", "name": "Chọn dữ liệu", "state": "done"}]
-            return self.ok({"phases": phases, "clean_version": "clean-1"})
+            return self.ok({"clean_version": "clean-1"})
         if what[0] == "revisions" and what[-1] == "publish":
             return self.publish(workspace)
         if what[0] == "revisions" and what[-1] == "approve":
@@ -334,7 +336,14 @@ def test_the_dirty_data_scenario_scores_the_recipe_on_the_ground_truth(tmp_path)
         _step("to_missing", "days_gap", values=[999]),
     ]
     passed, text = run(5, tmp_path, FakePlatform(TURN, recipe))
-    assert passed, text
+    # the fake turn never walks to the handoff: only its checks fail, every score holds
+    failed = {line.split("TRƯỢT: ")[1].split(" (")[0] for line in text.splitlines()
+              if "TRƯỢT: " in line}  # fmt: skip
+    assert failed <= {
+        "phản biện chạy trên model khác",
+        "agent tự vào pha Bàn giao",
+        "agent đề nghị công bố và người dùng duyệt",
+    }, text
     assert "ĐẠT: bp: 0 là mã thiếu (thấy: 20/20)" in text
     assert "điểm sửa đúng:" in text and "pandas.read_csv" in text
     assert "zqx-" not in text
@@ -396,6 +405,7 @@ def test_each_milestone_is_one_line_as_it_arrives_and_holds_no_value(tmp_path):
 
     asyncio.run(go())
     said = [line.split(" | ")[3] for line in lines]
+    assert said[-3].startswith("ĐẠT: lượt 1 trong ngân sách 25 phút")
     assert said == [
         "lượt 1 bắt đầu",
         "tool exec_command bắt đầu",
@@ -408,6 +418,7 @@ def test_each_milestone_is_one_line_as_it_arrives_and_holds_no_value(tmp_path):
         "phản biện (model model-b) kết thúc: ran",
         "câu hỏi cho người dùng (loại fact, 2 phương án)",
         "người giả lập trả lời: giao cho hệ thống",
+        said[-3],  # the budget, measured: its seconds vary
         "lượt 1 kết thúc",
         "ĐẠT: lượt 1 có token, tiền và độ trễ (thấy: 1100 token, 0.002 USD, "
         + said[-1].split("USD, ")[1],

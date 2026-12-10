@@ -252,3 +252,10 @@ def test_the_plain_agents_quote_counts_only_when_found_in_the_abstract_it_was_gi
     cards = parse(answer, seen)["evidence"]["cards"]
     assert [c["quote_checked"] for c in cards] == [True, False, False]
     assert parse("no json here", seen) is None
+
+
+def test_the_scorer_passes_the_good_handoff_and_fails_each_broken_one_for_its_reason():
+    from logos_eval.s2 import broken
+
+    report = broken.selftest()
+    assert report["good_passes"] and report["missed"] == {}, report
