@@ -223,7 +223,7 @@ def _within(run_code, work: Work, record: WorkspaceRecord) -> Any:
         return work(record)
 
 
-SUMMARIES = {QUEUED: "đã xếp hàng", FINISHED: "đã xong", FAILED: "không thành"}
+SUMMARIES = {QUEUED: "queued", FINISHED: "finished", FAILED: "failed"}
 
 
 async def _job_record(db, workspace_id, state, job_id, kind, actor: Actor, extra) -> None:
@@ -232,7 +232,7 @@ async def _job_record(db, workspace_id, state, job_id, kind, actor: Actor, extra
         workspace_id,
         kind=state,
         payload={
-            "summary": f"Việc {kind}: {SUMMARIES[state]}.",
+            "summary": f"Job {kind}: {SUMMARIES[state]}.",
             "job_id": job_id,
             "job": kind,
             **extra,

@@ -163,7 +163,7 @@ async def test_the_turns_usage_counts_held_back_runs_retries_and_what_the_retrie
     ]
     assert finished[0]["status"] == "withheld"
     (started, _) = of(events, "tool.started")
-    assert (started["why"], started["title"]) == ("Look.", "Chạy code trong sandbox")
+    assert (started["why"], started["title"]) == ("Look.", "Run code in the sandbox")
     (used,) = of(events, "usage")
     retries = used["retries"]
     assert (retries["withheld_runs"], retries["retries"]) == (1, 1)

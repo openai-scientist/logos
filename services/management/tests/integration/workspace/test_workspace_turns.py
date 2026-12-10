@@ -179,7 +179,7 @@ async def test_guided_mode_needs_a_prediction_before_an_approval(harness: Harnes
 
     rows = await records(harness, ws["id"])
     (asked,) = [r for r in rows if r.kind == "approval.requested"]
-    assert asked.payload["question"] == "Bạn đoán điều gì sẽ xảy ra?"
+    assert asked.payload["question"] == "What do you expect to happen?"
     (decided,) = [r for r in rows if r.kind == "approval.decided"]
     assert decided.payload["prediction"] == "3 dòng"
 

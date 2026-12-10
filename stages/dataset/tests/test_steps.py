@@ -47,7 +47,7 @@ def test_mean_fill_is_labelled_as_learning_and_missing_codes_pass_unlabelled(tmp
     # layer 2 learns nothing: the step is handed on to be fitted in each fold, never approved
     assert fill.state == "in_fold"
     assert fill.locality["reason"] == "learns_from_other_rows"
-    assert fill.locality["label"] == "học từ dữ liệu"
+    assert fill.locality["label"] == "learns from the data"
     (constraint,) = [c for c in record.items(Constraint) if c.kind == "learn_in_fold"]
     assert constraint.columns == ["pdays"] and constraint.value["binding"] is True
     assert fill.id in constraint.based_on
@@ -139,6 +139,6 @@ def test_a_mean_fill_learns_from_the_data_even_when_the_test_sample_misses_its_g
     cleaning = Cleaning(record, next(iter(record.items(DatasetVersion))))
     fill = cleaning.propose("fill_mean", ["x"], reason="five gaps", by="ana")
     assert cleaning.preview(fill.id)["locality"]["local"] is False
-    assert fill.state == "in_fold" and fill.locality["label"] == "học từ dữ liệu"
+    assert fill.state == "in_fold" and fill.locality["label"] == "learns from the data"
     (constraint,) = [c for c in record.items(Constraint) if c.kind == "learn_in_fold"]
     assert constraint.columns == ["x"] and fill.id in constraint.based_on

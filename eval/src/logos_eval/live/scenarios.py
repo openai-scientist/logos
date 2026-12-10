@@ -313,7 +313,8 @@ async def main_path(live: Live) -> list[str]:
     )
 
     meanings = (await live.call("GET", f"{workspace}/data/dictionary"))["columns"]
-    sourced = sum(1 for m in meanings if m.get("label") == "có nguồn")
+    # the platform wrote the label in Vietnamese before its core spoke English
+    sourced = sum(1 for m in meanings if m.get("label") in ("sourced", "có nguồn"))
     check("từ điển cột có trích dẫn", sourced > 0, f"{sourced}/{len(meanings)} cột có nguồn")
     found = await _findings(live, workspace)
 

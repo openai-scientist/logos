@@ -61,7 +61,7 @@ def test_each_claim_says_its_type_its_check_and_whether_it_rests_on_old_data():
     assert (meaning.type, meaning.verification, meaning.limitation) == (
         "inference",
         "unchecked",
-        "chưa có nguồn",
+        "no source",
     )
     (ran,) = [e for e in made["entries"] if e.id == run.id]
     assert (ran.type, ran.method, ran.verification) == ("calculation", "python a.py", "verified")

@@ -22,7 +22,10 @@ from management.core.errors import APIError
 from management.workspace.models import StudyRecord, Workspace, WorkspaceInput
 from management.workspace.record import append_record
 
-EXTERNAL = "nguồn ngoài, chưa kiểm"
+EXTERNAL = "external source, not checked"
+#: Every word the label was ever written with: the Study Record is append-only, so records
+#: written before the core spoke English keep the label they were written with.
+EXTERNAL_LABELS = (EXTERNAL, "nguồn ngoài, chưa kiểm")
 OFFICIAL = ("approved", "committed")
 ALLOWED = {
     None: {"draft", "proposed", "committed"},
@@ -32,12 +35,12 @@ ALLOWED = {
     "committed": {"superseded"},
 }
 STATUS_TEXT = {
-    "draft": "nháp",
-    "proposed": "đề xuất",
-    "approved": "đã duyệt",
-    "committed": "đã cam kết",
-    "rejected": "bị từ chối",
-    "superseded": "bị thay thế",
+    "draft": "draft",
+    "proposed": "proposed",
+    "approved": "approved",
+    "committed": "committed",
+    "rejected": "rejected",
+    "superseded": "superseded",
 }
 #: Kinds whose committed version is final: no new version, no change of life. The blind
 #: analysis of the critic is locked before it reads the assistant's work; to run it again is
@@ -46,10 +49,10 @@ FROZEN = ("critic.blind_analysis",)
 FROZEN_TEXT = "A committed blind analysis is never changed; run the critique again for a new one"
 REQUEST_KINDS = ("xin_du_lieu", "doi_pham_vi", "sai_lech_thiet_ke", "data_issue")
 REQUEST_NAMES = {
-    "data_issue": "vấn đề dữ liệu",
-    "xin_du_lieu": "xin dữ liệu",
-    "doi_pham_vi": "đổi phạm vi",
-    "sai_lech_thiet_ke": "sai lệch thiết kế",
+    "data_issue": "data issue",
+    "xin_du_lieu": "data request",
+    "doi_pham_vi": "scope change",
+    "sai_lech_thiet_ke": "design deviation",
 }
 
 # The impact of a request is the target stage's to tell: (target kind, request kind) → a
@@ -172,7 +175,8 @@ async def create_object(
         workspace.id,
         kind=f"object.{status}",
         payload={
-            "summary": summary or f"Tạo {object_kind} phiên bản {version} ({STATUS_TEXT[status]}).",
+            "summary": summary
+            or f"Created {object_kind} version {version} ({STATUS_TEXT[status]}).",
             "data": dict(data),
         },
         actor_kind=actor_kind,
@@ -222,7 +226,7 @@ async def transition(
         row.workspace_id,
         kind=f"object.{to}",
         payload={
-            "summary": f"{row.object_kind} phiên bản {version}: {STATUS_TEXT[to]}.",
+            "summary": f"{row.object_kind} version {version}: {STATUS_TEXT[to]}.",
             **(payload or {}),
         },
         actor_kind=actor_kind,
@@ -275,8 +279,8 @@ async def _became_official(
             kind="input.stale",
             payload={
                 "summary": (
-                    f"Đầu vào đã cũ: {newer.object_kind} có phiên bản {version}, Workspace "
-                    f"này vẫn dùng phiên bản {item.version}. Không có gì tự chạy lại."
+                    f"Input is stale: {newer.object_kind} has version {version}, this Workspace "
+                    f"still uses version {item.version}. Nothing reruns by itself."
                 ),
                 "input_id": str(item.id),
                 "by": new_ref,
@@ -327,8 +331,8 @@ async def _mark_stale(
                     kind="object.stale",
                     payload={
                         "summary": (
-                            f"{row.object_kind} phiên bản {row.version} đã cũ: nó dựa trên "
-                            "một phiên bản đã có bản mới hơn. Không có gì tự chạy lại."
+                            f"{row.object_kind} version {row.version} is stale: it rests on "
+                            "a version that has a newer one. Nothing reruns by itself."
                         ),
                         "by": cause,
                     },
@@ -362,7 +366,8 @@ async def pin_input(
             actor_kind="user",
             actor_user_id=actor_user_id,
             labels=[EXTERNAL],
-            summary=f"Nguồn ngoài: {external.get('title') or external.get('source')} ({EXTERNAL}).",
+            summary=f"External source: {external.get('title') or external.get('source')} "
+            f"({EXTERNAL}).",
         )
         object_id, version, source, object_kind = made.object_id, 1, None, "external"
     else:
@@ -389,7 +394,7 @@ async def pin_input(
         workspace.id,
         kind="input.pinned",
         payload={
-            "summary": f"Ghim đầu vào: {object_kind} phiên bản {version}.",
+            "summary": f"Pinned input: {object_kind} version {version}.",
             "input_id": str(item.id),
             "source_workspace_id": None if source is None else str(source),
         },
@@ -412,15 +417,15 @@ async def unpin_input(
         db,
         workspace.id,
         kind="input.unpinned",
-        payload={"summary": "Bỏ ghim một đầu vào.", "input_id": str(item.id)},
+        payload={"summary": "Unpinned an input.", "input_id": str(item.id)},
         actor_kind="user",
         actor_user_id=actor_user_id,
         refs=[ref(None, item.object_id, item.version)],
     )
 
 
-async def labelled(db: AsyncSession, workspace_id: UUID, label: str) -> bool:
-    """Whether an object of the Workspace, at any version, carries ``label``."""
+async def labelled(db: AsyncSession, workspace_id: UUID, *label: str) -> bool:
+    """Whether an object of the Workspace, at any version, carries one of ``label``."""
     rows = await db.scalars(
         select(StudyRecord.labels).where(
             StudyRecord.workspace_id == workspace_id,
@@ -428,7 +433,7 @@ async def labelled(db: AsyncSession, workspace_id: UUID, label: str) -> bool:
             StudyRecord.kind.like("object.%"),
         )
     )
-    return any(label in labels for labels in rows)
+    return any(set(label) & set(labels) for labels in rows)
 
 
 async def readable(db: AsyncSession, workspace_id: UUID, limit: int = 40) -> str:
@@ -486,7 +491,8 @@ async def create_request(
         if preview_fn
         else {
             "available": False,
-            "summary": "Workspace đích chưa có xem trước tác động cho loại yêu cầu này.",
+            "summary": "The target Workspace has no preview of the effect for this kind of "
+            "request.",
         }
     )
     made = await create_object(
@@ -499,13 +505,13 @@ async def create_request(
         actor_user_id=actor_user_id,
         based_on=based_on,
         refs=[ref("workspace", str(source.id), None)],
-        summary=f"Yêu cầu {REQUEST_NAMES[kind]} từ Workspace {source.name}: {message}",
+        summary=f"Request ({REQUEST_NAMES[kind]}) from Workspace {source.name}: {message}",
     )
     await append_record(
         db,
         source.id,
         kind="request.sent",
-        payload={"summary": f"Đã gửi yêu cầu {REQUEST_NAMES[kind]} tới Workspace {target.name}."},
+        payload={"summary": f"Sent a request ({REQUEST_NAMES[kind]}) to Workspace {target.name}."},
         actor_kind="user",
         actor_user_id=actor_user_id,
         refs=[ref(kind, made.object_id, 1), ref("workspace", str(target.id), None)],
@@ -530,8 +536,8 @@ async def decide_request(
             UUID(source_id),
             kind="request.decided",
             payload={
-                "summary": f"Yêu cầu {REQUEST_NAMES[row.object_kind]} gửi Workspace "
-                f"{target.name} {STATUS_TEXT[status]}.",
+                "summary": f"Request ({REQUEST_NAMES[row.object_kind]}) sent to Workspace "
+                f"{target.name}: {STATUS_TEXT[status]}.",
                 "status": status,
             },
             actor_kind="user",

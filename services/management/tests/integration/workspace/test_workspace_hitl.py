@@ -282,7 +282,7 @@ async def test_a_check_that_fails_leaves_the_answer_standing_and_says_it_was_not
         assert json.loads(sent(assistant, "q"))["check"] == "checking"
         rows = await records(harness, w.ws["id"])
         (failed,) = _payloads(rows, "critic.answer_check_failed")
-        assert failed["limitation"] == "chưa phản biện độc lập"
+        assert failed["limitation"] == "not independently critiqued"
         assert await answer_checks_text(harness.app.state, UUID(w.ws["id"])) is None
 
 
@@ -298,7 +298,7 @@ async def test_without_an_independent_critic_the_answer_is_recorded_unchecked(ha
         await settle(harness)
         assert json.loads(sent(w.s.model, "q"))["check"] == "unchecked"
         (unchecked,) = _payloads(await records(harness, w.ws["id"]), "critic.answer_unchecked")
-        assert unchecked["limitation"] == "chưa phản biện độc lập"
+        assert unchecked["limitation"] == "not independently critiqued"
 
 
 # ---- the agent settles, the researcher corrects ------------------------------------------------

@@ -21,7 +21,7 @@ SDK on the critic's own model, each a fresh ``Runner`` run with its own input an
 
 Both objects are based on the data version and the recipe's revision, so a new revision marks them
 stale (``objects``) and the verification is not done again until the critique runs again. With no
-critic model, or the assistant's own, the critique is recorded as "chưa phản biện độc lập" (a
+critic model, or the assistant's own, the critique is recorded as "not independently critiqued" (a
 limitation) and the verification may be done without it. Every run of the critic is a ``Run`` and
 every read of the outcome a ``Look`` of the Workspace, labelled ``critic:<model>``; its turns are
 traced and booked in the cost ledger like any turn.
@@ -97,7 +97,7 @@ CRITIQUE = "critic.critique"
 BY = "agent:critic"
 KINDS = ("missed", "step", "conclusion")
 OPEN, UNREPRODUCED, REJECTED = "open", "unreproduced", "rejected"
-SIDES = {"critic": "phản biện", "assistant": "trợ lý"}
+SIDES = {"critic": "critic", "assistant": "assistant"}
 
 BLIND_INSTRUCTIONS = (
     "You are an independent analyst of a research dataset, on another model than the assistant "
@@ -213,7 +213,7 @@ async def _rows(db, workspace_id: UUID, kind: str) -> list[StudyRecord]:
 async def latest(db, workspace: Workspace) -> dict[str, Any] | None:
     """The latest critique of the Workspace: its object, version, data, and its state ("done",
     "not_independent", "stale" once a newer revision marked it so), with the limitations it puts
-    on the label (each reproduced difference not yet decided; "chưa phản biện độc lập")."""
+    on the label (each reproduced difference not yet decided; "not independently critiqued")."""
     rows = [r for r in await _rows(db, workspace.id, CRITIQUE) if r.kind.startswith("object.")]
     created = [r for r in rows if r.kind != "object.stale" and r.status in objects.OFFICIAL]
     if not created:
@@ -236,9 +236,9 @@ def limitations(data: dict[str, Any]) -> list[str]:
     if data["state"] == "not_independent":
         return [NOT_INDEPENDENT]
     return [
-        f"phản biện: {d['text']} (cả hai bên tái lập được; chờ bạn quyết)"
+        f"critique: {d['text']} (both sides reproduced; waiting for your decision)"
         + (
-            f" [số không có trong bằng chứng: {', '.join(d['unsourced_numbers'])}]"
+            f" [numbers not in the evidence: {', '.join(d['unsourced_numbers'])}]"
             if d.get("unsourced_numbers")
             else ""
         )
@@ -421,7 +421,7 @@ async def critique(app_state, workspace_id: UUID, user_id: UUID) -> dict[str, An
         {"blind_analysis": blind_ref["id"], "sha256": digest(content), "findings": work.notes},
         ensure_ascii=False,
     )
-    compared = await runtime.run(f"Phân tích độc lập của bạn đã khóa:\n{locked}")
+    compared = await runtime.run(f"Your independent analysis is locked:\n{locked}")
 
     judged = await _judge(app_state, context, actor, work.differences)
     counts = await _counts(app_state, workspace_id, since)
@@ -556,7 +556,7 @@ def _reading_tools(context, actor) -> list[ToolSpec]:
     def oid(core: str) -> str:
         return object_id(core, context.workspace_id)
 
-    @tool(reads_outcome=False, changes_data=False, decision=False, title="Đọc hồ sơ cột")
+    @tool(reads_outcome=False, changes_data=False, decision=False, title="Read the column profile")
     async def critic_columns() -> Result:
         """Each column of the data version: its storage type, missing and distinct counts. The
         counts of the outcomes (every column declared one) are a look at them: only on the
@@ -591,7 +591,9 @@ def _reading_tools(context, actor) -> list[ToolSpec]:
         words = [*group, *(cell["label"] for cell in group.values())]
         return Result({"columns": group}, words=["columns", *words])
 
-    @tool(reads_outcome=False, changes_data=False, decision=False, title="Đọc phát hiện thư viện")
+    @tool(
+        reads_outcome=False, changes_data=False, decision=False, title="Read the library findings"
+    )
     async def critic_library_findings() -> Result:
         """The findings of the library's checks (not of any agent): id, check, kind, first
         column; cite the id as evidence."""
@@ -609,7 +611,9 @@ def _reading_tools(context, actor) -> list[ToolSpec]:
         return Result({"source": "library", "findings": group},
                       words=["source", "library", "findings", *words])  # fmt: skip
 
-    @tool(reads_outcome=False, changes_data=False, decision=False, title="Đọc tài liệu nguồn")
+    @tool(
+        reads_outcome=False, changes_data=False, decision=False, title="Read the source documents"
+    )
     async def critic_documents() -> Result:
         """The source documents: name and sha256; read each with critic_read_document."""
         docs = await _work_on(context, actor, lambda r: list(r.items(Document)))
@@ -623,7 +627,7 @@ def _read_tool(context, actor) -> ToolSpec:
     """The whole text of a source document: what a code, a unit or a column means is read there
     before it is called an open question."""
 
-    @tool(reads_outcome=False, changes_data=False, decision=False, title="Đọc tài liệu {sha256}")
+    @tool(reads_outcome=False, changes_data=False, decision=False, title="Read document {sha256}")
     async def critic_read_document(sha256: str) -> Result:
         """The whole text of one source document, by its sha256."""
         docs = await _work_on(context, actor, lambda r: list(r.items(Document)))
@@ -687,7 +691,7 @@ def _note_tool(context, actor, work: _Work, since: int) -> ToolSpec:
         changes_data=False,
         decision=False,
         words=["noted"],
-        title="Ghi phát hiện độc lập {name}",
+        title="Record independent finding {name}",
     )
     async def critic_note(
         name: str, columns: list[str], evidence: list[str], reason: str, treatment: str
@@ -715,7 +719,9 @@ def _note_tool(context, actor, work: _Work, since: int) -> ToolSpec:
 
 
 def _assistant_tool(context, actor) -> ToolSpec:
-    @tool(reads_outcome=False, changes_data=False, decision=False, title="Đọc công việc của trợ lý")
+    @tool(
+        reads_outcome=False, changes_data=False, decision=False, title="Read the assistant's work"
+    )
     async def critic_assistant_work() -> Result:
         """The assistant's work, after your analysis is locked: its findings (added or
         rejected), its steps (with their state), its runs, the looks at the outcome and the
@@ -780,7 +786,7 @@ def _disagree_tool(work: _Work) -> ToolSpec:
         changes_data=False,
         decision=False,
         words=["recorded"],
-        title="Ghi chỗ khác nhau ({kind})",
+        title="Record a difference ({kind})",
     )
     async def critic_disagree(
         kind: Literal["missed", "step", "conclusion"],
@@ -831,7 +837,7 @@ async def _judge(app_state, context, actor, differences) -> list[dict[str, Any]]
         if missing:
             judged.update(
                 status=REJECTED,
-                reason="thiếu bằng chứng của " + ", ".join(SIDES[s] for s in missing),
+                reason="no evidence from the " + ", ".join(SIDES[s] for s in missing),
             )
             out.append(judged)
             continue
@@ -853,11 +859,11 @@ async def _judge(app_state, context, actor, differences) -> list[dict[str, Any]]
                 status=UNREPRODUCED,
                 unreproduced=unreproduced,
                 reason="; ".join(
-                    f"bằng chứng của bên {SIDES[s]} không tái lập được" for s in unreproduced
+                    f"the {SIDES[s]}'s evidence did not reproduce" for s in unreproduced
                 ),
             )
         else:
-            judged.update(status=OPEN, reason="cả hai bên tái lập được: bạn quyết")
+            judged.update(status=OPEN, reason="both sides reproduced: you decide")
         out.append(judged)
     return out
 
@@ -958,7 +964,7 @@ async def resolve(
             actor_user_id=user_id,
             based_on=row.based_on,
             object_id=found["object_id"],
-            summary=f"Bạn đã quyết chỗ khác nhau {index + 1} của phản biện.",
+            summary=f"You decided difference {index + 1} of the critique.",
         )
         return {**made.payload["data"], "version": made.version}
 
@@ -1007,7 +1013,7 @@ async def check_answer(
         async with study_writes(context.app_state, context.workspace_id) as db:
             await append_record(
                 db, context.workspace_id, kind=ANSWER_UNCHECKED,
-                payload={"summary": f"Câu trả lời chưa được kiểm: {NOT_INDEPENDENT}.",
+                payload={"summary": f"The answer was not checked: {NOT_INDEPENDENT}.",
                          "question": question, "limitation": NOT_INDEPENDENT},
                 actor_kind="agent", actor_user_id=context.user_id,
                 actor_label=f"{context.role}:{context.model}",
@@ -1023,7 +1029,7 @@ async def check_answer(
 
     @tool(
         reads_outcome=False, changes_data=False, decision=False, words=["recorded"],
-        title="Báo câu trả lời mâu thuẫn",
+        title="Report a contradicting answer",
     )  # fmt: skip
     async def critic_report_contradiction(text: str, evidence_json: str) -> Result:
         """Report what contradicts the researcher's answer, with evidence: a JSON list of
@@ -1057,8 +1063,8 @@ async def check_answer(
         async with study_writes(context.app_state, context.workspace_id) as db:
             await append_record(
                 db, context.workspace_id, kind=ANSWER_CONTRADICTION,
-                payload={"summary": f"Phản biện: câu trả lời của bạn mâu thuẫn với tài liệu hoặc "
-                                    f"dữ liệu: {text}",
+                payload={"summary": f"Critic: your answer contradicts the documents or the "
+                                    f"data: {text}",
                          "question": question, "answer": answer, "text": text,
                          "evidence": items, "check_id": check_id},
                 actor_kind="agent", actor_user_id=context.user_id,
@@ -1128,7 +1134,7 @@ async def start_answer_check(
         return "unchecked"
     check_id = str(uuid4())
     await _note(
-        context, ANSWER_CHECKING, f"Phản biện đang kiểm câu trả lời của bạn: {question}",
+        context, ANSWER_CHECKING, f"The critic is checking your answer: {question}",
         question=question, answer=answer, check_id=check_id, critic=_name(model),
     )  # fmt: skip
 
@@ -1141,8 +1147,8 @@ async def start_answer_check(
             logger.warning("answer check failed: %s", type(error).__name__)
             await _note(
                 context, ANSWER_CHECK_FAILED,
-                f"Phản biện chưa kiểm xong câu trả lời của bạn: {question}. Câu trả lời giữ "
-                "nguyên; nó chưa được phản biện độc lập.",
+                f"The critic could not finish checking your answer: {question}. The answer "
+                "stands; it is not independently critiqued.",
                 question=question, check_id=check_id, error=type(error).__name__,
                 limitation=NOT_INDEPENDENT,
             )  # fmt: skip
@@ -1150,7 +1156,7 @@ async def start_answer_check(
         if found is None:
             await _note(
                 context, ANSWER_CHECKED,
-                f"Phản biện đã kiểm câu trả lời của bạn, không thấy mâu thuẫn: {question}",
+                f"The critic checked your answer and found no contradiction: {question}",
                 question=question, check_id=check_id,
             )  # fmt: skip
 

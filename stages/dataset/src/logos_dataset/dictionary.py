@@ -3,7 +3,7 @@ checks.
 
 A document (a codebook, the official description, a file the researcher gave) is kept by the
 sha256 of its text. A meaning names the document by that hash and quotes it; the quote is checked
-(``quotes.quoted``) and the column is "chưa có nguồn" when it is not found word for word. A
+(``quotes.quoted``) and the column is "no source" when it is not found word for word. A
 number of the meaning or the unit that neither the document nor the column's profile gives is
 warned about. The
 researcher confirms a column's role (a new version); nothing is rewritten.
@@ -48,7 +48,7 @@ from logos_dataset.cleaning import Cleaning, CleaningError, current
 from logos_dataset.numbers import unknown, warn
 from logos_dataset.quotes import quoted
 
-UNSOURCED = "chưa có nguồn"
+UNSOURCED = "no source"
 #: The roles a column can hold. ``measure``: a value measured on the unit, never part of what
 #: names it; ``unit``: names the unit a row belongs to; ``time``: when the row was observed;
 #: ``weight``, ``stratum``, ``cluster``: the survey's design; ``identifier``: names the row.
@@ -63,7 +63,7 @@ ROLES = (
     "identifier",
     "other",
 )
-SOURCED = "có nguồn"
+SOURCED = "sourced"
 #: The longest document text kept, in characters.
 MAX_DOCUMENT = 2_000_000
 

@@ -863,7 +863,7 @@ async def test_the_dictionary_shows_unsourced_columns_and_an_outsider_is_refused
         assert json.loads(sent(w.s.model, "bad")) == {"unsourced": {"n": 1}}
         book = (await client.get(f"{w.base}/dictionary")).json()["data"]
         labels = {c["column"]: c["label"] for c in book["columns"]}
-        assert labels == {"age": "có nguồn", "previous": "chưa có nguồn"}
+        assert labels == {"age": "sourced", "previous": "no source"}
         assert book["documents"][0]["sha256"] == doc.sha256
         confirmed = await client.post(
             f"{w.base}/dictionary/age/confirm", json={"role": "measure"}, headers=w.s.headers

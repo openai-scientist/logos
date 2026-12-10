@@ -109,15 +109,15 @@ PREDICT = "predict_or_test"
 DESCRIBE = "describe"
 
 PHASES = (
-    ("choose", "Chọn dữ liệu"),
-    ("intake", "Tiếp nhận"),
-    ("understand", "Hiểu"),
-    ("survey", "Khảo sát"),
-    ("diagnose", "Chẩn đoán"),
-    ("treat", "Xử lý"),
-    ("explore", "Khám phá"),
-    ("verify", "Kiểm chứng"),
-    ("handoff", "Bàn giao"),
+    ("choose", "Choose the data"),
+    ("intake", "Intake"),
+    ("understand", "Understand"),
+    ("survey", "Survey"),
+    ("diagnose", "Diagnose"),
+    ("treat", "Treat"),
+    ("explore", "Explore"),
+    ("verify", "Verify"),
+    ("handoff", "Hand off"),
 )
 #: What each phase is for, in one sentence.
 GOALS: dict[str, str] = {
@@ -636,7 +636,7 @@ def _limits(cleaning: Cleaning, version: CleanVersion, checked: Verification) ->
     ]
     limitations = kept + [x for x in checked.limitations if x["kind"] != "finding"]
     label = checked.label.replace(
-        f"còn {len(checked.limitations)} giới hạn", f"còn {len(limitations)} giới hạn"
+        f"{len(checked.limitations)} limitations left", f"{len(limitations)} limitations left"
     )
     return {"limitations": limitations, "label": label}
 
@@ -990,7 +990,7 @@ def _state(done: bool, started: bool) -> str:
 
 #: The states of the independent critique a verification needs (the platform keeps it): run on
 #: this data version and revision, or not run because no independent model is set
-#: ("chưa phản biện độc lập", a limitation). Missing or stale, the verification is not done.
+#: ("not independently critiqued", a limitation). Missing or stale, the verification is not done.
 CRITIQUE_DONE = ("done", "not_independent")
 
 

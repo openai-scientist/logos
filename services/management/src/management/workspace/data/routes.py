@@ -335,8 +335,8 @@ async def read_dictionary(
     principal: Principal = Depends(require_active_principal),
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[dict[str, Any]]:
-    """What each column means, its unit and role, the checked quote ("có nguồn") or none
-    ("chưa có nguồn"), and the source documents."""
+    """What each column means, its unit and role, the checked quote ("sourced") or none
+    ("no source"), and the source documents."""
     workspace = await _data_workspace(db, principal, project_id, workspace_id, write=False)
     await db.commit()
     return ok(await _run(request, workspace, principal, service.dictionary))

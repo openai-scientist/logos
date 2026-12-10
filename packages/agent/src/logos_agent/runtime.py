@@ -113,7 +113,7 @@ GUIDED_PLAN = (
     "The researcher works in guided mode: call set_plan before any other tool, and keep the plan "
     "current."
 )
-SHELL_TITLE = "Chạy code trong sandbox"
+SHELL_TITLE = "Run code in the sandbox"
 #: The SDK's ``max_turns``, set in this one place. It is no limit of the product (how much a turn
 #: may spend is a measured budget, not a count of model calls): only a safety net against a loop
 #: that never ends, so it is far above any turn of real work. Reached, the turn ends
@@ -259,7 +259,7 @@ def tool(
 
     ``changes_data`` is False or the tier of the change (``True`` means ``outcome``). ``words``
     are the strings its results may hold besides its call's arguments, such as column names.
-    ``title`` is the sentence shown for a call, with arguments in braces ("Lọc {dataset}").
+    ``title`` is the sentence shown for a call, with arguments in braces ("Filter {dataset}").
     ``target`` names the argument that holds the id of the object a value change changes; the
     call's ``evidence`` must be Findings based on that object's current version. ``preview``
     takes the call's arguments and returns the expected impact, shown with the approval.
@@ -692,7 +692,7 @@ class _Ledger(RunHooks[Any]):
             {
                 **self.runtime._base(turn, ev.TOOL_STARTED),
                 **call,
-                "summary": f"Bắt đầu: {SHELL_TITLE}.",
+                "summary": f"Started: {SHELL_TITLE}.",
                 "title": SHELL_TITLE,
                 "why": why,
                 "labels": {"reads_outcome": False, "changes_data": None, "decision": False},
@@ -911,7 +911,7 @@ class Runtime:
             await turn.channel.emit(
                 {
                     **self._base(turn, ev.TURN_STARTED),
-                    "summary": f"Bắt đầu lượt mới (chế độ {ev.MODE_NAMES[self.mode]}).",
+                    "summary": f"A new turn started ({ev.MODE_NAMES[self.mode]} mode).",
                     "mode": str(self.mode),
                     "text": text,
                     "input_sha256": digest(text),
@@ -1287,7 +1287,7 @@ class Runtime:
             await turn.channel.emit(
                 {
                     **self._base(turn, ev.MESSAGE_DONE),
-                    "summary": f"Agent đã trả lời (mức khẳng định: {level}).",
+                    "summary": f"The agent answered (claim: {level}).",
                     "text": ItemHelpers.text_message_output(item.item),
                     "claim": claim,
                 }
@@ -1453,7 +1453,7 @@ class Runtime:
         title = ev.title_of(spec.title if spec else None, pending.tool, pending.arguments)
         event = {
             **self._base(turn, ev.APPROVAL_REQUESTED),
-            "summary": f"Cần bạn duyệt: {title}.",
+            "summary": f"Needs your approval: {title}.",
             "call_id": pending.call_id,
             "tool": pending.tool,
             "title": title,
@@ -1465,7 +1465,7 @@ class Runtime:
         if spec is not None and spec.asks is not None:
             arguments = pending.arguments if isinstance(pending.arguments, dict) else {}
             question = str(arguments.get("question") or "")
-            event["summary"] = f"Agent hỏi bạn: {question}"
+            event["summary"] = f"The agent asks you: {question}"
             event["question"] = question
             event["kind"] = arguments.get("kind")
             event["context"] = arguments.get("context")
@@ -1515,10 +1515,10 @@ class Runtime:
         title = ev.title_of(spec.title if spec else None, item.name or "", _parsed(item.arguments))
         elapsed = None if item.call_id not in asked else max(0.0, now - asked[item.call_id])
         turn.approval_wait_ms += 0 if elapsed is None else round(elapsed * 1000)
-        verb = "duyệt" if decision == "approved" else "từ chối"
+        verb = "approved" if decision == "approved" else "rejected"
         event = {
             **self._base(turn, ev.APPROVAL_DECIDED),
-            "summary": f"Bạn đã {verb}: {title}.",
+            "summary": f"You {verb}: {title}.",
             "call_id": item.call_id,
             "tool": item.name,
             "decision": decision,
@@ -1668,7 +1668,7 @@ class Runtime:
         opening = {
             **base(ev.TOOL_STARTED),
             **call,
-            "summary": f"Bắt đầu: {title}.",
+            "summary": f"Started: {title}.",
             "title": title,
             "why": why,
             "labels": labels.as_dict(),

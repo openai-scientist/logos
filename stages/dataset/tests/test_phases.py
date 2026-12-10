@@ -83,7 +83,7 @@ def test_moving_forward_records_the_summary_and_carries_unmet_conditions(bank):
     assert all(x.kind == handoff.PHASE_EXIT for x in limits)
     assert {x.id for x in limits} <= {x.id for x in cleaning.limitations()}
     assert list(cleaning.record.items(PhaseSummary))[-1].open == [
-        t.removesuffix(" (not met when the study moved to Khám phá)") for t in texts
+        t.removesuffix(" (not met when the study moved to Explore)") for t in texts
     ]
 
 

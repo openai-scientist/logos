@@ -18,7 +18,7 @@ from tests.integration.workspace.helpers import (
     workspace,
 )
 
-EXTERNAL = "nguồn ngoài, chưa kiểm"
+EXTERNAL = "external source, not checked"
 
 
 async def test_a_pinned_input_stays_on_its_version_and_nothing_else_outside_is_read(

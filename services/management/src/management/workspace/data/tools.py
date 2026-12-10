@@ -63,7 +63,7 @@ def data_toolkit(context) -> list[ToolSpec]:
         changes_data=False,
         decision=False,
         words=[*CHECKS, "by_check"],
-        title="Đọc các phát hiện của bộ kiểm tra",
+        title="Read the findings of the checks",
     )
     async def data_findings() -> Result:
         """The findings of the latest data version that read no outcome: counted by check, and
@@ -102,7 +102,7 @@ def data_toolkit(context) -> list[ToolSpec]:
         changes_data=False,
         decision=False,
         words=[*STATES, "by_state"],
-        title="Đọc phiếu phủ",
+        title="Read the coverage card",
     )
     async def data_coverage() -> Result:
         """Count the kinds of error checked, not applicable and not checked."""
@@ -118,7 +118,7 @@ def data_toolkit(context) -> list[ToolSpec]:
         changes_data=False,
         decision=False,
         words=["proposed"],
-        title="Đề xuất bước {kind} trên {columns}",
+        title="Propose step {kind} on {columns}",
     )
     async def data_propose_step(
         kind: str,
@@ -138,7 +138,7 @@ def data_toolkit(context) -> list[ToolSpec]:
             raise Refused("params_json is not JSON") from error
         if not alternative.strip() or not why_not.strip():
             raise Refused("a proposal names one other reasonable step and why not that one")
-        why = f"{reason} Phương án khác: {alternative}. Không chọn vì: {why_not}."
+        why = f"{reason} Alternative: {alternative}. Not chosen because: {why_not}."
         who = proposer()
         await run(
             lambda r: service.propose(
@@ -153,7 +153,7 @@ def data_toolkit(context) -> list[ToolSpec]:
         changes_data=False,
         decision=False,
         words=["proposed", "cells", "read", "unreadable", "unreadable_levels", "rare_unreadable"],
-        title="Đề xuất cấu trúc {kind} cho {column}",
+        title="Propose structure {kind} for {column}",
     )
     async def data_propose_text_structure(
         column: str, kind: str, spec_json: str, evidence: str, reason: str
@@ -197,7 +197,7 @@ def data_toolkit(context) -> list[ToolSpec]:
         changes_data=False,
         decision=False,
         words=["proposed", "rows", "columns", "learns"],
-        title="Đề xuất bước viết bằng code",
+        title="Propose a step written as code",
     )
     async def data_propose_code_step(
         code: str,
@@ -212,7 +212,7 @@ def data_toolkit(context) -> list[ToolSpec]:
         else ``value``. Name one other reasonable step and why not that one."""
         if not alternative.strip() or not why_not.strip():
             raise Refused("a proposal names one other reasonable step and why not that one")
-        why = f"{reason} Phương án khác: {alternative}. Không chọn vì: {why_not}."
+        why = f"{reason} Alternative: {alternative}. Not chosen because: {why_not}."
         who = proposer()
         made = await run(
             lambda r: service.propose_code(
@@ -243,7 +243,7 @@ def data_toolkit(context) -> list[ToolSpec]:
         changes_data=False,
         decision=False,
         words=["rows_changed", "cells_changed", "findings_gone", "findings_new", "learns"],
-        title="Xem trước tác động của bước {step_id}",
+        title="Preview the effect of step {step_id}",
     )
     async def data_preview_step(step_id: str) -> Result:
         """The measured effect of a proposed step on the exploration rows."""
@@ -271,7 +271,7 @@ def data_toolkit(context) -> list[ToolSpec]:
             "findings_gone",
             "findings_new",
         ],
-        title="Duyệt bước {step_id}",
+        title="Approve step {step_id}",
         preview=impact_of,
     )
     async def data_approve_step(step_id: str, reason: str = "") -> Result:
@@ -291,7 +291,7 @@ def data_toolkit(context) -> list[ToolSpec]:
         changes_data=False,
         decision=True,
         words=["rejected"],
-        title="Từ chối bước {step_id}",
+        title="Reject step {step_id}",
     )
     async def data_reject_step(step_id: str, reason: str) -> Result:
         """Reject a proposed step, with why."""
@@ -303,7 +303,7 @@ def data_toolkit(context) -> list[ToolSpec]:
         changes_data=False,
         decision=True,
         words=["kept"],
-        title="Giữ nguyên {finding_id}",
+        title="Keep {finding_id} as it is",
     )
     async def data_keep_as_is(finding_id: str, reason: str) -> Result:
         """Leave what a finding names as it is, once the researcher agrees, with why (a code
@@ -317,7 +317,7 @@ def data_toolkit(context) -> list[ToolSpec]:
         changes_data=False,
         decision=True,
         words=["sealed", "exploration_rows", "confirmation_rows"],
-        title="Niêm phong theo {method}",
+        title="Seal by {method}",
     )
     async def data_seal(
         method: str, fraction: float = 0.2, columns: list[str] | None = None
@@ -341,7 +341,7 @@ def data_toolkit(context) -> list[ToolSpec]:
         changes_data=False,
         decision=False,
         words=["label_issues"],
-        title="Tìm nhãn có thể sai (sau niêm phong)",
+        title="Find labels that may be wrong (after the seal)",
     )
     async def data_label_issues() -> Result:
         """Labels confident learning doubts, on the exploration rows: a signal, no row dropped."""
@@ -354,7 +354,7 @@ def data_toolkit(context) -> list[ToolSpec]:
         changes_data=False,
         decision=False,
         words=["steps_differing", "rows_changed", "cells_changed"],
-        title="So sánh phiên bản {a} và {b}",
+        title="Compare versions {a} and {b}",
     )
     async def data_compare(a: str, b: str) -> Result:
         """Which steps differ between two clean versions and how much they change."""
@@ -374,7 +374,7 @@ def data_toolkit(context) -> list[ToolSpec]:
         changes_data=False,
         decision=False,
         words=["clean", "limitations", "conditions_failing"],
-        title="Kiểm chứng phiên bản sạch",
+        title="Verify the clean version",
     )
     async def data_verify(version: str = "") -> Result:
         """The five conditions of a clean version; the label is in the Study Record."""
@@ -397,7 +397,7 @@ def data_toolkit(context) -> list[ToolSpec]:
         changes_data=False,
         decision=False,
         words=["proposed", "learns", "runs", "looks"],
-        title="Đề xuất đặc trưng {name}",
+        title="Propose feature {name}",
     )
     async def data_propose_feature(kind: str, name: str, columns: list[str], reason: str) -> Result:
         """Propose a new column of the view layer: ``ratio`` (two columns) or ``frequency`` (one
@@ -423,7 +423,7 @@ def data_toolkit(context) -> list[ToolSpec]:
         changes_data=False,
         decision=False,
         words=["proposed", "rows", "levels", "runs", "looks"],
-        title="Đề xuất đặc trưng {name} học từ outcome (sau niêm phong)",
+        title="Propose feature {name} learned from the outcome (after the seal)",
     )
     async def data_propose_outcome_feature(name: str, column: str, reason: str) -> Result:
         """Propose the outcome mean of each level of a column as a new column, learnt on the
@@ -448,7 +448,7 @@ def data_toolkit(context) -> list[ToolSpec]:
         changes_data=False,
         decision=True,
         words=["approved", "learn_in_fold"],
-        title="Duyệt đặc trưng {feature_id}",
+        title="Approve feature {feature_id}",
     )
     async def data_approve_feature(feature_id: str) -> Result:
         """Approve a proposed feature once the researcher agrees."""
@@ -464,7 +464,7 @@ def data_toolkit(context) -> list[ToolSpec]:
         changes_data=False,
         decision=True,
         words=["rejected"],
-        title="Từ chối đặc trưng {feature_id}",
+        title="Reject feature {feature_id}",
     )
     async def data_reject_feature(feature_id: str, reason: str) -> Result:
         """Reject a proposed feature, with why."""
@@ -476,13 +476,13 @@ def data_toolkit(context) -> list[ToolSpec]:
         changes_data=False,
         decision=False,
         words=["recorded", "runs", "looks"],
-        title="Ghi mẫu hình trên {columns}",
+        title="Record a pattern on {columns}",
     )
     async def data_add_pattern(
         description: str, run_id: str, columns: list[str], size: int, question: str = ""
     ) -> Result:
         """Record a pattern with the run that computed it, and the open question it raises
-        (ending with '?'). It is labelled "khám phá, chưa hiệu chỉnh"; write no hypothesis."""
+        (ending with '?'). It is labelled "exploratory, not corrected"; write no hypothesis."""
         who = proposer()
         made = await run(
             lambda r: service.add_pattern(
@@ -497,10 +497,10 @@ def data_toolkit(context) -> list[ToolSpec]:
         changes_data=False,
         decision=False,
         words=["corrected", "m"],
-        title="Ghi hiệu chỉnh cho {object_id}",
+        title="Record the correction for {object_id}",
     )
     async def data_correct(object_id: str, run_id: str) -> Result:
-        """Label a pattern or an approved feature "đã hiệu chỉnh" with the run that reports its
+        """Label a pattern or an approved feature "corrected" with the run that reports its
         p values (under p_value): the correction is computed here, over at least every test the
         record counts since the seal; a method or m the run prints is information only."""
         made = await run(lambda r: service.correct(r, object_id, run_id))
@@ -515,7 +515,7 @@ def data_toolkit(context) -> list[ToolSpec]:
         changes_data=False,
         decision=False,
         words=["options", "change", "columns", "step", "keep"],
-        title="So sánh cách xử lý {finding_ids}",
+        title="Compare treatments of {finding_ids}",
     )
     async def data_treatment_options(finding_ids: list[str]) -> Result:
         """The ways to treat each finding of ``finding_ids`` side by side (ask for every finding
@@ -563,7 +563,7 @@ def data_toolkit(context) -> list[ToolSpec]:
         changes_data=False,
         decision=False,
         words=["combinations", "universes", "limitations"],
-        title="Chạy multiverse làm sạch",
+        title="Run the cleaning multiverse",
     )
     async def data_multiverse() -> Result:
         """The main numbers under every combination of the branches' recipes (at most 32); a

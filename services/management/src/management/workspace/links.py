@@ -47,13 +47,13 @@ WITHDRAWN, ACCEPTED, DECLINED = "withdrawn", "accepted", "declined"
 OPEN = (SUBMITTED, CHANGES, APPROVED)
 DECISIONS = {"approve": APPROVED, "request_changes": CHANGES, "reject": REJECTED}
 STATUS_TEXT = {
-    SUBMITTED: "đang chờ duyệt",
-    CHANGES: "được yêu cầu chỉnh sửa",
-    APPROVED: "đã được duyệt",
-    REJECTED: "bị từ chối",
-    WITHDRAWN: "đã rút",
-    ACCEPTED: "đã chấp nhận chạy",
-    DECLINED: "không chạy",
+    SUBMITTED: "waiting for review",
+    CHANGES: "changes requested",
+    APPROVED: "approved",
+    REJECTED: "rejected",
+    WITHDRAWN: "withdrawn",
+    ACCEPTED: "accepted to run",
+    DECLINED: "not run",
 }
 
 
@@ -260,7 +260,7 @@ async def request_link(
     link_id = str(uuid4())
     row = await _write(
         db, source, target.id, link_id, 1, SUBMITTED, data, actor_user_id=actor_user_id,
-        summary=f"Yêu cầu liên kết {source.name} Run #{run.number:03d} → {target.name}: "
+        summary=f"Link request {source.name} Run #{run.number:03d} → {target.name}: "
         f"{data['message']}",
     )  # fmt: skip
     await notify_project_members(
@@ -372,10 +372,10 @@ async def decide(
     made = await _write(
         db, source, _target_id(row), link_id, row.version + 1, status, data,
         actor_user_id=actor_user_id,
-        summary=f"Yêu cầu liên kết {data['source']['workspace_name']} → "
-        f"{data['target']['workspace_name']} {STATUS_TEXT[status]}"
+        summary=f"Link request {data['source']['workspace_name']} → "
+        f"{data['target']['workspace_name']}: {STATUS_TEXT[status]}"
         + (f": {data['decision']['reason']}" if data["decision"]["reason"] else ".")
-        + (" Người quản lý tự duyệt yêu cầu của chính mình."
+        + (" The manager approved their own request."
            if data["decision"]["self_approved"] else ""),
     )  # fmt: skip
     await notify_project_members(
@@ -429,13 +429,14 @@ async def revise(
     made = await _write(
         db, source, target.id, link_id, row.version + 1, SUBMITTED, data,
         actor_user_id=actor_user_id,
-        summary=f"Gửi lại yêu cầu liên kết (lần {data['submission']}) "
+        summary=f"Link request sent again (submission {data['submission']}) "
         f"{source.name} Run #{run.number:03d} → {target.name}.",
     )  # fmt: skip
     await notify_project_members(
         db, study_id, "link_requested", actor_user_id=actor_user_id,
         roles=[ProjectRole.MANAGER], exclude_user_id=actor_user_id,
-        note=f"{source.name} Run #{run.number:03d} → {target.name} (lần {data['submission']})",
+        note=f"{source.name} Run #{run.number:03d} → {target.name} "
+        f"(submission {data['submission']})",
         workspace_id=source.id, subject_id=link_id,
     )  # fmt: skip
     return made
@@ -466,7 +467,7 @@ async def withdraw(
     return await _write(
         db, await _source_of(db, row), _target_id(row), link_id, row.version + 1, WITHDRAWN,
         data, actor_user_id=actor_user_id,
-        summary="Yêu cầu liên kết đã được rút"
+        summary="The link request was withdrawn"
         + (f": {data['withdrawn']['reason']}" if data["withdrawn"]["reason"] else "."),
     )  # fmt: skip
 
@@ -526,7 +527,7 @@ async def respond(
             pins.append(str(pin.id))
         run = await runs.start_run(
             db, app_state, target, actor_user_id=actor_user_id,
-            title=f"Từ {source.name} Run #{data['source']['run_number']:03d}",
+            title=f"From {source.name} Run #{data['source']['run_number']:03d}",
             purpose=data["message"], trigger="link",
             lineage={"link": {"id": link_id, "version": row.version + 1,
                               "source_workspace_id": str(source.id),
@@ -541,10 +542,10 @@ async def respond(
     made = await _write(
         db, source, target.id, link_id, row.version + 1, status, data,
         actor_user_id=actor_user_id,
-        summary=(f"Người gửi chấp nhận chạy: {target.name} bắt đầu Run "
-                 f"#{response['target_run_number']:03d} từ {source.name} Run "
+        summary=(f"The sender accepted to run: {target.name} started Run "
+                 f"#{response['target_run_number']:03d} from {source.name} Run "
                  f"#{data['source']['run_number']:03d}." if accept
-                 else "Người gửi không chạy; không có gì bắt đầu ở Workspace đích."),
+                 else "The sender did not run; nothing started in the target Workspace."),
     )  # fmt: skip
     await notify_project_members(
         db, study_id, "link_answered", actor_user_id=actor_user_id,

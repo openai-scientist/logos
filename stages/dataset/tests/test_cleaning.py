@@ -28,7 +28,7 @@ from logos_dataset.verify import INFORMATIONAL, verify
 from tests.bank_like import bank_like, checked_bank
 
 LABEL = re.compile(
-    r"^Sạch v(\d+) theo bộ kiểm tra (\S+), còn (\d+) giới hạn; changed: \d+ rows dropped, "
+    r"^Clean v(\d+) by checks (\S+), (\d+) limitations left; changed: \d+ rows dropped, "
     r"\d+ cells changed, \d+ columns dropped by \d+ steps$"
 )
 
@@ -182,12 +182,13 @@ def test_two_answers_to_999_are_two_versions_that_compare_in_four_answers(tmp_pa
     text = answer["text"]
     assert len(text) == 4
     assert [line.split(":")[0] for line in text] == [
-        "Khác bước nào",
-        "Tác động",
-        "Vì sao",
-        "Ai duyệt",
+        "Steps that differ",
+        "Effect",
+        "Why",
+        "Who approved",
     ]
-    assert "never_contacted" in text[1] and "chi duyệt" in text[3] and "binh duyệt" in text[3]
+    assert "never_contacted" in text[1]
+    assert "approved by chi" in text[3] and "approved by binh" in text[3]
 
 
 def test_every_step_is_kept_by_the_working_revision_with_what_it_came_from(tmp_path):
@@ -261,7 +262,7 @@ def test_a_clean_version_is_rebuilt_in_a_new_process_and_a_changed_byte_is_repor
     rebuild = next(c for c in result.conditions if c["name"] == "rebuild")
     assert not rebuild["holds"] and not rebuild["recipe_matches"]
     assert rebuild["rebuilt_sha256"] != head.tier2_sha256
-    assert not result.clean and "rebuild" in result.label and result.label.startswith("Chưa sạch")
+    assert not result.clean and "rebuild" in result.label and result.label.startswith("Not clean")
 
 
 def _limits_and_label(cleaning, head):
@@ -320,7 +321,7 @@ def test_a_step_that_learns_from_the_data_stays_out_of_the_clean_version(tmp_pat
         cleaning.classify(new["id"], "signal", "a consequence of the recipe, kept", "ana")
     result = verify(cleaning, head)
     assert result.clean, result.label
-    assert LABEL.match(result.label) and "học từ dữ liệu" not in result.label
+    assert LABEL.match(result.label) and "learns from the data" not in result.label
     (steps,) = [c for c in result.conditions if c["name"] == "steps"]
     assert steps["holds"] and "learning" not in steps
 
@@ -366,7 +367,7 @@ def test_a_step_that_claims_a_finding_it_leaves_in_place_does_not_fix_it(tmp_pat
     cleaning.approve(step.id, "binh")
     result = verify(cleaning, cleaning.head())
     # 999 is still in layer 2: the claim of the step fixes nothing, and the rerun sees it
-    assert not result.clean and not result.label.startswith("Sạch"), result.label
+    assert not result.clean and not result.label.startswith("Clean"), result.label
     (treated,) = [c for c in result.conditions if c["name"] == "findings"]
     assert treated["fixed"] == 0
     (rerun,) = [c for c in result.conditions if c["name"] == "rerun"]
@@ -414,5 +415,5 @@ def test_a_finding_the_rerun_cannot_see_is_not_fixed_by_a_step_that_claims_it(tm
     assert treated["fixed"] == 0
     assert treated["not_rechecked"] == [claimed.id] and not treated["holds"]
     (limit,) = [x for x in result.limitations if x.get("id") == claimed.id]
-    assert limit["note"] == "chưa kiểm lại"
-    assert not result.clean and not result.label.startswith("Sạch"), result.label
+    assert limit["note"] == "not checked again"
+    assert not result.clean and not result.label.startswith("Clean"), result.label

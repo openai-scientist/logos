@@ -273,7 +273,7 @@ def restore(record: WorkspaceRecord, finding_id: str, reason: str, by: str) -> d
 
 
 def dictionary(record: WorkspaceRecord) -> dict[str, Any]:
-    """The meaning of each column (with "có nguồn" or "chưa có nguồn") and the documents."""
+    """The meaning of each column (with "sourced" or "no source") and the documents."""
     work = cleaning(record)
     return {
         "columns": [{**dump(m), "label": label(m)} for m in meanings(work)],  # type: ignore[dict-item]
@@ -493,7 +493,7 @@ def propose(record: WorkspaceRecord, by: str, **asked: Any) -> dict[str, Any]:
     asked["findings"] = [core_id(f) for f in asked.get("findings") or []]
     work = _revising(record)
     made = work.propose(by=by, **asked)
-    _revised(record, work, f"thêm bước {made.kind}")
+    _revised(record, work, f"added step {made.kind}")
     return _step(made)
 
 
@@ -505,7 +505,7 @@ def propose_text_structure(record: WorkspaceRecord, by: str, **asked: Any) -> di
         made = structured_text.propose(work, by=by, **asked)
     except structured_text.StructureRefused as error:
         raise StepRefused(error.reason, str(error)) from error
-    _revised(record, work, "thêm bước cấu trúc văn bản")
+    _revised(record, work, "added a text structure step")
     return {**dump(made["step"]), "check": made["check"], "explanation": made["explanation"]}  # type: ignore[dict-item]
 
 
@@ -513,7 +513,7 @@ def propose_code(record: WorkspaceRecord, by: str, **asked: Any) -> dict[str, An
     asked["findings"] = [core_id(f) for f in asked.get("findings") or []]
     work = _revising(record)
     made = work.propose_code(by=by, **asked)
-    _revised(record, work, "thêm bước viết bằng code")
+    _revised(record, work, "added a step written as code")
     return _step(made)
 
 
@@ -527,7 +527,7 @@ def approve(
     """Approve a step; the next revision's table is its parent's plus the approved steps."""
     work = _revising(record)
     review = work.approve(step_id, reviewer, reason)
-    _revised(record, work, f"duyệt bước {review.step.kind}")
+    _revised(record, work, f"approved step {review.step.kind}")
     version = work.head() if review.step.state == "approved" else None
     return {
         "step": _step(review.step),
@@ -539,7 +539,7 @@ def approve(
 def reject(record: WorkspaceRecord, step_id: str, reviewer: str, reason: str) -> dict[str, Any]:
     work = _revising(record)
     made = work.reject(step_id, reviewer, reason)
-    _revised(record, work, f"từ chối bước {made.kind}")
+    _revised(record, work, f"rejected step {made.kind}")
     return _step(made)
 
 
@@ -548,7 +548,7 @@ def remove(record: WorkspaceRecord, step_id: str) -> dict[str, Any]:
     work = _revising(record)
     made = work.step(step_id)
     record.steps = [s for s in work.step_dicts() if s["id"] != made.id]
-    record.change = "bỏ một bước"
+    record.change = "dropped a step"
     return _step(made)
 
 
@@ -567,7 +567,7 @@ def undo(record: WorkspaceRecord, step_id: str) -> list[str]:
             removed.append(step["id"])
             touched |= set(step.get("columns") or [])
     record.steps = [s for s in steps if s["id"] not in removed]
-    record.change = f"hoàn tác bước {made.kind}"
+    record.change = f"undid step {made.kind}"
     return removed
 
 
@@ -678,7 +678,7 @@ async def mark_stale_after_params(
     cause = objects.ref(
         "data.paramschange", object_id(change["id"], workspace_id), change.get("version", 1)
     )
-    why = f"ngưỡng {change.get('field')} đã đổi. Không có gì tự chạy lại"
+    why = f"threshold {change.get('field')} changed. Nothing reruns by itself"
     return await _mark_stale(app_state, workspace_id, cause, computed, why)
 
 
@@ -692,7 +692,7 @@ async def mark_stale_after_role(
     cause = objects.ref(
         "data.columnmeaning", object_id(meaning["id"], workspace_id), meaning.get("version", 1)
     )
-    why = f"vai của cột {meaning.get('column')} đã đổi thành {meaning.get('role')}"
+    why = f"the role of column {meaning.get('column')} changed to {meaning.get('role')}"
     return await _mark_stale(app_state, workspace_id, cause, computed, why)
 
 
@@ -722,7 +722,7 @@ async def _mark_stale(
                 workspace_id,
                 kind="object.stale",
                 payload={
-                    "summary": f"{row.object_kind} phiên bản {row.version} đã cũ: {why}.",
+                    "summary": f"{row.object_kind} version {row.version} is stale: {why}.",
                     "by": cause,
                 },
                 actor_kind="user",

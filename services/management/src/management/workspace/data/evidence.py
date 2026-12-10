@@ -97,10 +97,10 @@ def objects(record: WorkspaceRecord) -> dict[str, Any]:
             if f.source == "library" or backed
             else "unchecked"
         )
-        part = None if f.part == "all" else f"Chỉ đọc phần {f.part} của dữ liệu."
+        part = None if f.part == "all" else f"Reads only the {f.part} part of the data."
         entries.append(Entry(
             id=f.id,
-            claim=f"{f.check} ({f.kind}) trên " + (", ".join(f.columns) or "toàn bảng"),
+            claim=f"{f.check} ({f.kind}) on " + (", ".join(f.columns) or "the whole table"),
             type="calculation" if f.statistics else "fact",
             source={"kind": f.source, "check": f.check, "based_on": list(f.based_on)},
             method=f"{f.check}@{f.check_version}" + (f" {f.params}" if f.params else ""),
@@ -113,16 +113,16 @@ def objects(record: WorkspaceRecord) -> dict[str, Any]:
         where, stale = version(m)
         entries.append(Entry(
             id=m.id,
-            claim=f"Cột {m.column}: {m.meaning}" + (f" ({m.unit})" if m.unit else "")
-            + f", vai trò {m.role}",
+            claim=f"Column {m.column}: {m.meaning}" + (f" ({m.unit})" if m.unit else "")
+            + f", role {m.role}",
             type="literature" if m.document else "inference",
             source={"kind": "document" if m.document else "agent", "document": m.document,
                     "quote": m.quote, "proposed_by": m.proposed_by,
                     "confirmed_by": m.confirmed_by},
-            method="trích nguyên văn, code tìm thấy trong tài liệu" if m.sourced else None,
+            method="quoted word for word, found by code in the document" if m.sourced else None,
             version=where,
             verification="verified" if m.sourced else "unchecked",
-            limitation=None if m.sourced else "chưa có nguồn",
+            limitation=None if m.sourced else "no source",
             stale=stale, warnings=warned.get(m.id, []),
         ))  # fmt: skip
     for r in (i for i in items if isinstance(i, Run) and i.execution_status == "succeeded"):
@@ -130,13 +130,13 @@ def objects(record: WorkspaceRecord) -> dict[str, Any]:
         held = r.output_status == "withheld"
         entries.append(Entry(
             id=r.id,
-            claim=f"Lần chạy code #{r.sequence}",
+            claim=f"Code run #{r.sequence}",
             type="calculation",
             source={"kind": "sandbox", "tables": r.tables, "image": r.image},
             method=r.command[:COMMAND_SHOWN],
             version=where or {"tables": r.tables},
             verification="unchecked" if held else "verified",
-            limitation=f"Kết quả bị giữ lại ({r.reason_code})." if held else None,
+            limitation=f"Result held back ({r.reason_code})." if held else None,
             stale=stale, values=None if held else {"output_sha256": r.output_sha256},
         ))  # fmt: skip
     limitations = [
@@ -144,7 +144,7 @@ def objects(record: WorkspaceRecord) -> dict[str, Any]:
         for x in items
         if isinstance(x, Limitation)
     ] + [
-        {"id": f.id, "kind": "check_skipped", "text": f"Kiểm tra {f.check} không chạy"
+        {"id": f.id, "kind": "check_skipped", "text": f"Check {f.check} did not run"
          + (f": {f.reason}" if f.reason else (f" ({f.counts})" if f.counts else "")) + ".",
          "columns": f.columns}
         for f in findings
@@ -195,14 +195,15 @@ async def from_turns(app_state, workspace_id: UUID) -> tuple[list[Entry], list[d
             given = p.get("answer") if p.get("response") != "delegate" else None
             entries.append(Entry(
                 id=str(r.id),
-                claim=f"{q.get('question')} → {given if given is not None else 'giao hệ thống'}",
+                claim=f"{q.get('question')} → "
+                + (str(given) if given is not None else "handed to the system"),
                 type="fact" if fact else "value",
                 source={"kind": "researcher", "question": q.get("question"),
                         "seq": r.seq, "asked_seq": asked[p["call_id"]].seq},
                 verification=(checks.get(str(q.get("question")), "unchecked") if fact
                               else "decided"),
-                limitation=None if given is not None else "Người dùng giao hệ thống: áp dụng "
-                "mặc định an toàn, mức khẳng định bị hạ trong phạm vi câu hỏi.",
+                limitation=None if given is not None else "The researcher handed it to the system: "
+                "the safe default applies, the claim is lowered on the question's scope.",
             ))  # fmt: skip
         elif r.kind in SETTLED:
             entries.append(Entry(
@@ -210,14 +211,14 @@ async def from_turns(app_state, workspace_id: UUID) -> tuple[list[Entry], list[d
                 source={"kind": "agent", "by": p.get("by"), "evidence": p.get("evidence"),
                         "seq": r.seq},
                 method=p.get("reason"), verification="unchecked",
-                limitation="Agent tự chốt từ bằng chứng; bạn có thể sửa.",
+                limitation="The agent settled it from evidence; you may change it.",
             ))  # fmt: skip
         elif r.kind == METHOD_CHOSEN:
             entries.append(Entry(
                 id=str(r.id), claim=str(p.get("chosen")), type="method",
                 source={"kind": "agent", "question": p.get("question"), "seq": r.seq},
                 method=p.get("consequence"), verification="unchecked",
-                limitation="Agent chọn cách làm; bạn có thể đổi lại.",
+                limitation="The agent chose the method; you may change it.",
             ))  # fmt: skip
     limits = [
         {"id": str(r.id), "kind": r.kind, "text": (r.payload or {}).get("summary")}

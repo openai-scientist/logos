@@ -3,13 +3,14 @@
 A feature is a new column of the view layer, never a change of a column that exists (that is a
 cleaning step, and is refused as one). Its formula comes from a small catalogue and is tested for
 row locality like a step: ``local`` row by row, ``data`` learning from the other rows (labelled
-"học từ dữ liệu"), or ``outcome`` learning from the outcome (labelled "học từ outcome"): only
+"learns from the data"), or ``outcome`` learning from the outcome (labelled "learns from the
+outcome"): only
 once the seal is decided, only on the exploration rows, through one look. A feature that learns
 waits for a person and hands the design stage a constraint "learn inside the fold".
 
 A pattern is what an exploration found, with the run that computed it. Without a run it is
-refused. Every feature and pattern starts "khám phá, chưa hiệu chỉnh" and becomes "đã hiệu
-chỉnh" only by a run that reports its p values: the correction is computed here (Benjamini and
+refused. Every feature and pattern starts "exploratory, not corrected" and becomes "corrected"
+only by a run that reports its p values: the correction is computed here (Benjamini and
 Hochberg, ``fdr.py``) over a family of at least every test the record counts since the seal (the
 comparisons of every ``Look``), never fewer; a method or an ``m`` the run prints is kept as
 information only. There is no "confirmed" label. Each carries how many runs and looks the study
@@ -56,12 +57,12 @@ from logos_dataset.seal import UNSEALED, NotSealed, SealGate
 from logos_dataset.steps import CATALOGUE as STEPS
 from logos_dataset.steps import Outcomes, StepRefused, cell_key, locality, protected_of
 
-LOCAL = "cục bộ"
-LEARNS_OUTCOME = "học từ outcome"
+LOCAL = "row by row"
+LEARNS_OUTCOME = "learns from the outcome"
 LABELS: dict[Learning, str] = {"local": LOCAL, "data": LEARNS, "outcome": LEARNS_OUTCOME}
-CLAIMS = {"exploratory_uncorrected": "khám phá, chưa hiệu chỉnh", "corrected": "đã hiệu chỉnh"}
-AFTER_LOOKING = "sinh ra sau khi nhìn"
-CLEANING_STEP = "đây là bước làm sạch"
+CLAIMS = {"exploratory_uncorrected": "exploratory, not corrected", "corrected": "corrected"}
+AFTER_LOOKING = "raised after looking"
+CLEANING_STEP = "that is a cleaning step"
 
 
 class ExploreRefused(CleaningError):
@@ -474,7 +475,7 @@ class Exploration:
         return made
 
     def correct(self, object_id: str, run: str) -> Feature | Pattern:
-        """The feature or pattern labelled "đã hiệu chỉnh" by the correction of the p values a run
+        """The feature or pattern labelled "corrected" by the correction of the p values a run
         reports, over at least the tests counted since the seal; refused with no p value."""
         target: Feature | Pattern | None = next(
             (x for x in [*self.features(), *self.patterns()]

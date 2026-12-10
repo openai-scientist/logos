@@ -161,13 +161,13 @@ async def test_features_and_patterns_show_their_runs_and_looks_as_the_study_reco
     runs, looks = _count(rows, "data.run"), _count(rows, "data.look")
     assert runs == 1 and looks > 0
     (feature,) = features.json()["data"]
-    assert feature["label"] == "cục bộ" and feature["formula"] == "income / age"
-    assert feature["claim_label"] == "khám phá, chưa hiệu chỉnh" and feature["after_outcome"]
+    assert feature["label"] == "row by row" and feature["formula"] == "income / age"
+    assert feature["claim_label"] == "exploratory, not corrected" and feature["after_outcome"]
     assert feature["attempts"] == {"runs": runs, "looks": looks}
     (pattern,) = patterns.json()["data"]
     assert pattern["run"] == run.id and pattern["attempts"] == {"runs": runs, "looks": looks}
     assert pattern["question"] == "Thành phố có liên quan gì?"
-    assert pattern["question_label"] == "sinh ra sau khi nhìn"
+    assert pattern["question_label"] == "raised after looking"
     kinds = {(r.object_kind, r.status) for r in rows if r.object_kind}
     assert {("data.feature", "proposed"), ("data.pattern", "committed")} <= kinds
     assert all(RAW_VALUE not in body for body in bodies)
@@ -213,7 +213,8 @@ async def test_a_label_encoding_waits_for_the_seal_then_looks_once_and_always_as
         assert _finished(rows)["l1"]["status"] == "ran"
         assert _count(rows, "data.look") == looks + 1
         (feature,) = (await client.get(f"{base}/features")).json()["data"]
-        assert feature["label"] == "học từ outcome" and feature["learned_from"] == "exploration"
+        assert feature["label"] == "learns from the outcome"
+        assert feature["learned_from"] == "exploration"
         sealed = next(r for r in rows if r.object_kind == "data.seal").payload["data"]
         assert feature["rows_digest"] == sealed["exploration_digest"]
 
@@ -259,7 +260,7 @@ async def test_changing_a_column_that_exists_from_the_outcome_is_refused_as_a_cl
         )
     rows = await records(harness, ws["id"])
     assert _finished(rows)["x1"]["status"] == "refused"
-    assert "đây là bước làm sạch" in _received(s, "x1")
+    assert "that is a cleaning step" in _received(s, "x1")
     assert _count(rows, "data.look") == looks
 
 
@@ -297,10 +298,10 @@ async def test_a_mean_fill_the_agent_proposes_learns_from_the_data_and_always_as
         assert _finished(await records(harness, ws["id"]))["s1"]["status"] == "ran"
         steps = (await client.get(f"{base}/steps")).json()["data"]
         fill = next(x for x in steps if x["kind"] == "fill_mean")
-        assert "Phương án khác: giữ ô thiếu và thêm cờ" in fill["reason"]
-        assert "Không chọn vì: mô hình sau cần số" in fill["reason"]
+        assert "Alternative: giữ ô thiếu và thêm cờ" in fill["reason"]
+        assert "Not chosen because: mô hình sau cần số" in fill["reason"]
         # it learns from the data: never in layer 2, handed on to the fold, binding
-        assert fill["state"] == "in_fold" and fill["locality"]["label"] == "học từ dữ liệu"
+        assert fill["state"] == "in_fold" and fill["locality"]["label"] == "learns from the data"
 
     rows = await records(harness, ws["id"])
     folds = [

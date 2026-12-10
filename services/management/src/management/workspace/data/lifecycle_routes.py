@@ -174,7 +174,7 @@ class PublishPreview(BaseModel):
         description="Each goes into the label and refuses nothing: `code` and `text`."
     )
     claim_level: Literal["exploratory", "confirmatory"] = Field(
-        description="`exploratory` (khám phá) without a held-out part sealed before any look."
+        description="`exploratory` without a held-out part sealed before any look."
     )
     seal: dict[str, Any] | None
     looks: int = Field(description="Reads of the outcome recorded as a Look.")
@@ -313,7 +313,7 @@ async def open_version(
             None,
             first,
             _user(principal),
-            f"mở từ {version.kind} v{version.version_number}, mục đích {purpose}",
+            f"opened from {version.kind} v{version.version_number}, purpose {purpose}",
         )
     return made, outcomes, warnings
 
@@ -433,8 +433,8 @@ async def undo_step(
             workspace_id,
             kind=lifecycle.UNDONE,
             payload={
-                "summary": f"Hoàn tác bước {step_id}"
-                + (f" và {len(removed) - 1} bước phụ thuộc" if len(removed) > 1 else "")
+                "summary": f"Undid step {step_id}"
+                + (f" and {len(removed) - 1} steps that depend on it" if len(removed) > 1 else "")
                 + f": {body.reason}",
                 "step_id": step_id,
                 "removed": removed,
@@ -664,7 +664,7 @@ async def publish_revision(
             dataset = await writes.get(Dataset, parent.dataset_id)
             own_run = await runs.start_run(
                 writes, request.app.state, held, actor_user_id=principal.user.id,
-                title=f"Công bố {dataset.name} từ revision {revision.number}",
+                title=f"Publish {dataset.name} from revision {revision.number}",
                 purpose="publish", trigger="publish",
             )  # fmt: skip
         version = await lifecycle.publish(
@@ -683,7 +683,9 @@ async def publish_revision(
                 workspace.id,
                 kind="publish.restatement",
                 payload={
-                    "summary": "Bạn nói lại bằng lời mình bản này đã làm gì và còn giới hạn gì.",
+                    "summary": (
+                        "You restated in your own words what this version did and what limits it."
+                    ),
                     "text": restatement,
                     "revision": revision.number,
                     "version_id": str(version.id),

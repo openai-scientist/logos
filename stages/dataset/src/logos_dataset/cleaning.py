@@ -76,7 +76,7 @@ from logos_dataset.steps import (
 )
 from logos_dataset.suite import OUTCOME_CHECKS
 
-LEARNS = "học từ dữ liệu"
+LEARNS = "learns from the data"
 LEARNS_FROM_OTHER_ROWS = "learns_from_other_rows"
 AFTER_SEEING = "proposed after seeing the outcome"
 #: The declaration that a data version has no outcome (yet): code may then run on every column.
@@ -990,35 +990,35 @@ def _sides(a: CleanVersion, b: CleanVersion) -> dict[str, str]:
 def _text(a: CleanVersion, b: CleanVersion, answers: dict[str, Any]) -> list[str]:
     names = _sides(a, b)
     steps = "; ".join(
-        f"chỉ ở {names[k]}: {', '.join(v) or 'không có'}" for k, v in answers["steps"].items()
+        f"only in {names[k]}: {', '.join(v) or 'none'}" for k, v in answers["steps"].items()
     )
     impact = answers["impact"]
-    gone = ", ".join(f"{f['check']}/{f['kind']}" for f in impact["findings"]["gone"]) or "không"
-    new = ", ".join(f"{f['check']}/{f['kind']}" for f in impact["findings"]["new"]) or "không"
+    gone = ", ".join(f"{f['check']}/{f['kind']}" for f in impact["findings"]["gone"]) or "none"
+    new = ", ".join(f"{f['check']}/{f['kind']}" for f in impact["findings"]["new"]) or "none"
     reasons = (
         "; ".join(
             f"{w['step']}: Finding "
-            + (", ".join(f"{x['check']}/{x['kind']}" for x in w["findings"]) or "không có")
-            + f", lý do: {w['reason']}"
+            + (", ".join(f"{x['check']}/{x['kind']}" for x in w["findings"]) or "none")
+            + f", reason: {w['reason']}"
             for w in answers["why"]
         )
-        or "không có bước khác nhau"
+        or "no step differs"
     )
     people = (
         "; ".join(
-            f"{w['step']}: {w['reviewer']} duyệt"
+            f"{w['step']}: approved by {w['reviewer']}"
             + (f" ({w['review_reason']})" if w["review_reason"] else "")
             for w in answers["who"]
         )
-        or "không có bước khác nhau"
+        or "no step differs"
     )
     return [
-        f"Khác bước nào: {steps}.",
-        f"Tác động: {impact['rows_changed']} dòng, {impact['cells_changed']} ô khác; "
-        f"{impact['rows_dropped'] + impact['rows_added']} dòng chỉ có ở một bản; "
-        f"cột chỉ ở {names['a']}: {', '.join(impact['columns_removed']) or 'không'}, "
-        f"chỉ ở {names['b']}: {', '.join(impact['columns_added']) or 'không'}; "
-        f"Finding có ở {names['a']} mà không ở {names['b']}: {gone}; ngược lại: {new}.",
-        f"Vì sao: {reasons}.",
-        f"Ai duyệt: {people}.",
+        f"Steps that differ: {steps}.",
+        f"Effect: {impact['rows_changed']} rows, {impact['cells_changed']} cells differ; "
+        f"{impact['rows_dropped'] + impact['rows_added']} rows are in one version only; "
+        f"columns only in {names['a']}: {', '.join(impact['columns_removed']) or 'none'}, "
+        f"only in {names['b']}: {', '.join(impact['columns_added']) or 'none'}; "
+        f"findings in {names['a']} and not in {names['b']}: {gone}; the other way: {new}.",
+        f"Why: {reasons}.",
+        f"Who approved: {people}.",
     ]

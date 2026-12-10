@@ -458,7 +458,7 @@ def agent_toolkit(context) -> list[ToolSpec]:
         changes_data=False,
         decision=False,
         words=["added", "runs", "looks"],
-        title="Thêm phát hiện {name}",
+        title="Add finding {name}",
     )
     async def data_add_finding(
         name: str,
@@ -495,7 +495,7 @@ def agent_toolkit(context) -> list[ToolSpec]:
         changes_data=False,
         decision=False,
         words=["rejected", "runs", "looks"],
-        title="Bác bỏ phát hiện {finding_id}",
+        title="Dismiss finding {finding_id}",
     )
     async def data_reject_finding(finding_id: str, evidence: list[str], reason: str) -> Result:
         """Reject a finding of the library with evidence on this data version (run ids, or ids
@@ -522,7 +522,7 @@ def agent_toolkit(context) -> list[ToolSpec]:
         changes_data=False,
         decision=False,
         words=["columns"],
-        title="Đọc các cột của dữ liệu",
+        title="Read the columns of the data",
     )
     async def data_columns(levels: int = 20, rows: int = 5) -> Result:
         """Every column of the data: its stored type, suggested and confirmed role, distinct and
@@ -549,7 +549,7 @@ def agent_toolkit(context) -> list[ToolSpec]:
         changes_data=False,
         decision=False,
         words=["sourced", "unsourced", "refused"],
-        title="Đề xuất nghĩa của cột",
+        title="Propose what the columns mean",
     )
     async def data_propose_meaning(items: list[MeaningItem]) -> Result:
         """Propose what several columns mean in one call: each item a column, its meaning, unit
@@ -623,7 +623,7 @@ def agent_toolkit(context) -> list[ToolSpec]:
         changes_data=False,
         decision=False,
         words=["classified", "refused", "why_refused", "error", "signal", "unknown"],
-        title="Phân loại các phát hiện",
+        title="Classify the findings",
     )
     async def data_classify_finding(items: list[ClassifyItem]) -> Result:
         """Classify findings of the checks yourself, many in one call, each from its evidence:
@@ -675,7 +675,7 @@ def agent_toolkit(context) -> list[ToolSpec]:
             counts.setdefault(item.status, {"n": 0})["n"] += 1
             await note(
                 "finding.classified",
-                f"Agent phân loại {made['kind']}: {item.status}; bạn có thể sửa.",
+                f"The agent classified {made['kind']}: {item.status}; you may change it.",
                 finding=made["id"], status=item.status, evidence=evidence, reason=item.reason,
                 by=by,
             )  # fmt: skip
@@ -693,7 +693,7 @@ def agent_toolkit(context) -> list[ToolSpec]:
         changes_data=False,
         decision=False,
         words=["settled"],
-        title="Chốt vai trò {role} của cột {column}",
+        title="Settle role {role} of column {column}",
     )
     async def data_confirm_role(column: str, role: str, evidence_json: str, reason: str) -> Result:
         """Settle the role of an important column yourself, with evidence (``evidence_json``: a
@@ -724,7 +724,7 @@ def agent_toolkit(context) -> list[ToolSpec]:
             context.app_state, context.workspace_id, made.model_dump(mode="json"), stale
         )
         await note(
-            "role.settled", f"Agent chốt vai trò {role} của cột {column}; bạn có thể sửa.",
+            "role.settled", f"The agent settled role {role} of column {column}; you may change it.",
             column=column, role=role, evidence=evidence, reason=reason, by=by,
         )  # fmt: skip
         if late:
@@ -742,7 +742,7 @@ def agent_toolkit(context) -> list[ToolSpec]:
         changes_data=False,
         decision=False,
         words=["settled", "forbidden"],
-        title="Chốt thời điểm biết cột {column}",
+        title="Settle when column {column} is known",
     )
     async def data_settle_timing(
         column: str, known_before: bool, evidence_json: str, reason: str
@@ -756,8 +756,8 @@ def agent_toolkit(context) -> list[ToolSpec]:
         made = await run(lambda r: service.answer_timing(r, column, known_before, reason, by))
         await note(
             "timing.settled",
-            f"Agent chốt: cột {column} {'có' if known_before else 'không có'} trước outcome; "
-            "bạn có thể sửa.",
+            f"The agent settled: column {column} is "
+            f"{'known' if known_before else 'not known'} before the outcome; you may change it.",
             column=column, known_before=known_before, evidence=evidence, reason=reason, by=by,
         )  # fmt: skip
         forbidden = 0 if made["constraint"] is None else 1
@@ -771,7 +771,7 @@ def agent_toolkit(context) -> list[ToolSpec]:
         changes_data=False,
         decision=False,
         words=["settled"],
-        title="Chốt mỗi dòng là một trường hợp",
+        title="Settle that each row is one case",
     )
     async def data_declare_one_row_per_case(evidence_json: str, reason: str) -> Result:
         """Settle, with evidence (as for data_confirm_role), that each row is one case and no
@@ -780,7 +780,7 @@ def agent_toolkit(context) -> list[ToolSpec]:
         evidence = await evidenced(evidence_json)
         made = await run(lambda r: service.one_row_per_case(r, by))
         await note(
-            "unit.settled", "Agent chốt: mỗi dòng là một trường hợp; bạn có thể sửa.",
+            "unit.settled", "The agent settled: each row is one case; you may change it.",
             evidence=evidence, reason=reason, by=by,
         )  # fmt: skip
         return Result({"settled": {"n": 1}}, refs=[ref("constraint", made["id"])])
@@ -790,7 +790,7 @@ def agent_toolkit(context) -> list[ToolSpec]:
         changes_data=False,
         decision=True,
         words=["declared"],
-        title="Khai báo dữ liệu chưa có outcome",
+        title="Declare that the data has no outcome yet",
     )
     async def data_declare_no_outcome() -> Result:
         """Once the researcher says the data has no outcome (yet): code may then run on every
@@ -803,7 +803,7 @@ def agent_toolkit(context) -> list[ToolSpec]:
         changes_data=False,
         decision=False,
         words=["documents"],
-        title="Đọc danh sách tài liệu nguồn",
+        title="Read the list of source documents",
     )
     async def data_documents() -> Result:
         """The source documents of the dictionary: name and sha256 (quote them by sha256). Read
@@ -859,7 +859,7 @@ def agent_toolkit(context) -> list[ToolSpec]:
         changes_data=False,
         decision=False,
         words=["extracted", "sourced", "findings", "refused", "why_refused"],
-        title="Ghi điều tài liệu nói",
+        title="Record what the document says",
     )
     async def data_extract_from_document(items: list[ExtractItem]) -> Result:
         """Keep what source documents say, many things in one call, each quoting its document
@@ -931,7 +931,7 @@ def agent_toolkit(context) -> list[ToolSpec]:
         waits=waits,
         words=["response", "answer", "chosen", "clarify", "safe_default", "blocked", "next",
                "method", "choose", "delegate", "defer", "check", "checking", "unchecked"],
-        title="Hỏi bạn",
+        title="Ask you",
     )  # fmt: skip
     async def ask_researcher(
         question: str,
@@ -959,7 +959,7 @@ def agent_toolkit(context) -> list[ToolSpec]:
             chosen = next(o for o in options if o.recommended)
             await note(
                 METHOD_CHOSEN,
-                f"Agent chọn cách làm: {chosen.label}. Bạn có thể đổi lại sau.",
+                f"The agent chose the method: {chosen.label}. You may change it later.",
                 question=question, chosen=chosen.label, consequence=chosen.consequence,
             )  # fmt: skip
             return Result(
@@ -977,7 +977,7 @@ def agent_toolkit(context) -> list[ToolSpec]:
         response, text = given["response"], given.get("text")
         if response == "clarify":
             again = "answer the researcher's question in plain words, then ask your question again"
-            await note(CLARIFIED, f"Bạn hỏi lại: {text}", question=question, clarify=text)
+            await note(CLARIFIED, f"You asked back: {text}", question=question, clarify=text)
             return Result(
                 {"response": "clarify", "clarify": text, "next": again},
                 words=[str(text), again],
@@ -985,7 +985,7 @@ def agent_toolkit(context) -> list[ToolSpec]:
         if response == "defer":
             later = "go on with other work; the blocked tools wait until the question is answered"
             await note(
-                DEFERRED, f"Để sau: {question}", question=question, blocks=list(blocks),
+                DEFERRED, f"Put off: {question}", question=question, blocks=list(blocks),
                 scope=list(scope),
             )  # fmt: skip
             return Result(
@@ -993,7 +993,7 @@ def agent_toolkit(context) -> list[ToolSpec]:
                 words=[*blocks, later],
             )
         await note(
-            RESOLVED, f"Đã trả lời: {question}", question=question, response=response,
+            RESOLVED, f"Answered: {question}", question=question, response=response,
             **({"follows_check": follows_check} if follows_check else {}),
         )  # fmt: skip
         if response == "delegate":
@@ -1029,14 +1029,14 @@ def agent_toolkit(context) -> list[ToolSpec]:
         a limitation and a question for the instructor."""
         await note(
             "ask.safe_default",
-            f"Bạn giao cho hệ thống; áp dụng mặc định an toàn: {safe_default}.",
+            f"You handed it to the system; the safe default applies: {safe_default}.",
             question=question,
             safe_default=safe_default,
         )
-        where = ", ".join(scope) if scope else "toàn Workspace"
+        where = ", ".join(scope) if scope else "the whole Workspace"
         await note(
             CLAIM_LOWERED,
-            f"Hạ mức khẳng định xuống khám phá ở phạm vi: {where}.",
+            f"Claim lowered to exploratory on: {where}.",
             question=question,
             claim="exploratory",
             scope=list(scope),
@@ -1045,15 +1045,15 @@ def agent_toolkit(context) -> list[ToolSpec]:
         def limit(record) -> Any:
             if list(record.items(DatasetVersion)):
                 service.cleaning(record).add_limitation(
-                    "unanswered_question", f"Chưa biết: {question}", scope
+                    "unanswered_question", f"Unknown: {question}", scope
                 )
 
         await run(limit)
         await note(
-            "ask.limitation", f"Giới hạn: chưa biết {question}", question=question,
+            "ask.limitation", f"Limitation: unknown {question}", question=question,
             scope=list(scope),
         )  # fmt: skip
-        await note("ask.instructor", f"Câu hỏi cho giảng viên: {question}", question=question)
+        await note("ask.instructor", f"Question for the instructor: {question}", question=question)
 
     async def _settled(question: str, items: list[str], decision: str | None) -> None:
         """Handed to the system, a question about steps or features closes each one still
@@ -1062,7 +1062,7 @@ def agent_toolkit(context) -> list[ToolSpec]:
         if not items or decision not in DECISIONS:
             return
         who = f"system (handed over by {reviewer})"
-        why = f"Bạn giao cho hệ thống: {question} Chốt theo mặc định an toàn: {decision}."
+        why = f"You handed it to the system: {question} Settled by the safe default: {decision}."
         if "steps" in items:
             for step in await run(service.steps):
                 if step.get("state") != "proposed":
@@ -1095,7 +1095,7 @@ def agent_toolkit(context) -> list[ToolSpec]:
         changes_data=False,
         decision=False,
         words=["recorded", "values"],
-        title="Ghi biểu đồ từ lần chạy {run_id}",
+        title="Record a chart from run {run_id}",
     )
     async def data_add_chart(run_id: str, spec_json: str) -> Result:
         """Record a Vega-Lite 5 chart you built with Altair (``chart.to_dict()``) from the numbers
@@ -1190,7 +1190,7 @@ def agent_toolkit(context) -> list[ToolSpec]:
         decision=False,
         words=["rows", "run", "structure", "no structure", "clusters", "profiles", "stable",
                "unstable", "retained", "components", "loadings", "tested", "found", "rules"],
-        title="Khai phá {method} trên {columns}",
+        title="Mine {method} on {columns}",
     )  # fmt: skip
     async def data_mine(
         method: Literal["clusters", "components", "rules"], columns: list[str]
@@ -1211,7 +1211,7 @@ def agent_toolkit(context) -> list[ToolSpec]:
         changes_data=False,
         decision=False,
         words=["rows", "run", "numbers"],
-        title="Kiểm mẫu hình bằng code của agent",
+        title="Check a pattern with the agent's code",
     )
     async def data_check_pattern(
         code: str,
@@ -1249,7 +1249,7 @@ def agent_toolkit(context) -> list[ToolSpec]:
         changes_data=False,
         decision=False,
         words=["rows", "run", "whole", "tested", "found", "subgroups"],
-        title="Tìm nhóm con theo outcome trên {columns}",
+        title="Find subgroups by outcome on {columns}",
     )
     async def data_mine_subgroups(columns: list[str]) -> Result:
         """Groups of rows (one condition, or two on different columns) where the outcome differs
@@ -1266,7 +1266,7 @@ def agent_toolkit(context) -> list[ToolSpec]:
         changes_data=False,
         decision=False,
         words=["above_noise", "columns"],
-        title="Biểu đồ quan hệ với outcome (sau dự đoán)",
+        title="Chart the relation with the outcome (after the prediction)",
     )
     async def data_outcome_chart(prediction: str, expected: list[str] | None = None) -> Result:
         """The chart of each column's relation with the outcome against the noise bar. First ask
@@ -1341,7 +1341,7 @@ def agent_toolkit(context) -> list[ToolSpec]:
         changes_data=False,
         decision=False,
         words=["candidates"],
-        title="Tìm dữ liệu {name} trên OpenML và UCI",
+        title="Search OpenML and UCI for {name}",
     )
     async def data_search(name: str) -> Result:
         """Search OpenML and UCI by name: each candidate's key, rows, columns and licence from the
@@ -1367,7 +1367,7 @@ def agent_toolkit(context) -> list[ToolSpec]:
         changes_data=False,
         decision=True,
         words=["chosen"],
-        title="Chọn dữ liệu {chosen}",
+        title="Choose dataset {chosen}",
     )
     async def data_choose(
         chosen: str, criteria: list[str], scores_json: str, reason: str
@@ -1418,7 +1418,7 @@ def agent_toolkit(context) -> list[ToolSpec]:
         changes_data=False,
         decision=False,
         words=["taken_in", "rows", "findings"],
-        title="Tải dữ liệu {key}",
+        title="Download dataset {key}",
     )
     async def data_intake(key: str, table: str = "") -> Result:
         """Download a dataset (key openml:<id> or uci:<id>) through the Platform's intake, then
@@ -1526,7 +1526,7 @@ def agent_toolkit(context) -> list[ToolSpec]:
         changes_data=False,
         decision=False,
         words=["settled", "uncertain"],
-        title="Chốt bối cảnh dữ liệu: {domain}",
+        title="Settle the data context: {domain}",
     )
     async def data_settle_context(
         domain: str,
@@ -1593,7 +1593,7 @@ def agent_toolkit(context) -> list[ToolSpec]:
         changes_data=False,
         decision=False,
         words=["added", "runs", "looks"],
-        title="Kiểm khoảng hợp lệ của {column}",
+        title="Check the valid range of {column}",
     )
     async def data_add_range_check(
         column: str,
@@ -1640,7 +1640,7 @@ def agent_toolkit(context) -> list[ToolSpec]:
         changes_data=False,
         decision=True,
         words=["changed", "stale"],
-        title="Đổi ngưỡng {field} thành {value}",
+        title="Change threshold {field} to {value}",
     )
     async def data_propose_params(field: str, value: str, reason: str) -> Result:
         """Propose a change of one threshold of this Workspace (a field of Params; ``value`` as
@@ -1689,7 +1689,7 @@ def agent_toolkit(context) -> list[ToolSpec]:
         changes_data=False,
         decision=True,
         words=PHASE_WORDS,
-        title="Chuyển sang pha {to}",
+        title="Move to phase {to}",
         preview=phase_preview,
     )
     async def propose_phase_change(to: str, summary: str, reason: str = "") -> Result:

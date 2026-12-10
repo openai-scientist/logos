@@ -205,7 +205,7 @@ async def test_the_agent_reads_the_bank_description_and_keeps_what_it_says(harne
 
         book = (await client.get(f"{w.base}/dictionary")).json()["data"]
         (column,) = book["columns"]
-        assert column["column"] == "pdays" and column["sourced"] and column["label"] == "có nguồn"
+        assert column["column"] == "pdays" and column["sourced"] and column["label"] == "sourced"
         kept = {e["kind"]: e for e in book["extracts"]}
         assert set(kept) == {"column_meaning", "code", "timing", "sampling"}
         assert kept["code"]["code"] == "999" and kept["code"]["quote"] == PDAYS

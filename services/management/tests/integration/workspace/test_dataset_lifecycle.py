@@ -390,7 +390,7 @@ async def test_publishing_twice_gives_a_two_level_lineage_and_supersedes_the_old
         assert first["parent_version_id"] == intake["id"]
         assert first["recipe_sha256"] and first["output_sha256"]
         assert first["quality_label"]["text"].startswith(
-            "Scores · v1 (đã công bố) · cha: intake v1"
+            "Scores · v1 (published) · parent: intake v1"
         )
         # built again from the parent and the recipe in a new process: the same table
         recipe = [
@@ -608,14 +608,14 @@ async def test_every_quality_limitation_goes_into_the_label_and_refuses_nothing(
             "parent_withdrawn",
         }
         for words in (
-            "Finding chưa biết",
-            "loại lỗi chưa kiểm",
-            "học từ dữ liệu",
-            "học từ outcome",
-            "không có phần giữ riêng",
-            "khám phá chưa hiệu chỉnh",
-            "cha đã bị thu hồi (duplicated rows found upstream)",
-            "mức khẳng định: khám phá",
+            "unknown findings",
+            "kinds of error not checked",
+            "learn from the data",
+            "learn from the outcome",
+            "no held-out part",
+            "exploratory, not corrected",
+            "the parent was withdrawn (duplicated rows found upstream)",
+            "claim: exploratory",
         ):
             assert words in label["text"], words
         assert label["claim_level"] == "exploratory"
@@ -639,8 +639,8 @@ async def test_every_quality_limitation_goes_into_the_label_and_refuses_nothing(
         late = await _published(client, s, late_ws, 1)
         codes = {item["code"] for item in late["quality_label"]["limitations"]}
         assert {"late_seal", "parent_superseded"} <= codes and "no_holdout" not in codes
-        assert "niêm phong muộn" in late["quality_label"]["text"]
-        assert "cha đã có bản thay thế" in late["quality_label"]["text"]
+        assert "late seal" in late["quality_label"]["text"]
+        assert "the parent has a replacement" in late["quality_label"]["text"]
 
 
 # ---- withdrawal -----------------------------------------------------------------------------

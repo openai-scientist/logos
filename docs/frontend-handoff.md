@@ -265,6 +265,19 @@ that reached the model is one line of the ledger.
   (`rule.look_recorded`) and makes a later seal late, so the claim stays exploratory. The critic
   still waits for the seal.
 
+## The words of the record are English
+
+The data Workspace, the agent runtime and the dataset stage now write every sentence in English:
+a record's `summary`, a tool's `title`, a quality label, a limitation, a coverage error's `name`, a
+column's `label` (`sourced`, `no source`). They are what the agent reads back, so the core keeps
+one language. Records written before keep their words (the Study Record is append-only).
+
+- Show a record's `summary` and a tool's `title` as written; to show another language, translate
+  from the record's `kind` and fields (`tool`, `arguments`, `status`, `column`, `role`, ...), never
+  by matching the English sentence.
+- Explore cells are the exception that already does this on the server: `text` beside each `key`
+  in the project's language (`shown_language`).
+
 ## Frontend defects, not fixed here
 
 - It never calls the research package, report or export routes.

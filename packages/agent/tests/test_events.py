@@ -91,7 +91,7 @@ async def test_a_turn_with_a_tool_streams_its_events_in_order_and_the_record_reb
     assert {(e["role"], e["model"], e["v"]) for e in events} == {("critic", "ScriptedModel", 1)}
     assert all(e["summary"] for e in events)
     started, finished = events[1], events[2]
-    assert started["summary"] == "Bắt đầu: Đếm số dòng của a."
+    assert started["summary"] == "Started: Đếm số dòng của a."
     assert (started["arguments"], finished["status"]) == ({"group": "a"}, "ran")
     assert finished["refs"] == [{"kind": "dataset", "id": "d1", "version": 2}]
     (used,) = [e for e in events if e["type"] == "usage"]
@@ -275,8 +275,8 @@ async def test_guided_asks_for_a_prediction_before_an_approval_and_records_it():
     rt = make(model, [change_tool("format", ran)], record=record, mode=Mode.GUIDED)
     await collect(rt.stream("tidy the formats"))
     (asked,) = record.of_type("approval.requested")
-    assert asked["question"] == "Bạn đoán điều gì sẽ xảy ra?"
-    assert asked["summary"].endswith("Bạn đoán điều gì sẽ xảy ra?")
+    assert asked["question"] == "What do you expect to happen?"
+    assert asked["summary"].endswith("What do you expect to happen?")
 
     with pytest.raises(PredictionRequired):
         await collect(rt.resume_stream(rt.outcome.state, approve=["c1"]))

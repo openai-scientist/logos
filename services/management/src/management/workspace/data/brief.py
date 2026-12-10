@@ -84,6 +84,6 @@ async def brief(app_state, workspace_id: UUID, actor: Actor) -> dict[str, Any]:
 
 
 def brief_text(given: dict[str, Any]) -> str:
-    return "Đầu vào gốc của Workspace (từ Study Record):\n" + json.dumps(
+    return "The Workspace's original inputs (from the Study Record):\n" + json.dumps(
         given, ensure_ascii=False, sort_keys=True
     )

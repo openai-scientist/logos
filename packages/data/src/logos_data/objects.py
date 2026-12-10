@@ -295,7 +295,7 @@ class DocumentExtract(Stored):
 class ColumnMeaning(Stored):
     """What a column means: meaning, unit, role, and the quote of a document that says so. A quote
     found in the document (``sourced``) is checked by code; one not found leaves the column
-    "chưa có nguồn". ``confirmed_by``: the person who confirmed the role (a later version)."""
+    "no source". ``confirmed_by``: the person who confirmed the role (a later version)."""
 
     column: str
     meaning: str

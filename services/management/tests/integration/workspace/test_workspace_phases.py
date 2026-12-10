@@ -165,4 +165,4 @@ async def test_meanings_of_several_columns_in_one_call_each_checked_alone(harnes
     assert sent["refused"] == {"n": 2}
     assert [why.split(":")[0] for why in sent["why_refused"]] == ["no_such_column", "y"]
     labels = {c["column"]: c["label"] for c in book["columns"]}
-    assert labels == {"age": "có nguồn", "pdays": "chưa có nguồn"}
+    assert labels == {"age": "sourced", "pdays": "no source"}

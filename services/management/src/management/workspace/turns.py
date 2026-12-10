@@ -338,11 +338,11 @@ def claim_of(context: WorkspaceContext) -> Callable[[], Any]:
             # lowering with a scope (some columns) lowers only what rests on them
             if any(not (p or {}).get("scope") for p in lowered):
                 return "exploratory"
-            if await objects.labelled(db, context.workspace_id, objects.EXTERNAL):
+            if await objects.labelled(db, context.workspace_id, *objects.EXTERNAL_LABELS):
                 return "exploratory"
             for item in await objects.active_inputs(db, context.workspace_id):
                 row = await objects.creation(db, context.study_id, item.object_id, item.version)
-                if row is not None and objects.EXTERNAL in row.labels:
+                if row is not None and set(objects.EXTERNAL_LABELS) & set(row.labels):
                     return "exploratory"
         return "confirmatory"
 
@@ -354,7 +354,7 @@ def read_input_tool(context: WorkspaceContext) -> ToolSpec:
         reads_outcome=False,
         changes_data=False,
         decision=False,
-        title="Đọc đối tượng {object_id}",
+        title="Read object {object_id}",
     )
     async def read_input(object_id: str) -> Result:
         """Read an object of this Workspace, or the pinned version of one of its inputs."""

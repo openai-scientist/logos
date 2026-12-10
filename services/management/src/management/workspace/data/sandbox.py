@@ -11,7 +11,7 @@ held, the image, how it ended and its output after ``CellDisclosure`` (a cell of
 run while ``exploration.csv`` is in the sandbox reads the outcome: it is one more ``Look``, through
 the same gate, based on the run, so the record counts every read, not only the load. Without
 Docker or the image, the shell is a tool that answers ``sandbox_unavailable``, records the run so,
-and puts "không điều tra được bằng code" on the quality card; code never runs outside the
+and puts "cannot be investigated with code" on the quality card; code never runs outside the
 sandbox.
 
 The sandbox starts only once the outcome of the data version is declared, or declared to be none:
@@ -73,7 +73,7 @@ FEATURES = "features.parquet"
 EXPLORATION = "exploration.csv"
 UNAVAILABLE = "sandbox_unavailable"
 NO_CODE = "no_code_investigation"
-NO_CODE_TEXT = "không điều tra được bằng code"
+NO_CODE_TEXT = "cannot be investigated with code"
 UNDECLARED = (
     "the outcome is not declared: code would read it. Ask the researcher, then declare it "
     "(data_confirm_role with role outcome) or declare there is none (data_declare_no_outcome)"
@@ -382,7 +382,7 @@ class DataSandbox:
             reads_outcome=False,
             changes_data=False,
             decision=False,
-            title="Chạy code (chưa khai báo outcome)",
+            title="Run code (no outcome declared yet)",
             name="exec_command",
         )
         async def exec_command(cmd: str) -> Result:
@@ -397,7 +397,7 @@ class DataSandbox:
             changes_data=False,
             decision=False,
             words=["loaded"],
-            title="Nạp outcome vào sandbox",
+            title="Load the outcome into the sandbox",
         )
         async def data_load_outcome() -> Result:
             """Add exploration.csv (the rows with their outcome) to the sandbox: after the seal
@@ -426,7 +426,7 @@ class DataSandbox:
             changes_data=False,
             decision=False,
             words=["status", UNAVAILABLE, "reason", NO_CODE_TEXT],
-            title="Chạy code (không có sandbox)",
+            title="Run code (no sandbox)",
             name="exec_command",
         )
         async def exec_command(cmd: str) -> Result:

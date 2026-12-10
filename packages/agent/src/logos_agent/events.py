@@ -20,11 +20,11 @@ AgentEvent = dict[str, Any]
 class Role(StrEnum):
     """Who the agent is in this session (D12); the critic runs on another model (D10)."""
 
-    GUIDE = "guide"  # dẫn đường
-    DEMO = "demo"  # làm mẫu
-    TUTOR = "tutor"  # gia sư
-    ASSISTANT = "assistant"  # trợ lý
-    CRITIC = "critic"  # phản biện
+    GUIDE = "guide"
+    DEMO = "demo"
+    TUTOR = "tutor"
+    ASSISTANT = "assistant"
+    CRITIC = "critic"
 
 
 class Change(StrEnum):
@@ -58,59 +58,59 @@ USER_MESSAGE_DELIVERED = "user.message.delivered"
 WHY = "why"
 WHY_DESCRIPTION = "One short sentence, in English: why you make this call now."
 
-PREDICTION_QUESTION = "Bạn đoán điều gì sẽ xảy ra?"
+PREDICTION_QUESTION = "What do you expect to happen?"
 
-MODE_NAMES = {"guided": "Hướng dẫn", "together": "Cùng làm", "auto": "Tự động"}
+MODE_NAMES = {"guided": "guided", "together": "together", "auto": "auto"}
 FINISHED = {
-    "done": "Lượt đã xong.",
-    "waiting_approval": "Lượt dừng lại để chờ bạn duyệt.",
-    "failed": "Lượt bị lỗi và đã dừng.",
-    "cancelled": "Lượt đã bị hủy; không còn việc nào chạy tiếp.",
+    "done": "The turn is done.",
+    "waiting_approval": "The turn stopped to wait for your approval.",
+    "failed": "The turn failed and stopped.",
+    "cancelled": "The turn was cancelled; nothing of it runs on.",
     "incomplete": "The turn reached the safety net of model calls; send 'continue' to go on.",
     "paused": "The turn is paused: its budget is spent; raise it or send 'continue'.",
     "interrupted": "The turn was interrupted before it ended; send 'continue' to go on.",
 }
-LOOK_TEXT = "Đã niêm phong; lần agent xem outcome này được ghi vào sổ nhìn."
+LOOK_TEXT = "Sealed; this look of the agent at the outcome is written in the look log."
 WITHHELD_TEXT = (
-    "Kết quả có dòng dữ liệu thô nên không được gửi cho agent: dữ liệu dòng không rời sandbox."
+    "The result holds raw rows, so it was not sent to the agent: rows do not leave the sandbox."
 )
-DELTA_TEXT = "Agent đang viết câu trả lời."
-CLAIM_NAMES = {"exploratory": "khám phá", "confirmatory": "xác nhận"}
-NOT_INDEPENDENT = "chưa phản biện độc lập"
+DELTA_TEXT = "The agent is writing its answer."
+CLAIM_NAMES = {"exploratory": "exploratory", "confirmatory": "confirmatory"}
+NOT_INDEPENDENT = "not independently critiqued"
 CRITIC_MISSING = {
-    "missing": "chưa cấu hình model phản biện",
-    "same_model": "model phản biện trùng model trợ lý",
+    "missing": "no critic model is set",
+    "same_model": "the critic model is the assistant's model",
 }
-CRITIC_TEXT = "Agent phản biện (model khác) đã trả lời."
-DELIVERED_TEXT = "Agent đã nhận tin nhắn bạn gửi trong lúc chạy."
+CRITIC_TEXT = "The critic agent (another model) answered."
+DELIVERED_TEXT = "The agent received the message you sent while it ran."
 RESPONSE_NAMES = {
-    "choose": "chọn",
-    "answer": "trả lời",
-    "clarify": "hỏi lại",
-    "delegate": "giao cho hệ thống",
-    "defer": "để sau",
+    "choose": "chose",
+    "answer": "answered",
+    "clarify": "asked back",
+    "delegate": "handed it to the system",
+    "defer": "put it off",
 }
 
 
 def response_text(response: str, text: str | None) -> str:
     name = RESPONSE_NAMES.get(response, response)
-    return f"Bạn đã {name}: {text}." if text else f"Bạn đã {name}."
+    return f"You {name}: {text}." if text else f"You {name}."
 
 
 def provider_text(provider: dict[str, Any]) -> str:
-    code = provider.get("status_code") or "không kết nối"
+    code = provider.get("status_code") or "no connection"
     return (
-        f"Nhà cung cấp model không phản hồi ({code}, {provider.get('attempts') or '?'} lần thử); "
-        "lượt dừng lại, gửi 'tiếp tục' để làm tiếp."
+        f"The model provider did not answer ({code}, {provider.get('attempts') or '?'} "
+        "attempts); the turn stopped, send 'continue' to go on."
     )
 
 
 def plan_text(done: int, total: int) -> str:
-    return f"Kế hoạch: xong {done}/{total} bước."
+    return f"Plan: {done} of {total} steps done."
 
 
 def critic_unavailable_text(reason: str) -> str:
-    return f"Không chạy phản biện: {CRITIC_MISSING[reason]}; giới hạn: {NOT_INDEPENDENT}."
+    return f"No critic ran: {CRITIC_MISSING[reason]}; limitation: {NOT_INDEPENDENT}."
 
 
 def with_why(schema: dict[str, Any]) -> dict[str, Any]:
@@ -136,9 +136,9 @@ class _Blank(dict):
 
 
 def title_of(template: str | None, name: str, arguments: Any) -> str:
-    """The tool's title with the call's arguments filled in, e.g. "Chạy bộ kiểm tra trên d1"."""
+    """The tool's title with the call's arguments filled in, e.g. "Run the checks on d1"."""
     if not template:
-        return f"công cụ {name}"
+        return f"tool {name}"
     values = _Blank(arguments) if isinstance(arguments, dict) else _Blank()
     try:
         return template.format_map(values)
@@ -148,22 +148,22 @@ def title_of(template: str | None, name: str, arguments: Any) -> str:
 
 def tool_finished_text(title: str, status: str, duration_ms: int, discarded: bool) -> str:
     text = {
-        "ran": f"Xong: {title} ({duration_ms} ms).",
-        "refused": f"Bị từ chối: {title}.",
-        "withheld": f"Đã chạy {title} nhưng giữ lại kết quả.",
-        "failed": f"Lỗi khi chạy {title}.",
+        "ran": f"Done: {title} ({duration_ms} ms).",
+        "refused": f"Refused: {title}.",
+        "withheld": f"Ran {title} but held its result back.",
+        "failed": f"Failed: {title}.",
     }[status]
     if discarded:
-        text += " Kết quả bị bỏ vì lượt đã hủy."
+        text += " The result was dropped: the turn was cancelled."
     return text
 
 
 def usage_text(calls: int, input_tokens: int, output_tokens: int) -> str:
-    return f"{calls} lần gọi model: {input_tokens} token vào, {output_tokens} token ra."
+    return f"{calls} model calls: {input_tokens} tokens in, {output_tokens} tokens out."
 
 
 def fast_approval_text(seconds: float) -> str:
     return (
-        f"Bạn duyệt sau {seconds:.1f} giây. Hãy đọc phần xem trước tác động "
-        "trước khi duyệt một thay đổi."
+        f"You approved after {seconds:.1f} seconds. Read the preview of the effect "
+        "before you approve a change."
     )

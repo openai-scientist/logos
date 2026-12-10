@@ -23,7 +23,7 @@ gives, for each step, the rows it dropped, the cells it changed and the columns 
 added, and the label gives the totals.
 
 The coverage card is no condition: every kind of error it does not check is a limitation. The
-label says "Sạch vN theo bộ kiểm tra X, còn K giới hạn", K being the unknown findings that touch
+label says "Clean vN by checks X, K limitations left", K being the unknown findings that touch
 the question (``coverage.columns_in_use``; the others are on the card under ``see_also``) plus the
 kinds of error not checked; or which conditions do not hold. Findings that relate a column to the
 outcome are hypotheses for phase 6, not problems of the data, and are no limitation."""
@@ -56,15 +56,15 @@ from logos_dataset.steps import (
 
 CODE_LIMITATION = "code_step_rebuild_only"
 CODE_LIMITATION_TEXT = (
-    "Bước do agent viết code chỉ dựng lại được: chạy lại trong sandbox ra cùng digest, "
-    "không có bảo đảm nào khác như bước trong danh mục"
+    "A step the agent wrote as code is only rebuildable: run again in the sandbox it gives the "
+    "same digest, with none of the other guarantees of a catalogue step"
 )
 
 NAMES = {
-    "findings": "mọi phát hiện đã có xử lý",
-    "steps": "không bước nào học từ dữ liệu hay chạm quan hệ với outcome",
-    "rebuild": "dựng lại được từ gốc và công thức",
-    "rerun": "chạy lại bộ kiểm tra không ra phát hiện mới chưa xử lý",
+    "findings": "every finding has a treatment",
+    "steps": "no step learns from the data or touches the relation with the outcome",
+    "rebuild": "rebuilt from the source and the recipe",
+    "rerun": "running the checks again finds nothing new left untreated",
 }
 
 
@@ -273,7 +273,7 @@ def verify(cleaning: Cleaning, version: CleanVersion) -> Verification:
             "check": f.check,
             "finding": f.kind,
             "columns": f.columns,
-            **({"note": "chưa kiểm lại"} if f.id in treated["not_rechecked"] else {}),
+            **({"note": "not checked again"} if f.id in treated["not_rechecked"] else {}),
         }
         for f in [*unknown, *unseen]
     ] + [{"kind": "coverage", "error": e["kind"], "name": e["name"]} for e in gaps]
@@ -290,13 +290,13 @@ def verify(cleaning: Cleaning, version: CleanVersion) -> Verification:
     failing = [c["name"] for c in conditions if not c["holds"]]
     changed = _changed_text(next(c for c in conditions if c["name"] == "steps")["changes"])
     if failing:
-        label = f"Chưa sạch v{version.number}: chưa đạt " + "; ".join(
+        label = f"Not clean v{version.number}: not met " + "; ".join(
             f"{name} ({NAMES[name]})" for name in failing
         )
     else:
         label = (
-            f"Sạch v{version.number} theo bộ kiểm tra {version.suite_version}, "
-            f"còn {len(limitations)} giới hạn"
+            f"Clean v{version.number} by checks {version.suite_version}, "
+            f"{len(limitations)} limitations left"
         )
     label += f"; {changed}"
     result = Verification(

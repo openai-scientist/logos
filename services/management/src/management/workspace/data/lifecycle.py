@@ -94,11 +94,11 @@ WITHDRAWN = "input.withdrawn"
 #: ``describe``: a description of one population, maybe weighted; it needs no outcome.
 PURPOSES = ("explore", "predict_or_test", "describe", "prepare_for_others")
 OPENABLE = ("intake", "published")
-CLAIMS = {"exploratory": "khám phá", "confirmatory": "khẳng định"}
+CLAIMS = {"exploratory": "exploratory", "confirmatory": "confirmatory"}
 SEAL_ADVICE = (
-    "Dự đoán hoặc kiểm định cần một phần dữ liệu giữ riêng, quyết định trước mọi lần nhìn "
-    "quan hệ với outcome: nếu không, mọi kết quả chỉ là khám phá, vì chính dữ liệu đã gợi ý "
-    "điều đang được kiểm. Niêm phong trước khi chạy các kiểm tra đọc outcome."
+    "A prediction or a test needs a held-out part of the data, set aside before any look at "
+    "the relation with the outcome: otherwise every result is only exploratory, since the "
+    "data itself suggested what is tested. Seal before running checks that read the outcome."
 )
 
 
@@ -293,7 +293,7 @@ def warnings_for(version: DatasetVersion, replaced_by: DatasetVersion | None) ->
         return [
             {
                 "code": "withdrawn",
-                "message": "Phiên bản này đã bị thu hồi.",
+                "message": "This version was withdrawn.",
                 "reason": version.status_reason,
             }
         ]
@@ -301,7 +301,7 @@ def warnings_for(version: DatasetVersion, replaced_by: DatasetVersion | None) ->
         return [
             {
                 "code": "superseded",
-                "message": "Phiên bản này đã có bản thay thế.",
+                "message": "This version has a replacement.",
                 "reason": version.status_reason,
                 "replaced_by": None if replaced_by is None else str(replaced_by.id),
             }
@@ -410,15 +410,15 @@ class Assessment:
 
     def label(self, dataset: Dataset, number: int, parent: DatasetVersion, steps: int) -> str:
         head = (
-            f"{dataset.name} · v{number} (đã công bố) · cha: {parent.kind} "
-            f"v{parent.version_number} · {steps} bước · theo bộ kiểm tra {SUITE_VERSION} · "
-            f"mức khẳng định: {CLAIMS[self.claim_level]}"
+            f"{dataset.name} · v{number} (published) · parent: {parent.kind} "
+            f"v{parent.version_number} · {steps} steps · checks {SUITE_VERSION} · "
+            f"claim: {CLAIMS[self.claim_level]}"
         )
         if not self.limitations:
-            return head + " · không có giới hạn"
+            return head + " · no limitations"
         return (
             head
-            + f" · {len(self.limitations)} giới hạn: "
+            + f" · {len(self.limitations)} limitations: "
             + "; ".join(item["text"] for item in self.limitations)
         )
 
@@ -430,7 +430,7 @@ def _integrity_of_steps(steps: list[dict[str, Any]], seal: Sealing) -> list[dict
         errors.append(
             {
                 "code": "unapproved_steps",
-                "message": f"{len(waiting)} bước chưa được duyệt: duyệt hoặc bỏ chúng.",
+                "message": f"{len(waiting)} steps are not approved: approve or drop them.",
                 "steps": waiting,
             }
         )
@@ -441,8 +441,8 @@ def _integrity_of_steps(steps: list[dict[str, Any]], seal: Sealing) -> list[dict
             {
                 "code": "learns_from_holdout",
                 "message": (
-                    f"{len(learning)} bước học từ mọi dòng, kể cả phần giữ riêng đã niêm phong: "
-                    "bỏ bước đó hoặc dùng tham số cố định."
+                    f"{len(learning)} steps learn from every row, the sealed held-out part "
+                    "included: drop them or use fixed parameters."
                 ),
                 "steps": learning,
             }
@@ -481,7 +481,7 @@ def _limitations(
         found.append(
             {
                 "code": "unknown_findings",
-                "text": f"{len(unknown)} Finding chưa biết",
+                "text": f"{len(unknown)} unknown findings",
                 "findings": [f.id for f in unknown],
             }
         )
@@ -501,7 +501,7 @@ def _limitations(
         found.append(
             {
                 "code": "codes_among_values",
-                "text": f"{len(coded)} mã còn lẫn trong giá trị của {', '.join(columns)}",
+                "text": f"{len(coded)} codes still among the values of {', '.join(columns)}",
                 "findings": [f.id for f in coded],
                 "columns": columns,
             }
@@ -515,29 +515,30 @@ def _limitations(
         found.append(
             {
                 "code": "unchecked_errors",
-                "text": f"{len(gaps)} loại lỗi chưa kiểm ({', '.join(e['name'] for e in gaps)})",
+                "text": f"{len(gaps)} kinds of error not checked "
+                f"({', '.join(e['name'] for e in gaps)})",
                 "kinds": [e["kind"] for e in gaps],
             }
         )
     for learns, code, words in (
-        ("data", "learns_from_data", "học từ dữ liệu"),
-        ("outcome", "learns_from_outcome", "học từ outcome"),
+        ("data", "learns_from_data", "learn from the data"),
+        ("outcome", "learns_from_outcome", "learn from the outcome"),
     ):
         learning = [s for s in steps if s.get("learns") == learns]
         if learning:
             described = ", ".join(
-                f"{s['kind']}({', '.join(s['columns'])}) trên phần {s['learned_from']}"
+                f"{s['kind']}({', '.join(s['columns'])}) on the {s['learned_from']} part"
                 for s in learning
             )
             found.append(
                 {
                     "code": code,
-                    "text": f"{len(learning)} bước {words}: {described}",
+                    "text": f"{len(learning)} steps {words}: {described}",
                     "steps": [s["id"] for s in learning],
                 }
             )
     if not seal.held_out:
-        found.append({"code": "no_holdout", "text": "không có phần giữ riêng"})
+        found.append({"code": "no_holdout", "text": "no held-out part"})
     elif seal.late:
         seen = max(look.rows_read for look in seal.looks_before_seal)
         columns = sorted({c for look in seal.looks_before_seal for c in look.columns})
@@ -545,8 +546,8 @@ def _limitations(
             {
                 "code": "late_seal",
                 "text": (
-                    f"niêm phong muộn: {len(seal.looks_before_seal)} lần nhìn outcome trước khi "
-                    f"niêm phong đã thấy {seen} dòng, phần đó không còn được tính là giữ riêng"
+                    f"late seal: {len(seal.looks_before_seal)} looks at the outcome before the "
+                    f"seal saw {seen} rows, which no longer count as held out"
                 ),
                 "looks_before_seal": len(seal.looks_before_seal),
                 "rows_seen": seen,
@@ -559,8 +560,8 @@ def _limitations(
             {
                 "code": "uncalibrated_exploration",
                 "text": (
-                    f"khám phá chưa hiệu chỉnh: {len(seal.looks)} lần nhìn outcome, "
-                    f"{comparisons} phép so sánh chưa hiệu chỉnh đa so sánh"
+                    f"exploratory, not corrected: {len(seal.looks)} looks at the outcome, "
+                    f"{comparisons} comparisons not corrected for multiple comparisons"
                 ),
                 "looks": len(seal.looks),
                 "comparisons": comparisons,
@@ -570,11 +571,11 @@ def _limitations(
         found.append(
             {
                 "code": "parent_withdrawn",
-                "text": f"cha đã bị thu hồi ({parent.status_reason})",
+                "text": f"the parent was withdrawn ({parent.status_reason})",
             }
         )
     elif parent.status == "superseded":
-        found.append({"code": "parent_superseded", "text": "cha đã có bản thay thế"})
+        found.append({"code": "parent_superseded", "text": "the parent has a replacement"})
     return found
 
 
@@ -616,7 +617,7 @@ async def assess(
         errors.append(
             {
                 "code": "outcome_read_without_look",
-                "message": ("Có lần đọc outcome không ghi Look: " + ", ".join(missing) + "."),
+                "message": ("Outcome reads with no Look recorded: " + ", ".join(missing) + "."),
                 "checks": missing,
             }
         )
@@ -655,8 +656,8 @@ async def assess(
                         {
                             "code": "rebuild_mismatch",
                             "message": (
-                                "Dựng lại từ cha cộng công thức trong tiến trình mới không ra "
-                                "output_sha256 đã ghi."
+                                "Rebuilding from the parent plus the recipe in a new process does "
+                                "not give the recorded output_sha256."
                             ),
                             "recorded_sha256": revision.output_sha256,
                             "rebuilt_sha256": again["output_sha256"],
@@ -889,7 +890,7 @@ async def publish(
             if await line_root(db, old) != root:
                 continue
             old.status = "superseded"
-            old.status_reason = f"Thay bằng v{number} ({version.id})"
+            old.status_reason = f"Replaced by v{number} ({version.id})"
             record_audit(
                 db,
                 actor_user_id=user_id,
@@ -905,8 +906,8 @@ async def publish(
                 old,
                 STALE,
                 (
-                    f"Đầu vào đã cũ: {dataset.name} có bản công bố v{number}, Workspace này vẫn "
-                    f"dùng v{old.version_number}. Không có gì tự chạy lại."
+                    f"Input is stale: {dataset.name} has published v{number}, this Workspace still "
+                    f"uses v{old.version_number}. Nothing reruns by itself."
                 ),
                 user_id,
                 by=str(version.id),
@@ -916,7 +917,7 @@ async def publish(
             workspace.id,
             kind=PUBLISHED,
             payload={
-                "summary": f"Công bố {dataset.name} v{number} từ revision {revision.number}.",
+                "summary": f"Published {dataset.name} v{number} from revision {revision.number}.",
                 "dataset_version_id": str(version.id),
                 "revision": revision.number,
                 "label": version.quality_label["text"],
@@ -935,8 +936,8 @@ async def publish(
                       "version_number": number, "quality_label": version.quality_label,
                       "research_contract": contract},
                 actor_kind="user", actor_user_id=user_id,
-                summary=f"Bàn giao {dataset.name} v{number}: hợp đồng nghiên cứu để Workspace khác "
-                "ghim khi được duyệt.",
+                summary=f"Handed off {dataset.name} v{number}: a research contract other "
+                "Workspaces pin once approved.",
             )  # fmt: skip
         await db.flush()
     except BaseException:
@@ -972,8 +973,7 @@ async def withdraw(
         db,
         version,
         WITHDRAWN,
-        f"Cảnh báo: {dataset.name} {version.kind} v{version.version_number} "
-        f"đã bị thu hồi: {reason}",
+        f"Warning: {dataset.name} {version.kind} v{version.version_number} was withdrawn: {reason}",
         user_id,
         reason=reason,
     )

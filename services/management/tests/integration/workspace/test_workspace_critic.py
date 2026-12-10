@@ -299,9 +299,9 @@ async def test_each_difference_is_judged_by_the_replayed_evidence_of_both_sides(
         assert opened["status"] == "open"
         unrep = judged["Thu nhập trung bình là 1.5."]
         assert unrep["status"] == "unreproduced" and unrep["unreproduced"] == ["critic"]
-        assert unrep["reason"] == "bằng chứng của bên phản biện không tái lập được"
+        assert unrep["reason"] == "the critic's evidence did not reproduce"
         bare = judged["Trợ lý sai ở pdays."]
-        assert bare["status"] == "rejected" and "thiếu bằng chứng của trợ lý" in bare["reason"]
+        assert bare["status"] == "rejected" and "no evidence from the assistant" in bare["reason"]
         # a number no evidence gives is flagged, not a reason to reject
         flagged = judged["Có 12345 dòng lệch ở pdays."]
         assert flagged["status"] != "rejected" and flagged["unsourced_numbers"] == ["12345"]
@@ -313,7 +313,7 @@ async def test_each_difference_is_judged_by_the_replayed_evidence_of_both_sides(
         # default and nothing it said was applied
         assert len(progress["critique_limitations"]) == 4
         assert "Mã 999 của pdays cần xử lý khác." in progress["critique_limitations"][0]
-        assert "số không có trong bằng chứng: 12345" in progress["critique_limitations"][1]
+        assert "numbers not in the evidence: 12345" in progress["critique_limitations"][1]
 
         index = found["critique"]["disagreements"].index(opened)
         decided = await client.post(

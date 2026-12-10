@@ -345,7 +345,7 @@ def test_an_unknown_finding_limits_the_label_only_where_it_touches_the_question(
     narrowed = verify(cleaning, cleaning.head())
     assert unused.id not in listed(narrowed.limitations)
     assert outcome.id in listed(narrowed.limitations)
-    assert f"còn {len(narrowed.limitations)} giới hạn" in narrowed.label
+    assert f"{len(narrowed.limitations)} limitations left" in narrowed.label
     assert len(narrowed.limitations) < len(whole.limitations)
     card = next(c for c in record.items(Coverage) if c.id in narrowed.based_on)
     assert unused.id in {e["id"] for e in card.see_also}
@@ -355,4 +355,4 @@ def test_an_unknown_finding_limits_the_label_only_where_it_touches_the_question(
     handoff.purpose_view(cleaning, columns=["duration"], **{**view, "name": "calls"})
     handed = handoff.handoff(cleaning)["verification"]
     assert unused.id in listed(handed["limitations"])
-    assert f"còn {len(handed['limitations'])} giới hạn" in handed["label"]
+    assert f"{len(handed['limitations'])} limitations left" in handed["label"]

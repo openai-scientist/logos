@@ -272,7 +272,7 @@ async def test_a_declined_or_rejected_or_withdrawn_link_starts_nothing(harness: 
                      if x["id"] == first["id"]]  # fmt: skip
         assert listed["decision"]["self_approved"] is True
         said = [r.payload.get("summary", "") for r in await records(harness, ws["id"])]
-        assert any("tự duyệt" in t for t in said)
+        assert any("approved their own request" in t for t in said)
         declined = await _post(client, f"{projects}/links/{first['id']}/response",
                                {"accept": False, "note": "chưa cần"}, s.headers)  # fmt: skip
         assert declined.json()["data"]["status"] == "declined"

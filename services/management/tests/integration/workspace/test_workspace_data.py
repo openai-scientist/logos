@@ -28,7 +28,7 @@ from tests.integration.workspace.helpers import (
     workspace,
 )
 
-LABEL = re.compile(r"^Sạch v(\d+) theo bộ kiểm tra ([\d.]+), còn (\d+) giới hạn")
+LABEL = re.compile(r"^Clean v(\d+) by checks ([\d.]+), (\d+) limitations left")
 
 
 def table(n: int = 400, seed: int = 3) -> bytes:

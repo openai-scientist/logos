@@ -140,7 +140,7 @@ async def test_a_code_step_runs_in_the_sandbox_shows_its_effect_and_is_only_rebu
         steps = (await client.get(f"{base}/steps")).json()["data"]
     rebuild = next(c for c in verified["conditions"] if c["name"] == "rebuild")
     assert rebuild["holds"] and rebuild["rebuilt_in"] == "sandbox"
-    assert any("chỉ dựng lại được" in (x.get("text") or "") for x in verified["limitations"])
+    assert any("only rebuildable" in (x.get("text") or "") for x in verified["limitations"])
     dropped = next(x for x in steps if x["kind"] == "code" and x["state"] == "proposed")
     assert dropped["step_class"] == "rows"
     assert RAW_VALUE not in _text(await records(harness, ws["id"]))

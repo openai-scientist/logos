@@ -278,7 +278,7 @@ async def create_workspace(
             writes,
             row.id,
             kind="workspace.created",
-            payload={"summary": f"Tạo Workspace {body.name} ({body.kind})."},
+            payload={"summary": f"Created Workspace {body.name} ({body.kind})."},
             actor_kind="user",
             actor_user_id=principal.user.id,
         )
@@ -534,7 +534,7 @@ async def decide_approvals(
             raise APIError(
                 422,
                 "PREDICTION_REQUIRED",
-                "Bạn đoán điều gì sẽ xảy ra? State a prediction before approving: "
+                "What do you expect to happen? State a prediction before approving: "
                 + ", ".join(missing),
             )
     decisions = {
@@ -589,7 +589,7 @@ async def change_mode(
             workspace.id,
             kind="session.mode_changed",
             payload={
-                "summary": f"Đổi chế độ: {before} → {body.mode}.",
+                "summary": f"Mode changed: {before} → {body.mode}.",
                 "session_id": str(session_id),
                 "from": before,
                 "to": str(body.mode),
@@ -632,7 +632,7 @@ async def send_message(
             workspace.id,
             kind="user.message.queued",
             payload={
-                "summary": "Tin nhắn của bạn chờ tới lần gọi model kế tiếp.",
+                "summary": "Your message waits for the next model call.",
                 "session_id": str(session.id),
                 "turn_id": session.turn_id,
                 "text": body.text,

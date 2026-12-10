@@ -75,10 +75,10 @@ PACKAGES = (
 #: The most records one read of a Run's timeline returns; the reader asks again after the last.
 PAGE = 200
 ENDED_TEXT = {
-    "completed": "hoàn thành",
-    "failed": "lỗi",
-    "stopped": "dừng",
-    "abandoned": "bỏ dở",
+    "completed": "completed",
+    "failed": "failed",
+    "stopped": "stopped",
+    "abandoned": "abandoned",
 }
 
 
@@ -397,7 +397,7 @@ async def start_run(
         db,
         workspace.id,
         kind=STARTED,
-        payload={"summary": f"Bắt đầu Run #{number:03d}: {title}.", "data": data},
+        payload={"summary": f"Started Run #{number:03d}: {title}.", "data": data},
         actor_kind="user",
         actor_user_id=actor_user_id,
         object_id=run_id,

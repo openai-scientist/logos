@@ -279,6 +279,23 @@ async def test_an_unpinned_external_source_still_lowers_the_claim(harness: Harne
     assert done.payload["claim"] == "exploratory"
 
 
+async def test_an_external_label_written_before_the_core_spoke_english_still_counts(
+    harness: Harness,
+):
+    async with harness.client() as client:
+        s = await study(harness, client)
+        ws = await workspace(client, s)
+    async with study_writes(harness.app.state) as db:
+        row = await db.get(Workspace, UUID(ws["id"]))
+        await objects.create_object(
+            db, row, object_kind="finding", data={"n": 1}, status="committed",
+            actor_kind="agent", actor_user_id=None, labels=["nguồn ngoài, chưa kiểm"],
+        )  # fmt: skip
+    async with study_reads(harness.app.state) as db:
+        assert await objects.labelled(db, UUID(ws["id"]), *objects.EXTERNAL_LABELS)
+        assert not await objects.labelled(db, UUID(ws["id"]), "another label")
+
+
 async def test_an_object_is_marked_stale_once_for_an_input_replaced_twice(harness: Harness):
     async with harness.client() as client:
         s = await study(harness, client)
