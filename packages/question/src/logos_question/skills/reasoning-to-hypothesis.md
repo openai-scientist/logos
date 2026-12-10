@@ -52,7 +52,10 @@ choose to work: then GPA before the job already differs). Sketch a causal diagra
 each arrow with a source or "no source yet"; a causal claim needs a person with the expertise to
 review it (the `rivals` decision). Record them with `question_name_threats` and draw the graph
 with `question_draw_dag` (a source is a kept card id, or null; no cycle), then ask the
-researcher at the `rivals` stop.
+researcher at the `rivals` stop, with the latest question ID as `subject`. Ask only after the
+threats and, for an effect question, the graph are written. `approve` is the positive response;
+an answer asking for changes leaves review open. If either changes while the researcher is
+answering, ask again about the new version.
 
 Every threat and rival names where it comes from in `sources_json`: the column that may confound
 (`column:<name>`), the finding of the data stage that shows it (`pattern:<id>`) or the study that

@@ -31,6 +31,70 @@ ASK = {
 }
 
 
+async def test_pending_purpose_review_does_not_approve_a_revised_purpose(harness: Harness):
+    question = {
+        **ASK,
+        "stop": "purpose_fit",
+        "subject": "placeholder",
+        "question": "Does this question still serve your purpose?",
+        "sources": ["purpose"],
+        "options": [
+            {"label": "aligned", "consequence": "may hand off", "recommended": True},
+            {"label": "not_aligned", "consequence": "revise", "recommended": False},
+        ],
+        "safe_default": "not_aligned",
+    }
+    async with harness.client() as client:
+        s = await study(harness, client)
+        harness.app.state.workspace_toolkits = None
+        ws = await workspace(client, s, kind="question", name="Câu hỏi")
+        base = f"{s.base}/{ws['id']}/question"
+        made = await client.post(
+            f"{base}/questions",
+            json={"text": "How many joined?", "kind": "describe", "family": "describe",
+                  "sources": ["purpose"]}, headers=s.headers,
+        )  # fmt: skip
+        assert made.status_code == 201, made.text
+        chosen = await client.post(
+            f"{base}/questions/{made.json()['data']['id']}/choose",
+            json={"reason": "This is the goal"}, headers=s.headers,
+        )
+        assert chosen.status_code == 201, chosen.text
+        question["subject"] = chosen.json()["data"]["id"]
+        s.model._steps = ScriptedModel([
+            [function_call("ask_researcher", question, call_id="fit")],
+            [assistant_message("done")],
+        ])._steps
+        session = await agent_session(client, s, ws["id"])
+        assert await turn(harness, client, s, ws["id"], session["id"]) is not None
+        before = [
+            QuestionInteraction.model_validate(row.payload["data"])
+            for row in await records(harness, ws["id"])
+            if row.object_kind == "question.questioninteraction"
+        ]
+        assert len(before) == 1 and before[0].reviewed_purpose
+        revised = await client.post(
+            f"{base}/purpose", json={"use": "Choose another service"}, headers=s.headers
+        )
+        assert revised.status_code == 201, revised.text
+        approved = await client.post(
+            f"{s.base}/{ws['id']}/sessions/{session['id']}/approvals",
+            json={"decisions": [{"call_id": "fit", "approve": True,
+                                  "response": "choose", "answer": "aligned"}]},
+            headers=s.headers,
+        )  # fmt: skip
+        assert approved.status_code == 202, approved.text
+        await settle(harness)
+        progress = (await client.get(f"{base}/progress")).json()["data"]
+        handoff_phase = next(p for p in progress["phases"] if p["key"] == "handoff")
+        assert handoff_phase["purpose_fit"] is False
+        assert not [
+            row for row in await records(harness, ws["id"])
+            if row.object_kind == "question.decision"
+            and row.payload["data"].get("stop") == "purpose_fit"
+        ]
+
+
 @pytest.mark.parametrize(
     ("response", "answer", "final"),
     [

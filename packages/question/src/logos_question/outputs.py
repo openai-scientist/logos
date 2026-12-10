@@ -12,7 +12,7 @@ from __future__ import annotations
 from typing import Any
 
 from logos_data.record import StudyRecord
-from logos_question import framing, review, sources
+from logos_question import framing, review, rules, sources
 from logos_question.cards import current as current_cards
 from logos_question.data_view import CARRY, DataView
 from logos_question.objects import (
@@ -23,6 +23,7 @@ from logos_question.objects import (
     Gap,
     Handed,
     Hypothesis,
+    LibraryExclusion,
     Protocol,
     Purpose,
     Question,
@@ -54,6 +55,10 @@ def decision_shown(d: Decision, record: StudyRecord, data: DataView | None) -> d
         "response": d.response,
         "own_reason": d.own_reason,
         "followed_recommendation": d.followed_recommendation,
+        "rejection_reasons": dict(d.rejection_reasons),
+        "reviewed_question": d.reviewed_question,
+        "reviewed_purpose": d.reviewed_purpose,
+        "reviewed_sketch": d.reviewed_sketch,
         "sources_shown": sources.resolve(d.sources, record, data),
     }
 
@@ -66,8 +71,8 @@ def _decisions(record: StudyRecord, data: DataView | None, *stops: str) -> list[
     ]
 
 
-def _selection_reason(record: StudyRecord, question: Question) -> str | None:
-    """The latest explicit selection on this version's ancestry, never another candidate's."""
+def _selection_decision(record: StudyRecord, question: Question) -> Decision | None:
+    """The explicit selection on this version's ancestry, never another candidate's."""
     if not question.main or not question.chosen_by:
         return None
     parents = {q.id: q.based_on for q in record.items(Question)}
@@ -84,9 +89,46 @@ def _selection_reason(record: StudyRecord, question: Question) -> str | None:
         seen.add(question_id)
         selected = decisions.get(question_id)
         if selected is not None:
-            return selected.own_reason or None
+            return selected
         todo.extend(parents.get(question_id, []))
     return None
+
+
+def _selection_reason(record: StudyRecord, question: Question) -> str | None:
+    selected = _selection_decision(record, question)
+    return None if selected is None else selected.own_reason or None
+
+
+def _rejection_reason(
+    record: StudyRecord, candidate: Question, selection: Decision | None
+) -> str | None:
+    """A user's explicit reason only while the candidate still means what they rejected."""
+    if selection is None or candidate.main:
+        return None
+    questions = {q.id: q for q in record.items(Question)}
+    todo, seen = [candidate.id], set()
+    while todo:
+        current = todo.pop(0)
+        if current in seen:
+            continue
+        seen.add(current)
+        if current in selection.rejection_reasons:
+            before = questions.get(current)
+            if before is not None and all(
+                getattr(candidate, field) == getattr(before, field) for field in rules.MEANING
+            ):
+                return selection.rejection_reasons[current]
+        todo.extend(questions[current].based_on if current in questions else [])
+    return None
+
+
+def _review_binding(record: StudyRecord, stop: str, subject: str) -> dict[str, str | None] | None:
+    from logos_question import phases
+
+    try:
+        return phases.review_bindings(record, stop, subject)
+    except ValueError:
+        return None
 
 
 def _base_output(record: StudyRecord, data: DataView | None, key: str) -> dict[str, Any]:
@@ -110,6 +152,8 @@ def _base_output(record: StudyRecord, data: DataView | None, key: str) -> dict[s
             ),
         }
     if key == "question":
+        main = [q for q in questions if q.main and q.chosen_by]
+        selection = _selection_decision(record, main[0]) if len(main) == 1 else None
         return {
             "questions": [
                 {
@@ -123,12 +167,20 @@ def _base_output(record: StudyRecord, data: DataView | None, key: str) -> dict[s
                     "main": q.main,
                     "chosen_by": q.chosen_by,
                     "selection_reason": _selection_reason(record, q),
+                    "rejection_reason": _rejection_reason(record, q, selection),
                 }
                 for q in questions
-            ]
+            ],
+            "rejection_reasons": {
+                q.id: reason
+                for q in questions
+                if (reason := _rejection_reason(record, q, selection)) is not None
+            },
         }
     if key == "literature":
         found = review.protocol(record)
+        cards = current_cards(record)
+        exclusions = list(record.items(LibraryExclusion))
         return {
             "protocol": None if found is None else found.model_dump(mode="json"),
             "cards": [
@@ -141,9 +193,32 @@ def _base_output(record: StudyRecord, data: DataView | None, key: str) -> dict[s
                     "quote_checked": c.quote_checked,
                     "reason": c.reason,
                 }
-                for c in current_cards(record)
+                for c in cards
             ],
             "prisma": review.prisma(record),
+            "library": {
+                "files": review.library_files(record),
+                "missing": review.library_missing(record),
+                "screened": review.library_screened(record),
+                "guided": review.library_protocol_ready(record),
+                "excluded_unreadable": [x.model_dump(mode="json") for x in exclusions],
+            },
+            "protocol_sources_shown": {} if found is None else {
+                line: sources.resolve(refs, record, data)
+                for line, refs in found.library_sources.items()
+            },
+            "card_provenance": {
+                c.id: {
+                    "origin": "library" if c.file else "external",
+                    "file": c.file,
+                    "paper_id": c.paper_id,
+                    "related_to_library": list(c.related_to_library),
+                    "related_sources_shown": sources.resolve(
+                        [f"card:{ref}" for ref in c.related_to_library], record, data
+                    ),
+                }
+                for c in cards
+            },
         }
     if key == "gaps":
         return {
@@ -177,6 +252,8 @@ def _base_output(record: StudyRecord, data: DataView | None, key: str) -> dict[s
                         }
                         for t in [*q.threats, *q.rivals]
                     ],
+                    "reviewed": phases.review_approved(record, phases.RIVALS, q.id),
+                    "review_binding": _review_binding(record, phases.RIVALS, q.id),
                 }
                 for q in questions
                 if q.threats or q.rivals
@@ -214,7 +291,13 @@ def _base_output(record: StudyRecord, data: DataView | None, key: str) -> dict[s
         }
     if key == "handoff":
         stop = phases.stopped_of(record)
+        main = [q for q in questions if q.main and q.chosen_by]
         return {
+            "purpose_fit": phases.purpose_fit(record),
+            "purpose_fit_binding": (
+                _review_binding(record, phases.PURPOSE_FIT, main[0].id)
+                if len(main) == 1 else None
+            ),
             "main": [{"id": q.id, "text": q.text} for q in questions if q.main and q.chosen_by],
             "stopped": None if stop is None else stop.why,
             "handed": phases.handed_of(record) is not None,

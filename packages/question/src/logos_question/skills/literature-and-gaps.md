@@ -27,6 +27,17 @@ citations of the kept cards that carry a DOI with `question_find_related` (the w
 and the works citing them) and screen what comes back with `question_add_source`. Tell the
 researcher which studies came from their library and which you found.
 
+When the library has PDFs, write a provisional protocol before screening its first file. Screen
+every PDF, including those you set aside. If text cannot be extracted, use
+`question_exclude_unreadable_library_file` with an honest reason. Then revise the protocol: each
+include/exclude line and query must cite the kept library cards it comes from in
+`library_sources_json`, such as `{"students": ["card:<id>"]}`. If none were kept, give an
+explicit `library_fallback` reason instead. Ask the researcher at the `library_protocol` stop,
+with the current protocol ID as subject, the card refs as sources, and an `approve` option. Only
+an explicit choice or answer `approve` opens external search. `question_search_literature` and
+`question_find_related` refuse while a PDF is unscreened or this approval is missing. A PDF
+uploaded later must also be screened before any further outside search.
+
 ## Gaps
 
 A gap is what the literature has not answered. Name its kind and cite the cards it rests on:

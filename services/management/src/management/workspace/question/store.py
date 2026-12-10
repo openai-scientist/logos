@@ -33,6 +33,7 @@ from management.workspace import objects
 from management.workspace.data.store import CORE, Actor, object_id, parse
 from management.workspace.data.store import KIND_PREFIX as DATA_PREFIX
 from management.workspace.models import StageHandoff, StudyRecord, Workspace
+from management.workspace.question import library
 from management.workspace.record import append_record
 
 KIND_PREFIX = "question."
@@ -102,7 +103,11 @@ async def load(db: AsyncSession, workspace: Workspace) -> QuestionRecord:
     handoff = await handoff_of(db, workspace)
     data = await data_workspace(db, workspace)
     lines = await data_lines(db, data, handoff.data_seq if handoff else None)
-    return QuestionRecord(lines, await _lines(db, workspace.id, KIND_PREFIX), data)
+    record = QuestionRecord(lines, await _lines(db, workspace.id, KIND_PREFIX), data)
+    record.library_files = [
+        str(row.id) for row in await library.pdf_files(db, workspace.project_id)
+    ]
+    return record
 
 
 def _summary(item: Stored) -> str:

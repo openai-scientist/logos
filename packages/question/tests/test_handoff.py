@@ -5,7 +5,32 @@ from logos_question.handoff import REQUEST_BACK, HandoffRefused, handoff, schema
 from logos_question.objects import Chain, Decision, Hypothesis, Question
 
 
+def _align(record, question):
+    from logos_question import framing, phases
+    from logos_question.objects import CausalSketch, Edge
+
+    framing.write_purpose(record, use="Choose the next study", by="person:dat")
+    record.append(Decision(
+        stop=phases.PURPOSE_FIT, subject=question.id, choice="aligned", by="person:dat",
+        response="answer", reviewed_question=question.id,
+        reviewed_purpose=framing.purpose(record).id,
+    ))
+    if question.family in phases.THREATENED:
+        sketch = None
+        if question.family == "effect":
+            sketch = record.append(CausalSketch(
+                question=question.id, edges=[Edge(cause="work", effect="GPA")], by="agent:q"
+            ))
+        record.append(Decision(
+            stop=phases.RIVALS, subject=question.id, choice="approve", by="person:dat",
+            response="answer", reviewed_question=question.id,
+            reviewed_sketch=None if sketch is None else sketch.id,
+        ))
+
+
 def _question(text, family="effect", **extra):
+    if family in ("compare", "associate", "predict", "effect"):
+        extra.setdefault("threats", ["selection bias"])
     return Question(
         text=text,
         source="researcher",
@@ -52,6 +77,7 @@ def test_the_main_question_its_hypotheses_and_the_whole_denominator_are_handed()
     record.append(
         Decision(stop=REQUEST_BACK, subject="data", choice="add year of study", by="person:dat")
     )
+    _align(record, main)
     document = handoff(record, data_version="dv-1")
     assert schema_errors(document) == []
     assert document["question"]["id"] == main.id
@@ -66,9 +92,10 @@ def test_the_main_question_its_hypotheses_and_the_whole_denominator_are_handed()
 
 def test_a_describe_question_is_handed_with_no_hypothesis():
     record = MemoryRecord()
-    record.append(
+    main = record.append(
         _question("What share of students work?", "describe", main=True, chosen_by="person:dat")
     )
+    _align(record, main)
     assert handoff(record)["hypotheses"] == []
 
 
@@ -119,5 +146,6 @@ def test_a_stop_is_a_valid_result_handed_with_the_evidence_read():
     assert schema_errors(document) == []
     exits = {e["key"]: e["met"] for e in progress(record, None)[-1]["exit"]}
     assert exits["chosen"] is True and exits["handed"] is False
-    record.append(_question("How many work?", "describe", main=True, chosen_by="person:dat"))
+    main = record.append(_question("How many work?", "describe", main=True, chosen_by="person:dat"))
+    _align(record, main)
     assert handoff(record)["outcome"] == "handed"  # a choice replaces the stop

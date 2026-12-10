@@ -33,7 +33,16 @@ from logos_question.cards import current as current_cards
 from logos_question.data_view import DataView
 from logos_question.feasibility import confirm_on, feasibility, issues_for
 from logos_question.objects import Decision, Gap, Question
-from logos_question.phases import carried, current_hypotheses, latest, stopped_of
+from logos_question.phases import (
+    RIVALS,
+    THREATENED,
+    carried,
+    current_hypotheses,
+    latest,
+    purpose_fit,
+    review_approved,
+    stopped_of,
+)
 from logos_question.power import item as power_item
 from logos_question.power import power
 from logos_question.rules import chain_problems, set_problems
@@ -239,6 +248,15 @@ def handoff(
         weak = [f"{h.id}: {p}" for h in mine for p in chain_problems(h)]
         if problems := set_problems(chosen, hypotheses) + weak:
             raise HandoffRefused("; ".join(problems))
+        if not purpose_fit(record):
+            raise HandoffRefused(
+                "the researcher must confirm that the current main question serves "
+                "the current purpose"
+            )
+        if chosen.family in THREATENED and (
+            not (chosen.threats or chosen.rivals) or not review_approved(record, RIVALS, chosen.id)
+        ):
+            raise HandoffRefused("the researcher must review the current main question's threats")
     considered = [
         Considered(id=q.id, kind="question", text=q.text, kept=q is chosen, family=q.family)
         for q in questions

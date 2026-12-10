@@ -4,6 +4,9 @@ and nothing is written to the data Workspace."""
 
 import json
 
+from agents.testing import ScriptedModel, assistant_message, function_call
+from logos_agent import Role
+
 from tests.helpers.datasets import upload_dataset
 from tests.helpers.harness import Harness
 from tests.integration.workspace.helpers import intake_of, open_data, records, study, workspace
@@ -41,6 +44,21 @@ async def test_a_question_is_proposed_chosen_and_handed_on(harness: Harness):
         )
         assert chosen.status_code == 201, chosen.text
         assert chosen.json()["data"]["main"] is True
+
+        blocked = await client.get(f"{base}/handoff")
+        assert blocked.status_code == 422
+        latest = (await client.get(f"{base}/progress")).json()["data"]
+        binding = next(p for p in latest["phases"] if p["key"] == "handoff")[
+            "output"
+        ]["purpose_fit_binding"]
+        aligned = await client.post(
+            f"{base}/decisions",
+            json={"stop": "purpose_fit", "subject": chosen.json()["data"]["id"],
+                  "choice": "aligned", "response": "answer", "sources": ["purpose"],
+                  "expected_review": binding},
+            headers=s.headers,
+        )  # fmt: skip
+        assert aligned.status_code == 201, aligned.text
 
         handed = await client.get(f"{base}/handoff")
         assert handed.status_code == 200, handed.text
@@ -97,6 +115,71 @@ async def test_a_question_route_refuses_a_data_workspace(harness: Harness):
         data = await workspace(client, s)
         answer = await client.get(f"{s.base}/{data['id']}/question/progress")
         assert answer.status_code == 409, answer.text
+
+
+async def test_selection_records_only_supplied_rejection_reasons_and_fit_stales(harness: Harness):
+    async with harness.client() as client:
+        s = await study(harness, client)
+        ws = await workspace(client, s, kind="question", name="Câu hỏi")
+        base = f"{s.base}/{ws['id']}/question"
+
+        async def propose(text):
+            made = await client.post(
+                f"{base}/questions",
+                json={"text": text, "kind": "describe", "family": "describe",
+                      "sources": ["purpose"]}, headers=s.headers,
+            )  # fmt: skip
+            assert made.status_code == 201, made.text
+            return made.json()["data"]
+
+        a = await propose("How many joined?")
+        b = await propose("How many returned?")
+        invalid = await client.post(
+            f"{base}/questions/{a['id']}/choose",
+            json={"reason": "Useful", "rejection_reasons": {"no-such-question": "Too broad"}},
+            headers=s.headers,
+        )
+        assert invalid.status_code == 422
+        chosen = await client.post(
+            f"{base}/questions/{a['id']}/choose",
+            json={"reason": "Useful", "own_reason": "Answers the budget decision",
+                  "rejection_reasons": {b["id"]: "Wrong population"}},
+            headers=s.headers,
+        )
+        assert chosen.status_code == 201, chosen.text
+        a = chosen.json()["data"]
+        progress = (await client.get(f"{base}/progress")).json()["data"]
+        question_phase = next(p for p in progress["phases"] if p["key"] == "question")
+        shown = {q["text"]: q for q in question_phase["output"]["questions"]}
+        assert shown["How many joined?"]["selection_reason"] == "Answers the budget decision"
+        assert shown["How many returned?"]["rejection_reason"] == "Wrong population"
+        binding = next(p for p in progress["phases"] if p["key"] == "handoff")[
+            "output"
+        ]["purpose_fit_binding"]
+        fit = await client.post(
+            f"{base}/decisions",
+            json={"stop": "purpose_fit", "subject": a["id"], "choice": "aligned",
+                  "response": "answer", "sources": ["purpose"],
+                  "expected_review": binding}, headers=s.headers,
+        )
+        assert fit.status_code == 201, fit.text
+        handoff = await client.get(f"{base}/handoff")
+        assert handoff.status_code == 200, handoff.text
+        changed = await client.post(
+            f"{base}/purpose", json={"use": "Decide a different service"}, headers=s.headers
+        )
+        assert changed.status_code == 201, changed.text
+        progress = (await client.get(f"{base}/progress")).json()["data"]
+        handoff_phase = next(p for p in progress["phases"] if p["key"] == "handoff")
+        assert {e["key"]: e["met"] for e in handoff_phase["exit"]}["purpose_fit"] is False
+        stale = await client.post(
+            f"{base}/decisions",
+            json={"stop": "purpose_fit", "subject": a["id"], "choice": "aligned",
+                  "response": "answer", "sources": ["purpose"],
+                  "expected_review": binding}, headers=s.headers,
+        )
+        assert stale.status_code == 422
+        assert (await client.get(f"{base}/handoff")).status_code == 422
 
 
 async def test_question_selection_reason_follows_lineage_and_not_the_current_main(harness: Harness):
@@ -330,15 +413,38 @@ async def test_an_effect_question_goes_through_every_phase_to_its_handoff(harnes
             f"/questions/{question['id']}/threats",
             {"threats": ["age confounds both"], "rivals": ["seasonality"]},
         )
-        await decide("rivals", "reviewed")
+        await post("/decisions", {"stop": "rivals", "subject": question["id"],
+                                   "choice": "approve", "response": "answer"})
+        assert {e["key"]: e["met"] for e in (await phase("threats"))["exit"]}[
+            "reviewed"
+        ] is False  # legacy response has no version binding
         assert (await phase("threats"))["state"] != "done"  # an effect question draws its graph
         arrows = [{"cause": "pdays", "effect": "y"}, {"cause": "age", "effect": "pdays"},
                   {"cause": "age", "effect": "y"}]  # fmt: skip
         await post(f"/questions/{question['id']}/sketch", {"edges": arrows[:2] + [
             {"cause": "y", "effect": "age"}]}, status=422)  # fmt: skip
         await post(f"/questions/{question['id']}/sketch", {"edges": arrows})
+        threat_binding = next(
+            q["review_binding"] for q in (await phase("threats"))["output"]["questions"]
+            if q["id"] == question["id"]
+        )
+        await post("/decisions", {"stop": "rivals", "subject": question["id"],
+                                   "choice": "approve", "response": "answer",
+                                   "expected_review": threat_binding})
         threats = await phase("threats")
         assert threats["state"] == "done" and len(threats["unsourced"][question["id"]]) == 3
+        await post(f"/questions/{question['id']}/sketch", {"edges": arrows[:2]})
+        await post("/decisions", {"stop": "rivals", "subject": question["id"],
+                                   "choice": "approve", "response": "answer",
+                                   "expected_review": threat_binding}, status=422)
+        assert (await phase("threats"))["state"] != "done"
+        current_binding = next(
+            q["review_binding"] for q in (await phase("threats"))["output"]["questions"]
+            if q["id"] == question["id"]
+        )
+        await post("/decisions", {"stop": "rivals", "subject": question["id"],
+                                   "choice": "approve", "response": "answer",
+                                   "expected_review": current_binding})
 
         body = {
             "question_id": question["id"],
@@ -396,16 +502,40 @@ async def test_an_effect_question_goes_through_every_phase_to_its_handoff(harnes
 
         await post("/handoff", status=422)  # nobody chose yet
         chosen = await post(f"/questions/{question['id']}/choose", {"reason": "the goal"})
+        fit_binding = (await phase("handoff"))["output"]["purpose_fit_binding"]
+        await post("/decisions", {"stop": "purpose_fit", "subject": chosen["id"],
+                                   "choice": "aligned", "response": "answer",
+                                   "sources": ["purpose"], "expected_review": fit_binding})
+        threat_binding = next(
+            q["review_binding"] for q in (await phase("threats"))["output"]["questions"]
+            if q["id"] == chosen["id"]
+        )
+        await post("/decisions", {"stop": "rivals", "subject": chosen["id"],
+                                   "choice": "approve", "response": "answer",
+                                   "expected_review": threat_binding})
         # choosing makes a new version: the critique is stale until it runs again
         assert (await phase("check"))["critique"] == "stale"
         await post("/critique")
         for key in ("harm", "overreach"):  # asked now that there is a question
             await post("/decisions", {"stop": "ethics", "subject": key, "choice": "no"})
+        await post("/handoff", status=409)  # same-model critique cannot certify a handoff
+        independent = ScriptedModel([
+            [function_call("question_critic_read", {}, call_id="read")],
+            [assistant_message("independent review")],
+        ])
+        independent.model = "separate-critic"
+        harness.app.state.workspace_models = lambda role: (
+            independent if role == Role.CRITIC else s.model
+        )
         handed = await post("/handoff")
+        critic_input = json.dumps(independent.calls[1].input, ensure_ascii=False)
+        assert "sketches" in critic_input and "pdays" in critic_input
+        assert "withheld:" not in critic_input
+        assert (await phase("check"))["critique_ready"] is True
         assert handed["document"]["question"]["id"] == chosen["id"]
         assert len(handed["document"]["hypotheses"]) == 1
         assert handed["document"]["question"]["feasibility"]
-        assert len(handed["document"]["question"]["dag"]) == 3
+        assert len(handed["document"]["question"]["dag"]) == 2
         assert handed["document"]["purpose"]["if_b"] == "call all"
         assert handed["document"]["hypotheses"][0]["confirm_on"] in (
             "the same rows",

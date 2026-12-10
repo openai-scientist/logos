@@ -101,7 +101,13 @@ each stop costs the researcher time. Do not block; remind.
 
 ## How each stop is recorded
 
-Every stop (`goal`, `domain`, `sensitive`, `ethics`, `gap`, `theory`, `rivals`) is an
+Every stop (`goal`, `domain`, `sensitive`, `ethics`, `gap`, `theory`, `rivals`,
+`purpose_fit`) is an
 `ask_researcher` call with options, one recommended, and a safe default; the answer becomes a
 decision on the record, and an answer the researcher leaves to the system is kept as not known.
 Ask one stop at a time, only when the phase needs it.
+
+Before handing off a chosen main question, show it beside the current purpose and ask at
+`purpose_fit` with the latest main question ID as `subject` and `purpose` in `sources`.
+Only the researcher's explicit `aligned` answer closes this gate. `not_aligned`, not knowing,
+delegation, clarification and deferral leave it open; revise the question or stop with a reason.

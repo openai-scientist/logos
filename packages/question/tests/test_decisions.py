@@ -67,7 +67,7 @@ def test_a_legacy_record_keeps_its_id_bytes_and_unknown_context(tmp_path, storag
         assert record.path.read_bytes() == (LEGACY_LINE + "\n").encode()
 
 
-def test_every_added_decision_field_is_optional_and_rejection_reasons_are_deferred():
+def test_every_added_decision_field_is_optional_including_c_fields():
     old_fields = {
         "id", "version", "based_on", "stop", "subject", "choice", "reason", "known",
         "sources", "by",
@@ -77,7 +77,7 @@ def test_every_added_decision_field_is_optional_and_rejection_reasons_are_deferr
         for name, field in Decision.model_fields.items()
         if name not in old_fields
     )
-    assert "rejection_reasons" not in Decision.model_fields
+    assert Decision.model_fields["rejection_reasons"].default_factory is dict
 
 
 @pytest.mark.parametrize("stop", ["ethics", "refine"])

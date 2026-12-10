@@ -144,6 +144,12 @@ class Decision(Stored):
     call_key: str | None = Field(default=None, min_length=1)
     kind: str | None = None
     context: dict[str, Any] = Field(default_factory=dict)
+    #: Only user-supplied reasons for other candidates at this selection.
+    rejection_reasons: dict[str, str] = Field(default_factory=dict)
+    #: Server-bound versions for review decisions; absent on old records.
+    reviewed_question: str | None = None
+    reviewed_purpose: str | None = None
+    reviewed_sketch: str | None = None
 
 
 class QuestionInteraction(Stored):
@@ -171,6 +177,10 @@ class QuestionInteraction(Stored):
     sources: list[str] = Field(default_factory=list)
     text: str = ""
     own_reason: str = ""
+    #: Review versions at the moment the researcher saw this prompt.
+    reviewed_question: str | None = None
+    reviewed_purpose: str | None = None
+    reviewed_sketch: str | None = None
 
     @model_validator(mode="after")
     def response_matches_state(self) -> QuestionInteraction:
@@ -198,6 +208,9 @@ class SourceCard(Stored):
     criterion: str = ""
     #: The file of the project's library the study was read from, None when a search found it.
     file: str | None = None
+    #: The search result actually screened, and its verified library seed cards.
+    paper_id: str | None = None
+    related_to_library: list[str] = Field(default_factory=list)
     proposed_by: str
 
 
@@ -211,6 +224,11 @@ class Protocol(Stored):
     queries: list[str] = []
     by: str = Field(min_length=1)
     reason: str = ""
+    #: Each criterion/query -> the kept library cards that support it.
+    library_sources: dict[str, list[str]] = Field(default_factory=dict)
+    library_fallback: str = ""
+    library_snapshot: list[str] = Field(default_factory=list)
+    library_cards_snapshot: list[str] = Field(default_factory=list)
 
 
 class SearchRun(Stored):
@@ -221,6 +239,18 @@ class SearchRun(Stored):
     found: int = Field(ge=0)
     papers: list[str] = []
     errors: list[str] = []
+    by: str = Field(min_length=1)
+    origin: Literal["search", "related"] = "search"
+    seed_cards: list[str] = Field(default_factory=list)
+    #: Only seeds whose individual chase query actually returned each paper.
+    paper_seeds: dict[str, list[str]] = Field(default_factory=dict)
+
+
+class LibraryExclusion(Stored):
+    """A project PDF with no extractable text, explicitly set aside with a reason."""
+
+    file: str = Field(min_length=1)
+    reason: str = Field(min_length=1)
     by: str = Field(min_length=1)
 
 
@@ -286,7 +316,8 @@ class QuestionPhaseSummary(Stored):
 #: confounder or rival not named), ``claim`` (above what the design allows), ``measure`` (a column
 #: that does not measure the concept), ``feasible`` (the data cannot answer it), ``other``.
 CriticCheck = Literal[
-    "support", "chain", "refutable", "confounder", "claim", "measure", "feasible", "other"
+    "support", "chain", "refutable", "confounder", "claim", "measure", "feasible", "purpose",
+    "other"
 ]
 
 
@@ -313,6 +344,9 @@ class Critique(Stored):
     on: list[str]
     objections: list[Objection] = []
     text: str = ""
+    #: The exact record input the critic read. Old critiques have no fingerprint and cannot
+    #: certify a new handoff without another independent review.
+    input_sha256: str | None = None
 
 
 class Purpose(Stored):
@@ -373,6 +407,7 @@ for _cls in (
     Decision,
     QuestionInteraction,
     SourceCard,
+    LibraryExclusion,
     Protocol,
     SearchRun,
     Appraisal,

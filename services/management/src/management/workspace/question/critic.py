@@ -3,18 +3,18 @@ which reads only what is on the record (the questions, the hypotheses, the sourc
 and what the data stage settled), never the assistant's conversation, and notes its objections,
 each on a question or hypothesis by id.
 
-It changes nothing: the researcher decides on each objection. With no critic model, or the
-assistant's own, the critique is recorded as ``not_independent`` and the phase may end without it
-(a limitation). A question or hypothesis changed afterwards makes it stale (``phases``)."""
+It changes nothing: the researcher decides on each objection. Explicit critique requests can
+record ``not_independent``; handoff requires an independent critique of the current record."""
 
 from __future__ import annotations
 
+import json
 from typing import Any
 from uuid import UUID
 
 from logos_agent import CellDisclosure, Mode, Refused, Result, Role, Runtime, ToolSpec, tool
-from logos_question import data_view, phases, proposals, review
-from logos_question.objects import CriticCheck, Critique, Gap, Objection, SourceCard
+from logos_question import phases
+from logos_question.objects import CriticCheck, Critique, Objection
 
 from management.core.errors import APIError
 from management.workspace.data.store import Actor
@@ -39,7 +39,8 @@ INSTRUCTIONS = (
     "or something near it?), chain (does the mechanism follow from the theory, and the "
     "prediction from the mechanism?), refutable (could a result show it wrong?), confounder (a "
     "confounder or rival explanation not named), claim (above what the design allows), measure "
-    "(a column that does not measure the concept), feasible (the data cannot answer it). Note "
+    "(a column that does not measure the concept), feasible (the data cannot answer it), "
+    "purpose (the question does not serve the researcher's stated purpose). Note "
     "each failed point with question_critic_object, on the id it concerns, with the point as "
     "``check``, in plain words. Do not rewrite anything: the researcher decides."
 )
@@ -53,25 +54,12 @@ def _name(model: Any) -> str:
 
 
 def _snapshot(record) -> dict[str, Any]:
-    data = data_view.read(record)
-    return {
-        "data": {
-            "version": data.version,
-            "columns": sorted(data.columns),
-            "roles": data.roles,
-            "domain": data.domain,
-            "domain_known": data.domain_known,
-            "looks": len(data.looks),
-        },
-        "questions": [q.model_dump(mode="json") for q in proposals.questions(record)],
-        "hypotheses": [h.model_dump(mode="json") for h in proposals.hypotheses(record)],
-        "sources": [c.model_dump(mode="json") for c in record.items(SourceCard)],
-        "gaps": [g.model_dump(mode="json") for g in record.items(Gap)],
-        "appraisals": [a.model_dump(mode="json") for a in review.appraisals(record).values()],
-    }
+    return phases.critique_snapshot(record)
 
 
-async def critique(app_state, workspace: Workspace, user_id: UUID) -> dict[str, Any]:
+async def critique(
+    app_state, workspace: Workspace, user_id: UUID, *, require_independent: bool = False
+) -> dict[str, Any]:
     """Run the critique of ``workspace`` now and record it; returns the critique."""
     await check_api(app_state, Role.CRITIC)
     critic = critic_for(app_state)
@@ -83,14 +71,18 @@ async def critique(app_state, workspace: Workspace, user_id: UUID) -> dict[str, 
             assistant = None
         if assistant is not None and _name(assistant) == _name(critic):
             reason = "same_model"
+    if reason and require_independent:
+        raise APIError(409, "CRITIC_UNAVAILABLE", f"Independent critic unavailable: {reason}")
     name = None if critic is None else _name(critic)
     actor = Actor("agent", user_id, f"{Role.CRITIC}:{name or 'none'}")
     async with study_reads(app_state, workspace.id) as db:
         record = await store.load(db, workspace)
     on = phases.subjects(record)
+    fingerprint = phases.critique_fingerprint(record)
     if not on:
         raise APIError(409, "NOTHING_TO_CRITIQUE", "Propose a question before the critique")
     objections: list[Objection] = []
+    read_seen = [False]
     text = ""
     if not reason:
         snapshot = _snapshot(record)
@@ -105,7 +97,7 @@ async def critique(app_state, workspace: Workspace, user_id: UUID) -> dict[str, 
         )
         runtime = Runtime(
             model=critic,
-            tools=_tools(snapshot, on, objections),
+            tools=_tools(snapshot, on, objections, read_seen),
             instructions=INSTRUCTIONS,
             record=StudyRecordPort(context),
             seal=StudySeal(context),
@@ -115,7 +107,16 @@ async def critique(app_state, workspace: Workspace, user_id: UUID) -> dict[str, 
             name="critic",
             model_settings=settings_for(app_state, Role.CRITIC),
         )
-        outcome = await runtime.run("Review the questions and hypotheses of this study.")
+        try:
+            outcome = await runtime.run("Review the questions and hypotheses of this study.")
+        except Exception as error:
+            if require_independent:
+                raise APIError(503, "CRITIC_FAILED", "The independent critique failed") from error
+            raise
+        if outcome.status != "done" or outcome.pending or outcome.state is not None:
+            raise APIError(503, "CRITIC_FAILED", "The independent critique did not finish")
+        if not read_seen[0]:
+            raise APIError(503, "CRITIC_FAILED", "The independent critic did not read the study")
         text = outcome.output or ""
     made = Critique(
         state="not_independent" if reason else "done",
@@ -124,29 +125,41 @@ async def critique(app_state, workspace: Workspace, user_id: UUID) -> dict[str, 
         on=on,
         objections=objections,
         text=text,
+        input_sha256=fingerprint,
     )
     async with study_writes(app_state, workspace.id) as db:
+        await db.get(Workspace, workspace.id, with_for_update=True)
         record = await store.load(db, workspace)
+        if phases.critique_fingerprint(record) != fingerprint:
+            raise APIError(409, "CRITIC_STALE", "The study changed during critique; retry")
+        if require_independent and phases.critique_ready(record):
+            existing = phases.critique_of(record)
+            assert existing is not None
+            return existing.model_dump(mode="json")
         record.append(made)
         await store.flush(db, workspace, record, actor)
     return made.model_dump(mode="json")
 
 
-def _tools(snapshot: dict[str, Any], on: list[str], objections: list[Objection]) -> list[ToolSpec]:
+def _tools(
+    snapshot: dict[str, Any], on: list[str], objections: list[Objection], read_seen: list[bool]
+) -> list[ToolSpec]:
     @tool(reads_outcome=False, changes_data=False, decision=False, title="Đọc để phản biện")
     async def question_critic_read() -> Result:
-        """The study's questions, hypotheses, source cards, gaps and what the data settled."""
-        words = [*snapshot["data"]["columns"], *on]
-        for group in ("questions", "hypotheses", "sources", "gaps"):
-            for item in snapshot[group]:
-                words += [str(v) for v in item.values() if isinstance(v, str)]
-        return Result(snapshot, words=words)
+        """The record snapshot as text: nested rows are not a valid CellDisclosure shape."""
+        packed = json.dumps(snapshot, sort_keys=True, ensure_ascii=False)
+        result = Result({"record": packed}, words=["record", packed])
+        # This is the same disclosure policy Runtime applies before the model sees a result.
+        # A withheld tool invocation never qualifies as having read the record.
+        CellDisclosure().check(result.data, allowed=frozenset(result.words))
+        read_seen[0] = True
+        return result
 
     @tool(reads_outcome=False, changes_data=False, decision=False, title="Ghi phản biện")
     async def question_critic_object(subject: str, text: str, check: str = "other") -> Result:
         """Note one objection on a question or hypothesis, by its id, with the point of the
         checklist it fails (``check``: support, chain, refutable, confounder, claim, measure,
-        feasible or other)."""
+        feasible, purpose or other)."""
         if subject not in on:
             raise Refused(f"no question or hypothesis {subject}; object on one of {on}")
         if not text.strip():

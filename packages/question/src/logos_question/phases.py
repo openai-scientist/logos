@@ -9,6 +9,8 @@ structure or monitor question goes on without one invented for it.
 
 from __future__ import annotations
 
+import hashlib
+import json
 from typing import Any
 
 from logos_data.record import StudyRecord
@@ -27,6 +29,7 @@ from logos_question.objects import (
     Question,
     QuestionPhaseEntered,
     QuestionPhaseSummary,
+    SourceCard,
     Stopped,
 )
 
@@ -54,6 +57,7 @@ GOALS: dict[str, str] = {
 }
 #: The stops where a person decides, as ``Decision.stop`` reads them.
 GOAL, DOMAIN, ETHICS, GAP, THEORY, RIVALS = "goal", "domain", "ethics", "gap", "theory", "rivals"
+PURPOSE_FIT = "purpose_fit"
 #: The stop where the researcher says what answer A and answer B of a question lead to, once a
 #: question exists. "Tôi không biết" is a valid answer: the agent then offers choices.
 DECIDES = "decides"
@@ -86,6 +90,8 @@ EXITS: dict[str, tuple[tuple[str, str], ...]] = {
     ),
     "literature": (
         ("protocol", "the criteria were written before any study was screened"),
+        ("library_screened", "every PDF in the researcher's project library was screened"),
+        ("library_guided", "the researcher approved the library-guided search protocol"),
         ("screened", "studies were screened"),
         ("quotes", "every study kept has its quote checked"),
         (
@@ -127,6 +133,7 @@ EXITS: dict[str, tuple[tuple[str, str], ...]] = {
             "the researcher chose the main question, or stopped saying why the data cannot "
             "answer it",
         ),
+        ("purpose_fit", "the researcher confirmed the main question serves the current purpose"),
         (
             "ethics",
             "the ethics questions about the question are answered (could it harm a group, does "
@@ -155,6 +162,10 @@ HINTS: dict[tuple[str, str], str] = {
     "effect).",
     ("literature", "protocol"): "Write down how studies are chosen before reading any, so you "
     "do not keep only those that agree with you. You can start from the agent's criteria.",
+    ("literature", "library_screened"): "Read every project PDF and keep or set it aside "
+    "with a reason.",
+    ("literature", "library_guided"): "Review the search criteria and keywords grounded in "
+    "the kept PDFs.",
     ("literature", "screened"): "Let the agent search and screen studies against the criteria.",
     ("literature", "quotes"): "Each kept study needs a quote that matches its text word for "
     "word. Paste the full text if the abstract does not hold the passage.",
@@ -183,6 +194,8 @@ HINTS: dict[tuple[str, str], str] = {
     ("check", "critique"): "Wait for the independent critique, then read its comments.",
     ("handoff", "chosen"): "Choose one main question. If the data cannot answer any, stop and "
     "say why: that is a valid result too.",
+    ("handoff", "purpose_fit"): "Compare the chosen question with the purpose, then confirm "
+    "whether answering it helps that purpose; revise or stop if it does not.",
     ("handoff", "ethics"): "Now that you have a question: could it harm or stigmatise a group, "
     "and does the conclusion go beyond what the data can show?",
     ("handoff", "handed"): "Hand the question on to the experiment design stage.",
@@ -228,6 +241,65 @@ def current_phase(record: StudyRecord) -> str:
 
 def _stopped(decisions: list[Decision], stop: str) -> bool:
     return any(d.stop == stop for d in decisions)
+
+
+def review_bindings(record: StudyRecord, stop: str, subject: str) -> dict[str, str | None]:
+    """Bind a person's review to the current objects, never to client-supplied versions."""
+    questions: list[Question] = latest(list(record.items(Question)))  # type: ignore[arg-type]
+    if stop == PURPOSE_FIT:
+        main = [q for q in questions if q.main and q.chosen_by]
+        purpose = framing.purpose(record)
+        if len(main) != 1 or main[0].id != subject or purpose is None:
+            raise ValueError("review the current main question against the current purpose")
+        return {"reviewed_question": subject, "reviewed_purpose": purpose.id,
+                "reviewed_sketch": None}  # fmt: skip
+    if stop == RIVALS:
+        found = next((q for q in questions if q.id == subject and q.family in THREATENED), None)
+        if found is None or not (found.threats or found.rivals):
+            raise ValueError("review the current threats of a named question")
+        sketch = framing.sketch(record, subject) if found.family == "effect" else None
+        if found.family == "effect" and sketch is None:
+            raise ValueError("draw the current causal graph before reviewing its threats")
+        return {"reviewed_question": subject, "reviewed_purpose": None,
+                "reviewed_sketch": None if sketch is None else sketch.id}  # fmt: skip
+    raise ValueError(f"{stop} is not a version-bound review")
+
+
+def review_choice(stop: str, choice: str) -> bool:
+    """The only positive review choices; unknown, changes and delegation stay open."""
+    return (stop == RIVALS and choice == "approve") or (
+        stop == PURPOSE_FIT and choice == "aligned"
+    )
+
+
+def _review_decision(record: StudyRecord, stop: str, subject: str) -> Decision | None:
+    try:
+        binding = review_bindings(record, stop, subject)
+    except ValueError:
+        return None
+    matching = [
+        d for d in record.items(Decision)
+        if d.stop == stop and d.subject == subject
+        and d.reviewed_question == binding["reviewed_question"]
+        and d.reviewed_purpose == binding["reviewed_purpose"]
+        and d.reviewed_sketch == binding["reviewed_sketch"]
+        and d.by and not d.by.startswith("agent:")
+    ]
+    return matching[-1] if matching else None  # type: ignore[return-value]
+
+
+def review_approved(record: StudyRecord, stop: str, subject: str) -> bool:
+    decision = _review_decision(record, stop, subject)
+    return bool(
+        decision and decision.known and decision.response in ("choose", "answer")
+        and review_choice(stop, decision.choice)
+    )
+
+
+def purpose_fit(record: StudyRecord) -> bool:
+    questions: list[Question] = latest(list(record.items(Question)))  # type: ignore[arg-type]
+    main = [q for q in questions if q.main and q.chosen_by]
+    return len(main) == 1 and review_approved(record, PURPOSE_FIT, main[0].id)
 
 
 def refined(record: StudyRecord) -> bool:
@@ -301,12 +373,59 @@ def subjects(record: StudyRecord) -> list[str]:
     return sorted(i.id for i in items)  # type: ignore[attr-defined]
 
 
+def critique_snapshot(record: StudyRecord) -> dict[str, Any]:
+    """Only the record evidence given to the independent critic, in a stable shape."""
+    from logos_question import data_view
+
+    data = data_view.read(record)
+    purpose = framing.purpose(record)
+    return {
+        "data": {
+            "version": data.version,
+            "columns": sorted(data.columns),
+            "roles": data.roles,
+            "domain": data.domain,
+            "domain_known": data.domain_known,
+            "looks": len(data.looks),
+        },
+        "purpose": None if purpose is None else purpose.model_dump(mode="json"),
+        "questions": [q.model_dump(mode="json") for q in latest(list(record.items(Question)))],
+        "hypotheses": [h.model_dump(mode="json") for h in current_hypotheses(record)],
+        "sketches": [
+            sketch.model_dump(mode="json")
+            for q in latest(list(record.items(Question)))
+            if (sketch := framing.sketch(record, q.id)) is not None
+        ],
+        "sources": [c.model_dump(mode="json") for c in record.items(SourceCard)],
+        "gaps": [g.model_dump(mode="json") for g in record.items(Gap)],
+        "appraisals": [a.model_dump(mode="json") for a in review.appraisals(record).values()],
+    }
+
+
+def critique_fingerprint(record: StudyRecord) -> str:
+    packed = json.dumps(critique_snapshot(record), sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(packed.encode()).hexdigest()
+
+
+def critique_ready(record: StudyRecord) -> bool:
+    found = critique_of(record)
+    return bool(
+        found is not None and found.state == "done" and found.input_sha256
+        and sorted(found.on) == subjects(record)
+        and found.input_sha256 == critique_fingerprint(record)
+    )
+
+
 def critique_state(record: StudyRecord) -> str | None:
     """``done``, ``not_independent``, ``stale`` (a question or hypothesis changed since) or None."""
     found = critique_of(record)
     if found is None:
         return None
-    return found.state if sorted(found.on) == subjects(record) else "stale"
+    if sorted(found.on) != subjects(record):
+        return "stale"
+    if found.input_sha256 and found.input_sha256 != critique_fingerprint(record):
+        return "stale"
+    return found.state
 
 
 def stopped_of(record: StudyRecord) -> Stopped | None:
@@ -386,6 +505,8 @@ def _rows(
         "literature": (
             {
                 "protocol": review.protocol(record) is not None,
+                "library_screened": review.library_screened(record),
+                "library_guided": review.library_protocol_ready(record),
                 "screened": bool(cards),
                 "quotes": all(c.quote_checked for c in kept),
                 "appraised": bool(kept) and not review.unappraised(record),
@@ -396,6 +517,7 @@ def _rows(
                 "kept": len(kept),
                 "prisma": review.prisma(record),
                 "unappraised": review.unappraised(record),
+                "library_missing": review.library_missing(record),
             },
         ),
         "gaps": (
@@ -412,7 +534,9 @@ def _rows(
             {
                 "named": all(q.threats or q.rivals for q in threatened),
                 "sketched": all(sketches[q.id] is not None for q in causal),
-                "reviewed": not threatened or _stopped(decisions, RIVALS),
+                "reviewed": not threatened or all(
+                    review_approved(record, RIVALS, q.id) for q in threatened
+                ),
             },
             any(q.threats or q.rivals for q in threatened),
             {
@@ -436,6 +560,7 @@ def _rows(
             critique is not None,
             {
                 "critique": critique,
+                "critique_ready": critique_ready(record),
                 "feasibility": checks,
                 "data_issues": {q.id: issues_for(q, hypotheses, data) for q in questions},
                 "objections": []
@@ -449,11 +574,13 @@ def _rows(
         "handoff": (
             {
                 "chosen": len(main) == 1 or stopped_of(record) is not None,
+                "purpose_fit": stopped_of(record) is not None or purpose_fit(record),
                 "ethics": not sensitive or ethics.reviewed(record),
                 "handed": handed,
             },
             bool(main) or stopped_of(record) is not None,
-            {"chosen": len(main), "stopped": stopped_of(record) is not None},
+            {"chosen": len(main), "stopped": stopped_of(record) is not None,
+             "purpose_fit": purpose_fit(record)},  # fmt: skip
         ),
     }
 
@@ -501,6 +628,10 @@ def progress(record: StudyRecord, data: DataView | None) -> list[dict[str, Any]]
                 "exit": [
                     {"key": k, "text": text, "met": met[k], "hint": HINTS[(key, k)]}
                     for k, text in EXITS[key]
+                    if key != "literature" or review.library_files(record)
+                    or k not in ("library_screened", "library_guided")
+                    if key != "handoff" or framing.purpose(record) is not None
+                    or k != "purpose_fit"
                 ],
                 **counts,
             }

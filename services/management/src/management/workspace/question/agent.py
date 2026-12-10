@@ -34,7 +34,7 @@ from logos_question import sources as sources_of
 from logos_question.data_view import ATTRIBUTE, ROW_ORDER
 from logos_question.literature.models import LiteraturePort, Paper
 from logos_question.literature.search import build_literature
-from logos_question.objects import Gap, Stopped
+from logos_question.objects import Gap, QuestionInteraction, SourceCard, Stopped
 
 from management.workspace import objects
 from management.workspace.data.agent import Context, asks_for, waits
@@ -58,6 +58,8 @@ STOPS = frozenset(
         ethics.ETHICS_REVIEW,
         ATTRIBUTE,
         ROW_ORDER,
+        review.LIBRARY_PROTOCOL,
+        phases.PURPOSE_FIT,
     }
 )
 
@@ -148,6 +150,23 @@ def question_toolkit(context) -> list[ToolSpec]:
                 raise Refused(str(error)) from error
             refs = await store.flush(db, workspace, record, actor)
             return result, refs
+
+    async def outside_search_snapshot() -> tuple[tuple[str, ...], str | None]:
+        def checked(record, _data):
+            review.require_library_ready(record)
+            current = review.protocol(record)
+            return tuple(review.library_files(record)), None if current is None else current.id
+
+        snapshot, _ = await run(checked)
+        return snapshot
+
+    def log_outside(record, snapshot, **fields):
+        review.require_library_ready(record)
+        current = review.protocol(record)
+        now = tuple(review.library_files(record)), None if current is None else current.id
+        if now != snapshot:
+            raise ValueError("the project library or protocol changed during search; retry")
+        return review.log_search(record, **fields)
 
     def ref(item) -> dict[str, Any]:
         return objects.ref(store.object_kind(item), object_id(item.id, context.workspace_id), 1)
@@ -254,13 +273,12 @@ def question_toolkit(context) -> list[ToolSpec]:
         search is logged on the record, so code counts the review's flow."""
         if not queries:
             raise Refused("name at least one query")
+        snapshot = await outside_search_snapshot()
         report = await literature_of(context.app_state).search(
             list(queries), limit=max(1, min(limit, 25))
         )
-        kept = _papers(context.app_state, context.workspace_id)
         papers = []
         for paper in report.papers:
-            kept[paper.paper_id] = paper
             papers.append(
                 {
                     "id": paper.paper_id,
@@ -273,11 +291,14 @@ def question_toolkit(context) -> list[ToolSpec]:
             )
         found = sum(stats.papers for stats in report.per_source.values())
         await run(
-            lambda r, _d: review.log_search(
-                r, queries=list(queries), found=max(found, len(papers)),
+            lambda r, _d: log_outside(r, snapshot,
+                queries=list(queries), found=max(found, len(papers)),
                 papers=[p["id"] for p in papers], errors=report.errors, by=by,
             )
         )  # fmt: skip
+        kept = _papers(context.app_state, context.workspace_id)
+        for paper in report.papers:
+            kept[paper.paper_id] = paper
         return shown(
             {"papers": papers, "errors": report.errors},
             words=[w for p in papers for w in (p["id"], p["title"], p["doi"], p["abstract"])],
@@ -301,10 +322,18 @@ def question_toolkit(context) -> list[ToolSpec]:
             found = await registered(paper.doi) if registered is not None else None
             if found is not None and found.title.strip() and found.title != paper.title:
                 paper = dataclasses.replace(paper, title=found.title)
-        made = cards.card(
-            paper, included=included, reason=reason, by=by, quote=quote, criterion=criterion
-        )
-        made, refs = await run(lambda r, _d: review.screen(r, made))
+        def screen_paper(record, _data):
+            made = cards.card(
+                paper, included=included, reason=reason, by=by, quote=quote, criterion=criterion
+            )
+            linked = review.paper_library_sources(record, paper_id)
+            if linked:
+                fields = made.model_dump(exclude={"id"})
+                made = SourceCard(**{**fields, "paper_id": paper_id,
+                                     "related_to_library": linked})  # fmt: skip
+            return review.screen(record, made)
+
+        made, refs = await run(screen_paper)
         return shown(
             {"card": made.id, "included": made.included, "quote_checked": made.quote_checked},
             refs=refs or [ref(made)],
@@ -317,15 +346,22 @@ def question_toolkit(context) -> list[ToolSpec]:
         exclude: list[str] | None = None,
         queries: list[str] | None = None,
         reason: str = "",
+        library_sources_json: str = "",
+        library_fallback: str = "",
     ) -> Result:
         """Write the review's criteria before screening any study: what a study must be to be
         kept (``include``), what sets it aside (``exclude``), and the ``queries``. Once studies
         were screened, a change keeps the old version and needs ``reason``. Show the criteria to
         the researcher; they may change them."""
+        raw = _json(library_sources_json, "library_sources_json")
+        if not isinstance(raw, dict) or any(not isinstance(v, list) for v in raw.values()):
+            raise Refused("library_sources_json maps each criterion/query to card:<id> refs")
         made, refs = await run(
             lambda r, _d: review.write_protocol(
                 r, include=list(include), exclude=list(exclude or []),
                 queries=list(queries or []), by=by, reason=reason,
+                library_sources={str(k): list(v) for k, v in raw.items()},
+                library_fallback=library_fallback,
             )
         )  # fmt: skip
         return shown(
@@ -604,12 +640,18 @@ def question_toolkit(context) -> list[ToolSpec]:
                     "(question_read_data 'sensitive'), so do not ask the researcher about the data "
                     "again; ask the ethics checklist when a question uses one of them"
                 )
+            bound = (
+                phases.review_bindings(record, stop, str(arguments.get("subject") or ""))
+                if stop in (phases.RIVALS, phases.PURPOSE_FIT) else {}
+            )
+            if stop == phases.PURPOSE_FIT and "purpose" not in refs:
+                raise ValueError("purpose-fit review cites the current purpose")
             sources_of.check_ask(stop, refs, record, data)
             framed = Context.model_validate(arguments.get("context"))
             return decisions.record_interaction(
                 record, state="asked", call_key=question_call_key(),
                 by=by, **{**prompt_fields(arguments), "sources": refs,
-                          "context": framed.model_dump()},
+                          "context": framed.model_dump(), **bound},
             )
 
         try:
@@ -648,12 +690,17 @@ def question_toolkit(context) -> list[ToolSpec]:
         rivals. Give options with their consequences,
         one recommended, and a safe default. The researcher may answer "Tôi không biết" or leave
         it to the system: that is kept as not known, never as an answer you invent.
+        For ``rivals`` name the current question ID as subject after drawing its DAG, and ask
+        for ``approve`` or changes. For ``purpose_fit`` name the chosen main question ID as
+        subject, cite ``purpose``, and ask whether it is ``aligned`` or not aligned.
         ``sources``: where the question and its options come from, as question_propose names
         them ("gap:<id>", "card:<id>", "pattern:<id>", "column:<name>", "purpose"); at the gap,
         refine, theory and rivals stops name at least one. The researcher sees them beside the
         question; code refuses one that is not on the record."""
         if stop not in STOPS:
             raise Refused(f"stop is one of {sorted(STOPS)}")
+        if stop == review.LIBRARY_PROTOCOL:
+            await run(lambda r, _d: review.check_protocol_approval(r, subject, "approve"))
         refs = list(sources or [])
         if stop == phases.SENSITIVE:
             has_data, _ = await run(lambda _r, data: data.version is not None)
@@ -692,10 +739,30 @@ def question_toolkit(context) -> list[ToolSpec]:
             return shown({"response": response, "answer": answer, "next": later},
                           words=[answer, later])  # fmt: skip
         known = response in ("choose", "answer") and bool(answer.strip())
-        made, refs = await run(lambda r, _d: decisions.record_decision(
-            r, **fields, choice=answer if known else safe_default,
-            reason=question, known=known, response=response,
-        ))
+        if stop == review.LIBRARY_PROTOCOL and known and answer == "approve":
+            await run(lambda r, _d: review.check_protocol_approval(r, subject, answer))
+        def final_review(record, _data):
+            bound = (
+                phases.review_bindings(record, stop, subject)
+                if stop in (phases.RIVALS, phases.PURPOSE_FIT) else {}
+            )
+            if bound:
+                offered = next((
+                    item for item in record.items(QuestionInteraction)
+                    if item.state == "asked" and item.call_key == fields["call_key"]
+                ), None)
+                if offered is None or any(
+                    getattr(offered, name) != value for name, value in bound.items()
+                ):
+                    raise ValueError(
+                        "the review changed while the researcher was answering; ask again"
+                    )
+            return decisions.record_decision(
+                record, **fields, **bound, choice=answer if known else safe_default,
+                reason=question, known=known, response=response,
+            )
+
+        made, refs = await run(final_review)
         return shown(
             {"response": response, "answer": made.choice, "known": known, "decision": made.id},
             refs=refs or [ref(made)],
@@ -788,6 +855,28 @@ def question_toolkit(context) -> list[ToolSpec]:
             words=[made.id, made.doi or ""],
         )
 
+    @tool(reads_outcome=False, changes_data=False, decision=False, title="Loại PDF không đọc được")
+    async def question_exclude_unreadable_library_file(file_id: str, reason: str) -> Result:
+        """Record why a project PDF with no extractable text cannot be screened as a study."""
+        async with study_reads(context.app_state, context.workspace_id) as db:
+            workspace = await db.get(Workspace, context.workspace_id)
+            try:
+                row = await library.pdf_file(db, workspace.project_id, file_id)
+            except ValueError as error:
+                raise Refused(str(error)) from error
+        try:
+            text = await library.text_of(context.app_state, row)
+        except ValueError:
+            text = ""
+        if text.strip():
+            raise Refused(
+                "this PDF has extractable text; screen it with question_add_library_source"
+            )
+        made, refs = await run(
+            lambda r, _d: review.exclude_unreadable(r, file=file_id, reason=reason, by=by)
+        )
+        return shown({"file": file_id, "exclusion": made.id}, refs=refs or [ref(made)])
+
     @tool(
         reads_outcome=False,
         changes_data=False,
@@ -806,10 +895,12 @@ def question_toolkit(context) -> list[ToolSpec]:
                       if d in ("references", "cited_by")]  # fmt: skip
         if not directions:
             raise Refused("directions: references, cited_by or both")
+        snapshot = await outside_search_snapshot()
 
         def seeds_of(record, _data):
             held = {c.id: c for c in cards.current(record)}
-            found = [(i, held[i].doi) for i in cards_ids if i in held and held[i].doi]
+            found = [(i, held[i].doi) for i in cards_ids
+                     if i in held and held[i].included and held[i].doi]
             if not found:
                 raise ValueError("name kept cards that carry a DOI")
             return found
@@ -820,20 +911,25 @@ def question_toolkit(context) -> list[ToolSpec]:
         if chase is None:
             raise Refused("the literature sources of this Workspace cannot follow citations")
         report = await chase(seeds, directions, limit=max(1, min(limit, 25)))
-        kept = _papers(context.app_state, context.workspace_id)
+        actual_seeds = review.chase_paper_seeds(
+            report, [card_id for card_id, _ in seeds], directions
+        )
         papers = []
         for paper in report.papers:
-            kept[paper.paper_id] = paper
             papers.append({"id": paper.paper_id, "title": paper.title, "year": paper.year,
                            "doi": paper.doi, "retracted": paper.is_retracted,
                            "abstract": paper.abstract})  # fmt: skip
         queries = [f"{d}:{i}" for i, _ in seeds for d in directions]
         await run(
-            lambda r, _d: review.log_search(
-                r, queries=queries, found=len(papers), papers=[p["id"] for p in papers],
-                errors=report.errors, by=by,
+            lambda r, _d: log_outside(
+                r, snapshot, queries=queries, found=len(papers), papers=[p["id"] for p in papers],
+                errors=report.errors, by=by, origin="related", seed_cards=[i for i, _ in seeds],
+                paper_seeds=actual_seeds,
             )
         )  # fmt: skip
+        kept = _papers(context.app_state, context.workspace_id)
+        for paper in report.papers:
+            kept[paper.paper_id] = paper
         return shown(
             {"papers": papers, "errors": report.errors},
             words=[w for p in papers for w in (p["id"], p["title"], p["doi"], p["abstract"])],
@@ -853,6 +949,7 @@ def question_toolkit(context) -> list[ToolSpec]:
         question_read_library,
         question_read_file,
         question_add_library_source,
+        question_exclude_unreadable_library_file,
         question_find_related,
         question_appraise_source,
         question_add_gap,

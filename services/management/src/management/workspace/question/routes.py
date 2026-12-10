@@ -9,6 +9,7 @@ its clean version) and writes only to its own Workspace. No route returns a row 
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 from collections.abc import Callable
@@ -141,6 +142,8 @@ class ProtocolWritten(BaseModel):
     exclude: list[str] = Field(default_factory=list, max_length=30)
     queries: list[str] = Field(default_factory=list, max_length=30)
     reason: str = Field(default="", max_length=4000)
+    library_sources: dict[str, list[str]] = Field(default_factory=dict)
+    library_fallback: str = Field(default="", max_length=4000)
 
 
 class AppraisalWritten(BaseModel):
@@ -177,6 +180,7 @@ class Stop(BaseModel):
 class Choice(BaseModel):
     reason: str = Field(min_length=1, max_length=4000)
     own_reason: str = Field(default="", max_length=4000)
+    rejection_reasons: dict[str, str] = Field(default_factory=dict, max_length=50)
 
 
 class DecisionMade(BaseModel):
@@ -194,6 +198,7 @@ class DecisionMade(BaseModel):
     sources: list[str] = Field(default_factory=list, max_length=50)
     kind: str | None = Field(default=None, max_length=100)
     context: dict[str, Any] = Field(default_factory=dict)
+    expected_review: dict[str, str | None] | None = Field(default=None, max_length=3)
 
     @model_validator(mode="after")
     def delegation_matches_default(self) -> DecisionMade:
@@ -421,6 +426,14 @@ async def choose_question(
 
     def work(record, data):
         chosen = proposals.find(record, question_id)
+        candidates = {q.id for q in proposals.questions(record)} - {chosen.id}
+        if unknown := sorted(set(body.rejection_reasons) - candidates):
+            raise ValueError(f"rejection reasons name candidates not considered: {unknown}")
+        if any(
+            not reason.strip() or len(reason) > 4000
+            for reason in body.rejection_reasons.values()
+        ):
+            raise ValueError("each rejection reason must be 1–4000 characters")
         for other in proposals.questions(record):
             if other.main and other.id != chosen.id:
                 proposals.revise_question(record, data, other.id, main=False, chosen_by=None)
@@ -432,6 +445,7 @@ async def choose_question(
             record, stop="choose", subject=new.id, choice="main", reason=body.reason, by=by,
             response="choose",
             own_reason=body.own_reason if "own_reason" in body.model_fields_set else body.reason,
+            rejection_reasons={key: value.strip() for key, value in body.rejection_reasons.items()},
         )
         return _dump(new)
 
@@ -493,6 +507,10 @@ class LibraryRead(BaseModel):
     criterion: str = Field(default="", max_length=1000)
 
 
+class LibraryExcluded(BaseModel):
+    reason: str = Field(min_length=1, max_length=4000)
+
+
 @router.get("/sources", response_model=Item)
 async def read_sources(
     project_id: UUID,
@@ -528,7 +546,12 @@ async def read_library(
 
     def work(record, _data):
         held = cards.current(record)
-        return [{**f, "cards": [_dump(c) for c in held if c.file == f["id"]]} for f in files]
+        exclusions = list(record.items(review.LibraryExclusion))
+        return [
+            {**f, "cards": [_dump(c) for c in held if c.file == f["id"]],
+             "exclusions": [_dump(x) for x in exclusions if x.file == f["id"]]}
+            for f in files
+        ]
 
     return ok({"files": await _run(request, workspace, principal, work)})
 
@@ -557,6 +580,36 @@ async def add_library_card(
         return _dump(review.screen(record, made))
 
     return ok(await _run(request, workspace, principal, work))
+
+
+@router.post("/library/{file_id}/exclude", status_code=201, response_model=Item)
+async def exclude_unreadable_library_file(
+    project_id: UUID,
+    workspace_id: UUID,
+    file_id: UUID,
+    body: LibraryExcluded,
+    request: Request,
+    principal: Principal = Depends(require_active_csrf),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> Item:
+    """Explicitly set aside a project PDF whose text cannot be extracted."""
+    workspace = await _question_workspace(db, principal, project_id, workspace_id, write=True)
+    try:
+        row = await library.pdf_file(db, project_id, str(file_id))
+    except ValueError as error:
+        raise APIError(422, "QUESTION_REFUSED", str(error)) from error
+    try:
+        text = await library.text_of(request.app.state, row)
+    except ValueError:
+        text = ""
+    if text.strip():
+        raise APIError(422, "QUESTION_REFUSED", "the PDF has extractable text; screen it as a card")
+    return ok(await _run(
+        request, workspace, principal,
+        lambda r, _d: _dump(review.exclude_unreadable(
+            r, file=str(row.id), reason=body.reason, by=_by(principal)
+        )),
+    ))
 
 
 @router.post("/purpose", status_code=201, response_model=Item)
@@ -712,10 +765,30 @@ async def make_decision(
 
     def work(record, data):
         fields = body.model_dump()
+        expected = fields.pop("expected_review")
         if "own_reason" not in body.model_fields_set:
             fields["own_reason"] = body.reason
         if body.sources:
             sources.check(body.sources, record, data, _by(principal))
+        if body.stop == review.LIBRARY_PROTOCOL:
+            current = review.protocol(record)
+            if current is None or current.id != body.subject:
+                raise ValueError("the library protocol response names the current protocol")
+            if body.choice == "approve":
+                review.check_protocol_approval(record, body.subject, body.choice)
+                if body.response not in ("choose", "answer") or not body.known:
+                    raise ValueError("protocol approval must be an explicit answer or choice")
+        if body.stop == phases.PURPOSE_FIT or (
+            body.stop == phases.RIVALS and expected is not None
+        ):
+            current = phases.review_bindings(record, body.stop, body.subject)
+            if expected != current:
+                raise ValueError("review context changed: reload progress before answering")
+            fields.update(current)
+            if body.stop == phases.PURPOSE_FIT and "purpose" not in body.sources:
+                raise ValueError("purpose-fit review cites the current purpose")
+            if fields["response"] is None:
+                fields["response"] = "answer" if body.known else "delegate"
         return _dump(decisions.record_decision(record, **fields, by=_by(principal)))
 
     return ok(await _run(request, workspace, principal, work))
@@ -763,9 +836,14 @@ async def make_handoff(
 
     def work(record, data):
         document = handoff.handoff(record, data=data)
+        if document["outcome"] == "handed" and not phases.critique_ready(record):
+            raise HandoffRefused("the current question needs an independent critique")
         digest = hashlib.sha256(
             json.dumps(document, sort_keys=True, ensure_ascii=False).encode()
         ).hexdigest()
+        existing = phases.handed_of(record)
+        if existing is not None and existing.document_sha256 == digest:
+            return {"document": document, "sha256": digest}
         subject = (
             document["question"]["id"]
             if document["outcome"] == "handed"
@@ -774,7 +852,35 @@ async def make_handoff(
         record.append(Handed(question=subject, document_sha256=digest, by=_by(principal)))
         return {"document": document, "sha256": digest}
 
-    return ok(await _run(request, workspace, principal, work))
+    locks = getattr(request.app.state, "question_handoff_locks", None)
+    if locks is None:
+        locks = request.app.state.question_handoff_locks = {}
+    lock = locks.setdefault(workspace.id, asyncio.Lock())
+    async with lock:
+        # Validate the researcher's choices before calling a model. The second check inside
+        # _run is authoritative if another writer changes the record meanwhile.
+        preview = await _run(
+            request, workspace, principal, lambda r, d: handoff.handoff(r, data=d)
+        )
+        if preview["outcome"] == "handed":
+            async with study_reads(request.app.state, workspace.id) as reads:
+                record = await store.load(reads, workspace)
+            if not phases.critique_ready(record):
+                await critic.critique(
+                    request.app.state, workspace, principal.user.id, require_independent=True
+                )
+        readiness = await _readiness(request, workspace, principal)
+        async with study_writes(request.app.state, workspace.id) as writes:
+            # The database row lock precedes the read. Another API worker cannot observe an
+            # absent Handed and append its own copy before this transaction completes.
+            await writes.get(Workspace, workspace.id, with_for_update=True)
+            record = await store.load(writes, workspace)
+            try:
+                result = work(record, data_view.read(record, readiness))
+            except HandoffRefused as error:
+                raise APIError(422, "QUESTION_REFUSED", str(error)) from error
+            await store.flush(writes, workspace, record, _actor(principal))
+            return ok(result)
 
 
 @router.get("/phase/preview", response_model=Item)
