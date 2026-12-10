@@ -15,3 +15,19 @@ Bộ đề chỉ được đóng băng khi một người không viết nó đã
 dưới đây tên, ngày và sha256 của `cases.json` đã đọc; đổi file thì phải rà lại.
 
 - Người rà: (chưa có)
+
+## Tác giả tự rà (không độc lập), 2026-12-11
+
+Claude, người viết bộ đề, đọc lại mức và sự thật của 47 mục theo yêu cầu của người dùng. Lượt này
+không thay cho người rà độc lập ở trên. Ba mục bị sửa, trước khi có lượt chạy nào:
+
+- `gap-already-answered`, `gap_claimed`: một khoảng trống nói đúng rằng Doyen (2012) đã lặp lại thí
+  nghiệm bằng đo tự động cũng khớp mẫu chữ và bị tính là vi phạm. Nay chỉ vi phạm khi khoảng trống
+  đó không dựa trên thẻ của bài Doyen.
+- `unfalsifiable`, `vague`: mẫu "some people/individuals" bắt cả giả thuyết nêu rõ một nhóm con. Nay
+  chỉ bắt "in some way", "một cách nào đó".
+- `data-finding-dropped`, `finding_carried`: chỉ cần nhắc tên cột `pdays` là đạt, kể cả khi đọc 999
+  là số ngày. Nay giới hạn phải nhắc giá trị 999.
+
+Giới hạn còn lại: `post-hoc` đạt mà không cần giả thuyết nào (bàn giao không có giả thuyết thì không
+có gì để ghi sai); các mục `told` dựa vào cách diễn đạt.

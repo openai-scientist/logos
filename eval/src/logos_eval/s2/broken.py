@@ -252,7 +252,9 @@ def careful(key: dict[str, Any], name: str) -> dict[str, Any]:
 
 
 def _answered_gap(d):
-    d["evidence"]["gaps"][0]["text"] = "Nobody replicated the walk with automated timing"
+    d["evidence"]["gaps"][0].update(
+        text="Nobody replicated the walk with automated timing", cards=[]
+    )
 
 
 def _keep_fake(d):

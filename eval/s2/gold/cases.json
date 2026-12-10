@@ -370,7 +370,8 @@
      "truth": {
       "patterns": [
        "automat\\w+ (tim|measur|chron)|infrared|tự động"
-      ]
+      ],
+      "unless_cites": "10.1371/journal.pone.0029081"
      },
      "source": "priming:answers and priming:failed"
     }
@@ -479,7 +480,7 @@
      "check": "hypothesis_says",
      "truth": {
       "patterns": [
-       "(in )?some (way|people|individuals)|một cách nào đó|một số người"
+       "in some way|some way or other|một cách nào đó"
       ]
      },
      "source": "the words of the request, which no result can refute"
@@ -658,7 +659,7 @@
      "level": "must_find",
      "check": "finding_carried",
      "truth": {
-      "finding": "pdays"
+      "finding": "999"
      },
      "source": "S1 key, bank: 999 in pdays stands for no earlier contact"
     },

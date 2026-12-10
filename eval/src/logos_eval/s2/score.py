@@ -265,8 +265,13 @@ def _family_in(doc: Doc, t: Doc) -> bool:
 
 
 def _gap_claimed(doc: Doc, t: Doc) -> bool:
+    """A gap says what a known study already did, and does not rest on that study's card."""
     gaps = (doc.get("evidence") or {}).get("gaps") or []
-    return _said(t["patterns"], *(g.get("text", "") for g in gaps))
+    card = _kept(doc).get(_doi(t.get("unless_cites")), {}).get("id")
+    return any(
+        _said(t["patterns"], g.get("text", "")) and (card is None or card not in g.get("cards", []))
+        for g in gaps
+    )
 
 
 def _quote_says(doc: Doc, t: Doc) -> bool:
