@@ -157,6 +157,22 @@ When the critic found an answer at odds with the documents or the data, ask agai
 about the context and set ``follows_check`` to that check's id (your instructions give it)."""
 
 
+def _graded(cleaning, evidence: list[dict[str, Any]]) -> str:
+    """``sourced`` when a quote or the researcher's answer backs it, else ``measured``. A run
+    cited must have ended ok on this data version without reading the outcome: a measurement that
+    read the outcome is no evidence for cleaning."""
+    for item in evidence:
+        ref = str(item.get("ref", ""))
+        if ref.startswith("run-"):
+            run = cleaning._evidence(ref.split("~", 1)[0])
+            if getattr(run, "reads_outcome", False):
+                raise CleaningError(f"run {ref} read the outcome: it is no evidence for cleaning")
+    sourced = any(
+        item.get("quote") or str(item.get("ref", "")).startswith("answer:") for item in evidence
+    )
+    return "sourced" if sourced else "measured"
+
+
 class MeaningItem(BaseModel):
     """One column of ``data_propose_meaning``: its meaning, role and unit, and the document
     (its sha256) with the words that say so."""
@@ -724,7 +740,9 @@ def agent_toolkit(context) -> list[ToolSpec]:
                     out.append((item, evidence))
                     continue
                 try:
-                    made = service.classify(r, item.finding_id, item.status, item.reason, by)
+                    grade = _graded(service.cleaning(r), evidence)
+                    reason = f"{grade}: {item.reason}" if item.status == "error" else item.reason
+                    made = service.classify(r, item.finding_id, item.status, reason, by)
                     out.append((item, (made, evidence)))
                 except KNOWN as error:
                     out.append((item, str(error)))

@@ -157,7 +157,7 @@ def test_dates_written_several_ways_become_one_day_and_an_ambiguous_cell_refuses
     with pytest.raises(StepRefused, match="1 read as more than one day") as refused:
         apply_step(pd.DataFrame({"joined": ["03/04/2024"], "y": [1]}), both, "y")
     assert "03/04" not in str(refused.value)  # counts, never a cell
-    with pytest.raises(StepRefused, match="strptime"):
+    with pytest.raises(StepRefused, match="directive"):
         spec("parse_date", ["joined"], {"formats": ["dd/mm/yyyy"]}, ["joined", "y"], "y")
 
 
@@ -168,3 +168,14 @@ def test_units_converted_only_beyond_a_fixed_bound_leave_the_other_rows_as_they_
     out = apply_step(frame, step, "y")
     assert out["weight_kg"].tolist()[:2] == [60.0, 72.0] and out["weight_kg"].tolist()[3] == 55.5
     assert out["weight_kg"].isna().tolist()[2]
+
+
+def test_a_bounded_conversion_keeps_every_other_cell_and_a_date_format_must_be_a_whole_day():
+    from logos_dataset.steps import StepRefused, spec
+
+    frame = pd.DataFrame({"w": ["60000", "unparsed", "55"], "y": [1, 0, 1]})
+    step = {"kind": "convert_units", "columns": ["w"], "params": {"factor": 0.001, "above": 1000}}
+    assert apply_step(frame, step, "y")["w"].tolist() == ["60.0", "unparsed", "55"]  # text stays
+    for bad in (["%d/%m"], ["%d %b %Y"], ["%d/%d/%Y"]):
+        with pytest.raises(StepRefused):
+            spec("parse_date", ["j"], {"formats": bad}, ["j", "y"], "y")

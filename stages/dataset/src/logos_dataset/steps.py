@@ -227,13 +227,36 @@ def _convert_units(
     out = frame.copy()
     for name in columns:
         numbers = _numbers(frame[name])
+        if params.get("above") is None and params.get("below") is None:
+            out[name] = numbers * float(params["factor"])
+            continue
         hit = pd.Series(True, index=frame.index)
         if params.get("above") is not None:
             hit &= numbers > float(params["above"])
         if params.get("below") is not None:
             hit &= numbers < float(params["below"])
-        out[name] = numbers.where(~hit, numbers * float(params["factor"]))
+        # a bounded conversion changes only the numbers past the bound; every other cell stays
+        out[name] = frame[name].astype(object).mask(hit, numbers * float(params["factor"]))
+        out[name] = _typed(out[name].tolist(), frame.index)
     return out
+
+
+#: The directives a date format may use: the same in every locale, a whole day at least.
+DATE_DIRECTIVES = frozenset("YymdHMS%")
+
+
+def _date_format_problem(form: str) -> str | None:
+    """Why ``form`` cannot read a day the same way everywhere, or None."""
+    import re
+
+    used = re.findall(r"%(.)", form)
+    if not used or any(d not in DATE_DIRECTIVES for d in used):
+        return f"{form!r} uses a directive outside %Y %y %m %d %H %M %S"
+    if not {"Y", "y"} & set(used) or "m" not in used or "d" not in used:
+        return f"{form!r} does not name a year, a month and a day"
+    if len(used) != len(set(used)):
+        return f"{form!r} names a directive twice"
+    return None
 
 
 def _dates_of(text: str, formats: Sequence[str]) -> set[str]:
@@ -244,7 +267,7 @@ def _dates_of(text: str, formats: Sequence[str]) -> set[str]:
     days = set()
     for form in formats:
         try:
-            days.add(datetime.strptime(text, form).strftime("%Y-%m-%d"))
+            days.add(datetime.strptime(text, form).date().isoformat())
         except ValueError:
             continue
     return days
@@ -414,11 +437,14 @@ def spec(
         if (
             not isinstance(formats, list)
             or not formats
-            or not all(isinstance(f, str) and "%" in f for f in formats)
+            or not all(isinstance(f, str) for f in formats)
         ):
             raise StepRefused(
                 "bad_formats", "parse_date takes a list of strptime formats, such as ['%d/%m/%Y']"
             )
+        problem = next((p for p in map(_date_format_problem, formats) if p), None)
+        if problem:
+            raise StepRefused("bad_formats", problem)
     if kind == "structure_text":
         if len(columns) != 1 or not isinstance(params["spec"], dict):
             raise StepRefused("bad_structure", "structure_text takes one column and a spec")

@@ -887,6 +887,8 @@ class Cleaning:
                 _previews.move_to_end(key)
                 return copy.deepcopy(_previews[key])
         seen = self._preview(step)
+        if step.kind == CODE:  # its run may fail in the sandbox now and pass later: not kept
+            return seen
         with _previews_lock:
             _previews[key] = copy.deepcopy(seen)
             while len(_previews) > PREVIEWS_KEPT:

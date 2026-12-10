@@ -334,7 +334,8 @@ class Live(api.Platform):
         canaries = self.canaries | set(planted)
         for name, read in (("sự kiện và Study Record", None), ("log của management", self.logs)):
             try:
-                text = "\n".join(written + [json.dumps(self.events, ensure_ascii=False)])
+                streamed = [_unshown({"payload": e})["payload"] for e in self.events]
+                text = "\n".join(written + [json.dumps(streamed, ensure_ascii=False)])
                 text = text if read is None else read()
             except Exception as error:
                 self.monitor.check(f"không giá trị dòng thô trong {name}", False, repr(error)[:80])
