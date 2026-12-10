@@ -527,10 +527,13 @@ class PurposeView(Stored):
 
 
 class PhaseEntered(Stored):
-    """The study entered a phase (``phase`` and ``from_phase`` are keys of ``handoff.PHASES``);
-    the last one names the current phase. ``reason``: why, required to go back. ``by``: who.
-    ``number``: the count of phase changes in the record, so two entries of one phase differ."""
+    """The Workspace entered a phase (``phase`` and ``from_phase`` are keys of its ``plan``, the
+    kind whose phases they are: one record may hold the records of a pinned input of another
+    kind, whose phases never move with these); the last one of a plan names its current phase.
+    ``reason``: why, required to go back. ``by``: who. ``number``: the count of phase changes, so
+    two entries of one phase differ."""
 
+    plan: str = "data"
     phase: str
     from_phase: str | None
     reason: str | None = None
@@ -539,16 +542,31 @@ class PhaseEntered(Stored):
 
 
 class PhaseSummary(Stored):
-    """What the phase left (``phase``) did and leaves open at a change of phase: the words of
-    who proposed the change (``text``), the exit conditions not met (``open``, each also a
-    limitation when the study moved forward) and the counts ``handoff.progress`` gave."""
+    """What the phase left (``phase``, of ``plan``) did and leaves open at a change of phase:
+    the words of who moved (``text``), the exit conditions not met (``open``), those carried to
+    the handoff as limitations (``carried``: going forward only) and the counts of the phase."""
 
+    plan: str = "data"
     phase: str
     text: str
     open: list[str]
+    carried: list[str] = []
     counts: dict[str, Any]
     by: str
     number: int
+
+
+class RaisedQuestion(Stored):
+    """An open question a chart of the outcome raised, generated after looking: its ``form``
+    (describe, predict, compare), the columns it names, the part of the rows the look read, and
+    the look, the prediction and the findings it comes from in ``based_on``."""
+
+    text: str
+    form: str
+    columns: list[str]
+    part: str
+    look: str
+    prediction: str
 
 
 KINDS: dict[str, type[Stored]] = {
@@ -582,5 +600,6 @@ KINDS: dict[str, type[Stored]] = {
         DataContext,
         PhaseEntered,
         PhaseSummary,
+        RaisedQuestion,
     )
 }
