@@ -1,8 +1,10 @@
 import pytest
 
 from logos_data.record import MemoryRecord
+from logos_question import handoff as handoff_api
+from logos_question import phases
 from logos_question.handoff import REQUEST_BACK, HandoffRefused, handoff, schema_errors
-from logos_question.objects import Chain, Decision, Hypothesis, Question
+from logos_question.objects import Chain, Critique, Decision, Hypothesis, Protocol, Question
 
 
 def _question(text, family="effect", **extra):
@@ -72,6 +74,39 @@ def test_a_describe_question_is_handed_with_no_hypothesis():
     assert handoff(record)["hypotheses"] == []
 
 
+def test_changing_the_literature_invalidates_review_and_publication_without_editing_the_question():
+    record = MemoryRecord()
+    question = record.append(_question("How many students work?", "describe", main=True,
+                                      chosen_by="person:dat"))  # fmt: skip
+    basis = phases.review_basis(record)
+    record.append(Critique(state="done", on=[question.id], basis_sha256=basis))
+    snapshot = handoff_api.publish(record, by="person:dat")
+    assert phases.critique_state(record) == "done"
+    assert phases.handed_of(record) == snapshot
+    record.append(Protocol(include=["student surveys"], exclude=["other populations"],
+                           by="person:dat"))  # fmt: skip
+    assert phases.critique_state(record) == "stale"
+    assert phases.handed_of(record) is None
+
+
+@pytest.mark.parametrize("family", ["describe", "effect"])
+def test_published_handoff_keeps_the_verified_document(family):
+    record = MemoryRecord()
+    question = record.append(_question("What can the data answer?", family, main=True,
+                                       chosen_by="person:dat"))  # fmt: skip
+    if family == "effect":
+        record.append(_hypothesis(question, "Work lowers GPA."))
+        record.append(_hypothesis(question, "Weak students work more.", rival=True))
+    snapshot = handoff_api.publish(record, by="person:dat")
+    original = snapshot.document
+    assert original == handoff(record)
+    assert len(original["hypotheses"]) == (2 if family == "effect" else 0)
+    assert handoff_api.read_snapshot(snapshot) == original
+    altered = {**original, "limitations": ["changed after publishing"]}
+    with pytest.raises(HandoffRefused, match="hash"):
+        handoff_api.read_snapshot(snapshot.model_copy(update={"document": altered}))
+
+
 def test_a_document_that_breaks_the_schema_is_named():
     assert schema_errors({"schema_version": "1.0.0"}) != []
 
@@ -117,7 +152,8 @@ def test_a_stop_is_a_valid_result_handed_with_the_evidence_read():
     assert document["stopped"]["needs"] == ["family income"]
     assert document["evidence"]["gaps"][0]["cards"] == [card.id]
     assert schema_errors(document) == []
-    exits = {e["key"]: e["met"] for e in progress(record, None)[-1]["exit"]}
-    assert exits["chosen"] is True and exits["handed"] is False
+    last = progress(record, None)[-1]
+    assert {e["key"]: e["met"] for e in last["exit"]}["chosen"] is True
+    assert last["handed"] is False  # handing on is its own action
     record.append(_question("How many work?", "describe", main=True, chosen_by="person:dat"))
     assert handoff(record)["outcome"] == "handed"  # a choice replaces the stop

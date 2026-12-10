@@ -2,7 +2,7 @@
 name: research-ethics
 when: When a question touches a sensitive attribute or a vulnerable group; when the researcher chooses the question; when a finding could harm the people in the data.
 stages: question
-phases: [frame, handoff]
+phases: [context, critique]
 ---
 
 # Five questions before the study goes on

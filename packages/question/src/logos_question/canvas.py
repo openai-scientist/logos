@@ -130,7 +130,7 @@ def pieces(record: StudyRecord, data: DataView | None) -> list[dict[str, Any]]:
             _line(f"data version {data.version}" + (f", {data.domain}" if data.domain else ""))
         )
     setting += [_line(f"{q.unit} in {q.population}", q.id) for q in main if q.unit and q.population]
-    bounds = [_line(text) for text in phases.carried(record)]
+    bounds = [_line(text) for text in phases.PLAN.carried(record)]
     bounds += [_line(f"{q.ceiling}: {r}", q.id) for q in main for r in q.ceiling_reasons]
     return [
         _piece(

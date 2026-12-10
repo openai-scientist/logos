@@ -1,4 +1,5 @@
-"""What the question core reads of the data core, straight from the study record.
+"""What the question core reads of the data Workspace: the facts of its handoff package
+(``logos_data.facts``), never its record; with the question Workspace's own decisions on top.
 
 Nothing here is asked again of the researcher: a domain a person corrected, a role a person
 confirmed and every look of the ledger come as the data core recorded them. What is missing is
@@ -7,20 +8,14 @@ said, so the ceiling can be lowered for it instead of guessed around.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
+from typing import Any
 
-from logos_data.objects import (
-    Column,
-    DatasetVersion,
-    Finding,
-    Look,
-    Pattern,
-    Seal,
-    TimingAnswer,
-)
+from logos_data.facts import FACTS_VERSION
+from logos_data.facts import facts as facts_of
+from logos_data.objects import Look
 from logos_data.record import StudyRecord
-from logos_dataset.context import AGENT, context_of
-from logos_dataset.dictionary import confirmed_roles, roles_of
 from logos_question.objects import Decision
 
 #: The stop where the researcher gives the domain (``phases.DOMAIN``).
@@ -47,16 +42,15 @@ NOT_ISSUES = ("skipped",)
 SUGGESTION = "_candidate"
 
 
-def issues_of(record: StudyRecord) -> tuple[tuple[Issue, ...], frozenset[str]]:
-    """The data stage's current findings, none rejected, and the checks it skipped."""
-    findings = list(record.items(Finding))
-    replaced = {b for f in findings for b in f.based_on}  # type: ignore[attr-defined]
-    current = [f for f in findings if f.id not in replaced and f.source != "rejected"]  # type: ignore[attr-defined]
-    skipped = frozenset(f.check for f in current if f.kind == "skipped")  # type: ignore[attr-defined]
+def issues_of(facts: Mapping[str, Any]) -> tuple[tuple[Issue, ...], frozenset[str]]:
+    """The data stage's current findings that are problems of the data, and the checks it
+    skipped."""
+    found = facts.get("findings", [])
+    skipped = frozenset(f["check"] for f in found if f["kind"] == "skipped")
     issues = tuple(
-        Issue(f.id, f.kind, f.check, tuple(f.columns), dict(f.counts))  # type: ignore[attr-defined]
-        for f in current
-        if f.kind not in NOT_ISSUES and not f.kind.endswith(SUGGESTION)  # type: ignore[attr-defined]
+        Issue(f["id"], f["kind"], f["check"], tuple(f["columns"]), dict(f["counts"]))
+        for f in found
+        if f["kind"] not in NOT_ISSUES and not f["kind"].endswith(SUGGESTION)
     )
     return issues, skipped
 
@@ -102,6 +96,7 @@ class DataView:
     issues: tuple[Issue, ...] = ()
     skipped: frozenset[str] = frozenset()
     order_verified: bool = False
+    constraints: tuple[dict[str, Any], ...] = ()
 
     @property
     def domain_known(self) -> bool:
@@ -112,72 +107,54 @@ class DataView:
         return [look.id for look in self.looks if columns & set(look.columns)]
 
 
-def read(record: StudyRecord, readiness: str | None = None) -> DataView:
-    """The data view of the latest data version of ``record``. A domain the researcher gave at
-    this stage's own stop (``Decision`` ``domain``, known) stands as a domain a person confirmed:
-    the data stage is not asked again."""
-    versions = list(record.items(DatasetVersion))
-    version = versions[-1].id if versions else None
-    names = frozenset(
-        c.name  # type: ignore[attr-defined]
-        for c in record.items(Column)
-        if version is not None and version in c.based_on
-    )
-    context = context_of(record)
-    candidates = tuple(
-        CandidateQuestion(p.question, p.id, tuple(p.columns), p.looks)  # type: ignore[attr-defined]
-        for p in record.items(Pattern)
-        if p.question  # type: ignore[attr-defined]
-    )
-    given = [
-        d
-        for d in record.items(Decision)
-        if d.stop == DOMAIN and d.known and d.choice.strip()  # type: ignore[attr-defined]
-    ]
-    domain = context.domain if context else None
-    by_person = bool(context) and not context.by.startswith(AGENT)  # type: ignore[union-attr]
+def read(
+    record: StudyRecord,
+    readiness: str | None = None,
+    facts: Mapping[str, Any] | None = None,
+) -> DataView:
+    """The data view: the data Workspace's ``facts`` (from its handoff package; by default read
+    from ``record`` itself, where a test keeps both cores in one record) with this stage's own
+    decisions on ``record``. A domain the researcher gave at this stage's own stop (``Decision``
+    ``domain``, known) stands as a domain a person confirmed: the data stage is not asked again."""
+    if facts is None:
+        facts = facts_of(record)
+    if facts.get("facts_version") != FACTS_VERSION:
+        raise ValueError(
+            f"the data facts are of version {facts.get('facts_version')!r}, not {FACTS_VERSION}"
+        )
+    context = facts.get("context") or {}
+    decisions = list(record.items(Decision))
+    given = [d for d in decisions if d.stop == DOMAIN and d.known and d.choice.strip()]  # type: ignore[attr-defined]
+    domain, by_person = context.get("domain"), bool(context.get("by_person"))
     if given:
         domain, by_person = given[-1].choice, True  # type: ignore[attr-defined]
-    columns = [
-        c
-        for c in record.items(Column)
-        if version is not None and version in c.based_on  # type: ignore[attr-defined]
-    ]
-    seals = list(record.items(Seal))
-    seal = seals[-1] if seals else None
-    confirm = (
-        seal.confirmation_rows  # type: ignore[attr-defined]
-        if seal is not None and seal.label == "confirmatory"  # type: ignore[attr-defined]
-        else (0 if seal is not None else None)
-    )
-    issues, skipped = issues_of(record)
+    seal = facts.get("seal")
+    issues, skipped = issues_of(facts)
     return DataView(
         issues=issues,
-        order_verified=any(
-            d.stop == ROW_ORDER and d.known  # type: ignore[attr-defined]
-            for d in record.items(Decision)
-        ),
+        order_verified=any(d.stop == ROW_ORDER and d.known for d in decisions),  # type: ignore[attr-defined]
         skipped=skipped,
-        version=version,
-        columns=names,
-        roles=roles_of(record, version) if version else {},
-        confirmed=confirmed_roles(record, version) if version else {},
+        version=facts.get("version"),
+        columns=frozenset(facts.get("columns", [])),
+        roles=dict(facts.get("roles", {})),
+        confirmed=dict(facts.get("confirmed", {})),
         domain=domain,
-        certainty=context.certainty if context else None,
+        certainty=context.get("certainty"),
         domain_by_person=by_person,
-        looks=tuple(record.items(Look)),  # type: ignore[arg-type]
-        candidates=candidates,
-        readiness=readiness,
-        known_before={
-            a.column: a.known_before  # type: ignore[attr-defined]
-            for a in record.items(TimingAnswer)
-        },
-        distinct={c.name: c.distinct for c in columns if c.distinct is not None},  # type: ignore[attr-defined]
-        rows=seal.rows if seal is not None else None,  # type: ignore[attr-defined]
-        confirmation_rows=confirm,
+        looks=tuple(Look.model_validate(x) for x in facts.get("looks", [])),
+        candidates=tuple(
+            CandidateQuestion(c["text"], c["pattern"], tuple(c["columns"]), c["looks"])
+            for c in facts.get("candidates", [])
+        ),
+        readiness=facts.get("readiness", readiness),
+        constraints=tuple(facts.get("data_constraints", [])),
+        known_before=dict(facts.get("known_before", {})),
+        distinct=dict(facts.get("distinct", {})),
+        rows=None if seal is None else seal["rows"],
+        confirmation_rows=None if seal is None else seal["confirmation_rows"],
         attributes=frozenset(
-            d.subject  # type: ignore[attr-defined]
-            for d in record.items(Decision)
+            d.subject
+            for d in decisions
             if d.stop == ATTRIBUTE and d.known  # type: ignore[attr-defined]
         ),
     )

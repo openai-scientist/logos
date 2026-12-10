@@ -24,12 +24,12 @@ def _exit(record, key):
 
 def test_two_answers_leading_to_the_same_action_are_named_and_the_goal_is_met():
     record = MemoryRecord()
-    assert _exit(record, "frame")["goal"] is False
+    assert _exit(record, "context")["goal"] is False
     framing.write_purpose(
         record, use="open a support fund", if_a="Open the fund", if_b=" open the  FUND", by=PERSON
     )
     assert framing.warnings(record) == [framing.SAME_ACTION]
-    assert _exit(record, "frame")["goal"] is True
+    assert _exit(record, "context")["goal"] is True
     framing.write_purpose(record, use="fund", if_a="open it", if_b="spend elsewhere", by=PERSON)
     assert framing.warnings(record) == []
 
@@ -47,7 +47,7 @@ def test_an_agent_proposes_at_most_five_questions_a_person_more():
 def test_a_causal_graph_is_acyclic_and_rests_on_citable_cards():
     record = MemoryRecord()
     question = record.append(_question())
-    assert _exit(record, "threats")["sketched"] is False
+    assert _exit(record, "synthesis")["related"] is False
     with pytest.raises(ValueError, match="draws no causal graph"):
         framing.draw(record, _question("associate"), [{"cause": "a", "effect": "b"}], by=PERSON)
     with pytest.raises(ValueError, match="cycle"):
@@ -66,7 +66,7 @@ def test_a_causal_graph_is_acyclic_and_rests_on_citable_cards():
     ]
     drawn = framing.draw(record, question, edges, by=PERSON)
     assert framing.unsourced(drawn) == ["income->work", "income->grades"]
-    assert _exit(record, "threats")["sketched"] is True
+    assert _exit(record, "synthesis")["related"] is True
     again = framing.draw(record, question, edges[:1], by=PERSON)
     assert again.version == 2 and again.based_on == [drawn.id]
     revised = proposals.revise_question(record, None, question.id, why_it_matters="fund")

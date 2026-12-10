@@ -69,7 +69,15 @@ def _lower(claim: str, to: str, why: list[str], reason: str) -> str:
 
 
 def question_problems(question: Question, data: DataView | None) -> list[str]:
-    """What keeps ``question`` from standing on ``data``; empty when it stands."""
+    """What keeps ``question`` from standing on ``data``; empty when it stands: its type
+    (``type_problems``) and its claim (``ceiling_problems``)."""
+    return type_problems(question, data) + ceiling_problems(question, data)
+
+
+def type_problems(question: Question, data: DataView | None) -> list[str]:
+    """What the question's type asks of the data and the data does not give: the columns of the
+    roles its family needs, columns the data version has, a domain known for any family that
+    reads meaning into columns."""
     problems = []
     if data is not None and data.version is not None:
         for role in REQUIRED_ROLES[question.family]:
@@ -83,6 +91,13 @@ def question_problems(question: Question, data: DataView | None) -> list[str]:
                 "the domain is not known: only describe, explore or structure questions until "
                 "a person confirms it"
             )
+    return problems
+
+
+def ceiling_problems(question: Question, data: DataView | None) -> list[str]:
+    """Where the question claims more than code allows it: above the ceiling of its family and
+    data, or causal on an attribute nobody can change."""
+    problems = []
     exposure = set(question.targets.get("exposure", []))
     if (
         data is not None

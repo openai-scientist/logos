@@ -3,7 +3,7 @@ import re
 import pytest
 
 from logos_question import SKILLS
-from logos_question.phases import PHASES
+from logos_question.phases import PLAN
 
 FILES = sorted(SKILLS.glob("*.md"))
 
@@ -24,4 +24,4 @@ def test_a_skill_names_itself_says_when_and_serves_known_phases(path):
     assert front["when"].strip()
     assert front["stages"] == "question"
     phases = re.findall(r"\w+", front.get("phases", ""))
-    assert set(phases) <= {k for k, _ in PHASES}
+    assert set(phases) <= set(PLAN.keys)

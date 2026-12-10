@@ -9,8 +9,8 @@ cited. A retracted study is set aside whatever the screening said.
 
 from __future__ import annotations
 
+from logos_data.reads import quoted
 from logos_data.record import StudyRecord
-from logos_dataset.quotes import quoted
 from logos_question.literature.models import Paper
 from logos_question.objects import Gap, SourceCard
 
@@ -26,8 +26,10 @@ def card(
     quote: str = "",
     text: str | None = None,
     criterion: str = "",
+    stance: str = "",
 ) -> SourceCard:
-    """The card of ``paper``: ``text`` is the full text the researcher added, else the abstract."""
+    """The card of ``paper``: ``text`` is the full text the researcher added, else the abstract.
+    Its kind of work is the one its source gives (``pub_type``), never guessed."""
     if paper.is_retracted:
         included, reason = False, RETRACTED
     return SourceCard(
@@ -38,6 +40,8 @@ def card(
         included=included,
         reason=reason,
         criterion=criterion,
+        doc_type=paper.pub_type,
+        stance=stance,  # type: ignore[arg-type]
         proposed_by=by,
     )
 
@@ -81,14 +85,15 @@ def gap_problems(gap: Gap, record: StudyRecord) -> list[str]:
 
 def read_by_person(
     *, title: str, text: str, quote: str, included: bool, reason: str, by: str,
-    doi: str | None = None, criterion: str = "",
+    doi: str | None = None, criterion: str = "", doc_type: str = "", stance: str = "",
 ) -> SourceCard:  # fmt: skip
     """The card of a study a person read themselves and gives the text of: the quote is checked
     against that text, which is not kept. Only a person's route makes a card this way; an
     agent's cards come from a ``Paper`` the search found."""
     return SourceCard(
         title=title, doi=doi or None, quote=quote, quote_checked=quoted(quote, text),
-        included=included, reason=reason, criterion=criterion, proposed_by=by,
+        included=included, reason=reason, criterion=criterion, doc_type=doc_type,
+        stance=stance, proposed_by=by,  # type: ignore[arg-type]
     )  # fmt: skip
 
 

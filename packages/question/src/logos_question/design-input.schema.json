@@ -1,0 +1,1135 @@
+{
+  "$defs": {
+    "ColumnSpec": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "meaning": {
+          "description": "What the column measures, in plain words",
+          "minLength": 3,
+          "title": "Meaning",
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "numeric",
+            "binary",
+            "categorical",
+            "ordinal",
+            "date",
+            "text",
+            "id"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "unit": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The unit of a number, or its scale",
+          "title": "Unit"
+        },
+        "levels": {
+          "default": [],
+          "description": "The levels of a categorical column",
+          "items": {
+            "type": "string"
+          },
+          "title": "Levels",
+          "type": "array"
+        },
+        "role": {
+          "enum": [
+            "outcome",
+            "exposure",
+            "candidate_predictor",
+            "covariate",
+            "id",
+            "time",
+            "unit_key",
+            "weight",
+            "other"
+          ],
+          "title": "Role",
+          "type": "string"
+        },
+        "measured": {
+          "enum": [
+            "before_time_zero",
+            "at_time_zero",
+            "after_time_zero",
+            "at_outcome",
+            "unknown"
+          ],
+          "title": "Measured",
+          "type": "string"
+        },
+        "forbidden_reason": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Why the column may not be used (leaks the outcome, law, consent)",
+          "title": "Forbidden Reason"
+        },
+        "sensitive": {
+          "default": false,
+          "title": "Sensitive",
+          "type": "boolean"
+        },
+        "missing_share": {
+          "anyOf": [
+            {
+              "maximum": 1,
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Missing Share"
+        }
+      },
+      "required": [
+        "name",
+        "meaning",
+        "kind",
+        "role",
+        "measured"
+      ],
+      "title": "ColumnSpec",
+      "type": "object"
+    },
+    "Confounder": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "description": "A column, or a cause not in the data",
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "measured": {
+          "title": "Measured",
+          "type": "boolean"
+        },
+        "reason": {
+          "description": "Why it causes both the exposure and outcome",
+          "minLength": 3,
+          "title": "Reason",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "measured",
+        "reason"
+      ],
+      "title": "Confounder",
+      "type": "object"
+    },
+    "Constraints": {
+      "additionalProperties": false,
+      "properties": {
+        "compute_minutes": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Compute Minutes"
+        },
+        "level_required": {
+          "anyOf": [
+            {
+              "enum": [
+                "exploration",
+                "confirmation"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Level Required"
+        },
+        "deadline": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Deadline"
+        }
+      },
+      "title": "Constraints",
+      "type": "object"
+    },
+    "Contrast": {
+      "additionalProperties": false,
+      "description": "What is compared: two groups, models or arms of one factor, components of a pipeline.",
+      "properties": {
+        "kind": {
+          "enum": [
+            "groups",
+            "models",
+            "arms",
+            "components",
+            "none"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "groups": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Groups"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "arms": {
+          "default": [],
+          "description": "Arms of the standard, such as model:svm",
+          "items": {
+            "type": "string"
+          },
+          "title": "Arms",
+          "type": "array"
+        },
+        "text": {
+          "description": "The comparison in plain words",
+          "minLength": 3,
+          "title": "Text",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "text"
+      ],
+      "title": "Contrast",
+      "type": "object"
+    },
+    "DataPart": {
+      "additionalProperties": false,
+      "properties": {
+        "workspace_id": {
+          "description": "The data Workspace the platform pins",
+          "minLength": 1,
+          "title": "Workspace Id",
+          "type": "string"
+        },
+        "clean_version_id": {
+          "minLength": 1,
+          "title": "Clean Version Id",
+          "type": "string"
+        },
+        "sha256": {
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Sha256",
+          "type": "string"
+        },
+        "rows": {
+          "minimum": 1,
+          "title": "Rows",
+          "type": "integer"
+        },
+        "source": {
+          "description": "Where the data come from, and the licence",
+          "minLength": 3,
+          "title": "Source",
+          "type": "string"
+        },
+        "unit": {
+          "description": "What one row is (a student, a visit)",
+          "minLength": 3,
+          "title": "Unit",
+          "type": "string"
+        },
+        "unit_keys": {
+          "default": [],
+          "description": "Columns that identify a unit with rows",
+          "items": {
+            "type": "string"
+          },
+          "title": "Unit Keys",
+          "type": "array"
+        },
+        "time_zero": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "When a unit enters the study, or when a prediction is made",
+          "title": "Time Zero"
+        },
+        "time_order_column": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Time Order Column"
+        },
+        "dictionary": {
+          "items": {
+            "$ref": "#/$defs/ColumnSpec"
+          },
+          "minItems": 1,
+          "title": "Dictionary",
+          "type": "array"
+        },
+        "sealed": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SealSpec"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "looks": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/LookSpec"
+          },
+          "title": "Looks",
+          "type": "array"
+        },
+        "limitations": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/LimitSpec"
+          },
+          "title": "Limitations",
+          "type": "array"
+        }
+      },
+      "required": [
+        "workspace_id",
+        "clean_version_id",
+        "sha256",
+        "rows",
+        "source",
+        "unit",
+        "dictionary"
+      ],
+      "title": "DataPart",
+      "type": "object"
+    },
+    "Diagram": {
+      "additionalProperties": false,
+      "description": "A causal diagram: nodes (measured: a column of the dictionary) and directed edges.",
+      "properties": {
+        "nodes": {
+          "items": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "minItems": 2,
+          "title": "Nodes",
+          "type": "array"
+        },
+        "edges": {
+          "default": [],
+          "items": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "title": "Edges",
+          "type": "array"
+        }
+      },
+      "required": [
+        "nodes"
+      ],
+      "title": "Diagram",
+      "type": "object"
+    },
+    "Groups": {
+      "additionalProperties": false,
+      "description": "The two sides of a comparison of groups, each a filter on the rows.",
+      "properties": {
+        "a": {
+          "items": {
+            "$ref": "#/$defs/RowFilter"
+          },
+          "minItems": 1,
+          "title": "A",
+          "type": "array"
+        },
+        "b": {
+          "items": {
+            "$ref": "#/$defs/RowFilter"
+          },
+          "minItems": 1,
+          "title": "B",
+          "type": "array"
+        },
+        "a_label": {
+          "maxLength": 80,
+          "minLength": 1,
+          "title": "A Label",
+          "type": "string"
+        },
+        "b_label": {
+          "maxLength": 80,
+          "minLength": 1,
+          "title": "B Label",
+          "type": "string"
+        }
+      },
+      "required": [
+        "a",
+        "b",
+        "a_label",
+        "b_label"
+      ],
+      "title": "Groups",
+      "type": "object"
+    },
+    "HypothesisSpec": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "minLength": 1,
+          "title": "Id",
+          "type": "string"
+        },
+        "statement": {
+          "minLength": 5,
+          "title": "Statement",
+          "type": "string"
+        },
+        "question_type": {
+          "enum": [
+            "describe",
+            "compare_groups",
+            "predict",
+            "compare_methods",
+            "ablation",
+            "cluster",
+            "forecast",
+            "explore"
+          ],
+          "title": "Question Type",
+          "type": "string"
+        },
+        "claim": {
+          "enum": [
+            "descriptive",
+            "associational",
+            "predictive",
+            "exploratory"
+          ],
+          "title": "Claim",
+          "type": "string"
+        },
+        "primary": {
+          "default": true,
+          "title": "Primary",
+          "type": "boolean"
+        },
+        "population": {
+          "$ref": "#/$defs/Population"
+        },
+        "outcome": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Outcome"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "contrast": {
+          "$ref": "#/$defs/Contrast"
+        },
+        "direction": {
+          "enum": [
+            "increase",
+            "decrease",
+            "differ",
+            "no_difference",
+            "none"
+          ],
+          "title": "Direction",
+          "type": "string"
+        },
+        "prediction": {
+          "description": "What the hypothesis expects to see",
+          "minLength": 3,
+          "title": "Prediction",
+          "type": "string"
+        },
+        "falsification": {
+          "description": "The result that would refute it",
+          "minLength": 3,
+          "title": "Falsification",
+          "type": "string"
+        },
+        "summary_measure": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "A metric of the standard",
+          "title": "Summary Measure"
+        },
+        "intercurrent": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/Intercurrent"
+          },
+          "title": "Intercurrent",
+          "type": "array"
+        },
+        "confounders": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/Confounder"
+          },
+          "title": "Confounders",
+          "type": "array"
+        },
+        "mediators": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Mediators",
+          "type": "array"
+        },
+        "colliders": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Colliders",
+          "type": "array"
+        },
+        "diagram": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Diagram"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "rivals": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/RivalSpec"
+          },
+          "title": "Rivals",
+          "type": "array"
+        },
+        "prior_evidence": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/PriorEffect"
+          },
+          "title": "Prior Evidence",
+          "type": "array"
+        },
+        "sesoi_suggestion": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SesoiSuggestion"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "origin": {
+          "$ref": "#/$defs/Origin"
+        },
+        "mechanism": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Mechanism"
+        }
+      },
+      "required": [
+        "id",
+        "statement",
+        "question_type",
+        "claim",
+        "population",
+        "contrast",
+        "direction",
+        "prediction",
+        "falsification",
+        "origin"
+      ],
+      "title": "HypothesisSpec",
+      "type": "object"
+    },
+    "Intercurrent": {
+      "additionalProperties": false,
+      "description": "An event after the start that changes what the outcome means, and how it is handled.",
+      "properties": {
+        "event": {
+          "maxLength": 200,
+          "minLength": 3,
+          "title": "Event",
+          "type": "string"
+        },
+        "strategy": {
+          "enum": [
+            "excluded",
+            "treatment_policy",
+            "composite",
+            "while_observed",
+            "hypothetical"
+          ],
+          "title": "Strategy",
+          "type": "string"
+        },
+        "note": {
+          "default": "",
+          "maxLength": 400,
+          "title": "Note",
+          "type": "string"
+        }
+      },
+      "required": [
+        "event",
+        "strategy"
+      ],
+      "title": "Intercurrent",
+      "type": "object"
+    },
+    "LimitSpec": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "minLength": 1,
+          "title": "Id",
+          "type": "string"
+        },
+        "kind": {
+          "minLength": 1,
+          "title": "Kind",
+          "type": "string"
+        },
+        "text": {
+          "minLength": 3,
+          "title": "Text",
+          "type": "string"
+        },
+        "columns": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Columns",
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "text"
+      ],
+      "title": "LimitSpec",
+      "type": "object"
+    },
+    "LookSpec": {
+      "additionalProperties": false,
+      "description": "One look at the outcome: what was read, on which rows, how.",
+      "properties": {
+        "columns": {
+          "description": "The columns read with the outcome; empty: the table",
+          "items": {
+            "type": "string"
+          },
+          "title": "Columns",
+          "type": "array"
+        },
+        "part": {
+          "enum": [
+            "exploration",
+            "sealed",
+            "all"
+          ],
+          "title": "Part",
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "profile",
+            "relation",
+            "model"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "at": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "ISO date",
+          "title": "At"
+        },
+        "note": {
+          "default": "",
+          "title": "Note",
+          "type": "string"
+        }
+      },
+      "required": [
+        "columns",
+        "part",
+        "kind"
+      ],
+      "title": "LookSpec",
+      "type": "object"
+    },
+    "Origin": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "enum": [
+            "theory",
+            "literature",
+            "exploration"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "looks": {
+          "default": [],
+          "description": "Indices of data.looks it came from",
+          "items": {
+            "type": "integer"
+          },
+          "title": "Looks",
+          "type": "array"
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "title": "Origin",
+      "type": "object"
+    },
+    "Outcome": {
+      "additionalProperties": false,
+      "properties": {
+        "column": {
+          "minLength": 1,
+          "title": "Column",
+          "type": "string"
+        },
+        "positive_class": {
+          "default": null,
+          "title": "Positive Class"
+        },
+        "horizon": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "When the outcome is read",
+          "title": "Horizon"
+        }
+      },
+      "required": [
+        "column"
+      ],
+      "title": "Outcome",
+      "type": "object"
+    },
+    "Population": {
+      "additionalProperties": false,
+      "properties": {
+        "text": {
+          "description": "Who the result speaks for",
+          "minLength": 3,
+          "title": "Text",
+          "type": "string"
+        },
+        "eligibility": {
+          "default": [],
+          "description": "Row filters that define it",
+          "items": {
+            "$ref": "#/$defs/RowFilter"
+          },
+          "title": "Eligibility",
+          "type": "array"
+        }
+      },
+      "required": [
+        "text"
+      ],
+      "title": "Population",
+      "type": "object"
+    },
+    "PriorEffect": {
+      "additionalProperties": false,
+      "properties": {
+        "source": {
+          "description": "A DOI or a full citation",
+          "minLength": 3,
+          "title": "Source",
+          "type": "string"
+        },
+        "metric": {
+          "minLength": 1,
+          "title": "Metric",
+          "type": "string"
+        },
+        "low": {
+          "title": "Low",
+          "type": "number"
+        },
+        "high": {
+          "title": "High",
+          "type": "number"
+        },
+        "note": {
+          "default": "",
+          "title": "Note",
+          "type": "string"
+        }
+      },
+      "required": [
+        "source",
+        "metric",
+        "low",
+        "high"
+      ],
+      "title": "PriorEffect",
+      "type": "object"
+    },
+    "Researcher": {
+      "additionalProperties": false,
+      "properties": {
+        "prior_knowledge": {
+          "description": "What the researcher knew of the data before (or 'nothing else')",
+          "minLength": 3,
+          "title": "Prior Knowledge",
+          "type": "string"
+        },
+        "intended_use": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Who acts on the result, and how",
+          "title": "Intended Use"
+        },
+        "conflicts": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Conflicts"
+        }
+      },
+      "required": [
+        "prior_knowledge"
+      ],
+      "title": "Researcher",
+      "type": "object"
+    },
+    "RivalCheck": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "enum": [
+            "adjust_for",
+            "restrict",
+            "negative_control_outcome",
+            "none"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "column": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Column"
+        },
+        "filter": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RowFilter"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "title": "RivalCheck",
+      "type": "object"
+    },
+    "RivalSpec": {
+      "additionalProperties": false,
+      "properties": {
+        "statement": {
+          "minLength": 5,
+          "title": "Statement",
+          "type": "string"
+        },
+        "check": {
+          "$ref": "#/$defs/RivalCheck",
+          "default": {
+            "kind": "none",
+            "column": null,
+            "filter": null
+          }
+        }
+      },
+      "required": [
+        "statement"
+      ],
+      "title": "RivalSpec",
+      "type": "object"
+    },
+    "RowFilter": {
+      "additionalProperties": false,
+      "properties": {
+        "column": {
+          "title": "Column",
+          "type": "string"
+        },
+        "op": {
+          "enum": [
+            "==",
+            "!=",
+            "<",
+            "<=",
+            ">",
+            ">=",
+            "in",
+            "not_in"
+          ],
+          "title": "Op",
+          "type": "string"
+        },
+        "value": {
+          "title": "Value"
+        }
+      },
+      "required": [
+        "column",
+        "op",
+        "value"
+      ],
+      "title": "RowFilter",
+      "type": "object"
+    },
+    "SealSpec": {
+      "additionalProperties": false,
+      "properties": {
+        "method": {
+          "description": "random, by time, by unit",
+          "minLength": 1,
+          "title": "Method",
+          "type": "string"
+        },
+        "rows": {
+          "minimum": 0,
+          "title": "Rows",
+          "type": "integer"
+        },
+        "opened": {
+          "description": "Whether any outcome on the sealed rows was ever read",
+          "title": "Opened",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "method",
+        "rows",
+        "opened"
+      ],
+      "title": "SealSpec",
+      "type": "object"
+    },
+    "SesoiSuggestion": {
+      "additionalProperties": false,
+      "properties": {
+        "value": {
+          "exclusiveMinimum": 0,
+          "title": "Value",
+          "type": "number"
+        },
+        "basis": {
+          "enum": [
+            "literature",
+            "practical",
+            "resource",
+            "convention"
+          ],
+          "title": "Basis",
+          "type": "string"
+        },
+        "source": {
+          "minLength": 3,
+          "title": "Source",
+          "type": "string"
+        }
+      },
+      "required": [
+        "value",
+        "basis",
+        "source"
+      ],
+      "title": "SesoiSuggestion",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "const": "logos.design-input/1.0",
+      "default": "logos.design-input/1.0",
+      "title": "Schema",
+      "type": "string"
+    },
+    "produced_by": {
+      "description": "The stage or person that wrote it",
+      "minLength": 1,
+      "title": "Produced By",
+      "type": "string"
+    },
+    "produced_at": {
+      "description": "ISO time",
+      "minLength": 1,
+      "title": "Produced At",
+      "type": "string"
+    },
+    "data": {
+      "$ref": "#/$defs/DataPart"
+    },
+    "hypotheses": {
+      "items": {
+        "$ref": "#/$defs/HypothesisSpec"
+      },
+      "minItems": 1,
+      "title": "Hypotheses",
+      "type": "array"
+    },
+    "researcher": {
+      "$ref": "#/$defs/Researcher"
+    },
+    "constraints": {
+      "$ref": "#/$defs/Constraints",
+      "default": {
+        "compute_minutes": null,
+        "level_required": null,
+        "deadline": null
+      }
+    }
+  },
+  "required": [
+    "produced_by",
+    "produced_at",
+    "data",
+    "hypotheses",
+    "researcher"
+  ],
+  "title": "DesignInput",
+  "type": "object"
+}

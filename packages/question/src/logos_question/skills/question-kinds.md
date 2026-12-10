@@ -2,7 +2,7 @@
 name: question-kinds
 when: When you propose candidate questions; when a question mixes two kinds (a causal goal asked of observational data); when you fill a question's columns by role.
 stages: question
-phases: [question, check]
+phases: [question, critique]
 ---
 
 # The kind of a question, and the nearest one the data can answer
@@ -10,7 +10,9 @@ phases: [question, check]
 The kind is open: write it in the researcher's words. Then pick the family code reads
 (describe, monitor, measure, explore, structure, compare, associate, predict, effect, other).
 The family names the roles to fill and the strongest claim the question can carry; code computes
-the ceiling, you never set it above.
+the ceiling, you never set it above. Say for each question when it is answered (`done_when`): the
+number, the comparison or the pattern that would settle it. A question that cannot say when it is
+done cannot be finished, and the question phase keeps it open.
 
 | Family | Roles | Example |
 |---|---|---|

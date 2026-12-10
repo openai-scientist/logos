@@ -111,6 +111,8 @@ class Decision(Stored):
     by: str = Field(min_length=1)
 
 
+#: Whether a study goes with the expected answer, against it, both, or says nothing of it.
+Stance = Literal["supports", "against", "mixed", "neutral", ""]
 #: The five kinds of gap of the design: context, conflict, method, measurement, new.
 GapKind = Literal["context", "conflict", "method", "measurement", "new"]
 
@@ -127,6 +129,12 @@ class SourceCard(Stored):
     reason: str = Field(min_length=1)
     #: The protocol's criterion the screening applied: one of its include or exclude lines.
     criterion: str = ""
+    #: What kind of work it is, as its source says (``journal-article``, ``preprint``,
+    #: ``review``, ``proceedings-article``) or a person says; empty when nobody said.
+    doc_type: str = ""
+    #: Whether the study goes with or against the answer the question expects, read from its
+    #: quote; empty when not said. A review that keeps only ``supports`` shows it.
+    stance: Stance = ""
     proposed_by: str
 
 
@@ -150,6 +158,9 @@ class SearchRun(Stored):
     found: int = Field(ge=0)
     papers: list[str] = []
     errors: list[str] = []
+    #: The sources searched (their names), so the scope of the search is public; ``errors``
+    #: names those that could not be reached.
+    sources: list[str] = []
     by: str = Field(min_length=1)
 
 
@@ -174,36 +185,45 @@ class Appraisal(Stored):
 
 
 class Gap(Stored):
-    """What the literature has not answered, from the cards it cites (``based_on``)."""
+    """What the literature has not answered, from the cards it cites (``based_on``). ``scope``:
+    where and up to when it was searched, so the gap claims no more than "not found within this
+    scope"; a ``new`` gap, resting on absence, is refused without it."""
 
     kind: GapKind
     text: str = Field(min_length=1)
+    scope: str = ""
     proposed_by: str
 
 
-class QuestionPhaseEntered(Stored):
-    """The stage entered a phase (keys of ``phases.PHASES``). A kind of its own, so the phase of
-    the data stage, read from its own ``PhaseEntered``, never moves with this one."""
+class Intake(Stored):
+    """What the researcher brings to the study before any phase: the ``problem`` in their words,
+    the project documents to read first (``documents``, by sha256), the papers to read first
+    (``papers``, DOIs or titles), and the ``scope`` (what the study covers and leaves out). A
+    later version replaces it; code checks every document and paper named is read or says why
+    not."""
 
-    phase: str
-    from_phase: str | None
-    reason: str | None = None
-    by: str
-    number: int
+    problem: str = ""
+    documents: list[str] = []
+    papers: list[str] = []
+    scope: str = ""
+    by: str = Field(min_length=1)
 
 
-class QuestionPhaseSummary(Stored):
-    """What the phase left (``phase``) did and leaves open at a change of phase: the words of
-    who moved (``text``), the exit conditions not met (``open``), those of them carried to the
-    handoff as limitations (``carried``: going forward only) and the counts of the phase left."""
+#: What the researcher did about an objection: changed the work, carried it as a limitation, or
+#: disagreed with a reason.
+Outcome = Literal["fixed", "limitation", "disagree"]
 
-    phase: str
-    text: str = Field(min_length=1)
-    open: list[str]
-    carried: list[str]
-    counts: dict[str, Any]
-    by: str
-    number: int
+
+class Resolution(Stored):
+    """The researcher's answer to objection number ``objection`` of ``critique``: what was done
+    (``outcome``) and why. The critic changes nothing; this is the record that each objection was
+    answered."""
+
+    critique: str = Field(min_length=1)
+    objection: int = Field(ge=0)
+    outcome: Outcome
+    why: str = Field(min_length=1)
+    by: str = Field(min_length=1)
 
 
 #: The checklist the critic scores against, so it judges each point instead of agreeing:
@@ -233,12 +253,13 @@ class Critique(Stored):
     or the assistant's own) with its ``reason``. It changes nothing: the researcher decides on each
     objection. Once a question or a hypothesis changes, ``on`` no longer matches and it is stale."""
 
-    state: Literal["done", "not_independent"]
+    state: Literal["done", "not_independent", "failed"]
     model: str | None = None
     reason: str = ""
     on: list[str]
     objections: list[Objection] = []
     text: str = ""
+    basis_sha256: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class Purpose(Stored):
@@ -283,12 +304,25 @@ class Stopped(Stored):
     by: str = Field(min_length=1)
 
 
+class DataHandoffRef(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    workspace_id: str
+    object_id: str
+    version: int
+
+
 class Handed(Stored):
-    """The stage handed the chosen ``question`` to the design stage: the document's sha256."""
+    """A published snapshot. Older records contain only its hash."""
 
     question: str = Field(min_length=1)
     document_sha256: str = Field(min_length=64, max_length=64)
     by: str = Field(min_length=1)
+    basis_sha256: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    document: dict[str, Any] | None = Field(default=None, exclude_if=lambda value: value is None)
+    data_handoff: DataHandoffRef | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
 
 
 for _cls in (
@@ -300,12 +334,12 @@ for _cls in (
     SearchRun,
     Appraisal,
     Gap,
-    QuestionPhaseEntered,
-    QuestionPhaseSummary,
     Critique,
     Stopped,
     Purpose,
     CausalSketch,
     Handed,
+    Intake,
+    Resolution,
 ):
     KINDS.setdefault(_cls.__name__, _cls)

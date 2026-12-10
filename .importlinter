@@ -18,6 +18,7 @@ root_packages =
     logos_agent
     logos_exec
     logos_data
+    logos_question
 
 [importlinter:contract:projects-independent]
 name = Services and stages never import each other (they talk over HTTP)
@@ -199,3 +200,29 @@ forbidden_modules =
     logos_connectors
     logos_recompute
     logos_data
+
+; The question stage reads the data Workspace through the shared data core (``logos_data.reads``),
+; never through the data Workspace's own core: no stage depends on another stage's internals.
+[importlinter:contract:question-reads-no-dataset-core]
+name = The question core imports no service, no Dataset Workspace core and no old package
+type = forbidden
+source_modules =
+    logos_question
+forbidden_modules =
+    management
+    logos_dataset
+    logos_hypothesis
+    logos_experiment_design
+    logos_writing
+
+; A kind of Workspace never reaches into another kind's package. The question
+; Workspace reads the data Workspace through its handoff package and the kind registry.
+[importlinter:contract:question-workspace-reads-no-data-workspace]
+name = The question Workspace imports nothing of the data Workspace's package
+type = forbidden
+source_modules =
+    management.workspace.question
+forbidden_modules =
+    management.workspace.data
+; the kernel's own reach into the data package is tracked by the kind contract test
+allow_indirect_imports = True

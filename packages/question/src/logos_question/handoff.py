@@ -22,19 +22,33 @@ Nothing is handed before a person chose the main question; the stage refuses ins
 
 from __future__ import annotations
 
+import hashlib
+import json
 from typing import Any, Literal
 
 from jsonschema import Draft202012Validator
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from logos_data.record import StudyRecord
 from logos_question import ethics, framing, review
 from logos_question.cards import current as current_cards
+from logos_question.cards import gap_problems
 from logos_question.data_view import DataView
-from logos_question.feasibility import confirm_on, feasibility, issues_for
-from logos_question.objects import Decision, Gap, Question
-from logos_question.phases import carried, current_hypotheses, latest, stopped_of
-from logos_question.rules import chain_problems, set_problems
+from logos_question.feasibility import confirm_on, feasibility, feasible, issues_for
+from logos_question.objects import DataHandoffRef, Decision, Gap, Handed, Question
+from logos_question.phases import (
+    PLAN,
+    critique_of,
+    critique_state,
+    current_hypotheses,
+    intake_of,
+    latest,
+    publication_basis,
+    resolutions,
+    sensitive_of,
+    stopped_of,
+)
+from logos_question.rules import ceiling_problems, chain_problems, set_problems
 
 HANDOFF_VERSION = "1.0.0"
 SCHEMA_ID = f"https://logos.local/schemas/question-handoff/{HANDOFF_VERSION}.json"
@@ -121,6 +135,10 @@ class HandedCard(_Strict):
     included: bool
     reason: str
     criterion: str
+    #: what kind of work it is, as its source says; empty when nobody said
+    doc_type: str
+    #: whether it goes with the expected answer, against it, both or neither; empty when not said
+    stance: str
 
 
 class HandedGap(_Strict):
@@ -128,6 +146,8 @@ class HandedGap(_Strict):
     kind: str
     text: str
     cards: list[str]
+    #: where and up to when it was searched: a gap claims only "not found within this scope"
+    scope: str
 
 
 class Evidence(_Strict):
@@ -166,7 +186,16 @@ class Handoff(_Strict):
     hypotheses: list[HandedHypothesis]
     considered: list[Considered]
     requests_back: list[RequestBack]
+    #: the independent critique of the current version: its state, the critic's model and each
+    #: objection with the researcher's answer (None while unanswered); None when none ran
+    critique: dict[str, Any] | None
+    #: what the researcher brought first: the problem, the documents and papers read first, the
+    #: scope; None when not given
+    intake: dict[str, Any] | None
+    #: the levels it reaches (exploration, research, handoff), each by its conditions
+    readiness: dict[str, Any]
     limitations: list[str]
+    data_constraints: list[dict[str, Any]] = Field(default_factory=list, exclude_if=lambda v: not v)
 
 
 SCHEMA: dict[str, Any] = Handoff.model_json_schema()
@@ -204,10 +233,103 @@ def _evidence(record: StudyRecord) -> Evidence:
             for a in review.appraisals(record).values()
         ],
         gaps=[
-            HandedGap(id=g.id, kind=g.kind, text=g.text, cards=[b for b in g.based_on if b in ids])
+            HandedGap(
+                id=g.id,
+                kind=g.kind,
+                text=g.text,
+                scope=g.scope,
+                cards=[b for b in g.based_on if b in ids],
+            )
             for g in record.items(Gap)  # type: ignore[attr-defined]
         ],
     )
+
+
+def _critique(record: StudyRecord) -> dict[str, Any] | None:
+    found = critique_of(record)
+    if found is None:
+        return None
+    answers = resolutions(record, found)
+    return {
+        "state": critique_state(record),
+        "model": found.model,
+        **({"basis_sha256": found.basis_sha256} if found.basis_sha256 else {}),
+        "objections": [
+            {**o.model_dump(), "answer": None if n not in answers
+             else answers[n].model_dump(include={"outcome", "why", "by"})}
+            for n, o in enumerate(found.objections)
+        ],
+    }  # fmt: skip
+
+
+def _condition(name: str, holds: bool, yes: str, no: str) -> dict[str, Any]:
+    return {"name": name, "holds": holds, "why": yes if holds else no}
+
+
+def readiness(record: StudyRecord, data: DataView | None = None) -> dict[str, Any]:
+    """The levels what the stage hands on reaches, each by its conditions read from the record,
+    as the data Workspace's handoff carries its own (``logos_dataset.handoff.readiness``): a level
+    is reached when its conditions hold and the level before it is reached. ``exploration``: the
+    work can go on exploring; ``research``: the question can be researched as framed; ``handoff``:
+    experiment design can take it over."""
+    questions: list[Question] = latest(list(record.items(Question)))  # type: ignore[arg-type]
+    hypotheses = current_hypotheses(record)
+    main = [q for q in questions if q.main and q.chosen_by]
+    stop = stopped_of(record)
+    mine = [h for h in hypotheses if main and h.question == main[0].id]
+    kept = [c for c in current_cards(record) if c.included]
+    gaps = list(record.items(Gap))
+    found = critique_of(record)
+    state = critique_state(record)
+    answered = resolutions(record, found) if found is not None else {}
+    sensitive = sensitive_of(record)
+    levels = [
+        {"level": "exploration", "conditions": [
+            _condition("purpose", framing.purpose(record) is not None
+                       or any(d.stop == "goal" for d in record.items(Decision)),  # type: ignore[attr-defined]
+                       "what the answer is for is written", "nobody said what the answer is for"),
+            _condition("question", bool(questions), f"{len(questions)} questions proposed",
+                       "no question is proposed"),
+            _condition("within_ceiling", not any(ceiling_problems(q, data) for q in questions),
+                       "no question claims more than its ceiling",
+                       "a question claims more than its ceiling"),
+        ]},
+        {"level": "research", "conditions": [
+            _condition("chosen", len(main) == 1 or stop is not None,
+                       "the main question is chosen, or the study stopped with its reason",
+                       "no main question is chosen"),
+            _condition("evidence",
+                       all(c.quote_checked for c in kept) and (bool(kept) or stop is not None),
+                       f"{len(kept)} kept studies, each quote checked",
+                       "no kept study, or a kept study without a checked quote"),
+            _condition("grounded", not any(gap_problems(g, record) for g in gaps),
+                       "every gap rests on kept, checked studies", "a gap rests on no kept study"),
+            _condition("hypotheses", not main or not (
+                set_problems(main[0], hypotheses) or any(chain_problems(h) for h in mine)),
+                       "the main question holds the hypotheses its type allows, with their chain",
+                       "the main question's hypotheses are missing or lack their chain"),
+        ]},
+        {"level": "handoff", "conditions": [
+            _condition("critique", state == "done", "an independent critic read this version",
+                       "no independent critique of the current version"),
+            _condition("answered", found is not None and len(answered) == len(found.objections),
+                       "every objection of the critique is answered",
+                       "an objection of the critique is not answered"),
+            _condition("feasible", stop is not None or (bool(main) and feasible(
+                feasibility(main[0], mine, data))), "the main question can be answered on the data",
+                       "the main question cannot be answered on the data yet"),
+            _condition("ethics", sensitive is False or ethics.reviewed(record),
+                       "the ethics checklist is looked at again, or the study is not sensitive",
+                       "the ethics checklist is not looked at again"),
+        ]},
+    ]  # fmt: skip
+    reached, still = None, True
+    for level in levels:
+        level["reached"] = still and all(c["holds"] for c in level["conditions"])
+        still = level["reached"]
+        if still:
+            reached = level["level"]
+    return {"level": reached, "levels": levels}
 
 
 def handoff(
@@ -274,10 +396,45 @@ def handoff(
         ],
         considered=considered,
         requests_back=requests,
+        critique=_critique(record),
+        readiness=readiness(record, data),
+        intake=None
+        if (given := intake_of(record)) is None
+        else given.model_dump(include={"problem", "documents", "papers", "scope", "by"}),
         limitations=list(
-            dict.fromkeys(carried(record) + (issues_for(chosen, mine, data) if chosen else []))
+            dict.fromkeys(PLAN.carried(record) + (issues_for(chosen, mine, data) if chosen else []))
         ),
+        data_constraints=list(data.constraints) if data is not None else [],
     ).model_dump(mode="json")
     if errors := schema_errors(document):
         raise HandoffRefused(f"the handoff breaks its schema: {errors}")
+    return document
+
+
+def document_hash(document: dict[str, Any]) -> str:
+    content = json.dumps(document, sort_keys=True, ensure_ascii=False).encode()
+    return hashlib.sha256(content).hexdigest()
+
+
+def publish(
+    record: StudyRecord, *, by: str, data: DataView | None = None,
+    data_handoff: DataHandoffRef | None = None,
+) -> Handed:
+    document = handoff(record, data=data)
+    question = document["question"]
+    stop = stopped_of(record) if question is None else None
+    subject = stop.id if stop is not None else question["id"]
+    snapshot = Handed(question=subject, document_sha256=document_hash(document), by=by,
+                      document=document, based_on=[subject], data_handoff=data_handoff,
+                      basis_sha256=publication_basis(record))  # fmt: skip
+    record.append(snapshot)
+    return snapshot
+
+
+def read_snapshot(snapshot: Handed) -> dict[str, Any]:
+    document = snapshot.document
+    if document is None:
+        raise HandoffRefused("This older handoff has no stored document. Publish it again.")
+    if document_hash(document) != snapshot.document_sha256:
+        raise HandoffRefused("The stored document does not match its published hash.")
     return document

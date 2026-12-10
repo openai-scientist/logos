@@ -4,9 +4,8 @@ version = "0.1.0"
 description = "The question core: questions with an open kind, optional hypotheses, the claim ceiling and the integrity rules, read from the study record of the data core"
 requires-python = ">=3.12"
 dependencies = [
+    # The data core: what the question reads of the data Workspace (``logos_data.reads``).
     "logos-data",
-    # The data stage's context, column roles and quote check: what the question reads of the data.
-    "logos-dataset",
     "pydantic>=2.6",
     "jsonschema>=4.20",
     "httpx>=0.27",
@@ -14,7 +13,6 @@ dependencies = [
 
 [tool.uv.sources]
 logos-data = { workspace = true }
-logos-dataset = { workspace = true }
 
 [build-system]
 requires = ["hatchling"]

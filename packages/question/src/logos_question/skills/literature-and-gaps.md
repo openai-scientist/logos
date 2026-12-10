@@ -2,7 +2,7 @@
 name: literature-and-gaps
 when: When you search, screen or read studies; when you name a gap; when the literature disagrees.
 stages: question
-phases: [literature, gaps]
+phases: [literature, synthesis]
 ---
 
 # Studies you can quote, and what they leave open

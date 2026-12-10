@@ -2,7 +2,7 @@
 name: question-purpose
 when: At the start of the stage, before any question is proposed; when the researcher cannot say why a question matters; when the data came with a domain the agent was not sure of.
 stages: question
-phases: [frame]
+phases: [context]
 ---
 
 # What the answer is for

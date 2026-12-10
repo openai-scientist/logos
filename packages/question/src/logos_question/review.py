@@ -68,10 +68,17 @@ def screen(record: StudyRecord, card: SourceCard) -> SourceCard:
 
 def log_search(
     record: StudyRecord, *, queries: list[str], found: int, papers: list[str], errors: list[str],
-    by: str,
+    by: str, sources: list[str] | None = None,
 ) -> SearchRun:  # fmt: skip
     return record.append(  # type: ignore[return-value]
-        SearchRun(queries=queries, found=found, papers=papers, errors=errors, by=by)
+        SearchRun(
+            queries=queries,
+            found=found,
+            papers=papers,
+            errors=errors,
+            by=by,
+            sources=list(sources or []),
+        )  # fmt: skip
     )
 
 
@@ -134,4 +141,5 @@ def prisma(record: StudyRecord) -> dict[str, Any]:
         "included": len(kept),
         "citable": sum(c.quote_checked for c in kept),
         "failed_sources": sorted({e for r in runs for e in r.errors}),
+        "sources": sorted({s for r in runs for s in r.sources}),
     }
