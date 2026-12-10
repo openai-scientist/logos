@@ -37,7 +37,7 @@ import dataclasses
 import io
 import json
 import os
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 from uuid import UUID, uuid4
 
 from logos_agent import (
@@ -64,7 +64,8 @@ from logos_dataset.dictionary import (
     propose_meaning,
     roles_of,
 )
-from pydantic import BaseModel
+from logos_dataset.explain import SENTENCES
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 
 from management.core.sessions import Principal
@@ -84,6 +85,14 @@ from management.workspace.models import StudyRecord, Workspace
 from management.workspace.record import append_record, study_reads, study_writes
 
 ASK = "ask_researcher"
+
+#: The kind of a finding of the agent: the library's word for it when there is one, so one thing
+#: has one name in the record. Read from the library's own templates, never copied.
+KIND = (
+    "The kind of the finding. When it is a kind the library reports, use the library's word: "
+    + ", ".join(k for k in SENTENCES if k not in ("clear", "skipped"))
+    + ". Otherwise a short snake_case name of your own."
+)
 SKILLS_ENV = "LOGOS_AGENT_SKILLS"
 SKILL_READ = "skill.read"
 SKILL_UPGRADE_OFFERED = "skill.upgrade_offered"
@@ -462,7 +471,7 @@ def agent_toolkit(context) -> list[ToolSpec]:
     )
     async def data_add_finding(
         name: str,
-        kind: str,
+        kind: Annotated[str, Field(description=KIND)],
         columns: list[str],
         evidence: list[str],
         reason: str,

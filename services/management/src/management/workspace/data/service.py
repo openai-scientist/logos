@@ -1025,7 +1025,10 @@ PHASE_GUIDE = (
     "asked, work on the current phase. When its exit conditions hold, or the researcher wants "
     "to go on, propose the next phase with `propose_phase_change` and a plain summary of what "
     "was done: the researcher approves every change, and an exit condition not met becomes an "
-    "open limitation carried to the handoff. No phase changes by itself."
+    "open limitation carried to the handoff. No phase changes by itself. A problem of the data "
+    "you find that no finding of the library holds is a finding: add it with `data_add_finding` "
+    "before you tell it. Your answer tells about the record; what is only in your answer is not "
+    "in it."
 )
 
 

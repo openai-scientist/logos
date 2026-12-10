@@ -19,7 +19,7 @@ CHECKS: dict[str, str] = {
     # moved from the tables package, wrapped
     "co_missing": "1",
     "little_mcar": "1",
-    "floor_ceiling": "1",
+    "floor_ceiling": "2",  # 2: an end that is the column's one mode is reported
     "zero_inflation": "1",
     "rounding": "1",
     "rare_event": "1",

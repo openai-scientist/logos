@@ -12,7 +12,8 @@ the topic's title and design and the documentation. What the agent wrote is kept
 
 ``BENCH_PLATFORM_TOKEN`` is the value of the session cookie of a signed-in user,
 ``BENCH_PLATFORM_ORIGIN`` an origin the platform allows (default: the URL's own),
-``BENCH_TURN_TIMEOUT`` the seconds a turn may take (default 1800)."""
+``BENCH_TURN_TIMEOUT`` the seconds a turn may take (default 1800): a turn past it is cancelled,
+the findings it wrote are read as any others and its file is listed in ``run.timed_out``."""
 
 from __future__ import annotations
 
@@ -102,6 +103,13 @@ class Platform:
             raise RuntimeError(f"{file}: the platform made no intake")
         return versions[0]["id"]
 
+    async def cancel(self, session: str) -> None:
+        """Stop the running turn of ``session``; it answers once nothing is left running. A turn
+        that ended meanwhile is not running: nothing to stop."""
+        response = await self.client.post(f"{PREFIX}{session}/cancel")
+        if response.status_code != 409:
+            await _data(response)
+
     async def checks(self, workspace: str, version: str) -> None:
         """Run the platform's checks, as the researcher does after opening, and wait for them."""
         job = await self.post(f"{workspace}/data/checks", json={"dataset_version_id": version})
@@ -124,10 +132,16 @@ class Platform:
             await asyncio.sleep(0.25)
 
     async def turn(
-        self, workspace: str, session: str, dataset: str, text: str
+        self,
+        workspace: str,
+        session: str,
+        dataset: str,
+        text: str,
+        asked: list[dict[str, Any]] | None = None,
     ) -> list[dict[str, Any]]:
-        """One turn to its end; returns the approval requests it made."""
-        asked: list[dict[str, Any]] = []
+        """One turn to its end; returns the approval requests it made, also added to ``asked``
+        as they come, so a turn cut short keeps the ones it made."""
+        asked = [] if asked is None else asked
         # no read timeout of its own: the turn's deadline bounds the stream
         async with aconnect_sse(
             self.client, "GET", f"{PREFIX}{workspace}/events", timeout=httpx.Timeout(60, read=None)
@@ -290,12 +304,16 @@ async def _dataset(
             await platform.checks(workspace, version)
         if turn:
             opened = await platform.post(f"{workspace}/sessions", json={"mode": "auto"})
+            session = f"{workspace}/sessions/{opened['id']}"
             name, document = tables.document(files[file]) or ("none", "")
             text = request_text(list(files), file, name, document, topic)
-            async with asyncio.timeout(seconds):
-                asked += await platform.turn(
-                    workspace, f"{workspace}/sessions/{opened['id']}", dataset, text
-                )
+            try:
+                async with asyncio.timeout(seconds):
+                    await platform.turn(workspace, session, dataset, text, asked)
+            except TimeoutError:
+                # the record keeps what the agent wrote before its time ran out: it is read below
+                platform.meter.extra.setdefault("timed_out", []).append(file)
+                await platform.cancel(session)
         read = await platform.get(f"{workspace}/data/findings")
         findings += [_finding(file, f) for f in read if f.get("source") != "rejected"]
         handoff[file] = {

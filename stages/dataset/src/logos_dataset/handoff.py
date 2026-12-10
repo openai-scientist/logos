@@ -127,7 +127,10 @@ GOALS: dict[str, str] = {
         "Know what each column means, where the data came from and what the research aims at: "
         "an outcome, or none yet."
     ),
-    "survey": "Run the checks over the whole table and see what they find.",
+    "survey": (
+        "Run the checks over the whole table, then look past them with your own code: record "
+        "what they missed as your findings."
+    ),
     "diagnose": "Classify every problem the checks found: an error, a signal or unknown.",
     "treat": "Decide the cleaning steps, each with its reason and approval.",
     "explore": (

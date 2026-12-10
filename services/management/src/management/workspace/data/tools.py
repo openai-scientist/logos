@@ -1,5 +1,5 @@
 """The agent's tools in a data Workspace: the operations of the data core with their labels
-(``reads_outcome``, ``changes_data``, ``decision``) and a Vietnamese title, so every call shows on
+(``reads_outcome``, ``changes_data``, ``decision``) and a title, so every call shows on
 the Workspace's stream and the ones that decide wait for the researcher.
 
 Results are cells and counts (the runtime's disclosure check passes nothing else); the objects a

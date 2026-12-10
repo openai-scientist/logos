@@ -1,6 +1,7 @@
 """The adapters of S1 against a recorded platform and a scripted model: no network, no model."""
 
 import ast
+import asyncio
 import json
 from dataclasses import replace
 from functools import partial
@@ -264,6 +265,40 @@ def test_a_failure_part_way_is_an_error_row_that_keeps_what_was_spent(wine, plat
     (row,) = run_system("logos", adapter, {"datasets": {"wine": WINE}}, Path("."))
     assert said in row["error"] and row["run"]["errors"] == 1
     assert row["must_find"]["found"] == 0
+
+
+class SlowPlatform(RecordedPlatform):
+    """A turn that never ends: the agent is still at work when its time runs out."""
+
+    async def events(self):
+        yield b": keep-alive\n\n"
+        await asyncio.sleep(3600)
+        yield b""
+
+
+def test_a_turn_out_of_time_is_cancelled_and_keeps_the_findings_it_wrote(wine, monkeypatch):
+    monkeypatch.setenv("BENCH_TURN_TIMEOUT", "0.2")
+    clock = Clock()
+    server = SlowPlatform(clock)
+    report = api.run_dataset(
+        wine, CONNECTION, transport=httpx.MockTransport(server), meter=Meter(clock)
+    )
+    assert report["run"]["timed_out"] == ["wine.data"]
+    cancelled = [(m, p) for m, p in server.requests if p.endswith("/cancel")]
+    assert len(cancelled) == 1 and cancelled[0][0] == "POST" and "/sessions/" in cancelled[0][1]
+    assert score(WINE, report)["must_find"]["found"] > 0
+
+
+def test_datasets_run_at_once_keep_the_order_of_the_key(monkeypatch):
+    monkeypatch.setenv("BENCH_WORKERS", "3")
+    datasets = {name: WINE for name in ("a", "b", "c")}
+
+    def adapter(paths, spec, connection):
+        return {"findings": [], "handoff": {}, "run": {}}
+
+    rows = run_system("logos", adapter, {"datasets": datasets}, Path("."))
+    assert [r["dataset"] for r in rows] == ["a", "b", "c"]
+    assert {r["workers"] for r in rows} == {3}
 
 
 def test_the_result_names_the_hashes_the_model_the_money_and_the_speed(wine):

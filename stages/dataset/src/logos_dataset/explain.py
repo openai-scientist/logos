@@ -460,8 +460,9 @@ def finding_detail(f: Finding) -> str:
 
 def finding(f: Finding) -> Explanation:
     """The three levels of one finding. A kind with no template of its own is told by its check
-    and its numbers."""
-    make = SENTENCES.get(f.kind)
+    and its numbers, and so is a finding of the agent: it may take a kind of the library, but
+    its numbers are its own, not the ones the template reads."""
+    make = None if f.source == "agent" else SENTENCES.get(f.kind)
     if make is None:
         see = f"The check {f.check} found {f.kind.replace('_', ' ')} in {names(f.columns)}."
         why = "What it means for the question is for someone to judge from the numbers below."
