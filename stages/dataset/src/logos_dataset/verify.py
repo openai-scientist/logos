@@ -111,9 +111,23 @@ def _treatments(
             return False
         return not any((f.check, c) in on_columns for c in f.columns)
 
-    def ran_on(f: Finding) -> bool:  # the check spoke of the column again (a clear counts)
-        return bool(f.columns) and any(
-            g.check == f.check and g.kind != SKIPPED and f.columns[0] in g.columns for g in found
+    def ran_on(f: Finding) -> bool:
+        """The check spoke of the column again (a clear counts), or, for a check over several
+        columns (a spread of scales between two), ran on layer 2 and named other columns: a
+        kind whose check falls silent on a column it no longer fits has a count (``COUNTS``)."""
+        if not f.columns:
+            return False
+        ran = [g for g in found if g.check == f.check and g.kind != SKIPPED]
+        return any(f.columns[0] in g.columns for g in ran) or (len(f.columns) > 1 and bool(ran))
+
+    def stepped(f: Finding) -> bool:
+        """An approved step of the recipe names the finding and works on its columns: a step
+        that changes nothing is refused when proposed, so it changed them."""
+        lineage = {f.id, *f.based_on}
+        return any(
+            lineage & set(cleaning.step(e["step"]).findings)
+            and set(cleaning.step(e["step"]).columns) & set(f.columns)
+            for e in version.recipe
         )
 
     def verdict(f: Finding) -> str:
@@ -124,6 +138,10 @@ def _treatments(
         if count is not None:
             detail["rechecked"][f.id] = count
             return "fixed" if count == 0 else "present"
+        if f.source == "agent" and stepped(f):
+            # no check of the library to run again: its step is the treatment, said as such
+            detail["treated_by_step"].append(f.id)
+            return "fixed"
         # a kind with a count that cannot be taken here (a compared column is gone) is not seen:
         # the rerun's word on the columns left is about another table
         if not rechecked(f) or (table is not None and f.kind in COUNTS):
@@ -142,6 +160,7 @@ def _treatments(
         "unknown": 0,
         "errors_unfixed": [],
         "not_rechecked": [],
+        "treated_by_step": [],
         "fixed_ids": [],
         "rechecked": {},
     }

@@ -155,7 +155,9 @@ TOOLS: dict[str, tuple[str, ...]] = {
         "data_reject_feature",
     ),
     "explore": ("data_add_pattern", "data_add_chart", "data_settle_metric"),
-    "verify": (),
+    # what the verification finds again is classified, rejected or kept where it is found: none of
+    # these changes the recipe, so the study does not go back through Diagnose and Treat for it
+    "verify": ("data_classify_finding", "data_reject_finding", "data_keep_as_is"),
     # a timing question still open is answered before the handoff, or carried as a limitation
     "handoff": ("data_settle_timing", "data_request_publish"),
 }  # fmt: skip

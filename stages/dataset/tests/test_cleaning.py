@@ -424,6 +424,24 @@ def test_a_finding_the_rerun_cannot_see_is_not_fixed_by_a_step_that_claims_it(tm
     assert not result.clean and not result.label.startswith("Clean"), result.label
 
 
+def test_an_agent_finding_its_own_step_treats_on_its_column_counts_as_treated(tmp_path):
+    record, version = checked_bank(tmp_path)
+    cleaning = Cleaning(record, version)
+    evidence = cleaning.add_evidence("df.job.str.strip().nunique()", {"levels": 4}, "agent")
+    spelled = cleaning.add_finding(
+        name="job spellings", kind="label_variant", columns=["job"], evidence_id=evidence.id
+    )
+    step = cleaning.propose(
+        "normalize_text", ["job"], {"case": "lower"}, reason="spellings", by="ana",
+        findings=[spelled.id],
+    )  # fmt: skip
+    cleaning.approve(step.id, "binh")
+    result = verify(cleaning, cleaning.head())
+    (treated,) = [c for c in result.conditions if c["name"] == "findings"]
+    assert spelled.id in treated["treated_by_step"] and spelled.id in treated["fixed_ids"]
+    assert spelled.id not in treated["not_rechecked"]
+
+
 def test_a_finding_cited_as_evidence_stays_a_finding_of_its_own(tmp_path):
     record, version = checked_bank(tmp_path)
     cleaning = Cleaning(record, version)
