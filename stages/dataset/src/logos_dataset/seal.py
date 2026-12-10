@@ -168,10 +168,12 @@ def confirmation_mask(
     columns: list[str],
     strata: str | None = None,
 ) -> np.ndarray:
-    """True for each row kept aside for confirmation; with ``strata`` (a column of classes), the
-    method runs within each class so both parts keep the class shares. Raises ``SealError`` when
-    a class cannot have a row on each side."""
-    if strata is None or method == "none":
+    """True for each row kept aside for confirmation; with ``strata`` (a column of classes), a
+    random or by_group seal runs within each class so both parts keep the class shares (an order
+    or a time cut does not). Raises ``SealError`` when a class cannot have a row on each side."""
+    # an order or a time cut is one cut for every row: cut within each class, the rarer class's
+    # tail starts earlier and the two parts share periods
+    if strata is None or method in ("none", "tail_by_order", "by_time"):
         return _plain_mask(frame, method, fraction, seed, columns)
     if strata not in frame.columns:
         raise SealError(f"no column {strata}")

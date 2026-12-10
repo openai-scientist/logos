@@ -22,6 +22,7 @@ from typing import Any
 import pandas as pd
 
 from logos_data.objects import Column, DataContext, Document
+from logos_data.reads import AGENT, context_of  # noqa: F401 - read here by the stage
 from logos_data.record import StudyRecord
 from logos_dataset.cleaning import CleaningError
 from logos_dataset.findings import CLEAR, READINGS
@@ -42,7 +43,6 @@ DATASHEET = (
     "intended_uses",
 )
 COLUMN = "column:"
-AGENT = "agent:"
 
 
 class ContextRefused(CleaningError):
@@ -80,12 +80,6 @@ def _datasheet(given: dict[str, Any] | None) -> dict[str, str]:
 
 
 CERTAINTIES = ("settled", "uncertain")
-
-
-def context_of(record: StudyRecord) -> DataContext | None:
-    """The latest version of the record's context, or None."""
-    found = list(record.items(DataContext))
-    return found[-1] if found else None  # type: ignore[return-value]
 
 
 def _alternatives(given: list[dict[str, Any]] | None) -> list[dict[str, str]]:

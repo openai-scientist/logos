@@ -417,3 +417,19 @@ def test_a_finding_the_rerun_cannot_see_is_not_fixed_by_a_step_that_claims_it(tm
     (limit,) = [x for x in result.limitations if x.get("id") == claimed.id]
     assert limit["note"] == "not checked again"
     assert not result.clean and not result.label.startswith("Clean"), result.label
+
+
+def test_a_finding_cited_as_evidence_stays_a_finding_of_its_own(tmp_path):
+    record, version = checked_bank(tmp_path)
+    cleaning = Cleaning(record, version)
+    sentinel = _finding(cleaning, "zero_inflation", "previous")
+    added = cleaning.add_finding(
+        name="no_contact", kind="sentinel", columns=["previous"], evidence_id=sentinel
+    )
+    shown = {f.id for f in cleaning.findings()}
+    assert {sentinel, added.id} <= shown
+    classified = cleaning.classify(sentinel, "signal", "0 means no earlier contact", "ana")
+    shown = {f.id for f in cleaning.findings()}
+    assert classified.id in shown and added.id in shown and sentinel not in shown
+    assert cleaning.finding(sentinel).id == classified.id
+    assert cleaning.finding(added.id).id == added.id

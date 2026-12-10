@@ -18,8 +18,9 @@ from typing import Any
 import pandas as pd
 
 from logos_dataset import handoff
-from logos_dataset.cleaning import KEPT_AS_IS, Cleaning
+from logos_dataset.cleaning import Cleaning
 from logos_dataset.coverage import CATALOGUE
+from logos_dataset.decisions import decisions, drifting, waiting
 from logos_dataset.dictionary import meanings, roles_of
 from logos_dataset.findings import CODE_KINDS, READINGS
 
@@ -58,12 +59,19 @@ def _intake(cleaning: Cleaning, steps: list[dict[str, Any]]) -> list[dict[str, A
     how = "by_group on a unit column" if units else "random"
     if times:
         how += ", or by_time when the question predicts the future"
+    drift = drifting(cleaning)
+    if drift:
+        # measured, not read: whether it is time is for the sources to say
+        how = (
+            f"{len(drift)} columns change along the file, so its rows may follow time: read the "
+            f"documents for the order, then tail_by_order or by_time; {how} only with why"
+        )
     return [
         _item(
             f"Decide the seal before any look at the outcome: {how}; or no seal by choice when "
             "the aim is to describe (the claim then stays exploratory)",
             "data_seal",
-            columns=units + times,
+            columns=units + times + [c for c in drift[:SHOWN] if c not in times],
         )
     ]
 
@@ -102,6 +110,16 @@ def _understand(cleaning: Cleaning, steps: list[dict[str, Any]]) -> list[dict[st
                 "choose by which column relates most (Skill choosing-a-research-target)",
                 "ask_researcher",
             )
+        )
+    said = [d for d in decisions(cleaning) if d["key"] == "timing" and d["state"] == "open"]
+    if said:
+        items.append(
+            _item(
+                f"{len(said)} columns a document times have no answer yet: settle each from its "
+                "quote",
+                "data_settle_timing",
+                columns=[c for d in said for c in d["columns"]][:SHOWN],
+            )  # fmt: skip
         )
     open_q = [q for q in handoff.timing_questions(cleaning) if q.get("answer") is None]
     named = [q["column"] for q in open_q if q.get("column")]
@@ -164,7 +182,6 @@ def _diagnose(cleaning: Cleaning, steps: list[dict[str, Any]]) -> list[dict[str,
 
 def _treat(cleaning: Cleaning, steps: list[dict[str, Any]]) -> list[dict[str, Any]]:
     answered = {f for s in steps if s.get("state") != "rejected" for f in s.get("findings", [])}
-    kept = {c for x in cleaning.limitations() if x.kind == KEPT_AS_IS for c in x.columns}
     errors = [f for f in _problems(cleaning) if f.status == "error" and f.id not in answered]
     pending = [s for s in steps if s.get("state") == "proposed"]
     unknown = [f for f in _problems(cleaning) if f.status == "unknown"]
@@ -181,20 +198,19 @@ def _treat(cleaning: Cleaning, steps: list[dict[str, Any]]) -> list[dict[str, An
     items = _capped(items, "errors")
     # a code kept as real information still sits among the values: read as a number, 999 days
     # since a contact is wrong whether or not 999 is an error of the data
-    coded = [
-        f
-        for f in _problems(cleaning)
-        if f.kind in CODE_KINDS
-        and f.status in ("signal", "unknown")
-        and f.id not in answered
-        and not set(f.columns[:1]) & kept
-    ]
+    proposed = {f for s in pending for f in s.get("findings", [])}
+    waits = [d for d in waiting(cleaning) if d["state"] == "open"]
+    left = {i for d in waits for i in d["findings"]} - proposed - {f.id for f in errors}
+    coded = [f for f in _problems(cleaning) if f.id in left and f.kind in CODE_KINDS]
+    repeats = [f for f in _problems(cleaning) if f.id in left and f.kind not in CODE_KINDS]
+    said = _documented_codes(cleaning)
     items += _capped(
         [
             _item(
                 f"{f.kind} on {', '.join(f.columns[:1])} ({f.status}) stays among the values: an "
-                "analysis reads it as one. Weigh re-encoding it (its flag keeps the meaning) "
-                "against keeping it, with the reason",
+                "analysis reads it as one. Weigh re-encoding it (its flag keeps the meaning; the "
+                "reason of to_missing must be what the source says the code means) against keeping "
+                f"it, with the reason{said.get(f.columns[0], '')}",
                 "data_treatment_options (with the others in one call), then data_propose_step or "
                 "data_keep_as_is",
                 finding=f.id,
@@ -203,6 +219,15 @@ def _treat(cleaning: Cleaning, steps: list[dict[str, Any]]) -> list[dict[str, An
         ],
         "codes",
     )
+    items += [
+        _item(
+            f"{f.counts.get('n_duplicates', 0)} rows repeat another row: drop them, or keep them "
+            "with why (two cases may be alike when no column names the case)",
+            "data_propose_step or data_keep_as_is",
+            finding=f.id,
+        )
+        for f in repeats
+    ]
     for s in pending:
         items.append(
             _item(
@@ -221,6 +246,19 @@ def _treat(cleaning: Cleaning, steps: list[dict[str, Any]]) -> list[dict[str, An
             )  # fmt: skip
         )
     return items
+
+
+def _documented_codes(cleaning: Cleaning) -> dict[str, str]:
+    """What the documents say the codes of a column mean, as a pointer to the extract: the quote
+    itself is the document's, read with its tool."""
+    from logos_data.objects import DocumentExtract
+
+    said: dict[str, str] = {}
+    for x in cleaning.record.items(DocumentExtract):
+        if x.kind == "code":  # type: ignore[attr-defined]
+            for c in x.columns:  # type: ignore[attr-defined]
+                said[c] = f" (a document explains this code: {x.id})"
+    return said
 
 
 def _explore(cleaning: Cleaning, steps: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -265,6 +303,15 @@ def _explore(cleaning: Cleaning, steps: list[dict[str, Any]]) -> list[dict[str, 
                     columns=(levels + numeric)[:SHOWN],
                 )  # fmt: skip
             )
+    if any(d["key"] == "class_metric" and d["state"] == "open" for d in decisions(cleaning)):
+        items.append(
+            _item(
+                "The outcome is a class: settle the metric and the baseline that fit its shares "
+                "(a share of right answers alone flatters a rare class)",
+                "data_settle_metric",
+                columns=[str(cleaning.outcome)],
+            )  # fmt: skip
+        )
     patterns = sum(1 for _ in cleaning.record.items(_pattern_type()))
     items.append(
         _item(

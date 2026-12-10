@@ -53,6 +53,7 @@ from logos_data.objects import (
     Stored,
 )
 from logos_data.params import SUITE_VERSION, Params
+from logos_data.reads import current, latest, lineage  # noqa: F401 - read here by the stage
 from logos_data.record import StudyRecord
 from logos_dataset.coverage import columns_in_use, coverage, set_aside, suite_checks
 from logos_dataset.impact import finding_change, findings_of, frame_change, impact
@@ -110,12 +111,6 @@ def _next(item: Stored, **changes: Any) -> Any:
     content["based_on"] = [*item.based_on, item.id, *changes.pop("_also", [])]
     content.pop("_also", None)
     return type(item)(**content)
-
-
-def current(items: list[Any]) -> list[Any]:
-    """The latest version of each lineage: the items no other item is based on."""
-    replaced = {i for item in items for i in item.based_on}
-    return [item for item in items if item.id not in replaced]
 
 
 def _payload(item: Stored) -> Any:
@@ -294,15 +289,15 @@ class Cleaning:
     def findings(self) -> list[Finding]:
         """The latest version of every finding of this data version, rejected ones included."""
         own = [f for f in self.record.items(Finding) if self.version.id in f.based_on]
-        return current(own)  # type: ignore[arg-type]
+        return latest(own)
 
     def finding(self, finding_id: str) -> Finding:
         """The latest version of a finding of this data version or of one of its clean versions
         (what verify found running the suite again on layer 2)."""
         roots = {self.version.id, *(v.id for v in self.versions())}
         own = [f for f in self.record.items(Finding) if roots & set(f.based_on)]
-        for f in current(own):  # type: ignore[arg-type]
-            if f.id == finding_id or finding_id in f.based_on:
+        for f in latest(own):
+            if finding_id in lineage(f, own):
                 return f
         raise CleaningError(f"no finding {finding_id}")
 
@@ -481,17 +476,29 @@ class Cleaning:
         warn(self.record, made, strange)
         return made  # type: ignore[return-value]
 
-    def add_limitation(self, kind: str, text: str, columns: list[str] | None = None) -> Limitation:
+    def add_limitation(
+        self, kind: str, text: str, columns: list[str] | None = None, about: str | None = None
+    ) -> Limitation:
         """A limit of what was checked on this data version, for the quality card; ``columns``:
-        the columns it limits, the whole data version when empty."""
+        the columns it limits, the whole data version when empty; ``about``: the finding it
+        decides, if any."""
         absent = [c for c in columns or [] if c not in self.frame.columns]
         if absent:
             raise CleaningError(f"no column {absent[0]}")
+        based_on = [self.version.id, *([about] if about else [])]
         return self._append(  # type: ignore[return-value]
-            Limitation(
-                kind=kind, text=text, columns=list(columns or []), based_on=[self.version.id]
-            )
+            Limitation(kind=kind, text=text, columns=list(columns or []), based_on=based_on)
         )
+
+    def kept(self) -> set[str]:
+        """The findings a decision keeps as they are (each names its finding)."""
+        return {
+            f
+            for x in self.limitations()
+            if x.kind == KEPT_AS_IS
+            for f in x.based_on
+            if f != self.version.id
+        }
 
     def keep_as_is(self, finding_id: str, reason: str, by: str) -> Limitation:
         """The decision to leave what a finding names as it is, with why (a code that the
@@ -503,7 +510,7 @@ class Cleaning:
         columns = [c for c in finding.columns[:1] if c in self.frame.columns]
         return self.add_limitation(
             KEPT_AS_IS, f"{finding.kind} on {', '.join(columns) or 'the table'} kept as it is "
-            f"({by}): {reason.strip()}", columns,
+            f"({by}): {reason.strip()}", columns, about=finding.id,
         )  # fmt: skip
 
     def limitations(self) -> list[Limitation]:

@@ -32,8 +32,11 @@ from __future__ import annotations
 
 from typing import Any
 
+import pandas as pd
+
 from logos_data.objects import CleanVersion, Finding, Verification
-from logos_dataset.cleaning import Cleaning, current
+from logos_dataset.cleaning import Cleaning
+from logos_dataset.cleaning import latest as newest
 from logos_dataset.coverage import INFORMATIONAL, unchecked
 from logos_dataset.findings import CLEAR, SKIPPED
 from logos_dataset.impact import findings_of, frame_change, signature
@@ -44,6 +47,7 @@ from logos_dataset.rebuild import (
     rebuild_elsewhere,
     recipe_sha256,
 )
+from logos_dataset.recheck import recheck
 from logos_dataset.steps import (
     CATALOGUE,
     CODE,
@@ -86,31 +90,77 @@ def _answered(f: Finding, claimed: set[str]) -> bool:
 
 
 def _treatments(
-    cleaning: Cleaning, version: CleanVersion, found: list[Finding]
+    cleaning: Cleaning,
+    version: CleanVersion,
+    found: list[Finding],
+    table: pd.DataFrame | None = None,
 ) -> tuple[dict, list[Finding], list[Finding]]:
     claimed = _claimed(cleaning, version)
     still = {signature(f) for f in _problems(found)}
+    # a check that could not run on layer 2 is silent, not a proof that a step fixed its finding:
+    # skipped on the columns it names, or on every column when it names none
+    whole = {f.check for f in found if f.kind == SKIPPED and not f.columns}
+    on_columns = {(f.check, c) for f in found if f.kind == SKIPPED for c in f.columns}
+
+    def rechecked(f: Finding) -> bool:
+        if f.source == "agent" or f.reads_outcome or f.check in whole:
+            return False
+        return not any((f.check, c) in on_columns for c in f.columns)
+
+    def ran_on(f: Finding) -> bool:  # the check spoke of the column again (a clear counts)
+        return bool(f.columns) and any(
+            g.check == f.check and g.kind != SKIPPED and f.columns[0] in g.columns for g in found
+        )
+
+    def verdict(f: Finding) -> str:
+        """``fixed``, ``present`` or ``unseen``: a count of the finding's own condition on
+        layer 2 where its kind has one (``recheck``), else the rerun's word on its column."""
+        count = None if table is None else recheck(table, f)
+        if count is not None:
+            detail["rechecked"][f.id] = count
+            return "fixed" if count == 0 else "present"
+        if not rechecked(f):
+            return "unseen"
+        if signature(f) in still:
+            return "present"
+        return "fixed" if ran_on(f) else "unseen"
+
+    touched = {c for entry in version.recipe for c in cleaning.step(entry["step"]).columns}
+    kept = cleaning.kept()
     detail: dict[str, Any] = {
         "fixed": 0,
         "signal": 0,
+        "kept": 0,
         "rejected": 0,
         "unknown": 0,
         "errors_unfixed": [],
         "not_rechecked": [],
+        "fixed_ids": [],
+        "rechecked": {},
     }
     unknown: list[Finding] = []
     unseen: list[Finding] = []
     for f in _problems(cleaning.findings()):
         if f.source == "rejected":
             detail["rejected"] += 1
-        elif _answered(f, claimed) and (f.source == "agent" or f.reads_outcome):
-            # the rerun reads no outcome and runs no check of the agent: its silence says nothing
+            continue
+        seen = verdict(f)
+        if _answered(f, claimed) and seen == "unseen":
+            # the rerun reads no outcome, runs no check of the agent, or fell silent on the
+            # column: its silence says nothing
             detail["not_rechecked"].append(f.id)
             unseen.append(f)
-        elif _answered(f, claimed) and signature(f) not in still:
+        elif _answered(f, claimed) and seen == "fixed":
             detail["fixed"] += 1
+            detail["fixed_ids"].append(f.id)
         elif f.status == "signal":
             detail["signal"] += 1
+        elif {f.id, *f.based_on} & kept:
+            detail["kept"] += 1
+        elif seen == "fixed" and set(f.columns[:1]) & touched:
+            # a step on its column that does not name it, and the condition is gone
+            detail["fixed"] += 1
+            detail["fixed_ids"].append(f.id)
         elif f.status == "error":
             detail["errors_unfixed"].append(f.id)
         else:
@@ -178,7 +228,7 @@ def _changed_text(changes: list[dict[str, Any]]) -> str:
 
 
 def _rerun(
-    cleaning: Cleaning, version: CleanVersion, found: list[Finding]
+    cleaning: Cleaning, version: CleanVersion, found: list[Finding], added: set[str]
 ) -> tuple[dict[str, Any], list[Finding]]:
     # a finding of layer 1 is known on layer 2 unless a step answered it: then layer 2 must not
     # show it, and showing it is new
@@ -189,22 +239,37 @@ def _rerun(
         if f.source == "rejected" or not _answered(f, claimed)
     }
     recorded = [f for f in cleaning.record.items(Finding) if version.id in f.based_on]
-    latest = current(recorded)  # type: ignore[arg-type]
-    handled = {signature(f) for f in latest if f.status != "unknown" or f.source == "rejected"}
+    latest = newest(recorded)
+    kept = cleaning.kept()
+    handled = {
+        signature(f)
+        for f in latest
+        if f.status != "unknown" or f.source == "rejected" or f.reason or {f.id, *f.based_on} & kept
+    }
     new: list[Finding] = []
+    consequences: list[Finding] = []
     for f in _problems(found):
         if signature(f) in known:
             continue
         mine = Finding(**{**f.model_dump(exclude={"id", "based_on"}), "based_on": [version.id]})
         if not any(r.id == mine.id or mine.id in r.based_on for r in recorded):
             cleaning.record.append(mine)
-        if signature(f) not in handled:
+        if signature(f) in handled:
+            continue
+        # on columns an approved step made: a consequence of that step, carried, not new
+        if f.columns and set(f.columns) <= added:
+            consequences.append(mine)
+        else:
             new.append(mine)
     detail = {
         "holds": not new,
         "findings_tier2": len(_problems(found)),
         "new_unhandled": [
             {"id": f.id, "check": f.check, "kind": f.kind, "columns": f.columns} for f in new
+        ],
+        "consequences": [
+            {"id": f.id, "check": f.check, "kind": f.kind, "columns": f.columns}
+            for f in consequences
         ],
     }
     return detail, new
@@ -215,14 +280,15 @@ def verify(cleaning: Cleaning, version: CleanVersion) -> Verification:
     with every outcome the version's steps were kept from (``outcome_columns``) hidden, and the
     raw file read with the header the data version was read with."""
     outcomes = version.outcome_columns()
+    table = cleaning.tier2(version)
     found = findings_of(
-        cleaning.tier2(version),
+        table,
         cleaning.version,
         cleaning.ingested.readable,
         [*outcomes, *cleaning.protected],
         cleaning.p,
     )
-    treated, unknown, unseen = _treatments(cleaning, version, found)
+    treated, unknown, unseen = _treatments(cleaning, version, found, table)
     holds = not treated["errors_unfixed"] and not treated["not_rechecked"]
     conditions: list[dict[str, Any]] = [{"name": "findings", "holds": holds, **treated}]
     conditions.append({"name": "steps", **_steps(cleaning, version)})
@@ -260,7 +326,9 @@ def verify(cleaning: Cleaning, version: CleanVersion) -> Verification:
         )
     except (RebuildError, StepRefused, KeyError) as error:
         conditions.append({"name": "rebuild", "holds": False, "error": str(error)})
-    rerun, _new = _rerun(cleaning, version, found)
+    made = next(c for c in conditions if c["name"] == "steps")["changes"]
+    added = {c for change in made for c in change["columns_added"]}
+    rerun, _new = _rerun(cleaning, version, found, added)
     conditions.append({"name": "rerun", **rerun})
     card = cleaning.coverage(version=version, unknown=unknown)
     aside = {e["id"] for e in card.see_also}
@@ -277,6 +345,15 @@ def verify(cleaning: Cleaning, version: CleanVersion) -> Verification:
         }
         for f in [*unknown, *unseen]
     ] + [{"kind": "coverage", "error": e["kind"], "name": e["name"]} for e in gaps]
+    # what the rerun still finds goes to the handoff with the version: no data is clean on every
+    # check; a finding on a column a step made names that step's consequence
+    limitations += [
+        {"kind": "finding", "id": f["id"], "check": f["check"], "finding": f["kind"],
+         "columns": f["columns"], "note": note}
+        for key, note in (("new_unhandled", "found again after the recipe"),
+                          ("consequences", "a consequence of an approved step"))
+        for f in rerun[key]
+    ]  # fmt: skip
     limitations += [
         {
             "kind": "limitation",

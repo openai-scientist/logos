@@ -5,9 +5,9 @@ one gone stale, it is not done."""
 import pytest
 
 from logos_data.objects import Verification
-from logos_dataset import handoff
 from logos_dataset.cleaning import Cleaning
 from tests.bank_like import checked_bank
+from tests.phasing import progress
 
 
 def _verified(tmp_path) -> Cleaning:
@@ -17,7 +17,7 @@ def _verified(tmp_path) -> Cleaning:
     record.append(
         Verification(
             clean_version=head.id,
-            conditions=[],
+            conditions=[{"name": n, "holds": True} for n in ("rebuild", "steps")],
             rebuilt_sha256=None,
             limitations=[],
             clean=True,
@@ -33,21 +33,21 @@ def _verify(phases) -> dict:
 
 
 @pytest.mark.parametrize(
-    ("critique", "state"),
+    ("critique", "decision"),
     [
-        (None, "in_progress"),
-        ("running", "in_progress"),
-        ("stale", "in_progress"),
-        ("done", "done"),
-        ("not_independent", "done"),
+        (None, "open"),
+        ("running", "open"),
+        ("stale", "open"),
+        ("done", "complete"),
+        ("not_independent", "complete"),
     ],
 )
-def test_the_verification_waits_for_the_critic_review(tmp_path, critique, state):
-    phase = _verify(handoff.progress(_verified(tmp_path), critique=critique))
-    assert phase["state"] == state and phase["critique"] == critique
+def test_the_verification_waits_for_the_critic_review(tmp_path, critique, decision):
+    phase = _verify(progress(_verified(tmp_path), critique=critique))
+    assert phase["decision"] == decision and phase["critique"] == critique
 
 
 def test_a_critic_review_without_a_clean_verification_is_not_done(tmp_path):
     record, version = checked_bank(tmp_path)
-    phase = _verify(handoff.progress(Cleaning(record, version), critique="done"))
-    assert phase["state"] == "in_progress"
+    phase = _verify(progress(Cleaning(record, version), critique="done"))
+    assert phase["decision"] != "complete"

@@ -1,14 +1,16 @@
 """The current phase is a recorded fact: the phase of the last ``PhaseEntered``, else the choice of
-data, then the intake once there is a data version. A change writes a summary of the phase left
-and the phase entered; going forward with exit conditions not met makes each a limitation that
-reaches the handoff; going back needs a reason. Nothing moves by itself."""
+data, then the intake once there is a data version. The phases are done in order: a change
+forward goes to the next phase once the minimum holds, and writes a summary of the phase left
+and the phase entered; each condition past the minimum not met becomes a limitation that reaches
+the handoff; going back needs a reason. Nothing moves by itself."""
 
 import pytest
 
 from logos_data.objects import PhaseEntered, PhaseSummary
-from logos_dataset import handoff
-from logos_dataset.cleaning import Cleaning, CleaningError
+from logos_dataset import handoff, phases
+from logos_dataset.cleaning import Cleaning
 from tests.bank_like import bank_like, checked_bank
+from tests.phasing import change, move, progress
 
 
 @pytest.fixture(scope="module")
@@ -31,18 +33,18 @@ def _current(phases) -> dict:
 
 
 def test_a_new_workspace_is_choosing_its_data():
-    phases = handoff.progress(None)
+    phases = progress(None)
     assert [p["key"] for p in phases] == [k for k, _ in handoff.PHASES]
     assert _current(phases)["key"] == "choose"
-    assert all(p["goal"] and p["exit"] for p in phases)
+    assert all(p["value"] and p["exit"] for p in phases)
     assert {p["state"] for p in phases[1:]} == {"not_started"}
 
 
 def test_with_a_data_version_it_is_in_the_intake_and_each_phase_has_goal_and_exit(bank):
-    phases = handoff.progress(_fresh(bank))
+    phases = progress(_fresh(bank))
     assert len(phases) == 9 and _current(phases)["key"] == "intake"
     for phase in phases:
-        assert phase["goal"] == handoff.GOALS[phase["key"]]
+        assert phase["value"] == handoff.GOALS[phase["key"]]
         assert [c["key"] for c in phase["exit"]] == [k for k, _ in handoff.EXITS[phase["key"]]]
         done = all(c["met"] for c in phase["exit"])
         assert (phase["state"] == "done") is done
@@ -56,59 +58,73 @@ def test_with_a_data_version_it_is_in_the_intake_and_each_phase_has_goal_and_exi
         "columns_read": "unknown",
         "unit_settled": "unknown",
         "context_settled": "unknown",
+        "timing_read": "na",  # no document times a column yet
         "outcome_decided": "pass",
     }
     survey = next(p for p in phases if p["key"] == "survey")
     assert {c["key"]: c["state"] for c in survey["exit"]}["checks_ran"] == "pass"
 
 
-def test_moving_forward_records_the_summary_and_carries_unmet_conditions(bank):
+def test_a_move_forward_goes_to_the_next_phase_once_its_minimum_holds(bank):
     cleaning = _fresh(bank)
-    done, entered, limits = handoff.change_phase(
-        cleaning, "diagnose", by="agent:assistant", summary="Read the columns and the seal."
+    with pytest.raises(ValueError, match="in order: Intake goes on to Understand next"):
+        change(cleaning, "diagnose")
+    done, entered, limits = move(
+        cleaning, "understand", by="agent:assistant", summary="Read the table and the seal."
     )
-    assert entered.phase == "diagnose" and entered.from_phase == "intake" and entered.number == 1
-    assert done.phase == "intake" and done.text == "Read the columns and the seal."
-    assert done.counts == {"sealed": True}
-    assert _current(handoff.progress(cleaning))["key"] == "diagnose"
-    # what the phases moved past left open is carried, each with its state and why
-    texts = [x.text for x in limits]
-    assert any("10 columns have no meaning yet" in t for t in texts)
-    assert all("(unknown: " in t or "(fail: " in t for t in texts)
-    assert not [t for t in texts if "the checks ran over the table" in t]
-    # moving on past a treatment with nothing proposed carries its conditions as limitations
-    _, _, limits = handoff.change_phase(cleaning, "explore", by="ana", summary="Classified.")
-    texts = [x.text for x in limits]
-    assert any("every problem finding is classified" in t for t in texts)
-    assert all(x.kind == handoff.PHASE_EXIT for x in limits)
-    assert {x.id for x in limits} <= {x.id for x in cleaning.limitations()}
-    assert list(cleaning.record.items(PhaseSummary))[-1].open == [
-        t.removesuffix(" (not met when the study moved to Explore)") for t in texts
-    ]
+    assert entered.phase == "understand" and entered.from_phase == "intake" and entered.number == 1
+    assert done.phase == "intake" and done.text == "Read the table and the seal."
+    assert done.counts == {"sealed": True} and limits == []
+    assert _current(progress(cleaning))["key"] == "understand"
+    # no column has a meaning yet: the minimum of understanding is open, with each state and why
+    with pytest.raises(ValueError, match="its minimum is open") as refused:
+        change(cleaning, "survey")
+    assert "10 columns have no meaning yet" in str(refused.value)
+    assert "(pass:" not in str(refused.value) and "(na:" not in str(refused.value)
+
+
+def test_a_condition_past_the_minimum_left_open_becomes_a_limitation(bank):
+    cleaning = _fresh(bank)
+    done = PhaseSummary(
+        plan="data",
+        phase="understand",
+        text="Understood.",
+        by="ana",
+        number=1,
+        open=[],
+        counts={},
+        carried=["Understand: the context is settled (unknown: no data context)"],
+    )
+    entered = PhaseEntered(plan="data", phase="survey", from_phase="understand", by="ana",
+                           number=1, based_on=[done.id])  # fmt: skip
+    (limit,) = phases.carry(cleaning, done, entered)
+    assert limit.kind == handoff.PHASE_EXIT
+    assert limit.text.endswith("(not met when the study moved to Survey)")
+    assert limit.id in {x.id for x in cleaning.limitations()}
 
 
 def test_going_back_needs_a_reason_and_records_it(bank):
     cleaning = _fresh(bank)
-    handoff.change_phase(cleaning, "survey", by="ana", summary="Understood.")
-    with pytest.raises(CleaningError, match="needs a reason"):
-        handoff.change_phase(cleaning, "understand", by="ana", summary="Back.")
-    assert _current(handoff.progress(cleaning))["key"] == "survey"
-    _, entered, limits = handoff.change_phase(
-        cleaning, "understand", by="ana", summary="Back.", reason="the codebook disagrees"
+    move(cleaning, "understand", by="ana", summary="Read it.")
+    with pytest.raises(ValueError, match="needs a reason"):
+        move(cleaning, "intake", by="ana", summary="Back.")
+    assert _current(progress(cleaning))["key"] == "understand"
+    _, entered, limits = move(
+        cleaning, "intake", by="ana", summary="Back.", reason="the seal must change"
     )
-    assert entered.reason == "the codebook disagrees" and entered.from_phase == "survey"
+    assert entered.reason == "the seal must change" and entered.from_phase == "understand"
     assert limits == []
-    assert [e.phase for e in cleaning.record.items(PhaseEntered)] == ["survey", "understand"]
+    assert [e.phase for e in cleaning.record.items(PhaseEntered)] == ["understand", "intake"]
 
 
 def test_a_change_needs_a_known_other_phase_and_a_summary(bank):
     cleaning = _fresh(bank)
-    with pytest.raises(CleaningError, match="no phase"):
-        handoff.change_phase(cleaning, "nowhere", by="ana", summary="x")
-    with pytest.raises(CleaningError, match="already"):
-        handoff.change_phase(cleaning, "intake", by="ana", summary="x")
-    with pytest.raises(CleaningError, match="summary"):
-        handoff.change_phase(cleaning, "survey", by="ana", summary="  ")
+    with pytest.raises(ValueError, match="no phase"):
+        move(cleaning, "nowhere", by="ana", summary="x")
+    with pytest.raises(ValueError, match="already"):
+        move(cleaning, "intake", by="ana", summary="x")
+    with pytest.raises(ValueError, match="summary"):
+        move(cleaning, "survey", by="ana", summary="  ")
 
 
 def test_every_seed_skill_names_the_phases_it_serves():
@@ -127,7 +143,7 @@ def test_every_seed_skill_names_the_phases_it_serves():
 def test_data_with_no_outcome_goes_through_understanding_and_exploration_unforced(tmp_path):
     """A study with no outcome (a description, a search for groups) is not short of anything:
     declaring none settles the understanding, and a pattern recorded from a run is the
-    exploration. Moving on carries no "outcome is named" limitation."""
+    exploration."""
     from logos_data.objects import DatasetVersion
     from logos_data.record import MemoryRecord
     from logos_dataset.explore import Exploration
@@ -140,9 +156,9 @@ def test_data_with_no_outcome_goes_through_understanding_and_exploration_unforce
     check(path, record, allow_unsealed=True)
     cleaning = Cleaning(record, next(iter(record.items(DatasetVersion))))
     cleaning.declare_no_outcome()
-    understand = next(p for p in handoff.progress(cleaning) if p["key"] == "understand")
+    understand = next(p for p in progress(cleaning) if p["key"] == "understand")
     assert {c["key"]: c["met"] for c in understand["exit"]}["outcome_decided"] is True
-    explore = next(p for p in handoff.progress(cleaning) if p["key"] == "explore")
+    explore = next(p for p in progress(cleaning) if p["key"] == "explore")
     assert explore["exit"][0]["met"] is False
     run = add_run(
         record, command="python3 groups.py", image="img", status="ok",
@@ -151,7 +167,40 @@ def test_data_with_no_outcome_goes_through_understanding_and_exploration_unforce
     Exploration(cleaning).add_pattern(
         description="three groups of clients", run=run.id, columns=["age"], size=200, by="a:x"
     )
-    explore = next(p for p in handoff.progress(cleaning) if p["key"] == "explore")
+    explore = next(p for p in progress(cleaning) if p["key"] == "explore")
     assert explore["exit"][0]["met"] is True and explore["patterns"] == 1
-    _, _, limits = handoff.change_phase(cleaning, "survey", by="ana", summary="Understood.")
-    assert not [x for x in limits if "outcome" in x.text]
+
+
+def test_a_unit_nobody_can_establish_settles_the_understanding_as_a_limitation(bank):
+    """When the sources do not say what one row is, and the researcher does not know, the
+    understanding is not stuck: the unit is settled as not known, carried to the handoff, and
+    the version cannot confirm."""
+    from logos_dataset.dictionary import UNIT_UNKNOWN, declare_unit_unknown
+
+    cleaning = _fresh(bank)
+    understand = next(p for p in progress(cleaning) if p["key"] == "understand")
+    assert {c["key"]: c["state"] for c in understand["exit"]}["unit_settled"] == "unknown"
+    declare_unit_unknown(cleaning, "no client id and the codebook does not say")
+    understand = next(p for p in progress(cleaning) if p["key"] == "understand")
+    unit = next(c for c in understand["exit"] if c["key"] == "unit_settled")
+    assert unit["state"] == "pass" and "limitation" in unit["why"]
+    (limit,) = [x for x in cleaning.limitations() if x.kind == UNIT_UNKNOWN]
+    assert "rows may repeat one case" in limit.text
+
+
+def test_rows_in_time_order_are_kept_in_order_and_a_random_seal_says_it_mixes_periods(tmp_path):
+    from logos_data.objects import Constraint, DatasetVersion
+    from logos_data.record import MemoryRecord
+    from logos_dataset.dictionary import SEAL_MIXES_PERIODS, declare_time_order
+    from logos_dataset.study import check
+
+    path = tmp_path / "bank.csv"
+    bank_like(n=300).to_csv(path, index=False)
+    record = MemoryRecord()
+    check(path, record, outcome="y", positive="yes", seal_text="random:0.2")
+    cleaning = Cleaning(record, next(iter(record.items(DatasetVersion))))
+    declare_time_order(cleaning, "the codebook says the rows are ordered by date", "agent:a")
+    kept = [c for c in record.items(Constraint) if c.kind == "keep_row_order"]
+    assert kept and kept[0].value["reason"].startswith("the codebook")
+    assert any(x.kind == SEAL_MIXES_PERIODS for x in cleaning.limitations())
+    assert any(c["kind"] == "keep_row_order" for c in handoff.constraints(cleaning))

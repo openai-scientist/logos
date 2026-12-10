@@ -41,10 +41,13 @@ from logos_data.objects import (
     DocumentExtract,
     ExtractKind,
     Finding,
+    Limitation,
 )
 from logos_data.params import Params
+from logos_data.reads import confirmed_roles, roles_of  # noqa: F401 - read here by the stage
+from logos_data.reads import latest_meanings as _latest
 from logos_data.record import StudyRecord
-from logos_dataset.cleaning import Cleaning, CleaningError, current
+from logos_dataset.cleaning import Cleaning, CleaningError
 from logos_dataset.numbers import unknown, warn
 from logos_dataset.quotes import quoted
 
@@ -227,14 +230,6 @@ def propose_meaning(
     return stored  # type: ignore[return-value]
 
 
-def _latest(record: StudyRecord, version_id: str) -> dict[str, ColumnMeaning]:
-    own = [m for m in record.items(ColumnMeaning) if version_id in m.based_on]
-    latest: dict[str, ColumnMeaning] = {}
-    for m in current(own):
-        latest[m.column] = m  # type: ignore[attr-defined,assignment]
-    return latest
-
-
 def meanings(cleaning: Cleaning) -> list[ColumnMeaning]:
     """The latest meaning of each column of the data version, in the table's order."""
     latest = _latest(cleaning.record, cleaning.version.id)
@@ -245,17 +240,6 @@ def meanings(cleaning: Cleaning) -> list[ColumnMeaning]:
 def role_meanings(record: StudyRecord, version_id: str) -> dict[str, ColumnMeaning]:
     """The latest meaning of each column of the data version, by column."""
     return _latest(record, version_id)
-
-
-def roles_of(record: StudyRecord, version_id: str) -> dict[str, str]:
-    """The role each column of the data version holds now: that of its latest meaning."""
-    return {c: m.role for c, m in _latest(record, version_id).items()}
-
-
-def confirmed_roles(record: StudyRecord, version_id: str) -> dict[str, str]:
-    """The roles someone confirmed (``confirm_role``), as they stand now."""
-    latest = _latest(record, version_id)
-    return {c: m.role for c, m in latest.items() if m.confirmed_by}
 
 
 def confirm_role(cleaning: Cleaning, column: str, role: str, by: str) -> ColumnMeaning:
@@ -297,6 +281,53 @@ def one_row_per_case(record: StudyRecord, version_id: str) -> bool:
         c.kind == ONE_ROW_PER_CASE and version_id in c.based_on  # type: ignore[attr-defined]
         for c in record.items(Constraint)
     )
+
+
+#: The limitation a unit of observation nobody can establish leaves: the rows may repeat a case.
+UNIT_UNKNOWN = "unit_unknown"
+#: The limitation a random seal over rows in time order leaves: the rows kept aside mix periods.
+SEAL_MIXES_PERIODS = "seal_mixes_periods"
+
+
+def declare_unit_unknown(cleaning: Cleaning, reason: str) -> Limitation:
+    """Someone settled that what one row is cannot be established from the data or its sources:
+    the understanding goes on, and every stage after reads that rows may repeat one case."""
+    if not reason.strip():
+        raise CleaningError("say why the unit cannot be established")
+    known = [x for x in cleaning.limitations() if x.kind == UNIT_UNKNOWN]
+    if known:
+        return known[-1]
+    return cleaning.add_limitation(
+        UNIT_UNKNOWN,
+        f"the unit of observation is not established ({reason.strip()}): rows may repeat one "
+        "case, so do not treat them as independent; split by group once the unit is known",
+    )
+
+
+def unit_unknown(cleaning: Cleaning) -> bool:
+    return any(x.kind == UNIT_UNKNOWN for x in cleaning.limitations())
+
+
+def declare_time_order(cleaning: Cleaning, reason: str, by: str) -> Constraint:
+    """Someone settled, from the data's sources, that the rows are in time order: the stages
+    after keep it (validate on later rows only). A random seal made before it now mixes
+    periods: that limitation is written too."""
+    if not reason.strip():
+        raise CleaningError("say where the time order comes from")
+    made = Constraint(kind="keep_row_order", columns=[], value={"reason": reason.strip(),
+                      "by": by}, based_on=[cleaning.version.id])  # fmt: skip
+    if not any(c.kind == "keep_row_order" and cleaning.version.id in c.based_on
+               for c in cleaning.record.items(Constraint)):  # fmt: skip
+        cleaning.record.append(made)
+    seal = cleaning.seal
+    if (seal is not None and seal.method == "random"
+            and not any(x.kind == SEAL_MIXES_PERIODS for x in cleaning.limitations())):  # fmt: skip
+        cleaning.add_limitation(
+            SEAL_MIXES_PERIODS,
+            "a random seal over rows in time order: the rows kept aside mix the periods, so "
+            "they do not confirm what holds later in time; seal by order next time",
+        )
+    return made
 
 
 def label(meaning: ColumnMeaning) -> str:

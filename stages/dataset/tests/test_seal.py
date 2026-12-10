@@ -152,3 +152,15 @@ def test_a_unit_whose_attribute_varies_is_named_and_asked_never_sealed_by_its_co
     assert bare.profile.units == []  # a candidate that did not hold names no unit
     declared = _check(tmp_path, frame, "declared", {"school_id": "unit"}).profile.recommendation
     assert (declared.method, declared.columns) == ("by_group", ["school_id"])
+
+
+def test_an_order_cut_with_classes_is_one_cut_for_every_row():
+    import numpy as np
+    import pandas as pd
+
+    # a rare class spread over the file: cut within each class, its tail would start earlier
+    y = ["yes" if i % 9 == 0 else "no" for i in range(900)]
+    frame = pd.DataFrame({"y": y, "x": range(900)})
+    mask = confirmation_mask(frame, "tail_by_order", 0.2, 0, [], strata="y")
+    first = int(np.argmax(mask))
+    assert mask[first:].all() and not mask[:first].any()
