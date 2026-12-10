@@ -17,6 +17,37 @@ from tests.helpers.research import case_dict
 
 
 @pytest.mark.asyncio
+async def test_suggest_package_relations(harness, monkeypatch):
+    async with harness.client() as client:
+        session = await login(harness, client, uid="owner", email="owner@example.com")
+        project = await create_project(client, session)
+        created = await upload_dataset(client, session, project["id"])
+        base = f"{PROJECTS}/{project['id']}/datasets/{created.json()['data']['id']}/versions"
+        response = await client.post(
+            base + "/package",
+            headers=mutation_headers(session["csrf_token"]),
+            files=[
+                ("files", ("main.csv", b"id,x\n1,10\n1,20\n2,30\n")),
+                ("files", ("lookup.csv", b"id,y\n1,a\n2,b\n")),
+            ],
+        )
+        assert response.status_code == 201, response.text
+        version = response.json()["data"]["id"]
+        response = await client.get(f"{base}/{version}/relations/suggest")
+        assert response.status_code == 200, response.text
+        result = response.json()["data"]
+        assert result["primary"] == "main"
+        lookup = next(item for item in result["resources"] if item["name"] == "lookup")
+        assert (lookup["role"], lookup["key"], lookup["coverage"]) == ("lookup", "id", 1.0)
+        assert not result["sampled"]
+        monkeypatch.setattr("management.datasets.relations.MAX_KEY_CELLS", 8)
+        response = await client.get(f"{base}/{version}/relations/suggest")
+        assert response.status_code == 200, response.text
+        assert response.json()["data"]["sampled"]
+        assert all(item["role"] != "lookup" for item in response.json()["data"]["resources"])
+
+
+@pytest.mark.asyncio
 async def test_upload_package_files_and_described_zip(harness):
     async with harness.client() as client:
         session = await login(harness, client, uid="owner", email="owner@example.com")

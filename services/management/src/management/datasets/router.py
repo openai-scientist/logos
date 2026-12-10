@@ -67,6 +67,7 @@ from management.datasets.package import (
 )
 from management.datasets.personal_columns import stored_overrides
 from management.datasets.preview import mask, read_rows
+from management.datasets.relations import suggest_resources
 from management.datasets.schemas import (
     BulkDatasetIds,
     BulkDeletedItem,
@@ -1094,6 +1095,25 @@ async def get_dataset_version(
     await require_dataset_reader(db, principal, project_id)
     version = await _get_version(db, project_id, dataset_id, version_id)
     return ok(await _package_view(db, store, version))
+
+
+@router.get(
+    "/{dataset_id}/versions/{version_id}/relations/suggest", summary="Suggest package relations"
+)
+async def suggest_dataset_relations(
+    project_id: UUID,
+    dataset_id: UUID,
+    version_id: UUID,
+    principal: Principal = Depends(require_active_principal),
+    db: AsyncSession = Depends(get_db, scope="function"),
+    store: FileStore = Depends(get_file_store),
+):
+    await require_dataset_reader(db, principal, project_id)
+    version = await _get_version(db, project_id, dataset_id, version_id)
+    if version.layout != "package":
+        raise APIError(409, "NOT_A_PACKAGE", "This version is not a package")
+    resources = await package_resources(db, version.id)
+    return ok(await suggest_resources(store, resources))
 
 
 @router.get("/{dataset_id}/versions/{version_id}/export", summary="Export a Data Package")

@@ -1,0 +1,102 @@
+"""Read bounded columns for package relation suggestions."""
+
+import hashlib
+import tempfile
+from collections import Counter
+from pathlib import Path
+
+import pandas as pd
+import pyreadstat
+from fastapi.concurrency import run_in_threadpool
+from logos_dataset.layers import _delimiter, _encoding
+from logos_dataset.relations import detect_relations
+
+from management.core.errors import APIError
+
+# Bound retained key cells across the whole package; larger tables use a prefix sample.
+MAX_KEY_CELLS = 1_000_000
+TYPE_SAMPLE_ROWS = 100
+
+
+def _column(path: Path, column: str, limit: int) -> pd.Series:
+    suffix = path.suffix.lower()
+    if suffix in (".csv", ".tsv"):
+        with path.open("rb") as stream:
+            sample = stream.read(65536)
+        encoding = _encoding(sample)
+        delimiter = _delimiter(sample.decode(encoding, errors="replace"), suffix)
+        frame = pd.read_csv(
+            path,
+            encoding=encoding,
+            sep=delimiter,
+            usecols=[column],
+            nrows=limit,
+            keep_default_na=False,
+        )
+        return frame[column].replace("", None)
+    if suffix == ".xlsx":
+        frame = pd.read_excel(path, usecols=[column], nrows=limit, engine="openpyxl")
+        return frame[column]
+    reader = pyreadstat.read_dta if suffix == ".dta" else pyreadstat.read_sav
+    frame, _ = reader(str(path), usecols=[column], row_limit=limit)
+    return frame[column]
+
+
+def suggest_files(files):
+    """Detect from (resource, local path) pairs without loading full table bodies."""
+    tables = [(resource, path) for resource, path in files if resource.row_count is not None]
+    frequency = Counter(column for resource, _ in tables for column in resource.column_names)
+    # The frames retain empty placeholders for non-key columns to check column clashes.
+    # Account for those as well as the populated key columns in the memory budget.
+    column_count = sum(len(resource.column_names) for resource, _ in tables)
+    limit = max(1, MAX_KEY_CELLS // max(1, column_count))
+    sampled = any(resource.row_count > limit for resource, _ in tables)
+    frames = {}
+    counts = {}
+    for resource, path in tables:
+        length = min(resource.row_count, limit)
+        columns = {}
+        for column in resource.column_names:
+            wanted = length if frequency[column] > 1 else min(length, TYPE_SAMPLE_ROWS)
+            columns[column] = _column(path, column, wanted).reindex(range(length))
+        frames[resource.name] = pd.DataFrame(columns)
+        counts[resource.name] = resource.row_count
+    result = detect_relations(frames, sampled=sampled, row_counts=counts)
+    for resource, _ in files:
+        if resource.row_count is None:
+            result["resources"].append(
+                {
+                    "name": resource.name,
+                    "role": "aside",
+                    "key": None,
+                    "via": None,
+                    "cardinality": None,
+                    "coverage": None,
+                    "unique_on_lookup": None,
+                    "confidence": "none",
+                    "reason": "not_tabular",
+                }
+            )
+    return result
+
+
+async def suggest_resources(store, resources):
+    with tempfile.TemporaryDirectory(prefix="logos-relations-") as directory:
+        files = []
+        for index, resource in enumerate(resources):
+            if resource.row_count is None:
+                files.append((resource, None))
+                continue
+            path = Path(directory) / f"{index}.{resource.format}"
+            digest = hashlib.sha256()
+            try:
+                with path.open("wb") as output:
+                    async for chunk in store.open(resource.storage_key):
+                        digest.update(chunk)
+                        output.write(chunk)
+            except FileNotFoundError as exc:
+                raise APIError(409, "PACKAGE_INTEGRITY_ERROR", "Resource is missing") from exc
+            if digest.hexdigest() != resource.sha256:
+                raise APIError(409, "PACKAGE_INTEGRITY_ERROR", "Resource checksum does not match")
+            files.append((resource, path))
+        return await run_in_threadpool(suggest_files, files)

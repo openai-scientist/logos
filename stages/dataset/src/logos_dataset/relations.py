@@ -96,7 +96,12 @@ def _score(root: str, edges: list[_Edge]) -> int:
     return count
 
 
-def detect_relations(tables: dict[str, pd.DataFrame], *, sampled: bool = False) -> dict:
+def detect_relations(
+    tables: dict[str, pd.DataFrame],
+    *,
+    sampled: bool = False,
+    row_counts: dict[str, int] | None = None,
+) -> dict:
     """Suggest a primary, stacks and ordered lookups from named frames.
 
     ``sampled`` records that the caller supplied sampled rows. The detector does not read files.
@@ -105,9 +110,10 @@ def detect_relations(tables: dict[str, pd.DataFrame], *, sampled: bool = False) 
     if not tables:
         return {"primary": None, "resources": [], "stacks": [], "sampled": sampled}
     names = list(tables)
+    counts = row_counts or {name: len(table) for name, table in tables.items()}
     heads = list(names)
     stacks = []
-    for head in sorted(names, key=lambda n: -len(tables[n])):
+    for head in sorted(names, key=lambda n: -counts[n]):
         if head not in heads or SOURCE_COLUMN in tables[head]:
             continue
         group = [head]
@@ -119,7 +125,7 @@ def detect_relations(tables: dict[str, pd.DataFrame], *, sampled: bool = False) 
             stacks.append({"head": head, "resources": group})
 
     edges = _edges(tables, heads)
-    primary = max(heads, key=lambda n: (_score(n, edges), len(tables[n])))
+    primary = max(heads, key=lambda n: (_score(n, edges), counts[n]))
     result = {
         n: {
             "name": n,
