@@ -71,7 +71,10 @@ def _edges(tables: dict[str, pd.DataFrame], heads: list[str]) -> list[_Edge]:
                 (left, right, av, bv, au, bu),
                 (right, left, bv, av, bu, au),
             ):
-                coverage = float(values.isin(set(target_values)).mean())
+                if su and not tu:
+                    coverage = float(target_values.isin(set(values)).mean())
+                else:
+                    coverage = float(values.isin(set(target_values)).mean())
                 if coverage >= 0.8:
                     edges.append(_Edge(source, target, str(key), su, tu, coverage))
     return edges

@@ -8,12 +8,19 @@ from sqlalchemy import select
 
 from management.datasets.governance import versions_allowed
 from management.datasets.models import DatasetVersion, DatasetVersionResource
+from management.datasets.relations import _column
 from management.identity.models import User
 from management.research.models import ResearchRun
 from tests.helpers.datasets import save, upload_dataset
 from tests.helpers.identity import login, mutation_headers
 from tests.helpers.projects import PROJECTS, add_member, create_project
 from tests.helpers.research import case_dict
+
+
+def test_relation_column_preserves_leading_zeroes(tmp_path):
+    path = tmp_path / "keys.csv"
+    path.write_text(" id \n001\n002\n003\n", encoding="utf-8")
+    assert _column(path, "id", 3).tolist() == ["001", "002", "003"]
 
 
 @pytest.mark.asyncio

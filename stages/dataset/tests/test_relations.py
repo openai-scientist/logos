@@ -1,7 +1,7 @@
 import pandas as pd
 
 from logos_dataset.combine import Part, combine
-from logos_dataset.relations import detect_relations
+from logos_dataset.relations import _edges, detect_relations
 
 
 def test_olist_relations_form_a_combinable_chain():
@@ -62,10 +62,23 @@ def test_check_coverage_clashes_and_sample():
     tables = {
         "main": pd.DataFrame({"item_id": list(range(10)), "existing": range(10)}),
         "lookup": pd.DataFrame({"item_id": list(range(9)), "label": range(9)}),
-        "clash": pd.DataFrame({"item_id": list(range(10)), "existing": range(10)}),
+        "clash": pd.DataFrame(
+            {"item_id": list(range(10)), "existing": range(10), "extra": range(10)}
+        ),
     }
     result = detect_relations(tables)
     entries = {r["name"]: r for r in result["resources"]}
     assert entries["lookup"]["confidence"] == "check"
     assert entries["lookup"]["role"] == "aside"
+    assert entries["clash"]["reason"] == "column_clash"
     assert detect_relations({"a": tables["main"], "b": tables["lookup"]}, sampled=True)["sampled"]
+
+
+def test_one_to_many_coverage_uses_the_many_side():
+    tables = {
+        "parents": pd.DataFrame({"parent_id": [1, 2, 3, 4, 5]}),
+        "children": pd.DataFrame({"parent_id": [1, 1]}),
+    }
+    edge = next(e for e in _edges(tables, list(tables)) if e.source == "parents")
+    assert edge.cardinality == "one-to-many"
+    assert edge.coverage == 1.0
