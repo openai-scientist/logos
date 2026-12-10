@@ -274,6 +274,13 @@ async def session_items(
     """Each session with its step count and the time of its last activity."""
     ids = [s.id for s in found]
     steps_by: dict[UUID, tuple[int, datetime | None]] = {}
+    first_questions: dict[UUID, str] = {}
+    for step in await db.scalars(
+        select(ProjectExploreStep)
+        .where(ProjectExploreStep.session_id.in_(ids))
+        .order_by(ProjectExploreStep.created_at, ProjectExploreStep.id)
+    ):
+        first_questions.setdefault(step.session_id, step.question[:160])
     if ids:
         for sid, n, last in await db.execute(
             select(
@@ -293,6 +300,9 @@ async def session_items(
             {
                 "id": s.id,
                 "title": s.title,
+                "title_source": s.title_source,
+                "first_question": first_questions.get(s.id),
+                "dataset_names": await dataset_names(db, s),
                 "created_at": s.created_at,
                 "created_by": s.created_by,
                 "last_activity_at": max(moments, key=_naive),
@@ -319,21 +329,42 @@ async def sessions(db: AsyncSession, project_id: UUID) -> list[dict[str, Any]]:
     return sorted(items, key=lambda i: _naive(i["last_activity_at"]), reverse=True)
 
 
+def data_title(names: list[str]) -> str:
+    if not names:
+        return "New analysis"
+    if len(names) == 1:
+        return names[0]
+    if len(names) == 2:
+        return f"{names[0]} & {names[1]}"
+    return f"{names[0]} + {len(names) - 1} more"
+
+
+async def dataset_names(db: AsyncSession, session: ProjectExploreSession) -> list[str]:
+    names = []
+    for version_id in session.dataset_version_ids:
+        version = await db.get(DatasetVersion, UUID(version_id))
+        dataset = await db.get(Dataset, version.dataset_id) if version else None
+        if dataset:
+            names.append(dataset.name)
+    return names
+
+
+async def reset_title(db: AsyncSession, session: ProjectExploreSession) -> None:
+    names = await dataset_names(db, session)
+    session.title = data_title(names)
+    session.title_source = "data" if names else "default"
+
+
 async def create_session(
     db: AsyncSession, project_id: UUID, title: str | None, ids: list[UUID], by: UUID
 ) -> ProjectExploreSession:
-    await versions_of(db, project_id, ids, minimum=0)
+    versions = await versions_of(db, project_id, ids, minimum=0)
     title = (title or "").strip()
-    if not title:
-        have = await db.scalar(
-            select(func.count(ProjectExploreSession.id)).where(
-                ProjectExploreSession.project_id == project_id
-            )
-        )
-        title = f"Session {(have or 0) + 1}"
+    names = [dataset.name for _, dataset in versions]
     session = ProjectExploreSession(
         project_id=project_id,
-        title=title,
+        title=title or data_title(names),
+        title_source="user" if title else ("data" if names else "default"),
         dataset_version_ids=[str(v) for v in ids],
         created_by=by,
     )

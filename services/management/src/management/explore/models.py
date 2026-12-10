@@ -36,6 +36,9 @@ class ProjectExploreSession(Base):
         Uuid(as_uuid=True), ForeignKey("projects.id", ondelete="CASCADE"), nullable=False
     )
     title: Mapped[str] = mapped_column(String(200), nullable=False)
+    title_source: Mapped[str] = mapped_column(
+        String(10), nullable=False, default="default", server_default="default"
+    )
     dataset_version_ids: Mapped[list[str]] = mapped_column(JSON, nullable=False)
     created_by: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)

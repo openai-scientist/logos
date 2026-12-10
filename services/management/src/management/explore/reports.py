@@ -120,5 +120,9 @@ async def run(state, step_id, request):
                 report=report,
                 progress=progress,
             )
+            if status == "ok":
+                from management.explore import titles
+
+                await titles.start_for_step(state, step_id)
         finally:
             running.pop(step_id, None)

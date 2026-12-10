@@ -183,7 +183,7 @@ async def test_session_crud_and_validation(harness):
         foreign = await _upload(client, s, "Foreign", project=other)
         empty = await _session(client, s)
         loaded = await _session(client, s, [a, b], "Mine")
-        assert empty["title"] == "Session 1" and loaded["title"] == "Mine"
+        assert empty["title"] == "New analysis" and loaded["title"] == "Mine"
         assert empty["dataset_version_ids"] == [] and loaded["dataset_version_ids"] == [a, b]
         assert empty["step_count"] == 0 and "thread_count" not in empty
         assert empty["last_activity_at"] and empty["created_by"]
@@ -506,7 +506,7 @@ async def test_timing_title_and_preview(harness):
         step = answer.json()["data"]
         assert step["started_at"] and step["duration_ms"] >= 0
         got = (await client.get(_url(s, f"/sessions/{session['id']}"))).json()["data"]
-        assert got["session"]["title"] == "What are the jobs?"
+        assert got["session"]["title"] in ("Bank", "What are the jobs")
         named = await _session(client, s, [version], "My title")
         await _ask(client, s, named, "Another question")
         got = (await client.get(_url(s, f"/sessions/{named['id']}"))).json()["data"]
@@ -654,3 +654,37 @@ async def test_package_sources_preview_ask_missing_and_seal(harness, monkeypatch
             refusal.status_code == 409
             and refusal.json()["error"]["code"] == "PACKAGE_SEALED_UNSUPPORTED"
         )
+
+
+async def test_title_lifecycle_and_regeneration(harness, monkeypatch):
+    from management.explore import titles
+
+    async def generated(state, question, names):
+        return "Tỉ lệ đăng ký theo nghề nghiệp"
+
+    monkeypatch.setattr(titles, "generate", generated)
+    _explorer(harness, [], REPLY)
+    async with harness.client() as client:
+        s = await study(harness, client)
+        a = await _upload(client, s, "Bank")
+        session = await _session(client, s, [a])
+        url = _url(s, f"/sessions/{session['id']}")
+        assert session["title"] == "Bank" and session["title_source"] == "data"
+        assert session["dataset_names"] == ["Bank"] and session["first_question"] is None
+        asked = await _ask(client, s, session, "Tỉ lệ đăng ký theo nghề nghiệp?")
+        assert asked.json()["data"]["status"] == "ok", asked.json()
+        for _ in range(100):
+            item = (await client.get(url)).json()["data"]["session"]
+            if item["title_source"] == "auto":
+                break
+            await asyncio.sleep(0.01)
+        assert item["title"] == "Tỉ lệ đăng ký theo nghề nghiệp"
+        assert item["first_question"] == "Tỉ lệ đăng ký theo nghề nghiệp?"
+        changed = await client.patch(url, json={"title": "My title"}, headers=s.headers)
+        assert changed.json()["data"]["title_source"] == "user"
+        refused = await client.post(url + "/title/regenerate", headers=s.headers)
+        assert refused.status_code == 409 and refused.json()["error"]["code"] == "TITLE_IS_USER"
+        reset = await client.patch(url, json={"title": ""}, headers=s.headers)
+        assert reset.json()["data"]["title_source"] == "data"
+        accepted = await client.post(url + "/title/regenerate", headers=s.headers)
+        assert accepted.status_code == 202

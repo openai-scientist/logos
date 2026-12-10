@@ -6,7 +6,6 @@ refusal as on the other routes of the project."""
 from __future__ import annotations
 
 import asyncio
-import re
 import time
 from datetime import UTC, datetime
 from typing import Any
@@ -24,7 +23,7 @@ from management.core.responses import ApiResponse, ok
 from management.core.sessions import Principal, require_active_csrf, require_active_principal
 from management.datasets.service import require_dataset_reader
 from management.db.session import get_db
-from management.explore import explanations, reports, service
+from management.explore import explanations, reports, service, titles
 from management.explore.models import ProjectExploreSession, ProjectExploreStep
 from management.workspace.data import formulator
 
@@ -39,7 +38,7 @@ class SessionCreate(BaseModel):
 
 
 class SessionUpdate(BaseModel):
-    title: str | None = Field(default=None, min_length=1, max_length=200)
+    title: str | None = Field(default=None, max_length=200)
     dataset_version_ids: list[UUID] | None = Field(default=None, max_length=service.MAX_VERSIONS)
 
 
@@ -177,16 +176,48 @@ async def update_session(
     read."""
     await _writer(db, principal, project_id)
     session = await service.session_of(db, project_id, session_id)
-    if body.title is not None:
-        title = body.title.strip()
-        if not title:
-            raise APIError(422, "VALIDATION_ERROR", "A title is required")
-        session.title = title
     if body.dataset_version_ids is not None:
         await service.versions_of(db, project_id, body.dataset_version_ids, minimum=0)
         session.dataset_version_ids = [str(v) for v in body.dataset_version_ids]
+    if body.title is not None and body.title.strip():
+        session.title = body.title.strip()
+        session.title_source = "user"
+    elif body.title is not None or (
+        body.dataset_version_ids is not None and session.title_source in ("default", "data")
+    ):
+        await service.reset_title(db, session)
     await db.commit()
     return ok((await service.session_items(db, [session]))[0])
+
+
+@router.post(
+    "/sessions/{session_id}/title/regenerate",
+    status_code=202,
+    response_model=ApiResponse[dict[str, Any]],
+)
+async def regenerate_title(
+    project_id: UUID,
+    session_id: UUID,
+    request: Request,
+    principal: Principal = Depends(require_active_csrf),
+    db: AsyncSession = Depends(get_db, scope="function"),
+):
+    await _writer(db, principal, project_id)
+    session = await service.session_of(db, project_id, session_id)
+    if session.title_source == "user":
+        raise APIError(409, "TITLE_IS_USER", "Reset the user title before regenerating.")
+    step = await db.scalar(
+        select(ProjectExploreStep)
+        .where(ProjectExploreStep.session_id == session.id, ProjectExploreStep.status == "ok")
+        .order_by(ProjectExploreStep.created_at, ProjectExploreStep.id)
+        .limit(1)
+    )
+    if step is None:
+        raise APIError(409, "TITLE_NO_ANSWER", "An answered question is required.")
+    titles.start(
+        request.app.state, session, step.question, await service.dataset_names(db, session)
+    )
+    return ok({"accepted": True})
 
 
 @router.delete("/sessions/{session_id}", status_code=204)
@@ -269,19 +300,6 @@ async def ask_in_session(
         step = service.keep(session, answer, body.question, parent, tables, principal.user.id)
         step.started_at = started_at
         step.duration_ms = int((time.monotonic() - clock) * 1000)
-        if re.fullmatch(r"Session \d+", session.title) and not await service.steps(db, session.id):
-            title = " ".join(body.question.split())
-            if len(title) > 80:
-                title = title[:81].rsplit(" ", 1)[0] or title[:80]
-            if title:
-                await db.execute(
-                    update(ProjectExploreSession)
-                    .where(
-                        ProjectExploreSession.id == session.id,
-                        ProjectExploreSession.title == session.title,
-                    )
-                    .values(title=title[:80])
-                )
         db.add(step)
         # Once persistence begins, the ask is no longer cancellable.
         if key is not None and _running.get(key) is task:
@@ -289,6 +307,7 @@ async def ask_in_session(
         await db.commit()
         result = service.step_item(step)
         if step.status == "ok":
+            await titles.start_for_step(request.app.state, step.id)
             explanations.start(request.app.state, step, model)
         return ok(result)
     except asyncio.CancelledError:
