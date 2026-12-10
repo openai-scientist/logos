@@ -24,6 +24,31 @@ def test_relation_column_preserves_leading_zeroes(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_check_level_relation_is_not_applied(harness):
+    async with harness.client() as client:
+        session = await login(harness, client, uid="owner", email="owner@example.com")
+        project = await create_project(client, session)
+        created = await upload_dataset(client, session, project["id"])
+        base = f"{PROJECTS}/{project['id']}/datasets/{created.json()['data']['id']}/versions"
+        main = "id,x\n" + "".join(f"{i},{i}\n" for i in range(10))
+        lookup = "id,y\n" + "".join(f"{i},value{i}\n" for i in range(9))
+        response = await client.post(
+            base + "/package",
+            headers=mutation_headers(session["csrf_token"]),
+            files=[
+                ("files", ("main.csv", main.encode())),
+                ("files", ("lookup.csv", lookup.encode())),
+            ],
+        )
+        assert response.status_code == 201, response.text
+        data = response.json()["data"]
+        entry = next(r for r in data["descriptor"]["resources"] if r["name"] == "lookup")
+        assert entry["logos:role"] == "aside"
+        suggestion = next(r for r in data["relations"]["resources"] if r["name"] == "lookup")
+        assert (suggestion["confidence"], suggestion["coverage"]) == ("check", 0.9)
+
+
+@pytest.mark.asyncio
 async def test_detected_chain_and_reorder(harness):
     async with harness.client() as client:
         session = await login(harness, client, uid="owner", email="owner@example.com")
