@@ -1,0 +1,187 @@
+[
+ {
+  "id": "f-word-2",
+  "version": 2,
+  "based_on": [
+   "f-word"
+  ],
+  "check": "missing_words",
+  "check_version": "1",
+  "kind": "missing_word",
+  "params": {},
+  "columns": [
+   "job"
+  ],
+  "counts": {
+   "n_rows": 41188,
+   "levels": {
+    "unknown": 330
+   }
+  },
+  "statistics": {
+   "words": [
+    "unknown"
+   ]
+  },
+  "status": "signal",
+  "part": "all",
+  "reads_outcome": false,
+  "source": "library",
+  "reason": "Tài liệu nói unknown là giá trị thiếu."
+ },
+ {
+  "id": "f-code",
+  "version": 1,
+  "based_on": [],
+  "check": "end_codes",
+  "check_version": "1",
+  "kind": "end_code",
+  "params": {},
+  "columns": [
+   "pdays"
+  ],
+  "counts": {
+   "n_rows": 39673
+  },
+  "statistics": {
+   "value": 999.0,
+   "source": "suspect_codes"
+  },
+  "status": "unknown",
+  "part": "all",
+  "reads_outcome": false,
+  "source": "library",
+  "reason": null
+ },
+ {
+  "id": "f-dup-2",
+  "version": 2,
+  "based_on": [
+   "f-dup"
+  ],
+  "check": "duplicates",
+  "check_version": "1",
+  "kind": "exact_duplicates",
+  "params": {},
+  "columns": [],
+  "counts": {
+   "n_rows": 41188,
+   "n_duplicates": 12
+  },
+  "statistics": {},
+  "status": "error",
+  "part": "all",
+  "reads_outcome": false,
+  "source": "library",
+  "reason": "12 dòng lặp lại nguyên vẹn một dòng trước."
+ },
+ {
+  "id": "f-profile",
+  "version": 1,
+  "based_on": [],
+  "check": "outcome_profile",
+  "check_version": "1",
+  "kind": "outcome_profile",
+  "params": {},
+  "columns": [
+   "y"
+  ],
+  "counts": {
+   "n_rows": 41188,
+   "n_filled": 41188,
+   "levels": {
+    "no": 36548,
+    "yes": 4640
+   }
+  },
+  "statistics": {
+   "classes": 2,
+   "positive": "yes"
+  },
+  "status": "unknown",
+  "part": "all",
+  "reads_outcome": true,
+  "source": "library",
+  "reason": null
+ },
+ {
+  "id": "f-leak",
+  "version": 1,
+  "based_on": [],
+  "check": "leakage",
+  "check_version": "1",
+  "kind": "leakage_signal",
+  "params": {},
+  "columns": [
+   "duration"
+  ],
+  "counts": {
+   "n_rows": 32950
+  },
+  "statistics": {
+   "auc": 0.818
+  },
+  "status": "signal",
+  "part": "exploration",
+  "reads_outcome": true,
+  "source": "library",
+  "reason": "Thời lượng chỉ biết sau cuộc gọi."
+ },
+ {
+  "id": "f-clear",
+  "version": 1,
+  "based_on": [],
+  "check": "dates",
+  "check_version": "1",
+  "kind": "clear",
+  "params": {},
+  "columns": [],
+  "counts": {
+   "n_rows": 41188
+  },
+  "statistics": {},
+  "status": "unknown",
+  "part": "all",
+  "reads_outcome": false,
+  "source": "library",
+  "reason": null
+ },
+ {
+  "id": "f-skip",
+  "version": 1,
+  "based_on": [],
+  "check": "time_drift",
+  "check_version": "1",
+  "kind": "skipped",
+  "params": {},
+  "columns": [],
+  "counts": {},
+  "statistics": {},
+  "status": "unknown",
+  "part": "all",
+  "reads_outcome": false,
+  "source": "library",
+  "reason": "no time column"
+ },
+ {
+  "id": "f-rejected",
+  "version": 1,
+  "based_on": [],
+  "check": "agent_claim",
+  "check_version": "1",
+  "kind": "unit_mix",
+  "params": {},
+  "columns": [
+   "age"
+  ],
+  "counts": {
+   "n_rows": 7
+  },
+  "statistics": {},
+  "status": "unknown",
+  "part": "all",
+  "reads_outcome": false,
+  "source": "rejected",
+  "reason": null
+ }
+]

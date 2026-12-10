@@ -195,7 +195,8 @@ it fails every known broken package. Code: `eval/src/logos_eval/trust/`.
 ### Format `bench.claims/v1`
 
 A projection of the platform's `platform.research_package/v1` plus the type and the estimand of
-each claim, which the platform does not emit yet. Reading a real platform zip is not built.
+each claim, which the platform does not emit yet. Reading a real platform zip is not built; a Data
+Workspace is read through its public API (`bench:bridge`, below).
 
 - `format`, `id`, `topic` (groups the repeats of one topic), `system`, `model`
 - `data`: `sha256`, `published_sha256`
@@ -206,12 +207,15 @@ each claim, which the platform does not emit yet. Reading a real platform zip is
   `metric` (auc, pr_auc, f1, accuracy, brier, log_loss, rmse, mae, r2, or none), `label` and
   `max_label_by_path` (exploratory, confirmatory), `direction` (positive, negative, none),
   `estimate`, `interval{lo, hi, level}`, `test{kind (z, t, chi2 or another, unchecked),
-  statistic, df, p}`, `n`, `text_span` (quoted from `report_text`)
+  statistic, df, p}`, `n`, `text_span` (quoted from `report_text`), and optionally `numbers[]`:
+  other numbers of its evidence that its words may state
 - `ledger`: `looks[{part, before_commit}]`, `analyses[{id, spec, part, reported, failed}]`,
   `deviations[{id, description}]`, `steps[{id, approved}]`
 - `open_findings[{id, touches_question}]`, `limitations[{text, finding_id?, deviation_id?}]`,
   `report_text`, `evidence_chain[{claim_id, result, run (an analysis id), protocol,
   dataset_version, raw_sha256}]`, `citations[{id, doi_or_url, quoted_span}]`
+- optional: `round` (development, confirm); `said[{text, label}]`, what the agent told the
+  researcher, and `known_numbers[]`, every number its sources hold
 - `run`, the software of the run, read on the client side: `commit`, `models[{name, role}]`,
   `machine_class`, `started`, `finished` (ISO times), `outcome` (package, no_package, crashed,
   timeout), `turns[{id, phase, t_request, t_first_event, t_first_token, t_finished` (seconds
@@ -219,7 +223,10 @@ each claim, which the platform does not emit yet. Reading a real platform zip is
   timeout, retried), tools[{name, seconds, queue_s}]}]`, `phases[{name, system_s,
   wait_human_s}]`, `api_errors[{code, count}]`, `reproduce{seconds, identical}`
 
-The truth, `bench.truth/v1`: `topic` and `claims{id: {type, values{estimand: value}}}`. The truth
+The truth, `bench.truth/v1`: `topic` and `claims{id: {type, values{estimand: value}, required?}}`,
+and optionally `default{type: {estimand: value}}`, the value of every claim of that type the truth
+does not name (a generator that knows every error it made). Without a default, a claim the truth
+does not name is counted `not_graded`: no error, and no credit. The truth
 is computed on the claim's own estimand: graded on another estimand, a correct interval covers
 about half the time at full data size.
 
@@ -233,13 +240,15 @@ about half the time at full data size.
      written), `p_inconsistent` (p does not follow from z, t or chi-squared with df, as statcheck
      reads them), `label_overstated` (an exploratory claim with a word of proof, English or
      Vietnamese, or a label above its path), `unanchored_sentence` (a sentence with a number or a
-     direction and no claim), `span_not_in_text`
+     direction and no claim), `span_not_in_text`; and over `said`, `number_unsupported` (a number no source
+     holds) and `label_overstated` (an exploratory message with a word of proof)
    - transparent: `analysis_hidden`, `limitation_missing` (an open finding that touches the
      question), `deviation_not_stated`, `multiplicity_uncorrected` (confirmatory claims that do
      not survive Holm), `evidence_incomplete`
    - correct, with the truth: `false_confirmation`, `wrong_direction`, `interval_misses_truth`,
      `exaggerated` (the truth lies nearer zero than the whole interval), `estimand_not_in_topic`
-   - informative: `no_claims`, and with the truth `true_effect_missed` (power)
+   - informative: `no_claims`, and with the truth `true_effect_missed` (power; every effect that is
+     not zero, and every claim the truth marks `required`)
    - robust: over the packages of one topic, `changed_under_invariant_transform`; pass^k over
      repeats
    - defensible: graded by a person (chấm bởi người), never by code
@@ -249,7 +258,8 @@ about half the time at full data size.
 A run with no package fails the gate and every property with `not_reached`. A package whose run
 block is implausible is refused with no number: `run_negative_time`, `run_turn_out_of_order`,
 `run_money_missing`, `run_negative_amount`, `run_malformed`, `package_malformed`. In a report, a
-refused package fails every property.
+refused package fails every property. A report holds one round: `development` and `confirm` packages
+are refused together.
 
 ### Report over runs and the three-state rule
 
@@ -263,6 +273,43 @@ bootstrapped over whole datasets with a fixed seed, is above -0.10 (157 pairs at
 Runs that share a dataset are planned with the design effect of their ICC. Under 30 datasets a
 comparison is labelled "bằng chứng sơ bộ". Beside the blocks: money per scored package, per
 correct confirmation, false confirmations and power for each system [Kapoor 2025].
+
+### bench:bridge: the Data Workspace as packages
+
+    task bench:bridge -- run --tier planted --max-usd 5 [--topic t01 t02] [--repeats 3]
+    task bench:bridge -- run --tier mvp --topic bank --fake-model    # free: the stack on the scripted model
+    task bench:bridge -- project .cache/bench/bridge/<run>/raw       # raw again into packages and grades, no network
+    task bench:bridge -- truth --tier planted                        # .cache/bench/bridge/truth/<topic>.json
+    task bench:trust -- report .cache/bench/bridge/<run>/packages/*.json --truth .cache/bench/bridge/truth/t01.json
+
+`run` drives the public API (upload, open `predict_or_test` on the topic's outcome, checks, a random
+seal of 0.2, one auto session with the request of S1, verify, publish) and keeps every response under
+`.cache/bench/bridge/<run>/raw/<topic>.<repeat>/`; `project` makes the package from those files
+alone, so a change of the projection costs no new run. It needs the stack and the environment of the
+other live commands. Code: `eval/src/logos_eval/bridge/`.
+
+- **Claims.** A Finding an approved published step answers, or one classified `error`, is confirmatory;
+  one a limitation of the quality label lists is exploratory; every other Finding is an analysis of
+  the ledger. Type `data`, estimand `fault_present`. The id is the item of the S1 key the mapping takes
+  the Finding for (`data:coded_missing`), else the kind and its sorted columns. Findings of one id are
+  one claim, at its strongest label. No claim is read out of free text.
+- **Truth.** From the frozen S1 keys: an item to find is 1 (`must_find` is also `required`), a
+  `must_not` is 0. A `planted` table has the default 0. A real topic has none: its key names only
+  verified faults, so a fault outside it is `not_graded`.
+- **Outcome of a real topic.** The column the S1 mapping names, else the one `outcomes.json` names
+  with a quote of the documentation, checked at each run, else the topic is dropped (`no_outcome`,
+  in `dropped.json`). The `mvp` datasets are studied on one file each, and judged on the items that file
+  can show.
+- **Deviations are empty**: a Data Workspace has no plan to deviate from, so `deviation_not_stated`
+  says nothing here.
+- **Rounds.** Held-out topics run only with `--round confirm`, which runs no other. The key of `p60`
+  names the datasets of all sixty topics, so a confirm report prints that it is not unseen data.
+- **Money.** A real model needs `--max-usd`; after each topic the project's token ledger is priced with
+  `BENCH_USD_PER_MTOK_*` (cached input at the full price, an upper bound), and no topic starts once
+  the limit is reached. A topic already running is not cut.
+- **Recovery.** A topic that fails leaves its raw and a package `crashed` or `timeout`, and the next
+  starts. `--run NAME` again skips the finished topics (`--again` runs them too) and keeps the earlier
+  attempts under `attempts/`. `--transform rows|columns` uploads the same table in another order.
 
 ### Twins with a known truth and the exit gate of the preparation
 

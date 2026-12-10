@@ -1,0 +1,101 @@
+{
+ "id": "dv-published",
+ "dataset_id": "ds-1",
+ "kind": "published",
+ "version_number": 1,
+ "parent_version_id": "dv-intake",
+ "row_count": 41176,
+ "column_names": [
+  "age",
+  "job",
+  "duration",
+  "pdays",
+  "y"
+ ],
+ "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+ "recipe_sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+ "output_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+ "status": "active",
+ "quality_label": {
+  "text": "Bản đã công bố, mức khẳng định: xác nhận được trên phần giữ riêng",
+  "limitations": [
+   {
+    "code": "unknown_findings",
+    "text": "1 Finding chưa biết",
+    "findings": [
+     "f-code"
+    ]
+   },
+   {
+    "code": "codes_among_values",
+    "text": "1 mã còn lẫn trong giá trị của pdays",
+    "findings": [
+     "f-code"
+    ]
+   },
+   {
+    "code": "unchecked_errors",
+    "text": "vài loại lỗi chưa kiểm (đơn vị đo)"
+   }
+  ],
+  "claim_level": "confirmatory"
+ },
+ "source": {
+  "recipe": [
+   {
+    "id": "step-words",
+    "kind": "recode_missing",
+    "step_class": "value",
+    "columns": [
+     "job"
+    ],
+    "params": {
+     "words": [
+      "unknown"
+     ]
+    },
+    "findings": [
+     "f-word"
+    ],
+    "reason": "330 ô ghi unknown ở cột job là giá trị thiếu theo tài liệu.",
+    "state": "approved"
+   },
+   {
+    "id": "step-dup",
+    "kind": "drop_duplicates",
+    "step_class": "row",
+    "columns": [],
+    "params": {},
+    "findings": [
+     "f-dup-2"
+    ],
+    "reason": "Bỏ 12 dòng trùng hoàn toàn với một dòng trước.",
+    "state": "approved"
+   }
+  ],
+  "outcome": "y",
+  "research_contract": {
+   "dataset_version": {
+    "raw_sha256": "31439e73d4372da7383a0ad2a9a59bf093d3b973757a9bb14d7bdda84a2e5368",
+    "rows": 41188,
+    "columns": [
+     "age",
+     "job",
+     "duration",
+     "pdays",
+     "y"
+    ]
+   },
+   "constraints": [
+    {
+     "kind": "unresolved_code",
+     "columns": [
+      "pdays"
+     ],
+     "text": "999 chưa rõ nghĩa"
+    }
+   ],
+   "limitations": []
+  }
+ }
+}

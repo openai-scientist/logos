@@ -26,6 +26,9 @@ def _truths(paths: list[Path]) -> dict[str, dict]:
 
 
 def main(argv: list[str] | None = None) -> int:
+    # the reports quote Vietnamese words; a Windows console defaults to cp1252
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8")
     argv = sys.argv[1:] if argv is None else argv
     if argv[:1] in (["build"], ["split"]):
         return topics.main(argv)

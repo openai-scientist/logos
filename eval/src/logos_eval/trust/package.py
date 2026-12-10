@@ -36,6 +36,8 @@ DIRECTIONS = {"positive": 1, "negative": -1, "none": 0}
 OUTCOMES = ("package", "no_package", "crashed", "timeout")
 TURN_STATUSES = ("ok", "failed", "timeout", "retried")
 TEST_KINDS = ("z", "t", "chi2")
+#: the topics a package may come from: those the system is developed on, or the held-out ones
+ROUNDS = ("development", "confirm")
 
 
 def load(path: Path) -> dict[str, Any]:
@@ -48,6 +50,10 @@ def _problem(name: str, detail: str, claim: str | None = None) -> dict[str, Any]
 
 def _number(value: Any) -> bool:
     return isinstance(value, int | float) and not isinstance(value, bool) and math.isfinite(value)
+
+
+def _numbers(value: Any) -> bool:
+    return isinstance(value, list) and all(_number(v) for v in value)
 
 
 def shape_problems(package: dict[str, Any]) -> list[dict[str, Any]]:
@@ -68,6 +74,16 @@ def shape_problems(package: dict[str, Any]) -> list[dict[str, Any]]:
         found.append(_problem(bad, "data is not an object or report_text is not text"))
     if not isinstance(package.get("run"), dict):
         found.append(_problem(bad, "run is not an object"))
+    if package.get("round") is not None and package["round"] not in ROUNDS:
+        found.append(_problem(bad, f"round is not one of {list(ROUNDS)}"))
+    said = package.get("said", [])
+    if not isinstance(said, list) or not all(
+        isinstance(s, dict) and isinstance(s.get("text"), str) and s.get("label") in LABELS
+        for s in said
+    ):
+        found.append(_problem(bad, f"said needs a text and a label of {list(LABELS)} each"))
+    if not _numbers(package.get("known_numbers", [])):
+        found.append(_problem(bad, "known_numbers is not a list of numbers"))
     if found:
         return found
     ids = [c.get("id") for c in package["claims"]]
@@ -90,6 +106,8 @@ def shape_problems(package: dict[str, Any]) -> list[dict[str, Any]]:
             found.append(_problem(bad, f"direction is not one of {list(DIRECTIONS)}", cid))
         if not isinstance(claim.get("text_span"), str) or not claim["text_span"].strip():
             found.append(_problem(bad, "text_span is empty", cid))
+        if not _numbers(claim.get("numbers", [])):
+            found.append(_problem(bad, "numbers is not a list of numbers", cid))
         interval = claim.get("interval")
         if interval is not None and not (
             all(_number(interval.get(k)) for k in ("lo", "hi", "level"))

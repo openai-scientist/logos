@@ -274,22 +274,26 @@ def run_block(
     *,
     api_errors: int = 0,
     models: Sequence[str] = (),
+    role: str = "agent",
     reproduce: dict[str, Any] | None = None,
     diagnostic: bool = False,
     where: dict[str, Any] | None = None,
     sha: str | None = None,
 ) -> dict[str, Any]:
-    """The ``run`` block of a package: the software numbers of one run."""
+    """The ``run`` block of a package: the software numbers of one run, in the shape
+    ``eval/BENCHMARKS.md`` documents (``api_errors[{code, count}]``, ``models[{name, role}]``)."""
+    where = where if where is not None else machine()
     block: dict[str, Any] = {
         "started": started_at.isoformat(),
         "finished": (started_at + timedelta(seconds=wall_s)).isoformat(),
         "outcome": outcome,
         "turns": turns,
         "phases": phases,
-        "api_errors": api_errors,
+        "api_errors": [{"code": "5xx or no answer", "count": api_errors}] if api_errors else [],
         "provider_unavailable": sum(1 for t in turns if t.get("provider_unavailable")),
-        "models": sorted(models),
-        "machine": where if where is not None else machine(),
+        "models": [{"name": name, "role": role} for name in sorted(models)],
+        "machine_class": where.get("machine_class"),
+        "machine": where,
         "commit": sha if sha is not None else commit(),
     }
     if reproduce is not None:

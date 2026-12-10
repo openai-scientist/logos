@@ -8,7 +8,7 @@ import pytest
 
 from logos_eval.live import perf_live, perfrun
 from logos_eval.trust import package as fmt
-from logos_eval.trust import perf, perfstats
+from logos_eval.trust import perf, perfstats, score
 
 D = {"type": "message.delta"}
 
@@ -109,6 +109,12 @@ def test_the_run_block_passes_the_scorers_check_of_its_plausibility():
         sha="abc",
     )
     assert fmt.run_problems(block) == []
+    # the scorer reads the block as documented: no TypeError on api_errors or models
+    software = score.software({**block, "api_errors": [{"code": "503", "count": 2}]})
+    assert software["api_errors"] == 2 and software["machine_class"] == "m"
+    assert perf.run_block(
+        datetime(2026, 12, 10), 1.0, [], [], "package", api_errors=3, models=["x"], where={}, sha=""
+    )["api_errors"] == [{"code": "5xx or no answer", "count": 3}]
     block["turns"][0]["tokens_in"] = -1
     assert {p["name"] for p in fmt.run_problems(block)} == {"run_negative_amount"}
 

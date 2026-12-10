@@ -46,7 +46,7 @@ def report(run: dict[str, Any]) -> str:
     turns = run["turns"]
     out = [
         f"Phần mềm: {run['outcome']} · commit {run['commit']} · "
-        f"model {', '.join(run['models']) or '-'}"
+        f"model {', '.join(m['name'] for m in run['models']) or '-'}"
     ]
     m = run["machine"]
     out.append(
@@ -136,7 +136,7 @@ def report(run: dict[str, Any]) -> str:
     for status, word in (("failed", "hỏng"), ("timeout", "quá giờ"), ("retried", "chạy lại")):
         k = sum(1 for t in turns if t["status"] == status)
         out.append(f"lượt {word}: {perfstats.rate_text(k, len(turns))}")
-    out.append(f"lỗi API (5xx, mất kết nối): {run['api_errors']}")
+    out.append(f"lỗi API (5xx, mất kết nối): {sum(e['count'] for e in run['api_errors'])}")
     out.append(
         "nhà cung cấp không phản hồi: "
         + perfstats.rate_text(run["provider_unavailable"], len(turns))

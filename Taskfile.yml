@@ -138,6 +138,11 @@ tasks:
       # the scorer imports no system; perf, load, grid and compare drive the live client, in live/
       - uv run --package logos-eval python -m logos_eval.{{if or (hasPrefix "perf" .CLI_ARGS) (hasPrefix "load" .CLI_ARGS) (hasPrefix "grid" .CLI_ARGS) (hasPrefix "compare" .CLI_ARGS)}}live.perfrun{{else}}trust{{end}} {{.CLI_ARGS}}
 
+  bench:bridge:
+    desc: "Data Workspace as packages the trust scorer grades: task bench:bridge -- run --tier p60|planted|mvp [--topic ID...] [--repeats K] [--transform rows|columns] (--fake-model | --max-usd X) [--round confirm] (needs a running stack; a real model costs money) | project RAW_DIR | truth --tier T (both free, no network); see eval/BENCHMARKS.md"
+    cmds:
+      - uv run --package logos-eval python -m logos_eval.bridge {{.CLI_ARGS}}
+
   live:data:
     desc: "Data Workspace on a running stack with the real agent and model, run by hand (costs money), in no test tier: task live:data -- 1..6; log in .cache/live/<run>/summary.log. Free, with a scripted model, before a paid run: task live:data -- 1 --fake-model [--parallel 3]"
     cmds:

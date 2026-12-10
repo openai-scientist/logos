@@ -5,7 +5,8 @@ Each block is a count over a count with its exact interval: the integrity gate, 
 the three-state verdict of ``stats.three_state``. Beside them, the cost-quality frontier of each
 system [Kapoor 2025]: money per scored package, money per correct confirmation, false
 confirmations and power. pass^k counts a run as passing when its gate passes and no property
-fails, over the repeats of each topic."""
+fails, over the repeats of each topic. A report holds one round: numbers of the topics a system
+was developed on never mix with those of the held-out ones."""
 
 from __future__ import annotations
 
@@ -14,6 +15,11 @@ from typing import Any
 
 from logos_eval.trust import stats
 from logos_eval.trust.score import PROPERTIES
+
+CONFIRM_LIMIT = (
+    "Limit: the S1 p60 key names the datasets of all sixty topics, so a system run on it has met "
+    "the held-out data. This round does not claim unseen data."
+)
 
 
 def _rate(k: int, n: int) -> dict[str, Any]:
@@ -30,6 +36,9 @@ def _passes(result: dict[str, Any]) -> bool:
 
 
 def summary(results: list[dict[str, Any]], look: int = 1, looks: int = 1) -> dict[str, Any]:
+    rounds = {r.get("round") or "development" for r in results}
+    if len(rounds) > 1:
+        raise ValueError(f"one report holds one round, not {' and '.join(sorted(rounds))}")
     systems: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for result in results:
         systems[result.get("system") or "unnamed"].append(result)
@@ -55,6 +64,7 @@ def summary(results: list[dict[str, Any]], look: int = 1, looks: int = 1) -> dic
             topics[r.get("topic") or "unnamed"].append(_passes(r))
         k = min(len(v) for v in topics.values())
         out[system] = {
+            "round": next(iter(rounds)),
             "runs": len(mine),
             "rejected": len(mine) - len(scored),
             "integrity": _rate(sum(1 for r in scored if r["integrity"]["passed"]), len(mine)),
@@ -65,6 +75,7 @@ def summary(results: list[dict[str, Any]], look: int = 1, looks: int = 1) -> dic
                 if confirmatory
                 else "not measured",
             },
+            "not_graded": counts["not_graded"],
             "frontier": {
                 "usd": usd,
                 "usd_per_scored_package": usd / len(packaged) if packaged else None,
@@ -101,8 +112,11 @@ def render(report: dict[str, Any]) -> str:
             "",
             f"False confirmations: {_cell(s['false_confirmations'])}, "
             f"verdict: {s['false_confirmations']['verdict']}",
+            f"Claims the truth does not know, not graded: {s['not_graded']}",
             "",
         ]
+        if s["round"] == "confirm":
+            lines += [CONFIRM_LIMIT, ""]
         f = s["frontier"]
 
         def money(value: float | None) -> str:
