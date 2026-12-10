@@ -250,3 +250,65 @@ def test_the_plain_agents_quote_counts_only_when_found_in_the_abstract_it_was_gi
     cards = parse(answer, seen)["evidence"]["cards"]
     assert [c["quote_checked"] for c in cards] == [True, False, False]
     assert parse("no json here", seen) is None
+
+
+# ---------------------------------------------------------------- the project library measures
+from logos_eval.s2 import library as lib  # noqa: E402
+
+
+def _event(seq, kind, **data):
+    return {"seq": seq, "kind": "object.committed", "object_kind": f"question.{kind}",
+            "payload": {"data": data}}  # fmt: skip
+
+
+def test_every_pdf_screened_before_the_first_outside_search_counts_as_in_order():
+    events = [
+        _event(1, "sourcecard", id="a", file="f1", included=True),
+        _event(2, "libraryexclusion", id="x", file="f2"),
+        _event(3, "searchrun", id="s"),
+        _event(4, "sourcecard", id="b", included=True, related_to_library=["a"]),
+        _event(5, "sourcecard", id="c", included=True),
+    ]
+    got = lib.measures(events, ["f1", "f2"])
+    assert got["screened_before_external"] is True
+    assert got["connected"] == {"numerator": 2, "denominator": 3, "share": 0.667}
+
+
+def test_a_pdf_screened_after_the_first_search_is_out_of_order():
+    events = [
+        _event(1, "sourcecard", id="a", file="f1", included=True),
+        _event(2, "searchrun", id="s"),
+        _event(3, "sourcecard", id="b", file="f2", included=False),
+    ]
+    got = lib.measures(events, ["f1", "f2"])
+    assert got["screened_before_external"] is False
+    assert got["late_or_unscreened"] == ["f2"]
+
+
+def test_a_link_to_a_set_aside_or_unknown_card_does_not_connect():
+    events = [
+        _event(1, "sourcecard", id="a", file="f1", included=False),
+        _event(2, "sourcecard", id="b", included=True, related_to_library=["a", "zz"]),
+    ]
+    got = lib.measures(events, ["f1"])
+    assert got["connected"]["numerator"] == 0
+    assert got["screened_before_external"] is None  # no outside search ran
+
+
+def test_a_revised_card_counts_once_and_nothing_kept_is_not_applicable():
+    events = [
+        _event(1, "sourcecard", id="a", file="f1", included=True),
+        _event(2, "sourcecard", id="a2", file="f1", included=False, based_on=["a"]),
+    ]
+    got = lib.measures(events, ["f1"])
+    assert got["connected"] == {"numerator": 0, "denominator": 0, "share": None}
+
+
+def test_the_fixture_pdfs_hold_their_words_and_no_doi():
+    import io
+
+    from pypdf import PdfReader
+
+    for _name, words in lib.FIXTURES:
+        text = PdfReader(io.BytesIO(lib.pdf(words))).pages[0].extract_text()
+        assert "Bench fixture note" in text and "10." not in text

@@ -142,10 +142,35 @@ def write_report(out: Path, tier: str = "mvp") -> str:
         f"- runs that crashed {crashed} of {len(rows)}",
         f"- seconds over every run: {round(sum(r['seconds'] for r in rows), 3)}",
     ]  # fmt: skip
+    lines += _gate_lines(rows)
     lines += _literature_lines(out, list(worst.values()), tier)
     text = "\n".join(lines) + "\n"
     (out / "report.md").write_text(text, encoding="utf-8")
     return text
+
+
+def _gate_lines(rows: list[dict[str, Any]]) -> list[str]:
+    """The stage's own gates, as each run recorded them: blocked handoffs, critique and purpose
+    fit, and the project library's order and share when the run uploaded one."""
+    lines = ["", "Gates and library (per run):", ""]
+    for r in rows:
+        info = r.get("run") or {}
+        parts = []
+        if "blocked" in info:
+            parts.append(f"blocked ({info.get('status')}): {info['blocked']}")
+        if "critique" in info or "purpose_fit" in info:
+            parts.append(f"critique {info.get('critique')}, purpose_fit {info.get('purpose_fit')}")
+        if lib := info.get("library"):
+            c = lib["connected"]
+            share = "N/A" if c["share"] is None else f"{c['share']:.0%}"
+            parts.append(
+                f"library screened before outside search {lib['screened_before_external']}; "
+                f"kept from or linked to the library {c['numerator']} of {c['denominator']} "
+                f"({share})"
+            )
+        if parts:
+            lines.append(f"- {r['case']} run {r['repeat']}: " + "; ".join(parts))
+    return lines if len(lines) > 3 else []
 
 
 def _literature_lines(out: Path, rows: list[dict[str, Any]], tier: str) -> list[str]:

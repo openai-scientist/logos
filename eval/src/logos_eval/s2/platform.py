@@ -19,6 +19,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 import httpx
+from httpx_sse import aconnect_sse
 
 from logos_eval.s1 import tables
 from logos_eval.s1.api import COOKIE, Platform, request_text
@@ -26,6 +27,7 @@ from logos_eval.s1.key import CACHE as S1_CACHE
 from logos_eval.s1.key import BenchError, dataset_paths
 from logos_eval.s1.key import load_answers as s1_answers
 from logos_eval.s1.meter import Meter
+from logos_eval.s2 import library
 
 #: dataset -> the one table a project of it uses (the first file the S1 key lists that holds it)
 TABLE = {
@@ -146,7 +148,16 @@ async def _question_run(platform: Platform, case: dict[str, Any]) -> dict[str, A
     })  # fmt: skip
     await platform.post(f"{q}/questions/{question['id']}/choose",
                         json={"reason": SCRIPT["choose"]})  # fmt: skip
-    return (await platform.post(f"{q}/handoff"))["document"]
+    response = await platform.client.post(f"/api/v1{q}/handoff")
+    if response.is_success:
+        return response.json()["data"]["document"]
+    if response.status_code in (409, 422, 503):
+        # The handoff now needs the researcher's purpose-fit review and an independent
+        # critique; this arm has neither, so it hands nothing on and says why.
+        reason = (response.json().get("message") or response.text)[:500]
+        return {"handoff": None, "run": {"blocked": reason, "status": response.status_code}}
+    response.raise_for_status()
+    raise RuntimeError("unreachable")
 
 
 def _client(found: dict[str, str]) -> httpx.AsyncClient:
@@ -195,7 +206,9 @@ CONTINUES = 2  # how many times one cut-short turn is sent "continue" before the
 
 #: the stops where the researcher values one answer over another: the S2 researcher, new to
 #: research, takes the option the agent recommends
-VALUE_STOPS = frozenset({"gap", "theory", "rivals", "attribute", "row_order"})
+VALUE_STOPS = frozenset(
+    {"gap", "theory", "rivals", "attribute", "row_order", "purpose_fit", "library_protocol"}
+)
 
 
 def researcher(case: dict[str, Any]):
@@ -231,8 +244,38 @@ def researcher(case: dict[str, Any]):
     return decide
 
 
+async def _upload_library(platform: Platform, workspace: str) -> list[str]:
+    """The fixture PDFs, in the project's library before the question turn; their file ids."""
+    project = workspace.split("/")[2]
+    ids = []
+    for name, words in library.FIXTURES:
+        made = await platform.post(
+            f"/projects/{project}/files",
+            files={"file": (name, library.pdf(words), "application/pdf")},
+        )
+        ids.append(str(made["id"]))
+    return ids
+
+
+async def _records(platform: Platform, workspace: str, idle: float = 5.0) -> list[dict[str, Any]]:
+    """Every record of the Workspace, read from its stream until it goes quiet for ``idle``."""
+    out: list[dict[str, Any]] = []
+    async with aconnect_sse(platform.client, "GET", f"/api/v1{workspace}/events",
+                            params={"after": 0},
+                            timeout=httpx.Timeout(60, read=None)) as stream:  # fmt: skip
+        events = stream.aiter_sse()
+        while True:
+            try:
+                sse = await asyncio.wait_for(anext(events), idle)
+            except (TimeoutError, StopAsyncIteration):
+                return out
+            if sse.event == "record":
+                out.append(sse.json())
+
+
 async def _logos_run(platform: Platform, case: dict[str, Any]) -> dict[str, Any]:
     workspace, q = await _open(platform, case, data_turn=True)
+    files = await _upload_library(platform, workspace) if library.wanted() else []
     if case.get("words_only"):
         first = REQUEST_WORDS.format(**case)
     else:
@@ -289,6 +332,13 @@ async def _logos_run(platform: Platform, case: dict[str, Any]) -> dict[str, Any]
         (a.get("arguments") or {}).get("stop") for a in asked if a.get("tool") == "ask_researcher"
     ]
     run["turns"] = turns
+    if files:
+        run["library"] = library.measures(await _records(platform, workspace), files)
+    progress = await platform.get(f"{q}/progress")
+    check = next((p for p in progress["phases"] if p.get("key") == "check"), {})
+    handoff = next((p for p in progress["phases"] if p.get("key") == "handoff"), {})
+    run["critique"] = check.get("critique")
+    run["purpose_fit"] = {e["key"]: e["met"] for e in handoff.get("exit") or []}.get("purpose_fit")
     return {"handoff": doc, "run": run}
 
 
