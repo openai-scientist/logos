@@ -117,6 +117,30 @@ async def test_read_skill_gives_the_text_and_the_source_records_version_and_hash
     assert listed["our-codebook"] == f"Our own codes. (source: {PROJECT_LABEL})"
 
 
+async def test_read_skill_reads_several_in_one_call_and_names_the_unknown():
+    model = ScriptedModel(
+        [
+            [
+                function_call(
+                    READ_SKILL,
+                    {"name": "codes-and-zeros", "also": ["unit-of-observation", "nope"]},
+                    call_id="many",
+                )
+            ],
+            [assistant_message("done")],
+        ]
+    )
+    source = _skills()
+    rt = _runtime(model, source)
+    async for _ in rt.stream("read them", turn_id="turn-1"):
+        pass
+    read = json.loads(_sent(model, "many"))
+    assert read["codes-and-zeros"] == BODY.strip() and "unit-of-observation" in read
+    assert read["sources"][0].startswith("codes-and-zeros: platform v2 ")
+    assert read["unknown"] == ["nope"] and read["error"] == "unknown_skill"
+    assert [r["name"] for r in source.reads] == ["codes-and-zeros", "unit-of-observation"]
+
+
 async def test_the_critic_cannot_read_a_project_skill():
     critic = ScriptedModel(
         [

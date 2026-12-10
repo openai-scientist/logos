@@ -27,8 +27,9 @@ process by ``tracing.local_tracing``: both go into the turn's ``usage`` event, w
 reasoning effort the model settings sent.
 
 The phase of the method the study is in (``phase``, read before each model call) heads the
-instructions and the Skills of that phase head the index. It guides and never blocks: a tool of
-another phase still runs, and its call records the phase it was made in.
+instructions and the Skills of that phase head the index. The phases are done in order: a tool
+that does the work of another phase (``PhaseNow.refused``) is refused while the study is not in
+it, and every call records the phase it was made in.
 
 ``stream`` and ``resume_stream`` yield the events; ``run`` and ``resume`` read the stream to its
 end. The state of a turn that waits (``Outcome.state``) holds the pending approvals: keep it on
@@ -215,10 +216,12 @@ class ToolSpec:
 @dataclass(frozen=True)
 class PhaseNow:
     """The phase the study is in, as the agent reads it before a model call: its ``key`` (the
-    Skills of that phase head the index) and the ``text`` that heads the instructions."""
+    Skills of that phase head the index), the ``text`` that heads the instructions and the tools
+    of other phases refused in it (``refused``: name -> why)."""
 
     key: str
     text: str
+    refused: Mapping[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -398,6 +401,48 @@ def _refs(refs: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
 
 
 PROVIDER_UNAVAILABLE = "provider_unavailable"
+
+#: How many tool results each model call sees in full: the older ones are sent as one line that
+#: names the tool and says how to read the result again, so a long turn does not send every result
+#: it ever read at each call. The session keeps every result whole; nothing is hidden, only not
+#: repeated. A result shorter than ``TRIM_ABOVE`` characters is always sent as it is.
+KEPT_RESULTS = 12
+TRIM_ABOVE = 600
+#: The results never shortened: what the researcher answered, and a move between phases.
+NEVER_TRIMMED = frozenset({"ask_researcher", "propose_phase_change"})
+
+
+def trimmed(items: list[Any]) -> list[Any]:
+    """``items`` with each tool result older than the last ``KEPT_RESULTS`` (and longer than
+    ``TRIM_ABOVE``) replaced by a line naming its tool and arguments: the model calls the tool
+    again if it needs the result. Messages, calls and the researcher's answers stay as they are."""
+    names = {
+        i.get("call_id"): (i.get("name"), i.get("arguments"))
+        for i in items
+        if isinstance(i, Mapping) and i.get("type") == "function_call"
+    }
+    results = [
+        n for n, i in enumerate(items)
+        if isinstance(i, Mapping) and i.get("type") == "function_call_output"
+    ]  # fmt: skip
+    old = set(results[:-KEPT_RESULTS]) if len(results) > KEPT_RESULTS else set()
+    out = []
+    for n, item in enumerate(items):
+        output = item.get("output") if n in old else None
+        name, arguments = names.get(item.get("call_id"), (None, None)) if n in old else (None, None)
+        if (
+            n in old
+            and isinstance(output, str)
+            and len(output) > TRIM_ABOVE
+            and name not in NEVER_TRIMMED
+        ):
+            item = {
+                **item,
+                "output": f"[an earlier result of {name}({arguments or ''}), {len(output)} "
+                "characters, not repeated here: call the tool again if you need it]",
+            }
+        out.append(item)
+    return out
 
 
 def _provider_down(exc: BaseException, model: Any, began: float) -> dict[str, Any] | None:
@@ -1180,10 +1225,12 @@ class Runtime:
 
     async def _deliver(self, data: CallModelData[Any]) -> ModelInputData:
         """Before each model call: the researcher's messages sent while the turn ran join the
-        input, each with its ``user.message.delivered`` event."""
+        input, each with its ``user.message.delivered`` event; tool results older than the last
+        ``KEPT_RESULTS`` are sent as a line that says how to read them again (``trimmed``)."""
         turn, waiting = self._turn, list(self._inbox)
         if not waiting or turn is None:
-            return data.model_data
+            model = data.model_data
+            return ModelInputData(input=trimmed(model.input), instructions=model.instructions)
         self._inbox.clear()
         added: list[Any] = []
         for text in waiting:
@@ -1197,7 +1244,9 @@ class Runtime:
                 }
             )
         model = data.model_data
-        return ModelInputData(input=[*model.input, *added], instructions=model.instructions)
+        return ModelInputData(
+            input=trimmed([*model.input, *added]), instructions=model.instructions
+        )
 
     async def _progress(self, turn: _Turn, name: str) -> None:
         """A tool ran: the first step of the plan still to do that names it is done."""
@@ -1712,6 +1761,10 @@ class Runtime:
         waiting_on = None if self.blocked is None else await _settled(self.blocked(spec.name))
         if waiting_on:
             return await finish("refused", f"refused: {waiting_on}", extra={"reason": "deferred"})
+        if self.phase_now is not None and spec.name in self.phase_now.refused:
+            return await finish(
+                "refused", self.phase_now.refused[spec.name], extra={"reason": "other_phase"}
+            )
         try:
             parsed = schema.params_pydantic_model.model_validate_json(arguments or "{}")
             args, kwargs = schema.to_call_args(parsed)

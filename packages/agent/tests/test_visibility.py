@@ -278,3 +278,24 @@ def test_the_model_client_tries_a_network_error_again_without_a_turn():
 
     model = build_model(AgentConfig(base_url="http://x.test/v1", model="m", api_key="k"))
     assert MODEL_RETRIES >= 3 and model._client.max_retries == MODEL_RETRIES
+
+
+def test_the_model_client_waits_out_an_outage_of_the_provider():
+    """The SDK's own waits (at most 8 s) ended the turn on a minute's outage: the client waits
+    ``RETRY_WAITS``, or longer when the provider asks for it."""
+    import httpx
+    from openai._models import FinalRequestOptions
+
+    from logos_agent import AgentConfig, build_model
+    from logos_agent.config import RETRY_WAITS
+
+    client = build_model(AgentConfig(base_url="http://x.test/v1", model="m", api_key="k"))._client
+    options = FinalRequestOptions(method="post", url="/chat/completions")
+    waits = [
+        client._calculate_retry_timeout(left, options, None)
+        for left in range(client.max_retries, 0, -1)
+    ]
+    assert waits == list(RETRY_WAITS) and sum(waits) >= 120
+    asked = httpx.Headers({"retry-after": "100"})
+    assert client._calculate_retry_timeout(client.max_retries, options, asked) == 100
+    assert client.with_options(max_retries=0).__class__ is client.__class__

@@ -19,7 +19,7 @@ import hashlib
 import json
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
 if TYPE_CHECKING:
     from .runtime import ToolSpec
@@ -183,8 +183,9 @@ def index_text(skills: Sequence[Skill], phase: str | None = None) -> str:
     project = for_phase([s for s in ordered(skills) if s.scope != PLATFORM], phase)
     parts = [
         "## Skills\n\nGuides on method you can read with the tool "
-        f"`{READ_SKILL}(name)` before you decide, or search with `{LIST_SKILLS}(query)`. Read the "
-        "one that fits; they guide, the rules of your tools still hold."
+        f"`{READ_SKILL}(name, also=[...])` before you decide, or search with "
+        f"`{LIST_SKILLS}(query)`. Read the ones that fit in one call; they guide, the rules of "
+        "your tools still hold."
     ]
     if phase is not None and any(phase in s.phases for s in skills):
         parts.append(f"Read first the ones marked for the current phase ({phase}).")
@@ -216,16 +217,10 @@ def skill_tools(source: SkillSource, turn_id: Callable[[], str | None]) -> list[
         items = {s.name: f"{s.description} (source: {_source(s)})" for s in found}
         return Result(items, words=[*items, *items.values()])
 
-    @tool(reads_outcome=False, changes_data=False, decision=False, name=READ_SKILL)
-    async def read_skill(name: str):  # noqa: ANN202 - the SDK reads the hints of this module
-        """The whole text of one Skill, by its name in the index of your instructions."""
+    async def one(name: str) -> dict[str, str] | None:
         found = await source.read(name, turn_id=turn_id())
         if found is None:
-            available = sorted(s.name for s in entries)
-            return Result(
-                {"error": UNKNOWN_SKILL, "name": name, "available": available},
-                words=["error", "name", "available", UNKNOWN_SKILL, name, *available],
-            )
+            return None
         data = {
             "name": found.name,
             "description": found.description,
@@ -236,6 +231,39 @@ def skill_tools(source: SkillSource, turn_id: Callable[[], str | None]) -> list[
         }
         if found.warning:
             data["warning"] = found.warning
-        return Result(data, words=[*data, *data.values()])
+        return data
+
+    @tool(reads_outcome=False, changes_data=False, decision=False, name=READ_SKILL)
+    async def read_skill(name: str, also: list[str] | None = None):  # noqa: ANN202 - SDK hints
+        """The whole text of one Skill, by its name in the index of your instructions. To read
+        several, give the others in ``also``: one call reads them all."""
+        available = sorted(s.name for s in entries)
+        if not also:
+            data = await one(name)
+            if data is None:
+                return Result(
+                    {"error": UNKNOWN_SKILL, "name": name, "available": available},
+                    words=["error", "name", "available", UNKNOWN_SKILL, name, *available],
+                )
+            return Result(data, words=[*data, *data.values()])
+        # flat, name to text: the disclosure check reads nested objects or lists as rows
+        result: dict[str, Any] = {}
+        sources: list[str] = []
+        unknown: list[str] = []
+        for each in dict.fromkeys([name, *also]):
+            data = await one(each)
+            if data is None:
+                unknown.append(each)
+                continue
+            result[each] = data["text"]
+            sources.append(f"{each}: {data['source']} v{data['version']} {data['sha256']}")
+            if "warning" in data:
+                sources.append(f"{each}: {data['warning']}")
+        result["sources"] = sources
+        if unknown:
+            result |= {"error": UNKNOWN_SKILL, "unknown": unknown, "available": available}
+        words = [*result, *sources, UNKNOWN_SKILL, *unknown, *available]
+        words += [v for v in result.values() if isinstance(v, str)]
+        return Result(result, words=words)
 
     return [list_skills, read_skill]
