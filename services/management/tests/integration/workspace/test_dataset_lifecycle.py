@@ -9,15 +9,18 @@ from uuid import UUID
 import numpy as np
 import pandas as pd
 import pyreadstat
+from agents.testing import ScriptedModel, assistant_message
 from httpx import ASGITransport, AsyncClient
+from logos_agent import Role
 from logos_data.objects import Finding
 from logos_dataset.intake import build_intake, reconstructs
 from logos_dataset.rebuild import rebuild_table_elsewhere
 from sqlalchemy import select
 
+from management.core.errors import APIError
 from management.datasets.models import DatasetVersion
 from management.main import create_app
-from management.workspace import products
+from management.workspace import products, runs
 from management.workspace.data import critic, lifecycle
 from management.workspace.data.jobs import jobs_of
 from management.workspace.data.store import WorkspaceRecord, flush
@@ -474,6 +477,99 @@ async def test_publishing_twice_gives_a_two_level_lineage_and_supersedes_the_old
             "output_sha256"
         ] == first["output_sha256"]
         assert len(await audit_events(harness, "dataset.version_superseded")) == 1
+
+
+async def test_complete_data_run_publishes_and_accepts_the_handoff(harness: Harness, monkeypatch):
+    async with harness.client() as client:
+        s = await study(harness, client)
+        dataset = await _upload(client, s, SCORES, "Scores")
+        intake = await _intake(client, s, dataset)
+        ws = await _opened(client, s, intake["id"], "prepare_for_others")
+        base = f"{s.base}/{ws['id']}/runs"
+        started = await client.post(
+            base, json={"title": "Prepare scores", "final_handoff": True}, headers=s.headers
+        )
+        assert started.status_code == 201, started.text
+        run_id = started.json()["data"]["id"]
+        revision = await _step(
+            client, s, ws, 1, kind="clip", columns=["score"], params={"upper": 14}
+        )
+        revision = await _approve(client, s, ws, revision)
+        model = ScriptedModel(
+            [
+                [assistant_message("Checked independently.")],
+                [assistant_message("No differences remain.")],
+            ]
+        )
+        model.model = "independent-dataset-critic"
+        harness.app.state.workspace_models = lambda role: model if role == Role.CRITIC else s.model
+        harness.app.state.workspace_sandbox = lambda: None
+        await _verified(harness, client, s, ws)
+
+        finish = f"{base}/{run_id}/finish"
+        body = {"status": "completed", "revision": revision["number"]}
+        stale = await client.post(finish, json={**body, "revision": 1}, headers=s.headers)
+        assert stale.status_code == 409, stale.text
+
+        async def fail_finish(*args, **kwargs):
+            raise APIError(409, "RUN_BUSY", "Simulated failure after publication")
+
+        with monkeypatch.context() as fault:
+            fault.setattr(runs, "finish_run", fail_finish)
+            failed = await client.post(finish, json=body, headers=s.headers)
+        assert failed.status_code == 409 and failed.json()["error"]["code"] == "RUN_BUSY"
+        assert await _versions(client, s, dataset["id"], "published") == []
+
+        ended = await client.post(finish, json=body, headers=s.headers)
+        assert ended.status_code == 200, ended.text
+        run = ended.json()["data"]
+        assert run["status"] == "completed"
+        (published,) = run["outputs"]["published_datasets"]
+        (publication,) = [
+            row
+            for row in await records(harness, ws["id"])
+            if row.object_kind == "data.handoff" and row.kind == "object.committed"
+        ]
+        manifest = products.verified(publication)
+        assert manifest["producer"]["run_id"] == run_id
+        assert manifest["result"]["dataset_version_id"] == published["version_id"]
+
+        replayed = await client.post(finish, json=body, headers=s.headers)
+        assert replayed.status_code == 200, replayed.text
+        assert replayed.json()["data"]["outputs"] == run["outputs"]
+        assert len(await _versions(client, s, dataset["id"], "published")) == 1
+
+        question = await workspace(client, s, kind="question", name="Use scores")
+        project = s.base.removesuffix("/workspaces")
+        link = await client.post(
+            f"{project}/links",
+            json={
+                "source_workspace_id": ws["id"],
+                "target_workspace_id": question["id"],
+                "run_id": run_id,
+                "message": "Use the reviewed scores",
+            },
+            headers=s.headers,
+        )
+        assert link.status_code == 201, link.text
+        link_url = f"{project}/links/{link.json()['data']['id']}"
+        approved = await client.post(
+            f"{link_url}/decision", json={"version": 1, "decision": "approve"}, headers=s.headers
+        )
+        assert approved.status_code == 200, approved.text
+        accepted = await client.post(
+            f"{link_url}/response", json={"accept": True}, headers=s.headers
+        )
+        assert accepted.status_code == 200, accepted.text
+        target_run = accepted.json()["data"]["response"]["target_run_id"]
+        target = await client.get(f"{s.base}/{question['id']}/runs/{target_run}")
+        assert target.json()["data"]["plan"]["final_handoff"] is True
+        async with harness.factory() as db:
+            loaded = await question_store.load(
+                db, await db.get(Workspace, UUID(question["id"])), capture_data_handoff=True
+            )
+            assert loaded.data_handoff.object_id == publication.object_id
+            assert loaded.facts["data_constraints"] == manifest["constraints"]
 
 
 async def test_a_step_waiting_for_review_refuses_the_publication(harness: Harness):

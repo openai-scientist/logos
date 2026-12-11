@@ -842,10 +842,11 @@ async def publish(
         yield buffer
 
     stored = await store.put(key, chunks())
-    recipe = recipe_of(revision.steps)
-    sealed = await _sealed_part(db, store, workspace, assessment, recipe, key)
-    env = environment()
+    sealed = None
     try:
+        recipe = recipe_of(revision.steps)
+        sealed = await _sealed_part(db, store, workspace, assessment, recipe, key)
+        env = environment()
         version = DatasetVersion(
             id=version_id,
             dataset_id=dataset.id,
@@ -1009,6 +1010,8 @@ async def publish(
         await db.flush()
     except BaseException:
         await asyncio.shield(_discard(store, key))
+        if sealed:
+            await asyncio.shield(_discard(store, sealed["storage_key"]))
         raise
     return version
 

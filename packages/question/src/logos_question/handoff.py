@@ -43,6 +43,7 @@ from logos_question.phases import (
     current_hypotheses,
     intake_of,
     latest,
+    open_blockers,
     publication_basis,
     resolutions,
     sensitive_of,
@@ -255,8 +256,9 @@ def _critique(record: StudyRecord) -> dict[str, Any] | None:
         "model": found.model,
         **({"basis_sha256": found.basis_sha256} if found.basis_sha256 else {}),
         "objections": [
-            {**o.model_dump(), "answer": None if n not in answers
-             else answers[n].model_dump(include={"outcome", "why", "by"})}
+            {**o.model_dump(), "severity": o.severity, "blocking": o.blocking,
+             "answer": None if n not in answers
+             else answers[n].model_dump(include={"outcome", "why", "by", "evidence"})}
             for n, o in enumerate(found.objections)
         ],
     }  # fmt: skip
@@ -266,7 +268,12 @@ def _condition(name: str, holds: bool, yes: str, no: str) -> dict[str, Any]:
     return {"name": name, "holds": holds, "why": yes if holds else no}
 
 
-def readiness(record: StudyRecord, data: DataView | None = None) -> dict[str, Any]:
+def readiness(
+    record: StudyRecord,
+    data: DataView | None = None,
+    *,
+    repair_note: str | None = None,
+) -> dict[str, Any]:
     """The levels what the stage hands on reaches, each by its conditions read from the record,
     as the data Workspace's handoff carries its own (``logos_dataset.handoff.readiness``): a level
     is reached when its conditions hold and the level before it is reached. ``exploration``: the
@@ -281,7 +288,7 @@ def readiness(record: StudyRecord, data: DataView | None = None) -> dict[str, An
     gaps = list(record.items(Gap))
     found = critique_of(record)
     state = critique_state(record)
-    answered = resolutions(record, found) if found is not None else {}
+    repaired = bool(repair_note and found and found.state == "done" and found.basis_sha256)
     sensitive = sensitive_of(record)
     levels = [
         {"level": "exploration", "conditions": [
@@ -310,11 +317,13 @@ def readiness(record: StudyRecord, data: DataView | None = None) -> dict[str, An
                        "the main question's hypotheses are missing or lack their chain"),
         ]},
         {"level": "handoff", "conditions": [
-            _condition("critique", state == "done", "an independent critic read this version",
+            _condition("critique", state == "done" or repaired,
+                        "review and repairs recorded" if repaired else "this version was reviewed",
                        "no independent critique of the current version"),
-            _condition("answered", found is not None and len(answered) == len(found.objections),
-                       "every objection of the critique is answered",
-                       "an objection of the critique is not answered"),
+             _condition("answered",
+                        found is not None and not open_blockers(record, include_stale=repaired),
+                        "every blocking objection of the critique is answered",
+                        "a blocking objection of the critique is not answered"),
             _condition("feasible", stop is not None or (bool(main) and feasible(
                 feasibility(main[0], mine, data))), "the main question can be answered on the data",
                        "the main question cannot be answered on the data yet"),
@@ -333,7 +342,11 @@ def readiness(record: StudyRecord, data: DataView | None = None) -> dict[str, An
 
 
 def handoff(
-    record: StudyRecord, data_version: str | None = None, data: DataView | None = None
+    record: StudyRecord,
+    data_version: str | None = None,
+    data: DataView | None = None,
+    *,
+    repair_note: str | None = None,
 ) -> dict[str, Any]:
     """The handoff document of ``record``: the chosen main question, or the researcher's stop.
     Refused until a person chose exactly one main question or stopped. With ``data``, the
@@ -367,6 +380,9 @@ def handoff(
         for d in record.items(Decision)
         if d.stop == REQUEST_BACK  # type: ignore[attr-defined]
     ]
+    critique = _critique(record)
+    if repair_note and critique is not None and critique["state"] == "stale":
+        critique = {**critique, "state": "repaired", "repair_note": repair_note}
     document = Handoff(
         data_version=data_version,
         outcome="handed" if chosen else "stopped",
@@ -396,8 +412,8 @@ def handoff(
         ],
         considered=considered,
         requests_back=requests,
-        critique=_critique(record),
-        readiness=readiness(record, data),
+        critique=critique,
+        readiness=readiness(record, data, repair_note=repair_note),
         intake=None
         if (given := intake_of(record)) is None
         else given.model_dump(include={"problem", "documents", "papers", "scope", "by"}),
@@ -417,16 +433,21 @@ def document_hash(document: dict[str, Any]) -> str:
 
 
 def publish(
-    record: StudyRecord, *, by: str, data: DataView | None = None,
+    record: StudyRecord,
+    *,
+    by: str,
+    data: DataView | None = None,
     data_handoff: DataHandoffRef | None = None,
+    repair_note: str | None = None,
+    run_id: str | None = None,
 ) -> Handed:
-    document = handoff(record, data=data)
+    document = handoff(record, data=data, repair_note=repair_note)
     question = document["question"]
     stop = stopped_of(record) if question is None else None
     subject = stop.id if stop is not None else question["id"]
     snapshot = Handed(question=subject, document_sha256=document_hash(document), by=by,
                       document=document, based_on=[subject], data_handoff=data_handoff,
-                      basis_sha256=publication_basis(record))  # fmt: skip
+                      basis_sha256=publication_basis(record), run_id=run_id)  # fmt: skip
     record.append(snapshot)
     return snapshot
 

@@ -14,6 +14,7 @@ from typing import Any, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Request
+from logos_data.review import split_review_work
 from logos_question import canvas, cards, data_view, framing, handoff, phases, proposals, review
 from logos_question.families import Family
 from logos_question.handoff import HandoffRefused
@@ -39,7 +40,7 @@ from management.core.errors import APIError
 from management.core.responses import ApiResponse, ok
 from management.core.sessions import Principal, require_active_csrf, require_active_principal
 from management.db.session import get_db
-from management.workspace import evidence, runs
+from management.workspace import evidence, final_review, runs
 from management.workspace.models import Workspace
 from management.workspace.question import critic, store
 from management.workspace.question import evidence as question_evidence
@@ -236,6 +237,8 @@ async def _run(
     appended; a refusal of the core is 422 with its reasons."""
     readiness = await _readiness(request, workspace, principal)
     async with study_writes(request.app.state, workspace.id) as db:
+        if capture_data_handoff:
+            await final_review.require_legacy_run(db, workspace)
         record = await store.load(db, workspace, capture_data_handoff=capture_data_handoff)
         known = {item.id for item in record.items(Handed)} if capture_data_handoff else set()
         try:
@@ -282,6 +285,7 @@ async def read_progress(
     def work(record, data):
         return {
             "questions": [_dump(x) for x in proposals.questions(record)],
+            **split_review_work(phases.open_blockers(record, include_stale=True)),
             "hypotheses": [_dump(x) for x in proposals.hypotheses(record)],
             "data": {
                 "workspace_id": None
@@ -708,6 +712,47 @@ async def run_critique(
     model; without one it is recorded as not independent. It changes nothing."""
     workspace = await _question_workspace(db, principal, project_id, workspace_id, write=True)
     return ok(await critic.critique(request.app.state, workspace, principal.user.id))
+
+
+async def prepare_completion(
+    app_state, db, workspace, principal, revision, restatement, request_id
+):
+    data_workspace = await store.data_workspace(db, workspace)
+    await db.commit()
+    readiness = await store.readiness_of(app_state, data_workspace, _actor(principal))
+
+    async def publish(writes, held, run, cleanup):
+        record = await store.load(writes, held, capture_data_handoff=True)
+        found = phases.critique_of(record)
+        if found is None or found.state != "done" or not found.basis_sha256:
+            raise APIError(409, "REVIEW_REQUIRED", "Complete an independent final review")
+        final_review.require_clear(phases.open_blockers(record, include_stale=True))
+        stale = phases.critique_state(record) == "stale"
+        verified_repairs = any(
+            item.outcome == "fixed" and item.evidence
+            for item in phases.resolutions(record, found).values()
+        )
+        if stale and not ((restatement or "").strip() and verified_repairs):
+            raise APIError(
+                409, "REPAIRS_REQUIRED", "Record the repairs and their verification evidence"
+            )
+        data = data_view.read(record, readiness, record.facts)
+        try:
+            handoff.publish(
+                record,
+                data=data,
+                by=_by(principal),
+                data_handoff=record.data_handoff,
+                repair_note=(restatement or "").strip() if stale else None,
+                run_id=run.id,
+            )
+            await store.flush(writes, held, record, _actor(principal))
+        except (ValueError, HandoffRefused) as error:
+            raise APIError(422, "QUESTION_REFUSED", str(error)) from error
+        except RecordMoved as error:
+            raise APIError(409, "RECORD_MOVED", str(error)) from error
+
+    return runs.PreparedCompletion(publish)
 
 
 @router.get("/handoff", response_model=Item)

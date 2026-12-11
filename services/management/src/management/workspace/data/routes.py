@@ -14,6 +14,7 @@ from typing import Any, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, File, Request, UploadFile
+from logos_data.review import split_review_work
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -538,7 +539,7 @@ async def verify_version(
 
 
 class Decision(BaseModel):
-    choice: Literal["assistant", "critic", "neither"]
+    choice: Literal["assistant", "critic", "neither", "fixed"]
     reason: str = Field(min_length=1, max_length=4000)
 
 
@@ -554,6 +555,12 @@ async def start_critic_review(
     locked, then the comparison with the assistant's work. Its state is read from
     ``critique``."""
     workspace = await _data_workspace(db, principal, project_id, workspace_id, write=True)
+    from management.workspace import final_review
+
+    if not await final_review.rounds_available(request.app.state, db, workspace.id):
+        raise APIError(
+            409, "REVIEW_LIMIT", "Review limit reached. Recheck findings and record repairs."
+        )
     await db.commit()
     started = critic.critics_of(request.app.state).start(
         request.app.state, workspace.id, principal.user.id
@@ -834,7 +841,15 @@ async def read_progress(
     critique = await critic.state_of(request.app.state, workspace)
     return ok(
         await _run(
-            request, workspace, principal, lambda r: service.progress(r, published, critique)
+            request,
+            workspace,
+            principal,
+            lambda r: {
+                **service.progress(r, published, critique),
+                **split_review_work(
+                    critic.open_blockers(critique, service.purpose_of(r), include_stale=True)
+                ),
+            },
         )
     )
 

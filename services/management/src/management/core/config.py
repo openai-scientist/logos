@@ -20,6 +20,7 @@ class Settings(BaseSettings):
     app_env: Literal["local", "test", "staging", "production"] = "local"
     debug: bool = False
     api_prefix: str = "/api/v1"
+    workspace_final_review_max_rounds: int = Field(default=1, ge=1)
     database_url: str = "postgresql+asyncpg://platform:platform@localhost:5432/platform"
     # Connections each process keeps open, and how many more it may open under load.
     database_pool_size: int = Field(default=5, ge=1, le=200)

@@ -46,6 +46,8 @@ from logos_data.phase_plan import (
 )
 from logos_data.product import sha256
 from logos_data.record import StudyRecord
+from logos_data.review import ReviewFinding
+from logos_data.review import open_blockers as unmet_findings
 from logos_question import ethics, framing, review, rules
 from logos_question.cards import current as current_cards
 from logos_question.cards import gap_problems
@@ -715,13 +717,15 @@ def critique_of(record: StudyRecord) -> Critique | None:
     return found[-1] if found else None  # type: ignore[return-value]
 
 
-def subjects(record: StudyRecord) -> list[str]:
+def subjects(record: StudyRecord, *, include_stop: bool = False) -> list[str]:
     """The ids a critique reads: the latest questions and hypotheses."""
     items = latest(list(record.items(Question))) + latest(list(record.items(Hypothesis)))
+    if include_stop and (stop := stopped_of(record)):
+        return sorted([*(i.id for i in items), stop.id])
     return sorted(i.id for i in items)  # type: ignore[attr-defined]
 
 
-def review_basis(record: StudyRecord) -> str:
+def review_basis(record: StudyRecord, *, include_stop: bool = False) -> str:
     """Identify the evidence and framing the reviewer is asked to evaluate."""
     kinds = (Appraisal, CausalSketch, Gap, Intake, Protocol, Purpose, SearchRun, SourceCard)
     evidence = sorted({item.id for kind in kinds for item in record.items(kind)})
@@ -730,7 +734,7 @@ def review_basis(record: StudyRecord) -> str:
         item.id for item in record.items(Decision)
         if item.stop in review_stops
     })
-    return sha256({"subjects": subjects(record), "evidence": evidence,
+    return sha256({"subjects": subjects(record, include_stop=include_stop), "evidence": evidence,
                    "framing_decisions": framing_decisions,
                    "data_facts": getattr(record, "facts", None)})
 
@@ -747,9 +751,13 @@ def critique_state(record: StudyRecord) -> str | None:
     found = critique_of(record)
     if found is None:
         return None
-    if sorted(found.on) != subjects(record):
+    stop = stopped_of(record)
+    include_stop = bool(stop and stop.id in found.on)
+    if sorted(found.on) != subjects(record, include_stop=include_stop):
         return "stale"
-    if found.basis_sha256 is not None and found.basis_sha256 != review_basis(record):
+    if found.basis_sha256 is not None and found.basis_sha256 != review_basis(
+        record, include_stop=include_stop
+    ):
         return "stale"
     return found.state
 
@@ -788,6 +796,31 @@ def intake_of(record: StudyRecord) -> Intake | None:
     return found[-1] if found else None  # type: ignore[return-value]
 
 
+def open_blockers(record: StudyRecord, *, include_stale: bool = False) -> list[dict]:
+    review = critique_of(record)
+    if (
+        review is None
+        or review.state != "done"
+        or (not include_stale and critique_state(record) != "done")
+    ):
+        return []
+    answered = resolutions(record, review)
+    return unmet_findings(
+        ReviewFinding(
+            index,
+            objection.severity,
+            "research",
+            objection.text,
+            [objection.subject],
+            objection.clear_when,
+            objection.blocking,
+            index in answered and answered[index].outcome != "confirmed",
+            index in answered,
+        )
+        for index, objection in enumerate(review.objections)
+    )
+
+
 def resolutions(record: StudyRecord, critique: Critique) -> dict[int, Resolution]:
     """The latest answer to each objection of ``critique``, by its number."""
     out: dict[int, Resolution] = {}
@@ -797,7 +830,15 @@ def resolutions(record: StudyRecord, critique: Critique) -> dict[int, Resolution
     return out
 
 
-def resolve(record: StudyRecord, *, objection: int, outcome: str, why: str, by: str) -> Resolution:
+def resolve(
+    record: StudyRecord,
+    *,
+    objection: int,
+    outcome: str,
+    why: str,
+    by: str,
+    evidence: list[str] | None = None,
+) -> Resolution:
     """The researcher's answer to objection ``objection`` of the latest critique."""
     found = critique_of(record)
     if found is None:
@@ -812,6 +853,7 @@ def resolve(record: StudyRecord, *, objection: int, outcome: str, why: str, by: 
         outcome=outcome,  # type: ignore[arg-type]
         why=why.strip(),
         by=by,
+        evidence=evidence or [],
         based_on=[found.id],
     )
     return record.append(made)  # type: ignore[return-value]
@@ -1320,11 +1362,11 @@ def _critique_row(
     elif found is None or critique != "done":
         resolved = unknown("no independent critique of the current version to answer yet")
     else:
-        open_ = [f"{found.id}#{i}" for i in range(len(found.objections)) if i not in answers]
+        open_ = [f"{found.id}#{item['index']}" for item in open_blockers(record)]
         resolved = check(
             not open_,
-            "every objection is answered",
-            f"{len(open_)} objections are not answered",
+            "every blocking objection is answered",
+            f"{len(open_)} blocking objections are not answered",
             objections=open_,
         )
     if stopped is not None:

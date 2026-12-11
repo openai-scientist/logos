@@ -56,6 +56,18 @@ DSW giữ phân lớp dữ liệu, phương pháp IDA/EDA và cách tách phát 
 | HWS đánh giá, tổng hợp và chọn câu hỏi | Appraisal phù hợp thiết kế, độ chắc chắn phù hợp đơn vị tổng hợp, mâu thuẫn, gap gắn phạm vi tìm, căn cứ chọn câu hỏi. | Đánh giá một paper thay cho độ chắc chắn theo outcome. Tuyên bố gap phổ quát từ tìm kiếm hẹp. Ép mọi câu hỏi thành causal hoặc mọi tổng quan thành systematic review. |
 | HWS thiết kế và phản biện | Giả thuyết tùy chọn, mốc exposure, đối thủ và dự đoán phân biệt, claim ceiling, thiết kế sơ bộ, phản biện và quyết định. | Đổi post hoc thành a priori, bỏ Critic ở lộ trình câu hỏi mở, hoặc kết luận tương đương chỉ vì kiểm định khác biệt không có ý nghĩa. |
 
+### Quyết định thiết kế DSW · Hoàn tất một lần
+
+**Đã chốt phương án A.** Sau Verify, người nghiên cứu xem tóm tắt và bấm **Hoàn tất DSW**. Thao tác đó chốt phiên bản dữ liệu và tạo `data.handoff` trong Run hiện tại. Run chỉ chuyển sang `completed` khi cả hai đầu ra đã được lưu. Phương án tự chốt ngay khi Verify đạt tiết kiệm một lần bấm, nhưng có thể đóng phiên bản khi người nghiên cứu còn muốn chỉnh.
+
+Verify hiển thị mức ảnh hưởng `High`, `Medium`, `Low` riêng với trạng thái `Blocker`. Một finding chỉ chặn nếu nó khiến phiên bản hiện tại chưa đáp ứng được mục đích đã chọn. Mỗi blocker nêu bằng chứng, mục đích bị ảnh hưởng và điều kiện gỡ chặn. Nếu điều kiện kiểm được bằng code, dùng kết quả kiểm trên phiên bản hiện tại. Nếu cần phán đoán chuyên môn, lưu quyết định và căn cứ. Những finding còn lại được lưu trong báo cáo, kèm giới hạn tương ứng trong gói khi có ảnh hưởng đến cách dùng dữ liệu. Người dùng chỉ cần xử lý các blocker đang mở.
+
+Ví dụ, cột chỉ xuất hiện sau outcome là blocker khi vẫn được dùng làm đầu vào dự đoán. Sau khi áp ràng buộc cấm cột và kiểm lại đạt, finding vẫn giữ mức `High` và blocker được gỡ. Nếu người dùng chỉnh dữ liệu trong lúc duyệt, đánh giá phải áp dụng lại cho phiên bản mới. Nếu lưu thất bại, Run vẫn có thể được hoàn tất lại mà không tạo thêm bản công bố cho cùng lần chốt.
+
+Màn hình cuối hiển thị phiên bản đã chốt, giới hạn và trạng thái sẵn sàng chuyển sang Hypothesis. Khi chuyển qua Link, Hypothesis ghim đúng phiên bản đã được duyệt. Các mục Audit và Kiểm tra thực thi bên dưới mô tả hành vi đã được ghi nhận trước thay đổi này.
+
+**Quy trình cuối dùng chung cho DSW và HWS.** Run bật `final_handoff` cần một lượt phản biện độc lập thành công trước khi hoàn tất. Giới hạn chung mặc định là một lượt và có thể cấu hình qua `WORKSPACE_FINAL_REVIEW_MAX_ROUNDS`. Agent chủ động kiểm lại blocker đề xuất dựa trên nguồn hoặc kết quả kiểm. Một finding bị bác bỏ có căn cứ chỉ còn là dấu vết trong báo cáo. Finding được xác nhận phải có cách xử lý trước khi chốt. Nếu sửa sau phản biện, gói giữ căn cứ phản biện ban đầu và ghi phần đã sửa. API hoàn tất dùng chung, mỗi Workspace tạo sản phẩm nghiệp vụ của mình. Các Run cũ tiếp tục qua luồng tương thích trong thời gian frontend chuyển đổi.
+
 ## 3. Không gian suy luận của Agent
 
 **Agent phải có cách tiếp cận đầy đủ bằng chứng mà vai trò của mình được phép sử dụng.** Bản tóm tắt giúp điều hướng. Mỗi claim quan trọng trong đó phải dẫn được đến phần nguồn liên quan, bối cảnh lân cận và phiên bản. Khi còn tài liệu có quyền đọc mà chưa đưa vào context, Agent phải thấy nó tồn tại, chưa đọc phần nào và dùng tool nào để đọc tiếp. Ngân sách đọc ảnh hưởng mức hoàn thành được báo, không được biến phần chưa đọc thành giả định về nội dung.

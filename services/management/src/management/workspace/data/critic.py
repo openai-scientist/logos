@@ -67,6 +67,8 @@ from logos_data.objects import (
     Verification,
     digest,
 )
+from logos_data.review import ReviewFinding, Severity
+from logos_data.review import open_blockers as unmet_findings
 from logos_dataset.numbers import unknown
 from logos_dataset.seal import SealGate
 from sqlalchemy import func, select
@@ -174,10 +176,14 @@ class Critics:
         self.failed.pop(workspace_id, None)
 
         async def go() -> None:
+            from management.workspace import final_review
+
             if after is not None:
                 await asyncio.gather(after, return_exceptions=True)
             if only_if_needed:
                 async with study_reads(app_state, workspace_id) as db:
+                    if not await final_review.rounds_available(app_state, db, workspace_id):
+                        return
                     workspace = await db.get(Workspace, workspace_id)
                     found = await latest(db, workspace)
                 # a newer revision marks the critique stale: one still done or not independent
@@ -276,6 +282,35 @@ def limitations(data: dict[str, Any]) -> list[str]:
     ]
 
 
+def open_blockers(
+    review: dict[str, Any] | None,
+    purpose: str,
+    *,
+    include_stale: bool = False,
+) -> list[dict[str, Any]]:
+    if not review:
+        return []
+    report = review.get("critique") or {}
+    if report.get("state") != "done" or (not include_stale and review["state"] != "done"):
+        return []
+    return unmet_findings(
+        ReviewFinding(
+            index=index,
+            severity=item.get("severity", "medium"),
+            purpose=purpose,
+            text=item["text"],
+            evidence=item["critic_evidence"],
+            clear_when=item.get("clear_when", ""),
+            blocking=purpose in item.get("blocking_purposes", []) and bool(item.get("clear_when")),
+            resolved=(item.get("resolved") or {}).get("choice")
+            in {"assistant", "neither", "fixed"},
+            rechecked=bool(item.get("resolved")),
+        )
+        for index, item in enumerate(report.get("disagreements", []))
+        if item["status"] == OPEN
+    )
+
+
 async def state_of(app_state, workspace: Workspace) -> dict[str, Any] | None:
     """What ``progress`` needs: the state (``running`` while one runs) and the limitations."""
     async with study_reads(app_state, workspace.id) as db:
@@ -365,6 +400,14 @@ async def _stale_if_behind(app_state, workspace_id: UUID, based_on) -> None:
 
 
 async def critique(app_state, workspace_id: UUID, user_id: UUID) -> dict[str, Any]:
+    from management.workspace import final_review
+
+    return await final_review.review(
+        app_state, workspace_id, user_id, lambda: _critique(app_state, workspace_id, user_id)
+    )
+
+
+async def _critique(app_state, workspace_id: UUID, user_id: UUID) -> dict[str, Any]:
     """Run the critique of the Workspace now and record it; returns the critique's data."""
     async with study_reads(app_state, workspace_id) as db:
         workspace = await db.get(Workspace, workspace_id)
@@ -449,7 +492,7 @@ async def critique(app_state, workspace_id: UUID, user_id: UUID) -> dict[str, An
     judged = await _judge(app_state, context, actor, work.differences)
     counts = await _counts(app_state, workspace_id, since)
     data = {
-        "state": "done",
+        "state": "done" if blind_out.status == compared.status == "done" else "failed",
         "model": name,
         "dataset_version": version,
         "blind_analysis": blind_ref,
@@ -850,13 +893,23 @@ def _disagree_tool(work: _Work) -> ToolSpec:
         text: str,
         critic_evidence: list[str],
         assistant_evidence: list[str],
+        severity: Severity = "medium",
+        blocking_purposes: list[
+            Literal["explore", "predict_or_test", "describe", "prepare_for_others"]
+        ]
+        | None = None,
+        clear_when: str = "",
     ) -> Result:
         """Record a difference: a problem the assistant missed, a step you disagree with, or a
         conclusion that changes with the treatment; cite your run or finding ids, and the
-        assistant's step, finding or run ids (none for a problem it missed)."""
+        assistant's step, finding or run ids (none for a problem it missed). Rate the impact.
+        List only purposes that cannot be met with this issue present. For a blocker, specify
+        exactly what a researcher must change or demonstrate to clear it."""
         work.differences.append(
             {"kind": kind, "text": text, "critic_evidence": list(critic_evidence),
-             "assistant_evidence": list(assistant_evidence)}
+             "assistant_evidence": list(assistant_evidence), "severity": severity,
+             "blocking_purposes": list(blocking_purposes or []) if clear_when.strip() else [],
+             "clear_when": clear_when.strip()}
         )  # fmt: skip
         return Result({"recorded": {"n": len(work.differences)}})
 
@@ -994,23 +1047,40 @@ def digest_bytes(data: bytes) -> str:
 
 
 async def resolve(
-    app_state, workspace: Workspace, user_id: UUID, index: int, choice: str, reason: str
+    app_state,
+    workspace: Workspace,
+    user_id: UUID,
+    index: int,
+    choice: str,
+    reason: str,
+    *,
+    evidence: list[str] | None = None,
+    expected: tuple[str, int] | None = None,
 ) -> dict[str, Any]:
     """The researcher decides an open difference: a new version of the critique says so, and the
     difference leaves the label."""
     async with study_writes(app_state, workspace.id) as db:
         found = await latest(db, workspace)
-        if found is None or found["state"] != "done":
+        if found is None or found["critique"]["state"] != "done":
             raise APIError(409, "NO_CRITIQUE", "There is no current critique to decide on")
+        if expected is not None and expected != (found["object_id"], found["version"]):
+            raise APIError(
+                409, "REVIEW_MOVED", "Read the current review before recording a recheck"
+            )
         data = found["critique"]
         items = data.get("disagreements", [])
         if not 0 <= index < len(items) or items[index]["status"] != OPEN:
             raise APIError(404, "NOT_FOUND", "No open difference has this number")
-        if items[index].get("resolved"):
+        if (items[index].get("resolved") or {}).get("choice") not in (None, "critic"):
             raise APIError(409, "ALREADY_DECIDED", "This difference is already decided")
         row = await objects.creation(db, workspace.project_id, found["object_id"], found["version"])
         items = [dict(d) for d in items]
-        items[index]["resolved"] = {"choice": choice, "reason": reason, "by": str(user_id)}
+        items[index]["resolved"] = {
+            "choice": choice,
+            "reason": reason,
+            "by": str(user_id),
+            **({"evidence": evidence} if evidence else {}),
+        }
         made = await objects.create_object(
             db,
             workspace,

@@ -901,7 +901,7 @@ def purpose_view(record: WorkspaceRecord, by: str, **asked: Any) -> dict[str, An
 
 
 def handoff(record: WorkspaceRecord) -> dict[str, Any]:
-    return handoff_core.handoff(cleaning(record), gated=True, purpose=_purpose(record))
+    return handoff_core.handoff(cleaning(record), gated=True, purpose=purpose_of(record))
 
 
 def research_contract(record: WorkspaceRecord) -> dict[str, Any]:
@@ -915,7 +915,7 @@ def research_contract(record: WorkspaceRecord) -> dict[str, Any]:
         return {}
     context = context_of(record)
     return {
-        **handoff_core.handoff(work, gated=False, purpose=_purpose(record)),
+        **handoff_core.handoff(work, gated=False, purpose=purpose_of(record)),
         "context": None
         if context is None
         else {
@@ -938,7 +938,7 @@ def research_contract(record: WorkspaceRecord) -> dict[str, Any]:
     }
 
 
-def _purpose(record: WorkspaceRecord) -> str:
+def purpose_of(record: WorkspaceRecord) -> str:
     """The Workspace's purpose, which sets the conditions of the readiness (predict or test when
     it was opened with none)."""
     return record.purpose or handoff_core.PREDICT
@@ -984,7 +984,7 @@ def _progress(
             "clean_version": None,
         }
     head_version = work.head()
-    document = handoff_core.handoff(work, gated=True, purpose=_purpose(record))
+    document = handoff_core.handoff(work, gated=True, purpose=purpose_of(record))
     limits = list(critique["limitations"]) if critique and state != "stale" else []
     label = document["verification"]["label"] if document["verification"] else None
     if label is not None and limits:

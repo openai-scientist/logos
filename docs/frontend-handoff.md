@@ -153,6 +153,15 @@ The Evidence Registry (`GET /workspaces/{w}/data/evidence?type=&verification=&st
 "Xem bằng chứng": each entry has `claim`, `type`, `source`, `method`, `version`,
 `verification`, `limitation`, `stale`, `values` and `warnings`; `counts` covers every entry.
 
+## Finish DSW and HWS with a handoff
+
+Start a DSW or HWS Run with `final_handoff: true` to use the final review workflow. A Question Run opened from an accepted DSW link inherits that setting. Existing Runs retain their existing finish and publication entry points.
+
+- Run the independent Critic through the Workspace's review endpoint or the assistant at the final review step. `WORKSPACE_FINAL_REVIEW_MAX_ROUNDS` defaults to `1` successful independent review per final-handoff Run. A failed or unavailable review can be retried and does not satisfy completion.
+- Read `pending_rechecks` and `open_blockers` from the Workspace `/data/progress` or `/question/progress`. Show proposed blockers awaiting evidence separately from confirmed blockers requiring a fix. The assistant can read the report and record an evidence-backed recheck. Findings dismissed with evidence need no change. Nonblocking findings stay in the report.
+- Submit `POST /workspaces/{w}/runs/{run_id}/finish` with `status: "completed"`, `handoff: true`, and `revision` for DSW. Use `restatement` for a guided-mode summary or to record what changed after the independent review. The server returns `REVIEW_REQUIRED`, `REVIEW_RECHECK_REQUIRED`, `REVIEW_BLOCKED` or `REPAIRS_REQUIRED` when the corresponding condition remains open.
+- Use `outputs.products[]` for the versioned handoff reference and hash in both workspaces. DSW additionally returns `outputs.published_datasets`. Retry the same completion request to read the saved result. Use the existing Link action to send the finished product for approval.
+
 ## Explore Workspace (new routes)
 
 A Workspace of kind `explore` (`POST /workspaces` `{kind: "explore", name}`) asks questions of a

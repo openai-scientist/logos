@@ -373,7 +373,10 @@ async def read_graph(
 
 
 async def _received_handoffs(
-    db: AsyncSession, project_id: UUID, workspace_id: UUID, link_id: str,
+    db: AsyncSession,
+    project_id: UUID,
+    workspace_id: UUID,
+    link_id: str,
 ) -> list[Handed]:
     workspace = await _workspace(db, project_id, workspace_id)
     link = await links.current(db, project_id, link_id)
@@ -427,7 +430,10 @@ async def export_design_input(
     review = document.get("critique") or {}
     if (
         (document.get("readiness") or {}).get("level") != "handoff"
-        or review.get("state") != "done"
+        or not (
+            review.get("state") == "done"
+            or (review.get("state") == "repaired" and review.get("repair_note"))
+        )
         or not review.get("basis_sha256")
     ):
         raise APIError(
@@ -444,15 +450,23 @@ async def export_design_input(
         raise APIError(409, "INPUT_DATA_MISMATCH", "The snapshot has no pinned data handoff")
     row = await objects.creation(db, project_id, binding.object_id, binding.version)
     data = result["data"]
-    if (row is None or row.object_kind != "data.handoff"
-            or str(row.workspace_id) != binding.workspace_id):
+    if (
+        row is None
+        or row.object_kind != "data.handoff"
+        or str(row.workspace_id) != binding.workspace_id
+    ):
         raise APIError(409, "INPUT_DATA_MISMATCH", "The pinned data handoff is missing")
     published_id = row.payload["data"].get("dataset_version_id")
     if data["workspace_id"] != binding.workspace_id or data["clean_version_id"] != published_id:
         raise APIError(409, "INPUT_DATA_MISMATCH", "Use the data version pinned by the snapshot")
     version = await db.get(DatasetVersion, UUID(published_id))
-    if (version is None or version.kind != "published" or version.status != "active"
-            or version.sha256 != data["sha256"] or version.row_count != data["rows"]):
+    if (
+        version is None
+        or version.kind != "published"
+        or version.status != "active"
+        or version.sha256 != data["sha256"]
+        or version.row_count != data["rows"]
+    ):
         raise APIError(409, "INPUT_DATA_MISMATCH", "Input does not match the active publication")
     if {column["name"] for column in data["dictionary"]} - set(version.column_names):
         raise APIError(409, "INPUT_DATA_MISMATCH", "The dictionary names unpublished columns")

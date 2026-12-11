@@ -13,6 +13,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from logos_data.objects import KINDS, Stored
+from logos_data.review import Severity
 from logos_question.families import Claim, Family
 
 #: Who wrote the question's words: the researcher, the researcher editing a proposal, the
@@ -211,7 +212,7 @@ class Intake(Stored):
 
 #: What the researcher did about an objection: changed the work, carried it as a limitation, or
 #: disagreed with a reason.
-Outcome = Literal["fixed", "limitation", "disagree"]
+Outcome = Literal["fixed", "limitation", "disagree", "confirmed"]
 
 
 class Resolution(Stored):
@@ -224,6 +225,7 @@ class Resolution(Stored):
     outcome: Outcome
     why: str = Field(min_length=1)
     by: str = Field(min_length=1)
+    evidence: list[str] = Field(default_factory=list, exclude_if=lambda value: not value)
 
 
 #: The checklist the critic scores against, so it judges each point instead of agreeing:
@@ -245,6 +247,9 @@ class Objection(BaseModel):
     subject: str = Field(min_length=1)
     check: CriticCheck = "other"
     text: str = Field(min_length=1)
+    severity: Severity = Field(default="high", exclude_if=lambda value: value == "high")
+    blocking: bool = Field(default=True, exclude_if=lambda value: value is True)
+    clear_when: str = Field(default="", exclude_if=lambda value: not value)
 
 
 class Critique(Stored):
@@ -318,6 +323,7 @@ class Handed(Stored):
     question: str = Field(min_length=1)
     document_sha256: str = Field(min_length=64, max_length=64)
     by: str = Field(min_length=1)
+    run_id: str | None = Field(default=None, exclude_if=lambda value: value is None)
     basis_sha256: str | None = Field(default=None, exclude_if=lambda value: value is None)
     document: dict[str, Any] | None = Field(default=None, exclude_if=lambda value: value is None)
     data_handoff: DataHandoffRef | None = Field(

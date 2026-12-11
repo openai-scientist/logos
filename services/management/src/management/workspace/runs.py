@@ -29,6 +29,7 @@ import os
 import platform
 import uuid as uuid_module
 from collections import Counter
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from importlib import metadata
@@ -516,7 +517,22 @@ def outputs_of(rows: list[StudyRecord]) -> dict[str, Any]:
         for r in rows
         if r.kind == "dataset.published" and (r.payload or {}).get("dataset_version_id")
     ]
-    return {"objects": listed, "core_objects": dict(core), "published_versions": published}
+    products = [
+        {
+            "id": row.object_id,
+            "kind": row.object_kind,
+            "version": row.version,
+            "sha256": row.payload["product"]["sha256"],
+        }
+        for row in latest.values()
+        if row.status == "committed" and row.payload.get("product")
+    ]
+    return {
+        "objects": listed,
+        "core_objects": dict(core),
+        "published_versions": published,
+        "products": products,
+    }
 
 
 async def described_outputs(db: AsyncSession, rows: list[StudyRecord]) -> dict[str, Any]:
@@ -577,23 +593,7 @@ async def metrics_of(
     }
 
 
-async def finish_run(
-    db: AsyncSession,
-    workspace: Workspace,
-    run_id: str,
-    *,
-    status: str,
-    reason: str | None,
-    actor_user_id: UUID | None,
-) -> Run:
-    """End the open Run ``run_id`` with ``status``: its outputs and metrics are computed from
-    its records and frozen with it. Refused while a turn runs or waits in the Workspace (the
-    turn belongs to the Run), and for a Run already finished: history is not rewritten."""
-    if status not in ENDS:
-        raise APIError(422, "INVALID_STATUS", f"A Run ends as one of: {', '.join(ENDS)}")
-    if status != "completed" and not (reason or "").strip():
-        raise APIError(422, "REASON_REQUIRED", f"A Run that ends {status} needs its reason")
-    run = await run_of(db, workspace.id, run_id)
+async def ensure_finishable(db: AsyncSession, workspace: Workspace, run: Run) -> None:
     if run.finished is not None:
         raise APIError(409, "RUN_FINISHED", "This Run is finished; a correction is a new Run")
     busy = await db.scalar(
@@ -603,11 +603,41 @@ async def finish_run(
     )
     if busy:
         raise APIError(409, "RUN_BUSY", "A turn of the agent runs or waits in this Run")
+
+
+@dataclass(frozen=True)
+class PreparedCompletion:
+    publish: Callable[..., Awaitable[None]]
+    dataset_id: UUID | None = None
+
+
+async def finish_run(
+    db: AsyncSession,
+    workspace: Workspace,
+    run_id: str,
+    *,
+    status: str,
+    reason: str | None,
+    actor_user_id: UUID | None,
+    data_revision: int | None = None,
+    handoff: bool = False,
+) -> Run:
+    """End the open Run ``run_id`` with ``status``: its outputs and metrics are computed from
+    its records and frozen with it. Refused while a turn runs or waits in the Workspace (the
+    turn belongs to the Run), and for a Run already finished: history is not rewritten."""
+    if status not in ENDS:
+        raise APIError(422, "INVALID_STATUS", f"A Run ends as one of: {', '.join(ENDS)}")
+    if status != "completed" and not (reason or "").strip():
+        raise APIError(422, "REASON_REQUIRED", f"A Run that ends {status} needs its reason")
+    run = await run_of(db, workspace.id, run_id)
+    await ensure_finishable(db, workspace, run)
     rows = await _records_between(db, workspace.id, run.start_seq, None)
     finished_at = datetime.now(UTC)
     inputs, _ = await _inputs(db, workspace)
     data = {
         "status": status,
+        **({"handoff": True} if handoff else {}),
+        **({"data_revision": data_revision} if data_revision is not None else {}),
         "reason": (reason or "").strip() or None,
         "datasets": await datasets_of(db, workspace, inputs),
         "outputs": await described_outputs(db, rows),

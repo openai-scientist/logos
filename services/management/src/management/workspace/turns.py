@@ -498,8 +498,12 @@ async def make_runtime(app_state, workspace: Workspace, session: AgentSession, u
     the session's conversation and goes on with the Workspace's plan."""
     await ensure_seeded(app_state)  # the Skills first: two turns at once seed them once, in turn
     plan = await plan_of(app_state, workspace.id)
+    from management.workspace import final_review
+
     async with study_reads(app_state, workspace.id) as db:
-        run_note = instructions_for(await open_run(db, workspace.id))
+        active_run = await open_run(db, workspace.id)
+        run_note = instructions_for(active_run)
+        managed_review = final_review.managed(active_run)
         scope = await scope_of(db, workspace)
         general = await effective_section(db, workspace.project_id, "general")
     # the researcher reads the project's language; the model is told it, never guesses it
@@ -520,6 +524,7 @@ async def make_runtime(app_state, workspace: Workspace, session: AgentSession, u
         return build_runtime(
             app_state, workspace, session, user_id, model=model, skills=skills, plan=plan,
             run_note=run_note, scope=scope, context_index=shown, language=language,
+            managed_review=managed_review,
         )  # fmt: skip
     sandbox = await data_sandbox(context)
     return build_runtime(
@@ -534,6 +539,7 @@ async def make_runtime(app_state, workspace: Workspace, session: AgentSession, u
         run_note=run_note,
         scope=scope,
         language=language,
+        managed_review=managed_review,
     )
 
 
@@ -646,6 +652,7 @@ def build_runtime(
     context_index: str | None = None,
     scope: str = STRICT,
     language: str = DEFAULT_LANGUAGE,
+    managed_review: bool = False,
 ):
     """The agent of a session. ``language``: what the researcher reads, the project's
     ``general.language`` (``language_rule``; none for the default, English). ``skills``: the
@@ -657,6 +664,17 @@ def build_runtime(
     kit = _kit(app_state, workspace)
     tools = [read_input_tool(context), *(kit(context) if kit else [])]
     instructions = INSTRUCTIONS
+    if managed_review and role != Role.CRITIC and workspace.kind in {"data", "question"}:
+        from management.workspace import final_review
+
+        tools += final_review.toolkit(context)
+        instructions += (
+            "\nAt the final review phase, run the independent Critic if it has not reviewed yet. "
+            "Read its feedback and actively recheck each proposed blocker against source material "
+            "or a fresh check. Record the evidence and dismiss incorrect feedback. Fix only "
+            "confirmed issues through the normal approval and verification tools. The reviewer "
+            "may be wrong. A repair generally does not call for another Critic round."
+        )
     if (rule := language_rule(language)) is not None:
         instructions = f"{instructions}\n\n{rule}"
     # a tool waits while a question it depends on is put off, whatever the Workspace's kind

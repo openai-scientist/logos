@@ -34,7 +34,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from management.core.errors import APIError
 from management.core.roles import ProjectRole
 from management.notifications.service import notify_project_members
-from management.workspace import kinds, objects, products, runs
+from management.workspace import final_review, kinds, objects, products, runs
 from management.workspace.models import StudyRecord, Workspace
 from management.workspace.record import append_record
 
@@ -91,12 +91,18 @@ def item(row: StudyRecord) -> dict[str, Any]:
 
 
 async def _approved_record(
-    db: AsyncSession, study_id: UUID, data: dict, approved: dict,
+    db: AsyncSession,
+    study_id: UUID,
+    data: dict,
+    approved: dict,
 ) -> StudyRecord:
     key = approved["object_id"], approved["version"]
     row = await objects.creation(db, study_id, *key)
-    if (row is None or row.object_kind != approved["kind"]
-            or str(row.workspace_id) != data["source"]["workspace_id"]):
+    if (
+        row is None
+        or row.object_kind != approved["kind"]
+        or str(row.workspace_id) != data["source"]["workspace_id"]
+    ):
         raise APIError(409, "HANDOFF_UNAVAILABLE", "The approved publication is missing")
     manifest = products.verified(row)
     preview = next(i["preview"] for i in data["items"] if (i["object_id"], i["version"]) == key)
@@ -599,6 +605,12 @@ async def respond(
         if receives_snapshot:
             summary = f"{target.name} received the approved question handoff."
         else:
+            origin = await runs.run_of(db, source.id, data["source"]["run_id"])
+            plan = (
+                {"final_handoff": True}
+                if target.kind == "question" and final_review.managed(origin)
+                else None
+            )
             run = await runs.start_run(
                 db, app_state, target, actor_user_id=actor_user_id,
                 title=f"From {source.name} Run #{data['source']['run_number']:03d}",
@@ -610,6 +622,7 @@ async def respond(
                                   "approved_by": decision["by"],
                                   "decided_on": decision["on_version"]}},
                 conditions=decision["conditions"],
+                plan=plan,
             )  # fmt: skip
             response |= {"target_run_id": run.id, "target_run_number": run.number}
             summary = (f"{target.name} started Run "

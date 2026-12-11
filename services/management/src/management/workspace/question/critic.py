@@ -55,8 +55,11 @@ class _ReviewRecord(StudyRecordPort):
 
     async def append(self, event: Mapping[str, Any]) -> None:
         await super().append(event)
-        if (event.get("type") == TOOL_FINISHED and event.get("tool") == "question_critic_read"
-                and event.get("status") == "ran"):
+        if (
+            event.get("type") == TOOL_FINISHED
+            and event.get("tool") == "question_critic_read"
+            and event.get("status") == "ran"
+        ):
             self.read_snapshot = True
 
 
@@ -76,6 +79,7 @@ def _snapshot(record) -> dict[str, Any]:
             "constraints": list(data.constraints),
         },
         "questions": [q.model_dump(mode="json") for q in questions],
+        "stop": stopped.model_dump(mode="json") if (stopped := phases.stopped_of(record)) else None,
         "hypotheses": [h.model_dump(mode="json") for h in proposals.hypotheses(record)],
         "sources": [c.model_dump(mode="json") for c in record.items(SourceCard)],
         "gaps": [g.model_dump(mode="json") for g in record.items(Gap)],
@@ -83,12 +87,23 @@ def _snapshot(record) -> dict[str, Any]:
         "purpose": purpose.model_dump(mode="json") if purpose else None,
         "protocol": protocol.model_dump(mode="json") if protocol else None,
         "searches": [r.model_dump(mode="json") for r in record.items(SearchRun)],
-        "sketches": [s.model_dump(mode="json") for q in questions
-                     if (s := framing.sketch(record, q.id)) is not None],
+        "sketches": [
+            s.model_dump(mode="json")
+            for q in questions
+            if (s := framing.sketch(record, q.id)) is not None
+        ],
     }
 
 
 async def critique(app_state, workspace: Workspace, user_id: UUID) -> dict[str, Any]:
+    from management.workspace import final_review
+
+    return await final_review.review(
+        app_state, workspace.id, user_id, lambda: _critique(app_state, workspace, user_id)
+    )
+
+
+async def _critique(app_state, workspace: Workspace, user_id: UUID) -> dict[str, Any]:
     """Run the critique of ``workspace`` now and record it; returns the critique."""
     await check_api(app_state, Role.CRITIC)
     critic, name, why = independent_critic(app_state)
@@ -96,8 +111,8 @@ async def critique(app_state, workspace: Workspace, user_id: UUID) -> dict[str, 
     actor = Actor("agent", user_id, f"{Role.CRITIC}:{name or 'none'}")
     async with study_reads(app_state, workspace.id) as db:
         record = await store.load(db, workspace)
-    on = phases.subjects(record)
-    basis = phases.review_basis(record)
+    on = phases.subjects(record, include_stop=True)
+    basis = phases.review_basis(record, include_stop=True)
     if not on:
         raise APIError(409, "NOTHING_TO_CRITIQUE", "Propose a question before the critique")
     objections: list[Objection] = []
@@ -159,17 +174,36 @@ def _tools(snapshot: dict[str, Any], on: list[str], objections: list[Objection])
         return shown(snapshot, words=on)
 
     @tool(reads_outcome=False, changes_data=False, decision=False, title="Record an objection")
-    async def question_critic_object(subject: str, text: str, check: str = "other") -> Result:
+    async def question_critic_object(
+        subject: str,
+        text: str,
+        check: str = "other",
+        severity: str = "high",
+        blocking: bool = True,
+        clear_when: str = "",
+    ) -> Result:
         """Note one objection on a question or hypothesis, by its id, with the point of the
         checklist it fails (``check``: support, chain, refutable, confounder, claim, measure,
-        feasible or other)."""
+        feasible or other). Rate impact high, medium, or low. Mark blocking only if this prevents
+        the stated research purpose, and say how the assistant can recheck it in clear_when."""
         if subject not in on:
             raise Refused(f"no question or hypothesis {subject}; object on one of {on}")
         if not text.strip():
             raise Refused("say what the objection is")
         if check not in CHECKS:
             raise Refused(f"check is one of {sorted(CHECKS)}")
-        objections.append(Objection(subject=subject, check=check, text=text.strip()))
+        if severity not in {"high", "medium", "low"}:
+            raise Refused("severity is high, medium, or low")
+        objections.append(
+            Objection(
+                subject=subject,
+                check=check,
+                text=text.strip(),
+                severity=severity,
+                blocking=blocking,
+                clear_when=clear_when.strip(),
+            )
+        )
         return Result({"noted": len(objections)}, words=[subject, text])
 
     return [question_critic_read, question_critic_object]

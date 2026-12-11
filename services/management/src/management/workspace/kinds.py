@@ -44,9 +44,22 @@ class WorkspaceKind:
     #: the level of readiness of what it hands on: ``readiness(app_state, workspace, actor)``
     readiness: Callable[..., Any] | None = None
     handoff_current: Callable[..., Any] | None = None
+    prepare_completion: Callable[..., Any] | None = None
     #: what the kind starts once a phase is entered: ``entered(app_state, workspace_id,
     #: user_id, phase)``, run after the move is written (work that may begin early)
     entered: Callable[..., Any] | None = None
+
+
+async def _data_completion(*args):
+    from management.workspace.data.lifecycle_routes import prepare_completion
+
+    return await prepare_completion(*args)
+
+
+async def _question_completion(*args):
+    from management.workspace.question.routes import prepare_completion
+
+    return await prepare_completion(*args)
 
 
 @cache
@@ -75,6 +88,7 @@ def registry() -> dict[str, WorkspaceKind]:
             facts=data_facts,
             readiness=data_readiness,
             entered=data_entered,
+            prepare_completion=_data_completion,
         ),
         WorkspaceKind(
             "question",
@@ -84,6 +98,7 @@ def registry() -> dict[str, WorkspaceKind]:
             phases=question_phases,
             plan=QUESTION_PLAN,
             handoff_current=question_handoff_current,
+            prepare_completion=_question_completion,
         ),
         WorkspaceKind("design"),
         WorkspaceKind("execution"),

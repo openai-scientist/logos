@@ -5,6 +5,7 @@ project; starting and finishing need a member who contributes."""
 
 from __future__ import annotations
 
+from contextlib import AsyncExitStack
 from dataclasses import dataclass
 from typing import Any, Literal
 from uuid import UUID
@@ -22,7 +23,7 @@ from management.core.responses import ApiResponse, ok
 from management.core.sessions import Principal, require_active_csrf, require_active_principal
 from management.datasets.models import Dataset, DatasetVersion
 from management.db.session import get_db
-from management.workspace import runs
+from management.workspace import final_review, kinds, runs
 from management.workspace.data import lifecycle
 from management.workspace.data.lifecycle_routes import open_version
 from management.workspace.data.routes import submit_checks
@@ -78,11 +79,15 @@ class RunStart(BaseModel):
     mode: Literal["guided", "together", "auto"] | None = Field(
         default=None, description="The agent session's mode; the latest session's by default."
     )
+    final_handoff: bool = False
 
 
 class RunFinish(BaseModel):
     status: Literal["completed", "failed", "stopped", "abandoned"]
     reason: str | None = Field(default=None, max_length=2000)
+    handoff: bool = False
+    revision: int | None = Field(default=None, ge=1)
+    restatement: str | None = Field(default=None, max_length=4000)
 
 
 async def _workspace(db: AsyncSession, project_id: UUID, workspace_id: UUID) -> Workspace:
@@ -139,12 +144,23 @@ async def start_run(
     app_state = request.app.state
     await _contributes(db, principal, project_id)
     workspace = await _workspace(db, project_id, workspace_id)
+    if body.final_handoff and kinds.kind_of(workspace.kind).prepare_completion is None:
+        raise APIError(422, "HANDOFF_UNAVAILABLE", "This Workspace has no final handoff workflow")
     chosen = await _resolve(app_state, db, project_id, workspace, body)
     if body.until:
         await ensure_turn_allowed(app_state, db, project_id)
-    plan = {k: v for k, v in (("until", body.until), ("aim", body.aim),
-                              ("outcome", body.outcome), ("mode", body.mode),
-                              ("combination", chosen.report)) if v}  # fmt: skip
+    plan = {
+        key: value
+        for key, value in {
+            "until": body.until,
+            "aim": body.aim,
+            "outcome": body.outcome,
+            "mode": body.mode,
+            "combination": chosen.report,
+            "final_handoff": body.final_handoff,
+        }.items()
+        if value
+    }
     await db.commit()
     async with study_writes(app_state, workspace_id) as writes:
         held = await _workspace(writes, project_id, workspace_id)
@@ -403,7 +419,16 @@ async def finish_run(
     ``RUN_FINISHED``), while a turn runs or waits (409 ``RUN_BUSY``), and without a reason for a
     Run that does not end completed (422 ``REASON_REQUIRED``)."""
     await _contributes(db, principal, project_id)
-    await _workspace(db, project_id, workspace_id)
+    workspace = await _workspace(db, project_id, workspace_id)
+    run = await runs.run_of(db, workspace_id, run_id)
+    if (
+        body.handoff
+        or body.revision is not None
+        or (body.status == "completed" and final_review.managed(run))
+    ):
+        return ok(
+            await _complete_handoff(request, db, workspace, run_id, body, principal), "Run finished"
+        )
     async with study_writes(request.app.state, workspace_id) as writes:
         workspace = await _workspace(writes, project_id, workspace_id)
         done = await runs.finish_run(
@@ -412,6 +437,62 @@ async def finish_run(
         )  # fmt: skip
         item = done.item()
     return ok(item, "Run finished")
+
+
+async def _complete_handoff(request, db, workspace, run_id, body, principal):
+    prepare = kinds.kind_of(workspace.kind).prepare_completion
+    if prepare is None or body.status != "completed":
+        raise APIError(422, "HANDOFF_UNAVAILABLE", "Select a Run that can complete with a handoff")
+    app_state = request.app.state
+
+    def replay(run):
+        if run.finished is None:
+            return False
+        data = run.finished.payload["data"]
+        return data.get("handoff") and data.get("data_revision") == body.revision
+
+    run = await runs.run_of(db, workspace.id, run_id)
+    if replay(run):
+        return run.item()
+    await runs.ensure_finishable(db, workspace, run)
+    prepared = await prepare(
+        app_state,
+        db,
+        workspace,
+        principal,
+        body.revision,
+        body.restatement,
+        getattr(request.state, "request_id", None),
+    )
+    async with AsyncExitStack() as cleanup:
+        async with study_writes(app_state, workspace.id) as writes:
+            if prepared.dataset_id is not None:
+                # Supersession can append records to other Workspaces on this dataset.
+                await writes.get(Dataset, prepared.dataset_id, with_for_update=True)
+            held = await writes.get(Workspace, workspace.id, with_for_update=True)
+            run = await runs.run_of(writes, held.id, run_id)
+            if replay(run):
+                return run.item()
+            await runs.ensure_finishable(writes, held, run)
+            if final_review.managed(run):
+                await final_review.require_review(writes, held, run)
+            await prepared.publish(writes, held, run, cleanup)
+            done = await runs.finish_run(
+                writes,
+                held,
+                run_id,
+                status="completed",
+                reason=body.reason,
+                actor_user_id=principal.user.id,
+                data_revision=body.revision,
+                handoff=True,
+            )
+            result = done.item()
+            allowed = kinds.kind_of(held.kind).hands_to.values()
+            if not any(product["kind"] in allowed for product in result["outputs"]["products"]):
+                raise APIError(409, "NO_RUN_HANDOFF", "This Run did not create a handoff product")
+        cleanup.pop_all()
+    return result
 
 
 @router.get(
