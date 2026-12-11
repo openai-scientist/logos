@@ -2,9 +2,9 @@
 
 It knows only sentences quoted word for word from the official documentation of each dataset;
 ``verify`` refuses a script with a sentence the documentation does not hold. A question of fact
-it answers from those sentences; a fact they do not hold it does not know: on the platform that
-is the response ``delegate`` (the system decides, with its safe default). A question of method or
-value is a choice between options whose consequences the card explains: it reads them and
+it answers from those sentences; a fact they do not hold it does not know: on the platform it
+says so in its own words (Other), and the agent applies its recommended option. A question of
+method or value is a choice between options whose consequences the card explains: it reads them and
 chooses the one recommended, as a researcher who understands the basics and trusts the reasons
 given. It approves every proposal except a step that touches the outcome."""
 
@@ -140,7 +140,7 @@ def labels(question: dict[str, Any]) -> list[str]:
 
 def response(dataset: str, question: dict[str, Any]) -> dict[str, Any]:
     """The response on the platform: an option it names (``choose``), the sentence itself
-    (``answer``), or, when it does not know, ``delegate``."""
+    (``answer``), or, when it does not know, "I don't know" in its own words (``answer``)."""
     said = answer(dataset, question)
     if said == DONT_KNOW and question.get("kind") in ("method", "value"):
         options = question.get("options") or []
@@ -148,7 +148,7 @@ def response(dataset: str, question: dict[str, Any]) -> dict[str, Any]:
         if chosen and str(chosen[0].get("label") or "").strip():
             return {"response": "choose", "answer": str(chosen[0]["label"]).strip()}
     if said == DONT_KNOW:
-        return {"response": "delegate"}
+        return {"response": "answer", "answer": DONT_KNOW}
     return {"response": "choose" if said in labels(question) else "answer", "answer": said}
 
 

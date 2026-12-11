@@ -1,10 +1,8 @@
 """Decision rights of the researcher on the data agent: a question is answered by choosing, never
-by typing; handing a question about steps to the system closes each step; the outcome chart follows
-a concrete prediction the researcher chose; a Workspace opened with no outcome goes on. Questions
-still wait for the researcher and steps are still approved, by the researcher or, when handed
-over, by the system."""
+by typing, and nobody hands it to the system; the outcome chart follows a concrete prediction the
+researcher chose; a Workspace opened with no outcome goes on. Questions still wait for the
+researcher and steps are still approved by the researcher."""
 
-import json
 
 from agents.testing import function_call
 
@@ -42,7 +40,6 @@ def question(kind="fact", labels=("a bank's calls", "a survey"), **more) -> dict
             for i, label in enumerate(labels)
         ],
         "explanation": "only you know the source",
-        "safe_default": "assume the first, flagged",
         "scope": [],
         "blocks": [],
         **more,
@@ -67,76 +64,23 @@ def test_a_fact_needs_concrete_options_and_the_recommended_one_never_asks_to_typ
     assert "recommended_is_typing" in question_problem(again)
 
 
-def test_a_safe_default_that_does_nothing_is_refused_for_items_with_a_state():
-    nothing = question(settles=["steps"], safe_default="không làm gì")
-    assert "safe_default_must_close" in question_problem(nothing)
-    closing = question(settles=["steps"], default_decision="approve")
-    assert question_problem(closing) is None
-    assert question_problem(question(settles=["steps"], default_decision="later")) is not None
-    unknown = question(settles=["rows"], default_decision="approve")
-    assert "safe_default_must_close" in question_problem(unknown)
+# ---- nobody hands a question to the system ----------------------------------------------------
 
 
-# ---- handing a question about steps to the system closes them ----------------------------------
-
-
-async def _delegate(client, s, ws, sess, call_id: str) -> None:
-    url = f"{s.base}/{ws['id']}/sessions/{sess['id']}/approvals"
-    done = await client.post(
-        url,
-        json={"decisions": [{"call_id": call_id, "approve": True, "response": "delegate"}]},
-        headers=s.headers,
-    )
-    assert done.status_code == 202, done.text
-
-
-async def test_handing_a_question_about_steps_to_the_system_closes_every_step(harness: Harness):
-    ask = question(
-        "value",
-        ("apply every step", "apply none"),
-        question="Apply the steps?",
-        settles=["steps"],
-        default_decision="approve",
-    )
+async def test_a_question_is_never_handed_to_the_system(harness: Harness):
+    ask = question("value", ("apply every step", "apply none"), question="Apply the steps?")
     async with harness.client() as client:
-        s, ws, base = await _prepared(harness, client)
-        await at_phase(harness, ws["id"], "treat")
+        s, ws, _ = await _prepared(harness, client)
         sess = await agent_session(client, s, ws["id"])
-        proposals = [
-            {
-                "kind": "to_missing",
-                "columns": ["pdays"],
-                "params_json": '{"values": [999], "reason": "not_applicable"}',
-            },
-            {
-                "kind": "to_missing",
-                "columns": ["city"],
-                "params_json": '{"values": ["unknown"], "reason": "unknown"}',
-            },
-        ]
-        for n, step in enumerate(proposals):
-            await _say(harness, client, s, ws, sess, function_call(
-                "data_propose_step",
-                {**step, "reason": "r", "alternative": "a", "why_not": "w"},
-                call_id=f"p{n}"))  # fmt: skip
-        waiting = [x for x in (await client.get(f"{base}/steps")).json()["data"]
-                   if x["state"] == "proposed"]  # fmt: skip
-        assert len(waiting) == 2
         s.model.extend([[function_call("ask_researcher", ask, call_id="q")]])
         await turn(harness, client, s, ws["id"], sess["id"])
-        # the question waits: nothing was applied while the researcher has not answered
-        steps = (await client.get(f"{base}/steps")).json()["data"]
-        assert [x["state"] for x in steps].count("proposed") == 2
-        await _delegate(client, s, ws, sess, "q")
-        await settle(harness)
-        steps = (await client.get(f"{base}/steps")).json()["data"]
-        assert steps and all(x["state"] != "proposed" for x in steps), steps
-        assert all("system" in str(x.get("reviewer") or x.get("approved_by")) for x in steps)
-        number = max(r.version for r in await records(harness, ws["id"])
-                     if r.object_kind == "recipe")  # fmt: skip
-        preview = await client.get(f"{s.base}/{ws['id']}/data/revisions/{number}/publish-preview")
-        assert preview.status_code == 200, preview.text
-        assert "unapproved_steps" not in json.dumps(preview.json())
+        url = f"{s.base}/{ws['id']}/sessions/{sess['id']}/approvals"
+        refused = await client.post(
+            url,
+            json={"decisions": [{"call_id": "q", "approve": True, "response": "delegate"}]},
+            headers=s.headers,
+        )
+        assert refused.status_code == 422, refused.text
 
 
 # ---- the outcome chart follows a chosen prediction ---------------------------------------------

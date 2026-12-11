@@ -1,25 +1,22 @@
 """The integrity rules in a data Workspace: every run of the sandbox that reads the outcome is a
 look of its own, a person (never the agent) is named as who approved a feature or corrected a
-column's role (the agent's own settling is named as the agent's), and a question about some
-columns handed to the system lowers only those columns."""
+column's role (the agent's own settling is named as the agent's)."""
 
 from types import SimpleNamespace
 from uuid import UUID
 
 import pytest
-from agents.testing import assistant_message, function_call
+from agents.testing import function_call
 from logos_agent import ShellRun
 
 from management.workspace.data.agent import CLAIM_LOWERED
 from management.workspace.data.sandbox import EXPLORATION, RUN_LOOK, data_sandbox
 from management.workspace.record import core_id
 from tests.helpers.harness import Harness
-from tests.integration.workspace.helpers import agent_session, at_phase, records, settle, turn
+from tests.integration.workspace.helpers import agent_session, at_phase, records
 from tests.integration.workspace.test_workspace_data_agent import (
-    ask,
     kinds,
     objects_of,
-    ready,
 )
 from tests.integration.workspace.test_workspace_prepare import _approve, _prepared, _say
 
@@ -99,39 +96,6 @@ async def test_a_feature_approval_and_a_role_confirmation_name_the_person(harnes
     assert settled[-1]["confirmed_by"] == "agent:assistant"
     meanings = [m for m in objects_of(rows, "data.columnmeaning") if m["column"] == "y"]
     assert meanings[-1]["confirmed_by"] == person  # the correction names the person
-
-
-async def test_not_knowing_about_one_column_lowers_that_column_not_the_workspace(
-    harness: Harness,
-):
-    question = ask(
-        "Was income asked before or after the offer?",
-        ["before", "after"],
-        safe_default="treat income as exploratory",
-        scope=["income"],
-    )
-    steps = [
-        [function_call("ask_researcher", question, call_id="q1")],
-        [assistant_message("noted")],
-    ]
-    async with harness.client() as client:
-        w = await ready(harness, client, steps, seal=True)
-        await turn(harness, client, w.s, w.ws["id"], w.session["id"])
-        url = f"{w.s.base}/{w.ws['id']}/sessions/{w.session['id']}/approvals"
-        done = await client.post(
-            url, json={"decisions": [{"call_id": "q1", "approve": True,
-                                      "response": "delegate"}]},
-            headers=w.s.headers,
-        )  # fmt: skip
-        assert done.status_code == 202, done.text
-        await settle(harness)
-        rows = await records(harness, w.ws["id"])
-
-    # one lowering, on the question's columns only: none for the whole Workspace
-    (scoped,) = [r.payload for r in rows if r.kind == CLAIM_LOWERED]
-    assert scoped["scope"] == ["income"]
-    (limit,) = objects_of(rows, "data.limitation")
-    assert limit["kind"] == "unanswered_question" and limit["columns"] == ["income"]
 
 
 # ---- the outcome is declared before code runs -------------------------------------------------

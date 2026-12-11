@@ -2,21 +2,20 @@
 
 The contract (``logos_agent.questions``) says whether a question may be put; this module runs it on
 the Study Record: a question already answered in the Workspace is refused with its answer, a method
-the agent chose is told and does not wait, and the researcher's response is one of five, each
+the agent chose is told and does not wait, and the researcher's response is one of four, each
 written as a record of the Workspace (``ask.*``):
 
-- ``choose`` or ``answer``: kept as given (``ask.resolved``);
+- ``choose`` (one of the options) or ``answer`` (Other, their own words): kept as given
+  (``ask.resolved``). "I don't know" is an answer too: the agent applies the recommended option,
+  the safe default, under its own name;
 - ``clarify``: they asked back, the agent answers then asks again (``ask.clarified``);
-- ``defer``: the question stays open and the tools it ``blocks`` wait (``ask.deferred``);
-- ``delegate``: the system decides: the safe default applies, the claim is lowered to exploratory
-  on the question's scope only, a limitation and a question for the instructor are written.
+- ``defer``: the question stays open and the tools it ``blocks`` wait (``ask.deferred``).
 
-A Workspace kind gives an ``AskPlan``: where its agent looks before it asks (``sources``), the
-items a handed-over question may close (``settles``), and two hooks: ``limit`` writes the
-limitation into its own core, ``after`` does what an answer means there (the data Workspace has an
-answer of fact checked by its critic; the question Workspace keeps a decision at its stop). Each
-kind keeps its own tool with its own arguments and words; the flow, the records and the refusals
-are these, once."""
+A Workspace kind gives an ``AskPlan``: where its agent looks before it asks (``sources``), and a
+hook ``after`` that does what an answer means there (the data Workspace has an answer of fact
+checked by its critic; the question Workspace keeps a decision at its stop). Each kind keeps its
+own tool with its own arguments and words; the flow, the records and the refusals are these,
+once. Records an older flow wrote (a question handed to the system) stay readable."""
 
 from __future__ import annotations
 
@@ -35,16 +34,20 @@ from management.workspace.record import append_record, study_reads, study_writes
 
 ASK = "ask_researcher"
 CLAIM_LOWERED = "claim.lowered"
-#: What a ``delegate`` response writes: the safe default, the claim lowered on the question's
-#: scope, the limitation, the question for the instructor.
-DELEGATE_RECORDS = ("ask.safe_default", CLAIM_LOWERED, "ask.limitation", "ask.instructor")
 DEFERRED = "ask.deferred"
 RESOLVED = "ask.resolved"
 CLARIFIED = "ask.clarified"
 METHOD_CHOSEN = "ask.method_chosen"
+#: What the agent does with the researcher's own words: an answer is kept as given, and when it
+#: says they do not know, the recommended option (the safe default) applies under the agent's name.
+OWN_WORDS_NEXT = (
+    "the researcher answered in their own words: act on them; if they say they do not know (or the "
+    "documents do not say), apply your recommended option yourself, as your decision, and write a "
+    "limitation only where not knowing changes the result"
+)
 #: The words of a result of the flow, besides the researcher's own.
-WORDS = ("response", "answer", "chosen", "clarify", "safe_default", "blocked", "next", "method",
-         "choose", "delegate", "defer")  # fmt: skip
+WORDS = ("response", "answer", "chosen", "clarify", "blocked", "next", "method", "choose",
+         "defer")  # fmt: skip
 
 
 def _text(value: Any) -> str:
@@ -60,11 +63,9 @@ class Asked:
     context: Context
     options: list[Option]
     explanation: str
-    safe_default: str
     scope: list[str] = field(default_factory=list)
     blocks: list[str] = field(default_factory=list)
-    settles: list[str] = field(default_factory=list)
-    default_decision: str | None = None
+    detail: str | None = None
     follows_check: str | None = None
     #: what a Workspace kind keeps with its question (the question Workspace: its stop)
     extra: dict[str, Any] = field(default_factory=dict)
@@ -76,9 +77,7 @@ class Asked:
             "context": self.context.model_dump(),
             "options": [o.model_dump() for o in self.options],
             "explanation": self.explanation,
-            "safe_default": self.safe_default,
-            "settles": list(self.settles),
-            "default_decision": self.default_decision,
+            "detail": self.detail,
         }
 
 
@@ -95,8 +94,6 @@ class Answered:
 
 #: ``after(asked, answered)``: what an answer means in the Workspace; it may add to ``answered``.
 After = Callable[[Asked, Answered], Awaitable[None]]
-#: ``limit(asked)``: the limitation of a handed-over question, written into the Workspace's core.
-Limit = Callable[[Asked], Awaitable[None]]
 
 
 @dataclass(frozen=True)
@@ -104,13 +101,11 @@ class AskPlan:
     """What a Workspace kind adds to the flow."""
 
     sources: tuple[str, ...]
-    settles: tuple[str, ...] = ()
-    limit: Limit | None = None
     after: After | None = None
 
     def problem(self, arguments: dict[str, Any]) -> str | None:
-        """The shared contract with this kind's sources and the items it may settle."""
-        return questions.question_problem(arguments, sources=self.sources, settles=self.settles)
+        """The shared contract with this kind's sources."""
+        return questions.question_problem(arguments, sources=self.sources)
 
 
 async def _decisions(app_state, workspace_id: UUID) -> list[dict[str, Any]]:
@@ -142,6 +137,37 @@ async def answer_given(app_state, workspace_id: UUID, question: str) -> str | No
             and asked.get(r.get("call_id")) == _text(question)
         ):
             return str(r.get("answer"))
+    return None
+
+
+async def own_words(
+    app_state, workspace_id: UUID, question: str
+) -> tuple[str, dict[str, Any]] | None:
+    """The researcher's latest answer in their own words (Other) to ``question`` in this
+    Workspace, with the arguments the question was asked with; None when there is none."""
+    rows = await _decisions(app_state, workspace_id)
+    asked = {
+        r.get("call_id"): r
+        for r in rows
+        if r["record"] == "approval.requested" and r.get("tool") == ASK
+    }
+    for r in reversed(rows):
+        put = asked.get(r.get("call_id"))
+        if (
+            r["record"] == "approval.decided"
+            and r.get("response") == "answer"
+            and put is not None
+            and _text(put.get("question")) == _text(question)
+        ):
+            return str(r.get("answer") or ""), dict(put.get("arguments") or {})
+    return None
+
+
+def recommended_of(arguments: dict[str, Any]) -> str | None:
+    """The label of the recommended option of a question's arguments: its safe default."""
+    for o in arguments.get("options") or []:
+        if isinstance(o, dict) and o.get("recommended"):
+            return _text(o.get("label")) or None
     return None
 
 
@@ -286,39 +312,12 @@ async def ask(context, plan: AskPlan, asked: Asked) -> Answered:
         RESOLVED, f"Answered: {asked.question}", question=asked.question, response=response,
         **({"follows_check": asked.follows_check} if asked.follows_check else {}),
     )  # fmt: skip
-    if response == "delegate":
-        await _delegated(note, plan, asked)
-        made = Answered(
-            "delegate", asked.safe_default,
-            {"response": "delegate", "safe_default": asked.safe_default}, [asked.safe_default],
-        )  # fmt: skip
-    else:
-        made = Answered(response, text, {"response": response, "answer": text}, [text])
+    data: dict[str, Any] = {"response": response, "answer": text}
+    words = [text]
+    if response == "answer":
+        data["next"] = OWN_WORDS_NEXT
+        words.append(OWN_WORDS_NEXT)
+    made = Answered(response, text, data, words)
     if plan.after is not None:
         await plan.after(asked, made)
     return made
-
-
-async def _delegated(note, plan: AskPlan, asked: Asked) -> None:
-    """The system decides: the safe default, the claim lowered on the question's scope only, a
-    limitation (in the Workspace's core too, when its kind keeps one) and a question for the
-    instructor."""
-    question, scope = asked.question, list(asked.scope)
-    await note(
-        "ask.safe_default",
-        f"You handed it to the system; the safe default applies: {asked.safe_default}.",
-        question=question,
-        safe_default=asked.safe_default,
-    )
-    where = ", ".join(scope) if scope else "the whole Workspace"
-    await note(
-        CLAIM_LOWERED,
-        f"Claim lowered to exploratory on: {where}.",
-        question=question,
-        claim="exploratory",
-        scope=scope,
-    )
-    if plan.limit is not None:
-        await plan.limit(asked)
-    await note("ask.limitation", f"Limitation: unknown {question}", question=question, scope=scope)
-    await note("ask.instructor", f"Question for the instructor: {question}", question=question)

@@ -101,10 +101,10 @@ BLIND_REFUSED = (
     "refused: the blind analysis may not see the assistant's work (a result with source agent "
     "or role assistant); analyse the data yourself"
 )
-#: The five kinds of response to a question: one of its options, free words, a question back
-#: (the agent answers it, then asks again), "the system decides" (the safe default applies), or
-#: "later" (the question stays open and the work that depends on it waits).
-RESPONSES = ("choose", "answer", "clarify", "delegate", "defer")
+#: The four kinds of response to a question: one of its options, free words (Other), a question
+#: back (the agent answers it, then asks again), or "later" (the question stays open and the work
+#: that depends on it waits).
+RESPONSES = ("choose", "answer", "clarify", "defer")
 PLAN = "set_plan"
 PLAN_DESCRIPTION = (
     "Show the researcher your plan before you work: each step is the task, why, whether the "
@@ -161,7 +161,7 @@ def option_labels(arguments: Any) -> list[str]:
 def response_of(arguments: Any, given: Any) -> dict[str, Any] | None:
     """The researcher's response to a question as ``{"response", "text"}``, or None when it is
     not one the question takes: ``choose`` names one of its options, ``answer`` and ``clarify``
-    carry words, ``delegate`` and ``defer`` need none. A bare string is an option's label when it
+    carry words, ``defer`` needs none. A bare string is an option's label when it
     is one, else free words."""
     if isinstance(given, str):
         kind = "choose" if given in option_labels(arguments) else "answer"

@@ -54,6 +54,11 @@ STOPS = frozenset(
 
 
 #: Where the question agent looks before it asks what it could find itself.
+#: What the agent does with the researcher's own words at a stop.
+RECORD_ANSWER = (
+    "the researcher answered in their own words: record it with question_record_answer, known "
+    "false when they say they do not know (your recommended option then applies as your decision)"
+)
 SOURCES = (
     "question_read_data: what the data stage settled (meanings, roles, context, findings)",
     "question_search_literature and your source cards: what the studies say, quoted",
@@ -542,23 +547,60 @@ def question_toolkit(context) -> list[ToolSpec]:
         )
 
     async def _decided(asked: Asked, made: Answered) -> None:
-        """An answer at a stop is a decision of the question core: a method the agent chose, the
-        researcher's choice or words, or, handed over or "I don't know", the safe default kept as
-        not known. A question asked back or put off decides nothing yet."""
-        stop, subject = asked.extra["stop"], asked.extra["subject"]
-        known = made.response in ("method", "choose", "answer") and bool(made.text.strip())
+        """An answer at a stop is a decision of the question core: a method the agent chose or
+        the researcher's choice. Their own words (Other) wait for the agent to read them
+        (``question_record_answer``): code does not guess whether they mean "I don't know". A
+        question asked back or put off decides nothing yet."""
+        if made.response == "answer":
+            made.data |= {"next": RECORD_ANSWER}
+            made.words += [RECORD_ANSWER]
+            return
+        if made.response not in ("method", "choose"):
+            return
         decision = Decision(
-            stop=stop,
-            subject=subject,
-            choice=made.text if known else asked.safe_default,
+            stop=asked.extra["stop"],
+            subject=asked.extra["subject"],
+            choice=made.text,
             reason=asked.question,
-            known=known,
+            known=True,
             by=by if made.response == "method" else str(context_of_tool.user_id),
         )
         saved, refs = await run(lambda r, _d: r.append(decision))
-        made.data |= {"answer": saved.choice, "known": known, "decision": saved.id}
-        made.words += [saved.choice, saved.id, stop]
+        made.data |= {"answer": saved.choice, "known": True, "decision": saved.id}
+        made.words += [saved.choice, saved.id, decision.stop]
         made.refs = refs or [ref(saved)]
+
+    @tool(
+        reads_outcome=False,
+        changes_data=False,
+        decision=False,
+        words=["decision", "known", "answer"],
+        title="Record your answer",
+    )
+    async def question_record_answer(question: str, stop: str, subject: str, known: bool) -> Result:
+        """Record the researcher's answer in their own words (Other) to ``question`` as the
+        decision at ``stop`` on ``subject``. ``known``: false when they say they do not know or the
+        documents do not say; the recommended option of the question then applies as your
+        decision, kept as not known. True: their words stand as their decision."""
+        if stop not in STOPS:
+            raise Refused(f"stop is one of {sorted(STOPS)}")
+        given = await ask_flow.own_words(context.app_state, context.workspace_id, question)
+        if given is None:
+            raise Refused("the researcher has not answered this question in their own words")
+        words, arguments = given
+        choice = words if known else ask_flow.recommended_of(arguments)
+        if not choice:
+            raise Refused("the question had no recommended option to apply")
+        decision = Decision(
+            stop=stop, subject=subject, choice=choice, reason=question, known=known,
+            by=str(context.user_id) if known else by,
+        )  # fmt: skip
+        saved, refs = await run(lambda r, _d: r.append(decision))
+        return shown(
+            {"decision": saved.id, "known": known, "answer": saved.choice},
+            refs=refs or [ref(saved)],
+            words=[saved.id, saved.choice, stop],
+        )
 
     plan = AskPlan(sources=SOURCES, after=_decided)
 
@@ -579,9 +621,9 @@ def question_toolkit(context) -> list[ToolSpec]:
         context: Context,
         options: list[Option],
         explanation: str,
-        safe_default: str,
         scope: list[str] | None = None,
         blocks: list[str] | None = None,
+        detail: str | None = None,
     ) -> Result:
         """Ask the researcher at a stop of the stage, in plain words for someone new to research:
         ``stop`` is goal (what the answer is for), domain (what the data is about, when it is not
@@ -591,15 +633,17 @@ def question_toolkit(context) -> list[ToolSpec]:
         column nobody can change, as ``subject``), gap (which gap is worth the study), theory or
         rivals. ``kind``: self_answerable (refused: look it up), method (you choose, as the
         recommended option; it does not wait, the researcher may change it), fact or value
-        (options with their consequences, one recommended). Give a safe default; ``scope``: what
-        the question is about; ``blocks``: the tools that wait if it is put off. The researcher
-        may answer "I don't know" or leave it to the system: that is kept as not known, never as
-        an answer you invent, and the claim is lowered on its scope."""
+        (options with their consequences, one recommended: the safe default). ``scope``: what the
+        question is about; ``blocks``: the tools that wait if it is put off; ``detail``: the
+        question explained in plain words (what is asked, why it matters, what each option
+        changes), short. The researcher may answer in their own words, "I don't know" too: record
+        it with ``question_record_answer``; not knowing is kept as not known, never as an answer
+        you invent."""
         if stop not in STOPS:
             raise Refused(f"stop is one of {sorted(STOPS)}")
         asked = Asked(
-            question, kind, context, options, explanation, safe_default, list(scope or []),
-            list(blocks or []), extra={"stop": stop, "subject": subject},
+            question, kind, context, options, explanation, list(scope or []), list(blocks or []),
+            detail, extra={"stop": stop, "subject": subject},
         )  # fmt: skip
         made = await ask_flow.ask(context_of_tool, plan, asked)
         return shown(made.data, refs=made.refs, words=made.words)
@@ -608,6 +652,7 @@ def question_toolkit(context) -> list[ToolSpec]:
 
     return [
         ask_researcher,
+        question_record_answer,
         question_name_threats,
         question_draw_dag,
         question_write_purpose,

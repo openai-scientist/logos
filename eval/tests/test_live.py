@@ -16,6 +16,7 @@ from logos_eval.live import __main__ as cli
 from logos_eval.live import replay, scenarios, tables
 from logos_eval.live.monitor import Monitor
 from logos_eval.live.platform import Live
+from logos_eval.s1 import person
 from logos_eval.s1.key import BenchError
 from logos_eval.s1.meter import Meter
 
@@ -417,14 +418,19 @@ def test_each_milestone_is_one_line_as_it_arrives_and_holds_no_value(tmp_path):
         "phản biện (model model-b) bắt đầu",
         "phản biện (model model-b) kết thúc: ran",
         "câu hỏi cho người dùng (loại fact, 2 phương án)",
-        "người giả lập trả lời: giao cho hệ thống",
+        "người giả lập trả lời: không biết (Other)",
         said[-3],  # the budget, measured: its seconds vary
         "lượt 1 kết thúc",
         "ĐẠT: lượt 1 có token, tiền và độ trễ (thấy: 1100 token, 0.002 USD, "
         + said[-1].split("USD, ")[1],
     ]
-    # not knowing is the response "delegate" on the platform
-    assert server.decisions[0] == {"call_id": "c2", "approve": True, "response": "delegate"}
+    # not knowing is said in its own words on the platform
+    assert server.decisions[0] == {
+        "call_id": "c2",
+        "approve": True,
+        "response": "answer",
+        "answer": person.DONT_KNOW,
+    }
     assert lines[3].endswith("| 2.5s")
     assert all(re.match(r"\d\d:\d\d:\d\d \| kb1 \| ", line) for line in lines)
     assert "1100 token, 0.0020 USD" in lines[-1]
@@ -626,17 +632,18 @@ def test_the_beginner_answers_with_the_five_responses_on_a_platform_in_memory(tm
 
     records = asyncio.run(go())
     responses = {d["call_id"]: d.get("response") for d in server.decisions}
-    assert responses == {"q1": "clarify", "q2": "defer", "q3": "delegate", "q4": "answer"}
+    assert responses == {"q1": "clarify", "q2": "defer", "q3": "answer", "q4": "answer"}
+    assert server.decisions[2]["answer"] == person.DONT_KNOW
     assert server.decisions[0]["answer"] == scenarios.CLARIFY
     assert all("prediction" not in d for d in server.decisions)  # a response needs none
     said = [line.split(" | ")[3] for line in lines if "người giả lập" in line]
     assert said == [
         "người giả lập trả lời: hỏi lại",
         "người giả lập trả lời: để sau",
-        "người giả lập trả lời: giao cho hệ thống",
+        "người giả lập trả lời: không biết (Other)",
         "người giả lập trả lời: trả lời theo tài liệu",
     ]
-    assert {"clarify", "defer", "delegate", "answer"} <= scenarios.responses_of(records)
+    assert {"clarify", "defer", "answer"} <= scenarios.responses_of(records)
     assert scenarios.asked_again(records) == []
 
 

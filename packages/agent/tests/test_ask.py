@@ -1,6 +1,6 @@
 """A question to the researcher is a tool that waits like any approval: the SDK's interruption,
-the saved state and ``resume``. The response comes with the decision and is one of five kinds
-(choose, answer, clarify, delegate, defer); a question not fit to ask runs at once and is refused,
+the saved state and ``resume``. The response comes with the decision and is one of four kinds
+(choose, answer, clarify, defer); a question not fit to ask runs at once and is refused,
 so the model fixes it; a question ``waits`` lets go (a method the agent chose) runs at once."""
 
 from __future__ import annotations
@@ -91,13 +91,15 @@ async def test_a_question_waits_shows_its_frame_and_its_response_reaches_the_too
     later = runtime(model, [make_ask(got)], record, mode)
     with pytest.raises(AnswerNotOffered):  # "choose" names an option the question has not
         await later.resume(waiting.state, answers={"q1": {"response": "choose", "text": "maybe"}})
+    with pytest.raises(AnswerNotOffered):  # nobody hands a question to the system any more
+        await later.resume(waiting.state, answers={"q1": {"response": "delegate"}})
     # a response needs no prediction, in guided mode too
     done = await runtime(model, [make_ask(got)], record, mode).resume(
-        waiting.state, answers={"q1": {"response": "delegate"}}
+        waiting.state, answers={"q1": {"response": "defer"}}
     )
-    assert done.status == "done" and got == [{"response": "delegate", "text": None}]
+    assert done.status == "done" and got == [{"response": "defer", "text": None}]
     (decided,) = record.of_type("approval.decided")
-    assert decided["response"] == "delegate" and decided["decision"] == "approved"
+    assert decided["response"] == "defer" and decided["decision"] == "approved"
 
 
 @pytest.mark.parametrize(

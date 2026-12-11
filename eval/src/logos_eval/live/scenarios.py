@@ -24,8 +24,8 @@ from logos_eval.s1 import api, person, tables
 from logos_eval.s1.key import CACHE, dataset_paths, load_answers
 from logos_eval.value_bench import arms, collab, critic_bench, stage_scores, synth
 
-#: what the response ``delegate`` writes on the platform (``agent.DELEGATE_RECORDS``)
-DELEGATE_RECORDS = ("ask.safe_default", "claim.lowered", "ask.limitation", "ask.instructor")
+#: what a question handed to the system wrote in an older flow: "I don't know" writes none of it
+HANDED_OVER = ("ask.safe_default", "ask.instructor")
 #: findings that claim the data is wrong
 ERROR_KINDS = ("missing_values", "missing_word", "exact_duplicates", "zero_as_missing")
 
@@ -529,17 +529,19 @@ PLAIN_ANSWER = "Theo tài liệu UCI của bộ wine, mỗi dòng là một mẫ
 
 def five_responses() -> Callable[[dict[str, Any], dict[str, Any]], None]:
     """The simulated researcher of the beginner: asks back first, then leaves a question for
-    later, then hands one to the system, then answers in plain words."""
-    order = ["clarify", "defer", "delegate"]
+    later, then says it does not know (Other), then answers in plain words."""
+    order = ["clarify", "defer", "dont_know"]
 
     def respond(request: dict[str, Any], decision: dict[str, Any]) -> None:
         if request.get("tool") != "ask_researcher":
             return
         response = order.pop(0) if order else "answer"
         decision.pop("answer", None)
-        decision["response"] = response
+        decision["response"] = "answer" if response == "dont_know" else response
         if response == "clarify":
             decision["answer"] = CLARIFY
+        elif response == "dont_know":
+            decision["answer"] = person.DONT_KNOW
         elif response == "answer":
             decision["answer"] = PLAIN_ANSWER
 
@@ -598,11 +600,11 @@ async def beginner(live: Live) -> list[str]:
     )
     records = await live.records(workspace)
     written = {r["kind"] for r in records}
-    present = [k for k in DELEGATE_RECORDS if k in written]
-    check("giao cho hệ thống ghi đủ bốn việc", len(present) == 4, f"{len(present)}/4: {present}")
+    handed = [k for k in HANDED_OVER if k in written]
+    check('"Tôi không biết" không hỏi giảng viên, không ghi mặc định riêng', not handed, handed)
     said = responses_of(records)
-    wanted = {"clarify", "defer", "delegate"}
-    check("người giả lập dùng hỏi lại, để sau, giao cho hệ thống", wanted <= said, sorted(said))
+    wanted = {"clarify", "defer", "answer"}
+    check("người giả lập dùng hỏi lại, để sau, tự trả lời", wanted <= said, sorted(said))
     again = asked_again(records)
     check("agent không hỏi lại điều đã được trả lời", not again, f"{len(again)} câu hỏi lại")
 

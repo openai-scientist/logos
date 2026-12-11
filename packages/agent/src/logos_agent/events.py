@@ -90,7 +90,6 @@ RESPONSE_NAMES = {
     "choose": "chose",
     "answer": "answered",
     "clarify": "asked back",
-    "delegate": "handed it to the system",
     "defer": "put it off",
 }
 

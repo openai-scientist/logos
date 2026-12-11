@@ -50,7 +50,6 @@ _QUESTION = {
         },
     ],
     "explanation": "only you know how the table was collected",
-    "safe_default": "treat the time of collection as unknown",
     "scope": [],
     "blocks": [],
 }

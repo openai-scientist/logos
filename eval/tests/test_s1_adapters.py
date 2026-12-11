@@ -181,8 +181,13 @@ def test_the_recorded_platform_gives_a_report_the_scorer_grades(wine):
 def test_the_simulated_researcher_answers_and_rejects_a_step_on_the_outcome(wine):
     _, server = drive(wine)
     asked, step = server.decisions
-    # not knowing is the response "delegate": the system decides with its safe default
-    assert asked == {"call_id": "c1", "approve": True, "response": "delegate"}
+    # not knowing is said in its own words (Other): the agent applies its recommended option
+    assert asked == {
+        "call_id": "c1",
+        "approve": True,
+        "response": "answer",
+        "answer": person.DONT_KNOW,
+    }
     assert step == {"call_id": "c2", "approve": False}
 
 
@@ -412,7 +417,10 @@ def test_the_researcher_answers_facts_only_and_picks_only_a_named_option():
         "response": "answer",
         "answer": "999 means client was not previously contacted",
     }
-    assert person.response("bank", {**ask, "kind": "value"}) == {"response": "delegate"}
+    assert person.response("bank", {**ask, "kind": "value"}) == {
+        "response": "answer",
+        "answer": person.DONT_KNOW,
+    }
 
 
 @pytest.mark.skipif(
@@ -513,4 +521,4 @@ def test_the_researcher_chooses_the_recommended_method_and_delegates_only_a_fact
             "answer": "Hold the last 20% by row order",
         }
     unknown = {"kind": "fact", "question": "Who typed the file?", "options": options}
-    assert person.response("bank", unknown) == {"response": "delegate"}
+    assert person.response("bank", unknown) == {"response": "answer", "answer": person.DONT_KNOW}

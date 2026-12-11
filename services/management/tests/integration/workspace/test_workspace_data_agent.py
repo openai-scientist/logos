@@ -2,10 +2,10 @@
 SandboxAgent on Docker with no network and no outcome column, every shell call is a Run, a row
 never leaves; without Docker the shell says so and the quality card shows it. A finding of the
 agent and a rejection need evidence on the data version; a rejection is kept at once and the
-researcher restores it. A question is framed (context, options, explanation); handing it to the
-system (``delegate``) writes four records. A public dataset is taken in only once the researcher
-picked among same-named versions or tables, through HTTPS to an allowed host. A person outside
-the project is refused."""
+researcher restores it. A question is framed (context, options, explanation); "I do not know" in
+the researcher's own words writes no record of its own: the agent applies its recommended option.
+A public dataset is taken in only once the researcher picked among same-named versions or tables,
+through HTTPS to an allowed host. A person outside the project is refused."""
 
 import io
 import json
@@ -24,8 +24,8 @@ from sqlalchemy import select
 
 from management.datasets.models import Dataset
 from management.datasets.models import DatasetVersion as PlatformVersion
+from management.workspace.ask import OWN_WORDS_NEXT
 from management.workspace.data import fetch
-from management.workspace.data.agent import DELEGATE_RECORDS
 from management.workspace.data.jobs import jobs_of
 from management.workspace.data.sandbox import NO_CODE_TEXT, image
 from tests.helpers.datasets import upload_dataset
@@ -56,7 +56,6 @@ def ask(question: str, labels: list[str], kind: str = "fact", **more) -> dict:
             for i, label in enumerate(labels)
         ],
         "explanation": "only you know which one you meant",
-        "safe_default": "the first one, flagged",
         "scope": [],
         "blocks": [],
         **more,
@@ -605,7 +604,7 @@ async def test_findings_need_evidence_a_rejection_is_kept_at_once_and_restored(
 # ---- the question ------------------------------------------------------------------------------
 
 
-async def test_a_framed_question_waits_and_delegating_it_writes_four_records(harness: Harness):
+async def test_a_framed_question_waits_and_not_knowing_writes_nothing_of_its_own(harness: Harness):
     question = ask("Is 0 in previous a code for never contacted?", ["yes", "no"],
                    scope=["previous"])  # fmt: skip
     value = ask("Drop the copies?", ["yes", "no"], kind="value")
@@ -625,7 +624,7 @@ async def test_a_framed_question_waits_and_delegating_it_writes_four_records(har
         (asked,) = [r.payload for r in rows if r.kind == "approval.requested"]
         assert [o["label"] for o in asked["options"]] == ["yes", "no"]
         assert asked["call_id"] == "q1" and asked["context"]["seen"] and asked["explanation"]
-        assert "delegate" in asked["responses"]
+        assert "delegate" not in asked["responses"]
 
         url = f"{w.s.base}/{w.ws['id']}/sessions/{w.session['id']}/approvals"
         wrong = await client.post(
@@ -636,21 +635,21 @@ async def test_a_framed_question_waits_and_delegating_it_writes_four_records(har
         assert wrong.status_code == 422
         # a response needs no prediction, in guided mode too
         done = await client.post(
-            url, json={"decisions": [{"call_id": "q1", "approve": True,
-                                      "response": "delegate"}]},
+            url, json={"decisions": [{"call_id": "q1", "approve": True, "response": "answer",
+                                      "answer": "I do not know."}]},
             headers=w.s.headers,
         )  # fmt: skip
         assert done.status_code == 202, done.text
         await settle(harness)
         rows = await records(harness, w.ws["id"])
         (decided,) = [r.payload for r in rows if r.kind == "approval.decided"]
-        assert decided["response"] == "delegate"
-        for kind in DELEGATE_RECORDS:
-            assert kinds(rows).count(kind) == 1, kind
-        (lowered,) = [r.payload for r in rows if r.kind == "claim.lowered"]
-        assert lowered["scope"] == ["previous"]  # only what the question is about
-        limits = objects_of(rows, "data.limitation")
-        assert [x["kind"] for x in limits] == ["unanswered_question"]
+        assert decided["response"] == "answer"
+        # the agent reads the words and applies its recommended option: code writes no default,
+        # lowers no claim and asks no instructor
+        assert OWN_WORDS_NEXT in sent(w.s.model, "q1")
+        for kind in ("ask.safe_default", "claim.lowered", "ask.instructor", "ask.limitation"):
+            assert kind not in kinds(rows), kind
+        assert objects_of(rows, "data.limitation") == []
 
 
 # ---- choosing and taking in a dataset ----------------------------------------------------------

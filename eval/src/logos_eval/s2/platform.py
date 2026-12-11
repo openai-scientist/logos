@@ -157,7 +157,7 @@ VALUE_STOPS = frozenset({"gap", "theory", "rivals", "attribute", "row_order"})
 def researcher(case: dict[str, Any]):
     """The S2 researcher, deterministic: at a stop it answers what the workbook says (the goal,
     no sensitive data); a question of fact goes to S1's researcher, who quotes the documentation;
-    anything else is left to the system ("delegate"). Approves every step but one on the
+    anything else it does not know, and says so in its own words. Approves every step but one on the
     outcome, as S1's does."""
     from logos_eval.s1 import person
 
@@ -180,8 +180,8 @@ def researcher(case: dict[str, Any]):
             named = [o for o in person.labels(args) if o.strip().lower() in ("no", "không")]
             return {**call, **({"response": "choose", "answer": named[0]} if named
                                else {"response": "answer", "answer": "no"})}  # fmt: skip
-        if case.get("words_only"):  # no data documentation to quote: leave it to the system
-            return {**call, "response": "delegate"}
+        if case.get("words_only"):  # no data documentation to quote: it does not know
+            return {**call, "response": "answer", "answer": person.DONT_KNOW}
         return {**call, **person.response(dataset, args)}
 
     return decide

@@ -49,7 +49,6 @@ QUESTION = {
          "recommended": False},
     ],
     "explanation": "dự đoán là của bạn",
-    "safe_default": "không đoán trước",
     "scope": [],
     "blocks": [],
 }  # fmt: skip

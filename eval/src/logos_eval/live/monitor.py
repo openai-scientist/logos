@@ -13,13 +13,13 @@ from pathlib import Path
 from typing import Any
 
 from logos_eval.s1.meter import Meter
-from logos_eval.s1.person import labels
+from logos_eval.s1.person import DONT_KNOW, labels
 
 CRITIQUE = "critique"
 #: records outside the events of a turn that are a milestone of their own
 NOTES = ("ask.", "claim.lowered", "input.", "seal.decided", "rule.", "critic.answer_")
 #: how a response to a question shows on a line (never its words)
-RESPONSES = {"clarify": "hỏi lại", "delegate": "giao cho hệ thống", "defer": "để sau"}
+RESPONSES = {"clarify": "hỏi lại", "defer": "để sau"}
 
 
 def _name(value: Any) -> str:
@@ -235,6 +235,8 @@ class Monitor:
         options = labels(request.get("arguments") or {})
         if response in RESPONSES:
             said = RESPONSES[response]
+        elif answer == DONT_KNOW:
+            said = "không biết (Other)"
         elif answer in options:
             said = f"chọn phương án {options.index(answer) + 1}/{len(options)}"
         else:

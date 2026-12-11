@@ -75,6 +75,7 @@ async def from_turns(app_state, workspace_id: UUID) -> tuple[list[Entry], list[d
         p = r.payload or {}
         if r.kind == "approval.decided" and p.get("call_id") in asked:
             q = asked[p["call_id"]].payload or {}
+            # ``delegate`` (handed to the system) is a response of an older flow, still read
             if p.get("response") not in ("choose", "answer", "delegate"):
                 continue
             fact = q.get("kind") == "fact"

@@ -12,10 +12,10 @@ public dataset.
   wait, the researcher may change it later), ``fact`` (only the data's source knows: asked in
   plain words) or ``value`` (a goal or a value: a recommended option and each option's
   consequence). A question already answered in this Workspace is refused with its answer. The
-  response is one of five: ``choose``, ``answer``, ``clarify`` (the agent answers, then asks
-  again), ``delegate`` (code writes the safe default, a claim lowered on the question's scope
-  only, a limitation and a question for the instructor) or ``defer`` (the question stays open
-  and the tools that depend on it are refused until it is answered). An answer of fact is
+  response is one of four: ``choose``, ``answer`` (Other: "I don't know" too, and the agent then
+  applies its recommended option, the safe default, under its own name), ``clarify`` (the agent
+  answers, then asks again) or ``defer`` (the question stays open and the tools that depend on
+  it are refused until it is answered). An answer of fact is
   checked by the independent critic against the documents and the data (``critic.check_answer``);
   a contradiction comes back with its evidence and the answer is never overwritten.
 - The agent settles a column's role (``data_confirm_role``) and when a column is known
@@ -49,8 +49,8 @@ from logos_agent import (
     ToolSpec,
     tool,
 )
-from logos_agent.questions import DECISIONS, Context
-from logos_data.objects import DatasetVersion, Document, PhaseSummary
+from logos_agent.questions import Context
+from logos_data.objects import Document, PhaseSummary
 from logos_dataset.cleaning import CleaningError
 from logos_dataset.context import add_range_check
 from logos_dataset.dictionary import (
@@ -77,7 +77,6 @@ from management.workspace.ask import (  # noqa: F401 - names other modules read 
     CLAIM_LOWERED,
     CLARIFIED,
     DEFERRED,
-    DELEGATE_RECORDS,
     METHOD_CHOSEN,
     RESOLVED,
     Answered,
@@ -117,9 +116,6 @@ SKILLS_ENV = "LOGOS_AGENT_SKILLS"
 SKILL_READ = "skill.read"
 SKILL_UPGRADE_OFFERED = "skill.upgrade_offered"
 SKILL_UPGRADED = "skill.upgraded"
-#: What a question may settle when the researcher hands it to the system: the items of a state
-#: it leaves proposed otherwise.
-SETTLES = ("steps", "features")
 #: where the agent looks before it asks what it could find itself
 SOURCES = (
     "data_documents: the source documents, quoted word for word",
@@ -132,16 +128,17 @@ ASK_DESCRIPTION = """Ask the researcher, framed as Question -> Context -> Option
 the researcher is told and may change it later), ``fact`` (only the data's source knows it) or
 ``value`` (a goal or a value: options with the recommended one and each one's consequence).
 ``context``: what you saw that leads to the question, with the ids of the records (findings,
-runs, documents). ``explanation``: why the researcher, not you, must decide. ``safe_default``:
-what applies when they hand the decision to the system. ``scope``: the columns the question is
-about. ``blocks``: the tools that must wait if they leave it for later.
+runs, documents). ``explanation``: why the researcher, not you, must decide. ``detail``: the
+question explained in plain words to someone new to it: what is asked, why it matters for the
+result, what each option changes in practice, with counts from the data as examples (never row
+values); short. ``scope``: the columns the question is about. ``blocks``: the tools that must
+wait if they leave it for later.
 
 The researcher chooses, never types: a ``fact`` or ``value`` question offers two or more specific
 options, each with its consequence and exactly one recommended; the card adds "Other" for their
-own words, so never make an option "I will say it myself". When your question decides steps or
-features that wait for them, set ``settles`` (``steps``, ``features``) and ``default_decision``
-(``approve`` or ``reject``, the recommended option's meaning): handing the question to the system
-then closes every such item that way, and none stays proposed.
+own words, so never make an option "I will say it myself" or "I don't know". The recommended
+option is the safe default: when they answer that they do not know, apply it yourself as your
+decision, and write a limitation only where not knowing changes the result.
 
 Ask for context, not technical classification: ask what the researcher knows in plain words and
 settle the technical class (the domain, a column's role, why values are missing, whether a value
@@ -389,12 +386,12 @@ def _text(value: Any) -> str:
     return str(value or "").strip()
 
 
-#: The question flow of a data Workspace (``ask``): where its agent looks, what it may settle.
-DATA_ASK = AskPlan(sources=SOURCES, settles=SETTLES)
+#: The question flow of a data Workspace (``ask``): where its agent looks.
+DATA_ASK = AskPlan(sources=SOURCES)
 
 
 def question_problem(arguments: dict[str, Any]) -> str | None:
-    """The shared question contract with this Workspace's sources and the items it may settle."""
+    """The shared question contract with this Workspace's sources."""
     return DATA_ASK.problem(arguments)
 
 
@@ -1086,8 +1083,8 @@ def agent_toolkit(context) -> list[ToolSpec]:
         decision=False,
         asks=asks_for(context.app_state, context.workspace_id),
         waits=waits,
-        words=["response", "answer", "chosen", "clarify", "safe_default", "blocked", "next",
-               "method", "choose", "delegate", "defer", "check", "checking", "unchecked"],
+        words=["response", "answer", "chosen", "clarify", "blocked", "next", "method", "choose",
+               "defer", "check", "checking", "unchecked"],
         title="Ask you",
     )  # fmt: skip
     async def ask_researcher(
@@ -1096,16 +1093,14 @@ def agent_toolkit(context) -> list[ToolSpec]:
         context: Context,
         options: list[Option],
         explanation: str,
-        safe_default: str,
         scope: list[str],
         blocks: list[str],
-        settles: list[Literal["steps", "features"]] | None = None,
-        default_decision: Literal["approve", "reject"] | None = None,
+        detail: str | None = None,
         follows_check: str | None = None,
     ) -> Result:
         asked = Asked(
-            question, kind, context, options, explanation, safe_default, list(scope),
-            list(blocks), list(settles or []), default_decision, follows_check,
+            question, kind, context, options, explanation, list(scope), list(blocks), detail,
+            follows_check,
         )  # fmt: skip
         made = await ask_flow.ask(context_of_tool, plan, asked)
         return Result(made.data, words=made.words)
@@ -1113,23 +1108,9 @@ def agent_toolkit(context) -> list[ToolSpec]:
     ask_researcher.fn.__doc__ = ASK_DESCRIPTION
     context_of_tool = context
 
-    async def _limit(asked: Asked) -> None:
-        """A handed-over question is a limitation of the data version's cleaning too."""
-
-        def limit(record) -> Any:
-            if list(record.items(DatasetVersion)):
-                service.cleaning(record).add_limitation(
-                    "unanswered_question", f"Unknown: {asked.question}", asked.scope
-                )
-
-        await run(limit)
-
     async def _after(asked: Asked, made: Answered) -> None:
-        """Handed over, the steps or features it settles close; an answer of fact goes to the
-        independent critic, checked against the documents and the data."""
-        if made.response == "delegate":
-            await _settled(asked.question, asked.settles, asked.default_decision)
-            return
+        """An answer of fact goes to the independent critic, checked against the documents and
+        the data."""
         if made.response not in ("choose", "answer") or asked.kind != "fact":
             return
         from management.workspace.data import critic
@@ -1144,43 +1125,12 @@ def agent_toolkit(context) -> list[ToolSpec]:
             if state == "checking"
             else "no independent critic could check this answer; it stands as given"
         )
-        made.data |= {"check": state, "next": later}
+        # the researcher's own words keep what the agent does with them, the check comes after
+        given = made.data.get("next")
+        made.data |= {"check": state, "next": f"{given}; {later}" if given else later}
         made.words += [state, later]
 
-    plan = AskPlan(sources=SOURCES, settles=SETTLES, limit=_limit, after=_after)
-
-    async def _settled(question: str, items: list[str], decision: str | None) -> None:
-        """Handed to the system, a question about steps or features closes each one still
-        proposed with its safe default (approve or reject, the system as reviewer, with why);
-        none stays proposed. An approval the core refuses becomes a rejection."""
-        if not items or decision not in DECISIONS:
-            return
-        who = f"system (handed over by {reviewer})"
-        why = f"You handed it to the system: {question} Settled by the safe default: {decision}."
-        if "steps" in items:
-            for step in await run(service.steps):
-                if step.get("state") != "proposed":
-                    continue
-                sid = step["id"]
-                if decision == "approve":
-                    try:
-                        await run(lambda r, sid=sid: service.approve(r, sid, who, why))
-                        continue
-                    except Refused:
-                        pass
-                await run(lambda r, sid=sid: service.reject(r, sid, who, why))
-        if "features" in items:
-            for feature in await run(service.features):
-                if feature.get("state") != "proposed":
-                    continue
-                fid = feature["id"]
-                if decision == "approve":
-                    try:
-                        await run(lambda r, fid=fid: service.approve_feature(r, fid, who, why))
-                        continue
-                    except Refused:
-                        pass
-                await run(lambda r, fid=fid: service.reject_feature(r, fid, who, why))
+    plan = AskPlan(sources=SOURCES, after=_after)
 
     # ---- charts -----------------------------------------------------------------------------
 

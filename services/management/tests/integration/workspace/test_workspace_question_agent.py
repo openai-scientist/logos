@@ -223,9 +223,13 @@ async def test_the_agent_asks_the_domain_and_the_answer_is_a_decision(harness: H
             {"label": "something else", "consequence": "tell me", "recommended": False},
         ],
         "explanation": "only you know what the data is about",
-        "safe_default": "describe and explore only",
     }
-    steps = [[function_call("ask_researcher", asked, call_id="q")], [assistant_message("thanks")]]
+    record = {"question": asked["question"], "stop": "domain", "subject": "data", "known": True}
+    steps = [
+        [function_call("ask_researcher", asked, call_id="q")],
+        [function_call("question_record_answer", record, call_id="r")],
+        [assistant_message("thanks")],
+    ]
     async with harness.client() as client:
         s = await study(harness, client, steps=steps)
         harness.app.state.workspace_toolkits = None
@@ -294,7 +298,6 @@ def _asked(kind: str, **more) -> dict:
             {"label": "a course paper", "consequence": "a method shown", "recommended": False},
         ],
         "explanation": "only the researcher knows what the answer is for",
-        "safe_default": "describe and explore only",
         **more,
     }
 
@@ -319,9 +322,16 @@ async def test_a_method_the_agent_chose_is_a_decision_and_waits_for_nobody(harne
     assert decision["by"] == BY
 
 
-async def test_a_question_handed_to_the_system_lowers_the_claim_on_its_scope(harness: Harness):
+async def test_not_knowing_applies_the_recommended_option_as_the_agents_decision(
+    harness: Harness,
+):
     asked = _asked("value", scope=["purpose"])
-    steps = [[function_call("ask_researcher", asked, call_id="d")], [assistant_message("ok")]]
+    record = {"question": asked["question"], "stop": "goal", "subject": "purpose", "known": False}
+    steps = [
+        [function_call("ask_researcher", asked, call_id="d")],
+        [function_call("question_record_answer", record, call_id="r")],
+        [assistant_message("ok")],
+    ]
     async with harness.client() as client:
         s = await study(harness, client, steps=steps)
         harness.app.state.workspace_toolkits = None
@@ -330,19 +340,38 @@ async def test_a_question_handed_to_the_system_lowers_the_claim_on_its_scope(har
         await turn(harness, client, s, ws["id"], sess["id"])
         decided = await client.post(
             f"{s.base}/{ws['id']}/sessions/{sess['id']}/approvals",
-            json={"decisions": [{"call_id": "d", "approve": True, "response": "delegate"}]},
+            json={"decisions": [{"call_id": "d", "approve": True, "response": "answer",
+                                 "answer": "I do not know."}]},
             headers=s.headers,
-        )
+        )  # fmt: skip
         assert decided.status_code == 202, decided.text
         await settle(harness)
     rows = await records(harness, ws["id"])
     kinds = [r.kind for r in rows]
     for kind in ("ask.safe_default", "claim.lowered", "ask.limitation", "ask.instructor"):
-        assert kind in kinds, kind
-    (lowered,) = [r.payload for r in rows if r.kind == "claim.lowered"]
-    assert lowered["scope"] == ["purpose"]
+        assert kind not in kinds, kind
     (decision,) = [r.payload["data"] for r in rows if r.object_kind == "question.decision"]
-    assert decision["choice"] == "describe and explore only" and decision["known"] is False
+    assert decision["choice"] == "a policy brief" and decision["known"] is False
+    assert decision["by"] == BY  # the agent's decision, not the researcher's
+
+
+async def test_own_words_are_recorded_only_for_a_question_answered_in_them(harness: Harness):
+    record = {"question": "Never asked?", "stop": "goal", "subject": "purpose", "known": True}
+    steps = [
+        [function_call("question_record_answer", record, call_id="r")],
+        [assistant_message("x")],
+    ]
+    async with harness.client() as client:
+        s = await study(harness, client, steps=steps)
+        harness.app.state.workspace_toolkits = None
+        ws = await workspace(client, s, kind="question", name="Câu hỏi")
+        sess = await agent_session(client, s, ws["id"])
+        await turn(harness, client, s, ws["id"], sess["id"])
+        await settle(harness)
+    rows = await records(harness, ws["id"])
+    assert not [r for r in rows if r.object_kind == "question.decision"]
+    (finished,) = [r.payload for r in rows if r.kind == "tool.finished"]
+    assert finished["status"] == "refused"
 
 
 async def test_the_question_stage_reads_the_data_workspace_it_pinned_never_a_guess(

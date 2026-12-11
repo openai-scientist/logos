@@ -133,9 +133,9 @@ class Decision(BaseModel):
     prediction: str | None = Field(default=None, max_length=4000)
     # the response to a question of the agent (ask_researcher); it approves the call: choose
     # (``answer`` is the option's label), answer (``answer`` is the researcher's words), clarify
-    # (``answer`` is their question back), delegate (the system decides) or defer (later). An
-    # ``answer`` alone is a choice when it is an option's label, else the researcher's words.
-    response: Literal["choose", "answer", "clarify", "delegate", "defer"] | None = None
+    # (``answer`` is their question back) or defer (later). An ``answer`` alone is a choice when
+    # it is an option's label, else the researcher's words.
+    response: Literal["choose", "answer", "clarify", "defer"] | None = None
     answer: str | None = Field(default=None, min_length=1, max_length=4000)
 
     def responded(self) -> bool:

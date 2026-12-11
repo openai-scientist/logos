@@ -88,18 +88,21 @@ new stage as it is:
 
 The agent asks through the session's approval flow. An `approval.requested` event whose tool
 is `ask_researcher` carries `stop`, `subject`, `question`, `kind`, `context`, `options[]` (each
-with `label`, `consequence` and `recommended`), `explanation` and `safe_default`. Show it as a
-card:
+with `label`, `consequence` and `recommended`), `explanation` and an optional `detail` (the
+question explained in plain words: what is asked, why it matters, what each option changes).
+Show it as a card:
 
-- One button per option, its consequence below it, and the recommended one marked.
-- A free-text box.
-- Always the buttons **"Tôi không biết"** (I do not know) and **"Để hệ thống quyết"** (let the
-  system decide). The safe default is shown so the person sees what that means.
+- One button per option, its consequence below it, and the recommended one marked: it is the
+  safe default, what applies while the question is not answered.
+- "Other": a free-text box for the person's own words, "Tôi không biết" (I do not know) too.
+  There is no "let the system decide" button.
+- `detail`, when present, behind an expandable "Giải thích chi tiết".
 - "Hỏi lại cho rõ" (ask again, clearer) and "Để sau" (later).
 
 Answer at `POST /api/v1/projects/{p}/workspaces/{w}/sessions/{s}/approvals` with
 `{decisions: [{call_id, approve: true, response, answer}]}`. `response` is one of `choose`,
-`answer`, `delegate`, `clarify` or `defer`.
+`answer`, `clarify` or `defer`; `delegate` is refused (422). Older Study Records may still hold a
+question handed to the system: show it as an answer from the past.
 
 The stops are `goal`, `domain`, `sensitive`, `ethics` (subject = checklist item), `ethics_review`,
 `attribute`, `gap`, `theory`, `rivals` and `row_order`. `row_order` asks whether the row order
