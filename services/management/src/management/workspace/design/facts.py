@@ -16,12 +16,16 @@ from its recipe: a newer one later marks the design's data as stale (EX-ED-18)."
 
 from __future__ import annotations
 
-from typing import Any
+import hashlib
+import io
+from typing import Any, Literal
 from uuid import UUID
 
 import pandas as pd
+from fastapi.concurrency import run_in_threadpool
 from logos_data.objects import Look
 from logos_dataset.dictionary import confirmed_roles
+from logos_dataset.seal import NotSealed, PartGate, SealBroken
 from logos_design.model import (
     ColumnFact,
     DataFacts,
@@ -35,14 +39,16 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.core.errors import APIError
+from management.datasets.governance import ensure_publication_use
 from management.datasets.models import Dataset
 from management.datasets.models import DatasetVersion as PlatformVersion
-from management.workspace import objects
+from management.workspace import objects, products
 from management.workspace.data import service as data_service
 from management.workspace.data.jobs import KNOWN, jobs_of, refusal
 from management.workspace.data.lifecycle import published_from_recipe, recipe_id
-from management.workspace.data.store import Actor
-from management.workspace.models import Workspace
+from management.workspace.data.tables import ParentUnreadable, parent_table
+from management.workspace.models import StudyRecord, Workspace
+from management.workspace.record import Actor
 
 SPENT_UNKNOWN = (
     "Whether the sealed rows were opened elsewhere is not read yet (the part ledger is not wired "
@@ -81,6 +87,9 @@ async def published_revision(db: AsyncSession, workspace: Workspace) -> int | No
 
 async def data_stale(db: AsyncSession, design) -> bool:
     """Whether the data Workspace published a newer revision than the one the design pinned."""
+    if design.data.publication_id is not None:
+        version = await db.get(PlatformVersion, UUID(design.data.publication_id))
+        return version is None or version.status != "active"
     pinned = design.data.published_revision
     if pinned is None:
         return False
@@ -96,9 +105,15 @@ def _outcome_kind(frame: pd.DataFrame, outcome: str | None, positive: Any) -> st
         return "none"
     if positive is not None:
         return "binary"
-    if outcome in frame.columns and pd.api.types.is_numeric_dtype(frame[outcome]):
-        return "continuous"
-    return "categorical"
+    return _column_kind(frame[outcome]) if outcome in frame.columns else "categorical"
+
+
+def _column_kind(series: pd.Series) -> Literal["continuous", "categorical"]:
+    return (
+        "continuous"
+        if pd.api.types.is_numeric_dtype(series) and not pd.api.types.is_bool_dtype(series)
+        else "categorical"
+    )
 
 
 def _part(look: Look, seal) -> str:
@@ -145,6 +160,7 @@ def _read(record, workspace_id: str, published: bool, revision: int | None) -> d
     ]
     sealed = (
         Sealed(
+            id=seal.id,
             method=seal.method,
             rows=seal.confirmation_rows,
             spent=any(look.part == "sealed" for look in looks),
@@ -246,4 +262,227 @@ async def question_facts(
         status=status,
         external=objects.EXTERNAL in (row.labels or []),
         **fields,
+    )
+
+
+def _input_mismatch(message: str) -> APIError:
+    return APIError(409, "INPUT_DATA_MISMATCH", message, reason="EX-ED-31")
+
+
+async def published_input(
+    db: AsyncSession, app_state: Any, project_id: UUID, workspace_id: UUID, spec
+) -> DataFacts:
+    """Adapt the exact DSW publication to ED. The current DSW draft is never read here."""
+    await data_workspace(db, project_id, workspace_id)
+    try:
+        version_id = UUID(spec.clean_version_id)
+    except ValueError as error:
+        raise _input_mismatch("Use the id of the published dataset version") from error
+    version = await db.get(PlatformVersion, version_id)
+    details = version.source_details or {} if version is not None else {}
+    if (
+        version is None
+        or version.kind != "published"
+        or version.status != "active"
+        or details.get("workspace_id") != str(workspace_id)
+        or version.sha256 != spec.sha256
+        or version.row_count != spec.rows
+    ):
+        raise _input_mismatch("Input does not match an active publication of this data Workspace")
+    await ensure_publication_use(db, project_id, version)
+    row = await db.scalar(
+        select(StudyRecord)
+        .where(
+            StudyRecord.workspace_id == workspace_id,
+            StudyRecord.object_kind == "data.handoff",
+            StudyRecord.kind == "object.committed",
+            StudyRecord.payload["data"]["dataset_version_id"].as_string() == str(version_id),
+        )
+        .order_by(StudyRecord.seq.desc())
+        .limit(1)
+    )
+    if row is None:
+        raise _input_mismatch("The publication has no data handoff")
+    manifest = products.verified(row)
+    if manifest is not None and manifest["result"].get("dataset_sha256") != version.sha256:
+        raise _input_mismatch("The publication hash differs from the data handoff")
+    payload = row.payload["data"]
+    document = payload["research_contract"]
+    frozen = payload.get("facts") or document.get("facts") or {}
+    if {c.name for c in spec.dictionary} - set(version.column_names):
+        raise _input_mismatch("The dictionary names unpublished columns")
+    constraints = [
+        HandedRule(kind=c["kind"], columns=c.get("columns", []), value=c.get("value"))
+        for c in document["constraints"]
+    ]
+    forbidden = {
+        col for rule in constraints if rule.kind == "forbidden_column" for col in rule.columns
+    }
+    timing = {q["column"] for q in document.get("open_questions", [])}
+    scoped = {
+        col: part["level"]
+        for part in document["readiness"].get("scoped", [])
+        for col in part.get("columns", [])
+    }
+    try:
+        whole, exploration = await _publication_rows(app_state, db, version, document)
+    except ParentUnreadable as error:
+        raise _input_mismatch(str(error)) from error
+    part = details.get("seal_part") or {}
+    looks = []
+    for look in frozen.get("looks", []):
+        on = "all"
+        if look.get("seal") == part.get("seal_id"):
+            if look.get("rows_digest") == part.get("source_exploration_digest"):
+                on = "exploration"
+            elif look.get("rows_digest") == part.get("source_confirmation_digest"):
+                on = "sealed"
+        looks.append(LookFact(columns=look["columns"], part=on))
+    held = len(whole) - len(exploration)
+    outcome = document.get("outcome")
+    positive = document.get("positive_class")
+    return DataFacts(
+        handoff_schema_version=document["schema_version"],
+        workspace_id=str(workspace_id),
+        publication_id=str(version.id),
+        data_version_id=document["dataset_version"]["id"],
+        clean_version_id=str(version.id),
+        clean_sha256=version.sha256,
+        source_clean_sha256=document["clean_version"]["tier2_sha256"],
+        rows=len(whole),
+        outcome=outcome,
+        outcome_kind=_outcome_kind(exploration, outcome, positive),
+        positive_class=positive,
+        columns=[
+            ColumnFact(
+                name=name,
+                kind=_column_kind(exploration[name]),
+                role=frozen.get("confirmed", {}).get(name),
+                forbidden=name in forbidden,
+                measured_after_outcome=name in forbidden,
+                timing_open=name in timing,
+                level=scoped.get(name, "confirmation"),
+            )
+            for name in version.column_names
+        ],
+        constraints=constraints,
+        readiness=document["readiness"]["level"],
+        sealed=Sealed(
+            id=part.get("seal_id"),
+            method=part.get("method", "unknown"),
+            rows=held,
+            spent=any(look.part != "exploration" for look in looks),
+        )
+        if held
+        else None,
+        looks=looks,
+        limitations=[
+            DataLimit(id=x["id"], kind=x["kind"], text=x["text"], columns=x.get("columns", []))
+            for x in document.get("limitations", [])
+        ],
+        published=True,
+        published_revision=details.get("revision"),
+    )
+
+
+async def _publication_rows(app_state, db, version, document):
+    """Read a verified publication and its exploration part. An untraceable seal blocks reading."""
+    table = await parent_table(db, app_state.file_store, version)
+    if hashlib.sha256(table).hexdigest() != version.sha256:
+        raise ParentUnreadable("publication_hash", "The published file does not match its hash")
+    frame = await run_in_threadpool(pd.read_parquet, io.BytesIO(table))
+    part = (version.source_details or {}).get("seal_part")
+    if part is None and not any(c["kind"] == "sealed_part" for c in document["constraints"]):
+        return frame, frame
+    if part and await app_state.file_store.exists(part["storage_key"]):
+        raw = b"".join([chunk async for chunk in app_state.file_store.open(part["storage_key"])])
+        if hashlib.sha256(raw).hexdigest() == part["sha256"]:
+            try:
+                mask = await run_in_threadpool(pd.read_parquet, io.BytesIO(raw))
+                explore = PartGate(frame, mask["confirmation"].to_numpy(), part).exploration()
+                return frame, explore
+            except (NotSealed, SealBroken, ValueError, KeyError):
+                pass
+    raise ParentUnreadable("publication_seal", "The published seal cannot be verified")
+
+
+async def publication_rows(app_state, db, data: DataFacts):
+    """Read the same bytes and split as the ED input, after rechecking current data-use rights."""
+    version = await db.get(PlatformVersion, UUID(data.publication_id))
+    details = version.source_details or {} if version is not None else {}
+    if (
+        version is None
+        or version.kind != "published"
+        or version.status == "withdrawn"
+        or version.sha256 != data.clean_sha256
+        or details.get("workspace_id") != data.workspace_id
+    ):
+        raise ParentUnreadable("publication_unavailable", "The pinned publication cannot be read")
+    source = await db.get(Workspace, UUID(data.workspace_id))
+    if source is None:
+        raise ParentUnreadable("publication_unavailable", "The data Workspace is unavailable")
+    await ensure_publication_use(db, source.project_id, version)
+    return await _publication_rows(app_state, db, version, details["research_contract"])
+
+
+async def with_current_exposure(db: AsyncSession, project_id: UUID, data: DataFacts) -> DataFacts:
+    """A seal opened in Explore may no longer be assumed unseen in a new ED plan."""
+    if data.sealed is None or data.sealed.id is None:
+        return data
+    opened = await db.scalar(
+        select(StudyRecord.id)
+        .where(
+            StudyRecord.study_id == project_id,
+            StudyRecord.kind == "explore.confirmation_opened",
+            StudyRecord.payload["seal_id"].as_string() == data.sealed.id,
+        )
+        .limit(1)
+    )
+    if opened is None or (
+        data.sealed.spent and any(x.part == "sealed" and not x.columns for x in data.looks)
+    ):
+        return data
+    return data.model_copy(
+        update={
+            "sealed": data.sealed.model_copy(update={"spent": True}),
+            "looks": [*data.looks, LookFact(columns=[], part="sealed")],
+        }
+    )
+
+
+async def lock_publication(db: AsyncSession, project_id: UUID, data: DataFacts) -> None:
+    """Serialize a plan decision with withdrawal, replacement and unsealing of its publication."""
+    if data.publication_id is None:
+        return
+    version = await db.get(
+        PlatformVersion, UUID(data.publication_id), with_for_update=True, populate_existing=True
+    )
+    if version is None or version.status != "active" or version.sha256 != data.clean_sha256:
+        raise APIError(409, "HANDOFF_STALE", "Use the current published inputs.")
+    await ensure_publication_use(db, project_id, version)
+
+
+def with_outcome(data: DataFacts, outcome) -> DataFacts:
+    """Bind the selected hypothesis to its actual published column and outcome type."""
+    if data.publication_id is None or outcome is None:
+        return data
+    column = data.column(outcome.column)
+    if column is None or column.kind is None:
+        raise _input_mismatch("The publication does not identify the selected outcome's type")
+    if data.outcome == outcome.column and data.positive_class is not None:
+        if outcome.positive_class not in (None, data.positive_class):
+            raise _input_mismatch("Use the positive class declared by the data publication")
+        return data
+    return data.model_copy(
+        update={
+            "outcome": outcome.column,
+            "outcome_kind": "binary" if outcome.positive_class is not None else column.kind,
+            "positive_class": outcome.positive_class,
+            "columns": [
+                c.model_copy(update={"forbidden": True})
+                if c.name == data.outcome and c.name != outcome.column
+                else c
+                for c in data.columns
+            ],
+        }
     )

@@ -121,11 +121,12 @@ def client_and_options(app_state) -> tuple[Any, Any] | None:
     if factory is not None:
         return factory()
     try:
-        import docker
         from agents.sandbox.sandboxes.docker import (
             DockerSandboxClient,
             DockerSandboxClientOptions,
         )
+
+        import docker
 
         engine = docker.from_env()
         engine.images.get(image())

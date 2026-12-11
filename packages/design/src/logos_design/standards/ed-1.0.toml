@@ -320,7 +320,7 @@ guess = "Why must data in time order never be shuffled before splitting?"
 title = "The decision rule"
 know = "An interval holds the plausible values of the true difference. There are three conclusions: a difference that matters, no difference that matters, or not enough data to say. 'Not enough data' is a valid result; the less data, the wider the interval and the likelier it is."
 enter = ["Guess first whether the data are enough, then read the number the platform computes", "If not enough: move to exploration, compare fewer arms, or ask for more data"]
-where = ["The smallest difference that matters (B1)", "The rows of each group (shown by the platform)"]
+where = ["The smallest difference that matters", "The rows of each group (shown by the platform)"]
 unsure = "Keep the rule the standard wrote from your decisions."
 guess = "Will the interval be narrower than the smallest difference that matters?"
 
@@ -336,7 +336,7 @@ guess = "Which configuration will take the longest?"
 title = "Critique and lock"
 know = "Someone checking for errors before the run costs far less than after it. Locking is a commitment: after the lock, every change is recorded as a change of plan."
 enter = ["For each critique item: fix it at its step, or accept it as a limit with a reason", "Your statement: 'I will conclude ___ if ___; I will say it is inconclusive if ___'"]
-where = ["Your decisions (B1) and the rule (B4)"]
+where = ["Your decisions and the decision rule"]
 unsure = "Accept an item as a limit only with a reason you could defend to your committee."
 guess = "Which item would your committee ask about first?"
 

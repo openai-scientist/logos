@@ -521,11 +521,7 @@ async def make_runtime(app_state, workspace: Workspace, session: AgentSession, u
     actor = Actor("agent", user_id, f"{context.role}:{context.model}")
     skills = await skill_source(app_state, workspace, actor)
     # the manifest of what the agent may read, assembled for this turn (``context``)
-    shown = (
-        await context_engine.assembled(app_state, workspace.id)
-        if kind.context
-        else None
-    )
+    shown = await context_engine.assembled(app_state, workspace.id) if kind.context else None
     if workspace.kind != "data" or _kit(app_state, workspace) is not DEFAULT_TOOLKITS["data"]:
         return build_runtime(
             app_state, workspace, session, user_id, model=model, skills=skills, plan=plan,

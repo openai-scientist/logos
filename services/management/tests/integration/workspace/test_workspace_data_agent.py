@@ -175,8 +175,9 @@ def all_text(rows) -> str:
 
 
 def _docker():
-    import docker
     from agents.sandbox.sandboxes.docker import DockerSandboxClient, DockerSandboxClientOptions
+
+    import docker
 
     return DockerSandboxClient(docker.from_env()), DockerSandboxClientOptions(
         image=image(), network_mode="none"
@@ -401,8 +402,9 @@ def _py(code: str) -> dict:
 async def test_code_runs_in_docker_without_network_or_outcome_and_no_row_leaves(
     harness: Harness, caplog
 ):
-    import docker
     from agents.sandbox.sandboxes.docker import DockerSandboxClient, DockerSandboxClientOptions
+
+    import docker
 
     def sandbox():
         return DockerSandboxClient(docker.from_env()), DockerSandboxClientOptions(

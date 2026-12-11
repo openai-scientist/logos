@@ -9,7 +9,7 @@ One document holds four parts:
   (target trial emulation, Hernán & Robins 2016; leakage, Kapoor & Narayanan 2023), the sealed
   part and every look at the outcome (preregistration of secondary data, Van den Akker et al. 2021)
   and the limits the data carries.
-- ``hypotheses``: one entry per hypothesis, with the attributes of an estimand (ICH E9(R1):
+- ``hypotheses``: one entry per hypothesis, with the attributes of an estimand (ICH E9 Revision 1:
   population, treatment or contrast, variable, intercurrent events, population-level summary), the
   direction and the result that would refute it (falsification), the causal assumptions as a
   diagram with the confounders named (Tennant et al. 2021), the rivals with how each could be told
@@ -259,26 +259,38 @@ def assess(doc: DesignInput, hid: str) -> list[InputGap]:
 
     h = doc.hypothesis(hid)
     if h is None:
-        gap("hypotheses", "required", "S1", "ICH E9(R1)", f"No hypothesis {hid!r} in the input.")
+        gap(
+            "hypotheses",
+            "required",
+            "S1",
+            "ICH E9 Revision 1",
+            f"No hypothesis {hid!r} in the input.",
+        )
         return gaps
     d = doc.data
     names = {c.name for c in d.dictionary}
     if h.question_type not in ("cluster", "explore"):
         if h.outcome is None:
-            gap("hypotheses.outcome", "required", "S1", "ICH E9(R1)", "Name the outcome column.")
+            gap(
+                "hypotheses.outcome",
+                "required",
+                "S1",
+                "ICH E9 Revision 1",
+                "Name the outcome column.",
+            )
         elif h.outcome.column not in names:
             gap(
-                "hypotheses.outcome", "required", "S1", "ICH E9(R1)",
+                "hypotheses.outcome", "required", "S1", "ICH E9 Revision 1",
                 f"The outcome {h.outcome.column!r} is not in the data dictionary.",
             )  # fmt: skip
     if h.question_type in COMPARATIVE and h.contrast.kind == "none":
         gap(
-            "hypotheses.contrast", "required", "S1", "ICH E9(R1)",
+            "hypotheses.contrast", "required", "S1", "ICH E9 Revision 1",
             "A comparison needs what is compared: groups, models, arms or components.",
         )  # fmt: skip
     if h.question_type == "compare_groups" and h.contrast.groups is None:
         gap(
-            "hypotheses.contrast.groups", "required", "S1", "ICH E9(R1)",
+            "hypotheses.contrast.groups", "required", "S1", "ICH E9 Revision 1",
             "A comparison of groups needs the two sides as row filters.",
         )  # fmt: skip
     if h.question_type == "compare_groups":
@@ -289,7 +301,7 @@ def assess(doc: DesignInput, hid: str) -> list[InputGap]:
         )
         for name in sorted(sides - names):
             gap(
-                "hypotheses.contrast.groups", "required", "S1", "ICH E9(R1)",
+                "hypotheses.contrast.groups", "required", "S1", "ICH E9 Revision 1",
                 f"The side column {name!r} is not in the data dictionary.",
             )  # fmt: skip
     if (
@@ -298,7 +310,7 @@ def assess(doc: DesignInput, hid: str) -> list[InputGap]:
         and h.question_type not in ("cluster", "explore")
     ):
         gap(
-            "hypotheses.outcome.horizon", "recommended", "S1", "ICH E9(R1)",
+            "hypotheses.outcome.horizon", "recommended", "S1", "ICH E9 Revision 1",
             "Say when the outcome is read (by the end of the campaign, within a year): the "
             "outcome of an estimand has a time.",
         )  # fmt: skip

@@ -92,7 +92,9 @@ KNOWN = {
     ("turns", "management.workspace.data.agent"),
     ("turns", "management.workspace.data.sandbox"),
 }
-KIND_PACKAGES = tuple(f"management.workspace.{k}" for k in ("data", "question", "design", "explore"))
+KIND_PACKAGES = tuple(
+    f"management.workspace.{k}" for k in ("data", "question", "design", "explore")
+)
 
 
 def test_the_kernel_reaches_into_no_kind_package_beyond_the_known_gaps():

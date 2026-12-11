@@ -164,7 +164,7 @@ def phase_access(app_state, workspace: Workspace, actor: Actor) -> PhaseAccess:
 
     async def run(work, *, write: bool):
         async with study_reads(app_state, workspace.id) as db:
-            data_ws = await store.data_workspace(db, workspace)
+            data_ws = await store.draft_data_source(db, workspace)
         readiness = await store.readiness_of(app_state, data_ws, actor)
         mapped = await context_engine.view(app_state, workspace.id)
         async with (study_writes if write else study_reads)(app_state, workspace.id) as db:
@@ -187,7 +187,7 @@ def question_toolkit(context) -> list[ToolSpec]:
         the core goes back to the agent."""
         async with study_reads(context.app_state, context.workspace_id) as db:
             workspace = await db.get(Workspace, context.workspace_id)
-            data_ws = await store.data_workspace(db, workspace)
+            data_ws = await store.draft_data_source(db, workspace)
         readiness = await store.readiness_of(context.app_state, data_ws, actor)
         async with study_writes(context.app_state, context.workspace_id) as db:
             record = await store.load(db, workspace)
@@ -219,6 +219,9 @@ def question_toolkit(context) -> list[ToolSpec]:
                 "version": data.version,
                 "readiness": data.readiness,
                 "constraints": list(data.constraints),
+                "publication": (record.facts or {}).get("publication"),
+                "dictionary": (record.facts or {}).get("dictionary", []),
+                "limitations": (record.facts or {}).get("limitations", []),
                 "columns": sorted(data.columns),
                 "roles": data.roles,
                 "confirmed": data.confirmed,

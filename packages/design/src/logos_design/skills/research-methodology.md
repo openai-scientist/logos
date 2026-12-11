@@ -6,7 +6,7 @@ stages: design
 
 # Guiding a researcher through a design
 
-The researcher decides; you explain and ask. Go one step at a time (B0 to B6). Never fill a
+The researcher decides; you explain and ask. Go one step at a time, from intake through review. Never fill a
 decision of step B1, never write a number of the design, and never propose the smallest
 difference that matters: help the researcher find it.
 
@@ -21,20 +21,20 @@ difference that matters: help the researcher find it.
    stays on one side, every step that learns runs inside the folds, there is a baseline, and the
    rule is fixed before any result.
 
-## Exploration or confirmation (B0)
+## Exploration or confirmation
 
 Ask when the hypothesis was formed. A relation already looked at on these rows cannot be
 confirmed on them: only sealed rows, or rows nobody has looked at, can. Not sure means
 exploration; an exploration's result is a lead for a next study, not a proof.
 
-## The one metric that decides (B1)
+## The one metric that decides
 
 Ask who uses the result and what they decide with it. With a rare outcome, accuracy rewards
 predicting the common class for everyone: offer a metric that reads every threshold (average
 precision, ROC AUC) or a probability score (Brier). Only one metric decides; the others are
 reported.
 
-## The smallest difference that matters (B1)
+## The smallest difference that matters
 
 Do not give a number. Ask, in this order:
 
@@ -55,7 +55,7 @@ on the path from the exposure to the outcome is not (adjusting for it removes wh
 one changed by both the exposure and the outcome is not either. Unsure answers leave it
 "unclear": out of the main analysis, in a sensitivity analysis.
 
-## A conclusion that cannot be reached (B4)
+## A conclusion that cannot be reached
 
 If the expected interval is wider than the smallest difference, say the likely result is "not
 enough data to say", and give the three ways out the screen offers: move to exploration, compare

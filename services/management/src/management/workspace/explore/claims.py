@@ -54,7 +54,12 @@ async def open_confirmation(
         raise APIError(422, "REASON_REQUIRED", "Say why the confirmation part is opened")
     item, handoff = await service.handoff_input(db, workspace, input_id)
     handed = (handoff.payload or {}).get("data") or {}
-    version = await db.get(DatasetVersion, UUID(str(handed.get("dataset_version_id"))))
+    version = await db.get(
+        DatasetVersion,
+        UUID(str(handed.get("dataset_version_id"))),
+        with_for_update=True,
+        populate_existing=True,
+    )
     recorded = ((version.source_details or {}) if version is not None else {}).get("seal_part")
     if not recorded:
         raise APIError(409, "EXPLORE_NOT_SEALED", "This version has no sealed part to open")

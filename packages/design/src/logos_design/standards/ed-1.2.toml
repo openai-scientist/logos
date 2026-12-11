@@ -292,7 +292,7 @@ n_neighbors = [5, 15, 31]
 
 [steps.S1]
 title = "What is estimated, in whom"
-method = "ICH E9(R1) estimand; MIDA (Blair et al. 2019)"
+method = "ICH E9 Revision 1 estimand; MIDA (Blair et al. 2019)"
 output = "The estimand: population, what is compared, outcome, measure, summary, events that change the outcome, claim"
 know = "Before any method, say exactly what number the study will report and about whom. A question like 'does X matter?' can mean several different numbers. The estimand fixes one: in which people, comparing what with what, on which outcome, summarised how, and what happens to people whose outcome cannot be read as planned."
 enter = ["Who the result speaks for, in one sentence", "Events after the start that change what the outcome means (for example a student still enrolled when the data were taken), and how each is handled", "Exploration or confirmation"]

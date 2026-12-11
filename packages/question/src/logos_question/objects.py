@@ -264,8 +264,16 @@ class Resolution(Stored):
 #: Code adds two: ``missed_study`` (a study the reviewer's own search found and expects, which the
 #: review does not hold) and ``screening`` (a study the reviewer screened the other way).
 CriticCheck = Literal[
-    "support", "chain", "refutable", "confounder", "claim", "measure", "feasible", "other",
-    "missed_study", "screening",
+    "support",
+    "chain",
+    "refutable",
+    "confounder",
+    "claim",
+    "measure",
+    "feasible",
+    "other",
+    "missed_study",
+    "screening",
 ]
 
 
@@ -412,6 +420,7 @@ class DataHandoffRef(BaseModel):
     workspace_id: str
     object_id: str
     version: int
+    product_sha256: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class Handed(Stored):
@@ -424,7 +433,8 @@ class Handed(Stored):
     basis_sha256: str | None = Field(default=None, exclude_if=lambda value: value is None)
     document: dict[str, Any] | None = Field(default=None, exclude_if=lambda value: value is None)
     data_handoff: DataHandoffRef | None = Field(
-        default=None, exclude_if=lambda value: value is None,
+        default=None,
+        exclude_if=lambda value: value is None,
     )
 
 

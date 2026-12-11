@@ -27,14 +27,17 @@ from uuid import UUID, uuid4
 
 import numpy as np
 import pandas as pd
+from fastapi.concurrency import run_in_threadpool
 from logos_design import check
 from logos_design.model import DryRun, Finding, Protocol
 from logos_design.standard import load
 
+from management.core.errors import APIError
 from management.workspace.data import service as data_service
 from management.workspace.data.jobs import KNOWN, jobs_of
-from management.workspace.data.store import Actor
-from management.workspace.record import append_record, study_writes
+from management.workspace.data.tables import ParentUnreadable
+from management.workspace.design import facts as input_facts
+from management.workspace.record import Actor, append_record, study_reads, study_writes
 
 logger = logging.getLogger("management.workspace.design")
 
@@ -49,8 +52,13 @@ def twin(record, protocol: Protocol) -> tuple[bytes, dict[str, Any]]:
     work = data_service.cleaning(record)
     version = work.clean_version(protocol.data.clean_version_id)
     whole = work.tier2(version)
-    table = work.exploration(whole)
-    part = "exploration part" if work.seal is not None else "every row (no seal)"
+    return _twin(whole, work.exploration(whole), protocol)
+
+
+def _twin(
+    whole: pd.DataFrame, table: pd.DataFrame, protocol: Protocol
+) -> tuple[bytes, dict[str, Any]]:
+    part = "exploration part" if len(table) < len(whole) else "every row (no seal)"
     wanted = check.columns(protocol)
     missing = [c for c in wanted if c not in table.columns]
     if missing:
@@ -199,10 +207,17 @@ async def dry_run(
     s = load(protocol.standard)
     sent = check.sandbox_files()
     try:
-        table, read = await jobs_of(app_state).run(
-            app_state, data_workspace_id, lambda record: twin(record, protocol), actor
-        )
-    except KNOWN as error:
+        if protocol.data.publication_id is not None:
+            async with study_reads(app_state, data_workspace_id) as db:
+                whole, exploration = await input_facts.publication_rows(
+                    app_state, db, protocol.data
+                )
+            table, read = await run_in_threadpool(_twin, whole, exploration, protocol)
+        else:
+            table, read = await jobs_of(app_state).run(
+                app_state, data_workspace_id, lambda record: twin(record, protocol), actor
+            )
+    except (*KNOWN, ParentUnreadable, APIError) as error:
         return check.report(
             protocol,
             None,

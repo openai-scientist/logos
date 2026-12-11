@@ -807,7 +807,15 @@ async def _sealed_part(
 
     part_key = key.removesuffix("published.parquet") + "published.part.parquet"
     stored = await store.put(part_key, chunks())
-    return {"seal_id": seal.id, "storage_key": part_key, "sha256": stored.sha256, **facts}
+    return {
+        "seal_id": seal.id,
+        "method": seal.method,
+        "source_exploration_digest": seal.exploration_digest,
+        "source_confirmation_digest": seal.confirmation_digest,
+        "storage_key": part_key,
+        "sha256": stored.sha256,
+        **facts,
+    }
 
 
 async def publish(
@@ -992,7 +1000,13 @@ async def publish(
                 product_schema="logos.data-handoff/1",
                 result={"outcome": "produced", "content_sha256": sha256(payload),
                         "dataset_version_id": str(version.id), "dataset_sha256": version.sha256},
-                inputs=[{"kind": "dataset_version", "id": str(parent.id), "sha256": parent.sha256}],
+                inputs=[
+                    {"kind": "dataset_version", "id": str(parent.id), "sha256": parent.sha256,
+                     "role": "primary"},
+                    *[{"kind": "dataset_version", "id": item["version_id"],
+                       "sha256": item.get("sha256"), "role": item["role"]}
+                      for item in revision.inputs if item["version_id"] != str(parent.id)],
+                ],
                 exposure=facts.get("looks", []),
                 quality={"label": version.quality_label,
                          "verification": contract.get("verification")},

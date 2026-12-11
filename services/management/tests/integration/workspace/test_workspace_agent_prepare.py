@@ -96,8 +96,9 @@ async def _ask_then(harness, client, s, ws, sess, after: list[str]) -> None:
 
 
 def _docker():
-    import docker
     from agents.sandbox.sandboxes.docker import DockerSandboxClient, DockerSandboxClientOptions
+
+    import docker
 
     return DockerSandboxClient(docker.from_env()), DockerSandboxClientOptions(
         image=image(), network_mode="none"

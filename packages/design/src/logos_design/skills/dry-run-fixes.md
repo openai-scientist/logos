@@ -4,7 +4,7 @@ when: When a dry run failed or did not match the plan, or when the researcher as
 stages: design
 ---
 
-# The run function and the dry run (B5)
+# The run function and the dry run
 
 The run function only builds. `build(config_id, seed)` returns an UNFITTED estimator for one
 configuration of the matrix. The platform fits it on the training fold alone, asks it for

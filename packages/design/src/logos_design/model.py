@@ -41,9 +41,9 @@ DataLevel = Literal["exploration", "analysis", "confirmation"]
 OutcomeKind = Literal["binary", "continuous", "count", "categorical", "none"]
 SetBy = Literal["researcher", "standard", "agent_accepted", "deviation"]
 Role = Literal["confounder", "mediator", "collider", "unclear"]
-#: What a result may be read as (ICH E9(R1) estimand; Hernán 2019 on the three tasks).
+#: What a result may be read as (ICH E9 Revision 1 estimand; Hernán 2019 on the three tasks).
 ClaimKind = Literal["descriptive", "associational", "predictive", "exploratory"]
-#: How an event after the start that changes what the outcome means is handled (ICH E9(R1)).
+#: How an event after the start that changes what the outcome means is handled (ICH E9 Revision 1).
 IntercurrentStrategy = Literal[
     "excluded", "treatment_policy", "composite", "while_observed", "hypothetical"
 ]
@@ -76,6 +76,7 @@ class ColumnFact(_Strict):
     measured_after_outcome: bool = False
     timing_open: bool = False
     level: DataLevel = "confirmation"
+    kind: Literal["continuous", "categorical"] | None = Field(default=None, exclude_if=_none)
 
 
 class HandedRule(_Strict):
@@ -101,6 +102,7 @@ class Sealed(_Strict):
     method: str
     rows: int = Field(ge=0)
     spent: bool = False
+    id: str | None = Field(default=None, exclude_if=_none)
 
 
 class LookFact(_Strict):
@@ -130,6 +132,8 @@ class DataFacts(_Strict):
     limitations: list[DataLimit] = Field(default=[], exclude_if=_empty)
     published: bool
     published_revision: int | None = None
+    publication_id: str | None = Field(default=None, exclude_if=_none)
+    source_clean_sha256: str | None = Field(default=None, exclude_if=_none)
 
     def column(self, name: str) -> ColumnFact | None:
         return next((c for c in self.columns if c.name == name), None)
@@ -468,7 +472,8 @@ class Critique(_Strict):
 
 
 class Estimand(_Strict):
-    """Step 1: what is estimated and in whom (ICH E9(R1)): the population, what varies and what
+    """Step 1: what is estimated and in whom (ICH E9 Revision 1).
+    The population, what varies and what
     it is compared with, the outcome, the measure and the population-level summary, the
     intercurrent events and the claim the result may carry."""
 

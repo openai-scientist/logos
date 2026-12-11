@@ -548,7 +548,7 @@ def document(protocol: Protocol, admin: dict[str, Any]) -> dict[str, Any]:
     if p.adjust_for:
         estimand.append(("Adjusted for", ", ".join(p.adjust_for)))
     e = p.estimand
-    if e is not None:  # the estimand of step 1 (ICH E9(R1))
+    if e is not None:  # the estimand of step 1 (ICH E9 Revision 1)
         estimand[:0] = [
             ("Population", e.population),
             ("Unit", e.unit),

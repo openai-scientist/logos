@@ -9,6 +9,7 @@ returns a row of data: the data facts are names, counts and states."""
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import date
 from typing import Any, Literal
 from uuid import UUID
@@ -28,7 +29,7 @@ from logos_design import check as dry_check
 from logos_design import critique as review
 from logos_design.ceiling import check_pinnable
 from logos_design.fill import Filled
-from logos_design.model import Protocol
+from logos_design.model import DataLimit, Protocol
 from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -48,6 +49,7 @@ from management.workspace.design import (
     exports,
     facts,
     handoff,
+    intake,
     run,
     service,
     toolkit,
@@ -96,6 +98,16 @@ class DesignFromInput(BaseModel):
     hypothesis_id: str = Field(min_length=1, max_length=120)
     #: A document of the Design Input Standard (``logos.design-input/1.0``).
     input: dict[str, Any]
+
+
+class DesignInputExport(BaseModel):
+    sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    fields: dict[str, Any]
+
+
+class DesignFromHandoff(DesignInputExport):
+    title: str = Field(min_length=1, max_length=120)
+    hypothesis_id: str = Field(min_length=1, max_length=120)
 
 
 class DecisionsPut(BaseModel):
@@ -265,6 +277,8 @@ def _steps(design: Design, protocol: Protocol | None, problems, running: bool) -
 async def _view(
     db: AsyncSession, workspace: Workspace, design: Design, user_id: UUID | None, membership=None
 ) -> dict[str, Any]:
+    data = await facts.with_current_exposure(db, workspace.project_id, design.data)
+    design = replace(design, data=data)
     held = await service.sealed_held_by_other(db, workspace.project_id, design)
     try:
         made = service.filled(design, held_by=held)
@@ -282,6 +296,8 @@ async def _view(
         and current is not None
         and current.get("version", design.question.version) > design.question.version
     )
+    if design.handoff is not None:
+        stale_question = not await intake.still_current(db, workspace, design.handoff)
     limits = list(protocol.limits) if protocol else []
     spent = facts.sealed_spent(design.data)
     if design.data.sealed is not None and spent is None:
@@ -294,6 +310,7 @@ async def _view(
         "versions": design.versions,
         "created_by": design.created_by,
         "question": design.question.model_dump(mode="json"),
+        **({"handoff": design.handoff} if design.handoff is not None else {}),
         "data": {
             "workspace_id": design.data_workspace_id,
             "clean_version_id": design.data.clean_version_id,
@@ -302,6 +319,7 @@ async def _view(
             "outcome_kind": design.data.outcome_kind,
             "readiness": design.data.readiness,
             "sealed_rows": None if design.data.sealed is None else design.data.sealed.rows,
+            "sealed_spent": spent,
             "constraints": [c.model_dump(mode="json") for c in design.data.constraints],
             "columns": [c.model_dump(mode="json") for c in design.data.columns],
         },
@@ -399,7 +417,7 @@ async def create_design(
     principal: Principal = Depends(require_active_csrf),
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[dict[str, Any]]:
-    """A new design (B0): pin the question (approved or committed, or typed in by hand as an
+    """Create a design: pin the question (approved or committed, or typed in by hand as an
     external source) and the data Workspace's handoff (published). Version 1 is the draft."""
     if (body.question is None) == (body.external is None):
         raise APIError(
@@ -533,6 +551,57 @@ async def read_input_standard(
     return ok({"id": inputs.SCHEMA, "schema": inputs.schema()})
 
 
+@router.get("/handoff/{link_id}")
+async def design_handoff(
+    project_id: UUID,
+    workspace_id: UUID,
+    link_id: str,
+    principal: Principal = Depends(require_active_principal),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[list[dict[str, Any]]]:
+    workspace, _ = await _workspace(db, principal, project_id, workspace_id)
+    _, snapshots = await intake.received(db, workspace, link_id)
+    return ok([{"document": s.document, "sha256": s.document_sha256} for s in snapshots])
+
+
+@router.post("/handoff/{link_id}/input")
+async def export_design_input(
+    project_id: UUID,
+    workspace_id: UUID,
+    link_id: str,
+    body: DesignInputExport,
+    principal: Principal = Depends(require_active_csrf),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[dict[str, Any]]:
+    workspace, _ = await _workspace(db, principal, project_id, workspace_id, write=True)
+    approved = await intake.build_input(db, workspace, link_id, body.sha256, body.fields)
+    return ok(approved.document)
+
+
+@router.post("/handoff/{link_id}/designs", status_code=201)
+async def create_design_from_handoff(
+    project_id: UUID,
+    workspace_id: UUID,
+    link_id: str,
+    body: DesignFromHandoff,
+    request: Request,
+    principal: Principal = Depends(require_active_csrf),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[dict[str, Any]]:
+    workspace, _ = await _workspace(db, principal, project_id, workspace_id, write=True)
+    approved = await intake.build_input(db, workspace, link_id, body.sha256, body.fields)
+    return await _create_standard_design(
+        request,
+        db,
+        workspace,
+        principal,
+        body.title,
+        body.hypothesis_id,
+        approved.document,
+        approved=approved,
+    )
+
+
 @router.post("/designs/from-input", status_code=201, response_model=ApiResponse[dict[str, Any]])
 async def create_design_from_input(
     project_id: UUID,
@@ -546,21 +615,30 @@ async def create_design_from_input(
     pinned from its data Workspace (and must be the one the document describes), the hypothesis
     becomes the design's question, the researcher's own words its first decisions, and the
     hypothesis stage's suggestions proposals. A required field missing refuses it, each by name."""
+    workspace, _ = await _workspace(db, principal, project_id, workspace_id, write=True)
+    return await _create_standard_design(
+        request, db, workspace, principal, body.title, body.hypothesis_id, body.input
+    )
+
+
+async def _create_standard_design(
+    request, db, workspace, principal, title, hypothesis_id, document, *, approved=None
+):
     try:
-        doc = inputs.DesignInput.model_validate(body.input)
+        doc = inputs.DesignInput.model_validate(document)
     except ValidationError as error:
         first = error.errors()[0]
         where = ".".join(str(x) for x in first["loc"])
         raise APIError(
             422, "INPUT_INVALID", f"{where}: {first['msg']}", reason="EX-ED-31"
         ) from error
-    hypothesis = doc.hypothesis(body.hypothesis_id)
+    hypothesis = doc.hypothesis(hypothesis_id)
     if hypothesis is None:
         raise APIError(
-            422, "INPUT_INVALID", f"No hypothesis {body.hypothesis_id!r} in the input",
+            422, "INPUT_INVALID", f"No hypothesis {hypothesis_id!r} in the input",
             reason="EX-ED-31",
         )  # fmt: skip
-    missing = inputs.required_gaps(doc, body.hypothesis_id)
+    missing = inputs.required_gaps(doc, hypothesis_id)
     if missing:
         return error_response(
             409,
@@ -570,10 +648,15 @@ async def create_design_from_input(
             details=[{"field": g.field, "message": g.message} for g in missing],
             reason="EX-ED-31",
         )
-    workspace, _ = await _workspace(db, principal, project_id, workspace_id, write=True)
-    data = await _input_data(request, db, project_id, principal, doc)
+    data = await _input_data(request, db, workspace.project_id, principal, doc)
+    if approved is not None:
+        conditions = [
+            DataLimit(id=f"handoff-condition-{i}", kind="handoff_condition", text=condition)
+            for i, condition in enumerate(approved.provenance["conditions"], start=1)
+        ]
+        data = data.model_copy(update={"limitations": [*data.limitations, *conditions]})
     object_id = await _create_from_input(
-        request, workspace, principal, doc, body.hypothesis_id, body.title, data
+        request, workspace, principal, doc, hypothesis_id, title, data, approved=approved
     )
     async with study_writes(request.app.state, workspace.id) as writes:
         design = await _design(writes, workspace, object_id)
@@ -661,6 +744,12 @@ async def _input_data(request: Request, db: AsyncSession, project_id: UUID, prin
         data_workspace = UUID(doc.data.workspace_id)
     except ValueError as error:
         raise APIError(422, "INPUT_INVALID", "data.workspace_id is not an id") from error
+    if not doc.data.clean_version_id.startswith("cleanversion-"):
+        data = await facts.published_input(
+            db, request.app.state, project_id, data_workspace, doc.data
+        )
+        await db.commit()
+        return inputs.tightened(data, doc)
     data = await facts.data_facts(
         request.app.state, db, project_id, data_workspace, principal.user.id
     )
@@ -680,11 +769,20 @@ async def _input_data(request: Request, db: AsyncSession, project_id: UUID, prin
 
 
 async def _create_from_input(
-    request: Request, workspace, principal, doc, hid: str, title: str, data
+    request: Request,
+    workspace,
+    principal,
+    doc,
+    hid: str,
+    title: str,
+    data,
+    *,
+    approved: intake.ApprovedInput | None = None,
 ) -> str:
     """One design from one hypothesis of a document: the hypothesis pinned as its question, the
     researcher's own words its first decisions, the hypothesis stage's suggestions proposals."""
     hypothesis = doc.hypothesis(hid)
+    data = facts.with_outcome(data, hypothesis.outcome)
     standard = load()
     offered = list(
         standard.metrics(data.outcome_kind).get("offered", [])
@@ -692,19 +790,34 @@ async def _create_from_input(
         + standard.metrics("describe").get(data.outcome_kind, [])
     )
     async with study_writes(request.app.state, workspace.id) as writes:
-        pinned = await objects.pin_input(
-            writes,
-            workspace,
-            actor_user_id=principal.user.id,
-            external={
-                "title": hypothesis.statement[:80],
-                "source": f"design input ({doc.produced_by})",
-                "question_type": hypothesis.question_type,
-                "text": hypothesis.statement,
-                "looked": "after" if hypothesis.origin.kind == "exploration" else "before",
-            },
-        )
-        question = inputs.question_of(doc, hid, pinned.object_id, pinned.version)
+        await facts.lock_publication(writes, workspace.project_id, data)
+        data = await facts.with_current_exposure(writes, workspace.project_id, data)
+        if approved is None:
+            pinned = await objects.pin_input(
+                writes,
+                workspace,
+                actor_user_id=principal.user.id,
+                external={
+                    "title": hypothesis.statement[:80],
+                    "source": f"design input ({doc.produced_by})",
+                    "question_type": hypothesis.question_type,
+                    "text": hypothesis.statement,
+                    "looked": "after" if hypothesis.origin.kind == "exploration" else "before",
+                },
+            )
+            question = inputs.question_of(doc, hid, pinned.object_id, pinned.version)
+            refs = [objects.ref("question", question.object_id, question.version)]
+        else:
+            if not await intake.still_current(
+                writes, workspace, approved.provenance, lock_source=True
+            ):
+                raise APIError(
+                    409, "HANDOFF_STALE", "Publish and approve the current inputs again."
+                )
+            refs = approved.refs
+            source = approved.provenance["question"]
+            question = inputs.question_of(doc, hid, source["id"], source["version"])
+            question = question.model_copy(update={"external": False})
         try:
             check_pinnable(question, data)
         except DesignError as error:
@@ -720,11 +833,12 @@ async def _create_from_input(
                 "data": data.model_dump(mode="json"),
                 "data_workspace_id": str(UUID(doc.data.workspace_id)),
                 "input": doc.model_dump(mode="json", by_alias=True),
+                **({"handoff": approved.provenance} if approved is not None else {}),
             },
             status="draft",
             actor_kind="user",
             actor_user_id=principal.user.id,
-            based_on=[objects.ref("question", question.object_id, question.version)],
+            based_on=refs,
             summary=f"Bản thiết kế mới từ đầu vào chuẩn: {title}.",
         )
         decisions, proposals = inputs.prefilled(doc, hid, offered)
@@ -922,7 +1036,7 @@ async def put_decisions(
     principal: Principal = Depends(require_active_csrf),
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[dict[str, Any]]:
-    """The researcher's decisions (B1). They are checked as a whole: a malformed one is refused;
+    """The researcher's decisions. They are checked as a whole: a malformed one is refused;
     what the standard finds wrong with them comes back as problems."""
     try:
         decisions = Decisions.model_validate(body.decisions)
@@ -995,7 +1109,7 @@ async def put_statement(
     principal: Principal = Depends(require_active_csrf),
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[dict[str, Any]]:
-    """The researcher's statement in their own words (B6)."""
+    """The researcher's statement in their own words."""
     return ok(
         await _record_event(
             request,
@@ -1024,6 +1138,14 @@ async def refresh_data(
     the design is filled on it; the same one changes nothing."""
     workspace, membership = await _workspace(db, principal, project_id, workspace_id, write=True)
     design = await _design(db, workspace, design_id)
+    if design.data.publication_id is not None:
+        await _ensure_editor(db, workspace, design, membership, principal.user.id)
+        _ensure_editable(design)
+        if await facts.data_stale(db, design):
+            raise APIError(
+                409, "INPUT_DATA_STALE", "Create a design from the newly published input"
+            )
+        return ok(await _view(db, workspace, design, principal.user.id, membership))
     data = await facts.data_facts(
         request.app.state, db, project_id, UUID(design.data_workspace_id), principal.user.id
     )
@@ -1050,6 +1172,15 @@ async def refresh_data(
         return ok(await _view(writes, workspace, design, principal.user.id, membership))
 
 
+async def _ensure_current_handoff(db: AsyncSession, workspace: Workspace, design: Design) -> None:
+    await facts.lock_publication(db, workspace.project_id, design.data)
+    if design.handoff is not None and not await intake.still_current(
+        db, workspace, design.handoff, lock_source=True
+    ):
+        raise APIError(409, "HANDOFF_STALE", "Publish and approve the current inputs again.")
+    design.data = await facts.with_current_exposure(db, workspace.project_id, design.data)
+
+
 @router.post("/designs/{design_id}/submit", response_model=ApiResponse[dict[str, Any]])
 async def submit_design(
     project_id: UUID,
@@ -1067,6 +1198,7 @@ async def submit_design(
         design = await _design(writes, workspace, design_id)
         await _ensure_editor(writes, workspace, design, membership, principal.user.id)
         _ensure_editable(design)
+        await _ensure_current_handoff(writes, workspace, design)
         held = await service.sealed_held_by_other(writes, project_id, design)
         try:
             made = service.filled(design, held_by=held)
@@ -1137,6 +1269,7 @@ async def approve_design(
                 f"This design is {design.status}, not submitted",
                 reason="BR-ED-11",
             )
+        await _ensure_current_handoff(writes, workspace, design)
         version = design.latest["version"]
         # the designer does not approve their own plan when another Project Manager can (four
         # eyes); in a project with no other, the lock says it was approved by its designer
@@ -1169,6 +1302,14 @@ async def approve_design(
         row = await objects.creation(writes, project_id, design_id, version)
         assert row is not None
         protocol = Protocol.model_validate(row.payload["data"]["protocol"])
+        if (
+            protocol.level == "confirmation"
+            and protocol.data.sealed is not None
+            and design.data.sealed is not None
+            and design.data.sealed.spent
+            and not protocol.data.sealed.spent
+        ):
+            raise APIError(409, "SEALED_OPENED", "The sealed rows were opened. Revise the design.")
         held = await service.sealed_held_by_other(writes, project_id, design)
         if held is not None and protocol.level == "confirmation" and protocol.validation.sealed:
             raise APIError(
@@ -1470,7 +1611,7 @@ async def run_critique(
     principal: Principal = Depends(require_active_csrf),
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[dict[str, Any]]:
-    """The independent critique (B6): a model of another family reads the Protocol alone (not the
+    """The independent critique: a model of another family reads the Protocol alone (not the
     assistant's reasoning) and notes what it finds; once per version to submit (BR-ED-19). With
     no independent model it records "not reviewed independently" (EX-ED-15)."""
     workspace, membership = await _workspace(db, principal, project_id, workspace_id, write=True)

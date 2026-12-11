@@ -69,7 +69,13 @@ STATEMENT = (
 async def _published_data(harness, client, s) -> dict:
     """A data Workspace on the bank table: checked, sealed (20% at random), checked again with
     the outcome y and its positive class, one reviewed step, published."""
-    dataset = await _upload(client, s, bank(), "Bank")
+    header, *rows = bank().splitlines()
+    income = header.split(b",").index(b"income")
+    for i in range(0, len(rows), 10):
+        row = rows[i].split(b",")
+        row[income] = b"0.0"
+        rows[i] = b",".join(row)
+    dataset = await _upload(client, s, b"\n".join([header, *rows]), "Bank")
     intake = await _intake(client, s, dataset)
     ws = await _opened(client, s, intake["id"], "predict_or_test", outcome="y", name="Data")
     await _job(harness, client, s, ws, "checks", {"dataset_version_id": intake["id"]})
@@ -92,7 +98,7 @@ async def _published_data(harness, client, s) -> dict:
         params={"values": [0], "reason": "not_applicable"},
     )
     revision = await _approve(client, s, ws, revision)
-    await _published(client, s, ws, revision["number"])
+    await _published(harness, client, s, ws, revision["number"])
     return ws
 
 
@@ -1024,7 +1030,7 @@ async def test_a_steps_agents_propose_challenge_and_never_decide(harness: Harnes
                             "field": "population",
                             "value_json": json.dumps("Clients reached by the campaign"),
                             "reason": "The question is about the campaign's clients only.",
-                            "source": "ICH E9(R1)",
+                            "source": "ICH E9 Revision 1",
                         },
                         call_id="p1",
                     ),
@@ -1083,11 +1089,10 @@ async def test_a_newer_publication_of_the_data_marks_the_design_stale(harness: H
         data_ws, _, url, view = await _decided(harness, client, s)
         assert view["stale"]["data"] is False
         revision = await _step(
-            client, s, data_ws, 3, kind="to_missing", columns=["age"],
-            params={"values": [999], "reason": "not_applicable"},
+            client, s, data_ws, 3, kind="cast", columns=["age"], params={"to": "text"},
         )  # fmt: skip
         revision = await _approve(client, s, data_ws, revision)
-        await _published(client, s, data_ws, revision["number"])
+        await _published(harness, client, s, data_ws, revision["number"])
         view = (await client.get(url)).json()["data"]
         assert view["stale"]["data"] is True
         refreshed = await client.post(f"{url}/refresh", headers=s.headers)

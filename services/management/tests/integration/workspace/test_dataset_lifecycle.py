@@ -486,9 +486,7 @@ async def test_complete_data_run_publishes_and_accepts_the_handoff(harness: Harn
         intake = await _intake(client, s, dataset)
         ws = await _opened(client, s, intake["id"], "prepare_for_others")
         base = f"{s.base}/{ws['id']}/runs"
-        started = await client.post(
-            base, json={"title": "Prepare scores"}, headers=s.headers
-        )
+        started = await client.post(base, json={"title": "Prepare scores"}, headers=s.headers)
         assert started.status_code == 201, started.text
         run_id = started.json()["data"]["id"]
         revision = await _step(

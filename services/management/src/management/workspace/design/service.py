@@ -67,6 +67,7 @@ class Design:
     question: QuestionFacts
     data: DataFacts
     data_workspace_id: str
+    handoff: dict[str, Any] | None = None
     decisions: Decisions | None = None
     deviations: list[Deviation] = field(default_factory=list)
     statement: str | None = None
@@ -130,6 +131,7 @@ def _fold(rows: list[StudyRecord], object_id: str) -> Design | None:
         question=QuestionFacts.model_validate(data["question"]),
         data=DataFacts.model_validate(data["data"]),
         data_workspace_id=data["data_workspace_id"],
+        handoff=data.get("handoff"),
     )
     statuses: dict[int, str] = {}
     for row in mine:
@@ -275,16 +277,20 @@ async def sealed_held_by_other(db: AsyncSession, project_id: UUID, design: Desig
             StudyRecord.kind == "object.committed",
         )
     )
+    hashes = {design.data.clean_sha256, design.data.source_clean_sha256} - {None}
+    seal_id = design.data.sealed.id if design.data.sealed is not None else None
     for row in rows:
         if row.object_id == design.object_id:
             continue
         protocol = (row.payload.get("data") or {}).get("protocol") or {}
         data = protocol.get("data") or {}
         validation = protocol.get("validation") or {}
+        locked_hashes = {data.get("clean_sha256"), data.get("source_clean_sha256")} - {None}
+        locked_seal_id = (data.get("sealed") or {}).get("id")
         if (
             protocol.get("level") == "confirmation"
             and validation.get("sealed")
-            and data.get("clean_sha256") == design.data.clean_sha256
+            and (hashes & locked_hashes or (seal_id is not None and seal_id == locked_seal_id))
         ):
             return row.object_id
     return None

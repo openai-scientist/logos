@@ -11,6 +11,7 @@ from the approved version, or declines and nothing starts."""
 
 from __future__ import annotations
 
+import sys
 from uuid import UUID
 
 import pytest
@@ -20,8 +21,10 @@ from logos_agent import Role
 from sqlalchemy import update
 
 from management.datasets.models import DatasetVersion
+from management.workspace import objects
 from management.workspace.data import lifecycle
-from management.workspace.models import AgentSession
+from management.workspace.models import AgentSession, Workspace
+from management.workspace.record import study_writes
 from tests.helpers.harness import Harness
 from tests.helpers.identity import login, mutation_headers
 from tests.helpers.notifications import kinds
@@ -35,7 +38,9 @@ from tests.integration.workspace.helpers import (
     verify,
     workspace,
 )
+from tests.integration.workspace.test_dataset_lifecycle import _approve, _published, _step
 from tests.integration.workspace.test_workspace_data import _job
+from tests.integration.workspace.test_workspace_design import _dry_run, _local_sandbox
 from tests.integration.workspace.test_workspace_multi_outcome import _two_outcome_workspace
 from tests.integration.workspace.test_workspace_prepare import _prepared, _say
 
@@ -147,6 +152,14 @@ async def _published_run(harness, client, *, sealed=False):
         answer = await client.post(f"{base}/seal", json={"method": "random", "fraction": 0.2},
                                    headers=s.headers)  # fmt: skip
         await _job(harness, client, base, answer)
+        timing = await _post(
+            client,
+            f"{base}/handoff/answers",
+            {"column": "city", "known_before": True,
+             "reason": "City is recorded at enrollment, before annual income is measured."},
+            s.headers,
+        )  # fmt: skip
+        assert timing.status_code == 201, timing.text
     await verify(harness, client, s, base)
     published = await client.post(f"{base}/revisions/1/publish", headers=s.headers)
     assert published.status_code == 201, published.text
@@ -165,6 +178,14 @@ async def _published_run(harness, client, *, sealed=False):
     assert early.status_code == 422 and "RUN_NOT_COMPLETED" in early.text
     assert (await _finish(client, s, ws, run["id"])).status_code == 200
     return s, ws, question, run
+
+
+async def _publish_new_revision(harness, client, s, workspace):
+    revision = await _step(
+        client, s, workspace, 1, kind="cast", columns=["age"], params={"to": "text"}
+    )
+    revision = await _approve(client, s, workspace, revision)
+    return await _published(harness, client, s, workspace, revision["number"])
 
 
 async def test_a_link_is_asked_decided_by_the_manager_revised_approved_and_accepted(
@@ -261,11 +282,7 @@ async def test_a_link_is_asked_decided_by_the_manager_revised_approved_and_accep
         assert "Run #001" in told and "- Chỉ dùng y làm outcome" in told
         # a newer publication of the data Workspace tells the question Workspace its input is old
         again = await _start(client, s, ws, title="Làm sạch thêm")
-        await verify(harness, client, s, f"{s.base}/{ws['id']}/data")
-        republished = await client.post(
-            f"{s.base}/{ws['id']}/data/revisions/1/publish", headers=s.headers
-        )
-        assert republished.status_code == 201, republished.text
+        await _publish_new_revision(harness, client, s, ws)
         assert (await _finish(client, s, ws, again["id"])).status_code == 200
         stale = [r for r in await records(harness, question["id"]) if r.kind == "input.stale"]
         assert stale and stale[-1].payload["input_id"] == pinned["input_id"]
@@ -327,10 +344,7 @@ async def test_a_later_run_hands_on_its_own_version_and_an_approval_overtaken_is
         assert approved.status_code == 200
         # the data Workspace publishes again in Run #002: the approved v1 is replaced
         run2 = await _start(client, s, ws, title="Công bố lại")
-        await verify(harness, client, s, f"{s.base}/{ws['id']}/data")
-        again = await client.post(f"{s.base}/{ws['id']}/data/revisions/1/publish",
-                                  headers=s.headers)  # fmt: skip
-        assert again.status_code == 201, again.text
+        await _publish_new_revision(harness, client, s, ws)
         ended = (await _finish(client, s, ws, run2["id"])).json()["data"]
         (made,) = [o for o in ended["outputs"]["objects"] if o["kind"] == "data.handoff"]
         assert (made["version"], made["status"]) == (2, "committed")
@@ -369,7 +383,8 @@ async def test_a_later_run_hands_on_its_own_version_and_an_approval_overtaken_is
         assert linked["inputs"][0]["version"] == 2
         assert linked["inputs"][0]["source_run"]["number"] == 2
         # the manager's conditions bind the next Run too, while it reads what the link pinned
-        await _finish(client, s, question, linked["id"])
+        ended = await _finish(client, s, question, linked["id"], "abandoned", "Continue later")
+        assert ended.status_code == 200, ended.text
         nxt = await _start(client, s, question, title="Tiếp tục")
         assert nxt["conditions"] == ["Chỉ dùng y"]
         assert nxt["lineage"]["bound_by_links"] == [second["id"]]
@@ -454,9 +469,7 @@ async def test_a_publication_with_no_run_open_has_its_own_run_and_can_be_linked_
         assert asked.json()["data"]["items"][0]["object_id"] == handoff["id"]
         # a publication inside an open Run belongs to that Run: no second Run is opened
         held = await _start(client, s, ws, title="Làm tiếp")
-        await verify(harness, client, s, base)
-        again = await client.post(f"{base}/revisions/1/publish", headers=s.headers)
-        assert again.status_code == 201, again.text
+        await _publish_new_revision(harness, client, s, ws)
         listed = (await client.get(_runs_base(s, ws))).json()["data"]
         assert [(r["number"], r["status"]) for r in listed] == [(2, "running"), (1, "completed")]
         assert listed[0]["id"] == held["id"]
@@ -724,6 +737,7 @@ async def test_a_question_handed_on_reaches_the_design_workspace_once_the_manage
 
 
 async def test_a_reviewed_question_exports_ed_input_from_the_pinned_publication(harness: Harness):
+    harness.app.state.design_auto_review = False
     async with harness.client() as client:
         s, data_ws, question_ws, dataset_run = await _published_run(harness, client, sealed=True)
         project = s.base.removesuffix("/workspaces")
@@ -734,7 +748,7 @@ async def test_a_reviewed_question_exports_ed_input_from_the_pinned_publication(
             assert response.status_code == status, response.text
             return response.json()["data"]
 
-        async def transfer(source, target, run):
+        async def transfer(source, target, run, conditions=()):
             link = await send(
                 f"{project}/links",
                 {
@@ -745,10 +759,18 @@ async def test_a_reviewed_question_exports_ed_input_from_the_pinned_publication(
                 },
             )
             base = f"{project}/links/{link['id']}"
-            await send(f"{base}/decision", {"version": 1, "decision": "approve"}, 200)
+            await send(
+                f"{base}/decision",
+                {
+                    "version": 1,
+                    "decision": "approve",
+                    "conditions": list(conditions),
+                },
+                200,
+            )
             return await send(f"{base}/response", {"accept": True}, 200)
 
-        inherited = await transfer(data_ws, question_ws, dataset_run)
+        inherited = await transfer(data_ws, question_ws, dataset_run, ("Exploratory use only",))
         run_id = inherited["response"]["target_run_id"]
         for stop, choice in (("domain", "Bank clients"), ("sensitive", "no")):
             await send(
@@ -889,6 +911,112 @@ async def test_a_reviewed_question_exports_ed_input_from_the_pinned_publication(
         exported = await send(endpoint, {"sha256": snapshot["sha256"], "fields": fields}, 200)
         assert exported["schema"] == "logos.design-input/1.0"
         assert exported["hypotheses"][0]["statement"] == hypothesis["statement"]
+        create = f"{s.base}/{design['id']}/design/designs/from-input"
+        plan = await send(
+            create,
+            {
+                "title": "Regional income study",
+                "hypothesis_id": hypothesis["id"],
+                "input": exported,
+            },
+        )
+        assert plan["data"]["clean_version_id"] == version_id
+        assert plan["data"]["sealed_rows"] > 0
+        assert plan["question"]["text"] == hypothesis["statement"]
+        linked_plan = await send(
+            f"{endpoint.removesuffix('/input')}/designs",
+            {
+                "title": "Regional income from approved handoff",
+                "hypothesis_id": hypothesis["id"],
+                "sha256": snapshot["sha256"],
+                "fields": fields,
+            },
+        )
+        assert linked_plan["question"]["external"] is False
+        assert linked_plan["question"]["text"] == hypothesis["statement"]
+        assert linked_plan["handoff"]["document_sha256"] == snapshot["sha256"]
+        assert linked_plan["handoff"]["link_id"] == accepted["id"]
+        assert linked_plan["handoff"]["conditions"] == ["Exploratory use only"]
+        assert len(published["data_handoff"]["product_sha256"]) == 64
+        assert linked_plan["data"]["clean_version_id"] == version_id
+        assert linked_plan["data"]["outcome"] == "income"
+        assert linked_plan["data"]["outcome_kind"] == "continuous"
+        design_url = f"{s.base}/{design['id']}/design/designs/{linked_plan['id']}"
+        if sys.platform != "win32":
+            decided = await client.put(
+                f"{design_url}/decisions",
+                json={
+                    "decisions": {**linked_plan["decisions"], "primary_metric": "mean_difference",
+                                  "sesoi": 100, "level": "exploration"},
+                    "base_seq": linked_plan["base_seq"],
+                },
+                headers=s.headers,
+            )  # fmt: skip
+            assert decided.status_code == 200, decided.text
+            _local_sandbox(harness)
+            checked = await _dry_run(harness, client, s, design_url)
+            dry = checked["protocol"]["dry_run"]
+            assert dry["status"] == "passed", dry["problems"]
+            exposure = dry["provenance"]["data"]
+            assert exposure["clean_version_id"] == version_id
+            assert exposure["sealed_rows_untouched"] == linked_plan["data"]["sealed_rows"]
+            assert exposure["outcome"] == "income"
+        # An existing lock can name the same data with the historical clean-frame hash.
+        design_id = UUID(design["id"])
+        async with study_writes(harness.app.state, design_id) as db:
+            target = await db.get(Workspace, design_id)
+            other_lock = await objects.create_object(
+                db,
+                target,
+                object_kind="design.protocol",
+                data={
+                    "protocol": {
+                        "level": "confirmation",
+                        "validation": {"sealed": True},
+                        "data": {
+                            "clean_sha256": version.source_details["research_contract"][
+                                "clean_version"
+                            ]["tier2_sha256"]
+                        },
+                    }
+                },
+                status="committed",
+                actor_kind="user",
+                actor_user_id=UUID(s.session["user"]["id"]),
+            )
+        response = await client.get(design_url)
+        assert response.status_code == 200, response.text
+        view = response.json()["data"]
+        assert view["sealed_held_by"] == other_lock.object_id
+        explore = await workspace(client, s, kind="explore")
+        binding = published["data_handoff"]
+        pin = await send(
+            f"{s.base}/{explore['id']}/inputs",
+            {
+                "object_id": binding["object_id"],
+                "version": binding["version"],
+            },
+        )
+        await send(
+            f"{s.base}/{explore['id']}/explore/inputs/{pin['id']}/open-confirmation",
+            {"reason": "Explore all rows for a separate descriptive study."},
+        )
+        opened = await client.get(design_url)
+        assert opened.status_code == 200, opened.text
+        assert opened.json()["data"]["data"]["sealed_spent"] is True
+        bad = {**exported, "data": {**exported["data"], "sha256": "0" * 64}}
+        mismatch = await _post(
+            client,
+            create,
+            {
+                "title": "Mismatched data",
+                "hypothesis_id": hypothesis["id"],
+                "input": bad,
+            },
+            s.headers,
+        )
+        assert mismatch.status_code == 409, mismatch.text
+        assert mismatch.json()["error"]["code"] == "INPUT_DATA_MISMATCH"
         data["sha256"] = "0" * 64
         rejected = await _post(
             client, endpoint, {"sha256": snapshot["sha256"], "fields": fields}, s.headers
@@ -907,3 +1035,9 @@ async def test_a_reviewed_question_exports_ed_input_from_the_pinned_publication(
                             s.headers)  # fmt: skip
         assert stale.status_code == 409, stale.text
         assert stale.json()["error"]["code"] == "HANDOFF_STALE"
+        design_response = await client.get(design_url)
+        assert design_response.status_code == 200
+        assert design_response.json()["data"]["stale"]["question"] is True
+        blocked_submit = await _post(client, f"{design_url}/submit", {}, s.headers)
+        assert blocked_submit.status_code == 409, blocked_submit.text
+        assert blocked_submit.json()["error"]["code"] == "HANDOFF_STALE"

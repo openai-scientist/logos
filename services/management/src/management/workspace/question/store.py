@@ -114,6 +114,18 @@ async def pinned_at(db: AsyncSession, workspace: Workspace, data: Workspace) -> 
     return None
 
 
+async def _pinned_handoff(
+    db: AsyncSession, workspace: Workspace, data: Workspace
+) -> StudyRecord | None:
+    for pin in reversed(await objects.active_inputs(db, workspace.id)):
+        if pin.source_workspace_id != data.id:
+            continue
+        row = await objects.creation(db, workspace.project_id, pin.object_id, pin.version)
+        if row is not None and row.object_kind == "data.handoff":
+            return row
+    return None
+
+
 async def package_facts(
     db: AsyncSession, workspace: Workspace, data: Workspace
 ) -> tuple[dict[str, Any], bool]:
@@ -121,18 +133,23 @@ async def package_facts(
     ``data.handoff`` carries its facts, frozen with the published version. With no pin (the
     project's one data Workspace), or a package frozen before it carried facts, the data kind
     builds them as its record stands up to the pin (``WorkspaceKind.facts``)."""
-    for pinned in reversed(await objects.active_inputs(db, workspace.id)):
-        if pinned.source_workspace_id != data.id:
-            continue
-        made = await objects.creation(db, workspace.project_id, pinned.object_id, pinned.version)
-        if made is None or made.object_kind != "data.handoff":
-            continue
-        products.verified(made)
-        payload = made.payload.get("data", {})
+    made = await _pinned_handoff(db, workspace, data)
+    if made is not None:
+        manifest = products.verified(made)
+        payload = made.payload["data"]
         frozen = payload.get("facts")
         contract = payload.get("research_contract", {})
-        carried = {"readiness": (contract.get("readiness") or {}).get("level"),
-                   "data_constraints": contract.get("constraints", [])}
+        carried = {
+            "readiness": (contract.get("readiness") or {}).get("level"),
+            "data_constraints": contract.get("constraints", []),
+            "limitations": contract.get("limitations", []),
+            "dictionary": contract.get("dictionary", []),
+            "publication": {
+                "workspace_id": str(data.id),
+                "dataset_version_id": payload.get("dataset_version_id"),
+                "sha256": manifest["result"].get("dataset_sha256") if manifest else None,
+            },
+        }
         if frozen:
             return {**frozen, **carried}, True
         built = kinds.kind_of(data.kind).facts
@@ -143,7 +160,11 @@ async def package_facts(
 
 
 async def _product(
-    db: AsyncSession, workspace: Workspace, item: Handed, data: dict, actor: Actor,
+    db: AsyncSession,
+    workspace: Workspace,
+    item: Handed,
+    data: dict,
+    actor: Actor,
 ) -> dict[str, Any]:
     previous = await db.scalar(
         select(StudyRecord)
@@ -178,22 +199,25 @@ async def _product(
 
 
 async def load(
-    db: AsyncSession, workspace: Workspace, *, capture_data_handoff: bool = False,
+    db: AsyncSession,
+    workspace: Workspace,
+    *,
+    capture_data_handoff: bool = False,
 ) -> QuestionRecord:
     data = await data_workspace(db, workspace)
     facts, pinned = (None, False) if data is None else await package_facts(db, workspace, data)
     own = await replay(db, workspace.id, KIND_PREFIX)
     record = QuestionRecord(own, data, facts, pinned, await record_head(db, workspace.id))
     if capture_data_handoff and data is not None:
-        for pin in reversed(await objects.active_inputs(db, workspace.id)):
-            if pin.source_workspace_id != data.id:
-                continue
-            made = await objects.creation(db, workspace.project_id, pin.object_id, pin.version)
-            if made is not None and made.object_kind == "data.handoff":
-                record.data_handoff = DataHandoffRef(
-                    workspace_id=str(data.id), object_id=pin.object_id, version=pin.version,
-                )
-            break
+        made = await _pinned_handoff(db, workspace, data)
+        if made is not None:
+            manifest = products.verified(made)
+            record.data_handoff = DataHandoffRef(
+                workspace_id=str(data.id),
+                object_id=made.object_id,
+                version=made.version,
+                product_sha256=manifest["sha256"] if manifest else None,
+            )
     return record
 
 
@@ -201,8 +225,11 @@ async def handoff_current(db: AsyncSession, workspace: Workspace, snapshot: Hand
     """Check whether an accepted or pending handoff still describes the current study."""
     record = await load(db, workspace, capture_data_handoff=True)
     current = handed_of(record)
-    return (current is not None and current.id == snapshot.id
-            and record.data_handoff == snapshot.data_handoff)
+    binding = record.data_handoff
+    if binding is not None and snapshot.data_handoff and not snapshot.data_handoff.product_sha256:
+        # A snapshot published before the product hash was recorded still pins its exact version.
+        binding = binding.model_copy(update={"product_sha256": None})
+    return current is not None and current.id == snapshot.id and binding == snapshot.data_handoff
 
 
 def _summary(item: Stored) -> str:
@@ -275,6 +302,14 @@ async def flush(
             )
         written.append(mine)
     return written
+
+
+async def draft_data_source(db: AsyncSession, workspace: Workspace) -> Workspace | None:
+    """Only a study without a pinned publication needs dynamic readiness from the data host."""
+    source = await data_workspace(db, workspace)
+    if source is not None and await _pinned_handoff(db, workspace, source) is None:
+        return source
+    return None
 
 
 async def readiness_of(app_state, data: Workspace | None, actor: Actor) -> str | None:

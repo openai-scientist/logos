@@ -224,7 +224,7 @@ def _by(principal: Principal) -> str:
 
 async def _readiness(request: Request, workspace: Workspace, principal: Principal) -> str | None:
     async with study_reads(request.app.state, workspace.id) as db:
-        data = await store.data_workspace(db, workspace)
+        data = await store.draft_data_source(db, workspace)
     return await store.readiness_of(request.app.state, data, _actor(principal))
 
 
@@ -701,7 +701,7 @@ async def run_critique(
 async def prepare_completion(
     app_state, db, workspace, principal, revision, restatement, request_id
 ):
-    data_workspace = await store.data_workspace(db, workspace)
+    data_workspace = await store.draft_data_source(db, workspace)
     await db.commit()
     readiness = await store.readiness_of(app_state, data_workspace, _actor(principal))
 

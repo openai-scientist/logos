@@ -147,7 +147,7 @@ def estimand(
         )
     # only the researcher's events: a row with no outcome recorded is missing data, handled by
     # the missing-data part, not an event after baseline that changes what is measured (ICH
-    # E9(R1); the skeptic on live run v5)
+    # E9 Revision 1)
     events = list(d.intercurrent)
     h = question.hypothesis or {}
     return Estimand(

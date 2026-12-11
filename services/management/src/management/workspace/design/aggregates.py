@@ -18,9 +18,13 @@ from uuid import UUID
 
 import numpy as np
 import pandas as pd
+from fastapi.concurrency import run_in_threadpool
 from logos_design.model import Protocol, RowFilter
 
+from management.core.errors import APIError
 from management.workspace.data import service as data_service
+from management.workspace.data.tables import ParentUnreadable
+from management.workspace.design import facts
 
 KIND = "design.aggregates"
 NEEDS = (
@@ -83,7 +87,10 @@ def compute(record, protocol: Protocol) -> dict[str, Any]:
     work = data_service.cleaning(record)
     version = work.clean_version(protocol.data.clean_version_id)
     whole = work.tier2(version)
-    explore = work.exploration(whole)
+    return _compute(whole, work.exploration(whole), protocol)
+
+
+def _compute(whole: pd.DataFrame, explore: pd.DataFrame, protocol: Protocol) -> dict[str, Any]:
     part = protocol.strategy.part if protocol.strategy is not None else "all_rows"
     if part == "sealed_part":
         answered = whole.loc[~whole.index.isin(explore.index)]
@@ -209,13 +216,17 @@ async def ensure(app_state, writes, workspace, design, actor) -> None:
     if key is None or key in design.aggregates:
         return
     try:
-        found = await jobs_of(app_state).run(
-            app_state,
-            UUID(design.data_workspace_id),
-            lambda record: compute(record, made.protocol),
-            actor,
-        )
-    except KNOWN:
+        if design.data.publication_id is not None:
+            whole, explore = await facts.publication_rows(app_state, writes, design.data)
+            found = await run_in_threadpool(_compute, whole, explore, made.protocol)
+        else:
+            found = await jobs_of(app_state).run(
+                app_state,
+                UUID(design.data_workspace_id),
+                lambda record: compute(record, made.protocol),
+                actor,
+            )
+    except (*KNOWN, ParentUnreadable, APIError):
         return
     await append_record(
         writes,

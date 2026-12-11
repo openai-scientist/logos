@@ -3,7 +3,6 @@ by typing, and nobody hands it to the system; the outcome chart follows a concre
 researcher chose; a Workspace opened with no outcome goes on. Questions still wait for the
 researcher and steps are still approved by the researcher."""
 
-
 from agents.testing import function_call
 
 from management.workspace.data.agent import question_problem

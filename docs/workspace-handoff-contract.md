@@ -117,3 +117,17 @@ Sổ exposure ghi người hoặc vai trò, source/artifact, phiên bản, trang
 - **Kiểm API.** Lượt kiểm lại Runs, Question Workspace, Question Agent, context, bằng chứng kế thừa và hợp đồng theo loại Workspace đạt 42/42. Hai ca xuất và chặn gói cũ cũng đạt sau lần siết cuối đối với dấu vết phản biện.
 - **Xuất đầu vào ED.** Một ca tích hợp đã dùng dữ liệu DSW được kiểm và niêm phong, ghim qua link, tạo câu hỏi có giả thuyết, chạy phản biện độc lập, duyệt snapshot và xuất `logos.design-input/1.0`. Ca kiểm cũng từ chối hash dữ liệu sai và gói bị thay đổi căn cứ sau duyệt.
 - **Khoảng cách còn lại.** Ca kiểm trên kết thúc ở file đầu vào ED. Chưa kiểm ED nhận file đó để chạy một plan thật, hoặc benchmark live khả năng tìm và sử dụng bằng chứng đối lập.
+
+
+### Đối chiếu sau khi tích hợp ED Workspace
+
+| Biên kiến trúc | Khoảng cách tìm thấy | Hành vi sau refactor |
+|---|---|---|
+| Platform → DSW/HWS/ED | ED có bảng tool riêng và phụ thuộc `StudySeal` của runtime cũ. | Registry cấp tool, hướng dẫn và bộ chọn model cho ED. Platform nạp router và seed Skills của cả ba Workspace. DSW Verify và HWS final review tiếp tục dùng cổng riêng của mỗi Workspace. |
+| DSW → HWS | Agent thấy ID nội bộ của dữ liệu. Phiên bản publish nằm ở link. Đường đọc pinned vẫn gọi readiness trên bản nháp DSW. | Tool HWS đưa UUID, SHA-256 của bản publish, từ điển và giới hạn đi cùng gói. HWS lấy readiness từ gói đã ghim. Snapshot mới ghi thêm hash của manifest DSW. |
+| HWS → ED | HWS xuất UUID và SHA-256 của bản publish. ED đối chiếu với ID và hash của bản làm sạch nội bộ. File nhập được ghi là nguồn external. | ED nhận file HWS xuất và hỗ trợ tạo trực tiếp từ link đã Accept. Luồng trực tiếp lưu phiên bản link, nguồn HWS, nguồn DSW và điều kiện duyệt. ED xác định kiểu outcome theo cột mà hypothesis chọn. |
+| DSW → chẩn đoán và dry run ED | Dữ liệu dựng từ record hiện hành có thể lệch bản đã duyệt. | ED đọc bản publish và kiểm file cùng mask niêm phong. Chẩn đoán đọc phân bố outcome trên phần khám phá. Dry run lấy phần khám phá và xáo outcome. ED chặn dữ liệu niêm phong nếu không xác minh được mask. Seal đã mở ở Explore hoặc đã được thiết kế khác giữ sẽ hạ quyền xác nhận. ED kiểm lại quyền sử dụng dữ liệu nguồn, kể cả bảng ghép. |
+
+Luồng trực tiếp dùng `POST /projects/{project_id}/workspaces/{workspace_id}/design/handoff/{link_id}/designs`. Body gồm `sha256` của tài liệu HWS đã duyệt, `fields` bổ sung theo chuẩn đầu vào, `title` và `hypothesis_id`. Khi nguồn thay đổi, bản thiết kế hiện trạng thái stale và cần cập nhật phê duyệt để gửi duyệt hoặc khóa. Câu hỏi mở và kết quả dừng có thể đọc qua biên nhận. Chuẩn `logos.design-input/1.0` yêu cầu ít nhất một hypothesis để dựng plan.
+
+Điều kiện duyệt viết tự do được ghi vào giới hạn của thiết kế để người nghiên cứu và reviewer xử lý. Platform chưa thực thi tự động các điều kiện dạng văn bản. Chất lượng tổng hợp tài liệu ngoài abstract, độ tổng quát của phương pháp DSW và exposure liên Workspace cần benchmark riêng.

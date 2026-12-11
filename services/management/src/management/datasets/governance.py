@@ -125,3 +125,31 @@ async def ensure_versions_allowed(db: AsyncSession, project_id: UUID, version_id
         "The data behind these results may no longer be used: its data-use grant is not in force.",
         reason="M04.NO_ACTIVE_GRANT",
     )
+
+
+async def ensure_publication_use(
+    db: AsyncSession, project_id: UUID, publication: DatasetVersion
+) -> None:
+    """Authorize each source dataset used by a publication, including combined ancestors."""
+    pending = [publication]
+    seen: set[UUID] = set()
+    datasets: set[UUID] = set()
+    while pending:
+        version = pending.pop()
+        if version.id in seen:
+            continue
+        seen.add(version.id)
+        datasets.add(version.dataset_id)
+        sources = {
+            UUID(str(item["version_id"]))
+            for item in (version.source_details or {}).get("inputs", [])
+        }
+        if version.parent_version_id is not None:
+            sources.add(version.parent_version_id)
+        for source in sources - seen:
+            upstream = await db.get(DatasetVersion, source)
+            if upstream is None:
+                raise APIError(409, "INPUT_DATA_MISMATCH", "A publication source is unavailable")
+            pending.append(upstream)
+    for dataset_id in datasets:
+        await ensure_data_use(db, project_id, dataset_id)
