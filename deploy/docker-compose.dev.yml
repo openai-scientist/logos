@@ -73,6 +73,7 @@ services:
       DEFAULT_ADMIN_EMAIL: ${DEFAULT_ADMIN_EMAIL:-admin@example.com}
       CONNECTION_SECRET_KEY: ${CONNECTION_SECRET_KEY:-}
       EXPLORER_URL: ${EXPLORER_URL:-http://explorer:8004}
+      DATASET_PACKAGE_MAX_UPLOAD_BYTES: ${DATASET_PACKAGE_MAX_UPLOAD_BYTES:-268435456}
       PAPERS_SERVICE_URL: http://papers:8006
       PAPERS_SERVICE_TOKEN: ${PAPERS_SERVICE_TOKEN:-local-only-papers-service-key-0123456789}
       # Mailed codes: the defaults are production's. Drivers that share one address over long

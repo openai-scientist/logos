@@ -44,6 +44,9 @@ class RequestProtectionMiddleware:
         self._dataset_upload_path = re.compile(
             rf"{prefix}/projects/[^/]+/datasets(/[^/]+/versions(/package)?)?/?"
         )
+        self._dataset_package_upload_path = re.compile(
+            rf"{prefix}/projects/[^/]+/datasets/[^/]+/versions/package/?"
+        )
         self._project_file_upload_path = re.compile(rf"{prefix}/projects/[^/]+/files/?")
         self._avatar_upload_path = re.compile(rf"{prefix}/(auth/me|users/[^/]+)/avatar/?")
         self._engine_callback_prefix = f"{settings.api_prefix.rstrip('/')}/internal/engines/"
@@ -160,6 +163,9 @@ class RequestProtectionMiddleware:
     def _max_body_bytes(self, scope: Scope) -> int:
         if scope.get("method") == "POST":
             path = scope.get("path", "")
+            if self._dataset_package_upload_path.fullmatch(path):
+                # Allow bounded multipart framing in addition to the package file bytes.
+                return self.settings.dataset_package_max_upload_bytes + 1_048_576
             if self._dataset_upload_path.fullmatch(path):
                 return self.settings.dataset_max_upload_bytes
             if self._project_file_upload_path.fullmatch(path):

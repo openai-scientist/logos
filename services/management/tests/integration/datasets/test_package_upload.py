@@ -585,3 +585,34 @@ async def test_package_upload_returns_resources_and_combine_and_detail_skips_fil
             assert store_reads == []
         finally:
             harness.app.state.file_store = real_store
+
+
+@pytest.mark.asyncio
+async def test_package_limit_is_separate_and_errors_allow_cors(harness):
+    async with harness.client() as client:
+        session = await login(
+            harness, client, uid="package-owner", email="package-owner@example.com"
+        )
+        project = await create_project(client, session)
+        created = await upload_dataset(client, session, project["id"])
+        url = f"{PROJECTS}/{project['id']}/datasets/{created.json()['data']['id']}/versions/package"
+        harness.settings.dataset_max_upload_bytes = 1024
+        harness.settings.dataset_package_max_upload_bytes = 5000
+        origin = harness.settings.allowed_origins[0]
+        headers = {**mutation_headers(session["csrf_token"]), "Origin": origin}
+        csv = ("id,value\n" + "".join(f"{i},value\n" for i in range(200))).encode()
+        assert len(csv) > harness.settings.dataset_max_upload_bytes
+        accepted = await client.post(url, headers=headers, files={"files": ("data.csv", csv)})
+        assert accepted.status_code == 201, accepted.text
+        rejected = await client.post(
+            url, headers=headers, files={"files": ("data.csv", b"x" * 5001)}
+        )
+        assert rejected.status_code == 413
+        assert rejected.json()["error"]["code"] == "DATASET_TOO_LARGE"
+        assert rejected.headers["access-control-allow-origin"] == origin
+        middleware_rejection = await client.post(
+            url, headers=headers, content=b"x" * (1_048_576 + 5001)
+        )
+        assert middleware_rejection.status_code == 413
+        assert middleware_rejection.json()["error"]["code"] == "REQUEST_BODY_TOO_LARGE"
+        assert middleware_rejection.headers["access-control-allow-origin"] == origin

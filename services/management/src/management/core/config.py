@@ -66,6 +66,8 @@ class Settings(BaseSettings):
     r2_access_key_id: str | None = None
     r2_secret_access_key: SecretStr | None = None
     dataset_max_upload_bytes: int = Field(default=52_428_800, ge=1024, le=1_073_741_824)
+    # Aggregate file bytes in a dataset package (multipart framing is allowed separately).
+    dataset_package_max_upload_bytes: int = Field(default=268_435_456, ge=1024, le=1_073_741_824)
     artifact_max_upload_bytes: int = Field(default=52_428_800, ge=1024, le=1_073_741_824)
     project_file_max_upload_bytes: int = Field(default=52_428_800, ge=1024, le=1_073_741_824)
     avatar_max_upload_bytes: int = Field(default=4_194_304, ge=65_536, le=5_242_880)

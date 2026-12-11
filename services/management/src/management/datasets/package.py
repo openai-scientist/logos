@@ -672,7 +672,7 @@ def _archive(content: bytes, limit: int) -> dict[str, bytes]:
                 raise InvalidCsv("The zip file has too many members")
             if any(m.flag_bits & 1 or _unsafe_name(m.filename) for m in members):
                 raise InvalidCsv("The zip file has an encrypted or unsafe member")
-            if sum(m.file_size for m in members) > limit * ZIP_SIZE_FACTOR:
+            if sum(m.file_size for m in members) > min(limit * ZIP_SIZE_FACTOR, 1_048_576_000):
                 raise InvalidCsv("The zip file is too large once unpacked")
             result = {}
             for member in members:

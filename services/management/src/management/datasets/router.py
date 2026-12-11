@@ -938,7 +938,7 @@ async def add_package_version(
         dataset_id,
         principal,
         files,
-        request.app.state.settings.dataset_max_upload_bytes,
+        request.app.state.settings.dataset_package_max_upload_bytes,
         getattr(request.state, "request_id", None),
     )
     return ok(
