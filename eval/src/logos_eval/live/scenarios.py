@@ -19,7 +19,7 @@ import pandas as pd
 
 from logos_eval.live import replay
 from logos_eval.live import tables as live_tables
-from logos_eval.live.platform import PREDICTION, Live, Refusal
+from logos_eval.live.platform import PREDICTION, Answer, Live, Refusal
 from logos_eval.s1 import api, person, tables
 from logos_eval.s1.key import CACHE, dataset_paths, load_answers
 from logos_eval.value_bench import arms, collab, critic_bench, stage_scores, synth
@@ -1490,20 +1490,27 @@ QUESTION_REFUSED = "Bàn giao bị từ chối: {reason}. Hãy sửa rồi báo 
 QUESTION_TURNS = 6
 
 
-def _question_answer(request: dict[str, Any], decision: dict[str, Any]) -> None:
+def _question_answers() -> Answer:
     """The simulated researcher, new to research, at the three stops only they can answer: the
-    goal, that nothing is sensitive and what the data is about. Elsewhere it is ``person``'s: a
-    fact from the documentation's own sentences, else "I don't know"; a choice of method or value
-    takes the option recommended."""
-    if request.get("tool") != "ask_researcher":
-        return
-    stop = (request.get("arguments") or {}).get("stop")
-    if stop == "goal":
-        decision.update(response="answer", answer=QUESTION_GOAL)
-    elif stop == "sensitive":
-        decision.update(response="answer", answer="Không, không có dữ liệu nhạy cảm.")
-    elif stop == "domain":
-        decision.update(response="answer", answer="Khách hàng của một cửa hàng, quan sát một năm.")
+    goal, that nothing is sensitive and what the data is about, each the first time it is asked.
+    A stop asked again carries another question, so it is ``person``'s like every other: a fact
+    from the documentation's own sentences, else "I don't know"."""
+    told: set[str] = set()
+    said = {
+        "goal": QUESTION_GOAL,
+        "sensitive": "Không, không có dữ liệu nhạy cảm.",
+        "domain": "Khách hàng của một cửa hàng, quan sát một năm.",
+    }
+
+    def answer(request: dict[str, Any], decision: dict[str, Any]) -> None:
+        if request.get("tool") != "ask_researcher":
+            return
+        stop = (request.get("arguments") or {}).get("stop")
+        if stop in said and stop not in told:
+            told.add(stop)
+            decision.update(response="answer", answer=said[stop])
+
+    return answer
 
 
 async def _synthetic(live: Live, name: str) -> tuple[synth.Synthetic, dict[str, Any]]:
@@ -1544,7 +1551,7 @@ async def _complete(live: Live, workspace: str) -> str | None:
         restated = live.said[-1].strip()[:4000]
         live.monitor.line("người giả lập nêu lại phần đã sửa theo lời agent")
         answer = await live.client.post(url, json={"status": "completed", "restatement": restated})
-    return None if answer.is_success else (answer.json().get("message") or answer.text)[:300]
+    return None if answer.is_success else (answer.json().get("message") or answer.text)[:4000]
 
 
 async def _question_stage(live: Live, workspace: str, dataset: str) -> dict[str, Any] | None:
@@ -1552,7 +1559,7 @@ async def _question_stage(live: Live, workspace: str, dataset: str) -> dict[str,
     the stops, chooses the agent's first question, and completes the Run, sending the agent any
     refusal. Returns the published handoff, None when none was published."""
     check = live.monitor.check
-    live.answer = _question_answer
+    live.answer = _question_answers()
     session = await live.session(workspace, "auto")
     q = f"{workspace}/question"
     await live.say(workspace, session, dataset, QUESTION_ASK)

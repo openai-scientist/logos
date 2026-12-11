@@ -760,3 +760,17 @@ def test_a_duplicate_kept_in_place_of_the_row_it_repeats_loses_no_row():
     rows = set(map(int, made.dirty["_row"]))
     scores = stage_scores.cleaning(made.clean, made.ledger, kept, made.answers, rows)
     assert scores["lost_rows"]["count"] == 0
+
+
+def test_the_question_researcher_tells_its_goal_once_and_a_stop_asked_again_is_left_to_person():
+    answer = scenarios._question_answers()
+
+    def asked(stop: str) -> dict:
+        decision: dict = {}
+        answer({"tool": "ask_researcher", "arguments": {"stop": stop}}, decision)
+        return decision
+
+    assert asked("goal") == {"response": "answer", "answer": scenarios.QUESTION_GOAL}
+    # asked under the same stop again, the agent wants something else: the person answers it
+    assert asked("goal") == {} and asked("domain")["answer"] and asked("domain") == {}
+    assert asked("rivals") == {}
