@@ -344,7 +344,10 @@ async def ask(context, plan: AskPlan, asked: Asked) -> Answered:
             [text, again],
         )  # fmt: skip
     if response == "defer":
-        later = "go on with other work; the blocked tools wait until the question is answered"
+        later = (
+            "go on now with other work, your other questions included; the blocked tools wait "
+            "until the question is answered"
+        )
         await note(
             DEFERRED, f"Put off: {asked.question}", question=asked.question,
             blocks=list(asked.blocks), scope=list(asked.scope),

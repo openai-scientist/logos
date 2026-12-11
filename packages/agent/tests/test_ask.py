@@ -148,3 +148,27 @@ async def test_a_question_that_does_not_wait_runs_at_once_and_the_turn_goes_on()
     done = await runtime(model, [make_ask(got)], record, Mode.GUIDED).run("go")
     assert done.status == "done" and got == [None]
     assert record.of_type("approval.requested") == []
+
+
+async def test_a_turn_resumed_after_a_nudged_run_counts_every_model_call():
+    # the answer ends, a nudge starts a new run that asks and waits, the researcher answers:
+    # the usage of the turn holds all three model calls, not only the runs after the nudge
+    got: list = []
+    nudges = iter(["ask your question again"])
+    model = ScriptedModel([
+        [assistant_message("first answer")],
+        [function_call("ask", _args(), call_id="q1")],
+        [assistant_message("noted")],
+    ])  # fmt: skip
+    record = MemoryRecord()
+
+    def make() -> Runtime:
+        made = runtime(model, [make_ask(got)], record, Mode.AUTO)
+        made.settle = lambda: next(nudges, None)
+        return made
+
+    waiting = await make().run("go")
+    assert waiting.state is not None
+    done = await make().resume(waiting.state, answers={"q1": {"response": "defer"}})
+    assert done.status == "done"
+    assert record.of_type("usage")[-1]["requests"] == 3

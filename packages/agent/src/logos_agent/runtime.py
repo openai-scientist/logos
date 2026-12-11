@@ -341,6 +341,35 @@ def digest(obj: Any) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
+def _counted(usage: Usage | None) -> dict[str, int] | None:
+    """A ``Usage`` as the numbers a saved state keeps, None for none."""
+    if usage is None:
+        return None
+    return {
+        "requests": usage.requests,
+        "input_tokens": usage.input_tokens,
+        "output_tokens": usage.output_tokens,
+        "total_tokens": usage.total_tokens,
+        "cached_tokens": usage.input_tokens_details.cached_tokens or 0,
+        "reasoning_tokens": usage.output_tokens_details.reasoning_tokens or 0,
+    }
+
+
+def _uncounted(numbers: Mapping[str, int] | None) -> Usage | None:
+    """The ``Usage`` a saved state kept (``_counted``), None for none."""
+    if not numbers:
+        return None
+    usage = Usage(
+        requests=numbers["requests"],
+        input_tokens=numbers["input_tokens"],
+        output_tokens=numbers["output_tokens"],
+        total_tokens=numbers["total_tokens"],
+    )
+    usage.input_tokens_details.cached_tokens = numbers["cached_tokens"]
+    usage.output_tokens_details.reasoning_tokens = numbers["reasoning_tokens"]
+    return usage
+
+
 async def _settled(value: Any) -> Any:
     return await value if inspect.isawaitable(value) else value
 
@@ -1028,6 +1057,7 @@ class Runtime:
             if missing:
                 raise PredictionRequired(missing)
         turn = self._begin(saved["turn_id"])
+        turn.carried = _uncounted(saved.get("carried"))
         turn.answers = answers
         now = self.clock()
 
@@ -1197,7 +1227,8 @@ class Runtime:
                         nudge = await _settled(self.settle()) if self._answered(turn) else None
                         if not nudge:
                             break
-                        turn.carried = turn.result.context_wrapper.usage
+                        turn.carried = turn.carried or Usage()
+                        turn.carried.add(turn.result.context_wrapper.usage)
                         start = nudge
                     turn.result = Runner.run_streamed(
                         self.agent,
@@ -1477,6 +1508,8 @@ class Runtime:
                     "turn_id": turn.id,
                     "asked": turn.asked,
                     "paused": sorted(turn.paused),
+                    # the runs a nudge started before this one: the SDK's state holds only its own
+                    "carried": _counted(turn.carried),
                 }
             )
         output = result.final_output if status in ("done", "incomplete") else None
