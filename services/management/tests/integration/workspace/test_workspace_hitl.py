@@ -288,6 +288,37 @@ async def test_a_check_that_fails_leaves_the_answer_standing_and_says_it_was_not
         assert await open_text(harness.app.state, UUID(w.ws["id"])) is None
 
 
+async def test_a_critic_that_cannot_back_its_report_leaves_the_answer_unchecked_not_cleared(
+    harness: Harness,
+):
+    question = ask("Is the call's length known before the call?", ["yes", "no"])
+    async with harness.client() as client:
+        w = await ready(harness, client, [
+            [function_call("ask_researcher", question, call_id="q")],
+            [assistant_message("ok")],
+        ])  # fmt: skip
+        critic = ScriptedModel([
+            [function_call("critic_report_contradiction", {
+                "text": "the documentation says the opposite", "evidence_json": "[]",
+                "why": "check"}, call_id="bad")],
+            [assistant_message("The answer contradicts the documentation.")],
+        ])  # fmt: skip
+        critic.model = "critic-model"
+        assistant = w.s.model
+        harness.app.state.workspace_models = lambda role: (
+            critic if role == Role.CRITIC else assistant
+        )
+        await turn(harness, client, w.s, w.ws["id"], w.session["id"])
+        await _decide(client, w, "q", response="choose", answer="yes")
+        await settle(harness)
+        rows = await records(harness, w.ws["id"])
+        assert _payloads(rows, "critic.answer_checked") == []  # never "no contradiction"
+        (failed,) = _payloads(rows, "critic.answer_check_failed")
+        assert failed["refusals"] == ["a contradiction needs evidence"]
+        assert failed["said"] == "The answer contradicts the documentation."
+        assert failed["limitation"] == "not independently critiqued"
+
+
 async def test_without_an_independent_critic_the_answer_is_recorded_unchecked(harness: Harness):
     question = ask("Is the call's length known before the call?", ["yes", "no"])
     async with harness.client() as client:

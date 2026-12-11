@@ -81,8 +81,11 @@ def plain(text: str) -> str:
 async def check(
     context, checker: Checker, *, question: str, answer: str, seen: str, check_id: str | None = None
 ) -> dict[str, Any] | None:
-    """Run the critic on one answer: the contradiction it recorded (``text``, ``evidence``), or
-    None. With no independent critic the record says the answer was not checked."""
+    """Run the critic on one answer: the contradiction it recorded (``text``, ``evidence``); or,
+    when every report it made was refused, ``refused`` (the reasons) and ``said`` (its last
+    words): it found something it could not back, so the answer was not checked; or None when
+    it reported nothing. With no independent critic the record says the answer was not
+    checked."""
     from management.workspace.turns import (
         OPEN,
         StudyRecordPort,
@@ -111,6 +114,7 @@ async def check(
     )  # fmt: skip
     actor = Actor("agent", context.user_id, f"critic:{name}")
     found: dict[str, Any] = {}
+    refused: list[str] = []
 
     @tool(
         reads_outcome=False, changes_data=False, decision=False, words=["recorded"],
@@ -120,12 +124,16 @@ async def check(
         """Report what contradicts the researcher's answer, with its evidence: a JSON list of
         the items your instructions name."""
         try:
-            items = json.loads(evidence_json or "[]")
-        except ValueError as error:
-            raise Refused("evidence_json is JSON") from error
-        if not isinstance(items, list) or not items:
-            raise Refused("a contradiction needs evidence")
-        await checker.holds(mine, actor, items)
+            try:
+                items = json.loads(evidence_json or "[]")
+            except ValueError as error:
+                raise Refused("evidence_json is JSON") from error
+            if not isinstance(items, list) or not items:
+                raise Refused("a contradiction needs evidence")
+            await checker.holds(mine, actor, items)
+        except Refused as refusal:
+            refused.append(refusal.reason)
+            raise
         found.update(text=text, evidence=items)
         async with study_writes(context.app_state, context.workspace_id) as db:
             await append_record(
@@ -150,11 +158,13 @@ async def check(
         name="critic",
         model_settings=settings_for(context.app_state, Role.CRITIC),
     )
-    await runtime.run(
+    outcome = await runtime.run(
         f"The question asked to the researcher: {question}\n"
         f"What the assistant saw: {seen}\n"
         f"The researcher's answer: {answer}"
     )
+    if not found and refused:
+        return {"refused": refused, "said": outcome.output or ""}
     return found or None
 
 
@@ -205,6 +215,16 @@ async def start(context, checker: Checker, *, question: str, answer: str, seen: 
                 "stands; it is not independently critiqued.",
                 question=question, check_id=check_id, error=type(error).__name__,
                 limitation=NOT_INDEPENDENT,
+            )  # fmt: skip
+            return
+        if found is not None and "refused" in found:
+            # it found something it could not back: not a contradiction, and not "none found"
+            await _note(
+                context, ANSWER_CHECK_FAILED,
+                f"The critic could not back what it found against your answer: {question}. The "
+                "answer stands; it is not independently critiqued.",
+                question=question, check_id=check_id, refusals=found["refused"],
+                said=found["said"], limitation=NOT_INDEPENDENT,
             )  # fmt: skip
             return
         if found is None:
