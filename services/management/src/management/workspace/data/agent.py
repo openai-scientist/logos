@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import inspect
 import io
 import json
 import os
@@ -1918,9 +1919,20 @@ def phase_access(app_state, workspace: Workspace, actor: Actor) -> PhaseAccess:
     return PhaseAccess(run, moved=service.carry, note=note)
 
 
-def hanging_of(app_state, workspace_id: UUID, actor: Actor):
+#: What the model is told in auto mode when it answered before the handoff with nothing waiting
+#: for the researcher: the researcher handed the walk to it.
+GO_ON = (
+    "Auto mode: the researcher handed you the whole walk and the study is in {phase}, before the "
+    "handoff. Do not end the turn: go on with the next open item of this phase (your "
+    "instructions list them) or propose the next phase. End it only to wait for the researcher "
+    "or once publication is requested."
+)
+
+
+def hanging_of(app_state, workspace_id: UUID, actor: Actor, mode: str | None = None, phase=None):
     """What the model is told when it answered and a step or a feature it proposed has no
-    request for the researcher: to ask for each now. None when nothing is left proposed."""
+    request for the researcher: to ask for each now. In auto mode, before the handoff, to go on
+    (``GO_ON``). None when nothing is left to do in the turn."""
 
     async def hanging() -> str | None:
         jobs = jobs_of(app_state)
@@ -1934,7 +1946,11 @@ def hanging_of(app_state, workspace_id: UUID, actor: Actor):
             if x.get("state") == "proposed"
         ]
         if not asks:
-            return None
+            if mode != "auto" or phase is None:
+                return None
+            now = phase()
+            now = await now if inspect.isawaitable(now) else now
+            return None if now is None or now.key == "handoff" else GO_ON.format(phase=now.key)
         return (
             "You proposed these and did not ask the researcher to decide them: "
             + "; ".join(asks)

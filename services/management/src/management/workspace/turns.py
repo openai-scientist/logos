@@ -669,7 +669,7 @@ def build_runtime(
             actor = Actor("agent", user_id, f"{context.role}:{context.model}")
             phase = phase_service.reader(app_state, workspace.id, actor)
             tools += phase_service.toolkit(context)
-            settle = hanging_of(app_state, workspace.id, actor)
+            settle = hanging_of(app_state, workspace.id, actor, session.mode, phase)
     elif kit and kinds.kind_of(workspace.kind).phases and role != Role.CRITIC:
         actor = Actor("agent", user_id, f"{context.role}:{context.model}")
         phase = phase_service.reader(app_state, workspace.id, actor)

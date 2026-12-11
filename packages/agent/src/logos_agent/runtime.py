@@ -406,6 +406,8 @@ PROVIDER_UNAVAILABLE = "provider_unavailable"
 #: names the tool and says how to read the result again, so a long turn does not send every result
 #: it ever read at each call. The session keeps every result whole; nothing is hidden, only not
 #: repeated. A result shorter than ``TRIM_ABOVE`` characters is always sent as it is.
+#: How many times one turn may be told to go on after it answered (``settle``).
+SETTLE_NUDGES = 4
 KEPT_RESULTS = 12
 TRIM_ABOVE = 600
 #: Older results are shortened ``TRIM_STEP`` at a time, not one more at each call: what the model
@@ -1187,10 +1189,11 @@ class Runtime:
                     sandbox=sandbox,
                     call_model_input_filter=self._deliver,
                 )
-                for again in (False, True):
+                for again in range(1 + SETTLE_NUDGES):
                     if again:
-                        # the answer left a decision without its request: the model is told
-                        # once to ask, in this turn and with what it already knows
+                        # the answer left a decision without its request, or stopped before the
+                        # handoff in auto mode: the model is told so, in this turn and with what
+                        # it already knows, at most ``SETTLE_NUDGES`` times
                         nudge = await _settled(self.settle()) if self._answered(turn) else None
                         if not nudge:
                             break
