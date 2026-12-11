@@ -390,3 +390,24 @@ async def test_a_refusal_is_on_the_record_in_the_words_the_model_read():
     (finished,) = record.of_type("tool.finished")
     assert finished["status"] == "refused"
     assert finished["refusal"] == "refused: no paper p9 in the searches"
+
+
+async def test_a_failed_tool_leaves_its_error_type_and_where_it_was_raised_never_its_message(
+    caplog,
+):
+    @tool(reads_outcome=False, changes_data=False, decision=False, title="Read a paper")
+    def read_paper(paper: str) -> str:
+        """Read one paper of the searches."""
+        raise ValueError(f"secret row {paper}")
+
+    model = ScriptedModel(
+        [[function_call("read_paper", {"paper": "p9"}, call_id="r")], [assistant_message("ok")]]
+    )
+    record = MemoryRecord()
+    with caplog.at_level("WARNING", logger="logos_agent.runtime"):
+        await make(model, [read_paper], record=record).run("read it")
+    (finished,) = record.of_type("tool.finished")
+    assert finished["status"] == "failed" and finished["error"] == "ValueError"
+    (logged,) = [r.getMessage() for r in caplog.records if "read_paper" in r.getMessage()]
+    assert "ValueError" in logged and "test_events.py:" in logged
+    assert "secret" not in logged

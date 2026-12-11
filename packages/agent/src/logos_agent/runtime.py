@@ -49,6 +49,7 @@ import logging
 import os
 import re
 import time
+import traceback
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -1878,8 +1879,14 @@ class Runtime:
         except Refused as refused:
             return await finish("refused", f"refused: {refused.reason}")
         except Exception as exc:
-            # the message of an exception may quote data: only its type reaches the model
-            return await finish("failed", f"the tool failed ({type(exc).__name__})")
+            # the message of an exception may quote data: the model, the record and the log get
+            # its type, the log also where it was raised, so a failing tool can be found
+            error = type(exc).__name__
+            where = traceback.extract_tb(exc.__traceback__)[-1]
+            logger.warning(
+                "tool %s failed: %s at %s:%s", spec.name, error, where.filename, where.lineno
+            )
+            return await finish("failed", f"the tool failed ({error})", extra={"error": error})
         finally:
             _CALLER.reset(caller)
             _ANSWER.reset(token)
