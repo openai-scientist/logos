@@ -74,6 +74,54 @@ def cited_sentences(text: str) -> list[str]:
     return [sentence.strip() for sentence in sentences if re.search(r"\[\d+\]", sentence)]
 
 
+def _table_separator(line: str) -> bool:
+    if "|" not in line:
+        return False
+    cells = line.strip().strip("|").split("|")
+    return bool(cells) and all(re.fullmatch(r":?-{3,}:?", cell.strip()) for cell in cells)
+
+
+def grounded_markdown(text: str) -> tuple[str, list[str]]:
+    """Keep cited prose and table rows while preserving Markdown block structure.
+
+    Table headers and separators are structural, and are retained only when at least one
+    body row has a valid citation. The caller normalizes citations before invoking this.
+    """
+    lines = text.splitlines()
+    output: list[str] = []
+    supported: list[str] = []
+    index = 0
+    while index < len(lines):
+        line = lines[index]
+        if index + 1 < len(lines) and "|" in line and _table_separator(lines[index + 1]):
+            header, separator = line, lines[index + 1]
+            index += 2
+            rows = []
+            while index < len(lines) and "|" in lines[index] and lines[index].strip():
+                if re.search(r"\[\d+\]", lines[index]):
+                    rows.append(lines[index])
+                index += 1
+            if rows:
+                output.extend((header, separator, *rows))
+                supported.extend(rows)
+            continue
+        if not line.strip():
+            if output and output[-1] != "":
+                output.append("")
+        else:
+            segment = line
+            if index + 1 < len(lines) and re.fullmatch(r"\s*(?:\[\d+\]\s*)+", lines[index + 1]):
+                segment += "\n" + lines[index + 1]
+                index += 1
+            sentences = cited_sentences(segment)
+            if sentences:
+                indentation = line[: len(line) - len(line.lstrip())]
+                output.append(indentation + " ".join(sentences))
+                supported.extend(sentences)
+        index += 1
+    return "\n".join(output).strip(), supported
+
+
 async def answer(
     state: Any,
     db: AsyncSession,
@@ -155,10 +203,8 @@ async def answer(
             f"{context}Excerpts:\n{excerpts}\n\nQuestion: {question}",
         )
     text, _ = normalize_citations(text, len(chunks))
-    supported = cited_sentences(text)
-    if supported:
-        text = " ".join(supported)
-    else:
+    text, supported = grounded_markdown(text)
+    if not supported:
         text = NOT_FOUND
     text, nums = normalize_citations(text, len(chunks))
     authors_by_file = {}

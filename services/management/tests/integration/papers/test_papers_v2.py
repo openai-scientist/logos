@@ -70,6 +70,11 @@ async def test_paper_answer_evidence_and_source_scope(harness, monkeypatch):
         return SimpleNamespace(model="test-model")
 
     async def complete(*_args):
+        if "Show a table" in _args[-1]:
+            return (
+                "| Claim [1] | Evidence [1] |\n|---|---|\n"
+                "| Retrieved paper excerpt [1] | The score is 78.4 [1] |"
+            )
         return "The score is 78.4 [1]."
 
     monkeypatch.setattr(paper_answers.formulator, "model", model)
@@ -164,6 +169,19 @@ async def test_paper_answer_evidence_and_source_scope(harness, monkeypatch):
         assert events[-1][1]["progress"] == [
             payload for name, payload in events if name == "progress"
         ]
+        table_response = await http.post(
+            f"{explore}/ask/stream", json={"question": "Show a table"}, headers=headers
+        )
+        table_frames = [frame.splitlines() for frame in table_response.text.strip().split("\n\n")]
+        table_events = [
+            (frame[0].removeprefix("event: "), json.loads(frame[1][6:])) for frame in table_frames
+        ]
+        table_answer = table_events[-1][1]["paper_answer"]
+        assert table_answer["answer"] == (
+            "| Claim [1] | Evidence [1] |\n|---|---|\n"
+            "| Retrieved paper excerpt [1] | The score is 78.4 [1] |"
+        )
+        assert [citation["n"] for citation in table_answer["citations"]] == [1]
         answer = await http.post(
             f"{explore}/ask", json={"question": "What is the score?"}, headers=headers
         )
