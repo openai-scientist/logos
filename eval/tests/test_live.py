@@ -710,3 +710,16 @@ def test_the_replay_converts_units_only_beyond_the_bound_the_step_names():
     frame = pd.DataFrame({"w": [60.0, 72000.0]})
     step = {"kind": "convert_units", "columns": ["w"], "params": {"factor": 0.001, "above": 1000}}
     assert replay.recipe(frame, [step], None)["w"].tolist() == [60.0, 72.0]
+
+
+def test_a_duplicate_kept_in_place_of_the_row_it_repeats_loses_no_row():
+    from logos_eval.value_bench import stage_scores
+
+    made = tables.dirty()
+    copy = made.ledger[made.ledger["kind"] == "duplicate"].iloc[0]
+    original = int(copy["dirty"])
+    # the copy comes first and the original is the one dropped: the same row stays
+    kept = made.dirty[made.dirty["_row"] != original]
+    rows = set(map(int, made.dirty["_row"]))
+    scores = stage_scores.cleaning(made.clean, made.ledger, kept, made.answers, rows)
+    assert scores["lost_rows"]["count"] == 0
