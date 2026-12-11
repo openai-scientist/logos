@@ -2,8 +2,9 @@
 
 - **Purpose**: what the answer is for and what answer A and answer B each lead to. When both
   lead to the same action the question carries no information, and the stage says so.
-- **Candidates**: an agent proposes at most ``CANDIDATES`` questions; every one stays in the
-  denominator of what was considered.
+- **Candidates**: an agent proposes as many questions as it judges useful; every one stays on the
+  record and in the handoff's ``considered``, so the one kept is read against all it was chosen
+  from.
 - **Causal sketch**: an effect question draws its causal graph; each arrow rests on a citable
   card or is marked as having no source yet, and the graph has no cycle.
 """
@@ -16,9 +17,6 @@ from logos_data.record import StudyRecord
 from logos_question import cards
 from logos_question.objects import CausalSketch, Edge, Purpose, Question
 
-#: The most questions an agent proposes: enough to choose from, too few to try many and keep the
-#: one that looks best.
-CANDIDATES = 5
 SAME_ACTION = "answer A and answer B lead to the same action: the question carries no information"
 
 
@@ -50,22 +48,6 @@ def write_purpose(
 def warnings(record: StudyRecord) -> list[str]:
     found = purpose(record)
     return [SAME_ACTION] if found is not None and found.same_action else []
-
-
-def check_candidates(record: StudyRecord, proposed_by: str) -> None:
-    """Refuse an agent's question past ``CANDIDATES``; a person may always add one."""
-    if not proposed_by.startswith("agent:"):
-        return
-    first = [
-        q
-        for q in record.items(Question)
-        if not q.based_on and q.proposed_by.startswith("agent:")  # type: ignore[attr-defined]
-    ]
-    if len(first) >= CANDIDATES:
-        raise ValueError(
-            f"an agent proposes at most {CANDIDATES} questions: revise one, or let the "
-            "researcher choose among them"
-        )
 
 
 def _lineage(record: StudyRecord, question_id: str) -> set[str]:

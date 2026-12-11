@@ -18,6 +18,7 @@ from typing import Any, Literal
 from uuid import UUID
 
 from logos_agent import Option, Refused, Result, ToolSpec, tool
+from logos_agent.framing import frame, nonce_for
 from logos_agent.questions import Context
 from logos_question import cards, data_view, ethics, framing, phases, proposals, review
 from logos_question.data_view import ATTRIBUTE, ROW_ORDER
@@ -96,11 +97,12 @@ def shown(data: dict[str, Any], refs: Any = (), words: Any = ()) -> Result:
 
 @dataclass(frozen=True)
 class SearchSettings:
-    """The literature search of the question agent: open sources, no key needed."""
+    """The literature search of the question agent: every source it can reach. A source that
+    needs a key and has none is built but not asked: the search records it as skipped."""
 
     literature_timeout_sec: float = 20.0
     literature_max_retries: int = 2
-    literature_sources: tuple[str, ...] = ("openalex", "crossref")
+    literature_sources: tuple[str, ...] = ("openalex", "crossref", "arxiv", "semantic_scholar")
     #: a source's whole share of one search call: longer than one request may take, or every
     #: answer is cut before it arrives
     literature_source_wait_sec: float = 30.0
@@ -124,6 +126,28 @@ def _papers(app_state, workspace_id: UUID) -> dict[str, Paper]:
     if found is None:
         found = app_state.question_papers = {}
     return found.setdefault(workspace_id, {})
+
+
+def _found(app_state, workspace_id: UUID, report) -> list[dict[str, Any]]:
+    """The papers of ``report`` as the agent reads them, kept so a card can name one. A title or
+    an abstract is text from outside: it reaches the model framed (``logos_agent.framing``); the
+    checks of a quote read the original, kept here."""
+    kept = _papers(app_state, workspace_id)
+    code = nonce_for(None, str(workspace_id))
+    shown = []
+    for paper in report.papers:
+        kept[paper.paper_id] = paper
+        shown.append(
+            {
+                "id": paper.paper_id,
+                "title": frame(paper.title, code),
+                "year": paper.year,
+                "doi": paper.doi,
+                "retracted": paper.is_retracted,
+                "abstract": frame(paper.abstract, code),
+            }
+        )
+    return shown
 
 
 def _json(text: str, what: str) -> Any:
@@ -270,30 +294,62 @@ def question_toolkit(context) -> list[ToolSpec]:
     async def question_search_literature(queries: list[str], limit: int = 10) -> Result:
         """Search the open literature for ``queries`` (one idea each, in English). Returns each
         paper's id, title, year, doi and abstract; screen them with question_add_source. Every
-        search is logged on the record, so code counts the review's flow."""
+        search is logged on the record, so code counts the review's flow. ``limit``: papers per
+        query from each source, as many as the question needs; a source answers up to its own
+        maximum. Titles and abstracts come framed as text from outside."""
         if not queries:
             raise Refused("name at least one query")
-        report = await literature_of(context.app_state).search(
-            list(queries), limit=max(1, min(limit, 25))
-        )
-        kept = _papers(context.app_state, context.workspace_id)
-        papers = []
-        for paper in report.papers:
-            kept[paper.paper_id] = paper
-            papers.append(
-                {
-                    "id": paper.paper_id,
-                    "title": paper.title,
-                    "year": paper.year,
-                    "doi": paper.doi,
-                    "retracted": paper.is_retracted,
-                    "abstract": paper.abstract,
-                }
-            )
+        report = await literature_of(context.app_state).search(list(queries), limit=max(1, limit))
+        papers = _found(context.app_state, context.workspace_id, report)
         found = sum(stats.papers for stats in report.per_source.values())
         await run(
             lambda r, _d: review.log_search(
                 r, queries=list(queries), found=max(found, len(papers)),
+                papers=[p["id"] for p in papers], errors=report.errors, by=by,
+                sources=sorted(report.per_source),
+            )
+        )  # fmt: skip
+        return shown(
+            {"papers": papers, "errors": report.errors},
+            words=[w for p in papers for w in (p["id"], p["title"], p["doi"], p["abstract"])],
+        )
+
+    @tool(
+        reads_outcome=False,
+        changes_data=False,
+        decision=False,
+        words=["papers", "references", "cited_by"],
+        title="Follow the citations of studies",
+    )
+    async def question_follow_citations(
+        paper_ids: list[str], directions: list[str], limit: int = 20
+    ) -> Result:
+        """Follow citations from studies a search found (snowballing): ``references`` gives the
+        papers they cite, ``cited_by`` the later papers that cite them. ``paper_ids``: ids from
+        your searches, each with a DOI. The papers come back like a search's, framed, and the
+        requests are logged as searches (``references:<id>``, ``cited_by:<id>``), so code
+        counts them in the review's flow."""
+        wrong = sorted(set(directions) - {"references", "cited_by"})
+        if not directions or wrong:
+            raise Refused("directions are references, cited_by or both")
+        found = _papers(context.app_state, context.workspace_id)
+        unknown = [i for i in paper_ids if i not in found]
+        if not paper_ids or unknown:
+            raise Refused(f"no paper {unknown or paper_ids} in this Workspace's searches")
+        seeds = [(i, found[i].doi) for i in paper_ids if found[i].doi]
+        if not seeds:
+            raise Refused("none of these papers has a DOI to follow")
+        port = literature_of(context.app_state)
+        chase = getattr(port, "chase", None)
+        if chase is None:
+            raise Refused("no source of this review can follow citations")
+        report = await chase(seeds, list(directions), limit=max(1, limit))
+        papers = _found(context.app_state, context.workspace_id, report)
+        queries = [f"{d}:{i}" for i, _ in seeds for d in directions]
+        hits = sum(stats.papers for stats in report.per_source.values())
+        await run(
+            lambda r, _d: review.log_search(
+                r, queries=queries, found=max(hits, len(papers)),
                 papers=[p["id"] for p in papers], errors=report.errors, by=by,
                 sources=sorted(report.per_source),
             )
@@ -660,6 +716,7 @@ def question_toolkit(context) -> list[ToolSpec]:
         question_stop,
         question_read_data,
         question_search_literature,
+        question_follow_citations,
         question_write_protocol,
         question_add_source,
         question_appraise_source,

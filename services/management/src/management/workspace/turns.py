@@ -43,6 +43,7 @@ from logos_agent import (
 )
 from logos_agent.events import FINISHED, PLAN_UPDATED, TOOL_STARTED, TURN_FINISHED, USAGE
 from logos_agent.events import VERSION as EVENTS_VERSION
+from logos_agent.framing import RULE as OUTSIDE_TEXT
 from logos_contract.language import DEFAULT_LANGUAGE, language_rule
 from sqlalchemy import select
 
@@ -85,7 +86,8 @@ INSTRUCTIONS = (
     "Each step of yours is slow: put the calls that do not depend on one another in one step, "
     "and give a tool that takes a list every item you have ready. Every word you write takes "
     "time: give `why` in one short line, a reason in at most two sentences, a plan step in one "
-    "line; cite evidence by its id or ref and never quote again what the record already holds."
+    "line; cite evidence by its id or ref and never quote again what the record already holds. "
+    + OUTSIDE_TEXT
 )
 SEAL = "seal.decided"
 
