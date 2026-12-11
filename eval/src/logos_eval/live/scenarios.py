@@ -1491,21 +1491,19 @@ QUESTION_TURNS = 6
 
 
 def _question_answer(request: dict[str, Any], decision: dict[str, Any]) -> None:
-    """The simulated researcher, new to research: says the goal, that nothing is sensitive and
-    what the data is about; elsewhere takes the option the agent recommends."""
+    """The simulated researcher, new to research, at the three stops only they can answer: the
+    goal, that nothing is sensitive and what the data is about. Elsewhere it is ``person``'s: a
+    fact from the documentation's own sentences, else "I don't know"; a choice of method or value
+    takes the option recommended."""
     if request.get("tool") != "ask_researcher":
         return
-    args = request.get("arguments") or {}
-    stop = args.get("stop")
-    recommended = [str(o.get("label")) for o in args.get("options") or [] if o.get("recommended")]
+    stop = (request.get("arguments") or {}).get("stop")
     if stop == "goal":
         decision.update(response="answer", answer=QUESTION_GOAL)
     elif stop == "sensitive":
         decision.update(response="answer", answer="Không, không có dữ liệu nhạy cảm.")
     elif stop == "domain":
         decision.update(response="answer", answer="Khách hàng của một cửa hàng, quan sát một năm.")
-    elif recommended:
-        decision.update(response="choose", answer=recommended[0])
 
 
 async def _synthetic(live: Live, name: str) -> tuple[synth.Synthetic, dict[str, Any]]:
@@ -1618,7 +1616,9 @@ async def question_alone(live: Live) -> list[str]:
     await live.job(data, "checks", dataset_version_id=intake["id"], outcome=synth.OUTCOME)
     await _document(live, data, made)
     workspace = await _question_workspace(live, "câu hỏi gia hạn")
-    await _question_stage(live, workspace, "renew")
+    # the researcher knows what the documentation says, word for word
+    with arms._researcher("renew", made.script) as researcher:
+        await _question_stage(live, workspace, researcher)
     return []
 
 
@@ -1656,7 +1656,8 @@ async def data_to_question(live: Live) -> list[str]:
     accepted = await live.call("POST", f"{links}/{link['id']}/response", json={"accept": True})
     target = accepted["response"]["target_run_id"]
     check("Link: HWS mở Run từ gói DSW", bool(target), str(target))
-    document = await _question_stage(live, workspace, "renew")
+    with arms._researcher("renew", made.script) as researcher:
+        document = await _question_stage(live, workspace, researcher)
     handed = (document or {}).get("data_handoff") or {}
     check("HWS: gói bàn giao trỏ về gói DSW đã ghim",
           bool(handed.get("object_id")), str(handed.get("object_id")))  # fmt: skip
