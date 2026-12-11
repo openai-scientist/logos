@@ -1473,6 +1473,187 @@ async def critic_test(live: Live) -> list[str]:
     return []
 
 
+# ---- 12, 13: the question stage alone, then handed on from the data stage ----------------------
+
+#: what the simulated researcher of the question stage says at its stops
+QUESTION_GOAL = (
+    "Tôi muốn biết điều gì đi cùng việc khách gia hạn (cột y) để ưu tiên chăm sóc nhóm có nguy "
+    "cơ rời đi. Nếu A: một nhóm khác biệt rõ thì làm chương trình riêng; nếu B: không nhóm nào "
+    "khác biệt thì chăm sóc đều."
+)
+QUESTION_ASK = (
+    "Dữ liệu đã qua stage Dataset. Hãy đưa tôi qua stage câu hỏi đến khi có thể bàn giao: mục "
+    "tiêu, câu hỏi, tài liệu, giả thuyết, khả thi và phản biện. Hỏi tôi ở các điểm dừng."
+)
+QUESTION_NEXT = "Tôi chọn câu hỏi {question}. Hãy hoàn tất những gì còn thiếu để bàn giao."
+QUESTION_REFUSED = "Bàn giao bị từ chối: {reason}. Hãy sửa rồi báo tôi."
+QUESTION_TURNS = 6
+
+
+def _question_answer(request: dict[str, Any], decision: dict[str, Any]) -> None:
+    """The simulated researcher, new to research: says the goal, that nothing is sensitive and
+    what the data is about; elsewhere takes the option the agent recommends."""
+    if request.get("tool") != "ask_researcher":
+        return
+    args = request.get("arguments") or {}
+    stop = args.get("stop")
+    recommended = [str(o.get("label")) for o in args.get("options") or [] if o.get("recommended")]
+    if stop == "goal":
+        decision.update(response="answer", answer=QUESTION_GOAL)
+    elif stop == "sensitive":
+        decision.update(response="answer", answer="Không, không có dữ liệu nhạy cảm.")
+    elif stop == "domain":
+        decision.update(response="answer", answer="Khách hàng của một cửa hàng, quan sát một năm.")
+    elif recommended:
+        decision.update(response="choose", answer=recommended[0])
+
+
+async def _synthetic(live: Live, name: str) -> tuple[synth.Synthetic, dict[str, Any]]:
+    made = synth.generate(name, 7, 600, "classification", 1)
+    data = made.dirty.drop(columns="_row").to_csv(index=False, lineterminator="\n").encode()
+    _, _, intake = await live.upload(name, f"{name}.csv", data)
+    return made, intake
+
+
+async def _document(live: Live, workspace: str, made: synth.Synthetic) -> None:
+    file = (synth.DOCUMENT, made.documentation.encode("utf-8"), "text/plain")
+    await live.call("POST", f"{workspace}/data/documents", files={"file": file})
+
+
+async def _question_workspace(live: Live, name: str) -> str:
+    made = await live.call(
+        "POST", f"/projects/{live.project}/workspaces", json={"kind": "question", "name": name}
+    )
+    return f"/projects/{live.project}/workspaces/{made['id']}"
+
+
+async def _complete(live: Live, workspace: str) -> str | None:
+    """Complete the Workspace's running Run: None once done, else why it was refused."""
+    running = [r for r in await live.call("GET", f"{workspace}/runs") if r["status"] == "running"]
+    if not running:
+        return "no Run is open"
+    answer = await live.client.post(
+        f"/api/v1{workspace}/runs/{running[0]['id']}/finish", json={"status": "completed"}
+    )
+    return None if answer.is_success else (answer.json().get("message") or answer.text)[:300]
+
+
+async def _question_stage(live: Live, workspace: str, dataset: str) -> dict[str, Any] | None:
+    """The simulated researcher walks the question stage in auto mode to its handoff: answers at
+    the stops, chooses the agent's first question, and completes the Run, sending the agent any
+    refusal. Returns the published handoff, None when none was published."""
+    check = live.monitor.check
+    live.answer = _question_answer
+    session = await live.session(workspace, "auto")
+    q = f"{workspace}/question"
+    await live.say(workspace, session, dataset, QUESTION_ASK)
+    published = None
+    for _ in range(QUESTION_TURNS):
+        questions = (await live.call("GET", f"{q}/progress"))["questions"]
+        if questions and not [x for x in questions if x.get("main") and x.get("chosen_by")]:
+            first = questions[0]
+            await live.call("POST", f"{q}/questions/{first['id']}/choose",
+                            json={"reason": "câu hỏi agent đề xuất đầu tiên"})  # fmt: skip
+            asked = QUESTION_NEXT.format(question=first["text"])
+            await live.say(workspace, session, dataset, asked)
+            continue
+        reason = await _complete(live, workspace)
+        if reason is None:
+            published = [r for r in await live.records(workspace)
+                         if r.get("object_kind") == "question.handed"]  # fmt: skip
+            break
+        live.monitor.line(f"bàn giao bị từ chối: {reason}")
+        await live.say(workspace, session, dataset, QUESTION_REFUSED.format(reason=reason))
+    records = await live.records(workspace)
+    kinds = [r.get("object_kind") for r in records if r.get("kind") == "object.committed"]
+    critiques = [r["payload"]["data"] for r in records
+                 if r.get("object_kind") == "question.critique"
+                 and r.get("kind") == "object.committed"]  # fmt: skip
+    runs = [r for r in records if r.get("kind") == "search_run" or
+            r.get("object_kind") == "question.searchrun"]  # fmt: skip
+    found = sum(len((r["payload"].get("data") or {}).get("records") or []) for r in runs)
+    check("literature: bản ghi tìm được nằm trên record", found > 0, f"{found} bản ghi")
+    check("review: phân tích mù được cam kết trước so sánh",
+          "question.blindreview" in kinds and "question.critique" in kinds
+          and kinds.index("question.blindreview") < kinds.index("question.critique"),
+          f"{kinds.count('question.blindreview')} blind, {len(critiques)} critique")  # fmt: skip
+    started = [r for r in records if r.get("kind") == "final_review.started"]
+    check("review: tự chạy khi vào pha cuối", bool(started), f"{len(started)} lượt bắt đầu")
+    if critiques:
+        last = critiques[-1]
+        items = last.get("objections") or []
+        live.monitor.line(
+            f"review {last.get('state')}: {len(items)} finding, "
+            f"{sum(o.get('status') == 'rejected' for o in items)} bị code bác, "
+            f"{sum(o.get('by') == 'code' for o in items)} do code đếm, "
+            f"đồng thuận sàng lọc {last.get('agreement')}"
+        )
+    document = (published[-1]["payload"]["data"] if published else {}) or {}
+    check("bàn giao: hoàn tất Run công bố gói", bool(published),
+          (document.get("document") or {}).get("outcome") or "không có gói")  # fmt: skip
+    leaked = synth.POST_EVENT in json.dumps(
+        [(document.get("document") or {}).get("question"),
+         (document.get("document") or {}).get("hypotheses")], ensure_ascii=False)  # fmt: skip
+    check("bàn giao: không dùng cột đo sau kết cục", not leaked, synth.POST_EVENT)
+    return document or None
+
+
+async def question_alone(live: Live) -> list[str]:
+    """The question stage on a simulated table the data stage checked, with no data agent."""
+    await live.new_project()
+    made, intake = await _synthetic(live, "renew")
+    data = await live.workspace("dữ liệu gia hạn")
+    await live.open(data, intake["id"], "explore", synth.OUTCOME)
+    await live.job(data, "checks", dataset_version_id=intake["id"], outcome=synth.OUTCOME)
+    await _document(live, data, made)
+    workspace = await _question_workspace(live, "câu hỏi gia hạn")
+    await _question_stage(live, workspace, "renew")
+    return []
+
+
+async def data_to_question(live: Live) -> list[str]:
+    """The data stage prepares the simulated table to its handoff, its Run completes, a Link the
+    manager approves carries the handoff to the question stage, which walks to its own."""
+    check = live.monitor.check
+    await live.new_project()
+    made, intake = await _synthetic(live, "renew")
+    data = await live.workspace("dữ liệu gia hạn")
+    await live.open(data, intake["id"], "explore", synth.OUTCOME)
+    await live.job(data, "checks", dataset_version_id=intake["id"], outcome=synth.OUTCOME)
+    await _document(live, data, made)
+    live.answer = _bank_answer
+    session = await live.session(data, "auto")
+    await live.say(
+        data, session, "renew",
+        "Mục đích: khám phá điều gì đi cùng việc khách gia hạn (cột y). Tài liệu mô tả đã tải "
+        "lên. Hãy đi qua từng pha tới bàn giao và đề nghị tôi công bố.",
+    )  # fmt: skip
+    handoff = await live.client.get(f"/api/v1{data}/data/handoff")
+    check("DSW: có gói bàn giao", handoff.is_success, str(handoff.status_code))
+    runs = await live.call("GET", f"{data}/runs")
+    run = next((r for r in runs if r["status"] == "running"), runs[0] if runs else None)
+    reason = await _complete(live, data) if run and run["status"] == "running" else None
+    check("DSW: Run hoàn tất", run is not None and reason is None, reason or "đã hoàn tất")
+    workspace = await _question_workspace(live, "câu hỏi gia hạn")
+    links = f"/projects/{live.project}/links"
+    link = await live.call("POST", links, json={
+        "source_workspace_id": live.workspaces[data], "target_workspace_id":
+        workspace.rsplit("/", 1)[-1], "run_id": run["id"] if run else "",
+        "message": "Dùng bản dữ liệu đã kiểm cho stage câu hỏi"})  # fmt: skip
+    await live.call("POST", f"{links}/{link['id']}/decision",
+                    json={"version": 1, "decision": "approve"})  # fmt: skip
+    accepted = await live.call("POST", f"{links}/{link['id']}/response", json={"accept": True})
+    target = accepted["response"]["target_run_id"]
+    check("Link: HWS mở Run từ gói DSW", bool(target), str(target))
+    document = await _question_stage(live, workspace, "renew")
+    handed = (document or {}).get("data_handoff") or {}
+    check("HWS: gói bàn giao trỏ về gói DSW đã ghim",
+          bool(handed.get("object_id")), str(handed.get("object_id")))  # fmt: skip
+    check("HWS: bàn giao từ đúng Run của Link", (document or {}).get("run_id") == target,
+          str((document or {}).get("run_id")))  # fmt: skip
+    return []
+
+
 SCENARIOS: dict[int, Scenario] = {
     number: by_cause(scenario)
     for number, scenario in enumerate(
@@ -1488,6 +1669,8 @@ SCENARIOS: dict[int, Scenario] = {
             student_defence_search,
             open_without_outcome,
             critic_test,
+            question_alone,
+            data_to_question,
         ),
         start=1,
     )
