@@ -1,0 +1,15 @@
+% Compiled once when the image is built, so tectonic holds the packages the design plan uses
+% (management/workspace/design/exports.py) and needs no network when a plan is exported.
+\documentclass[10pt,a4paper]{article}
+\usepackage{fontspec}
+\usepackage[margin=2.2cm]{geometry}
+\usepackage{booktabs,tabularx,array}
+\usepackage[table]{xcolor}
+\usepackage{enumitem}
+\usepackage{titlesec}
+\usepackage{fancyhdr}
+\usepackage[hidelinks]{hyperref}
+\begin{document}
+Kế hoạch phân tích $\times$ \textbullet{} \dots
+\begin{tabularx}{\linewidth}{@{}lX@{}}\toprule a & b \\\bottomrule\end{tabularx}
+\end{document}

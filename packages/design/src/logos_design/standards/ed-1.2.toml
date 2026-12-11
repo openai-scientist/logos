@@ -1,0 +1,837 @@
+# ED standard v1.2 (v1.1 in nine steps: the estimand, the variables, the data strategy, the analysis,
+# the decision rule, the diagnosis, robustness, the dry run, critique and lock; ed-methods.html):
+# the defaults the design core fills, kept as data so that a later version
+# changes this file and not the code. Texts are shown on the platform (English copy).
+# Level 1 rules (agreed by the field) live in code and are not here: they cannot be changed.
+# Values marked "provisional" wait for the project owner (ED spec, section 19).
+
+id = "ed-1.2"
+title = "ED standard v1.2"
+
+[defaults]
+folds = 5
+repeats = 5
+origins = 5
+cluster_resamples = 200
+bootstrap_resamples = 2000
+min_rows = 50          # provisional: below it a design is exploration only (EX-ED-11)
+tuning = "small_random_search"
+tuning_budget = 20     # settings tried per configuration
+z = 1.959963984540054  # 95% interval
+
+# --- bounded refinement (BR-ED-19): how often each step may retry -----------------------------
+
+[budgets]
+dry_run_fixes = 2           # the agent may fix a failing dry run twice, then the step stops
+critique_runs = 1           # the independent critique runs once per submitted version
+assistant_calls_per_step = 1  # one model call to prefill a step; "Ask why" is the researcher's
+
+# --- metrics by outcome kind -----------------------------------------------------------------
+
+[metrics.binary]
+offered = ["average_precision", "roc_auc", "brier", "log_loss"]
+secondary = ["roc_auc", "calibration_slope", "calibration_intercept", "brier"]
+
+[metrics.binary.locked]
+accuracy = "Depends on how common each class is: predicting the larger class for everyone can score high. Pick a ranking or probability metric."
+f1 = "Depends on a threshold chosen after the fact. Pick a metric that reads every threshold, or fix the threshold as part of the question."
+
+[metrics.continuous]
+offered = ["mae", "rmse", "r2"]
+secondary = ["rmse", "r2"]
+
+[metrics.forecast]
+offered = ["mae", "rmse"]
+secondary = ["rmse"]
+
+[metrics.compare_groups]
+binary = ["risk_difference"]
+continuous = ["mean_difference"]
+
+[metrics.compare_groups.locked]
+odds_ratio = "Not offered in v1: a smallest difference on a ratio scale is hard to state. Use the risk difference."
+
+[metrics.describe]
+binary = ["proportion"]
+continuous = ["mean"]
+
+[metrics.cluster]
+offered = ["stability"]
+secondary = ["silhouette"]
+
+[metrics.higher_is_better]
+average_precision = true
+roc_auc = true
+brier = false
+log_loss = false
+mae = false
+rmse = false
+r2 = true
+risk_difference = true
+mean_difference = true
+proportion = true
+mean = true
+stability = true
+
+[metrics.why]
+average_precision = "Scores how well the positive cases are ranked first; fits a rare positive class."
+roc_auc = "Reads both classes alike; can look good when positives are rare."
+brier = "Scores the predicted probabilities themselves; lower is better."
+log_loss = "Scores the probabilities and punishes confident mistakes hard; lower is better."
+mae = "The typical size of an error, in the outcome's own unit; lower is better."
+rmse = "Like the typical error but weighs large errors more; lower is better."
+r2 = "The share of the outcome's spread the model explains."
+risk_difference = "The difference in the share of cases between the two groups, in percentage points."
+mean_difference = "The difference in the average outcome between the two groups, in the outcome's unit."
+proportion = "The share of the population with the outcome."
+mean = "The average of the outcome in the population."
+stability = "How often each cluster comes back when the rows are resampled."
+
+# --- models ------------------------------------------------------------------------------------
+
+[models]
+baseline_binary = "logistic_regression"
+baseline_continuous = "linear_regression"
+menu = ["random_forest", "gradient_boosting"]
+reference = "gradient_boosting"
+forecast_baseline = "naive_last_value"
+forecast_menu = ["gradient_boosting_lags"]
+cluster = ["kmeans", "gaussian_mixture"]
+cluster_k = [2, 3, 4, 5, 6]
+
+[models.why]
+baseline = "The simplest model to compare against: without it no one knows whether the others add anything."
+menu = "Tree ensembles are strong on tabular data of medium size (Grinsztajn et al. 2022)."
+registered = "A method of the registered library, checked against R."
+
+# --- arms a method comparison may compare: one factor, two or more of its levels -------------
+
+[arms."imbalance:none"]
+factor = "imbalance"
+label = "No handling"
+[arms."imbalance:class_weight"]
+factor = "imbalance"
+label = "Class weight"
+needs = "binary"
+[arms."imbalance:smote"]
+factor = "imbalance"
+label = "SMOTE (inside folds)"
+needs = "binary"
+learns = true
+[arms."scaling:none"]
+factor = "scaling"
+label = "No scaling"
+[arms."scaling:standard"]
+factor = "scaling"
+label = "Standard scaling (inside folds)"
+learns = true
+[arms."tuning:defaults"]
+factor = "tuning"
+label = "Library defaults"
+[arms."tuning:search"]
+factor = "tuning"
+label = "Tuned (inner search)"
+learns = true
+[arms."model:logistic_regression"]
+factor = "model"
+label = "Logistic regression"
+needs = "binary"
+[arms."model:linear_regression"]
+factor = "model"
+label = "Linear regression"
+needs = "continuous"
+[arms."model:random_forest"]
+factor = "model"
+label = "Random forest"
+[arms."model:gradient_boosting"]
+factor = "model"
+label = "Gradient boosting"
+[arms."model:svm"]
+factor = "model"
+label = "Support vector machine"
+[arms."model:knn"]
+factor = "model"
+label = "k nearest neighbours"
+
+# --- validation schemes ------------------------------------------------------------------------
+
+[schemes.why]
+repeated_kfold = "Rows are independent: k-fold cross-validation, repeated, scores each model on rows it did not learn from."
+group_kfold = "One unit has several rows: every row of a unit stays on the same side of each split."
+rolling_origin = "The rows are in time order: models learn on the past and are scored on what comes next."
+rolling_origin_grouped = "The rows are in time order and a unit has several rows: split by time, keeping each unit whole."
+none_blind = "The question is about the data at hand, not about new rows: use all rows, with the main relation hidden until the plan is locked."
+none = "The question is about the data at hand, not about new rows: use all rows."
+sealed_part = "The confirmation runs once on the sealed rows, after the plan is locked."
+bootstrap_stability = "Resample the rows and count how often each cluster comes back."
+exploration_part = "Only the exploration rows are read; the sealed rows stay for a later confirmation."
+
+[schemes.locked]
+shuffled_kfold_time = "Uses the future to predict the past (temporal leakage, L3.1)."
+row_kfold_groups = "Rows of the same unit would sit on both sides of a split (L3.2)."
+prediction_schemes_inference = "This question does not need predictions on new rows."
+single_holdout_small = "Too few rows: one held-out part gives a very wide error band."
+
+# --- tests by scheme ---------------------------------------------------------------------------
+
+[tests]
+repeated_kfold = "corrected_resampled_t"
+group_kfold = "corrected_resampled_t"
+rolling_origin = "spread_over_origins"
+rolling_origin_grouped = "spread_over_origins"
+sealed_part = "paired_bootstrap_on_sealed"
+registered = "registered_method_ci"
+describe = "design_based_ci"
+cluster = "bootstrap_stability"
+explore = "fdr_screen"
+
+[tests.why]
+corrected_resampled_t = "Folds share training rows, so a plain t-test understates the variance; the corrected test (Nadeau and Bengio 2003) does not."
+spread_over_origins = "Few time origins: report the difference at each origin and its spread; the confirmation decides."
+paired_bootstrap_on_sealed = "One scoring of the sealed rows; the bootstrap of the paired difference gives its interval."
+registered_method_ci = "The interval of the estimate from the registered method."
+design_based_ci = "An interval that follows the sampling design and its weights (Lumley 2010)."
+bootstrap_stability = "Cluster-wise stability under resampling (Hennig 2007)."
+fdr_screen = "Many relations are looked at: the false discovery rate is controlled (Benjamini and Hochberg)."
+
+[multiplicity]
+confirmation = "holm"
+exploration = "benjamini_hochberg"
+# a hypothesis read with the others of its family (ed-1.2) says "family": the family part of the
+# plan names the rule (Holm, every one must hold, or separate questions with a reason)
+
+# --- sensitivity analyses by question type ------------------------------------------------------
+
+[sensitivity]
+describe = ["unweighted", "missing_handling_alternatives"]
+compare_groups = ["with_unclear_variables", "missing_handling_alternatives", "robust_standard_errors"]
+predict = ["no_tuning", "other_seeds"]
+compare_methods = ["bayesian_correlated_t", "other_seeds", "no_tuning"]
+cluster = ["other_scaling", "other_algorithm"]
+forecast = ["other_origins", "other_window"]
+explore = []
+ablation = ["other_seeds", "bayesian_correlated_t"]
+
+# At confirmation the development seeds are replaced by seeds never used before (BR-ED-20).
+confirmation_replaces = { other_seeds = "unseen_seeds_recheck" }
+
+[sensitivity.why]
+unseen_seeds_recheck = "The confirmation is run again with seeds never used during development; the conclusion must hold on them."
+unweighted = "The same estimate without weights."
+missing_handling_alternatives = "Other reasonable ways to treat missing values."
+with_unclear_variables = "The variables marked unclear added to the adjustment."
+robust_standard_errors = "Intervals that do not rely on equal spread."
+no_tuning = "The models with library defaults, without tuning."
+other_seeds = "Other random seeds for the splits and the models."
+bayesian_correlated_t = "The Bayesian correlated t-test (Benavoli et al. 2017) on the same folds."
+other_scaling = "Another way to put the variables on one scale."
+other_algorithm = "Another clustering algorithm."
+other_origins = "Another number of time origins."
+other_window = "Another length of the training window."
+
+# --- B5 and Execution: how the run function is built and checked (BR-ED-16 to BR-ED-20) ---------
+
+[execution]
+twin_seed = 20261209     # the dry run reads the development rows with the outcome shuffled (a twin)
+seed_base = 1000         # the development seed of repeat r is seed_base + r
+inner_folds = 3          # the inner search's folds: tuning stays inside the outer training fold
+budget_minutes = 60      # provisional: the Execution time a design is estimated against (EX-ED-13)
+timeout_seconds = 600    # the dry run's wall clock in the sandbox
+smote_neighbours = 5     # Chawla et al. 2002
+forecast_lags = 3        # past values of the outcome a forecast model reads
+clusterer_max_rows = 20000
+
+# The libraries' classes each model of the matrix is built with; the code check (BR-ED-17)
+# compares the built pipeline with these.
+[execution.classes]
+logistic_regression = "LogisticRegression"
+linear_regression = "LinearRegression"
+random_forest = "RandomForest"
+gradient_boosting = "HistGradientBoosting"
+gradient_boosting_lags = "HistGradientBoosting"
+naive_last_value = "LastValue"
+svm = "SVC|SVR"
+knn = "KNeighbors"
+kmeans = "KMeans"
+gaussian_mixture = "GaussianMixture"
+
+# The small random search (tuning_budget settings per configuration, inner folds).
+[search_spaces.logistic_regression]
+C = [0.01, 0.1, 1.0, 10.0, 100.0]
+[search_spaces.random_forest]
+n_estimators = [100, 300]
+min_samples_leaf = [1, 5, 20]
+max_features = ["sqrt", 0.5, 1.0]
+[search_spaces.gradient_boosting]
+learning_rate = [0.03, 0.1, 0.3]
+max_leaf_nodes = [15, 31, 63]
+min_samples_leaf = [10, 20, 50]
+[search_spaces.gradient_boosting_lags]
+learning_rate = [0.03, 0.1, 0.3]
+max_leaf_nodes = [15, 31, 63]
+[search_spaces.svm]
+C = [0.1, 1.0, 10.0]
+[search_spaces.knn]
+n_neighbors = [5, 15, 31]
+
+# --- the leakage checklist on the fitted pipeline (Kapoor & Narayanan 2023, L1.1 to L3.3) --------
+
+[leakage]
+"L1.1" = "A part of the rows is kept for scoring and never trained on."
+"L1.2" = "Every step that learns from data (imputing, encoding, scaling, resampling) is fitted on the training fold only."
+"L1.3" = "No variable is selected on the rows used for scoring."
+"L1.4" = "No row of the scoring fold is a copy of a training row."
+"L2" = "No variable is the outcome in disguise: forbidden columns, columns measured after the outcome and columns with an open timing question are left out."
+"L3.1" = "With data in time order, every training row comes before every scoring row."
+"L3.2" = "With several rows per unit, a unit is never on both sides of a split."
+"L3.3" = "The scoring rows come from the population the conclusion is about."
+
+# --- the nine steps (ed-methods.html, section 4): what each teaches, shown open on its screen, and
+# what "Ask why" answers with when no model is available (EX-ED-23). ``method`` names the source
+# the step follows; ``output`` what the step hands on. ------------------------------------------
+
+[steps.S1]
+title = "What is estimated, in whom"
+method = "ICH E9(R1) estimand; MIDA (Blair et al. 2019)"
+output = "The estimand: population, what is compared, outcome, measure, summary, events that change the outcome, claim"
+know = "Before any method, say exactly what number the study will report and about whom. A question like 'does X matter?' can mean several different numbers. The estimand fixes one: in which people, comparing what with what, on which outcome, summarised how, and what happens to people whose outcome cannot be read as planned."
+enter = ["Who the result speaks for, in one sentence", "Events after the start that change what the outcome means (for example a student still enrolled when the data were taken), and how each is handled", "Exploration or confirmation"]
+where = ["The hypothesis: exposure, outcome and population", "The data stage's dictionary and limitations", "The look record: whether the main relation was already seen"]
+unsure = "Keep the population code wrote from the data, and choose exploration."
+guess = "Would two readers of your question compute the same number?"
+
+[steps.S2]
+title = "Which columns, and why"
+method = "DAG review (Tennant et al. 2021); leakage taxonomy (Kapoor & Narayanan 2023)"
+output = "One row per column: how it is used (outcome, side, input, adjusted, excluded) and the reason"
+know = "A column is a fair input only if it is known when the prediction or the comparison is made. A column that is caused by the outcome, or measured after it, leaks the answer. For a comparison of groups, a column that causes both sides must be adjusted for; one that lies on the path you want to measure must not."
+enter = ["For each column the data stage could not place in time: was it there before?", "For a comparison: can the exposure change this column?"]
+where = ["The data stage's timing and forbidden columns", "The column dictionary", "Your knowledge of how the data were collected"]
+unsure = "Leave the column unclear: it stays out of the main analysis and is added in a robustness check."
+guess = "Which column would a reviewer suspect of leaking the outcome?"
+
+[steps.S3]
+title = "Which rows, and what was seen"
+method = "Target trial emulation (Hernán & Robins 2016); preregistration of secondary data (Van den Akker et al. 2021)"
+output = "The rows that answer, the part a confirmation runs on, the split, and what was looked at before"
+know = "A hypothesis found in some rows cannot be proved on the same rows. The plan says which rows answer the question, how they are split, and honestly what you already saw of the data. The platform lists the looks it recorded; you add what you knew from elsewhere (a paper, a report)."
+enter = ["What you knew of the data before this plan: papers, reports, tables you saw"]
+where = ["The look record of the data stage (listed here)", "The data's published description"]
+unsure = "Write what you remember; 'nothing else' is a valid answer when true."
+guess = "Did anything you saw make you expect the result?"
+
+[steps.S4]
+title = "How it will be analysed"
+method = "Statistical analysis plan items (Gamble et al. 2017); Nadeau & Bengio (2003); Demšar (2006)"
+output = "Every configuration that will run, the test, the correction for several comparisons, and what code does when an analysis cannot run"
+know = "Everything that will run is listed before anything runs, so nobody tries until it looks good. A comparison of methods always has a simple baseline. What happens when a model fails or a fold has one class is decided now, not after the result."
+enter = ["For a comparison of methods: the arms", "For an ablation: the components"]
+where = ["Your question", "The standard's menu"]
+unsure = "Keep the standard's list."
+guess = "How many runs will this list make?"
+
+[steps.S5]
+title = "When the answer is yes, no or unclear"
+method = "Smallest effect size of interest and equivalence tests (Lakens, Scheel & Isager 2018)"
+output = "The decision rule with the smallest difference that matters, where that number comes from, and your forecast"
+know = "'Statistically significant' is not 'big enough to matter'. The smallest difference that matters is the line between the two, in real units, and it needs a source: a published effect, what a user would act on, or what the fixed data can detect. There are four conclusions: a difference that matters, no difference that matters, not enough data, or a difference too small to matter."
+enter = ["The smallest difference that matters, or 'I don't know'", "Where it comes from", "Your own probability that the rule will say 'supported'"]
+where = ["The hypothesis's prior effect range", "Who uses the result: what difference changes their decision", "Your supervisor"]
+unsure = "Answer 'I don't know': the result is reported as an interval only."
+guess = "Would a difference half this size change anyone's decision?"
+
+[steps.S6]
+title = "Can the design detect it"
+method = "Design diagnosis (Blair et al. 2019, diagnosands); precision planning (Lakens 2022)"
+output = "The smallest effect the design detects, the power at the smallest difference that matters, and a power curve"
+know = "Before running, check whether the design can answer at all. With fixed data, compute what effect it could detect. If the smallest difference that matters is below that, a 'no difference' result would mean nothing: change the design or call it exploration."
+enter = ["Usually nothing: read the diagnosis", "If power is low: move to exploration, compare fewer arms, or ask for more data"]
+where = ["The group sizes and spread (computed without reading the relation)", "The dry run on a twin of the data (for comparisons of models)"]
+unsure = "Keep the design and state the low power as a limit."
+guess = "Will the design have 80% power at your smallest difference?"
+
+[steps.S7]
+title = "Would another reasonable choice change it"
+method = "Multiverse and specification curve (Simonsohn et al. 2020); rival hypotheses"
+output = "The other reasonable analyses run beside the main one, and the rival explanations with what tells them apart"
+know = "Many choices in a plan are reasonable in more than one way. Running the main analysis next to a few others shows whether the conclusion depends on one choice. A rival explanation that this table cannot tell apart is written as a limit, not ignored."
+enter = ["Leave a check out only with a reason"]
+where = ["The data stage's limitations", "The hypothesis's rivals"]
+unsure = "Keep every check."
+guess = "Which choice would most likely flip the conclusion?"
+
+[steps.S8]
+title = "Dry run"
+method = "REFORMS modules 5–6 (Kapoor et al. 2024); leakage checklist"
+output = "Whether the code builds, fits and predicts every configuration, the leakage checklist, and the time it will take"
+know = "A small run on the development rows with the outcome shuffled catches errors and estimates the time; it shows no result. The run function only builds the models; the platform fits them on the training rows and scores them with its own code."
+enter = ["Accept the estimated time, or compare fewer arms"]
+where = ["The estimate the platform shows", "The leakage checklist on the fitted pipeline"]
+unsure = "Run it: it never touches the sealed rows and shows no result."
+guess = "Which configuration will take the longest?"
+
+[steps.S9]
+title = "Critique and lock"
+method = "REFORMS; statistical analysis plan; preregistration"
+output = "The critique with each answer, the locked plan with its hash, and the handoff to execution"
+know = "Someone checking for errors before the run costs far less than after it. Locking is a commitment: after the lock, every change is recorded as a change of plan."
+enter = ["For each critique item: fix it at its step, or accept it as a limit with a reason", "Your statement: 'I will conclude ___ if ___; I will say it is inconclusive if ___'"]
+where = ["Your decisions and the rule (step 5)"]
+unsure = "Accept an item as a limit only with a reason you could defend to your committee."
+guess = "Which item would your committee ask about first?"
+
+# --- step 4: what code does when an analysis cannot run as planned, fixed before any result -----
+
+[if_then.fit_fails]
+signal = "A configuration fails to fit or predict in a fold"
+action = "The configuration stops at its first failure and is reported as failed, with the error and the folds it ran; it is never left out of the report."
+
+[if_then.one_class]
+signal = "A fold would hold one class of a binary outcome"
+action = "Binary outcomes are split stratified, so each fold keeps both classes; a fold that still cannot be fitted fails like any other fit (the rule above)."
+
+[if_then.metric_undefined]
+signal = "The primary metric cannot be computed on a fold"
+action = "The scorer records the metric of that fold as missing with the reason; the summary uses the folds that have it and says how many are missing."
+
+[if_then.over_budget]
+signal = "The run goes over its time budget"
+action = "The run stops and reports what finished; no configuration is cut to fit the budget without a recorded change of plan."
+
+[if_then.outcome_missing]
+signal = "A row has no outcome (on rows not counted before the plan, or any row when some are missing)"
+action = "The row is left out of fitting and of scoring (in every fold when the plan has folds), which assumes outcomes are missing for reasons unrelated to them within each group; the report gives how many rows were left out in each group, and when more than 5% are, the result is reported with that assumption stated as a limit."
+
+[if_then.skewed_outcome]
+signal = "The outcome is strongly skewed (skewness beyond 2 on the exploration rows)"
+action = "The interval of the difference comes from a bootstrap of the rows; the estimand stays the same difference."
+
+[if_then.unequal_spread]
+signal = "The spread of the outcome differs between the groups"
+action = "Intervals that do not rely on equal spread are reported (already among the other analyses); the conclusion is read on them if they disagree."
+
+[if_then.fold_differences_skewed]
+signal = "The differences between configurations across folds are far from normal"
+action = "The Bayesian correlated t-test on the same folds (an other analysis) is read beside the corrected t-test; a disagreement is reported."
+
+[if_then.group_empty]
+signal = "A side of the comparison has fewer than 2 rows after the filters"
+action = "No estimate is reported; the result is 'not enough data' and the plan is not changed after the fact."
+
+# --- step 6: design diagnosis ------------------------------------------------------------------
+
+[diagnosis]
+twin_inflation = 1.5
+alpha = 0.05
+power_target = 0.8
+margins = [0.5, 0.75, 1.0, 1.5, 2.0]   # the margins of the curve, as multiples of the smallest difference
+
+# --- step 1: what each claim kind may say ------------------------------------------------------
+
+[claims]
+descriptive = "How common or how large something is in this population, nothing about why."
+associational = "Whether two groups differ, adjusted for the confounders named; not that one causes the other."
+predictive = "How well a model ranks or predicts this outcome on rows it did not learn from; nothing about causes."
+exploratory = "A pattern worth testing later on other rows; no conclusion."
+
+[sesoi_bases]
+literature = "From a published effect or a range the hypothesis stage found"
+practical = "What a user of the result would act on"
+resource = "What the fixed data can detect (resource-based, with the diagnosis of step 6)"
+convention = "A convention of the field, named"
+
+# --- step 5: how each result will be read, fixed before any result (inference criteria) ---------
+# The conditions follow the rule of the plan (rules.py); "better" is the side the rule names.
+
+[readings.when]
+better_meaningful = "The whole 95% interval of the difference lies beyond +{sesoi} on the better side"
+better_size_unclear = "The whole interval is on the better side of zero"
+better_size_unclear_margin = "The interval excludes zero on the better side, reaches inside +{sesoi} and is not wholly within \u00b1{sesoi}"
+equivalent = "The whole interval lies within ±{sesoi}"
+worse = "The whole interval is on the worse side of zero"
+worse_margin = "The whole interval is on the worse side of zero and not wholly within ±{sesoi}"
+inconclusive = "The interval crosses zero"
+inconclusive_margin = "Any other interval: it crosses zero and reaches beyond ±{sesoi}"
+precise_enough = "The half-width of the 95% interval is at most {target}"
+not_precise_enough = "The half-width of the 95% interval is above {target}"
+stable = "The resampling stability of a cluster is at least {target}"
+not_stable = "The resampling stability of a cluster is below {target}"
+screen_only = "A relation passes the false discovery rate"
+
+[readings.say]
+better_meaningful = "{compared} is better than {reference} by more than the smallest difference that matters."
+better_size_unclear = "{compared} is better than {reference}; whether the difference matters is not shown."
+equivalent = "{compared} and {reference} are practically equivalent: any difference is smaller than the smallest that matters."
+worse = "{compared} is worse than {reference}."
+inconclusive = "The data cannot tell {compared} from {reference}: a valid result, reported as such."
+precise_enough = "The estimate is as precise as asked."
+not_precise_enough = "The estimate is less precise than asked; it is reported with its interval."
+stable = "The clusters are stable on these data; they stay an exploration until repeated elsewhere."
+not_stable = "The clusters are not stable; they are not described as groups."
+screen_only = "The relation is a hypothesis for a later confirmation; nothing is supported here."
+
+[readings.extra]
+exploration = "These rows were looked at or will be: any result is a lead to test on rows nobody looked at, never support."
+low_power = "Power at the smallest difference is {power}: an inconclusive result is read as 'not detected with these data', never as 'no difference'."
+power_pending = "Power is known after the dry run: until then an inconclusive result may not be read as 'no difference'."
+fragile = "If the main result holds but one of the {n} other analyses reaches another conclusion, the result is reported as fragile, with both."
+rivals_open = "The claim names the {n} {rivals} this table cannot tell apart; it does not rule them out."
+falsified = "The hypothesis stage named the result that would refute it: {falsification}"
+missing_limit = "{limit}"
+balance_severe = "The groups differ strongly on what is adjusted for: the adjusted difference leans on the model's form where they barely overlap."
+population = "The result describes the population as its rows came into the data: carrying it to other people, or acting on it for them, assumes they would come in the same way (STROBE: generalisability)."
+e_value = "Apart from the reading above, and only as a hypothetical causal sensitivity analysis: the E-value of the estimate and of the interval bound nearer the null, from the two observed group risks, says how strong an unmeasured confounder would have to be to explain the difference away if it were read as an effect."
+sample_short = "The models fit more parameters than the rows support ({n} rows for {required} needed): a difference between configurations may be overfitting."
+subgroups = "Subgroup results are secondary: they never change the main conclusion, and a subgroup not declared here is only exploratory."
+family_holm = "With {k} primary hypotheses the family shares {base}: each condition above is judged by its Holm-adjusted test against {base}, not by the 95% interval alone, so the strongest claim is held to {alpha} and the chance of any false claim stays at {base}."
+family_all = "The study's main claim needs every one of the {k} primary hypotheses to fit its prediction (an intersection-union test: each at {base})."
+family_separate = "Each of the {k} primary hypotheses answers its own question at {base}; no claim is made from the family as a whole."
+
+# --- missing data (Sterne et al. 2009; Gamble et al. 2017) ------------------------------------------
+
+[missing]
+complete_case_max = 0.05
+
+[missing.primary]
+pending = "The share missing in each column is counted on the data host before the plan is complete."
+none = "No value is missing in the columns the plan reads, on the rows counted before the plan (the outcome on the exploration rows only); rows counted later are covered by the if-then rule for a missing outcome."
+complete_case = "The registered method reads the rows with every value present (complete cases). Below {cap} missing this loses little; above it, the result holds only if values are missing at random."
+impute_in_fold = "Missing values are filled inside each training fold (median for numbers, most frequent level for categories) and the same fill is applied to its test fold, so nothing of a test fold is learned."
+sens_complete_case = "The models are run again on the rows with every value present."
+sens_imputation = "The analysis is run again with the missing values filled (other ways of handling missing values)."
+sens_tipping = "A tipping-point analysis: the filled values are shifted step by step until the conclusion changes, and the shift is reported."
+limit_mar = "Values missing for a reason linked to the data would bias the complete-case result; the analysis with filled values is reported beside it."
+limit_small = "The result speaks for the rows with every value present (at most {share} of rows lose one), and holds for all the rows only if those values are missing for reasons unrelated to the outcome within each group; with so small a share, a different reason could move the result only a little."
+limit_mnar = "Values are missing for a reason linked to the missing value itself: no analysis removes that bias; the tipping point says how large it would have to be."
+
+# --- balance of the two groups (Austin 2009) --------------------------------------------------------
+
+[balance]
+some = 0.1
+severe = 0.25
+
+[balance.text]
+pending = "The balance of each adjusted column is read on the data host before the plan is complete."
+balanced = "The groups are alike on every adjusted column (every standardized difference within {some})."
+some = "Some adjusted columns differ between the groups (beyond {some}): the adjustment carries more of the comparison."
+severe = "At least one adjusted column differs strongly (beyond {severe}): the groups may barely overlap on it; the adjusted result leans on the model's form there."
+
+# --- unmeasured confounding (VanderWeele & Ding 2017) -----------------------------------------------
+
+[e_value.text]
+scale_binary = "Risk ratio at the overall share of the outcome"
+scale_continuous = "Risk ratio from the standardized difference (about exp(0.91 d), VanderWeele 2017)"
+report = "The report gives the E-value from the two observed group risks: of the estimate and of the interval bound nearer the null."
+at_sesoi = "The plan claims an association only. If a reader took a difference the size of the smallest that matters as an effect of the grouping, its E-value would be about {e}: an unmeasured confounder linked to both the grouping and the outcome by a risk ratio of at least {e} each could explain it away fully, and one weaker on both could not on its own (VanderWeele & Ding 2017). The figure is approximate: the difference is read on the risk-ratio scale with the reference group's risk taken as the overall share, since the group risks are not read before the plan is locked; it bounds that causal reading and does not show there is no confounding."
+no_sesoi = "With no smallest difference that matters, the E-value is read only on the result."
+
+# --- the rows a prediction model needs (Riley et al. 2019, 2020) ------------------------------------
+
+[sample_size]
+shrinkage = 0.9
+optimism = 0.05
+intercept_margin = 0.05
+r2_share_of_max = 0.15
+continuous_r2 = 0.15
+
+[sample_size.text]
+basis_binary = "No earlier model is known: the anticipated R2 is {share} of the largest the outcome allows ({max}), Riley's conservative default."
+basis_continuous = "No earlier model is known: an R2 of {r2} is assumed, a conservative value."
+shrinkage = "Global shrinkage of at least {s}"
+optimism = "Optimism in the apparent R2 at most {d}"
+intercept = "Overall risk within ±{m}"
+residual = "Residual spread within 10%"
+enough = "{n} rows meet the {required} the {p} parameters need."
+short = "{n} rows are fewer than the {required} the {p} parameters need: the models will overfit; fit fewer parameters (fewer columns or levels) or read the result as exploratory."
+
+# --- subgroups (Wang et al. 2007; Schandelmaier et al. 2020) ----------------------------------------
+
+[subgroups]
+multiplicity = "holm"
+
+[subgroups.text]
+none = "No subgroup analysis is planned; a subgroup looked at after the result is only exploratory."
+some = "{k} subgroup(s) declared before any result; each is a secondary analysis, Holm across them, never the main conclusion."
+test_groups = "The interaction of the comparison with the subgroup, in the registered method"
+test_predictive = "The primary metric in each level of the subgroup, with its interval"
+ok_declared = "Declared before any result"
+ok_reason = "A reason is given"
+ok_direction = "A direction is predicted"
+
+# --- how each estimand is computed from the rows ----------------------------------------------------
+
+[estimators.standardized_risk]
+name = "Marginal standardization (g-computation)"
+model = "A logistic regression of {outcome} on the group{covariates}"
+contrast = "The risk of each row is predicted as if in {a} and as if in {b}, and averaged over the analysed rows; the estimate is the first average minus the second (with no covariate, the crude difference of the two shares)"
+interval = "95% interval by the delta method on the model's covariance (clustered by unit when rows repeat)"
+source = "Hernán & Robins 2020, ch. 13"
+executed_as = "The registry's logistic regression, read as its average marginal effect (metric standardized_risk_difference), checked on the twin in the dry run"
+
+[estimators.ancova]
+name = "Covariate-adjusted difference in means (ANCOVA)"
+model = "A linear regression of {outcome} on the group{covariates}"
+contrast = "With a linear model the standardized difference is the coefficient of the group: {a} minus {b}"
+interval = "95% interval from heteroscedasticity-robust (HC3) standard errors"
+source = "Hernán & Robins 2020, ch. 13; Long & Ervin 2000"
+executed_as = "The registry's linear regression with HC3 standard errors, checked on the twin in the dry run"
+
+[estimators.two_proportions]
+name = "Difference of two proportions"
+model = "No model: the share of {outcome} in each group"
+contrast = "The share under {a} minus under {b}"
+interval = "95% Newcombe hybrid score interval"
+source = "Newcombe 1998"
+executed_as = "The registry's difference of two proportions (Newcombe), checked on the twin in the dry run"
+
+[estimators.two_means]
+name = "Difference of two means"
+model = "No model: the mean of {outcome} in each group"
+contrast = "The mean under {a} minus under {b}"
+interval = "95% Welch interval (unequal spreads)"
+source = "Welch 1947"
+executed_as = "The registry's Welch difference of means, checked on the twin in the dry run"
+
+[estimators.crude_risk]
+name = "Difference of two proportions (crude)"
+model = "No adjustment: a logistic regression of {outcome} on the 0/1 group alone, which is saturated, so it reproduces the two shares exactly"
+contrast = "The share under {a} minus under {b}, read as the model's average marginal effect"
+interval = "95% Wald interval by the delta method on the model's covariance (clustered by unit when rows repeat)"
+source = "Agresti 2013; Hernán & Robins 2020, ch. 13"
+executed_as = "The registry's logistic regression on the derived 0/1 group, read as its average marginal effect (metric standardized_risk_difference), checked on the twin in the dry run"
+
+[estimators.crude_mean]
+name = "Difference of two means (crude)"
+model = "No adjustment: a linear regression of {outcome} on the 0/1 group alone"
+contrast = "The coefficient of the group is the mean under {a} minus under {b}"
+interval = "95% interval from heteroscedasticity-robust (HC3) standard errors, which allow unequal spreads as Welch's interval does"
+source = "Long & Ervin 2000"
+executed_as = "The registry's linear regression on the derived 0/1 group with HC3 standard errors, checked on the twin in the dry run"
+
+[estimators.cross_validated]
+name = "Cross-validated comparison of configurations"
+model = "Each configuration fitted on the training folds only, every step that learns inside the fold"
+contrast = "The primary metric on each test fold; the mean difference of each configuration to the baseline"
+interval = "95% interval from the corrected resampled t-test, which allows for overlapping training sets"
+source = "Nadeau & Bengio 2003"
+executed_as = "The run function in the sandbox and the platform's scorer, checked in the dry run"
+
+# --- the tables of the report (STROBE; Gamble et al. 2017) ------------------------------------------
+
+[tables.characteristics_groups]
+title = "Characteristics of the two groups"
+note = "Mean (SD) or share of each adjusted column in each group, with the standardized difference."
+
+[tables.characteristics_all]
+title = "Characteristics of the rows analysed"
+note = "Mean (SD) or share of each column the models read, with its share missing."
+
+[tables.main_groups]
+title = "The main result"
+note = "The difference with its 95% interval and the conclusion of the rule."
+
+[tables.main_models]
+title = "The main result"
+note = "The primary metric of each configuration and the difference to the baseline, with corrected intervals."
+
+[tables.robustness]
+title = "The other analyses"
+note = "Each analysis on one row, with its estimate, interval and conclusion."
+
+[tables.subgroups]
+title = "Subgroups"
+note = "The estimate in each level and the interaction test, corrected for the number of subgroups."
+
+# --- the hypotheses of one input document, read as one family -------------------------------------
+
+[family]
+default = "holm"
+holm_exploration = "At exploration no level is shared out: each primary hypothesis is a lead judged at the full level, with no adjustment, since no claim is made from it (Bender & Lange 2001), and Holm applies when the family is confirmed on rows nobody looked at."
+
+[family.rule]
+holm = "Read with the other {others}: the family shares {base:g} by Holm's method. Execution compares each test behind this rule (beyond zero, beyond the margin, within it) by its Holm-adjusted p-value with {base:g}, so the strongest claim in the family is held to {alpha:g}; the power above is planned at that first step. The 95% interval is shown; the conclusion follows the adjusted tests."
+holm_exploration = "Read with the other {others}: at exploration no level is shared out, each test behind this rule is judged at {base:g}, and any result is a lead only."
+all = "Read with the other {others}: the study's claim needs every one to hold (intersection-union), so each test behind this rule is judged at the full {base:g}, with no adjustment."
+separate = "Read beside the other {others} as its own question, for the reason given in the family part: each test behind this rule is judged at the full {base:g}, with no adjustment."
+
+[family.combine]
+holm = "The primary hypotheses are read as one family and each one that holds is named: Holm across them keeps the chance of any false claim in the family at the level asked (a disjunction claim: Rubin 2021; EMA 2017 on multiplicity)."
+all = "The study's claim needs every primary hypothesis: an intersection-union test, each at the full level, no correction needed (Berger 1982)."
+separate = "Each hypothesis is a separate question with its own claim; no correction across them (Rubin 2021). Needs a reason."
+
+# --- step 5: the figures the report will show, fixed before any result ---------------------------
+
+[figures.flow]
+title = "From the data to the analysis"
+shows = "How many rows each filter, the sealed part and missing values leave, step by step"
+data = "row counts"
+answers = "Which rows the result speaks for"
+
+[figures.effect]
+title = "The main difference and its interval"
+shows = "The difference with its 95% interval, drawn against zero and the smallest difference that matters"
+data = "the main estimate"
+answers = "Which reading of the table above the result meets"
+
+[figures.folds]
+title = "The difference on each test fold"
+shows = "The difference on every test fold, paired, with the corrected interval of their mean"
+data = "the scores of every fold"
+answers = "Whether one fold or a few carry the result"
+
+[figures.configs]
+title = "Each configuration"
+shows = "The primary metric of each configuration with its interval, the baseline marked"
+data = "the scores of every configuration"
+answers = "How far apart the compared configurations are"
+
+[figures.robustness]
+title = "The other analyses"
+shows = "The main analysis and each other analysis on one row each, with its estimate and interval"
+data = "the estimates of the other analyses"
+answers = "Whether the conclusion holds when one reasonable choice changes"
+
+[figures.calibration]
+title = "Calibration"
+shows = "Predicted against observed risk, by tenths of the predicted risk"
+data = "the predictions on test folds"
+answers = "Whether the predicted risks can be read as risks"
+
+[figures.pr_curve]
+title = "Precision and recall"
+shows = "The precision-recall curves of the compared configurations, with the share of positives"
+data = "the predictions on test folds"
+answers = "Where on the curve one configuration beats the other"
+
+[figures.roc_curve]
+title = "ROC curves"
+shows = "The ROC curves of the compared configurations"
+data = "the predictions on test folds"
+answers = "Where on the curve one configuration beats the other"
+
+[figures.residuals]
+title = "Predicted against observed"
+shows = "Predicted against observed values on the test folds, with the line of perfect prediction"
+data = "the predictions on test folds"
+answers = "Where the model misses, and by how much"
+
+[figures.groups]
+title = "The outcome in each group"
+shows = "The distribution of the outcome in each group, with its mean or proportion and interval"
+data = "the outcome by group"
+answers = "What the difference looks like in the rows behind it"
+
+[figures.describe]
+title = "The measure"
+shows = "The distribution of the measure, with the estimate and its interval"
+data = "the measure"
+answers = "How large the quantity is, and how precisely it is known"
+
+[figures.clusters]
+title = "The clusters"
+shows = "The profile of each cluster and its stability over resamples"
+data = "the cluster assignments"
+answers = "What sets the clusters apart, and whether they hold"
+
+[figures.forecast]
+title = "Forecast against observed"
+shows = "Each forecast against what happened, by origin"
+data = "the forecasts of every origin"
+answers = "When the forecast misses"
+
+[figures.ablation]
+title = "What each component adds"
+shows = "The metric lost when each component is removed, with its interval"
+data = "the scores of every pipeline"
+answers = "Which component the result depends on"
+
+[figures.screen]
+title = "Relations ranked"
+shows = "Each relation by strength, with the line of the false discovery rate"
+data = "the screening statistics"
+answers = "Which relations are leads for a later confirmation"
+
+[figures.decision_curve]
+title = "Decision curve"
+shows = "The net benefit of acting on each configuration's predictions at each threshold, against acting on everyone or no one"
+data = "the predictions on test folds"
+answers = "Whether the predictions would help a decision, and at which thresholds"
+
+[figures.balance]
+title = "Balance of the two groups"
+shows = "The standardized difference of each adjusted column between the groups, against the 0.1 line"
+data = "the adjusted columns by group"
+answers = "Whether the groups are comparable on what the plan adjusts for"
+
+[figures.subgroups]
+title = "Subgroups"
+shows = "The estimate in each level of each declared subgroup, with its interval"
+data = "the estimates by subgroup"
+answers = "Whether the effect differs in a subgroup declared beforehand"
+
+[figure_sets]
+predict = ["flow", "effect", "folds", "configs", "robustness"]
+compare_methods = ["flow", "effect", "folds", "configs", "robustness"]
+ablation = ["flow", "ablation", "folds", "robustness"]
+forecast = ["flow", "effect", "forecast", "configs", "robustness"]
+compare_groups = ["flow", "balance", "effect", "groups", "robustness"]
+describe = ["flow", "describe", "robustness"]
+cluster = ["flow", "clusters", "robustness"]
+explore = ["flow", "screen"]
+binary = ["pr_curve", "calibration", "decision_curve"]
+binary_roc = ["roc_curve", "calibration", "decision_curve"]
+continuous = ["residuals"]
+
+# --- what a deviation may set (BR-ED-10): a reason does not make every value acceptable ---------
+# A value outside these is refused as level 1 (EX-ED-19), with the text that says why.
+
+[deviations.ranges]
+"validation.folds" = [3, 20]
+"validation.repeats" = [1, 20]
+"validation.origins" = [3, 20]
+"validation.resamples" = [50, 5000]
+
+[deviations.values]
+"validation.tuning" = ["small_random_search", "none"]
+"validation.screening" = ["none", "subset_first"]
+"analysis.multiplicity" = ["holm", "benjamini_hochberg", "bonferroni"]
+
+# the tests a scheme allows; a plain t-test on folds is never one of them
+[deviations.tests]
+repeated_kfold = ["corrected_resampled_t", "bayesian_correlated_t"]
+group_kfold = ["corrected_resampled_t", "bayesian_correlated_t"]
+rolling_origin = ["spread_over_origins"]
+rolling_origin_grouped = ["spread_over_origins"]
+sealed_part = ["paired_bootstrap_on_sealed", "registered_method_ci"]
+none = ["registered_method_ci", "design_based_ci"]
+none_blind = ["registered_method_ci", "design_based_ci"]
+bootstrap_stability = ["bootstrap_stability"]
+exploration_part = ["fdr_screen"]
+
+[deviations.why]
+range = "Outside the range the field accepts for this setting."
+value = "Not one of the values the standard accepts for this setting."
+test = "Folds share training rows: a plain t-test understates the variance (Nadeau and Bengio 2003; Bouckaert and Frank 2004). Only tests that account for it are allowed."
+multiplicity = "With more than one comparison at confirmation, a correction is required."
+screening = "Screening configurations on a subset chooses on the data: it is for exploration only, and every configuration screened out still counts."
+
+# --- v1.1: the ablation question (spec 6c): the full pipeline against the pipeline without each
+# component, on the same splits, with the reference model of the standard --------------------
+
+[ablation.components.scaling]
+label = "Scaling of the numbers"
+step = "standard"
+learns = true
+[ablation.components.class_weight]
+label = "Class weights"
+step = "class_weight"
+needs = "binary"
+[ablation.components.smote]
+label = "SMOTE resampling"
+step = "smote"
+needs = "binary"
+learns = true
+[ablation.components.tuning]
+label = "Tuning (inner search)"
+step = "search"
+learns = true

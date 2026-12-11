@@ -33,6 +33,7 @@ from management.db.session import get_db
 from management.workspace import exposure, links, objects, runs
 from management.workspace.data.lifecycle_routes import router as lifecycle_router
 from management.workspace.data.routes import router as data_router
+from management.workspace.design.routes import router as design_router
 from management.workspace.explore.routes import router as explore_router
 from management.workspace.kinds import Kind, kind_of
 from management.workspace.links_routes import router as links_router
@@ -65,6 +66,7 @@ router.include_router(phases_router)
 router.include_router(links_router)
 router.include_router(explore_router)
 router.include_router(question_router)
+router.include_router(design_router)
 
 KEEP_ALIVE_SECONDS = 15
 STREAM_PAGE = 500

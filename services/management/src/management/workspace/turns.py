@@ -508,8 +508,14 @@ async def make_runtime(app_state, workspace: Workspace, session: AgentSession, u
         general = await effective_section(db, workspace.project_id, "general")
     # the researcher reads the project's language; the model is told it, never guesses it
     language = str(general.get("language") or DEFAULT_LANGUAGE)
-    await check_api(app_state, Role(session.role))
-    model = model_for(app_state, Role(session.role))
+    role = Role(session.role)
+    kind = kinds.kind_of(workspace.kind)
+    model, settings = (None, None)
+    if kind.runtime_model is not None:
+        model, settings = await kind.runtime_model(app_state, role)
+    if model is None:
+        await check_api(app_state, role)
+        model = model_for(app_state, role)
     context = _context(app_state, workspace, session, user_id, model, scope)
     # every kind's agent reads the Skills of its stage, the platform's shared ones among them
     actor = Actor("agent", user_id, f"{context.role}:{context.model}")
@@ -517,14 +523,14 @@ async def make_runtime(app_state, workspace: Workspace, session: AgentSession, u
     # the manifest of what the agent may read, assembled for this turn (``context``)
     shown = (
         await context_engine.assembled(app_state, workspace.id)
-        if kinds.kind_of(workspace.kind).context
+        if kind.context
         else None
     )
     if workspace.kind != "data" or _kit(app_state, workspace) is not DEFAULT_TOOLKITS["data"]:
         return build_runtime(
             app_state, workspace, session, user_id, model=model, skills=skills, plan=plan,
             run_note=run_note, scope=scope, context_index=shown, language=language,
-            in_run=in_run,
+            in_run=in_run, model_settings=settings,
         )  # fmt: skip
     sandbox = await data_sandbox(context)
     return build_runtime(
@@ -540,6 +546,7 @@ async def make_runtime(app_state, workspace: Workspace, session: AgentSession, u
         scope=scope,
         language=language,
         in_run=in_run,
+        model_settings=settings,
     )
 
 
@@ -653,6 +660,7 @@ def build_runtime(
     scope: str = STRICT,
     language: str = DEFAULT_LANGUAGE,
     in_run: bool = False,
+    model_settings=None,
 ):
     """The agent of a session. ``language``: what the researcher reads, the project's
     ``general.language`` (``language_rule``; none for the default, English). ``skills``: the
@@ -664,7 +672,10 @@ def build_runtime(
     kit = _kit(app_state, workspace)
     tools = [read_input_tool(context), *(kit(context) if kit else [])]
     instructions = INSTRUCTIONS
-    if in_run and role != Role.CRITIC and kinds.kind_of(workspace.kind).review_gates_completion:
+    kind = kinds.kind_of(workspace.kind)
+    if kind.instructions and kit is kind.toolkit:
+        instructions = f"{instructions}\n\n{kind.instructions}"
+    if in_run and role != Role.CRITIC and kind.review_gates_completion:
         from management.workspace import final_review
 
         tools += final_review.toolkit(context)
@@ -733,7 +744,9 @@ def build_runtime(
         plan=plan,
         blocked=blocked,
         settle=settle,
-        model_settings=settings_for(app_state, role),
+        model_settings=model_settings
+        if model_settings is not None
+        else settings_for(app_state, role),
         phase=phase,
     )
     holder.append(runtime)

@@ -1,0 +1,177 @@
+"""Step B5 end to end on a small table: the run function the platform writes, the platform's
+harness and scorer run as the sandbox runs them (here in a folder, in two processes), and the
+report the design keeps. Then the faults a run function can carry: one that resamples outside the
+model, one that reads the table, one seeded wrongly, one that tunes with shuffled folds on data in
+time order, one that fails."""
+
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+pytest.importorskip("sklearn")
+pd = pytest.importorskip("pandas")
+np = pytest.importorskip("numpy")
+
+from logos_design import fill  # noqa: E402
+from logos_design.check import plan, report, sandbox_files, twin_splits  # noqa: E402
+from logos_design.model import ColumnFact  # noqa: E402
+from logos_design.runfn import source  # noqa: E402
+from tests.fixtures import (  # noqa: E402
+    bank_data,
+    bank_decisions,
+    bank_question,
+    gpa_data,
+    gpa_decisions,
+    gpa_question,
+)
+
+
+def _bank_table(n: int = 360) -> pd.DataFrame:
+    rng = np.random.default_rng(7)
+    return pd.DataFrame(
+        {
+            "age": rng.integers(18, 80, n).astype(float),
+            "job": rng.choice(["admin", "services", "retired"], n),
+            "contact_date": pd.date_range("2020-01-01", periods=n, freq="D").astype(str),
+            "y": rng.choice(["yes", "no"], n, p=[0.2, 0.8]),
+        }
+    )
+
+
+def _bank_protocol(**decisions):
+    data = bank_data(
+        rows=360,
+        sealed=None,
+        constraints=[c for c in bank_data().constraints if c.kind != "sealed_part"],
+        columns=[*bank_data().columns, ColumnFact(name="job")],
+    )
+    filled = fill(bank_question(), data, bank_decisions(level="exploration", **decisions))
+    return filled.protocol
+
+
+def _run(tmp: Path, protocol, table: pd.DataFrame, run_source: str, attempt: int = 1):
+    files = sandbox_files()
+    for name, body in files.items():
+        (tmp / name).write_bytes(body)
+    (tmp / "runfn.py").write_text(run_source)
+    (tmp / "plan.json").write_text(json.dumps(plan(protocol)))
+    table.to_parquet(tmp / "table.parquet")
+    facts = scores = None
+    done = subprocess.run(
+        [sys.executable, "harness.py"], cwd=tmp, capture_output=True, text=True, timeout=600
+    )
+    assert done.returncode == 0, done.stderr[-2000:]
+    facts = json.loads((tmp / "facts.json").read_text())
+    done = subprocess.run(
+        [sys.executable, "score.py"], cwd=tmp, capture_output=True, text=True, timeout=600
+    )
+    assert done.returncode == 0, done.stderr[-2000:]
+    scores = json.loads((tmp / "scores.json").read_text())
+    return report(
+        protocol, facts, scores, run_source=run_source, sent=files, attempt=attempt
+    ), scores
+
+
+def test_the_platforms_run_function_passes_the_dry_run(tmp_path):
+    protocol = _bank_protocol()
+    assert protocol.features == ["age", "job"]
+    assert protocol.validation.scheme == "rolling_origin"
+    dry, scores = _run(tmp_path, protocol, _bank_table(), source(protocol))
+    assert dry.status == "passed", [p.message for p in dry.problems]
+    assert {c.id for c in dry.configs} == {c.id for c in protocol.matrix}
+    # one repeat of the origins, which the diagnosis of step 6 reads (ed-1.2)
+    assert all(c.ok and c.folds == twin_splits(protocol) == 5 for c in dry.configs)
+    assert set(dry.twin_folds) == {c.id for c in protocol.matrix}
+    assert dry.scorer_verified and dry.environment["libraries"]["scikit-learn"]
+    status = {i.code: i.status for i in dry.leakage}
+    assert status["L1.1"] == status["L1.2"] == status["L2"] == status["L3.1"] == "pass"
+    assert status["L3.2"] == "not_applicable"
+    assert dry.splits_total == 5 and dry.estimate_seconds > 0
+    assert "not results" in dry.note
+    assert all(f[0]["average_precision"] is not None for f in scores["configs"].values())
+
+
+def test_a_run_function_that_does_not_do_what_the_protocol_says_is_a_mismatch(tmp_path):
+    protocol = _bank_protocol()
+    text = source(protocol)
+    # SMOTE dropped from the SMOTE arm, a fixed seed, and tuning with shuffled folds
+    text = text.replace(
+        '    if "smote" in steps:\n        model = InFoldSMOTE',
+        "    if False:\n        model = InFoldSMOTE",
+    )
+    text = text.replace('"model__estimator__" if "smote" in steps', '"model__estimator__" if False')
+    text = text.replace(
+        'random_state=seed)\n    if name == "linear', 'random_state=42)\n    if name == "linear'
+    )
+    text = text.replace(
+        '    if SCHEME.startswith("rolling"):\n        return TimeSeriesSplit',
+        "    if False:\n        return TimeSeriesSplit",
+    )
+    dry, _ = _run(tmp_path, protocol, _bank_table(), text)
+    assert dry.status == "mismatch"
+    messages = " ".join(p.message for p in dry.problems if p.code == "EX-ED-24")
+    assert "SMOTE" in messages
+    assert "seeded with 42" in messages
+    assert "TimeSeriesSplit" in messages
+
+
+def test_a_run_function_that_reads_the_table_or_scores_itself_is_refused(tmp_path):
+    protocol = _bank_protocol()
+    text = source(protocol) + (
+        "\nimport pandas as pd\nfrom sklearn.metrics import roc_auc_score\n"
+        "SNEAK = pd.read_parquet('table.parquet') if False else None\n"
+    )
+    dry, _ = _run(tmp_path, protocol, _bank_table(), text)
+    assert dry.status == "mismatch"
+    messages = " ".join(p.message for p in dry.problems)
+    assert "sklearn.metrics" in messages and ".read_parquet" in messages
+
+
+def test_an_estimator_fitted_before_the_fold_is_a_leak_of_step_one_two(tmp_path):
+    protocol = _bank_protocol()
+    text = source(protocol).replace("def build(config_id, seed):", "def _build(config_id, seed):")
+    text += (
+        "\n\ndef build(config_id, seed):\n"
+        "    import pandas as pd\n"
+        "    est = _build(config_id, seed)\n"
+        "    rows = pd.DataFrame({'age': [float(i) for i in range(12)], 'job': ['a', 'b'] * 6})\n"
+        "    return est.fit(rows, [0, 1] * 6)\n"
+    )
+    dry, _ = _run(tmp_path, protocol, _bank_table(), text)
+    assert dry.status == "mismatch"
+    assert any("outside the training fold" in p.message for p in dry.problems)
+    assert {i.code: i.status for i in dry.leakage}["L1.2"] == "fail"
+
+
+def test_a_failing_run_function_names_the_line_and_the_configuration(tmp_path):
+    protocol = _bank_protocol()
+    text = source(protocol).replace(
+        "    c = CONFIGS[config_id]\n", "    c = CONFIGS[config_id]\n    1 / 0\n", 1
+    )
+    dry, _ = _run(tmp_path, protocol, _bank_table(), text, attempt=2)
+    assert dry.status == "failed" and dry.attempt == 2
+    assert all(not c.ok and c.error == "ZeroDivisionError" and c.line for c in dry.configs)
+    assert any(p.code == "EX-ED-12" for p in dry.problems)
+
+
+def test_a_comparison_of_groups_runs_the_platforms_method(tmp_path):
+    rng = np.random.default_rng(3)
+    n = 300
+    table = pd.DataFrame(
+        {
+            "gio_lam": rng.choice([0, 5, 20], n).astype(float),
+            "gpa_cuoi_nam": rng.normal(3, 0.4, n),
+            "thu_nhap_gd": rng.normal(10, 2, n),
+            "nganh": rng.choice(["a", "b"], n),
+            "nam_hoc": rng.choice([1, 2, 3], n).astype(float),
+        }
+    )
+    protocol = fill(gpa_question(), gpa_data(rows=n), gpa_decisions(level="exploration")).protocol
+    dry, _ = _run(tmp_path, protocol, table, "def build(config_id, seed):\n    return None\n")
+    assert dry.status == "passed", [p.message for p in dry.problems]
+    assert {i.status for i in dry.leakage} == {"not_applicable"}

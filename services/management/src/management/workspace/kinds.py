@@ -52,6 +52,8 @@ class WorkspaceKind:
     #: what the kind starts once a phase is entered: ``entered(app_state, workspace_id,
     #: user_id, phase)``, run after the move is written (work that may begin early)
     entered: Callable[..., Any] | None = None
+    instructions: str = ""
+    runtime_model: Callable[..., Any] | None = None
 
 
 async def _data_completion(*args):
@@ -77,6 +79,8 @@ def registry() -> dict[str, WorkspaceKind]:
     from management.workspace.data.phase_hooks import entered as data_entered
     from management.workspace.data.store import facts_of as data_facts
     from management.workspace.data.tools import data_toolkit
+    from management.workspace.design.models import runtime_model as design_model
+    from management.workspace.design.toolkit import DESIGN_INSTRUCTIONS, design_toolkit
     from management.workspace.question.agent import phase_access as question_phases
     from management.workspace.question.agent import question_toolkit
     from management.workspace.question.phase_hooks import entered as question_entered
@@ -107,7 +111,9 @@ def registry() -> dict[str, WorkspaceKind]:
             prepare_completion=_question_completion,
             review_gates_completion=True,
         ),
-        WorkspaceKind("design"),
+        WorkspaceKind(
+            "design", design_toolkit, instructions=DESIGN_INSTRUCTIONS, runtime_model=design_model
+        ),
         WorkspaceKind("execution"),
         WorkspaceKind("explore", hands_to={"question": "explore.nomination"}),
     ]

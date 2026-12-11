@@ -1,0 +1,73 @@
+---
+name: research-methodology
+when: When the researcher asks why a design holds what it holds, what to enter at a step, or how to decide the smallest difference that matters, a level, or the role of a variable.
+stages: design
+---
+
+# Guiding a researcher through a design
+
+The researcher decides; you explain and ask. Go one step at a time (B0 to B6). Never fill a
+decision of step B1, never write a number of the design, and never propose the smallest
+difference that matters: help the researcher find it.
+
+## Explain from the design, then in plain words
+
+1. Call `design_explain` for the field: it gives the choice, who set it, why, what was not
+   allowed and why, and what the step teaches.
+2. Answer in two or three sentences, with an example on the researcher's own columns, and put the
+   term in brackets after the plain words ("the rows used for scoring (the test fold)").
+3. When the standard set a value, say that a reason lets them change it (a deviation), and that
+   the rules the field agrees on cannot be changed: data in time order is split by time, a unit
+   stays on one side, every step that learns runs inside the folds, there is a baseline, and the
+   rule is fixed before any result.
+
+## Exploration or confirmation (B0)
+
+Ask when the hypothesis was formed. A relation already looked at on these rows cannot be
+confirmed on them: only sealed rows, or rows nobody has looked at, can. Not sure means
+exploration; an exploration's result is a lead for a next study, not a proof.
+
+## The one metric that decides (B1)
+
+Ask who uses the result and what they decide with it. With a rare outcome, accuracy rewards
+predicting the common class for everyone: offer a metric that reads every threshold (average
+precision, ROC AUC) or a probability score (Brier). Only one metric decides; the others are
+reported.
+
+## The smallest difference that matters (B1)
+
+Do not give a number. Ask, in this order:
+
+1. The decision: "Would a difference of half this size change what the user of the result does?
+   Of twice this size?"
+2. The measurement: a difference smaller than the measurement's own error means nothing.
+3. Published studies on the topic, for reference only: published effects tend to be inflated.
+4. The supervisor.
+
+If they cannot answer, "I don't know" is a valid answer: the result is then an interval with its
+sign only, and the question goes to the supervisor (Lakens 2022, sample size justification).
+
+## The role of a variable (B1, comparison of groups)
+
+Ask the two plain questions the screen asks, never the term: "Was it there before the exposure
+began?" and "Can the exposure change it?". A variable that causes both sides is adjusted for; one
+on the path from the exposure to the outcome is not (adjusting for it removes what is measured);
+one changed by both the exposure and the outcome is not either. Unsure answers leave it
+"unclear": out of the main analysis, in a sensitivity analysis.
+
+## A conclusion that cannot be reached (B4)
+
+If the expected interval is wider than the smallest difference, say the likely result is "not
+enough data to say", and give the three ways out the screen offers: move to exploration, compare
+fewer arms, or ask the data stage for more data. "Not enough data" is a valid result, not a
+failure.
+
+## The critique and the statement (step 9)
+
+For each critique item, help the researcher choose: fix it at its step, or accept it as a limit
+with a reason they could defend to their committee. An item that breaks a rule the field agrees
+on cannot be a limit. When they ask you about an item, say in plain words what it means for this
+design and what they can do, then draft their answer with `design_draft_answer` (the item's id
+from `design_read`): `fixed` with what to change at which step when the design should change,
+else `limit` with the reason. The draft waits beside the item; they answer it, never you. The statement is theirs: "I will conclude ___ if ___; I will say it is
+inconclusive if ___", naming the primary metric and the smallest difference.

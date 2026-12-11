@@ -15,6 +15,7 @@ dependencies = [
     "jsonschema>=4.23,<5",
     # The agent core: a Workspace's agent turns and their integrity rules.
     "logos-agent",
+    "logos-analysis",
     "logos-connectors",
     "logos-contract",
     # The shared data core, and the Dataset Workspace's core on it: checks, seal, cleaning steps,
@@ -22,6 +23,8 @@ dependencies = [
     "logos-data",
     "logos-dataset",
     "logos-question",
+    # The experiment design core: the Protocol, the ED standard and its fill.
+    "logos-design",
     # The same split and table reading as the pipeline, so an exploration reads only its rows.
     "logos-tables",
     # Shipped as source in a research package: the second computation a reader runs outside LOGOS.
@@ -48,11 +51,13 @@ dependencies = [
 
 [tool.uv.sources]
 logos-agent = { workspace = true }
+logos-analysis = { workspace = true }
 logos-contract = { workspace = true }
 logos-connectors = { workspace = true }
 logos-data = { workspace = true }
 logos-dataset = { workspace = true }
 logos-question = { workspace = true }
+logos-design = { workspace = true }
 logos-tables = { workspace = true }
 logos-recompute = { workspace = true }
 
