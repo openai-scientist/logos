@@ -674,6 +674,27 @@ def _verification(cleaning: Cleaning, version: CleanVersion) -> Verification | N
     return found[-1] if found else None  # type: ignore[return-value]
 
 
+#: A code the recipe takes out as missing for a reason not known: what it stood for is a limit of
+#: its columns that the next stage reads.
+CODE_MEANING_UNKNOWN = "code_meaning_unknown"
+
+
+def unknown_codes(version: CleanVersion) -> list[dict[str, Any]]:
+    """The limitation each ``to_missing`` step of ``version``'s recipe carries when its reason is
+    ``unknown``: worked out from the step, so it holds exactly while the step does."""
+    return [
+        {
+            "id": f"{CODE_MEANING_UNKNOWN}-{entry['step']}",
+            "kind": CODE_MEANING_UNKNOWN,
+            "text": f"what {', '.join(map(str, entry['params'].get('values') or []))} stood for in "
+            f"{', '.join(entry['columns'])} is not known: taken out as missing",
+            "columns": list(entry["columns"]),
+        }
+        for entry in version.recipe
+        if entry["kind"] == "to_missing" and entry["params"].get("reason") == "unknown"
+    ]
+
+
 def _limits(cleaning: Cleaning, version: CleanVersion, checked: Verification) -> dict[str, Any]:
     """The limitations and label of ``checked`` for the views of ``version`` now: an unknown
     finding set aside then counts once a view holds its column, and the other way round."""
@@ -933,6 +954,15 @@ def readiness(cleaning: Cleaning, version: CleanVersion, purpose: str = PREDICT)
         }
         for x in cleaning.limitations()
         if x.columns and x.kind != UNITS_SPLIT
+    ] + [
+        {
+            "columns": x["columns"],
+            "views": [v.id for v in views(cleaning, version) if set(v.columns) & set(x["columns"])],
+            "level": "exploration",
+            "limitation": x["id"],
+            "why": x["text"],
+        }
+        for x in unknown_codes(version)
     ]
     return {"level": reached, "levels": levels, "scoped": scoped}
 
@@ -1099,7 +1129,8 @@ def handoff(cleaning: Cleaning, *, gated: bool = False, purpose: str = PREDICT) 
         "limitations": [
             {"id": x.id, "kind": x.kind, "text": x.text, "columns": list(x.columns)}
             for x in cleaning.limitations()
-        ],
+        ]
+        + unknown_codes(version),
         "decisions": decisions(cleaning),
         "verification": None
         if checked is None

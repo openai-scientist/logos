@@ -142,6 +142,35 @@ def test_a_step_that_learns_from_the_data_asks_to_be_fitted_in_the_fold(tmp_path
     assert "learn_in_fold" not in _kinds(handoff.handoff(cleaning))
 
 
+def test_a_code_taken_out_for_a_reason_not_known_is_handed_on_as_a_limitation(tmp_path):
+    record, version = checked_bank(tmp_path)
+    cleaning = Cleaning(record, version)
+    params = {"values": [999], "reason": "unknown"}
+    step = cleaning.propose(
+        "to_missing", ["pdays"], params, reason="the codebook and previous disagree", by="ana"
+    )
+    cleaning.approve(step.id, "ana")
+    document = handoff.handoff(cleaning)
+    assert handoff.schema_errors(document) == []
+    limited = [x for x in document["limitations"] if x["kind"] == handoff.CODE_MEANING_UNKNOWN]
+    assert [x["columns"] for x in limited] == [["pdays"]]
+    assert "999" in limited[0]["text"]
+    scoped = document["readiness"]["scoped"]
+    assert any(x["limitation"] == limited[0]["id"] for x in scoped)
+    # a reason that is known carries no such limitation
+    kept = [s for s in cleaning.step_dicts() if s["id"] != step.id]
+    cleaning = Cleaning(record, version, steps=kept)
+    known = cleaning.propose(
+        "to_missing", ["pdays"], {"values": [999], "reason": "not_applicable"},
+        reason="never contacted", by="ana",
+    )  # fmt: skip
+    cleaning.approve(known.id, "ana")
+    assert not [
+        x for x in handoff.handoff(cleaning)["limitations"]
+        if x["kind"] == handoff.CODE_MEANING_UNKNOWN
+    ]  # fmt: skip
+
+
 def test_readiness_rises_with_its_conditions_and_progress_names_nine_phases(tmp_path):
     record, version = checked_bank(tmp_path)
     cleaning = Cleaning(record, version)
