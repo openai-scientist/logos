@@ -309,6 +309,51 @@ async def create_dataset(
 
 
 @router.post(
+    "/package",
+    response_model=DatasetUploadResponse,
+    status_code=201,
+    summary="Create a dataset collection",
+    description=(
+        "Upload one ZIP or several files as an uncombined collection. A same-name dataset "
+        "follows the project's data.same_name policy. If the response is lost, check the "
+        "dataset list and versions before retrying; this operation has no idempotency key."
+    ),
+    responses=UPLOAD_ERRORS,
+)
+async def create_dataset_package(
+    project_id: UUID,
+    request: Request,
+    name: str = Form(),
+    files: list[UploadFile] = File(),
+    description: str | None = Form(default=None),
+    principal: Principal = Depends(require_active_csrf),
+    db: AsyncSession = Depends(get_db, scope="function"),
+    store: FileStore = Depends(get_file_store),
+) -> DatasetUploadResponse:
+    try:
+        name = _clean_name(name)
+    except ValueError as exc:
+        raise APIError(422, "VALIDATION_ERROR", str(exc)) from exc
+    await lock_project_scope(db, project_id)
+    project, _ = await require_project_access(db, principal, project_id, contribute=True, lock=True)
+    ensure_writable_project(project)
+    _, dataset_id = await upload_target(db, project_id, name)
+    dataset, version, outcome = await upload_package(
+        db,
+        store,
+        project_id,
+        dataset_id,
+        principal,
+        files,
+        request.app.state.settings.dataset_package_max_upload_bytes,
+        getattr(request.state, "request_id", None),
+        create_name=name,
+        create_description=description,
+    )
+    return await _upload_response(db, dataset, version, outcome, "Dataset collection uploaded")
+
+
+@router.post(
     "/from-connection",
     response_model=DatasetUploadResponse,
     status_code=201,

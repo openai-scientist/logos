@@ -1,5 +1,6 @@
 """Validation, single-pass inspection, and combine summaries for dataset packages."""
 
+import asyncio
 import csv
 import hashlib
 import io
@@ -37,10 +38,13 @@ from management.datasets.csv_inspection import (
 )
 from management.datasets.dataset_ingest import (
     StoredCsv,
+    _add_dataset,
     _add_version,
     _commit,
+    _copy_name,
     _discard,
     _locked_writable_project,
+    dataset_by_name,
     ensure_file_type_allowed,
 )
 from management.datasets.models import DatasetVersion, DatasetVersionResource
@@ -822,6 +826,9 @@ async def upload_package(
     uploads: list[UploadFile],
     limit: int,
     request_id,
+    *,
+    create_name: str | None = None,
+    create_description: str | None = None,
 ):
     if not uploads:
         raise APIError(422, "PACKAGE_NO_TABLE", "The package needs files")
@@ -934,22 +941,46 @@ async def upload_package(
             async def chunks(payload: bytes = item.content):
                 yield payload
 
-            await store.put(resource.storage_key, chunks())
             stored.append(resource.storage_key)
+            await store.put(resource.storage_key, chunks())
 
         async def descriptor_chunks():
             yield canonical
 
-        await store.put(key, descriptor_chunks())
         stored.append(key)
-        version = await _add_version(
-            db,
-            project_id=project_id,
-            user_id=principal.user.id,
-            dataset_id=dataset_id,
-            csv=csv_entry,
-            request_id=request_id,
-        )
+        await store.put(key, descriptor_chunks())
+        dataset = None
+        outcome = "created_version"
+        if create_name is not None:
+            existing = await dataset_by_name(db, project_id, create_name)
+            if existing is not None and settings["same_name"] == "version":
+                dataset = existing
+            else:
+                name = create_name
+                if existing is not None:
+                    name = await _copy_name(db, project_id, name)
+                    outcome = "created_copy"
+                else:
+                    outcome = "created_dataset"
+                dataset, version = await _add_dataset(
+                    db,
+                    project_id=project_id,
+                    user_id=principal.user.id,
+                    dataset_id=dataset_id,
+                    name=name,
+                    description=create_description,
+                    csv=csv_entry,
+                    request_id=request_id,
+                )
+        if dataset is None or outcome == "created_version":
+            version = await _add_version(
+                db,
+                project_id=project_id,
+                user_id=principal.user.id,
+                dataset_id=dataset_id,
+                csv=csv_entry,
+                request_id=request_id,
+            )
         version.layout = "package"
         version.row_count = 0
         version.column_names = []
@@ -961,6 +992,8 @@ async def upload_package(
         db.add_all(resources)
         await refresh_project_status(db, project)
         await _commit(db, store, csv_entry)
+        if create_name is not None:
+            return dataset, version, outcome
         return version, resources, suggestion, combine_summary
     except BaseException:
         # If commit's answer was lost, keep the resources whenever the record exists or its
@@ -973,6 +1006,10 @@ async def upload_package(
         except Exception:
             recorded = version_id
         if recorded is None:
-            for path in stored:
-                await _discard(store, path)
+
+            async def cleanup():
+                for path in stored:
+                    await _discard(store, path)
+
+            await asyncio.shield(cleanup())
         raise

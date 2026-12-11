@@ -658,3 +658,150 @@ async def test_collection_resource_checks_and_reconstruction(harness):
         result = await client.get(f"{url}/findings", headers=s.headers)
         assert result.status_code == 200, result.text
         await _job(harness, client, url, await client.post(f"{url}/eda", headers=s.headers))
+
+
+@pytest.mark.asyncio
+async def test_create_collection_atomic_for_files_zip_and_limits(harness):
+    async with harness.client() as client:
+        session = await login(harness, client, uid="owner", email="collection@example.com")
+        project = await create_project(client, session)
+        base = f"{PROJECTS}/{project['id']}/datasets"
+        headers = mutation_headers(session["csrf_token"])
+        harness.settings.dataset_max_upload_bytes = 1024
+        data = b"id,value\n" + b"1,largevalue\n" * 200
+        response = await client.post(
+            base + "/package",
+            headers=headers,
+            data={"name": "Collection"},
+            files=[("files", ("one.csv", data)), ("files", ("two.csv", b"id,x\n1,2\n"))],
+        )
+        assert response.status_code == 201, response.text
+        assert response.json()["meta"]["upload"]["outcome"] == "created_dataset"
+        dataset = response.json()["data"]
+        assert dataset["latest_version"]["layout"] == "package"
+        versions = (await client.get(base + f"/{dataset['id']}/versions?kind=all")).json()["data"]
+        assert len(versions) == 1 and versions[0]["layout"] == "package"
+        archive = io.BytesIO()
+        with zipfile.ZipFile(archive, "w") as zipped:
+            zipped.writestr("one.csv", "id,x\n1,2\n")
+            zipped.writestr("two.csv", "id,y\n1,3\n")
+        zipped_response = await client.post(
+            base + "/package",
+            headers=headers,
+            data={"name": "Zipped"},
+            files={"files": ("data.zip", archive.getvalue())},
+        )
+        assert zipped_response.status_code == 201, zipped_response.text
+        before = len((await client.get(base)).json()["data"])
+        invalid = await client.post(
+            base + "/package",
+            headers=headers,
+            data={"name": "Invalid"},
+            files={"files": ("bad.zip", b"not a zip")},
+        )
+        assert invalid.status_code == 422
+        assert len((await client.get(base)).json()["data"]) == before
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cancel", [False, True])
+async def test_create_collection_storage_failure_compensates(harness, cancel):
+    import asyncio
+
+    async with harness.client() as client:
+        session = await login(harness, client, uid="owner", email="rollback@example.com")
+        project = await create_project(client, session)
+        base = f"{PROJECTS}/{project['id']}/datasets"
+        headers = mutation_headers(session["csrf_token"])
+        real_store = harness.app.state.file_store
+        written = []
+
+        class FailingStore:
+            async def put(self, key, chunks):
+                result = await real_store.put(key, chunks)
+                written.append(key)
+                if len(written) == 2:
+                    if cancel:
+                        raise asyncio.CancelledError()
+                    raise OSError("synthetic storage failure")
+                return result
+
+            async def exists(self, key):
+                return await real_store.exists(key)
+
+            async def delete(self, key):
+                await real_store.delete(key)
+
+            def open(self, key):
+                return real_store.open(key)
+
+        harness.app.state.file_store = FailingStore()
+        try:
+            try:
+                response = await client.post(
+                    base + "/package",
+                    headers=headers,
+                    data={"name": "Broken"},
+                    files=[
+                        ("files", ("one.csv", b"id,x\n1,2\n")),
+                        ("files", ("two.csv", b"id,y\n1,3\n")),
+                    ],
+                )
+                assert response.status_code == 500
+            except asyncio.CancelledError:
+                assert cancel
+        finally:
+            harness.app.state.file_store = real_store
+        assert written and all([not await real_store.exists(key) for key in written])
+        assert (await client.get(base)).json()["data"] == []
+
+
+@pytest.mark.asyncio
+async def test_create_collection_honors_same_name_policy(harness):
+    async with harness.client() as client:
+        session = await login(harness, client, uid="owner", email="names@example.com")
+        project = await create_project(client, session)
+        base = f"{PROJECTS}/{project['id']}/datasets"
+        headers = mutation_headers(session["csrf_token"])
+
+        async def upload():
+            return await client.post(
+                base + "/package",
+                headers=headers,
+                data={"name": "Collection"},
+                files={"files": ("one.csv", b"id,x\n1,2\n")},
+            )
+
+        first = await upload()
+        assert first.status_code == 201, first.text
+        second = await upload()
+        assert second.status_code == 201, second.text
+        assert second.json()["meta"]["upload"]["outcome"] == "created_version"
+        assert second.json()["data"]["id"] == first.json()["data"]["id"]
+        settings = await client.patch(
+            f"{PROJECTS}/{project['id']}/settings/data",
+            headers=headers,
+            json={"version": 0, "values": {"same_name": "copy"}},
+        )
+        assert settings.status_code == 200, settings.text
+        third = await upload()
+        assert third.status_code == 201, third.text
+        assert third.json()["meta"]["upload"]["outcome"] == "created_copy"
+        assert third.json()["data"]["id"] != first.json()["data"]["id"]
+
+
+@pytest.mark.asyncio
+async def test_create_collection_requires_project_access(harness):
+    async with harness.client() as owner_client, harness.client() as other_client:
+        owner = await login(harness, owner_client, uid="owner", email="owner@example.com")
+        other = await login(harness, other_client, uid="other", email="other@example.com")
+        project = await create_project(owner_client, owner)
+        base = f"{PROJECTS}/{project['id']}/datasets"
+        refused = await other_client.post(
+            base + "/package",
+            headers=mutation_headers(other["csrf_token"]),
+            data={"name": "Unauthorized"},
+            files={"files": ("x.csv", b"id,x\n1,2\n")},
+        )
+        assert refused.status_code in (403, 404)
+        assert (await owner_client.get(base)).json()["data"] == []

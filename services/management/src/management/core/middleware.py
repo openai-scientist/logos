@@ -45,7 +45,7 @@ class RequestProtectionMiddleware:
             rf"{prefix}/projects/[^/]+/datasets(/[^/]+/versions(/package)?)?/?"
         )
         self._dataset_package_upload_path = re.compile(
-            rf"{prefix}/projects/[^/]+/datasets/[^/]+/versions/package/?"
+            rf"{prefix}/projects/[^/]+/datasets/(?:package|[^/]+/versions/package)/?"
         )
         self._project_file_upload_path = re.compile(rf"{prefix}/projects/[^/]+/files/?")
         self._avatar_upload_path = re.compile(rf"{prefix}/(auth/me|users/[^/]+)/avatar/?")
