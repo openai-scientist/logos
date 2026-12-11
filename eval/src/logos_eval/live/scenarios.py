@@ -1524,7 +1524,9 @@ async def _question_workspace(live: Live, name: str) -> str:
     made = await live.call(
         "POST", f"/projects/{live.project}/workspaces", json={"kind": "question", "name": name}
     )
-    return f"/projects/{live.project}/workspaces/{made['id']}"
+    path = f"/projects/{live.project}/workspaces/{made['id']}"
+    live.workspaces[path] = made["id"]  # its record is read like the data Workspace's
+    return path
 
 
 async def _complete(live: Live, workspace: str) -> str | None:
