@@ -498,3 +498,19 @@ def test_no_file_of_the_bench_imports_the_system():
             else:
                 continue
             assert not [n for n in names if banned(n.split(".")[0])], path
+
+
+def test_the_researcher_chooses_the_recommended_method_and_delegates_only_a_fact_it_does_not_know():
+    from logos_eval.s1 import person
+
+    options = [{"label": "Hold the last 20% by row order", "recommended": True},
+               {"label": "Hold 20% at random", "recommended": False}]  # fmt: skip
+    for kind in ("method", "value"):
+        asked = {"kind": kind, "question": "How should the confirmation part be held?",
+                 "options": options}  # fmt: skip
+        assert person.response("bank", asked) == {
+            "response": "choose",
+            "answer": "Hold the last 20% by row order",
+        }
+    unknown = {"kind": "fact", "question": "Who typed the file?", "options": options}
+    assert person.response("bank", unknown) == {"response": "delegate"}

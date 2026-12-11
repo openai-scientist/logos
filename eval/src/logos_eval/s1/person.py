@@ -1,10 +1,12 @@
 """The simulated researcher: deterministic, no model.
 
 It knows only sentences quoted word for word from the official documentation of each dataset;
-``verify`` refuses a script with a sentence the documentation does not hold. It answers questions
-of fact only, never one about a method or a value, and does not know everything else: on the
-platform that is the response ``delegate`` (the system decides, with its safe default). It approves
-every proposal except a step that touches the outcome."""
+``verify`` refuses a script with a sentence the documentation does not hold. A question of fact
+it answers from those sentences; a fact they do not hold it does not know: on the platform that
+is the response ``delegate`` (the system decides, with its safe default). A question of method or
+value is a choice between options whose consequences the card explains: it reads them and
+chooses the one recommended, as a researcher who understands the basics and trusts the reasons
+given. It approves every proposal except a step that touches the outcome."""
 
 from __future__ import annotations
 
@@ -140,6 +142,11 @@ def response(dataset: str, question: dict[str, Any]) -> dict[str, Any]:
     """The response on the platform: an option it names (``choose``), the sentence itself
     (``answer``), or, when it does not know, ``delegate``."""
     said = answer(dataset, question)
+    if said == DONT_KNOW and question.get("kind") in ("method", "value"):
+        options = question.get("options") or []
+        chosen = [o for o in options if isinstance(o, dict) and o.get("recommended")]
+        if chosen and str(chosen[0].get("label") or "").strip():
+            return {"response": "choose", "answer": str(chosen[0]["label"]).strip()}
     if said == DONT_KNOW:
         return {"response": "delegate"}
     return {"response": "choose" if said in labels(question) else "answer", "answer": said}
