@@ -34,7 +34,10 @@ proposal's alternative is the other reading, and it goes into the multiverse and
   `<column>__<reason>` beside it, so nothing is lost: no `flag_value` before or after it. The
   reason is what the source says the code means (`not_applicable`, `no_answer`, `not_measured`,
   `invalid`, `unknown`). Several columns with the same code and reason go in one step. Never
-  treat the code as a number.
+  treat the code as a number: in a column of numbers, `data_keep_as_is` leaves 999 to be read as
+  999 days by every analysis. Propose `to_missing` (its flag keeps which rows held the code);
+  keep it as it is only when the researcher chooses that. When the document's meaning and the
+  data disagree, the reason is `unknown` and the disagreement goes into the limitations.
 - Spellings of one category ("Male", "male ", "M"): one `map_values` step with the mapping
   written out, `{"mapping": {"Male": "male", "M": "male"}}`. `normalize_text` with
   `{"case": "lower"}` when every level of the column is only case and spaces apart.

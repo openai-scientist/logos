@@ -721,9 +721,11 @@ def _note_tool(context, actor, work: _Work, since: int) -> ToolSpec:
     ) -> Result:
         """Note a problem you found and the treatment you think reasonable, citing your run ids
         or the library's finding ids; write only numbers they give (others are flagged)."""
+        # its own runs of an earlier critique count too: blind, on the same data, and the critic
+        # remembers them; only the assistant's stay out of its evidence (``_evidence`` sides)
         runs = {
             k: v for k, v in (await _runs(context.app_state, context.workspace_id)).items()
-            if v[0].seq > since
+            if v[0].seq > since or _critic_row(v[0])
         }  # fmt: skip
         found = await _work_on(
             context, actor, lambda r: _evidence(r, runs, evidence, ("critic", "library"))
