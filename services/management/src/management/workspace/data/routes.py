@@ -17,14 +17,16 @@ from uuid import UUID
 import pandas as pd
 from fastapi import APIRouter, Depends, File, Request, UploadFile
 from pydantic import BaseModel, Field
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.access.service import ensure_writable_project, require_project_access
 from management.core.errors import APIError
 from management.core.responses import ApiResponse, ok
 from management.core.sessions import Principal, require_active_csrf, require_active_principal
-from management.datasets.models import Dataset
+from management.datasets.models import Dataset, DatasetVersionResource
 from management.datasets.models import DatasetVersion as PlatformVersion
+from management.datasets.package import resource_bytes
 from management.db.session import get_db
 from management.skills import service as skill_registry
 from management.workspace.data import critic, dossier, evidence, formulator, service
@@ -55,6 +57,7 @@ class JobItem(BaseModel):
 
 class ChecksRun(BaseModel):
     dataset_version_id: UUID
+    resource_name: str | None = Field(default=None, max_length=255)
     outcome: str | None = Field(default=None, max_length=200)
     positive: str | None = Field(default=None, max_length=200)
 
@@ -206,7 +209,7 @@ async def run_checks(
     workspace = await _data_workspace(db, principal, project_id, workspace_id, write=True)
     job_id = await submit_checks(
         request.app.state, db, principal, workspace, body.dataset_version_id,
-        outcome=body.outcome, positive=body.positive,
+        outcome=body.outcome, positive=body.positive, resource_name=body.resource_name,
     )  # fmt: skip
     return ok(JobItem(id=job_id, kind="checks", status="queued"))
 
@@ -220,6 +223,7 @@ async def submit_checks(
     *,
     outcome: str | None = None,
     positive: Any = None,
+    resource_name: str | None = None,
 ) -> str:
     """Queue the check suite on a version of ``workspace``'s project; the job's id. Commits
     ``db``'s reads before queueing."""
@@ -227,10 +231,25 @@ async def submit_checks(
     dataset = None if version is None else await db.get(Dataset, version.dataset_id)
     if version is None or dataset is None or dataset.project_id != workspace.project_id:
         raise APIError(404, "NOT_FOUND", "Dataset version was not found")
-    if version.layout == "package":
-        raise APIError(409, "PACKAGE_NOT_SUPPORTED", "Select a single-file version for checks.")
     store = app_state.file_store
-    if version.kind != "raw":
+    if version.layout == "package":
+        if not resource_name:
+            raise APIError(409, "PACKAGE_RESOURCE_REQUIRED", "Select a table from the collection.")
+        resource = await db.scalar(
+            select(DatasetVersionResource).where(
+                DatasetVersionResource.version_id == version.id,
+                DatasetVersionResource.name == resource_name,
+            )
+        )
+        if resource is None or resource.row_count is None:
+            raise APIError(404, "NOT_FOUND", "Table resource was not found")
+        if resource.format not in ("csv", "tsv"):
+            raise APIError(422, "RESOURCE_FORMAT_UNSUPPORTED", "Checks support CSV and TSV tables.")
+        data = await resource_bytes(store, resource)
+        name = resource.path.rsplit("/", 1)[-1]
+    elif resource_name:
+        raise APIError(422, "INVALID_DATASET", "A resource can only be selected from a package.")
+    elif version.kind != "raw":
         try:
             data = await workspace_table(app_state, db, workspace.id, version)
         except ParentUnreadable as error:
@@ -249,7 +268,7 @@ async def submit_checks(
             )
         data = b"".join([chunk async for chunk in store.open(version.storage_key)])
         name = version.original_filename
-    chosen = str(version.id)
+    chosen = f"{version.id}#{resource_name}" if resource_name else str(version.id)
     unsealed = await opening(db, workspace) is not None
     await db.commit()
     return await jobs_of(app_state).submit(
@@ -291,6 +310,7 @@ async def read_version_schema(
     workspace_id: UUID,
     dataset_version_id: UUID,
     request: Request,
+    resource_name: str | None = None,
     principal: Principal = Depends(require_active_principal),
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[VersionSchema]:
@@ -304,9 +324,30 @@ async def read_version_schema(
     if version is None or dataset is None or dataset.project_id != project_id:
         raise APIError(404, "NOT_FOUND", "Dataset version was not found")
     if version.layout == "package":
-        raise APIError(
-            409, "PACKAGE_NOT_SUPPORTED", "Select a single-file version for schema inspection."
+        if not resource_name:
+            raise APIError(409, "PACKAGE_RESOURCE_REQUIRED", "Select a table from the collection.")
+        resource = await db.scalar(
+            select(DatasetVersionResource).where(
+                DatasetVersionResource.version_id == version.id,
+                DatasetVersionResource.name == resource_name,
+            )
         )
+        if resource is None or resource.row_count is None:
+            raise APIError(404, "NOT_FOUND", "Table resource was not found")
+        if resource.format not in ("csv", "tsv"):
+            raise APIError(422, "RESOURCE_FORMAT_UNSUPPORTED", "Checks support CSV and TSV tables.")
+        content = await resource_bytes(request.app.state.file_store, resource)
+        try:
+            frame = pd.read_csv(
+                io.BytesIO(content),
+                nrows=SCHEMA_SAMPLE_ROWS,
+                sep="\t" if resource.format == "tsv" else ",",
+            )
+        except (ValueError, pd.errors.ParserError) as error:
+            raise APIError(409, "DATA_REFUSED", "The table could not be read.") from error
+        return ok(_schema(dataset_version_id, frame, resource.row_count))
+    if resource_name:
+        raise APIError(422, "INVALID_DATASET", "A resource can only be selected from a package.")
     store = request.app.state.file_store
     if version.kind != "raw":
         try:

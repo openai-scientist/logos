@@ -43,6 +43,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.core.errors import APIError
 from management.datasets.models import DatasetVersion as PlatformVersion
+from management.datasets.models import DatasetVersionResource
 from management.workspace import objects
 from management.workspace.data.tables import ParentUnreadable, workspace_table
 from management.workspace.models import StudyRecord, Workspace
@@ -257,8 +258,23 @@ async def _raws(
         source = str(item.get("source") or "")
         if item["raw_sha256"] in raws or not source.startswith(SOURCE_PREFIX):
             continue
-        platform = await db.get(PlatformVersion, UUID(source.removeprefix(SOURCE_PREFIX)))
-        if platform is not None and platform.kind != "raw":
+        version_ref, _, resource_name = source.removeprefix(SOURCE_PREFIX).partition("#")
+        platform = await db.get(PlatformVersion, UUID(version_ref))
+        if platform is not None and platform.layout == "package":
+            resource = await db.scalar(
+                select(DatasetVersionResource)
+                .where(
+                    DatasetVersionResource.version_id == platform.id,
+                    DatasetVersionResource.sha256 == item["raw_sha256"],
+                    DatasetVersionResource.name == resource_name,
+                )
+                .limit(1)
+            )
+            if resource is not None:
+                from management.datasets.package import resource_bytes
+
+                raws[item["raw_sha256"]] = await resource_bytes(app_state.file_store, resource)
+        elif platform is not None and platform.kind != "raw":
             # an intake or a published version: its table, read as the checks read it
             try:
                 raws[item["raw_sha256"]] = await workspace_table(

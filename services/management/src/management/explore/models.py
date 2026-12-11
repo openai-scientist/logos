@@ -40,6 +40,9 @@ class ProjectExploreSession(Base):
         String(10), nullable=False, default="default", server_default="default"
     )
     dataset_version_ids: Mapped[list[str]] = mapped_column(JSON, nullable=False)
+    dataset_resources: Mapped[dict[str, list[str]]] = mapped_column(
+        JSON, nullable=False, default=dict
+    )
     paper_file_ids: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
     created_by: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)

@@ -1082,6 +1082,11 @@ async def _package_view(db, store, version, resources=None):
     if resources is None:
         resources = await package_resources(db, version.id)
     combine_summary = version.combine_summary
+    if (
+        combine_summary is None
+        and (version.descriptor or {}).get("logos:combination_confirmed") is False
+    ):
+        combine_summary = {"status": "unconfigured"}
     if combine_summary is None:
         combine_summary = await combine_report(store, resources)
         version.combine_summary = combine_summary
@@ -1293,7 +1298,8 @@ async def patch_dataset_package(
     for position, resource in enumerate(resources):
         resource.position = position
     primary_count = sum(resource.role == "primary" for resource in resources)
-    if primary_count != 1:
+    unconfigured = (version.descriptor or {}).get("logos:combination_confirmed") is False
+    if primary_count != 1 and not (unconfigured and not changes and primary_count == 0):
         code = "PACKAGE_TWO_PRIMARY" if primary_count > 1 else "PACKAGE_NO_TABLE"
         raise APIError(422, code, "A package needs exactly one primary resource")
     metadata = body.get("metadata", {})
@@ -1314,22 +1320,26 @@ async def patch_dataset_package(
         raise APIError(422, "INVALID_DATASET", "Invalid package metadata")
     descriptor = dict(version.descriptor or {})
     descriptor.update(metadata)
+    if changes:
+        descriptor["logos:combination_confirmed"] = True
     entries = {entry["name"]: dict(entry) for entry in descriptor["resources"]}
     for resource in resources:
         entry = entries[resource.name]
         entry["logos:role"] = resource.role
         entry["logos:key"] = resource.key
-    primary = next(resource for resource in resources if resource.role == "primary")
+    primary = next((resource for resource in resources if resource.role == "primary"), None)
     descriptor["resources"] = [entries[resource.name] for resource in resources]
-    synchronize_relations(descriptor, resources)
+    if primary is not None and changes:
+        synchronize_relations(descriptor, resources)
     key, digest, size = await descriptor_write(
         store, f"projects/{project_id}/datasets/{dataset_id}/{version_id}", descriptor
     )
     version.descriptor, version.descriptor_key, version.package_sha256 = descriptor, key, digest
     version.storage_key, version.sha256, version.size_bytes = key, digest, size
-    version.row_count, version.column_names = primary.row_count, primary.column_names
+    if primary is not None:
+        version.row_count, version.column_names = primary.row_count, primary.column_names
     after_combine = [(r.name, r.role, r.key, r.position) for r in resources]
-    if after_combine != before_combine or version.combine_summary is None:
+    if primary is not None and (after_combine != before_combine or version.combine_summary is None):
         version.combine_summary = await combine_report(store, resources)
     await settle_new_version(db, dataset_id, principal.user.id)
     record_audit(
@@ -1382,7 +1392,7 @@ async def preview_dataset_version(
         resources = await package_resources(db, version.id)
         primary = next((item for item in resources if item.role == "primary"), None)
         if primary is None:
-            raise APIError(409, "PACKAGE_PRIMARY_MISSING", "The package has no primary resource.")
+            raise APIError(409, "PACKAGE_RESOURCE_REQUIRED", "Select a table from the collection.")
         result = await preview_package_resource(
             project_id,
             dataset_id,

@@ -99,7 +99,7 @@ async def holdings(db: AsyncSession, project_id: UUID) -> dict[str, Holding]:
             source = str(version.get("source") or "")
             if not source.startswith(SOURCE_PREFIX):
                 continue
-            entry = held.setdefault(source.removeprefix(SOURCE_PREFIX), Holding())
+            entry = held.setdefault(source.removeprefix(SOURCE_PREFIX).partition("#")[0], Holding())
             sealed = any(
                 s.get("raw_sha256") == version["raw_sha256"]
                 or s.get("tier1_sha256") == version["tier1_sha256"]
@@ -353,6 +353,7 @@ async def session_items(
                 "created_by": s.created_by,
                 "last_activity_at": max(moments, key=_naive),
                 "dataset_version_ids": [UUID(v) for v in s.dataset_version_ids],
+                "dataset_resources": s.dataset_resources or {},
                 "paper_file_ids": [UUID(v) for v in s.paper_file_ids],
                 "step_count": n_steps,
             }
@@ -550,7 +551,7 @@ async def _sealed(
         raise refusal(error) from error
 
 
-async def table_plan(db, project_id, versions, *, preview=False):
+async def table_plan(db, project_id, versions, *, preview=False, selections=None):
     """Expand versions into resource tables and validate before any data is read."""
     held = await holdings(db, project_id)
     entries = []
@@ -570,7 +571,21 @@ async def table_plan(db, project_id, versions, *, preview=False):
             )
         if version.layout == "package":
             resources = await package_resources(db, version.id)
-            entries.extend((version, dataset, r) for r in resources if r.row_count is not None)
+            tables = [r for r in resources if r.row_count is not None]
+            selected = (selections or {}).get(str(version.id))
+            if selected is not None:
+                if len(selected) != 1:
+                    raise APIError(
+                        409, "PACKAGE_MULTI_TABLE_UNSUPPORTED", "Select one table for now."
+                    )
+                tables = [r for r in tables if r.name == selected[0]]
+                if not tables:
+                    raise APIError(404, "NOT_FOUND", "The selected table was not found.")
+            elif (version.descriptor or {}).get("logos:combination_confirmed") is False:
+                raise APIError(
+                    409, "PACKAGE_RESOURCE_REQUIRED", "Select a table from the collection."
+                )
+            entries.extend((version, dataset, r) for r in tables)
         else:
             entries.append((version, dataset, None))
     if len(entries) > MAX_TABLES:
@@ -592,8 +607,10 @@ async def _resource(store, resource, hidden):
     return await run_in_threadpool(_unsealed, frame, hidden)
 
 
-async def read_all(request, db, project_id, versions, user_id, *, hide_outcome=False):
-    held, entries, names = await table_plan(db, project_id, versions)
+async def read_all(
+    request, db, project_id, versions, user_id, *, hide_outcome=False, selections=None
+):
+    held, entries, names = await table_plan(db, project_id, versions, selections=selections)
     reads = []
     for version, _dataset, resource in entries:
         mine = held.get(str(version.id), Holding())
@@ -660,8 +677,10 @@ def keep(
     )
 
 
-async def session_data(request, db, project_id, versions, user_id):
-    held, entries, names = await table_plan(db, project_id, versions, preview=True)
+async def session_data(request, db, project_id, versions, user_id, selections=None):
+    held, entries, names = await table_plan(
+        db, project_id, versions, preview=True, selections=selections
+    )
     result = []
     for (version, dataset, resource), name in zip(entries, names, strict=True):
         item = {"dataset_version_id": version.id, "dataset_name": dataset.name, "table": name}

@@ -123,7 +123,7 @@ class DataJobs:
                 record.outcome = latest.outcome
                 record.purpose = latest.purpose
                 if not any(
-                    v.source == f"{SOURCE_PREFIX}{record.opened_from}"
+                    v.source.partition("#")[0] == f"{SOURCE_PREFIX}{record.opened_from}"
                     for v in record.items(CoreVersion)
                 ):
                     try:

@@ -610,14 +610,22 @@ async def test_package_sources_preview_ask_missing_and_seal(harness, monkeypatch
         data_base = f"{s.base}/{ws['id']}/data"
         schema = await client.get(f"{data_base}/schema", params={"dataset_version_id": package})
         assert (
-            schema.status_code == 409 and schema.json()["error"]["code"] == "PACKAGE_NOT_SUPPORTED"
+            schema.status_code == 409
+            and schema.json()["error"]["code"] == "PACKAGE_RESOURCE_REQUIRED"
         )
         checks = await client.post(
             f"{data_base}/checks", json={"dataset_version_id": package}, headers=s.headers
         )
         assert (
-            checks.status_code == 409 and checks.json()["error"]["code"] == "PACKAGE_NOT_SUPPORTED"
+            checks.status_code == 409
+            and checks.json()["error"]["code"] == "PACKAGE_RESOURCE_REQUIRED"
         )
+        confirmed = await client.patch(
+            f"{PROJECTS}/{s.project['id']}/datasets/{dataset_id}/versions/{package}/package",
+            headers=s.headers,
+            json={"resources": [{"name": "one", "role": "primary"}]},
+        )
+        assert confirmed.status_code == 200, confirmed.text
         sources = (await client.get(_url(s, "/sources"))).json()["data"]
         source = next(item for item in sources if item["version_id"] == package)
         assert source["layout"] == "package" and source["resource_count"] == 3
@@ -709,3 +717,53 @@ async def test_title_lifecycle_and_regeneration(harness, monkeypatch):
         assert reset.json()["data"]["title_source"] == "data"
         accepted = await client.post(url + "/title/regenerate", headers=s.headers)
         assert accepted.status_code == 202
+
+
+async def test_collection_selection_is_persisted_and_only_selected_table_is_sent(harness):
+    sent = []
+    _explorer(harness, sent, REPLY)
+    async with harness.client() as client:
+        s = await study(harness, client)
+        created = await upload_dataset(client, s.session, s.project["id"])
+        dataset = created.json()["data"]["id"]
+        base = f"{PROJECTS}/{s.project['id']}/datasets/{dataset}/versions"
+        package = await client.post(
+            base + "/package",
+            headers=s.headers,
+            files=[("files", ("first.csv", table(100))), ("files", ("second.csv", table(200)))],
+        )
+        assert package.status_code == 201, package.text
+        version = package.json()["data"]["id"]
+        session = await client.post(
+            _url(s, "/sessions"),
+            headers=s.headers,
+            json={"dataset_version_ids": [version], "dataset_resources": {version: ["second"]}},
+        )
+        assert session.status_code == 201, session.text
+        data = session.json()["data"]
+        assert data["dataset_resources"] == {version: ["second"]}
+        asked = await _ask(client, s, data, "Summarize this table")
+        assert asked.status_code == 201, asked.text
+        assert sent[0]["table_name"] == "second" and "tables" not in sent[0]
+        assert asked.json()["data"]["tables"][0]["name"] == "second"
+        assert asked.json()["data"]["tables"][0]["resource_name"] == "second"
+        again = await client.get(_url(s, f"/sessions/{data['id']}"))
+        assert again.json()["data"]["session"]["dataset_resources"] == {version: ["second"]}
+        other = await _upload(client, s, "Independent", table(300))
+        mixed = await client.patch(
+            _url(s, f"/sessions/{data['id']}"),
+            headers=s.headers,
+            json={"dataset_version_ids": [version, other]},
+        )
+        assert mixed.status_code == 200, mixed.text
+        assert mixed.json()["data"]["dataset_resources"] == {version: ["second"]}
+        mixed_ask = await _ask(client, s, data, "Compare the sources")
+        assert mixed_ask.status_code == 201, mixed_ask.text
+        assert len(sent[-1]["tables"]) == 2
+        multi = await client.patch(
+            _url(s, f"/sessions/{data['id']}"),
+            headers=s.headers,
+            json={"dataset_resources": {version: ["first", "second"]}},
+        )
+        assert multi.status_code == 409
+        assert multi.json()["error"]["code"] == "PACKAGE_MULTI_TABLE_UNSUPPORTED"

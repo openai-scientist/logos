@@ -12,7 +12,6 @@ from collections import Counter
 from dataclasses import dataclass
 from itertools import chain
 from pathlib import Path, PurePosixPath
-from types import SimpleNamespace
 from typing import Any
 from uuid import uuid4
 
@@ -50,9 +49,6 @@ from management.datasets.relations import (
     TYPE_SAMPLE_ROWS,
     BoundedKeySet,
     KeyIndexPool,
-    _read_sample_frame,
-    relations_cache_envelope,
-    suggest_prepared,
 )
 from management.datasets.table_inspection import (
     DATA_TYPES,
@@ -123,7 +119,12 @@ def synchronize_relations(descriptor, resources):
     for resource in resources:
         if resource.role != "lookup" or not resource.key:
             continue
-        provider = next((r for r in providers if resource.key in (r.column_names or [])), primary)
+        matches = [r for r in providers if resource.key in (r.column_names or [])]
+        if len(matches) != 1:
+            raise APIError(
+                422, "PACKAGE_RELATION_AMBIGUOUS", "Choose a relationship with one clear source."
+            )
+        provider = matches[0]
         schemas[provider.name].setdefault("foreignKeys", []).append(
             {
                 "fields": resource.key,
@@ -246,9 +247,7 @@ def combine_report_from_bytes(
                 part_reports[part.label] = part.report
             current_column_names = [str(c) for c in stacked.columns]
             total_rows = len(stacked)
-            current_cols = {
-                col: stacked[col] for col in current_column_names if col in needed_keys
-            }
+            current_cols = {col: stacked[col] for col in current_column_names if col in needed_keys}
         else:
             current_column_names = list(primary_cols)
             total_rows = primary.row_count
@@ -793,9 +792,7 @@ def _parse_package_prepared(
                     )
                 )
             else:
-                result.append(
-                    PackageFile(path, name, content, other_summaries[path], declaration)
-                )
+                result.append(PackageFile(path, name, content, other_summaries[path], declaration))
 
         if not any(item.summary for item in result):
             raise APIError(422, "PACKAGE_NO_TABLE", "The package needs a readable table")
@@ -810,67 +807,10 @@ def parse_package(files: list[tuple[str, bytes]], limit: int) -> tuple[dict, lis
     return descriptor, result
 
 
-def _suggest_upload_prepared(
-    files: list[PackageFile],
-    key_indexes: dict[tuple[str, str], BoundedKeySet],
-    frequency: Counter,
-    sample_limit: int,
-    pool: KeyIndexPool,
-) -> dict:
-    resources_meta = [
-        SimpleNamespace(
-            name=item.name,
-            row_count=item.summary.row_count if item.summary else None,
-            column_names=item.summary.column_names if item.summary else None,
-        )
-        for item in files
-    ]
-    sampled = any(item.summary.row_count > sample_limit for item in files if item.summary)
-    frames: dict[str, pd.DataFrame] = {}
-    need_disk = [item for item in files if item.summary and item.sample_frame is None]
-    for item in files:
-        if item.summary and item.sample_frame is not None:
-            frames[item.name] = item.sample_frame
-
-    if not need_disk:
-        return suggest_prepared(
-            resources_meta,
-            frames,
-            key_indexes,
-            sampled=sampled,
-            pool=pool,
-        )
-
-    with tempfile.TemporaryDirectory(prefix="logos-relations-upload-") as directory:
-        fallback_paths: dict[str, Path] = {}
-        for index, item in enumerate(need_disk):
-            path = Path(directory) / f"{index}{extension_of(item.path)}"
-            path.write_bytes(item.content)
-            fallback_paths[item.name] = path
-            meta = SimpleNamespace(
-                name=item.name,
-                row_count=item.summary.row_count,
-                column_names=item.summary.column_names,
-            )
-            frames[item.name] = _read_sample_frame(path, meta, frequency, sample_limit)
-        return suggest_prepared(
-            resources_meta,
-            frames,
-            key_indexes,
-            sampled=sampled,
-            fallback_paths=fallback_paths,
-            pool=pool,
-        )
-
-
 def _prepare_upload(inputs: list[tuple[str, bytes]], limit: int):
-    """Unzip, single-pass validate/infer/sample/index, and detect relations once."""
-    with KeyIndexPool() as pool:
-        metadata, files, key_indexes, frequency, sample_limit = _parse_package_prepared(
-            inputs, limit, pool=pool
-        )
-        suggestion = _suggest_upload_prepared(files, key_indexes, frequency, sample_limit, pool)
-    return metadata, files, suggestion
+    """Validate the uploaded files and infer their individual table schemas."""
+    metadata, files = parse_package(inputs, limit)
+    return metadata, files, None
 
 
 async def upload_package(
@@ -895,61 +835,8 @@ async def upload_package(
         inputs.append((upload.filename or "", content))
     metadata, files, suggestion = await run_in_threadpool(_prepare_upload, inputs, limit)
     tables = [item for item in files if item.summary]
-    has_declarations = any("logos:role" in item.declaration for item in files) or any(
-        isinstance(item.declaration.get("schema"), dict)
-        and bool(item.declaration["schema"].get("foreignKeys"))
-        for item in files
-    )
-    if not has_declarations:
-        by_name = {item.name: item for item in files}
-        files = [by_name[entry["name"]] for entry in suggestion["resources"]]
-        for entry in suggestion["resources"]:
-            item = by_name[entry["name"]]
-            role = entry["role"]
-            if role == "stack" and suggestion["sampled"]:
-                role = "aside"
-            item.declaration["logos:role"] = role
-            if role == "lookup":
-                item.declaration["logos:key"] = entry["key"]
-        tables = [item for item in files if item.summary]
-    # Table Schema foreign keys point from the main table to its lookup resources.
-    targets = {
-        relation.get("reference", {}).get("resource")
-        for item in tables
-        if isinstance(item.declaration.get("schema"), dict)
-        and isinstance(item.declaration["schema"].get("foreignKeys", []), list)
-        for relation in item.declaration["schema"].get("foreignKeys", [])
-        if isinstance(relation, dict) and isinstance(relation.get("reference"), dict)
-    }
-    for item in tables:
-        declared_schema = item.declaration.get("schema")
-        if not isinstance(declared_schema, dict):
-            continue
-        relations = declared_schema.get("foreignKeys", [])
-        if not isinstance(relations, list):
-            raise APIError(422, "INVALID_DATASET", "The resource foreign keys are invalid")
-        for relation in relations:
-            if not isinstance(relation, dict) or not isinstance(relation.get("reference"), dict):
-                continue
-            reference = relation["reference"]
-            target = next(
-                (other for other in tables if other.name == reference.get("resource")), None
-            )
-            if target is not None and target is not item:
-                if item.name not in targets:
-                    item.declaration.setdefault("logos:role", "primary")
-                target.declaration.setdefault("logos:role", "lookup")
-                if isinstance(reference.get("fields"), str):
-                    target.declaration.setdefault("logos:key", reference["fields"])
-    explicit = [item for item in files if item.declaration.get("logos:role") == "primary"]
-    if len(explicit) > 1:
-        raise APIError(422, "PACKAGE_TWO_PRIMARY", "A package has one primary resource")
-    eligible = [item for item in tables if "logos:role" not in item.declaration]
-    if not explicit and not eligible:
-        raise APIError(422, "PACKAGE_NO_TABLE", "The package needs a primary table")
-    primary = explicit[0] if explicit else max(eligible, key=lambda item: len(item.content))
-    if primary.summary is None:
-        raise APIError(422, "PACKAGE_NO_TABLE", "The primary resource must be a table")
+    # Relationship inference is advisory; never select or combine tables on upload.
+    primary = tables[0]  # Used only for legacy version metadata during creation.
     version_id = uuid4()
     prefix = f"projects/{project_id}/datasets/{dataset_id}/{version_id}"
     resources = []
@@ -957,12 +844,8 @@ async def upload_package(
         ext = extension_of(item.path)
         if len(ext) > 32 or (ext and not re.fullmatch(r"\.[a-z0-9]+", ext)):
             raise APIError(422, "INVALID_DATASET", "Resource file extension is invalid")
-        role = item.declaration.get("logos:role", "primary" if item is primary else "aside")
-        if role not in ("primary", "stack", "lookup", "aside") or (
-            role != "aside" and not item.summary
-        ):
-            raise APIError(422, "INVALID_DATASET", "Invalid resource role")
-        declared_key = item.declaration.get("logos:key")
+        role = "aside"
+        declared_key = None
         mediatype = item.declaration.get("mediatype")
         if (
             declared_key is not None
@@ -997,23 +880,6 @@ async def upload_package(
             position=position,
         )
         resources.append(resource)
-    primary_resource = next(resource for resource in resources if resource.role == "primary")
-    primary_schema = primary_resource.schema_ or {}
-    for relation in primary_schema.get("foreignKeys", []):
-        if not isinstance(relation, dict) or not isinstance(relation.get("reference"), dict):
-            continue
-        reference = relation["reference"]
-        target = next(
-            (resource for resource in resources if resource.name == reference.get("resource")), None
-        )
-        fields = reference.get("fields")
-        if (
-            target is not None
-            and target.role == "lookup"
-            and target.key is None
-            and isinstance(fields, str)
-        ):
-            target.key = fields
     descriptor = {
         k: metadata[k]
         for k in (
@@ -1031,6 +897,7 @@ async def upload_package(
         )
         if k in metadata
     }
+    descriptor["logos:combination_confirmed"] = False
     descriptor["resources"] = [
         dict(
             name=r.name,
@@ -1046,13 +913,8 @@ async def upload_package(
         )
         for item, r in zip(files, resources, strict=True)
     ]
-    synchronize_relations(descriptor, resources)
-    contents_by_name = {item.name: item.content for item in files}
-    delimiters_by_name = {item.name: item.delimiter for item in files if item.delimiter}
-    combine_summary = await run_in_threadpool(
-        combine_report_from_bytes, resources, contents_by_name, delimiters_by_name
-    )
-    relation_cache = relations_cache_envelope(version_id, resources, suggestion)
+    combine_summary = {"status": "unconfigured"}
+    relation_cache = None
 
     canonical = json.dumps(
         descriptor, sort_keys=True, ensure_ascii=False, separators=(",", ":")
@@ -1089,6 +951,8 @@ async def upload_package(
             request_id=request_id,
         )
         version.layout = "package"
+        version.row_count = 0
+        version.column_names = []
         version.descriptor = descriptor
         version.descriptor_key = key
         version.package_sha256 = digest

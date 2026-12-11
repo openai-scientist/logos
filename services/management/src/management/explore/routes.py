@@ -42,12 +42,14 @@ router = APIRouter(prefix="/projects/{project_id}/explore", tags=["project explo
 class SessionCreate(BaseModel):
     title: str | None = Field(default=None, max_length=200)
     dataset_version_ids: list[UUID] = Field(default_factory=list, max_length=service.MAX_VERSIONS)
+    dataset_resources: dict[str, list[str]] = Field(default_factory=dict)
     paper_file_ids: list[UUID] = Field(default_factory=list, max_length=100)
 
 
 class SessionUpdate(BaseModel):
     title: str | None = Field(default=None, max_length=200)
     dataset_version_ids: list[UUID] | None = Field(default=None, max_length=service.MAX_VERSIONS)
+    dataset_resources: dict[str, list[str]] | None = None
     paper_file_ids: list[UUID] | None = Field(default=None, max_length=100)
 
 
@@ -78,6 +80,27 @@ async def _writer(db: AsyncSession, principal: Principal, project_id: UUID) -> N
     project, _ = await require_project_access(db, principal, project_id, contribute=True)
     ensure_writable_project(project)
     await require_dataset_reader(db, principal, project_id)
+
+
+async def _validate_resources(db, project_id, ids, selections):
+    versions = await service.versions_of(db, project_id, [UUID(v) for v in ids], minimum=0)
+    by_id = {str(version.id): version for version, _ in versions}
+    for version_id, names in selections.items():
+        version = by_id.get(version_id)
+        if version is None or version.layout != "package":
+            raise APIError(422, "INVALID_DATASET", "Select resources from selected packages only.")
+        if len(names) != 1:
+            raise APIError(409, "PACKAGE_MULTI_TABLE_UNSUPPORTED", "Select one table for now.")
+        resources = await service.package_resources(db, version.id)
+        if not any(r.name == names[0] and r.row_count is not None for r in resources):
+            raise APIError(404, "NOT_FOUND", "The selected table was not found.")
+
+
+def _snapshot_resources(tables, selections):
+    for table in tables:
+        selected = (selections or {}).get(table["dataset_version_id"])
+        if selected:
+            table["resource_name"] = selected[0]
 
 
 @router.get("/sources", response_model=ApiResponse[list[dict[str, Any]]])
@@ -118,6 +141,8 @@ async def create_session(
     )
     await paper_answers.sources(db, project_id, body.paper_file_ids)
     session.paper_file_ids = [str(v) for v in body.paper_file_ids]
+    await _validate_resources(db, project_id, session.dataset_version_ids, body.dataset_resources)
+    session.dataset_resources = body.dataset_resources
     await db.commit()
     return ok((await service.session_items(db, [session]))[0])
 
@@ -154,7 +179,11 @@ async def session_data(
     versions = await service.versions_of(
         db, project_id, [UUID(v) for v in session.dataset_version_ids], minimum=0
     )
-    return ok(await service.session_data(request, db, project_id, versions, principal.user.id))
+    return ok(
+        await service.session_data(
+            request, db, project_id, versions, principal.user.id, session.dataset_resources
+        )
+    )
 
 
 @router.get("/sessions/{session_id}/suggestions", response_model=ApiResponse[list[str]])
@@ -235,6 +264,17 @@ async def update_session(
     if body.dataset_version_ids is not None:
         await service.versions_of(db, project_id, body.dataset_version_ids, minimum=0)
         session.dataset_version_ids = [str(v) for v in body.dataset_version_ids]
+    if body.dataset_version_ids is not None and body.dataset_resources is None:
+        session.dataset_resources = {
+            key: value
+            for key, value in (session.dataset_resources or {}).items()
+            if key in session.dataset_version_ids
+        }
+    if body.dataset_resources is not None:
+        await _validate_resources(
+            db, project_id, session.dataset_version_ids, body.dataset_resources
+        )
+        session.dataset_resources = body.dataset_resources
     if body.paper_file_ids is not None:
         await paper_answers.sources(db, project_id, body.paper_file_ids)
         session.paper_file_ids = [str(v) for v in body.paper_file_ids]
@@ -400,7 +440,12 @@ async def ask_in_session(
     try:
         model = await formulator.model(db, request.app.state)
         versions, names, reads = await service.read_all(
-            request, db, project_id, versions, principal.user.id
+            request,
+            db,
+            project_id,
+            versions,
+            principal.user.id,
+            selections=session.dataset_resources,
         )
         actual_sources = list(
             {
@@ -425,6 +470,7 @@ async def ask_in_session(
         elif answer.get("status") != "ok":
             ask_progress.emit("error", "Data analysis did not complete")
         tables = service.tables_of(versions, names, reads)
+        _snapshot_resources(tables, session.dataset_resources)
         for (version, _), read, table in zip(versions, reads, tables, strict=True):
             hidden = (
                 sorted(set(version.column_names or []) - set(read.columns))
@@ -647,9 +693,16 @@ async def analyze_session(
     )
     model = await formulator.model(db, request.app.state)
     versions, names, reads = await service.read_all(
-        request, db, project_id, versions, principal.user.id, hide_outcome=True
+        request,
+        db,
+        project_id,
+        versions,
+        principal.user.id,
+        hide_outcome=True,
+        selections=session.dataset_resources,
     )
     tables = service.tables_of(versions, names, reads)
+    _snapshot_resources(tables, session.dataset_resources)
     step = service.keep(
         session, {"status": "error"}, body.question, parent, tables, principal.user.id
     )

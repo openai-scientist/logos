@@ -235,7 +235,7 @@ def outcomes_of(items: list[Stored], opened_from: UUID | str, outcome: str | Non
     of a revision's table hides, and what the API names. The data version is that of the version
     the Workspace was opened from, else the latest, as ``service.cleaning`` takes it."""
     versions = [v for v in items if isinstance(v, CoreVersion)]
-    mine = [v for v in versions if v.source == f"{SOURCE_PREFIX}{opened_from}"]
+    mine = [v for v in versions if v.source.partition("#")[0] == f"{SOURCE_PREFIX}{opened_from}"]
     chosen = (mine or versions)[-1:]
     declared = [o for v in chosen for o in declared_outcomes(_Held(items), v.id)]  # type: ignore[arg-type]
     return [str(o) for o in dict.fromkeys([outcome, *declared]) if o]

@@ -59,7 +59,8 @@ async def test_check_level_relation_is_not_applied(harness):
         data = response.json()["data"]
         entry = next(r for r in data["descriptor"]["resources"] if r["name"] == "lookup")
         assert entry["logos:role"] == "aside"
-        suggestion = next(r for r in data["relations"]["resources"] if r["name"] == "lookup")
+        suggested = await client.get(base + f"/{data['id']}/relations/suggest")
+        suggestion = next(r for r in suggested.json()["data"]["resources"] if r["name"] == "lookup")
         assert (suggestion["confidence"], suggestion["coverage"]) == ("check", 0.9)
 
 
@@ -95,37 +96,29 @@ async def test_detected_chain_and_reorder(harness):
         assert response.status_code == 201, response.text
         data = response.json()["data"]
         roles = {item["name"]: item["logos:role"] for item in data["descriptor"]["resources"]}
-        assert roles == {
-            "items": "primary",
-            "orders": "lookup",
-            "customers": "lookup",
-            "products": "lookup",
-            "sellers": "lookup",
-            "categories": "lookup",
-            "payments": "aside",
-            "reviews": "aside",
-            "geolocation": "aside",
-        }
+        assert set(roles.values()) == {"aside"}
         url = f"{base}/{data['id']}"
         response = await client.get(url)
-        assert response.json()["data"]["combine"]["status"] == "ok"
+        assert response.json()["data"]["combine"]["status"] == "unconfigured"
         response = await client.patch(
             url + "/package",
             headers=headers,
             json={
                 "resources": [
+                    {"name": "items", "role": "primary", "position": 0},
                     {"name": "customers", "role": "lookup", "key": "customer_id", "position": 1},
                     {"name": "orders", "role": "lookup", "key": "order_id", "position": 2},
                 ]
             },
         )
-        assert response.status_code == 200, response.text
-        assert response.json()["data"]["combine"]["reason"] == "lookup_key_missing"
+        assert response.status_code == 422, response.text
+        assert response.json()["error"]["code"] == "PACKAGE_RELATION_AMBIGUOUS"
         response = await client.patch(
             url + "/package",
             headers=headers,
             json={
                 "resources": [
+                    {"name": "items", "role": "primary", "position": 0},
                     {"name": "orders", "role": "lookup", "key": "order_id", "position": 1},
                     {"name": "customers", "role": "lookup", "key": "customer_id", "position": 2},
                 ]
@@ -188,7 +181,7 @@ async def test_upload_package_files_and_described_zip(harness):
         )
         assert response.status_code == 201, response.text
         inferred = response.json()["data"]["descriptor"]["resources"]
-        assert [resource["logos:role"] for resource in inferred] == ["primary", "lookup"]
+        assert [resource["logos:role"] for resource in inferred] == ["aside", "aside"]
         assert inferred[0]["schema"]["fields"][0] == {"name": "id", "type": "integer"}
 
         buffer = io.BytesIO()
@@ -199,7 +192,7 @@ async def test_upload_package_files_and_described_zip(harness):
             url, files={"files": ("inferred.zip", buffer.getvalue())}, headers=headers
         )
         assert response.status_code == 201, response.text
-        assert response.json()["data"]["descriptor"]["resources"][0]["logos:role"] == "primary"
+        assert response.json()["data"]["descriptor"]["resources"][0]["logos:role"] == "aside"
         descriptor = {"title": "Test", "resources": [{"name": "main", "path": "one.csv"}]}
         buffer = io.BytesIO()
         with zipfile.ZipFile(buffer, "w") as archive:
@@ -247,8 +240,8 @@ async def test_upload_package_files_and_described_zip(harness):
         assert response.status_code == 201, response.text
         declared = response.json()["data"]["descriptor"]["resources"]
         assert [(item["logos:role"], item["logos:key"]) for item in declared] == [
-            ("primary", None),
-            ("lookup", "id"),
+            ("aside", None),
+            ("aside", None),
         ]
         assert declared[0]["schema"]["foreignKeys"][0]["reference"]["resource"] == "lookup"
         relations["resources"][0]["schema"] = {"fields": []}
@@ -264,7 +257,7 @@ async def test_upload_package_files_and_described_zip(harness):
         )
         assert response.status_code == 201, response.text
         primary_schema = response.json()["data"]["descriptor"]["resources"][0]["schema"]
-        assert primary_schema["foreignKeys"][0]["reference"]["resource"] == "lookup"
+        assert "foreignKeys" not in primary_schema
 
         buffer = io.BytesIO()
         with zipfile.ZipFile(buffer, "w") as archive:
@@ -325,9 +318,8 @@ async def test_patch_package_and_preview(harness):
             ("file", 1),
         }
         url = f"{base}/{version_id}"
-        preview = await client.get(url + "/preview?limit=1")
+        preview = await client.get(url + "/resources/main/preview?limit=1")
         assert preview.status_code == 200, preview.text
-        assert preview.json()["data"]["resource"] == "main"
         assert preview.json()["data"]["rows"] == [["1", "2"]]
         download = await client.get(url + "/download")
         assert (
@@ -371,7 +363,8 @@ async def test_patch_package_and_preview(harness):
             files={"files": ("export.zip", exported.content, "application/zip")},
         )
         assert imported.status_code == 201, imported.text
-        assert imported.json()["data"]["package_sha256"] == package_hash
+        assert imported.json()["data"]["package_sha256"] != package_hash
+        assert imported.json()["data"]["combine"]["status"] == "unconfigured"
         async with harness.factory() as db:
             owner = await db.scalar(select(User).where(User.email == "owner@example.com"))
             db.add(
@@ -521,10 +514,8 @@ async def test_package_upload_returns_resources_and_combine_and_detail_skips_fil
         upload_data = uploaded.json()["data"]
         version_id = upload_data["id"]
         assert len(upload_data["resources"]) == 2
-        assert upload_data["combine"]["status"] == "ok"
-        assert upload_data["combine"]["rows"] == 3
-        assert upload_data["combine"]["columns"] == ["id", "x", "y"]
-        assert upload_data["relations"]["primary"] == "main"
+        assert upload_data["combine"]["status"] == "unconfigured"
+        assert upload_data["relations"] is None
 
         real_store = harness.app.state.file_store
         store_reads: list[str] = []
@@ -554,8 +545,9 @@ async def test_package_upload_returns_resources_and_combine_and_detail_skips_fil
 
             suggested = await client.get(f"{base}/{version_id}/relations/suggest")
             assert suggested.status_code == 200, suggested.text
-            assert suggested.json()["data"] == upload_data["relations"]
-            assert store_reads == []
+            assert suggested.json()["data"]["primary"] == "main"
+            assert store_reads
+            store_reads.clear()
 
             # PATCH recomputes combine only, never relation detection.
             async def _forbid_suggest(*_args, **_kwargs):
@@ -565,7 +557,12 @@ async def test_package_upload_returns_resources_and_combine_and_detail_skips_fil
             patched = await client.patch(
                 f"{base}/{version_id}/package",
                 headers=headers,
-                json={"resources": [{"name": "lookup", "role": "aside"}]},
+                json={
+                    "resources": [
+                        {"name": "main", "role": "primary"},
+                        {"name": "lookup", "role": "aside"},
+                    ]
+                },
             )
             assert patched.status_code == 200, patched.text
             patched_combine = patched.json()["data"]["combine"]
@@ -581,7 +578,7 @@ async def test_package_upload_returns_resources_and_combine_and_detail_skips_fil
 
             suggested_after = await client.get(f"{base}/{version_id}/relations/suggest")
             assert suggested_after.status_code == 200, suggested_after.text
-            assert suggested_after.json()["data"] == upload_data["relations"]
+            assert suggested_after.json()["data"] == suggested.json()["data"]
             assert store_reads == []
         finally:
             harness.app.state.file_store = real_store
@@ -616,3 +613,48 @@ async def test_package_limit_is_separate_and_errors_allow_cors(harness):
         assert middleware_rejection.status_code == 413
         assert middleware_rejection.json()["error"]["code"] == "REQUEST_BODY_TOO_LARGE"
         assert middleware_rejection.headers["access-control-allow-origin"] == origin
+
+
+async def test_collection_resource_checks_and_reconstruction(harness):
+    from management.workspace.data.store import projections_of
+    from tests.integration.workspace.helpers import study, workspace
+    from tests.integration.workspace.test_workspace_eda import table
+    from tests.integration.workspace.test_workspace_eda_gate import _job
+
+    async with harness.client() as client:
+        s = await study(harness, client)
+        ws = await workspace(client, s)
+        uploaded = await upload_dataset(client, s.session, s.project["id"])
+        dataset_id = uploaded.json()["data"]["id"]
+        base = f"{PROJECTS}/{s.project['id']}/datasets/{dataset_id}/versions"
+        response = await client.post(
+            base + "/package",
+            headers=s.headers,
+            files=[("files", ("bank.csv", table())), ("files", ("other.csv", b"id,x\n1,2\n2,3\n"))],
+        )
+        assert response.status_code == 201, response.text
+        package = response.json()["data"]
+        assert package["descriptor"]["logos:combination_confirmed"] is False
+        assert all(r["role"] == "aside" for r in package["resources"])
+        assert package["combine"]["status"] == "unconfigured"
+        url = f"{s.base}/{ws['id']}/data"
+        refused = await client.post(
+            f"{url}/checks", json={"dataset_version_id": package["id"]}, headers=s.headers
+        )
+        assert refused.status_code == 409
+        assert refused.json()["error"]["code"] == "PACKAGE_RESOURCE_REQUIRED"
+        checked = await client.post(
+            f"{url}/checks",
+            json={"dataset_version_id": package["id"], "resource_name": "bank"},
+            headers=s.headers,
+        )
+        await _job(harness, client, url, checked)
+        projections_of(harness.app.state).held.clear()
+        schema = await client.get(
+            f"{url}/schema", params={"dataset_version_id": package["id"], "resource_name": "bank"}
+        )
+        assert schema.status_code == 200, schema.text
+        assert schema.json()["data"]["rows"] == 1200
+        result = await client.get(f"{url}/findings", headers=s.headers)
+        assert result.status_code == 200, result.text
+        await _job(harness, client, url, await client.post(f"{url}/eda", headers=s.headers))
