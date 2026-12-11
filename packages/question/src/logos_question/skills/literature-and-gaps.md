@@ -12,8 +12,11 @@ phases: [literature, synthesis]
 Choose the kind of review by what the answer is for: a scoping look to frame an exploration, a
 rapid review for a decision that cannot wait, a systematic review when the claim must hold up to
 scrutiny. Say which and why; the method follows the purpose, not a form. Search several sources,
-in as many queries as the question needs, and follow citations from the key studies
-(`question_follow_citations`). Write the screening criteria before you screen
+in as many queries as the question needs, look up the papers the researcher named and the
+studies you know by DOI (`question_lookup_papers`), and follow citations from the key studies
+(`question_follow_citations`). Read the methods and results of an open full text
+(`question_read_fulltext`) when the abstract cannot tell you what a study did or found; a quote
+of it is checked like a quote of the abstract. Write the screening criteria before you screen
 (`question_write_protocol`). Every paper a search finds is on the record and keeps a status:
 read the unscreened ones page by page with `question_read_papers` and screen them in batches
 with `question_screen`, each kept or set aside by a line of the criteria and why. How many you

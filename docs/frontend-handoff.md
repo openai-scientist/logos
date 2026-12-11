@@ -294,7 +294,9 @@ exploration rows until the confirmation part is opened.
 
 The agent of a data Workspace sees the data within the permission of its dataset: a dataset
 classified `public` or `internal` (and not held `strict` by a local runner) is `open`, any other
-`strict` (results pass the disclosure checks, as before). Whatever the scope, every tool result
+`strict` (results pass the disclosure checks, as before). A Workspace whose kind reads no dataset
+(the question Workspace) holds no row and is always `open`: it reads its record, the literature,
+the documents and what an upstream Workspace handed on. Whatever the scope, every tool result
 that reached the model is one line of the ledger.
 
 | Route | Returns |

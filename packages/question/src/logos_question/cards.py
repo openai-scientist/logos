@@ -22,7 +22,7 @@ def found_paper(paper: Paper) -> FoundPaper:
     return FoundPaper(
         id=paper.paper_id, title=paper.title, doi=paper.doi, year=paper.year,
         abstract=paper.abstract, pub_type=paper.pub_type, retracted=paper.is_retracted,
-        providers=list(paper.providers),
+        providers=list(paper.providers), oa_url=paper.oa_url,
     )  # fmt: skip
 
 
