@@ -103,6 +103,9 @@ class AskPlan:
 
     sources: tuple[str, ...]
     after: After | None = None
+    #: what the critic reads to check an answer of fact (``answer_check.Checker``); None: the
+    #: kind's answers are not checked
+    check: Any = None
 
     def problem(self, arguments: dict[str, Any]) -> str | None:
         """The shared contract with this kind's sources."""
@@ -358,6 +361,7 @@ async def ask(context, plan: AskPlan, asked: Asked) -> Answered:
         )  # fmt: skip
     await note(
         RESOLVED, f"Answered: {asked.question}", question=asked.question, response=response,
+        answer=text,
         **({"follows_check": asked.follows_check} if asked.follows_check else {}),
     )  # fmt: skip
     data: dict[str, Any] = {"response": response, "answer": text}
@@ -368,4 +372,15 @@ async def ask(context, plan: AskPlan, asked: Asked) -> Answered:
     made = Answered(response, text, data, words)
     if plan.after is not None:
         await plan.after(asked, made)
+    if plan.check is not None and asked.kind == "fact":
+        from management.workspace import answer_check  # it imports this module
+
+        state = await answer_check.start(
+            context, plan.check, question=asked.question, answer=text, seen=asked.context.seen
+        )
+        later = answer_check.told(state)
+        # the researcher's own words keep what the agent does with them, the check comes after
+        given = made.data.get("next")
+        made.data |= {"check": state, "next": f"{given}; {later}" if given else later}
+        made.words += [state, later]
     return made

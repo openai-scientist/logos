@@ -27,9 +27,9 @@ from logos_question.literature.search import build_literature
 from logos_question.objects import Decision, FoundPaper, FullText, Gap, Stance, Stopped
 from pydantic import BaseModel
 
+from management.workspace import answer_check, objects
 from management.workspace import ask as ask_flow
 from management.workspace import context as context_engine
-from management.workspace import objects
 from management.workspace.ask import Answered, Asked, AskPlan
 from management.workspace.models import Workspace
 from management.workspace.phases import PhaseAccess
@@ -136,6 +136,57 @@ def _json(text: str, what: str) -> Any:
         raise Refused(f"{what} is not JSON: {error.msg}") from error
 
 
+def _strings(value: Any) -> list[str]:
+    """Every text a stored object holds, its keys aside."""
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, dict):
+        return [s for v in value.values() for s in _strings(v)]
+    if isinstance(value, list | tuple):
+        return [s for v in value for s in _strings(v)]
+    return []
+
+
+async def _answer_holds(context, actor: Actor, items: list[Any]) -> None:
+    """Evidence against an answer holds when its quote is found word for word in a project
+    document or in a pinned input (the data stage's handoff)."""
+    for item in items:
+        ref = str(item.get("ref") or "") if isinstance(item, dict) else ""
+        quote = answer_check.plain(item.get("quote") or "") if isinstance(item, dict) else ""
+        if not ref or not quote:
+            raise Refused(f"evidence is a ref with a quote copied word for word: {item}")
+        if ref.startswith(context_engine.DOC):
+            text = await context_engine.document_text(context.app_state, context.workspace_id, ref)
+        else:
+            async with study_reads(context.app_state, context.workspace_id) as db:
+                pinned = [i for i in await objects.active_inputs(db, context.workspace_id)
+                          if i.object_id == ref]  # fmt: skip
+                if not pinned:
+                    raise Refused(f"{ref} is neither a document nor a pinned input")
+                row = await objects.creation(db, context.study_id, ref, pinned[-1].version)
+            text = "\n".join(_strings((row.payload or {}).get("data", {})))
+        if quote not in answer_check.plain(text):
+            raise Refused(f"the quote is not in {ref} word for word")
+
+
+def _answer_tools(context, actor: Actor) -> list[ToolSpec]:
+    from management.workspace.turns import read_input_tool  # it reads the kinds, this one too
+
+    return [*context_engine.context_toolkit(context), read_input_tool(context)]
+
+
+#: What the critic of a question Workspace reads to check an answer of fact.
+ANSWER_CHECK = answer_check.Checker(
+    against="the project's documents (context_index, context_read, context_search) and the data "
+    "stage's pinned handoff (read_input): the meaning of each column with its quoted source, the "
+    "findings, the limitations and the constraints",
+    evidence='{"ref": <document id, doc:...>, "quote": <word for word>} or {"ref": <pinned input '
+    'id>, "quote": <word for word>}',
+    tools=_answer_tools,
+    holds=_answer_holds,
+)
+
+
 def phase_access(app_state, workspace: Workspace, actor: Actor) -> PhaseAccess:
     """How the platform's phase service reaches the question Workspace's record: with the data
     stage's readiness and the context map, and on a write the flush of what it appended."""
@@ -153,7 +204,10 @@ def phase_access(app_state, workspace: Workspace, actor: Actor) -> PhaseAccess:
                 await store.flush(db, workspace, record, actor)
             return result
 
-    return PhaseAccess(run)
+    async def note() -> str | None:
+        return await answer_check.open_text(app_state, workspace.id)
+
+    return PhaseAccess(run, note=note)
 
 
 def question_toolkit(context) -> list[ToolSpec]:
@@ -742,7 +796,7 @@ def question_toolkit(context) -> list[ToolSpec]:
             refs=refs or [ref(saved)],
         )
 
-    plan = AskPlan(sources=SOURCES, after=_decided)
+    plan = AskPlan(sources=SOURCES, after=_decided, check=ANSWER_CHECK)
 
     @tool(
         reads_outcome=False,
@@ -763,6 +817,7 @@ def question_toolkit(context) -> list[ToolSpec]:
         scope: list[str] | None = None,
         blocks: list[str] | None = None,
         detail: str | None = None,
+        follows_check: str | None = None,
     ) -> Result:
         """Ask the researcher at a stop of the stage, in plain words for someone new to research:
         ``stop`` is goal (what the answer is for), domain (what the data is about, when it is not
@@ -777,12 +832,15 @@ def question_toolkit(context) -> list[ToolSpec]:
         question explained in plain words (what is asked, why it matters, what each option
         changes), short. The researcher may answer in their own words, "I don't know" too: record
         it with ``question_record_answer``; not knowing is kept as not known, never as an answer
-        you invent."""
+        you invent. An answer of fact is checked by the independent critic against the documents
+        and the data stage's handoff; when your instructions say it found the answer at odds with
+        them, ask again in new words about the context, showing its evidence, with
+        ``follows_check`` set to that check's id. Never change their answer yourself."""
         if stop not in STOPS:
             raise Refused(f"stop is one of {sorted(STOPS)}")
         asked = Asked(
             question, kind, context, options, explanation, list(scope or []), list(blocks or []),
-            detail, extra={"stop": stop, "subject": subject},
+            detail, follows_check, extra={"stop": stop, "subject": subject},
         )  # fmt: skip
         made = await ask_flow.ask(context_of_tool, plan, asked)
         return Result(made.data, refs=made.refs)

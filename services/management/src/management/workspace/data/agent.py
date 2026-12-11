@@ -16,7 +16,7 @@ public dataset.
   applies its recommended option, the safe default, under its own name), ``clarify`` (the agent
   answers, then asks again) or ``defer`` (the question stays open and the tools that depend on
   it are refused until it is answered). An answer of fact is
-  checked by the independent critic against the documents and the data (``critic.check_answer``);
+  checked by the independent critic against the documents and the data (``answer_check``);
   a contradiction comes back with its evidence and the answer is never overwritten.
 - The agent settles a column's role (``data_confirm_role``) and when a column is known
   (``data_settle_timing``) itself, with evidence; the researcher corrects either by a route, and
@@ -70,8 +70,8 @@ from management.datasets.models import DatasetVersion as PlatformVersion
 from management.datasets.service import receive_csv
 from management.identity.models import User
 from management.skills import service as skills
+from management.workspace import answer_check, objects
 from management.workspace import ask as ask_flow
-from management.workspace import objects
 from management.workspace.ask import (  # noqa: F401 - names other modules read here
     ASK,
     CLAIM_LOWERED,
@@ -1108,29 +1108,9 @@ def agent_toolkit(context) -> list[ToolSpec]:
     ask_researcher.fn.__doc__ = ASK_DESCRIPTION
     context_of_tool = context
 
-    async def _after(asked: Asked, made: Answered) -> None:
-        """An answer of fact goes to the independent critic, checked against the documents and
-        the data."""
-        if made.response not in ("choose", "answer") or asked.kind != "fact":
-            return
-        from management.workspace.data import critic
+    from management.workspace.data.critic import ANSWER_CHECK  # it imports this module
 
-        state = await critic.start_answer_check(
-            context_of_tool, question=asked.question, answer=made.text, seen=asked.context.seen
-        )
-        later = (
-            "the independent critic checks this answer in the background; go on with the "
-            "work. If it finds the answer at odds with the documents or the data, your "
-            "instructions will say so before your next step"
-            if state == "checking"
-            else "no independent critic could check this answer; it stands as given"
-        )
-        # the researcher's own words keep what the agent does with them, the check comes after
-        given = made.data.get("next")
-        made.data |= {"check": state, "next": f"{given}; {later}" if given else later}
-        made.words += [state, later]
-
-    plan = AskPlan(sources=SOURCES, after=_after)
+    plan = AskPlan(sources=SOURCES, check=ANSWER_CHECK)
 
     # ---- charts -----------------------------------------------------------------------------
 
@@ -1862,9 +1842,7 @@ def phase_access(app_state, workspace: Workspace, actor: Actor) -> PhaseAccess:
         )  # fmt: skip
 
     async def note() -> str:
-        from management.workspace.data.critic import answer_checks_text  # it imports this module
-
-        return await answer_checks_text(app_state, workspace.id)
+        return await answer_check.open_text(app_state, workspace.id)
 
     return PhaseAccess(run, moved=service.carry, note=note)
 

@@ -133,7 +133,7 @@ async def agent_session(client, s, workspace_id: str, mode="together", role="ass
 
 async def settle(harness: Harness) -> None:
     """Wait for every turn running in the app to end, and every check of an answer."""
-    from management.workspace.data.critic import checks_of
+    from management.workspace.answer_check import checks_of
 
     turns = turns_of(harness.app.state)
     for _ in range(200):

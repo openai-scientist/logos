@@ -19,7 +19,7 @@ from logos_agent.events import PREDICTION_QUESTION
 from logos_dataset.dictionary import add_document
 from sqlalchemy import select
 
-from management.workspace.data.critic import answer_checks_text
+from management.workspace.answer_check import open_text
 from management.workspace.data.jobs import jobs_of
 from management.workspace.models import AgentMemoryItem
 from management.workspace.record import Actor
@@ -251,7 +251,7 @@ async def test_an_answer_the_documents_contradict_is_reported_with_evidence_neve
         rows = await records(harness, w.ws["id"])
         assert len(_payloads(rows, "critic.answer_checked")) == 1  # the new answer holds
         # asked again: the contradiction is no longer put to the agent
-        assert await answer_checks_text(harness.app.state, UUID(w.ws["id"])) is None
+        assert await open_text(harness.app.state, UUID(w.ws["id"])) is None
         # the Evidence Registry shows both answers with what the critic found
         got = await client.get(f"{w.base}/evidence", params={"type": "fact"})
         assert got.status_code == 200, got.text
@@ -285,7 +285,7 @@ async def test_a_check_that_fails_leaves_the_answer_standing_and_says_it_was_not
         rows = await records(harness, w.ws["id"])
         (failed,) = _payloads(rows, "critic.answer_check_failed")
         assert failed["limitation"] == "not independently critiqued"
-        assert await answer_checks_text(harness.app.state, UUID(w.ws["id"])) is None
+        assert await open_text(harness.app.state, UUID(w.ws["id"])) is None
 
 
 async def test_without_an_independent_critic_the_answer_is_recorded_unchecked(harness: Harness):
