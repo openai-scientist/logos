@@ -23,10 +23,12 @@ API_KEY = "LOGOS_AGENT_API_KEY"
 MODEL = "LOGOS_AGENT_MODEL"
 #: The critic's model, behind the same endpoint; it must differ from the assistant's.
 CRITIC_MODEL = "LOGOS_AGENT_CRITIC_MODEL"
-#: How hard the assistant and the critic think (``Reasoning.effort``); unset, nothing is sent.
+#: How hard the assistant and the critic think (``Reasoning.effort``); unset, ``DEFAULT_EFFORT``
+#: is sent: a call that names no effort was measured to think longer than one asking ``high``.
 REASONING_EFFORT = "LOGOS_AGENT_REASONING_EFFORT"
 CRITIC_REASONING_EFFORT = "LOGOS_CRITIC_REASONING_EFFORT"
 EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
+DEFAULT_EFFORT = "medium"
 #: ``chat`` (Chat Completions, the default) or ``responses`` (the Responses API, which keeps the
 #: model's encrypted reasoning from one call to the next).
 API = "LOGOS_AGENT_API"
@@ -52,8 +54,8 @@ class AgentConfig:
     model: str
     api_key: str = field(repr=False)
     critic_model: str | None = None
-    reasoning_effort: str | None = None
-    critic_reasoning_effort: str | None = None
+    reasoning_effort: str | None = DEFAULT_EFFORT
+    critic_reasoning_effort: str | None = DEFAULT_EFFORT
     api: str = "chat"
 
     @classmethod
@@ -62,7 +64,9 @@ class AgentConfig:
         missing = [name for name in (BASE_URL, API_KEY, MODEL) if not env.get(name)]
         if missing:
             raise ConfigError(f"missing settings: {', '.join(missing)}")
-        efforts = {n: env.get(n) or None for n in (REASONING_EFFORT, CRITIC_REASONING_EFFORT)}
+        efforts = {
+            n: env.get(n) or DEFAULT_EFFORT for n in (REASONING_EFFORT, CRITIC_REASONING_EFFORT)
+        }
         wrong = [f"{n}={v}" for n, v in efforts.items() if v is not None and v not in EFFORTS]
         api = env.get(API) or "chat"
         if api not in APIS:

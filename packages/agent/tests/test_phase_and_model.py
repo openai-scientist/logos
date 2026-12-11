@@ -210,9 +210,9 @@ async def _chat_request(config: AgentConfig) -> tuple[dict, MemoryRecord]:
 @pytest.mark.parametrize(
     ("env", "assistant", "critic"),
     [
-        ({}, None, None),
-        ({"LOGOS_AGENT_REASONING_EFFORT": "medium"}, "medium", None),
-        ({"LOGOS_CRITIC_REASONING_EFFORT": "high"}, None, "high"),
+        ({}, "medium", "medium"),  # unset, medium is sent: no effort named thinks longest
+        ({"LOGOS_AGENT_REASONING_EFFORT": "low"}, "low", "medium"),
+        ({"LOGOS_CRITIC_REASONING_EFFORT": "high"}, "medium", "high"),
         (
             {"LOGOS_AGENT_REASONING_EFFORT": "low", "LOGOS_CRITIC_REASONING_EFFORT": "high"},
             "low",
@@ -220,7 +220,7 @@ async def _chat_request(config: AgentConfig) -> tuple[dict, MemoryRecord]:
         ),
     ],
 )
-async def test_the_effort_is_sent_only_when_set_for_each_role(env, assistant, critic):
+async def test_each_role_sends_its_effort_and_medium_when_none_is_set(env, assistant, critic):
     config = AgentConfig.from_env({**ENV, **env})
     for role_config, effort in ((config, assistant), (config.critic(), critic)):
         body, record = await _chat_request(role_config)
@@ -239,9 +239,9 @@ def test_an_unknown_effort_or_api_is_refused():
     with pytest.raises(ConfigError, match="LOGOS_AGENT_API=grpc"):
         AgentConfig.from_env({**ENV, "LOGOS_AGENT_API": "grpc"})
     assert AgentConfig.from_env(ENV).api == "chat"
-    # several tool calls in one step are always allowed; nothing else is sent when unset
+    # several tool calls in one step are always allowed; unset, the effort is medium
     plain = AgentConfig.from_env(ENV).model_settings()
-    assert plain.parallel_tool_calls is True and plain.reasoning is None
+    assert plain.parallel_tool_calls is True and plain.reasoning.effort == "medium"
 
 
 # ---- the Responses API --------------------------------------------------------------------------
