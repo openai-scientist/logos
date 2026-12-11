@@ -210,8 +210,9 @@ def require_clear(findings: list[dict]) -> None:
 
 
 def toolkit(context) -> list[ToolSpec]:
-    from logos_question import phases
+    from logos_question import phases, review
 
+    from management.workspace import context as context_engine
     from management.workspace.data import critic
     from management.workspace.question import critic as question_critic
     from management.workspace.question import store
@@ -348,6 +349,9 @@ def toolkit(context) -> list[ToolSpec]:
                     expected=(review_id, version),
                 )
             else:
+                # read before the write: the manifest reads the documents
+                manifest = await context_engine.assemble(app_state, workspace_id)
+                sources = {item.id for item in manifest.items}
                 async with study_writes(app_state, workspace_id) as db:
                     record = await store.load(db, workspace)
                     found = phases.critique_of(record)
@@ -355,11 +359,17 @@ def toolkit(context) -> list[ToolSpec]:
                         raise Refused(
                             "Read the current completed review before recording a recheck"
                         )
-                    if (
-                        set(evidence) - {item.id for item in record.items()}
-                        or review_id in evidence
-                    ):
-                        raise Refused("Cite research record items other than the Critic report")
+                    # what the agent may cite is what it may read: the record's items, the
+                    # papers its searches found and every source of its manifest
+                    citable = {item.id for item in record.items()} | set(review.found(record))
+                    citable |= sources
+                    unknown = sorted(set(evidence) - citable)
+                    if unknown or review_id in evidence:
+                        raise Refused(
+                            "Cite what you read other than the Critic report: an item of the "
+                            "record, a paper of the searches, or a source of context_index "
+                            f"(doc:..., record:..., a pinned input); not found: {unknown}"
+                        )
                     phases.resolve(
                         record,
                         objection=index,

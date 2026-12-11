@@ -474,7 +474,10 @@ class _BlindNotes:
             """Your screening of a paper of the sample: kept or set aside, by which line of the
             criteria, and why."""
             if paper_id not in {p.id for p in notes.sample}:
-                raise Refused("screen the papers of critic_screening_sample")
+                raise Refused(
+                    "screen only the papers of critic_screening_sample: "
+                    f"{sorted(p.id for p in notes.sample)}"
+                )
             if notes.criteria and criterion not in notes.criteria:
                 raise Refused(f"name the line that applies, one of {notes.criteria}")
             if not reason.strip():

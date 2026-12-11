@@ -1530,13 +1530,22 @@ async def _question_workspace(live: Live, name: str) -> str:
 
 
 async def _complete(live: Live, workspace: str) -> str | None:
-    """Complete the Workspace's running Run: None once done, else why it was refused."""
+    """Complete the Workspace's running Run: None once done, else why it was refused. Asked for
+    the repairs made since the review, the researcher restates what the agent last said it
+    repaired, as a person would after reading it."""
     running = [r for r in await live.call("GET", f"{workspace}/runs") if r["status"] == "running"]
     if not running:
         return "no Run is open"
-    answer = await live.client.post(
-        f"/api/v1{workspace}/runs/{running[0]['id']}/finish", json={"status": "completed"}
-    )
+    url = f"/api/v1{workspace}/runs/{running[0]['id']}/finish"
+    answer = await live.client.post(url, json={"status": "completed"})
+    if (
+        answer.status_code == 409
+        and answer.json().get("error", {}).get("code") == ("REPAIRS_REQUIRED")
+        and live.said
+    ):
+        restated = live.said[-1].strip()[:4000]
+        live.monitor.line("người giả lập nêu lại phần đã sửa theo lời agent")
+        answer = await live.client.post(url, json={"status": "completed", "restatement": restated})
     return None if answer.is_success else (answer.json().get("message") or answer.text)[:300]
 
 
