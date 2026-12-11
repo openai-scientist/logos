@@ -306,6 +306,8 @@ that reached the model is one line of the ledger.
 |---|---|
 | `GET /workspaces/{w}/exposures` | `{scope, n, reads_outcome, by, exposures[]}`: `scope` now (`open` or `strict`); each line `{seq, at, turn_id, call_id, tool, status, scope, part, reads_outcome, refs, rows_shown, sent_sha256, sent_bytes, result_sha256, discarded}`, oldest first. `part`: `features` (every row, outcome out), `exploration`, `unsealed` (every row with the outcome, before any seal) or null (code in the sandbox: not known). `rows_shown` is null when the tool cannot know it. Never a value of the data. |
 
+- A `tool.finished` with `status: "refused"` carries `refusal`: the words the agent read (what
+  was wrong and the way on). A screen may show it under the refused step.
 - The record also holds `exposure` lines (kind `exposure`, right after each `tool.finished`);
   they come on the Workspace's stream like every record: a screen that does not show them skips
   that kind.

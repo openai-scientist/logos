@@ -17,6 +17,7 @@ from logos_agent import (
     MemoryRecord,
     Mode,
     PredictionRequired,
+    Refused,
     Result,
     Role,
     Runtime,
@@ -373,3 +374,19 @@ async def test_cancelling_lets_the_running_tool_finish_drops_its_result_and_leav
     await asyncio.sleep(0)
     others = [t for t in asyncio.all_tasks() if t is not asyncio.current_task()]
     assert others == []
+
+
+async def test_a_refusal_is_on_the_record_in_the_words_the_model_read():
+    @tool(reads_outcome=False, changes_data=False, decision=False, title="Read a paper")
+    def read_paper(paper: str) -> str:
+        """Read one paper of the searches."""
+        raise Refused(f"no paper {paper} in the searches")
+
+    model = ScriptedModel(
+        [[function_call("read_paper", {"paper": "p9"}, call_id="r")], [assistant_message("ok")]]
+    )
+    record = MemoryRecord()
+    await make(model, [read_paper], record=record).run("read it")
+    (finished,) = record.of_type("tool.finished")
+    assert finished["status"] == "refused"
+    assert finished["refusal"] == "refused: no paper p9 in the searches"

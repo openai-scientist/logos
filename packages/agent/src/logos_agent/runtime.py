@@ -1830,6 +1830,8 @@ class Runtime:
             }
             if discarded:
                 event["discarded"] = True
+            if status == "refused":  # what the model read, so a refusal is read on the record
+                event["refusal"] = text
             await turn.channel.emit(event)
             return text
 
