@@ -97,8 +97,14 @@ def deduplicate(papers: Iterable[Paper]) -> list[Paper]:
             if key:
                 table[key] = index
 
+    return identify(result)
+
+
+def identify(papers: Iterable[Paper]) -> list[Paper]:
+    """Give every paper its stable id and a distinct citation key: every paper a search, a chase
+    or a lookup returns goes through here."""
     identified = [
-        dataclasses.replace(p, paper_id=make_paper_id(p.doi, p.arxiv_id, p.title)) for p in result
+        dataclasses.replace(p, paper_id=make_paper_id(p.doi, p.arxiv_id, p.title)) for p in papers
     ]
     return assign_unique_cite_keys(identified)
 
