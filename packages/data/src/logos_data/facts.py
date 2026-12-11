@@ -55,14 +55,15 @@ def facts(record: StudyRecord) -> dict[str, Any]:
             "by_person": not context.by.startswith(AGENT),
         },
         "looks": [look.model_dump(mode="json") for look in record.items(Look)],
+        # one shape for both: ``source`` is the pattern or the look that raised the question
         "candidates": [
             *(
-                {"text": p.question, "pattern": p.id, "columns": list(p.columns), "looks": p.looks}  # type: ignore[attr-defined]
+                {"text": p.question, "source": p.id, "columns": list(p.columns), "looks": p.looks}  # type: ignore[attr-defined]
                 for p in record.items(Pattern)
                 if p.question  # type: ignore[attr-defined]
             ),
             *(
-                {"text": q.text, "look": q.look, "columns": list(q.columns), "looks": 1}  # type: ignore[attr-defined]
+                {"text": q.text, "source": q.look, "columns": list(q.columns), "looks": 1}  # type: ignore[attr-defined]
                 for q in {q.text: q for q in record.items(RaisedQuestion)}.values()  # type: ignore[attr-defined]
             ),
         ],

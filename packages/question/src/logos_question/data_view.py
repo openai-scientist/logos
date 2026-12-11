@@ -57,10 +57,11 @@ def issues_of(facts: Mapping[str, Any]) -> tuple[tuple[Issue, ...], frozenset[st
 
 @dataclass(frozen=True)
 class CandidateQuestion:
-    """An open question a pattern of the exploration raised: generated after looking."""
+    """An open question a pattern of the exploration or a chart of the outcome raised, generated
+    after looking: ``source`` is the pattern or the look it comes from."""
 
     text: str
-    pattern: str
+    source: str
     columns: tuple[str, ...]
     looks: int
 
@@ -143,7 +144,7 @@ def read(
         domain_by_person=by_person,
         looks=tuple(Look.model_validate(x) for x in facts.get("looks", [])),
         candidates=tuple(
-            CandidateQuestion(c["text"], c["pattern"], tuple(c["columns"]), c["looks"])
+            CandidateQuestion(c["text"], c["source"], tuple(c["columns"]), c["looks"])
             for c in facts.get("candidates", [])
         ),
         readiness=facts.get("readiness", readiness),

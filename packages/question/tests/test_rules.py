@@ -1,4 +1,11 @@
-from logos_data.objects import Column, DataContext, DatasetVersion, Look
+from logos_data.objects import (
+    Column,
+    DataContext,
+    DatasetVersion,
+    Look,
+    Pattern,
+    RaisedQuestion,
+)
 from logos_data.record import MemoryRecord
 from logos_question import data_view, rules
 from logos_question.objects import Chain, Decision, Hypothesis, Question
@@ -45,6 +52,25 @@ def _record(*, domain_by: str | None = "agent:hoa", certainty: str = "settled", 
             )
         )
     return record
+
+
+def test_the_questions_a_pattern_and_a_chart_raised_are_both_read_with_where_they_come_from():
+    record = _record()
+    pattern = record.append(
+        Pattern(description="late years work more", run="r1", columns=["work_hours", "year"],
+                size=300, question="Do late years work more?", reads_outcome=False,
+                after_outcome=False, runs=1, looks=2, proposed_by="agent:hoa")
+    )  # fmt: skip
+    record.append(
+        RaisedQuestion(text="Does the GPA fall with work?", form="compare",
+                       columns=["work_hours", "gpa"], part="exploration", look="look-1",
+                       prediction="lower")
+    )  # fmt: skip
+    found = data_view.read(record).candidates
+    assert [(c.text, c.source, c.looks) for c in found] == [
+        ("Do late years work more?", pattern.id, 2),
+        ("Does the GPA fall with work?", "look-1", 1),
+    ]
 
 
 def _question(family="effect", targets=None, ceiling="adjusted_association", **extra):
