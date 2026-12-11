@@ -24,6 +24,7 @@ members = [
     "logos-contract",
     "logos-data",
     "logos-dataset",
+    "logos-design",
     "logos-discovery",
     "logos-engine",
     "logos-eval",
@@ -1795,6 +1796,29 @@ dev = [
 ]
 
 [[package]]
+name = "logos-design"
+version = "0.1.0"
+source = { editable = "packages/design" }
+dependencies = [
+    { name = "pydantic" },
+]
+
+[package.dev-dependencies]
+dev = [
+    { name = "pytest" },
+    { name = "ruff" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "pydantic", specifier = ">=2.6" }]
+
+[package.metadata.requires-dev]
+dev = [
+    { name = "pytest", specifier = ">=8" },
+    { name = "ruff", specifier = ">=0.5" },
+]
+
+[[package]]
 name = "logos-discovery"
 version = "0.1.0"
 source = { editable = "packages/discovery" }
@@ -2338,10 +2362,12 @@ dependencies = [
     { name = "httpx" },
     { name = "jsonschema" },
     { name = "logos-agent" },
+    { name = "logos-analysis" },
     { name = "logos-connectors" },
     { name = "logos-contract" },
     { name = "logos-data" },
     { name = "logos-dataset" },
+    { name = "logos-design" },
     { name = "logos-question" },
     { name = "logos-recompute" },
     { name = "logos-tables" },
@@ -2382,10 +2408,12 @@ requires-dist = [
     { name = "httpx", specifier = ">=0.27,<1" },
     { name = "jsonschema", specifier = ">=4.23,<5" },
     { name = "logos-agent", editable = "packages/agent" },
+    { name = "logos-analysis", editable = "packages/analysis" },
     { name = "logos-connectors", editable = "packages/connectors" },
     { name = "logos-contract", editable = "packages/contract" },
     { name = "logos-data", editable = "packages/data" },
     { name = "logos-dataset", editable = "stages/dataset" },
+    { name = "logos-design", editable = "packages/design" },
     { name = "logos-question", editable = "packages/question" },
     { name = "logos-recompute", editable = "packages/recompute" },
     { name = "logos-tables", editable = "packages/tables" },

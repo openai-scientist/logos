@@ -29,6 +29,7 @@ from management.db.session import get_db
 from management.workspace import objects, runs
 from management.workspace.data.lifecycle_routes import router as lifecycle_router
 from management.workspace.data.routes import router as data_router
+from management.workspace.design.routes import router as design_router
 from management.workspace.handoff import router as handoff_router
 from management.workspace.links_routes import router as links_router
 from management.workspace.models import (
@@ -58,6 +59,7 @@ router.include_router(question_router)
 router.include_router(handoff_router)
 router.include_router(runs_router)
 router.include_router(links_router)
+router.include_router(design_router)
 
 KEEP_ALIVE_SECONDS = 15
 STREAM_PAGE = 500

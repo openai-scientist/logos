@@ -159,7 +159,8 @@ async def append_record(
     )
     row.record_sha256 = _sha256(record_content(row))
     db.add(row)
-    agent = actor_kind == "agent"
+    # an agent, or the platform's own code (the design's dry run), acts on the user's behalf
+    agent = actor_kind in ("agent", "platform")
     record_audit(
         db,
         actor_user_id=None if agent else actor_user_id,

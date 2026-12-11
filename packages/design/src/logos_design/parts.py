@@ -1,0 +1,720 @@
+"""The outputs of the nine steps that are not the matrix, the validation or the rule: the estimand
+(step 1), the variables (step 2), the data strategy (step 3), what code does when an analysis
+cannot run (step 4) and the robustness checks with the rivals (step 7). Each is built by code from
+the inputs and the researcher's decisions, so the same inputs give the same parts; an agent may
+propose a decision, never a part."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from logos_design import dag as causal
+from logos_design.model import (
+    Ceiling,
+    Config,
+    DagCheck,
+    DataFacts,
+    DataLimit,
+    DataStrategy,
+    Decisions,
+    Diagnosis,
+    Estimand,
+    Fork,
+    Groups,
+    IfThen,
+    Margin,
+    QuestionFacts,
+    Rival,
+    Validation,
+    VariableRow,
+)
+from logos_design.standard import Standard
+
+PREDICTIVE = ("predict", "compare_methods", "ablation", "forecast")
+CLAIMS = {
+    "describe": "descriptive",
+    "compare_groups": "associational",
+    "predict": "predictive",
+    "compare_methods": "predictive",
+    "ablation": "predictive",
+    "forecast": "predictive",
+    "cluster": "exploratory",
+    "explore": "exploratory",
+}
+_IF_THEN = {
+    "predictive": (
+        "fit_fails",
+        "one_class",
+        "metric_undefined",
+        "over_budget",
+        "outcome_missing",
+        "fold_differences_skewed",
+    ),
+    "compare_groups": ("outcome_missing", "group_empty", "skewed_outcome", "unequal_spread"),
+    "describe": ("outcome_missing",),
+    "cluster": ("fit_fails", "over_budget"),
+    "explore": (),
+}
+_ROLE_GROUND = {
+    "confounder": "There before the exposure and not changed by it: it may cause both sides, so "
+    "it is adjusted for.",
+    "mediator": "The exposure can change it: adjusting would remove part of the difference you "
+    "want to measure, so it is left out.",
+    "collider": "Both the exposure and the outcome change it: adjusting would open a false path, "
+    "so it is left out.",
+    "unclear": "Its place in time or cause is not known: left out of the main analysis and added "
+    "in a robustness check.",
+}
+
+
+def _filters(groups_side: list) -> str:
+    return " and ".join(f"{f.column} {f.op} {f.value}" for f in groups_side)
+
+
+def estimand(
+    question: QuestionFacts,
+    data: DataFacts,
+    d: Decisions,
+    matrix: list[Config],
+    validation: Validation,
+    level: str,
+    s: Standard,
+    adjust_for: list[str] | None = None,
+) -> Estimand:
+    """Step 1. A comparison adjusted for confounders estimates the standardized difference: the
+    difference the population would show if both groups had its own distribution of the adjusted
+    columns (marginal standardization; Hernán & Robins 2020, ch. 13), not the crude one."""
+    qtype = question.question_type
+    outcome = d.outcome or data.outcome
+    metric = d.primary_metric
+    units = sorted({c for r in data.constrained("split_by_group") for c in r.columns})
+    unit = f"one {', '.join(units)}" if units else "one row"
+    baseline = next((c for c in matrix if c.role == "baseline"), None)
+    if qtype == "compare_groups" and d.groups is not None:
+        g = d.groups
+        exposure = f"{g.a_label} ({_filters(g.a)}) against {g.b_label} ({_filters(g.b)})"
+        contrast = f"{g.a_label} minus {g.b_label}"
+        what = (
+            f"the share of rows where {outcome} is {data.positive_class}"
+            if metric == "risk_difference"
+            else f"the mean of {outcome}"
+        )
+        summary = f"The difference in {what} between the two groups, with its 95% interval"
+        if adjust_for:
+            summary = (
+                f"The difference in {what} between the two groups, standardized over "
+                f"{', '.join(adjust_for)} (as if both groups had the population's distribution of "
+                "them), with its 95% interval"
+            )
+    elif qtype == "ablation":
+        exposure = "Each component of the full pipeline, removed one at a time"
+        contrast = "The pipeline without the component minus the full pipeline"
+        summary = _folds_summary(metric, validation)
+    elif qtype == "compare_methods":
+        arms = [a.label if (a := s.arm(x)) else x for x in d.arms]
+        exposure = "The arms compared: " + (", ".join(arms) if arms else "none chosen yet")
+        contrast = "Each pair of arms, on the same folds"
+        summary = _folds_summary(metric, validation)
+    elif qtype in ("predict", "forecast"):
+        compared = [c.model for c in matrix if c.role == "compared"]
+        exposure = ("The models: " + ", ".join(compared)) if compared else "The models"
+        contrast = f"Each model minus the baseline ({baseline.model})" if baseline else "None"
+        summary = _folds_summary(metric, validation)
+    elif qtype == "describe":
+        exposure = "None: one estimate in the population"
+        contrast = "None"
+        what = (
+            f"share of rows where {outcome} is {data.positive_class}"
+            if metric == "proportion"
+            else f"mean of {outcome}"
+        )
+        summary = f"The {what} in the population, with its 95% interval"
+    else:
+        exposure = "None"
+        contrast = "None"
+        summary = "No population-level number: a pattern to test later"
+    population = d.population or _population(data, d)
+    found = group_exposure(d.groups) if d.population and d.groups is not None else None
+    gap = found is not None and (
+        bool(found.get("population"))
+        or any(t.get("into") == "design_gap" for t in found.get("transforms", []))  # type: ignore[union-attr]
+    )
+    if gap:
+        # the rows between the two groups are left out: the population says so (live run v5)
+        population = (
+            f"{population.rstrip('.')}, only those in {d.groups.a_label} or {d.groups.b_label} "  # type: ignore[union-attr]
+            "(the rows between the two groups are left out)"
+        )
+    # only the researcher's events: a row with no outcome recorded is missing data, handled by
+    # the missing-data part, not an event after baseline that changes what is measured (ICH
+    # E9(R1); the skeptic on live run v5)
+    events = list(d.intercurrent)
+    h = question.hypothesis or {}
+    return Estimand(
+        direction=h.get("direction"),
+        prediction=h.get("prediction"),
+        falsification=h.get("falsification"),
+        claim=CLAIMS[qtype],  # type: ignore[arg-type]
+        population=population,
+        unit=unit,
+        exposure=exposure,
+        contrast=contrast,
+        outcome=outcome,
+        measure=metric,
+        summary=summary,
+        intercurrent=events,
+        level=level,  # type: ignore[arg-type]
+    )
+
+
+def _folds_summary(metric: str | None, v: Validation) -> str:
+    planned = (v.folds or v.origins or 1) * (v.repeats or 1)
+    return (
+        f"The mean over {planned} test folds of the difference in {metric or 'the metric'}, with "
+        "an interval corrected for overlapping training sets"
+    )
+
+
+def _population(data: DataFacts, d: Decisions) -> str:
+    text = f"Every row of the clean data version ({data.rows} rows)"
+    if d.groups is not None:
+        text += f" that belongs to {d.groups.a_label} or {d.groups.b_label}"
+    return text + "."
+
+
+def variables(
+    question: QuestionFacts,
+    data: DataFacts,
+    d: Decisions,
+    features: list[str],
+    adjust_for: list[str],
+    roles: dict[str, str],
+    validation: Validation,
+) -> list[VariableRow]:
+    outcome = d.outcome or data.outcome
+    group_columns = {f.column for f in d.groups.a + d.groups.b} if d.groups is not None else set()
+    answered = {a.column: a for a in d.variables}
+    keys = set(validation.group_by) | set(validation.time_by)
+    rows: list[VariableRow] = []
+    for c in data.columns:
+        name = c.name
+        timing = (
+            "after"
+            if c.measured_after_outcome
+            else "open"
+            if c.timing_open
+            else "before"
+            if (name in answered and answered[name].before == "yes") or name in features
+            else "after"
+            if name in answered and answered[name].before == "no"
+            else "unknown"
+        )
+        if name == outcome:
+            row = VariableRow(
+                column=name,
+                use="outcome",
+                timing=timing,
+                by="researcher" if d.outcome else "data_stage",
+                ground="The outcome the question asks about.",
+            )
+        elif name in group_columns:
+            row = VariableRow(
+                column=name,
+                use="group",
+                timing=timing,
+                by="researcher",
+                ground="Defines the two sides of the comparison.",
+            )
+        elif c.forbidden:
+            row = VariableRow(
+                column=name,
+                use="excluded",
+                timing=timing,
+                by="data_stage",
+                ground="Forbidden by the data stage: it would leak the outcome or may not be used.",
+            )
+        elif c.measured_after_outcome:
+            row = VariableRow(
+                column=name,
+                use="excluded",
+                timing="after",
+                by="data_stage",
+                ground="Measured after the outcome: as an input it would leak the answer.",
+            )
+        elif name in adjust_for:
+            row = VariableRow(
+                column=name,
+                use="adjust",
+                role="confounder",
+                timing=timing,
+                by="researcher",
+                ground=_ROLE_GROUND["confounder"],
+            )
+        elif name in roles:
+            row = VariableRow(
+                column=name,
+                use="excluded",
+                role=roles[name],
+                timing=timing,
+                by="researcher",
+                ground=_ROLE_GROUND.get(roles[name], "Left out."),
+            )
+        elif name in features:
+            row = VariableRow(
+                column=name,
+                use="feature",
+                timing="before",
+                by="researcher" if d.features else "standard",
+                ground="Known before the outcome: used as an input of every model."
+                if not d.features
+                else "Named by the researcher as an input.",
+            )
+        elif name in keys:
+            row = VariableRow(
+                column=name,
+                use="split_key",
+                timing=timing,
+                by="data_stage",
+                ground="Keeps a unit's rows on one side of every split."
+                if name in validation.group_by
+                else "Orders the rows in time: the past trains, the future tests.",
+            )
+        elif c.timing_open and question.question_type in PREDICTIVE:
+            row = VariableRow(
+                column=name,
+                use="excluded",
+                timing="open",
+                by="data_stage",
+                ground="The data stage could not say when it was measured: left out until that "
+                "is answered.",
+            )
+        else:
+            row = VariableRow(
+                column=name,
+                use="unused",
+                timing=timing,
+                by="standard",
+                ground="An identifier, a weight or a column this question does not need."
+                if c.role in ("id", "unit", "weight", "time")
+                else "Not needed by this question.",
+            )
+        rows.append(row)
+    return rows
+
+
+def strategy(
+    data: DataFacts,
+    d: Decisions,
+    ceil: Ceiling,
+    level: str,
+    validation: Validation,
+    used: list[str],
+) -> DataStrategy:
+    if level == "confirmation" and ceil.basis == "sealed_part":
+        part = "sealed_part"
+    elif level == "confirmation":
+        part = "blind_all_rows"
+    elif data.sealed is not None and data.sealed.rows > 0:
+        part = "exploration_rows"
+    else:
+        part = "all_rows"
+    rows_used = data.sealed.rows if part == "sealed_part" and data.sealed else None
+    looks = [
+        f"The outcome was looked at with {', '.join(x.columns) or 'the whole table'} on "
+        f"{'the sealed rows' if x.part == 'sealed' else 'the exploration rows' if x.part == 'exploration' else 'all rows'}."  # noqa: E501
+        for x in data.looks
+    ]
+    relevant: list[DataLimit] = [
+        x for x in data.limitations if not x.columns or set(x.columns) & set(used)
+    ]
+    return DataStrategy(
+        rows_total=data.rows,
+        rows_used=rows_used,
+        part=part,  # type: ignore[arg-type]
+        split=split_text(validation),
+        looks=looks,
+        limitations=relevant,
+        known_before=d.known_before,
+        declared=bool(d.known_before and d.known_before.strip()),
+    )
+
+
+def split_text(v: Validation) -> str:
+    s = v.scheme
+    if s == "repeated_kfold":
+        return (
+            f"{v.folds}-fold cross-validation repeated {v.repeats} times, stratified for a "
+            "binary outcome"
+        )
+    if s == "group_kfold":
+        return (
+            f"{v.folds}-fold cross-validation by {', '.join(v.group_by)}: a unit stays on one side"
+        )
+    if s.startswith("rolling"):
+        return f"{v.origins} rolling origins in time order by {', '.join(v.time_by)}"
+    if s == "sealed_part":
+        return "One estimate on the sealed rows, read once"
+    if s == "none_blind":
+        return "One estimate on all rows, read once, blind until the plan is locked"
+    if s == "bootstrap_stability":
+        return f"{v.resamples} bootstrap resamples for stability"
+    if s == "exploration_part":
+        return "The exploration rows only"
+    return "One estimate on the rows of the population"
+
+
+def if_then(question: QuestionFacts, data: DataFacts, s: Standard) -> list[IfThen]:
+    qtype = question.question_type
+    kind = "predictive" if qtype in PREDICTIVE else qtype
+    keys = list(_IF_THEN.get(kind, ()))
+    if "one_class" in keys and data.outcome_kind != "binary":
+        keys.remove("one_class")
+    if data.outcome_kind == "binary":
+        keys = [k for k in keys if k not in ("skewed_outcome", "unequal_spread")]
+    table = s.data.get("if_then", {})
+    return [
+        IfThen(id=k, signal=table[k]["signal"], action=table[k]["action"])
+        for k in keys
+        if k in table
+    ]
+
+
+def forks(
+    sensitivity: list[str], data: DataFacts, d: Decisions, used: list[str], s: Standard
+) -> list[Fork]:
+    off = {f.id: f.reason for f in d.forks_off}
+    found: list[Fork] = []
+    for key in sensitivity:
+        found.append(
+            Fork(
+                id=key,
+                name=key.replace("_", " "),
+                change=s.sensitivity_why(key),
+                why="A reasonable alternative the standard runs beside the main analysis.",
+                source="standard",
+            )
+        )
+    for x in data.limitations:
+        cols = [c for c in x.columns if c in used]
+        if x.columns and not cols:
+            continue
+        found.append(
+            Fork(
+                id=f"limit:{x.id}",
+                name=f"Without the limit {x.id}",
+                change=(
+                    f"Repeat the main analysis without {', '.join(cols)}."
+                    if cols
+                    else "Repeat the main analysis with this limit handled the other way."
+                ),
+                why=f"The data stage kept a limit on these data: {x.text}",
+                source="limitation",
+            )
+        )
+    return [
+        f.model_copy(update={"kept": False, "reason_off": off[f.id]}) if f.id in off else f
+        for f in found
+    ]
+
+
+def _filter_text(f: dict[str, Any]) -> str:
+    return f"{f.get('column')} {f.get('op')} {f.get('value')}"
+
+
+def _rival_check(check: dict[str, Any], names: set[str]) -> tuple[str, str] | None:
+    """(the fork's change, how it tells the rival apart) for a check the data can run. ``names``:
+    the columns a check may read (known before the outcome, not forbidden, timing known)."""
+    kind = check.get("kind")
+    column = check.get("column")
+    if kind == "adjust_for" and column in names:
+        return (
+            f"Repeat the main analysis with {column} added to the adjustment.",
+            f"If the difference shrinks once {column} is held equal, the rival explains it.",
+        )
+    if kind == "restrict" and isinstance(check.get("filter"), dict):
+        f = check["filter"]
+        if f.get("column") in names:
+            return (
+                f"Repeat the main analysis on the rows where {_filter_text(f)}.",
+                "If the difference holds where the rival cannot act, the rival does not explain "
+                "it.",
+            )
+    if kind == "negative_control_outcome" and column in names:
+        return (
+            f"Repeat the main analysis with {column} as the outcome: no difference is expected.",
+            f"A difference on {column}, which the exposure cannot change, points to the rival.",
+        )
+    return None
+
+
+def rivals(question: QuestionFacts, data: DataFacts) -> tuple[list[Rival], list[Fork]]:
+    """The rivals, and a robustness check for each one the data can tell apart."""
+    # a check may not read a column known after the outcome, a forbidden one or one whose time is
+    # open: adjusting for an outcome's descendant, or restricting on it, cannot tell a rival apart
+    # (Kapoor & Narayanan 2023; Tennant et al. 2021). A negative control outcome is read as an
+    # outcome, so it only needs to exist.
+    names = {
+        c.name
+        for c in data.columns
+        if not (c.forbidden or c.measured_after_outcome or c.timing_open)
+    }
+    outcomes = {c.name for c in data.columns}
+    specs = (question.hypothesis or {}).get("rivals") or [
+        {"statement": r, "check": {"kind": "none"}} for r in question.rivals
+    ]
+    found: list[Rival] = []
+    forks: list[Fork] = []
+    for i, spec in enumerate(specs):
+        statement = str(spec.get("statement") or "").strip()
+        if not statement:
+            continue
+        check = spec.get("check") or {}
+        allowed = outcomes if check.get("kind") == "negative_control_outcome" else names
+        made = _rival_check(check, allowed)
+        if made is None:
+            late = check.get("column") or (check.get("filter") or {}).get("column")
+            refused = check.get("kind") not in (None, "none") and late in outcomes
+            found.append(
+                Rival(
+                    statement=statement,
+                    testable=False,
+                    how=f"The check reads {late}, which is known after the outcome, forbidden or "
+                    "not placed in time: it cannot tell the rival apart. Stated as a limit."
+                    if refused
+                    else "No check of this plan tells it apart from the hypothesis: stated as a "
+                    "limit.",
+                )
+            )
+            continue
+        change, how = made
+        found.append(Rival(statement=statement, testable=True, how=how))
+        forks.append(
+            Fork(
+                id=f"rival:{i + 1}",
+                name=f"Rival {i + 1}",
+                change=change,
+                why=f"Tells the rival apart: {statement}",
+                source="rival",
+            )
+        )
+    return found, forks
+
+
+def dag_check(
+    question: QuestionFacts,
+    d: Decisions,
+    outcome: str | None,
+    adjust_for: list[str],
+    data: DataFacts,
+) -> DagCheck | None:
+    """The adjustment set against the hypothesis's diagram, for a comparison of groups."""
+    h = question.hypothesis or {}
+    diagram = h.get("diagram")
+    if not diagram or question.question_type != "compare_groups" or d.groups is None or not outcome:
+        return None
+    exposure = d.groups.a[0].column
+    measured = {c.name for c in data.columns}
+    named = [c["name"] for c in h.get("confounders") or []]
+    unmeasured = [c["name"] for c in h.get("confounders") or [] if not c.get("measured")]
+    nodes = {n.get("name") for n in diagram.get("nodes", []) if isinstance(n, dict)}
+    problems = causal.dag_problems(diagram, exposure, outcome, measured)
+    warnings: list[str] = []
+    if not problems:
+        problems = causal.backdoor_problems(
+            diagram,
+            exposure,
+            outcome,
+            [c for c in adjust_for if c in nodes] or [],
+            confounders=named,
+            residual=[n for n in unmeasured if n in nodes],
+        )
+        missing = [c for c in adjust_for if c not in nodes]
+        if missing:
+            warnings.append(
+                f"Adjusted for but not drawn in the diagram: {', '.join(missing)}. Draw them, or "
+                "leave them out of the adjustment."
+            )
+        warnings += causal.instrument_warnings(diagram, exposure, outcome, adjust_for)
+    return DagCheck(
+        exposure=exposure,
+        outcome=outcome,
+        adjustment=list(adjust_for),
+        problems=problems,
+        warnings=warnings,
+        valid=not problems,
+    )
+
+
+def margins(
+    question: QuestionFacts, d: Decisions, metric: str | None, found: Diagnosis | None
+) -> list[Margin]:
+    """Every smallest difference considered, with where it comes from (Lakens, Scheel & Isager
+    2018): published effects on this metric, the suggestion of the hypothesis stage, the
+    researcher's, and the smallest effect the design detects."""
+    h = question.hypothesis or {}
+    out: list[Margin] = []
+    for e in h.get("prior_evidence") or []:
+        if metric and str(e.get("metric")) != metric:
+            continue
+        for kind, key in (("literature_low", "low"), ("literature_high", "high")):
+            value = e.get(key)
+            if isinstance(value, int | float) and value > 0:
+                out.append(Margin(value=float(value), kind=kind, source=str(e.get("source"))))  # type: ignore[arg-type]
+    suggested = h.get("sesoi_suggestion")
+    if suggested:
+        out.append(
+            Margin(
+                value=float(suggested["value"]),
+                kind="suggested",
+                source=f"{suggested['basis']}: {suggested['source']}",
+            )
+        )
+    if d.sesoi is not None:
+        out.append(
+            Margin(
+                value=d.sesoi,
+                kind="researcher",
+                source=f"{d.sesoi_basis or 'basis not stated'}: {d.sesoi_source or ''}".strip(": "),
+            )
+        )
+    if found is not None and found.detectable is not None:
+        out.append(
+            Margin(
+                value=found.detectable,
+                kind="detectable",
+                source="The smallest effect this design finds 80% of the time (step 6)",
+            )
+        )
+    return out
+
+
+# --- the two groups as one exposure Execution can read --------------------------------------------
+
+GROUP_COLUMN = "design_group"
+
+
+def _listed(value: object) -> list[str]:
+    return [str(v) for v in value] if isinstance(value, list) else [str(value)]
+
+
+def _interval(f) -> tuple[float, bool, float, bool] | None:
+    """A numeric filter as an interval: (low, low included, high, high included)."""
+    import math
+
+    if isinstance(f.value, bool) or not isinstance(f.value, int | float):
+        return None
+    v = float(f.value)
+    return {
+        ">=": (v, True, math.inf, False),
+        ">": (v, False, math.inf, False),
+        "<=": (-math.inf, False, v, True),
+        "<": (-math.inf, False, v, False),
+        "==": (v, True, v, True),
+    }.get(f.op)
+
+
+def _numeric_groups(col: str, a, b) -> dict[str, object] | None:
+    """Two disjoint numeric intervals of one column as one 0/1 exposure. Two sides of one
+    threshold are one ``at_least``. Intervals with a gap between them (``= 0`` against ``> 15``)
+    leave the rows of the gap empty, so the complete cases drop them: a column of ones, the gap
+    marked by two thresholds, and the group divided by one minus the gap (a ratio is empty where
+    its divisor is 0). Rows outside both intervals are left out by a population range."""
+    import math
+
+    ia, ib = _interval(a), _interval(b)
+    if ia is None or ib is None:
+        return None
+    (lower, upper, reference) = (ib, ia, "0") if ia[0] > ib[0] or ia[2] > ib[2] else (ia, ib, "1")
+    lo_l, lo_inc, hi_l, hi_inc = lower
+    up_lo, up_inc, up_hi, up_hi_inc = upper
+    # the two must not overlap
+    if hi_l > up_lo or (hi_l == up_lo and hi_inc and up_inc):
+        return None
+    cut_upper = up_lo if up_inc else math.nextafter(up_lo, math.inf)
+    transforms: list[dict[str, object]] = []
+    complementary = hi_l == up_lo and (hi_inc != up_inc)
+    if complementary:
+        transforms.append(
+            {"kind": "at_least", "variables": [col], "into": GROUP_COLUMN, "cut": cut_upper}
+        )
+    else:
+        cut_gap = hi_l if not hi_inc else math.nextafter(hi_l, math.inf)
+        transforms += [
+            {"kind": "at_least", "variables": [col], "into": "design_upper", "cut": cut_upper},
+            {"kind": "at_least", "variables": [col], "into": "design_from_gap", "cut": cut_gap},
+            {
+                "kind": "difference",
+                "variables": ["design_from_gap", "design_upper"],
+                "into": "design_gap",
+            },
+            {"kind": "at_least", "variables": [col], "into": "design_one", "cut": -1e300},
+            {
+                "kind": "difference",
+                "variables": ["design_one", "design_gap"],
+                "into": "design_keep",
+            },
+            {"kind": "ratio", "variables": ["design_upper", "design_keep"], "into": GROUP_COLUMN},
+        ]
+    bounds: dict[str, float] = {}
+    if math.isfinite(lo_l):
+        bounds["min"] = lo_l if lo_inc else math.nextafter(lo_l, math.inf)
+    if math.isfinite(up_hi):
+        bounds["max"] = up_hi if up_hi_inc else math.nextafter(up_hi, -math.inf)
+    return {
+        "kind": "threshold",
+        "column": col,
+        "transforms": transforms,
+        "population": [{"variable": col, **bounds}] if bounds else [],
+        "exposure": GROUP_COLUMN,
+        "reference": reference,
+    }
+
+
+def group_exposure(groups: Groups) -> dict[str, object] | None:
+    """The two groups of a comparison as one 0/1 exposure, in the shared contract's transforms:
+    two numeric intervals of a column, the rows between them left out (``_numeric_groups``; ``> c``
+    read as at least the next number after ``c``), or two sets of one column's levels
+    (``binarize``). ``kind``: ``threshold`` or ``levels``; ``reference``: the level of the second
+    group (the rule reads the first minus the second); ``population``: the range that leaves out
+    rows outside both groups. None for groups on two columns or that overlap."""
+
+    if len(groups.a) != 1 or len(groups.b) != 1:
+        return None
+    a, b = groups.a[0], groups.b[0]
+    if a.column != b.column:
+        return None
+    col = a.column
+    found = _numeric_groups(col, a, b)
+    if found is not None:
+        return found
+    if a.op in ("==", "in"):
+        levels = _listed(a.value)
+        if b.op in ("==", "in"):
+            against = _listed(b.value)
+            if set(levels) & set(against):
+                return None
+            binarize = {
+                "kind": "binarize",
+                "variables": [col],
+                "into": GROUP_COLUMN,
+                "levels": levels,
+                "against": against,
+            }
+        elif b.op in ("!=", "not_in") and set(_listed(b.value)) == set(levels):
+            binarize = {
+                "kind": "binarize",
+                "variables": [col],
+                "into": GROUP_COLUMN,
+                "levels": levels,
+            }
+        else:
+            return None
+        return {
+            "kind": "levels",
+            "column": col,
+            "transforms": [binarize],
+            "population": [],
+            "exposure": GROUP_COLUMN,
+            "reference": "0",
+        }
+    return None

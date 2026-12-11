@@ -59,6 +59,8 @@ from management.workspace.data.sandbox import INSTRUCTIONS as SANDBOX_INSTRUCTIO
 from management.workspace.data.sandbox import DataSandbox, data_sandbox
 from management.workspace.data.store import Actor
 from management.workspace.data.tools import data_toolkit
+from management.workspace.design.models import env_configured, platform_model
+from management.workspace.design.toolkit import design_toolkit
 from management.workspace.models import AgentSession, StudyRecord, Workspace
 from management.workspace.question.agent import question_toolkit
 from management.workspace.record import append_record, hub_of, study_reads, study_writes
@@ -76,7 +78,29 @@ SEAL = "seal.decided"
 
 #: The tools of each Workspace kind, unless app.state sets its own. With the data kind's default
 #: toolkit come the agent's own tools (``data.agent``) and the sandbox.
-DEFAULT_TOOLKITS = {"data": data_toolkit, "question": question_toolkit}
+DEFAULT_TOOLKITS = {"data": data_toolkit, "question": question_toolkit, "design": design_toolkit}
+#: What the assistant of a design Workspace is for (ED spec, 6b.1): it explains and proposes,
+#: the researcher decides.
+DESIGN_INSTRUCTIONS = (
+    "In this design Workspace you help a researcher, often a new one, design an experiment on "
+    "tabular data step by step (the nine steps of the standard). Talk with them naturally: "
+    "questions on research methods, statistics, their data or their project are welcome, and "
+    "where it helps you tie the answer back to their design. If they ask about something "
+    "unrelated, you may answer briefly when it is harmless, then offer to get back to the "
+    "design; never lecture them about scope. Explain in plain words when asked why, from "
+    "design_explain, with an example on their own data. Propose a value with design_suggest "
+    "only when asked; never propose the smallest difference that matters: ask the questions "
+    "that help them find it (who uses the result, how precise the measurement is). Never write "
+    "a number of the design yourself. You may write the run function (each change waits for the "
+    "researcher's approval) and run the dry run, then wait for it with design_dry_run_wait; "
+    "when a dry run fails, fix the code within the tries the standard allows, and when the "
+    "cause is in the plan, say what to change instead. You never submit, approve or lock a "
+    "design. A question may end with a <screen> block: where the researcher is in the design, "
+    "what they look at, what they asked about from the page, what they changed and did not "
+    "save. Use it to know what 'this' means and to answer about what they see (their unsaved "
+    "values are their current thinking, the saved design is what the tools read); never "
+    "repeat the block back."
+)
 
 
 @dataclass(frozen=True)
@@ -439,8 +463,10 @@ async def make_runtime(app_state, workspace: Workspace, session: AgentSession, u
     plan = await plan_of(app_state, workspace.id)
     async with study_reads(app_state, workspace.id) as db:
         run_note = instructions_for(await open_run(db, workspace.id))
-    await check_api(app_state, Role(session.role))
-    model = model_for(app_state, Role(session.role))
+    model, settings = await design_model(app_state, workspace, Role(session.role))
+    if model is None:
+        await check_api(app_state, Role(session.role))
+        model = model_for(app_state, Role(session.role))
     context = _context(app_state, workspace, session, user_id, model)
     skills = None
     if workspace.kind in ("data", "question"):
@@ -449,7 +475,7 @@ async def make_runtime(app_state, workspace: Workspace, session: AgentSession, u
     if workspace.kind != "data" or _kit(app_state, workspace) is not DEFAULT_TOOLKITS["data"]:
         return build_runtime(
             app_state, workspace, session, user_id, model=model, skills=skills, plan=plan,
-            run_note=run_note,
+            run_note=run_note, model_settings=settings,
         )  # fmt: skip
     sandbox = await data_sandbox(context)
     return build_runtime(
@@ -463,6 +489,18 @@ async def make_runtime(app_state, workspace: Workspace, session: AgentSession, u
         plan=plan,
         run_note=run_note,
     )
+
+
+async def design_model(app_state, workspace: Workspace, role: Role):
+    """A Design Workspace's agent runs on the Platform's model profiles when the server sets no
+    LOGOS_AGENT_* model and no test sets ``app.state.workspace_models``: ``(model, settings)``, or
+    ``(None, None)`` to use the usual way."""
+    if workspace.kind != "design" or getattr(app_state, "workspace_models", None) is not None:
+        return None, None
+    if env_configured():
+        return None, None
+    found = await platform_model(app_state, role)
+    return (None, None) if found is None else (found.model(), found.settings())
 
 
 def model_for(app_state, role: Role):
@@ -547,6 +585,7 @@ def build_runtime(
     skills: SkillSource | None = None,
     plan: list[dict[str, Any]] | None = None,
     run_note: str | None = None,
+    model_settings=None,
 ):
     """The agent of a session. ``skills``: the Workspace's Skills from the Registry
     (``make_runtime`` reads them; none when not given). ``run_note``: what it is told of the Run
@@ -557,6 +596,8 @@ def build_runtime(
     kit = _kit(app_state, workspace)
     tools = [read_input_tool(context), *(kit(context) if kit else [])]
     instructions = INSTRUCTIONS
+    if workspace.kind == "design" and kit is DEFAULT_TOOLKITS["design"]:
+        instructions = f"{INSTRUCTIONS}\n\n{DESIGN_INSTRUCTIONS}"
     blocked = None
     settle = None
     phase = None
@@ -596,7 +637,9 @@ def build_runtime(
         plan=plan,
         blocked=blocked,
         settle=settle,
-        model_settings=settings_for(app_state, role),
+        model_settings=model_settings
+        if model_settings is not None
+        else settings_for(app_state, role),
         phase=phase,
     )
     holder.append(runtime)
