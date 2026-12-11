@@ -68,6 +68,10 @@ async def test_paper_upload_profile_and_question(tmp_path, monkeypatch):
                 )
             assert uploaded.status_code == 201, uploaded.text
             file_id = uploaded.json()["data"]["id"]
+            confirmed = await http.put(
+                f"{base}/files/{file_id}/classification", json={"type": "paper"}, headers=headers
+            )
+            assert confirmed.status_code == 200
             for _ in range(120):
                 await poll_once(app.state)
                 items = (await http.get(f"{base}/papers")).json()["data"]["items"]

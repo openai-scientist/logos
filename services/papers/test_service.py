@@ -41,6 +41,11 @@ def test_durable_index_scope_retrieval_and_deletion(monkeypatch):
                 (%s,%s,'text','test.md','text/plain',%s,%s,%s,%s)""",
                 (file_id, project, str(file_id), len(content), digest, user),
             )
+            cur.execute(
+                "INSERT INTO document_classifications(project_file_id,sha256,status,attempts,confirmed_type,updated_at) "
+                "VALUES (%s,%s,'uncertain',0,'paper',now())",
+                (file_id, digest),
+            )
 
     class Embeddings:
         def embed(self, texts, batch_size=32):

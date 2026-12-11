@@ -13,6 +13,7 @@ from management.explore import ask_progress
 from management.papers import client, service
 from management.papers.citations import normalize_citations
 from management.papers.models import PaperProfile
+from management.projects.models import DocumentClassification
 from management.workspace.data import formulator
 
 NOT_FOUND = "The answer cannot be found in the provided papers."
@@ -27,6 +28,9 @@ async def sources(db: AsyncSession, project_id: UUID, ids: list[UUID]):
         row, file = await service.find_paper(db, project_id, file_id)
         if row.project_file_id != file_id:
             raise APIError(404, "NOT_FOUND", "Paper was not found")
+        decision = await db.get(DocumentClassification, file_id)
+        if decision and decision.confirmed_type == "other":
+            raise APIError(409, "DOCUMENT_NOT_PAPER", "This document is not confirmed as a paper")
         found.append((row, file))
     return found
 

@@ -14,7 +14,7 @@ from management.core.errors import APIError
 from management.papers import client, profiles
 from management.papers.models import PaperIndex, PaperProfile
 from management.projects.legal_holds import ensure_no_legal_hold
-from management.projects.models import ProjectFile
+from management.projects.models import DocumentClassification, ProjectFile
 
 logger = logging.getLogger(__name__)
 
@@ -27,7 +27,9 @@ async def poll_once(state: Any) -> bool:
         query = (
             select(PaperIndex, ProjectFile)
             .join(ProjectFile, ProjectFile.id == PaperIndex.project_file_id)
+            .join(DocumentClassification, DocumentClassification.project_file_id == ProjectFile.id)
             .where(
+                DocumentClassification.confirmed_type == "paper",
                 PaperIndex.status.in_(("queued", "parsing", "embedding")),
                 or_(PaperIndex.next_run_at.is_(None), PaperIndex.next_run_at <= now),
             )
@@ -41,7 +43,12 @@ async def poll_once(state: Any) -> bool:
         await get_project(db, row.project_id, lock=True)
         row = await db.scalar(
             select(PaperIndex)
+            .join(
+                DocumentClassification,
+                DocumentClassification.project_file_id == PaperIndex.project_file_id,
+            )
             .where(
+                DocumentClassification.confirmed_type == "paper",
                 PaperIndex.id == row.id,
                 PaperIndex.status.in_(("queued", "parsing", "embedding")),
                 or_(PaperIndex.next_run_at.is_(None), PaperIndex.next_run_at <= now),
@@ -130,17 +137,22 @@ async def profile_once(state: Any) -> bool:
     async with state.session_factory() as db:
         query = (
             select(PaperIndex)
+            .join(
+                DocumentClassification,
+                DocumentClassification.project_file_id == PaperIndex.project_file_id,
+            )
             .where(
+                DocumentClassification.confirmed_type == "paper",
                 or_(
                     (PaperIndex.status == "searchable") & PaperIndex.profile_error.is_(None),
                     (PaperIndex.status == "profiling") & (PaperIndex.next_run_at <= now),
-                )
+                ),
             )
             .order_by(PaperIndex.updated_at)
             .limit(1)
         )
         if db.bind.dialect.name == "postgresql":
-            query = query.with_for_update(skip_locked=True)
+            query = query.with_for_update(skip_locked=True, of=PaperIndex)
         row = await db.scalar(query)
         if row is None:
             return False
@@ -167,7 +179,14 @@ async def profile_once(state: Any) -> bool:
         try:
             profile, model = await state.generate_paper_profile(state, db, project_id, file_id, sha)
             row = await db.scalar(
-                select(PaperIndex).where(PaperIndex.id == row_id).with_for_update()
+                select(PaperIndex)
+                .join(
+                    DocumentClassification,
+                    DocumentClassification.project_file_id == PaperIndex.project_file_id,
+                )
+                .where(PaperIndex.id == row_id, DocumentClassification.confirmed_type == "paper")
+                .execution_options(populate_existing=True)
+                .with_for_update(of=PaperIndex)
             )
             if row is None or row.sha256 != sha or row.status != "profiling":
                 return True

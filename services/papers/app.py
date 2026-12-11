@@ -96,10 +96,11 @@ def process_one() -> bool:
     generation = uuid4()
     with connect() as conn, conn.cursor() as cur:
         cur.execute("""
-            SELECT file_id, project_id, sha256, pipeline_version, filename, content
-            FROM papers.jobs WHERE (status = 'queued' AND next_run_at <= now())
-              OR (status IN ('parsing', 'embedding') AND updated_at < now() - interval '30 minutes')
-            ORDER BY next_run_at FOR UPDATE SKIP LOCKED LIMIT 1
+            SELECT j.file_id, j.project_id, j.sha256, j.pipeline_version, j.filename, j.content
+            FROM papers.jobs j JOIN document_classifications c ON c.project_file_id=j.file_id
+            WHERE c.confirmed_type='paper' AND ((j.status = 'queued' AND j.next_run_at <= now())
+              OR (j.status IN ('parsing', 'embedding') AND j.updated_at < now() - interval '30 minutes'))
+            ORDER BY j.next_run_at FOR UPDATE OF j SKIP LOCKED LIMIT 1
         """)
         job = cur.fetchone()
         if job is None:
@@ -227,7 +228,9 @@ async def index(
         raise HTTPException(400, "SHA-256 mismatch")
     with connect() as conn, conn.cursor() as cur:
         cur.execute(
-            "SELECT 1 FROM project_files WHERE id=%s AND project_id=%s AND sha256=%s",
+            "SELECT 1 FROM project_files f JOIN document_classifications c ON c.project_file_id=f.id "
+            "WHERE f.id=%s AND f.project_id=%s AND f.sha256=%s "
+            "AND c.confirmed_type='paper' FOR SHARE OF c",
             (file_id, project_id, sha256),
         )
         if not cur.fetchone():

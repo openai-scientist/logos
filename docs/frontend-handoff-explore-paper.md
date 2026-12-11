@@ -8,7 +8,7 @@ profile generation and a cited answer against a separate migrated PostgreSQL dat
   Each item includes `id`, `project_file_id`, `filename`, `sha256`, `pipeline_version`, `status`,
   `error`, `profile_error`, `chunk_count`, and `profile_preview` (null until available, otherwise
   `{field, topics, paper_type, summary}`). Supported file uploads are
-  automatically queued when the service is configured.
+  queued for indexing only after a user confirms the document as a paper.
 - `POST /projects/{project_id}/papers/{project_file_id}/reindex`: queue another attempt.
 - `DELETE /projects/{project_id}/papers/{project_file_id}`: remove the index, retaining the file.
 - `GET /projects/{project_id}/papers/{project_file_id}/profile` returns `{project_file_id,
@@ -76,3 +76,35 @@ model download their cached files on first use. Parse and embed work runs in one
 per service process, and job state and retries are persisted. Scanned PDFs need OCR, which is off;
 display equations can be missing, as in the benchmark. A vector extension must be installed before
 the management migration even when the optional service is disabled.
+
+## Document classification and confirmation
+
+Documents remain project files. Uploading a PDF, DOCX or supported text file creates a durable
+classification job, regardless of whether Papers is enabled; CSV/Excel and dataset ingestion are
+unchanged. The Explore model receives a bounded text preview and filename, so its configured
+provider may receive that content. It suggests `paper`, `other`, or an uncertain result; it does
+not make the decision and its rationale is not a confidence guarantee. Extraction uses the first
+two PDF pages, bounded DOCX text, or a text prefix; scanned PDFs without extracted text yield an
+uncertain result. Provider or parser failures retry up to three times and are returned without
+provider details; a user may retry manually.
+
+Project-file upload and list include `classification`, and
+`GET /projects/{p}/files/{id}/classification` returns the same object: `project_file_id`, `sha256`,
+`status` (`not_requested`, `queued`, `running`, `suggested`, `uncertain`, `failed`), `suggestion`
+(`paper`, `other`, or null), `rationale`, `model`, `prompt_version`, `input_scope`, `error`,
+`attempts`, `confirmed_type` (`paper`, `other`, or null), `confirmed_by`, `confirmed_at`,
+`updated_at`, and `legacy_indexed`. Suggestion status and confirmation are independent.
+`POST /projects/{p}/files/{id}/classification/suggest` creates or retries a suggestion;
+`PUT /projects/{p}/files/{id}/classification` with `{"type":"paper"}` or `{"type":"other"}`
+records a contributor's explicit decision. Repeating the same confirmation is idempotent. A paper
+decision creates an indexing job even if Papers is temporarily disabled; processing resumes when
+it is available. Paper indexing and profile generation require that decision. A document confirmed
+`other` disappears from new Papers selections, and existing sessions cannot ask with it selected.
+
+Migration 0135 does not classify or relabel historical files and does not delete indexes, chunks,
+profiles, evidence, or answer snapshots. Existing active indexing jobs are paused until confirmation;
+already indexed unconfirmed files remain visible as legacy sources for compatibility and are flagged
+`legacy_indexed` on their project-file classification. Users can request a suggestion or directly
+confirm an existing file; `other` preserves the old index and historical citations while preventing
+new paper use, and changing back to `paper` queues reindexing. Automatic backfill is deliberately
+not performed.

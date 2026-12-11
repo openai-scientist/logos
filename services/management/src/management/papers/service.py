@@ -13,7 +13,7 @@ from management.core.errors import APIError
 from management.papers import client
 from management.papers.models import PaperEvidence, PaperIndex, PaperProfile
 from management.projects.legal_holds import ensure_no_legal_hold
-from management.projects.models import ProjectFile
+from management.projects.models import DocumentClassification, ProjectFile
 
 SUPPORTED_KINDS = frozenset({"pdf", "docx", "text"})
 
@@ -71,7 +71,16 @@ async def list_papers(db: AsyncSession, project_id: UUID) -> list[PaperItem]:
         await db.execute(
             select(PaperIndex, ProjectFile)
             .join(ProjectFile, PaperIndex.project_file_id == ProjectFile.id)
+            .outerjoin(
+                DocumentClassification, DocumentClassification.project_file_id == ProjectFile.id
+            )
             .where(PaperIndex.project_id == project_id)
+            .where(
+                or_(
+                    DocumentClassification.confirmed_type.is_(None),
+                    DocumentClassification.confirmed_type != "other",
+                )
+            )
             .order_by(PaperIndex.created_at.desc(), PaperIndex.id)
         )
     ).all()
@@ -150,6 +159,9 @@ async def index_paper(
         raise APIError(404, "NOT_FOUND", "File was not found")
     if file.kind not in SUPPORTED_KINDS:
         raise APIError(409, "UNSUPPORTED_KIND", "Only PDF, Word and text files can be indexed")
+    decision = await db.get(DocumentClassification, file.id)
+    if decision is None or decision.confirmed_type != "paper":
+        raise APIError(409, "PAPER_CONFIRMATION_REQUIRED", "Confirm this document as a paper first")
     row = await db.scalar(select(PaperIndex).where(PaperIndex.project_file_id == file.id))
     if row is None:
         row = queue_file(db, file, user_id)
@@ -180,6 +192,9 @@ async def reindex_paper(
     )
     if row is None:
         raise APIError(404, "NOT_FOUND", "Paper was not found")
+    decision = await db.get(DocumentClassification, file.id)
+    if decision is None or decision.confirmed_type != "paper":
+        raise APIError(409, "PAPER_CONFIRMATION_REQUIRED", "Confirm this document as a paper first")
     if row.status == "deleting":
         raise APIError(409, "PAPER_DELETING", "Paper is being removed")
     row.status, row.error, row.attempts = "queued", None, 0

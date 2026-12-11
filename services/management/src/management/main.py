@@ -48,6 +48,7 @@ from management.datasets.governance_router import router as data_governance_rout
 from management.datasets.personal_columns import router as personal_columns_router
 from management.datasets.router import router as datasets_router
 from management.db.session import get_db
+from management.explore.document_classifier import classify as classify_document
 from management.explore.paper_profiles import generate as generate_paper_profile
 from management.explore.routes import router as explore_router
 from management.identity.default_admin import ensure_default_admin
@@ -83,6 +84,7 @@ from management.papers.client import papers_enabled
 from management.papers.jobs import poll_forever as poll_papers_forever
 from management.papers.router import router as papers_router
 from management.papers.service import queue_file as queue_paper_file
+from management.projects.classification import poll_forever as poll_document_classifications
 from management.projects.invite_candidates_stream import InviteCandidatesHub
 from management.projects.legal_holds import router as legal_holds_router
 from management.projects.router.activity import router as project_activity_router
@@ -314,10 +316,12 @@ def create_app(
         notice_emails = asyncio.create_task(dispatch_forever(app.state))
         audit_checkpoints = asyncio.create_task(checkpoint_forever(app.state))
         paper_poller = asyncio.create_task(poll_papers_forever(app.state))
+        document_classifier = asyncio.create_task(poll_document_classifications(app.state))
         try:
             yield
         finally:
             paper_poller.cancel()
+            document_classifier.cancel()
             audit_checkpoints.cancel()
             notice_emails.cancel()
             sweeper.cancel()
@@ -363,6 +367,7 @@ def create_app(
     app.state.papers_enabled = papers_enabled
     app.state.queue_paper_file = queue_paper_file
     app.state.generate_paper_profile = generate_paper_profile
+    app.state.classify_document = classify_document
     app.state.engines = build_engine_registry(settings)
     app.state.pi_client = build_pi_client(settings)
     app.state.writing_bank = build_writing_bank_client(settings)

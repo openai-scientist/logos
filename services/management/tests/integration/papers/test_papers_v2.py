@@ -101,6 +101,11 @@ async def test_paper_answer_evidence_and_source_scope(harness, monkeypatch):
         )
         assert uploaded.status_code == 201, uploaded.text
         file_id = uploaded.json()["data"]["id"]
+        assert (
+            await http.put(
+                f"{base}/files/{file_id}/classification", json={"type": "paper"}, headers=headers
+            )
+        ).status_code == 200
         assert await poll_once(harness.app.state)
         async with harness.factory() as db:
             from sqlalchemy import select
@@ -198,6 +203,18 @@ async def test_paper_answer_evidence_and_source_scope(harness, monkeypatch):
         assert evidence.status_code == 200, evidence.text
         assert evidence.json()["data"]["step_id"] == step["id"]
         assert evidence.json()["data"]["n"] == 1
+        changed = await http.put(
+            f"{base}/files/{file_id}/classification", json={"type": "other"}, headers=headers
+        )
+        assert changed.status_code == 200
+        history = await http.get(f"{explore}/steps/{step['id']}")
+        assert (
+            history.json()["data"]["paper_answer"]["snapshot"]["sources"][file_id]["sha256"] == SHA
+        )
+        from management.papers.models import PaperEvidence
+
+        async with harness.factory() as db:
+            assert await db.get(PaperEvidence, UUID(evidence.json()["data"]["id"])) is not None
         deleted = await http.delete(f"{base}/files/{file_id}", headers=headers)
         assert deleted.status_code == 409
         assert deleted.json()["error"]["code"] == "PAPER_HAS_EVIDENCE"
@@ -224,6 +241,12 @@ async def test_legal_hold_pauses_indexing_without_rejecting_file_upload(harness,
             f"{base}/files", files={"file": ("paper.pdf", PDF)}, headers=headers
         )
         assert uploaded.status_code == 201, uploaded.text
+        file_id = uploaded.json()["data"]["id"]
+        assert (
+            await http.put(
+                f"{base}/files/{file_id}/classification", json={"type": "paper"}, headers=headers
+            )
+        ).status_code == 200
         assert await poll_once(harness.app.state)
         item = (await http.get(f"{base}/papers")).json()["data"]["items"][0]
         assert item["status"] == "queued" and "legal hold" in item["error"]
@@ -251,6 +274,11 @@ async def test_late_delivery_result_does_not_override_reindex(harness):
             f"{base}/files", files={"file": ("paper.pdf", PDF)}, headers=headers
         )
         file_id = uploaded.json()["data"]["id"]
+        assert (
+            await http.put(
+                f"{base}/files/{file_id}/classification", json={"type": "paper"}, headers=headers
+            )
+        ).status_code == 200
         task = asyncio.create_task(poll_once(harness.app.state))
         await asyncio.wait_for(started.wait(), timeout=5)
         response = await http.post(f"{base}/papers/{file_id}/reindex", headers=headers)
