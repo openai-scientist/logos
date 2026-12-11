@@ -219,16 +219,38 @@ def require_repairs(stale: bool, restatement: str | None, verified: bool) -> Non
         )
 
 
+#: the way on from a confirmed blocker, and whose part each step is
+BLOCKED_NEXT = (
+    "Repair each one, then record it as fixed with record_finding_recheck, citing the evidence "
+    "you checked. What only the person can change, such as a choice or a fact they hold, ask "
+    "them with ask_researcher; another run of the review does not clear a finding."
+)
+
+
+def _listed(findings: list[dict]) -> str:
+    """Each finding by its number, in its words and with what clears it."""
+    return "; ".join(
+        f"#{f['index']} {f['text'][:240]}"
+        + (f" (clears when: {f['clear_when'][:160]})" if f.get("clear_when") else "")
+        for f in findings
+    )
+
+
 def require_clear(findings: list[dict]) -> None:
     work = split_review_work(findings)
     if work["pending_rechecks"]:
         raise APIError(
             409,
             "REVIEW_RECHECK_REQUIRED",
-            "Recheck the Critic's proposed blockers against evidence",
+            "Recheck these proposed blockers against evidence with record_finding_recheck: "
+            + _listed(work["pending_rechecks"]),
         )
     if work["open_blockers"]:
-        raise APIError(409, "REVIEW_BLOCKED", "Resolve the confirmed blockers before finishing")
+        raise APIError(
+            409,
+            "REVIEW_BLOCKED",
+            f"Confirmed blockers are open: {_listed(work['open_blockers'])}. {BLOCKED_NEXT}",
+        )
 
 
 def toolkit(context) -> list[ToolSpec]:

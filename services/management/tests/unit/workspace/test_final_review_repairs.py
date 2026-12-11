@@ -1,7 +1,7 @@
 import pytest
 
 from management.core.errors import APIError
-from management.workspace.final_review import require_repairs
+from management.workspace.final_review import require_clear, require_repairs
 
 
 def test_a_run_whose_work_did_not_change_after_its_review_needs_no_repairs():
@@ -30,3 +30,30 @@ def test_a_changed_work_is_refused_naming_what_is_missing_and_whose_part_it_is(
 
 def test_a_changed_work_with_a_verified_repair_and_a_restatement_completes():
     require_repairs(True, "Fixed the stop.", True)
+
+
+def _finding(index, rechecked, clear_when="the question serves the goal"):
+    return {"index": index, "text": f"finding {index} text", "clear_when": clear_when,
+            "rechecked": rechecked}  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    ("rechecked", "code", "way_on"),
+    [
+        (False, "REVIEW_RECHECK_REQUIRED", "record_finding_recheck"),
+        (True, "REVIEW_BLOCKED", "ask_researcher"),
+    ],
+)
+def test_an_open_finding_refuses_completion_naming_it_what_clears_it_and_the_way_on(
+    rechecked, code, way_on
+):
+    with pytest.raises(APIError) as refused:
+        require_clear([_finding(7, rechecked), _finding(11, rechecked, "")])
+    said = refused.value.message
+    assert refused.value.code == code and way_on in said
+    assert "#7 finding 7 text (clears when: the question serves the goal)" in said
+    assert "#11 finding 11 text" in said and "#11 finding 11 text (" not in said
+
+
+def test_no_open_finding_lets_the_run_complete():
+    require_clear([])
