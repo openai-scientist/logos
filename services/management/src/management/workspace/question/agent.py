@@ -11,6 +11,7 @@ core and writes what the core appended to the question Workspace.
 
 from __future__ import annotations
 
+import asyncio
 import json
 from collections import Counter
 from dataclasses import dataclass
@@ -102,11 +103,21 @@ SHOWN = 30
 READ_CHARS = 8000
 
 
+async def _pdf_text(data: bytes) -> str:
+    """A fetched PDF's text, read as the project's documents are (``context.pages_of``)."""
+    pages = await asyncio.to_thread(context_engine.pages_of, "pdf", "paper.pdf", data)
+    return "\n".join(p.text for p in pages)
+
+
+async def _fetch_fulltext(url: str) -> str | None:
+    return await fulltext.fetch_sections(url, pdf_text=_pdf_text)
+
+
 def _compact(paper: FoundPaper, code: str, status: str | None = None) -> dict[str, Any]:
     """A found paper as a list shows it: its title framed as text from outside."""
     out = {"id": paper.id, "title": frame(paper.title, code), "year": paper.year,
            "doi": paper.doi, "retracted": paper.retracted,
-           "abstract": bool(paper.abstract)}  # fmt: skip
+           "abstract": bool(paper.abstract), "open": bool(paper.oa_url)}  # fmt: skip
     return out if status is None else {**out, "status": status}
 
 
@@ -354,7 +365,8 @@ def question_toolkit(context) -> list[ToolSpec]:
         found goes on the record with the search's log, so each keeps a status (not screened until
         you screen it) and code counts the review's flow. ``limit``: papers per query from each
         source, as many as the question needs; a source answers up to its own maximum. Returns the
-        papers new to this review (id, title, year, doi), the first ones listed; read them with
+        papers new to this review (id, title, year, doi, open: an open copy whose full text
+        question_read_fulltext reads), the first ones listed; read them with
         their abstracts, page by page, with question_read_papers. Titles come framed as text from
         outside."""
         if not queries:
@@ -464,12 +476,12 @@ def question_toolkit(context) -> list[ToolSpec]:
         if kept is None:
             if not paper.oa_url:
                 raise Refused("its source gives no open-access copy: ask the researcher for it")
-            fetch = getattr(context.app_state, "question_fulltext", None) or fulltext.fetch_sections
+            fetch = getattr(context.app_state, "question_fulltext", None) or _fetch_fulltext
             text = await fetch(paper.oa_url)
             if not text:
                 raise Refused(
-                    "the open copy could not be read (a PDF, a host that is not an open-access "
-                    "one, or no methods or results): ask the researcher to paste the text"
+                    "the open copy could not be read (a host that is not an open-access one, a "
+                    "scanned PDF, or no methods or results): ask the researcher to paste the text"
                 )
             made = FullText(paper=paper_id, url=paper.oa_url, text=text, by=by)
             kept, _ = await run(lambda r, _d: r.append(made))

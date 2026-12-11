@@ -4,8 +4,10 @@ unchanged in substance from the old hypothesis stage, where it read cards' full 
 Only the open-access address a source gave is asked, and only on a host of ``HOSTS``. Every
 request, each redirect hop too, is checked before it is sent: a host off the allowlist, a private,
 loopback or link-local address and a host that cannot be encoded are refused. A fetch that fails
-for any reason gives nothing. Only text that can be read (HTML, XML or plain text) is used; a PDF
-is not parsed and counts as no full text.
+for any reason gives nothing. Text that can be read (HTML, XML or plain text) is used, and a PDF
+when the caller gives the reader of its platform (``pdf_text``); without one a PDF counts as no
+full text. From a PDF's plain text the part from the first methods or results heading to the
+references is kept.
 
 Known limit: a host name is never resolved before the request, so an allowed name whose DNS
 answer points at a private address is not caught here. The allowlist names only public
@@ -17,7 +19,7 @@ import asyncio
 import ipaddress
 import logging
 import re
-from collections.abc import Collection
+from collections.abc import Awaitable, Callable, Collection
 from html.parser import HTMLParser
 from urllib.parse import urlsplit
 
@@ -36,6 +38,9 @@ HOSTS: tuple[str, ...] = (
 MAX_BYTES, TIMEOUT_SEC, MAX_CHARS = 5_000_000, 20.0, 30_000
 
 _READABLE = ("text/html", "application/xhtml+xml", "text/xml", "application/xml", "text/plain")
+_PDF = "application/pdf"
+#: A line of a PDF's text that ends what a study did and found.
+_AFTER = re.compile(r"^\W*(\d+\.?\s*)?(references|bibliography|acknowledge?ments?)\b", re.I)
 _HEADING_TAGS = frozenset({"h1", "h2", "h3", "h4", "h5", "h6"})
 _SKIPPED_TAGS = frozenset({"script", "style", "nav", "header", "footer", "aside", "noscript"})
 _BLOCK_TAGS = frozenset({"p", "li", "div", "br", "tr", "td", "th", "sec", "caption"})
@@ -129,6 +134,24 @@ def methods_and_results(markup: str, max_chars: int) -> str:
     return "\n\n".join(kept)[:max_chars].strip()
 
 
+def plain_sections(text: str, max_chars: int) -> str:
+    """From a PDF's plain text: the lines from the first short line that names methods or results
+    up to the references, cut at ``max_chars``. Empty when no such heading is found."""
+    lines = text.splitlines()
+    start = next(
+        (i for i, line in enumerate(lines) if len(line.strip()) <= 60 and _WANTED.search(line)),
+        None,
+    )
+    if start is None:
+        return ""
+    kept = []
+    for line in lines[start:]:
+        if kept and _AFTER.match(line.strip()):
+            break
+        kept.append(line)
+    return "\n".join(kept)[:max_chars].strip()
+
+
 async def fetch_sections(
     url: str,
     *,
@@ -137,10 +160,12 @@ async def fetch_sections(
     timeout_sec: float = TIMEOUT_SEC,
     max_chars: int = MAX_CHARS,
     transport: httpx.AsyncBaseTransport | None = None,
+    pdf_text: Callable[[bytes], Awaitable[str]] | None = None,
 ) -> str | None:
     """The methods and results text at ``url``, or None when a guard refused a request, the
-    fetch failed or ran over the cap, the answer is not readable text, or no section is named
-    methods or results."""
+    fetch failed or ran over the cap, the answer is not readable text (a PDF without
+    ``pdf_text``, the platform's reader of a PDF's bytes), or no section is named methods or
+    results."""
 
     async def guard(request: httpx.Request) -> None:
         check_request(request.url, allowed_hosts)
@@ -154,22 +179,29 @@ async def fetch_sections(
                 max_redirects=5,
                 timeout=timeout_sec,
                 event_hooks={"request": [guard]},
-                headers={"User-Agent": "logos-question/0.1", "Accept": "text/html,text/xml"},
+                headers={
+                    "User-Agent": "logos-question/0.1",
+                    "Accept": "text/html,text/xml" + (",application/pdf" if pdf_text else ""),
+                },
             ) as client,
             client.stream("GET", url) as response,
         ):
             if response.status_code >= 400:
                 return None
             kind = response.headers.get("content-type", "").split(";")[0].strip().lower()
-            if kind not in _READABLE:
+            pdf = kind == _PDF and pdf_text is not None
+            if kind not in _READABLE and not pdf:
                 return None
             body = bytearray()
             async for chunk in response.aiter_bytes():
                 body += chunk
                 if len(body) > max_bytes:
                     return None
-            text = bytes(body).decode(response.encoding or "utf-8", errors="replace")
+            if not pdf:
+                text = bytes(body).decode(response.encoding or "utf-8", errors="replace")
     except (Refused, httpx.HTTPError, TimeoutError, ValueError) as exc:
         logger.info("full text not read from %s: %s", urlsplit(url).netloc, type(exc).__name__)
         return None
+    if pdf:
+        return plain_sections(await pdf_text(bytes(body)), max_chars) or None
     return methods_and_results(text, max_chars) or None

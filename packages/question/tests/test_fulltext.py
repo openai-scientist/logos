@@ -30,6 +30,7 @@ async def fetch(handler, url="https://europepmc.org/article/1", **kw):
         timeout_sec=5,
         max_chars=kw.pop("max_chars", 30_000),
         transport=httpx.MockTransport(spy),
+        pdf_text=kw.pop("pdf_text", None),
     )
     return text, seen
 
@@ -95,7 +96,7 @@ async def test_a_response_over_the_size_cap_is_dropped_not_truncated():
     assert text is None
 
 
-async def test_a_pdf_or_a_text_without_methods_or_results_is_no_full_text():
+async def test_a_pdf_without_a_reader_or_a_text_without_methods_or_results_is_no_full_text():
     def pdf(request: httpx.Request) -> httpx.Response:
         return httpx.Response(200, content=b"%PDF-1.7", headers={"content-type": "application/pdf"})
 
@@ -104,3 +105,33 @@ async def test_a_pdf_or_a_text_without_methods_or_results_is_no_full_text():
 
     assert (await fetch(pdf))[0] is None
     assert (await fetch(bare))[0] is None
+
+
+PDF_TEXT = """A study of work
+Abstract
+Students who work report lower grades.
+1. Introduction
+Work is common.
+2. Methods
+We followed 412 students for a year.
+3. Results
+Working 20 hours a week went with 0.3 points lower grades.
+References
+Smith 2020."""
+
+
+async def test_a_pdf_is_read_by_the_platform_reader_from_methods_to_the_references():
+    read: list[bytes] = []
+
+    async def reader(data: bytes) -> str:
+        read.append(data)
+        return PDF_TEXT
+
+    def pdf(request: httpx.Request) -> httpx.Response:
+        assert "application/pdf" in request.headers["accept"]
+        return httpx.Response(200, content=b"%PDF-1.7", headers={"content-type": "application/pdf"})
+
+    text, _ = await fetch(pdf, url="https://arxiv.org/pdf/2401.00001", pdf_text=reader)
+    assert read == [b"%PDF-1.7"]
+    assert text.startswith("2. Methods") and "0.3 points lower" in text
+    assert "Smith 2020" not in text and "Introduction" not in text
