@@ -767,3 +767,38 @@ async def test_collection_selection_is_persisted_and_only_selected_table_is_sent
         )
         assert multi.status_code == 409
         assert multi.json()["error"]["code"] == "PACKAGE_MULTI_TABLE_UNSUPPORTED"
+
+
+async def test_conservative_intent_routing_requires_explicit_scope(harness):
+    async with harness.client() as client:
+        s = await study(harness, client)
+        project_intent = await client.post(
+            _url(s, "/intent"),
+            headers=s.headers,
+            json={"question": "Create a report", "scope": "data"},
+        )
+        assert project_intent.status_code == 200
+        assert project_intent.json()["data"]["intent"] == "report"
+        assert (await client.get(_url(s, "/sessions"))).json()["data"] == []
+        session = await _session(client, s)
+        url = _url(s, f"/sessions/{session['id']}/intent")
+        answer = await client.post(
+            url, headers=s.headers, json={"question": "What does the report say?", "scope": "data"}
+        )
+        assert answer.status_code == 200 and answer.json()["data"]["intent"] == "answer"
+        report = await client.post(
+            url,
+            headers=s.headers,
+            json={"question": "Create a detailed report on sales", "scope": "data"},
+        )
+        assert report.status_code == 200 and report.json()["data"]["intent"] == "report"
+        paper = await client.post(
+            url,
+            headers=s.headers,
+            json={"question": "Viết báo cáo về bài báo này", "scope": "papers"},
+        )
+        assert paper.status_code == 200 and paper.json()["data"]["intent"] == "report_unavailable"
+        ambiguous = await client.post(url, headers=s.headers, json={"question": "Create a report"})
+        assert (
+            ambiguous.status_code == 422 and ambiguous.json()["error"]["code"] == "SCOPE_REQUIRED"
+        )

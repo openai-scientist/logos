@@ -3397,6 +3397,37 @@
         "title": "ApiResponse[dict[str, Any]]",
         "type": "object"
       },
+      "ApiResponse_dict_str__str__": {
+        "properties": {
+          "data": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Data",
+            "type": "object"
+          },
+          "message": {
+            "default": "OK",
+            "title": "Message",
+            "type": "string"
+          },
+          "meta": {
+            "$ref": "#/components/schemas/ResponseMeta"
+          },
+          "success": {
+            "const": true,
+            "default": true,
+            "title": "Success",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "ApiResponse[dict[str, str]]",
+        "type": "object"
+      },
       "ApiResponse_list_ActivityAction__": {
         "properties": {
           "data": {
@@ -5531,6 +5562,23 @@
           "files"
         ],
         "title": "Body_create_dataset_package_api_v1_projects__project_id__datasets_package_post",
+        "type": "object"
+      },
+      "Body_inspect_dataset_package_api_v1_projects__project_id__datasets_package_inspect_post": {
+        "properties": {
+          "files": {
+            "items": {
+              "contentMediaType": "application/octet-stream",
+              "type": "string"
+            },
+            "title": "Files",
+            "type": "array"
+          }
+        },
+        "required": [
+          "files"
+        ],
+        "title": "Body_inspect_dataset_package_api_v1_projects__project_id__datasets_package_inspect_post",
         "type": "object"
       },
       "Body_upload_document_api_v1_projects__project_id__workspaces__workspace_id__data_documents_post": {
@@ -38865,6 +38913,59 @@
         ]
       }
     },
+    "/api/v1/projects/{project_id}/datasets/package/inspect": {
+      "post": {
+        "operationId": "inspect_dataset_package_api_v1_projects__project_id__datasets_package_inspect_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_inspect_dataset_package_api_v1_projects__project_id__datasets_package_inspect_post"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_dict_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Inspect a collection before creation",
+        "tags": [
+          "datasets"
+        ]
+      }
+    },
     "/api/v1/projects/{project_id}/datasets/package/progress": {
       "post": {
         "operationId": "start_collection_progress_api_v1_projects__project_id__datasets_package_progress_post",
@@ -40556,6 +40657,69 @@
         ]
       }
     },
+    "/api/v1/projects/{project_id}/datasets/{dataset_id}/versions/{version_id}/profile": {
+      "get": {
+        "operationId": "profile_dataset_version_api_v1_projects__project_id__datasets__dataset_id__versions__version_id__profile_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "dataset_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Dataset Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "version_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Version Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_dict_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Profile Dataset Version",
+        "tags": [
+          "datasets"
+        ]
+      }
+    },
     "/api/v1/projects/{project_id}/datasets/{dataset_id}/versions/{version_id}/relations/suggest": {
       "get": {
         "operationId": "suggest_dataset_relations_api_v1_projects__project_id__datasets__dataset_id__versions__version_id__relations_suggest_get",
@@ -40709,6 +40873,78 @@
         ]
       }
     },
+    "/api/v1/projects/{project_id}/datasets/{dataset_id}/versions/{version_id}/resources/{name}/profile": {
+      "get": {
+        "operationId": "profile_dataset_resource_api_v1_projects__project_id__datasets__dataset_id__versions__version_id__resources__name__profile_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "dataset_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Dataset Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "version_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Version Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "title": "Name",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_dict_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Profile Dataset Resource",
+        "tags": [
+          "datasets"
+        ]
+      }
+    },
     "/api/v1/projects/{project_id}/datasets/{dataset_id}/versions/{version_id}/withdraw": {
       "post": {
         "description": "Marks the version `withdrawn` with the reason, changing nothing else; audited. Every\nWorkspace opened from it gets an `input.withdrawn` record with the reason in its stream.",
@@ -40811,6 +41047,60 @@
         "tags": [
           "workspaces",
           "dataset lifecycle"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/explore/intent": {
+      "post": {
+        "description": "Recognize explicit report commands without creating a draft session.",
+        "operationId": "classify_project_intent_api_v1_projects__project_id__explore_intent_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SessionAsk"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_dict_str__str__"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Classify Project Intent",
+        "tags": [
+          "project explore"
         ]
       }
     },
@@ -41370,6 +41660,70 @@
           }
         },
         "summary": "Session Data",
+        "tags": [
+          "project explore"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/explore/sessions/{session_id}/intent": {
+      "post": {
+        "description": "Recognize explicit report commands; this does not start a job or call a model.",
+        "operationId": "classify_session_intent_api_v1_projects__project_id__explore_sessions__session_id__intent_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Session Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SessionAsk"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_dict_str__str__"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Classify Session Intent",
         "tags": [
           "project explore"
         ]

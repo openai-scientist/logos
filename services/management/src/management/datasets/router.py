@@ -5,11 +5,13 @@ import logging
 import re
 import tempfile
 import zipfile
+from contextlib import aclosing
 from os import path as os_path
 from typing import Literal
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, File, Form, Query, Request, Response, UploadFile
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import func, or_, select
@@ -50,6 +52,7 @@ from management.datasets.dataset_ingest import (
     append_version,
     create_dataset_with_version,
     dataset_is_local,
+    ensure_file_type_allowed,
     media_type_for,
     name_exists,
     name_taken,
@@ -59,6 +62,7 @@ from management.datasets.models import Dataset, DatasetVersion, DatasetVersionRe
 from management.datasets.package import (
     combine_report,
     descriptor_write,
+    inspect_collection,
     package_resources,
     resource_bytes,
     resource_item,
@@ -102,6 +106,7 @@ from management.datasets.service import (
     receive_csv,
     require_dataset_reader,
 )
+from management.datasets.table_inspection import DATA_TYPES
 from management.db.session import get_db
 from management.infra.file_store import (
     FileStore,
@@ -342,6 +347,37 @@ async def read_collection_progress(
     return ok(
         registry_of(request.app.state).get(progress_id, project_id, principal.user.id).snapshot()
     )
+
+
+@router.post(
+    "/package/inspect",
+    response_model=ApiResponse[dict],
+    summary="Inspect a collection before creation",
+)
+async def inspect_dataset_package(
+    project_id: UUID,
+    request: Request,
+    files: list[UploadFile] = File(),
+    principal: Principal = Depends(require_active_csrf),
+    db: AsyncSession = Depends(get_db, scope="function"),
+):
+    project, _ = await require_project_access(db, principal, project_id, contribute=True)
+    ensure_writable_project(project)
+    data_settings = await effective_section(db, project_id, "data")
+    limit = request.app.state.settings.dataset_package_max_upload_bytes
+    inputs = []
+    total = 0
+    for file in files:
+        content = await file.read(limit + 1)
+        total += len(content)
+        if total > limit:
+            raise APIError(413, "DATASET_TOO_LARGE", "The package is too large")
+        inputs.append((file.filename or "", content))
+    result = await run_in_threadpool(inspect_collection, inputs, limit)
+    for resource in result["resources"]:
+        if resource["row_count"] is not None:
+            ensure_file_type_allowed(data_settings, DATA_TYPES["." + resource["format"]])
+    return ok(result, "Collection inspected; no data has been saved")
 
 
 @router.post(
@@ -1554,6 +1590,135 @@ async def preview_dataset_version(
             classification_stored=bool(decided),
         )
     )
+
+
+async def _column_profile(db, store, principal, project_id, dataset_id, version_id, resource_name):
+    from management.datasets.column_profile import MAX_BYTES, summarize
+    from management.explore.service import Holding, holdings
+
+    await require_dataset_reader(db, principal, project_id)
+    version = await _get_version(db, project_id, dataset_id, version_id)
+    _require_raw(version)
+    settings = await effective_section(db, project_id, "data")
+    if settings["pii"] and settings["mask"]:
+        raise APIError(
+            409,
+            "PROFILE_MASKING_UNSUPPORTED",
+            "Column profiles are unavailable while preview masking is enabled.",
+        )
+    held = (await holdings(db, project_id)).get(str(version.id), Holding())
+    if held.sealed or held.outcomes:
+        raise APIError(
+            409,
+            "PROFILE_SEAL_RESTRICTED",
+            "Column profiles are unavailable for data with a seal or declared outcome.",
+        )
+    if version.layout == "package":
+        if not resource_name:
+            raise APIError(409, "PACKAGE_RESOURCE_REQUIRED", "Select a table from the collection.")
+        resource = next(
+            (r for r in await package_resources(db, version.id) if r.name == resource_name), None
+        )
+        if resource is None or resource.row_count is None:
+            raise APIError(404, "NOT_FOUND", "Table resource was not found")
+        key, fmt, rows, digest = (
+            resource.storage_key,
+            resource.format,
+            resource.row_count,
+            resource.sha256,
+        )
+    else:
+        if resource_name:
+            raise APIError(
+                422, "INVALID_DATASET", "A resource can only be selected from a package."
+            )
+        if version.storage != "platform" or not version.storage_key:
+            raise APIError(
+                422,
+                "PLATFORM_STORAGE_REQUIRED",
+                "Only a version stored on the platform can be profiled.",
+            )
+        key, fmt, rows, digest = (
+            version.storage_key,
+            version.original_filename.rsplit(".", 1)[-1].lower(),
+            version.row_count,
+            version.sha256,
+        )
+    if fmt not in ("csv", "tsv"):
+        raise APIError(
+            422, "PROFILE_FORMAT_UNSUPPORTED", "Column profiles support CSV and TSV files."
+        )
+    if not await store.exists(key):
+        raise APIError(409, "DATASET_FILE_MISSING", "The dataset file is no longer in storage.")
+    content = bytearray()
+    async with aclosing(store.open(key)) as chunks:
+        async for chunk in chunks:
+            remaining = MAX_BYTES + 1 - len(content)
+            content.extend(chunk[:remaining])
+            if len(content) > MAX_BYTES:
+                break
+    truncated = len(content) > MAX_BYTES
+    profile = await run_in_threadpool(
+        summarize,
+        bytes(content[:MAX_BYTES]),
+        truncated=truncated,
+        delimiter="\t" if fmt == "tsv" else ",",
+        total_rows=rows,
+    )
+    record_audit(
+        db,
+        actor_user_id=principal.user.id,
+        action="data.delivered",
+        resource_type="dataset_version",
+        resource_id=version.id,
+        project_id=project_id,
+        details={
+            "what": "column_profile",
+            "dataset_id": str(dataset_id),
+            "resource": resource_name,
+        },
+    )
+    await db.commit()
+    return {
+        "dataset_version_id": str(version.id),
+        "resource_name": resource_name,
+        "sha256": digest,
+        "integrity_verified": False,
+        **profile,
+    }
+
+
+@router.get("/{dataset_id}/versions/{version_id}/profile", response_model=ApiResponse[dict])
+async def profile_dataset_version(
+    project_id: UUID,
+    dataset_id: UUID,
+    version_id: UUID,
+    response: Response,
+    principal: Principal = Depends(require_active_principal),
+    db: AsyncSession = Depends(get_db, scope="function"),
+    store: FileStore = Depends(get_file_store),
+):
+    result = await _column_profile(db, store, principal, project_id, dataset_id, version_id, None)
+    response.headers.update(NO_STORE)
+    return ok(result)
+
+
+@router.get(
+    "/{dataset_id}/versions/{version_id}/resources/{name}/profile", response_model=ApiResponse[dict]
+)
+async def profile_dataset_resource(
+    project_id: UUID,
+    dataset_id: UUID,
+    version_id: UUID,
+    name: str,
+    response: Response,
+    principal: Principal = Depends(require_active_principal),
+    db: AsyncSession = Depends(get_db, scope="function"),
+    store: FileStore = Depends(get_file_store),
+):
+    result = await _column_profile(db, store, principal, project_id, dataset_id, version_id, name)
+    response.headers.update(NO_STORE)
+    return ok(result)
 
 
 @router.get("/{dataset_id}/versions/{version_id}/resources/{name}/preview")

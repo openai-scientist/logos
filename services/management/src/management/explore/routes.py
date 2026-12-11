@@ -27,7 +27,15 @@ from management.core.responses import ApiResponse, ok
 from management.core.sessions import Principal, require_active_csrf, require_active_principal
 from management.datasets.service import require_dataset_reader
 from management.db.session import get_db
-from management.explore import ask_progress, explanations, paper_answers, reports, service, titles
+from management.explore import (
+    ask_progress,
+    explanations,
+    intent,
+    paper_answers,
+    reports,
+    service,
+    titles,
+)
 from management.explore.models import ProjectExploreSession, ProjectExploreStep
 from management.papers.models import PaperEvidence, PaperProfile
 from management.projects.models import ProjectFile
@@ -332,6 +340,36 @@ async def delete_session(
     await service.delete_session(db, session)
     await db.commit()
     return Response(status_code=204)
+
+
+@router.post("/intent", response_model=ApiResponse[dict[str, str]])
+async def classify_project_intent(
+    project_id: UUID,
+    body: SessionAsk,
+    principal: Principal = Depends(require_active_csrf),
+    db: AsyncSession = Depends(get_db, scope="function"),
+):
+    """Recognize explicit report commands without creating a draft session."""
+    await _writer(db, principal, project_id)
+    if body.scope == "auto":
+        raise APIError(422, "SCOPE_REQUIRED", "Choose data or papers before classifying intent.")
+    return ok(intent.classify(body.question, body.scope))
+
+
+@router.post("/sessions/{session_id}/intent", response_model=ApiResponse[dict[str, str]])
+async def classify_session_intent(
+    project_id: UUID,
+    session_id: UUID,
+    body: SessionAsk,
+    principal: Principal = Depends(require_active_csrf),
+    db: AsyncSession = Depends(get_db, scope="function"),
+):
+    """Recognize explicit report commands; this does not start a job or call a model."""
+    await _writer(db, principal, project_id)
+    await service.session_of(db, project_id, session_id)
+    if body.scope == "auto":
+        raise APIError(422, "SCOPE_REQUIRED", "Choose data or papers before classifying intent.")
+    return ok(intent.classify(body.question, body.scope))
 
 
 @router.post(

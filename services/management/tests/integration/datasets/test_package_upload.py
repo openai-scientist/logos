@@ -1,6 +1,7 @@
 import io
 import json
 import zipfile
+from pathlib import Path
 from uuid import UUID, uuid4
 
 import pandas as pd
@@ -1001,3 +1002,239 @@ async def test_package_version_can_use_progress_token(harness):
         assert state["status"] == "committed"
         assert state["dataset_id"] == dataset["id"]
         assert state["version_id"] == result.json()["data"]["id"]
+
+
+@pytest.mark.asyncio
+async def test_collection_inspect_precedes_creation_and_never_stores(harness):
+    async with harness.client() as client:
+        session = await login(harness, client, uid="inspect", email="inspect@example.com")
+        project = await create_project(client, session)
+        base = f"{PROJECTS}/{project['id']}/datasets"
+        headers = mutation_headers(session["csrf_token"])
+        files = [
+            ("files", ("orders.csv", b"id,x\n1,2\n1,3\n2,4\n")),
+            ("files", ("lookup.csv", b"id,y\n1,a\n2,b\n")),
+            ("files", ("unrelated.csv", b"other,z\n5,a\n6,b\n")),
+        ]
+        response = await client.post(base + "/package/inspect", headers=headers, files=files)
+        assert response.status_code == 200, response.text
+        result = response.json()["data"]
+        assert result["method"] == "heuristic"
+        assert result["counts"]["tables"] == 3
+        assert result["counts"]["unlinked_tables"] == 1
+        assert result["counts"]["suggested_relationships"] == 1
+        assert len(result["resources"]) == 3
+        assert (await client.get(base)).json()["data"] == []
+        created = await client.post(
+            base + "/package", headers=headers, data={"name": "Collection"}, files=files
+        )
+        assert created.status_code == 201, created.text
+        assert created.json()["data"]["latest_version"]["layout"] == "package"
+        version = created.json()["meta"]["upload"]["version_id"]
+        dataset = created.json()["data"]["id"]
+        detail = (await client.get(base + f"/{dataset}/versions/{version}")).json()["data"]
+        assert detail["descriptor"]["logos:combination_confirmed"] is False
+        assert all(resource["role"] == "aside" for resource in detail["resources"])
+
+
+@pytest.mark.asyncio
+async def test_collection_inspect_zip_limits_permissions_and_cleanup(
+    harness, monkeypatch, tmp_path
+):
+    import tempfile
+
+    from management.datasets import package as package_module
+
+    original = tempfile.TemporaryDirectory
+    directories = []
+
+    def temporary(*args, **kwargs):
+        kwargs["dir"] = tmp_path
+        instance = original(*args, **kwargs)
+        directories.append(instance.name)
+        return instance
+
+    monkeypatch.setattr(package_module.tempfile, "TemporaryDirectory", temporary)
+    async with harness.client() as owner_client, harness.client() as other_client:
+        owner = await login(harness, owner_client, uid="owner", email="owner@example.com")
+        other = await login(harness, other_client, uid="other", email="other@example.com")
+        project = await create_project(owner_client, owner)
+        base = f"{PROJECTS}/{project['id']}/datasets"
+        archive = io.BytesIO()
+        with zipfile.ZipFile(archive, "w") as zipped:
+            zipped.writestr("one.csv", "id,x\n1,2\n")
+            zipped.writestr("two.csv", "id,y\n1,3\n")
+        denied = await other_client.post(
+            base + "/package/inspect",
+            headers=mutation_headers(other["csrf_token"]),
+            files={"files": ("data.zip", archive.getvalue())},
+        )
+        assert denied.status_code in (403, 404)
+        headers = mutation_headers(owner["csrf_token"])
+        harness.settings.dataset_max_upload_bytes = 1024
+        ok = await owner_client.post(
+            base + "/package/inspect",
+            headers=headers,
+            files={"files": ("data.zip", archive.getvalue())},
+        )
+        assert ok.status_code == 200, ok.text
+        assert len(ok.json()["data"]["resources"]) == 2
+        assert directories and all(not Path(name).exists() for name in directories)
+        harness.settings.dataset_package_max_upload_bytes = 1024
+        rejected = await owner_client.post(
+            base + "/package/inspect",
+            headers=headers,
+            files={"files": ("data.csv", b"x" * 1025)},
+        )
+        assert rejected.status_code == 413
+        assert (await owner_client.get(base)).json()["data"] == []
+
+
+@pytest.mark.asyncio
+async def test_column_profiles_are_truthful_and_conservatively_scoped(harness):
+    async with harness.client() as client:
+        session = await login(harness, client, uid="profile", email="profile@example.com")
+        project = await create_project(client, session)
+        base = f"{PROJECTS}/{project['id']}/datasets"
+        changed = await client.patch(
+            f"{PROJECTS}/{project['id']}/settings/data",
+            headers=mutation_headers(session["csrf_token"]),
+            json={"version": 0, "values": {"mask": False}},
+        )
+        assert changed.status_code == 200, changed.text
+        uploaded = await upload_dataset(
+            client,
+            session,
+            project["id"],
+            name="Profile",
+            content=b"value,group\n1,a\n2,a\n, b\n",
+            filename="profile.csv",
+        )
+        dataset = uploaded.json()["data"]
+        version = dataset["latest_version"]["id"]
+        response = await client.get(base + f"/{dataset['id']}/versions/{version}/profile")
+        assert response.status_code == 200, response.text
+        data = response.json()["data"]
+        assert data["method"] == "prefix" and data["sampled"] is False
+        value, group = data["columns"]
+        assert (value["null_count"], value["valid_count"], value["distinct_count"]) == (1, 2, 2)
+        assert value["numeric"]["min"] == 1 and value["numeric"]["max"] == 2
+        assert sum(bucket["count"] for bucket in value["numeric"]["histogram"]) == 2
+        assert group["kind"] == "categorical" and group["distinct_count"] == 2
+        settings = await client.patch(
+            f"{PROJECTS}/{project['id']}/settings/data",
+            headers=mutation_headers(session["csrf_token"]),
+            json={"version": 1, "values": {"pii": True, "mask": True}},
+        )
+        assert settings.status_code == 200, settings.text
+        blocked = await client.get(base + f"/{dataset['id']}/versions/{version}/profile")
+        assert blocked.status_code == 409
+        assert blocked.json()["error"]["code"] == "PROFILE_MASKING_UNSUPPORTED"
+
+
+@pytest.mark.asyncio
+async def test_collection_inspect_cleans_temporary_files_on_detection_error(
+    harness, monkeypatch, tmp_path
+):
+    import tempfile
+
+    from management.datasets import package as package_module
+
+    original = tempfile.TemporaryDirectory
+    directories = []
+
+    def temporary(*args, **kwargs):
+        kwargs["dir"] = tmp_path
+        instance = original(*args, **kwargs)
+        directories.append(instance.name)
+        return instance
+
+    def fail(_pairs):
+        raise RuntimeError("synthetic detector failure")
+
+    monkeypatch.setattr(package_module.tempfile, "TemporaryDirectory", temporary)
+    monkeypatch.setattr(package_module, "suggest_files", fail)
+    async with harness.client() as client:
+        session = await login(harness, client, uid="inspect", email="inspect@example.com")
+        project = await create_project(client, session)
+        base = f"{PROJECTS}/{project['id']}/datasets"
+        failed = await client.post(
+            base + "/package/inspect",
+            headers=mutation_headers(session["csrf_token"]),
+            files={"files": ("one.csv", b"id,x\n1,2\n")},
+        )
+        assert failed.status_code == 500
+        assert directories and all(not Path(name).exists() for name in directories)
+        assert (await client.get(base)).json()["data"] == []
+
+
+@pytest.mark.asyncio
+async def test_collection_resource_profile_requires_selection_and_respects_seal(
+    harness, monkeypatch
+):
+    from management.explore import service as explore_service
+
+    async with harness.client() as client:
+        session = await login(harness, client, uid="owner", email="profile2@example.com")
+        project = await create_project(client, session)
+        headers = mutation_headers(session["csrf_token"])
+        settings = await client.patch(
+            f"{PROJECTS}/{project['id']}/settings/data",
+            headers=headers,
+            json={"version": 0, "values": {"mask": False}},
+        )
+        assert settings.status_code == 200
+        base = f"{PROJECTS}/{project['id']}/datasets"
+        created = await client.post(
+            base + "/package",
+            headers=headers,
+            data={"name": "Package"},
+            files={"files": ("items.csv", b"id,kind\n1,a\n2,b\n")},
+        )
+        assert created.status_code == 201, created.text
+        dataset = created.json()["data"]["id"]
+        version = created.json()["meta"]["upload"]["version_id"]
+        url = base + f"/{dataset}/versions/{version}"
+        assert (await client.get(url + "/profile")).status_code == 409
+        profiled = await client.get(url + "/resources/items/profile")
+        assert profiled.status_code == 200, profiled.text
+        assert profiled.json()["data"]["resource_name"] == "items"
+        assert profiled.json()["data"]["sample_rows"] == 2
+
+        async def sealed(*args):
+            return {version: explore_service.Holding(sealed={uuid4(): "Workspace"})}
+
+        monkeypatch.setattr(explore_service, "holdings", sealed)
+        refused = await client.get(url + "/resources/items/profile")
+        assert refused.status_code == 409
+        assert refused.json()["error"]["code"] == "PROFILE_SEAL_RESTRICTED"
+
+
+def test_inspect_counts_stack_links_and_unlinked_tables():
+    from management.datasets.package import inspect_collection
+
+    result = inspect_collection(
+        [
+            ("first.csv", b"id,value\n1,2\n"),
+            ("second.csv", b"id,value\n3,4\n"),
+            ("other.csv", b"other,flag\nx,yes\n"),
+        ],
+        100_000,
+    )
+    assert result["counts"]["suggested_stack_links"] == 1
+    assert result["counts"]["suggested_relationships"] == 1
+    assert result["counts"]["unlinked_tables"] == 1
+
+
+@pytest.mark.asyncio
+async def test_column_profile_denies_other_projects(harness):
+    async with harness.client() as owner_client, harness.client() as outsider_client:
+        owner = await login(harness, owner_client, uid="owner", email="owner-profile@example.com")
+        await login(harness, outsider_client, uid="outsider", email="outsider-profile@example.com")
+        project = await create_project(owner_client, owner)
+        result = await upload_dataset(owner_client, owner, project["id"])
+        dataset = result.json()["data"]
+        version = dataset["latest_version"]["id"]
+        url = f"{PROJECTS}/{project['id']}/datasets/{dataset['id']}/versions/{version}/profile"
+        denied = await outsider_client.get(url)
+        assert denied.status_code in (403, 404)

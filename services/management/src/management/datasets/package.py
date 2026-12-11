@@ -13,6 +13,7 @@ from collections import Counter
 from dataclasses import dataclass
 from itertools import chain
 from pathlib import Path, PurePosixPath
+from types import SimpleNamespace
 from typing import Any
 from uuid import uuid4
 
@@ -53,6 +54,7 @@ from management.datasets.relations import (
     TYPE_SAMPLE_ROWS,
     BoundedKeySet,
     KeyIndexPool,
+    suggest_files,
 )
 from management.datasets.table_inspection import (
     DATA_TYPES,
@@ -843,6 +845,61 @@ def _prepare_upload(inputs: list[tuple[str, bytes]], limit: int, progress=None):
     if progress is not None and is_zip:
         progress.update(0, "inspected")
     return metadata, files, None
+
+
+def inspect_collection(inputs: list[tuple[str, bytes]], limit: int) -> dict:
+    """Inspect a collection without storing or confirming it."""
+    _, files = parse_package(inputs, limit)
+    with tempfile.TemporaryDirectory(prefix="logos-collection-inspect-") as folder:
+        resources, pairs = [], []
+        for index, item in enumerate(files):
+            extension = extension_of(item.path)
+            resource = SimpleNamespace(
+                name=item.name,
+                row_count=item.summary.row_count if item.summary else None,
+                column_names=item.summary.column_names if item.summary else None,
+                format=extension.lstrip("."),
+            )
+            path = None
+            if item.summary:
+                path = Path(folder) / f"{index}{extension}"
+                path.write_bytes(item.content)
+            resources.append(
+                {
+                    "name": item.name,
+                    "path": item.path,
+                    "format": resource.format,
+                    "row_count": resource.row_count,
+                    "column_names": resource.column_names,
+                    "sha256": hashlib.sha256(item.content).hexdigest(),
+                }
+            )
+            pairs.append((resource, path))
+        suggestion = suggest_files(pairs)
+    edges = [
+        r
+        for r in suggestion["resources"]
+        if r.get("key") and r.get("via") and r.get("confidence") in ("high", "check")
+    ]
+    linked = {name for edge in edges for name in (edge["name"], edge["via"])}
+    stack_links = sum(
+        max(0, len(group.get("resources", [])) - 1) for group in suggestion.get("stacks", [])
+    )
+    for group in suggestion.get("stacks", []):
+        linked.update(group.get("resources", []))
+    tables = [r for r in resources if r["row_count"] is not None]
+    return {
+        "method": "heuristic",
+        "resources": resources,
+        "suggestions": suggestion,
+        "counts": {
+            "tables": len(tables),
+            "suggested_relationships": len(edges) + stack_links,
+            "suggested_key_relationships": len(edges),
+            "suggested_stack_links": stack_links,
+            "unlinked_tables": sum(r["name"] not in linked for r in tables),
+        },
+    }
 
 
 async def upload_package(
