@@ -734,10 +734,7 @@ async def prepare_completion(
             and decision.get("evidence")
             for finding in findings
         )
-        if changed and not (restatement and verified_repairs):
-            raise APIError(
-                409, "REPAIRS_REQUIRED", "Record the repairs and their verification evidence"
-            )
+        final_review.require_repairs(changed, restatement, verified_repairs)
         final_review.require_clear(
             critic.open_blockers(review, service.purpose_of(record), include_stale=True)
         )

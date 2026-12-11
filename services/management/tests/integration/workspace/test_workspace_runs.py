@@ -573,6 +573,7 @@ async def test_complete_question_run_freezes_a_stopped_handoff(harness: Harness,
         assert reviews and reviews[-1].payload["data"]["state"] == "done"
         repeated = await _post(client, critique_url, {}, s.headers)
         assert repeated.status_code == 409 and repeated.json()["error"]["code"] == "REVIEW_LIMIT"
+        assert "record_finding_recheck" in repeated.json()["message"]  # the way on, not a dead end
         pending = await _post(client, finish, {"status": "completed", "handoff": True}, s.headers)
         assert (
             pending.status_code == 409

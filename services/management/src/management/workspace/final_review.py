@@ -150,7 +150,7 @@ async def review(app_state, workspace_id, user_id, perform):
                 raise APIError(
                     409,
                     "REVIEW_LIMIT",
-                    "Review limit reached. Recheck findings and record repairs.",
+                    f"No review round is left for this Run. {STALE_NEXT}",
                 )
             attempt = await append_record(
                 db,
@@ -194,6 +194,28 @@ async def require_review(db, workspace, run):
     if not any(row.kind == ENDED and row.payload.get("state") in REVIEWED for row in events):
         raise APIError(
             409, "REVIEW_REQUIRED", "Complete an independent final review before handing off"
+        )
+
+
+#: what is left to do when the work changed after the review, and whose part each is
+STALE_NEXT = (
+    "Record each finding you repaired as fixed with record_finding_recheck, citing the evidence "
+    "you checked; the person then completes the Run with a restatement of the repairs."
+)
+
+
+def require_repairs(stale: bool, restatement: str | None, verified: bool) -> None:
+    """Refuse to complete a Run whose work changed after its review unless a finding is
+    rechecked as fixed with evidence (the agent's part) and the person restates the repairs."""
+    missing = [
+        *([] if verified else ["a finding rechecked as fixed, with its evidence"]),
+        *([] if (restatement or "").strip() else ["the restatement of the repairs"]),
+    ]
+    if stale and missing:
+        raise APIError(
+            409,
+            "REPAIRS_REQUIRED",
+            f"The work changed after the review; missing: {'; '.join(missing)}. {STALE_NEXT}",
         )
 
 
@@ -272,6 +294,7 @@ def toolkit(context) -> list[ToolSpec]:
                     else {
                         "review_id": found["object_id"],
                         "version": found["version"],
+                        "state": found["state"],
                         "findings": found["critique"].get("disagreements", []),
                     }
                 )
@@ -298,6 +321,8 @@ def toolkit(context) -> list[ToolSpec]:
                         ],
                     }
                 )
+        if report is not None and report["state"] == "stale":
+            report["next"] = STALE_NEXT
         return Result(report)
 
     @tool(

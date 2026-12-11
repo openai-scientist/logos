@@ -717,10 +717,7 @@ async def prepare_completion(
             item.outcome == "fixed" and item.evidence
             for item in phases.resolutions(record, found).values()
         )
-        if stale and not ((restatement or "").strip() and verified_repairs):
-            raise APIError(
-                409, "REPAIRS_REQUIRED", "Record the repairs and their verification evidence"
-            )
+        final_review.require_repairs(stale, restatement, verified_repairs)
         data = data_view.read(record, readiness, record.facts)
         try:
             handoff.publish(
