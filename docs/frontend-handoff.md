@@ -140,7 +140,10 @@ it can be linked at once.
 ### The critic's check of an answer
 
 An answer of fact goes back to the agent at once; the independent critic checks it in the
-background. Show its state from the Workspace stream: `critic.answer_checking` (under way, with
+background, in the data Workspace (against its documents and the library's findings) and in the
+question Workspace (against the project's documents and the pinned data handoff) alike, with the
+same records (the question Workspace's registry: `GET /workspaces/{w}/question/evidence`).
+`ask.resolved` now carries the researcher's `answer`. Show its state from the Workspace stream: `critic.answer_checking` (under way, with
 `check_id`), then `critic.answer_checked`, `critic.answer_contradiction` (with `text` and
 `evidence`) or `critic.answer_check_failed`; `critic.answer_unchecked` when no independent critic
 exists. Each record's `summary` is the sentence to show. The researcher's answer is never

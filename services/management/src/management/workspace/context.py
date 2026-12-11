@@ -33,6 +33,7 @@ from management.workspace.record import append_record, study_reads, study_writes
 ASSEMBLED = "context.assembled"
 EXTRACTED = "document.extracted"
 DOC = "doc:"
+RECORD = "record:"  # a decision or a limitation of the Workspace's record, by its seq
 INPUT = "input:"
 TEXT_KINDS = ("pdf", "docx", "text")
 #: the most characters one ``context_read`` gives; the result says where to go on
@@ -166,7 +167,7 @@ async def _inputs(db, workspace: Workspace) -> list[ContextItem]:
             status="stale" if newer else "available_not_read",
             reason=f"version {latest} exists; the study rests on {pinned.version} until the "
             "researcher pins the newer one" if newer else "",
-            how="context_read or read_input",
+            how="read_input",
             provenance={"version": str(pinned.version), "seq": str(made.seq if made else "")},
         ))  # fmt: skip
     return items
@@ -184,10 +185,11 @@ async def _decided(db, workspace: Workspace) -> list[ContextItem]:
         return []
     return [
         ContextItem(
-            id=f"record:{r.seq}",
+            id=f"{RECORD}{r.seq}",
             source="limitation" if r.kind in ("ask.limitation", "claim.lowered") else "decision",
             title=str((r.payload or {}).get("summary") or r.kind),
             status="provided",
+            how="context_read",
             provenance={"seq": str(r.seq), "kind": r.kind},
         )
         for r in rows
@@ -283,6 +285,32 @@ async def _file(app_state, workspace_id: UUID, item_id: str) -> ProjectFile:
     raise Refused(f"no document {item_id!r}: context_index lists what you may read")
 
 
+async def document_text(app_state, workspace_id: UUID, item_id: str) -> str:
+    """The whole text of a project document (``doc:...``); ``Refused`` naming what may be read."""
+    pages = await document_pages(app_state, await _file(app_state, workspace_id, item_id))
+    return "\n".join(p.text for p in pages)
+
+
+async def _decision(context, item_id: str) -> Result:
+    """A decision or limitation the manifest lists, whole, as its record holds it."""
+    try:
+        seq = int(item_id.removeprefix(RECORD))
+    except ValueError as error:
+        raise Refused(f"no decision {item_id!r}: context_index lists them") from error
+    async with study_reads(context.app_state, context.workspace_id) as db:
+        row = await db.scalar(
+            select(StudyRecord).where(
+                StudyRecord.workspace_id == context.workspace_id, StudyRecord.seq == seq,
+                StudyRecord.kind.in_(DECIDED),
+            )
+        )  # fmt: skip
+    if row is None:
+        raise Refused(f"no decision {item_id!r}: context_index lists them")
+    payload = {k: v for k, v in (row.payload or {}).items() if v not in (None, "", [], {})}
+    return Result({"record": item_id, "kind": row.kind, "by": row.actor_label or row.actor_kind,
+                   **payload})  # fmt: skip
+
+
 def context_toolkit(context) -> list[ToolSpec]:
     """``context_index``, ``context_read`` and ``context_search``: the manifest and the text of
     the project's documents, page by page, always saying where a read stops."""
@@ -295,7 +323,7 @@ def context_toolkit(context) -> list[ToolSpec]:
         manifest = await assemble(context.app_state, context.workspace_id)
         rows = {
             i.id: {"label": f"{i.title} [{i.source}] {i.status}"
-                   + (f": {i.reason}" if i.reason else "")}
+                   + (f": {i.reason}" if i.reason else "") + (f"; read: {i.how}" if i.how else "")}
             for i in manifest.items
         }  # fmt: skip
         return Result({"items": rows}, words=[*rows, *(r["label"] for r in rows.values())])
@@ -307,9 +335,13 @@ def context_toolkit(context) -> list[ToolSpec]:
     async def context_read(item_id: str, page: int = 1, start: int = 0) -> Result:
         """The text of a project document from ``page`` (and character ``start`` in it). The
         result says the pages it gives, the next page to read, and the pages that hold no text:
-        never take a part for the whole document."""
+        never take a part for the whole document. A decision or limitation of the manifest
+        (``record:...``) is read whole: what was asked, answered or limited, and by whom."""
+        if item_id.startswith(RECORD):
+            return await _decision(context, item_id)
         if not item_id.startswith(DOC):
-            raise Refused("context_read reads documents (doc:...); read an input with read_input")
+            raise Refused("context_read reads documents (doc:...) and decisions (record:...); "
+                          "read an input with read_input")  # fmt: skip
         file = await _file(context.app_state, context.workspace_id, item_id)
         pages = await document_pages(context.app_state, file)
         if not 1 <= page <= len(pages):

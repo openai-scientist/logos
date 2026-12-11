@@ -4,6 +4,8 @@ import io
 import json
 from uuid import UUID
 
+import pytest
+from logos_agent import Refused
 from pypdf import PdfWriter
 
 from management.workspace import context as engine
@@ -112,6 +114,32 @@ async def test_an_input_with_a_newer_version_is_stale_in_the_manifest(harness: H
     manifest = await engine.assemble(harness.app.state, ws_id)
     (pinned,) = [i for i in manifest.items if i.source == "dsw_input"]
     assert pinned.status == "stale" and "version 2" in pinned.reason
+    assert pinned.how == "read_input"  # the tool that reads it, and no other
+
+
+async def test_a_decision_of_the_manifest_is_read_whole_with_its_answer(harness: Harness):
+    async with harness.client() as client:
+        s = await study(harness, client)
+        ws = await workspace(client, s, kind="question", name="Câu hỏi")
+    async with harness.factory() as db:
+        await append_record(
+            db, UUID(ws["id"]), kind="ask.resolved",
+            payload={"summary": "Answered: What is one row?", "question": "What is one row?",
+                     "response": "answer", "answer": "one phone call"},
+            actor_kind="user", actor_user_id=None,
+        )  # fmt: skip
+        await db.commit()
+    manifest = await engine.assemble(harness.app.state, UUID(ws["id"]))
+    (decided,) = [i for i in manifest.items if i.source == "decision"]
+    assert decided.how == "context_read"
+    tools = {t.name: t for t in engine.context_toolkit(SimpleContext(harness, ws["id"]))}
+    listed = await tools["context_index"].fn()
+    assert "read: context_read" in listed.data["items"][decided.id]["label"]
+    read = await tools["context_read"].fn(item_id=decided.id)
+    assert read.data["answer"] == "one phone call" and read.data["kind"] == "ask.resolved"
+    for wrong in ("record:999", "record:x"):
+        with pytest.raises(Refused, match="context_index lists them"):
+            await tools["context_read"].fn(item_id=wrong)
 
 
 class SimpleContext:
