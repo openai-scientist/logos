@@ -179,12 +179,22 @@ def toolkit(context) -> list[ToolSpec]:
              "direction": "back" if plan["back"] else "forward", "open": plan["open"]}
         )  # fmt: skip
 
+    async def refused_move(arguments) -> str | None:
+        """Why moving to ``to`` would be refused (a minimum open, a phase skipped): the call then
+        runs at once and is refused, with no approval asked for a move that cannot happen."""
+        try:
+            await preview(context.app_state, await workspace(), actor, str(arguments.get("to")))
+        except ValueError as error:
+            return str(error)
+        return None
+
     @tool(
         reads_outcome=False,
         changes_data=False,
         decision=True,
         title="Move to phase {to}",
         preview=phase_preview,
+        refuses=refused_move,
     )
     async def propose_phase_change(to: str, summary: str, reason: str = "") -> Result:
         """Propose moving the Workspace to the next phase (``to``: a phase key from your phase

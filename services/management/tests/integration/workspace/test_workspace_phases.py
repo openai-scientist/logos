@@ -101,6 +101,23 @@ async def test_a_change_of_phase_waits_for_the_researcher_in_every_mode(harness:
     assert "(understand)" in s.model.calls[-1].system_instructions
 
 
+async def test_a_change_of_phase_with_its_minimum_open_is_refused_without_asking(
+    harness: Harness,
+):
+    # the seal is not decided: the move cannot happen, so nobody is asked to approve it
+    async with harness.client() as client:
+        s, ws, base = await _prepared(harness, client, sealed=False)
+        sess = await agent_session(client, s, ws["id"], mode="auto")
+        await _say(harness, client, s, ws, sess, function_call(
+            "propose_phase_change",
+            {"to": "understand", "summary": "The data is read."}, call_id="move",
+        ))  # fmt: skip
+        rows = await records(harness, ws["id"])
+    assert not [r for r in rows if r.kind == "approval.requested"]
+    assert _received(s, "move").startswith("refused:") and "minimum is open" in _received(s, "move")
+    assert not [r for r in rows if r.kind == "phase.entered"]
+
+
 async def test_a_move_past_the_next_phase_or_before_the_minimum_is_refused(harness: Harness):
     async with harness.client() as client:
         s, ws, base = await _prepared(harness, client)

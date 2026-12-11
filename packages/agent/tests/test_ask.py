@@ -172,3 +172,31 @@ async def test_a_turn_resumed_after_a_nudged_run_counts_every_model_call():
     done = await make().resume(waiting.state, answers={"q1": {"response": "defer"}})
     assert done.status == "done"
     assert record.of_type("usage")[-1]["requests"] == 3
+
+
+async def test_the_nudges_of_a_turn_are_counted_across_its_resumed_runs():
+    # every run ends on a question the researcher answers, then on an answer the settle hook
+    # nudges: the nudges stop at SETTLE_NUDGES for the whole turn, not for each resumed run
+    from logos_agent.runtime import SETTLE_NUDGES
+
+    got: list = []
+    nudged: list = []
+    steps = []
+    for n in range(SETTLE_NUDGES + 2):
+        steps += [
+            [assistant_message(f"answer {n}")],
+            [function_call("ask", _args(), call_id=f"q{n}")],
+        ]
+    model = ScriptedModel([*steps, [assistant_message("last")]])
+    record = MemoryRecord()
+
+    def make() -> Runtime:
+        made = runtime(model, [make_ask(got)], record, Mode.AUTO)
+        made.settle = lambda: nudged.append(1) or "go on"
+        return made
+
+    outcome = await make().run("go")
+    while outcome.state is not None:
+        call = f"q{len(nudged) - 1}"
+        outcome = await make().resume(outcome.state, answers={call: {"response": "defer"}})
+    assert len(nudged) == SETTLE_NUDGES

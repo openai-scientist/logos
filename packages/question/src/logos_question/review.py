@@ -63,7 +63,19 @@ def screen(record: StudyRecord, card: SourceCard) -> SourceCard:
     lines = [*rules.include, *rules.exclude]
     if card.reason != RETRACTED and card.criterion not in lines:
         raise ValueError(f"name the protocol line the screening applied, one of {lines}")
+    # screening a study again replaces its card: the latest screening is the one that counts
+    earlier = [c.id for c in current_cards(record) if _same_study(c, card)]
+    if earlier:
+        fields = card.model_dump(exclude={"id"})
+        card = SourceCard(**{**fields, "based_on": sorted({*card.based_on, *earlier})})
     return record.append(card)  # type: ignore[return-value]
+
+
+def _same_study(one: SourceCard, other: SourceCard) -> bool:
+    """Two cards of one study: the same DOI, or the same title when either has no DOI."""
+    if one.doi and other.doi:
+        return one.doi.strip().casefold() == other.doi.strip().casefold()
+    return " ".join(one.title.casefold().split()) == " ".join(other.title.casefold().split())
 
 
 def log_search(

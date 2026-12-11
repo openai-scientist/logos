@@ -63,3 +63,18 @@ def test_an_agents_appraisal_waits_for_a_person():
     assert review.unappraised(record) == [kept.id]
     review.confirm(record, kept.id, PERSON)
     assert review.unappraised(record) == []
+
+
+def test_a_study_screened_again_has_only_its_latest_card():
+    # a kept card with no checked quote, then set aside: only the set-aside card counts
+    from logos_question.cards import current
+
+    record = MemoryRecord()
+    review.write_protocol(record, include=["students"], exclude=["no grades"], by=PERSON)
+    first = review.screen(
+        record, _card(criterion="students", doi="10.1/X").model_copy(update={"quote": ""})
+    )
+    again = review.screen(record, _card(False, "no grades", doi="10.1/x"))
+    other = review.screen(record, _card(criterion="students", title="Other study"))
+    assert again.based_on == [first.id]
+    assert {c.id for c in current(record)} == {again.id, other.id}

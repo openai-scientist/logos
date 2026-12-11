@@ -211,6 +211,9 @@ class ToolSpec:
     # answer, unless ``waits`` says this one does not (it runs at once and informs)
     asks: Callable[[Mapping[str, Any]], Any] | None = None  # str | None, or awaitable of one
     waits: Callable[[Mapping[str, Any]], bool] | None = None
+    # a reason the call would be refused (None when it would not): such a call changes nothing,
+    # so it runs at once and the tool refuses it, with no approval asked of the researcher
+    refuses: Callable[[Mapping[str, Any]], Any] | None = None  # str | None, or awaitable of one
 
 
 @dataclass(frozen=True)
@@ -257,6 +260,7 @@ def tool(
     preview: Callable[..., Any] | None = None,
     asks: Callable[[Mapping[str, Any]], Any] | None = None,
     waits: Callable[[Mapping[str, Any]], bool] | None = None,
+    refuses: Callable[[Mapping[str, Any]], Any] | None = None,
 ) -> Callable[[Callable[..., Any]], ToolSpec]:
     """Declare a function as an agent tool with its labels; every label must be stated.
 
@@ -267,7 +271,8 @@ def tool(
     call's ``evidence`` must be Findings based on that object's current version. ``preview``
     takes the call's arguments and returns the expected impact, shown with the approval.
     ``asks`` makes it a question to the researcher (see ``ToolSpec.asks``); the tool reads the
-    answer with ``answer_of``."""
+    answer with ``answer_of``. ``refuses`` gives the reason a call would be refused: it then runs
+    at once, refused, without asking for approval (see ``ToolSpec.refuses``)."""
 
     def wrap(fn: Callable[..., Any]) -> ToolSpec:
         labels = Labels(reads_outcome, _tier(changes_data), decision)
@@ -281,6 +286,7 @@ def tool(
             preview=preview,
             asks=asks,
             waits=waits,
+            refuses=refuses,
         )
 
     return wrap
@@ -665,6 +671,7 @@ class _Turn:
     inflight: set[asyncio.Task[Any]] = field(default_factory=set)
     result: RunResultStreaming | None = None
     carried: Usage | None = None  # the usage of the run before the one that settled the turn
+    nudged: int = 0  # the nudges of the turn, its resumed runs included
     cancelled: bool = False
     error: BaseException | None = None
     outcome: Outcome | None = None
@@ -1058,6 +1065,7 @@ class Runtime:
                 raise PredictionRequired(missing)
         turn = self._begin(saved["turn_id"])
         turn.carried = _uncounted(saved.get("carried"))
+        turn.nudged = int(saved.get("nudged") or 0)
         turn.answers = answers
         now = self.clock()
 
@@ -1219,17 +1227,22 @@ class Runtime:
                     sandbox=sandbox,
                     call_model_input_filter=self._deliver,
                 )
-                for again in range(1 + SETTLE_NUDGES):
-                    if again:
+                first = True
+                while True:
+                    if not first:
                         # the answer left a decision without its request, or stopped before the
                         # handoff in auto mode: the model is told so, in this turn and with what
-                        # it already knows, at most ``SETTLE_NUDGES`` times
+                        # it already knows, at most ``SETTLE_NUDGES`` times in the whole turn
+                        if turn.nudged >= SETTLE_NUDGES:
+                            break
                         nudge = await _settled(self.settle()) if self._answered(turn) else None
                         if not nudge:
                             break
+                        turn.nudged += 1
                         turn.carried = turn.carried or Usage()
                         turn.carried.add(turn.result.context_wrapper.usage)
                         start = nudge
+                    first = False
                     turn.result = Runner.run_streamed(
                         self.agent,
                         start,
@@ -1510,6 +1523,7 @@ class Runtime:
                     "paused": sorted(turn.paused),
                     # the runs a nudge started before this one: the SDK's state holds only its own
                     "carried": _counted(turn.carried),
+                    "nudged": turn.nudged,
                 }
             )
         output = result.final_output if status in ("done", "incomplete") else None
@@ -1722,6 +1736,8 @@ class Runtime:
         async def ask_researcher(
             _ctx: RunContextWrapper[Any], params: dict[str, Any], call_id: str
         ) -> bool:
+            if spec.refuses is not None and await _settled(spec.refuses(params or {})) is not None:
+                return False  # it would be refused: it runs at once and changes nothing
             if spec.asks is not None:  # a question fit to ask waits; one that is not runs, refused
                 fit = await _settled(spec.asks(params or {})) is None
                 return fit and (spec.waits is None or spec.waits(params or {}))
