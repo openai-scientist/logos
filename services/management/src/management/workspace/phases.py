@@ -138,6 +138,27 @@ def reader(app_state, workspace_id: UUID, actor: Actor) -> Callable[[], Awaitabl
     return now
 
 
+#: What the model is told in auto mode when it ends a turn before the plan's last phase.
+GO_ON = (
+    "Auto mode: the researcher handed you the whole walk and the study is in {phase}, before the "
+    "last phase. Do not end the turn: go on with the next open item of this phase (your "
+    "instructions list them) or propose the next phase. End it only to wait for the researcher."
+)
+
+
+def going_on(mode: str | None, phase, last: str):
+    """The settle hook of a phased kind in auto mode: before ``last``, the model is told to go on
+    (``GO_ON``); None otherwise."""
+
+    async def check() -> str | None:
+        if mode != "auto":
+            return None
+        now = await phase()
+        return None if now is None or now.key == last else GO_ON.format(phase=now.key)
+
+    return check
+
+
 def toolkit(context) -> list[ToolSpec]:
     """``propose_phase_change``, for the agent of every kind that has phases."""
     actor = Actor("agent", context.user_id, f"{context.role}:{context.model}")

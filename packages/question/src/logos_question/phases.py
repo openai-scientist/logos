@@ -318,8 +318,9 @@ PLAN = PhasePlan(
                     "quotes",
                     "cards",
                     "every study kept has its quote checked word for word",
-                    "Each kept study needs a quote that matches its text word for word. Paste "
-                    "the full text if the abstract does not hold the passage.",
+                    "Give each kept study a quote copied word for word from its abstract "
+                    "(question_add_source again, with the quote), or set it aside when its "
+                    "abstract holds no passage to cite. Never ask the researcher for full texts.",
                     integrity=True,
                 ),
             ),

@@ -578,7 +578,8 @@ def question_toolkit(context) -> list[ToolSpec]:
         title="Record your answer",
     )
     async def question_record_answer(question: str, stop: str, subject: str, known: bool) -> Result:
-        """Record the researcher's answer in their own words (Other) to ``question`` as the
+        """``question``: the text of your question as you asked it (never their answer).
+        Record the researcher's answer in their own words (Other) to ``question`` as the
         decision at ``stop`` on ``subject``. ``known``: false when they say they do not know or the
         documents do not say; the recommended option of the question then applies as your
         decision, kept as not known. True: their words stand as their decision."""

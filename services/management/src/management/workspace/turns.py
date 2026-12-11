@@ -674,6 +674,9 @@ def build_runtime(
         actor = Actor("agent", user_id, f"{context.role}:{context.model}")
         phase = phase_service.reader(app_state, workspace.id, actor)
         tools += phase_service.toolkit(context)
+        phased = kinds.kind_of(workspace.kind).plan
+        if phased is not None:
+            settle = phase_service.going_on(session.mode, phase, phased.keys[-1])
 
     if kit and role != Role.CRITIC:
         # a question the researcher asked back about is asked again before the turn ends
