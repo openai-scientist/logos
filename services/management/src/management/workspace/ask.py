@@ -19,6 +19,7 @@ once. Records an older flow wrote (a question handed to the system) stay readabl
 
 from __future__ import annotations
 
+import inspect
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any
@@ -213,6 +214,50 @@ async def open_questions(app_state, workspace_id: UUID) -> list[dict[str, Any]]:
             else:
                 found.pop(question, None)
         return list(found.values())
+
+
+#: What the model is told when it ends a turn after the researcher asked back, not asking again.
+ASK_AGAIN = (
+    "The researcher asked back about your question: {question}. Answer them in plain words and "
+    "ask your question again now with ask_researcher, in new words; do not end the turn before."
+)
+
+
+async def asked_back(app_state, workspace_id: UUID) -> str | None:
+    """The question the researcher last asked back about, when no question was put to them since;
+    None otherwise."""
+    async with study_reads(app_state, workspace_id) as db:
+        rows = await db.scalars(
+            select(StudyRecord)
+            .where(
+                StudyRecord.workspace_id == workspace_id,
+                StudyRecord.kind.in_((CLARIFIED, "approval.requested")),
+            )
+            .order_by(StudyRecord.seq.asc())
+        )
+        open_: str | None = None
+        for r in rows:
+            if r.kind == CLARIFIED:
+                open_ = _text((r.payload or {}).get("question"))
+            elif (r.payload or {}).get("tool") == ASK:
+                open_ = None
+        return open_
+
+
+def with_asked_back(app_state, workspace_id: UUID, settle=None):
+    """The settle hook of a turn: a question asked back and not asked again comes first, then
+    ``settle`` (what the Workspace kind adds), if any."""
+
+    async def check() -> str | None:
+        question = await asked_back(app_state, workspace_id)
+        if question:
+            return ASK_AGAIN.format(question=question)
+        if settle is None:
+            return None
+        told = settle()
+        return await told if inspect.isawaitable(told) else told
+
+    return check
 
 
 def blocked_of(app_state, workspace_id: UUID):

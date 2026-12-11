@@ -652,6 +652,30 @@ async def test_a_framed_question_waits_and_not_knowing_writes_nothing_of_its_own
         assert objects_of(rows, "data.limitation") == []
 
 
+async def test_a_question_asked_back_is_asked_again_before_the_turn_ends(harness: Harness):
+    question = ask("Is 0 in previous a code for never contacted?", ["yes", "no"])
+    again = {**question, "question": "Does 0 in previous mean the client was never called?"}
+    steps = [
+        [function_call("ask_researcher", question, call_id="q1")],
+        [assistant_message("0 there may mean nobody called the client before.")],
+        [function_call("ask_researcher", again, call_id="q2")],
+    ]
+    async with harness.client() as client:
+        w = await ready(harness, client, steps, mode="guided")
+        await turn(harness, client, w.s, w.ws["id"], w.session["id"])
+        url = f"{w.s.base}/{w.ws['id']}/sessions/{w.session['id']}/approvals"
+        done = await client.post(
+            url, json={"decisions": [{"call_id": "q1", "approve": True, "response": "clarify",
+                                      "answer": "What do you mean?"}]},
+            headers=w.s.headers,
+        )  # fmt: skip
+        assert done.status_code == 202, done.text
+        await settle(harness)
+        rows = await records(harness, w.ws["id"])
+    asked = [r.payload["call_id"] for r in rows if r.kind == "approval.requested"]
+    assert asked == ["q1", "q2"]  # told to ask again, it asked in new words in the same turn
+
+
 # ---- choosing and taking in a dataset ----------------------------------------------------------
 
 

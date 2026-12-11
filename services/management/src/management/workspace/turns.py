@@ -52,7 +52,7 @@ from management.projects.settings_service import effective_section
 from management.workspace import context as context_engine
 from management.workspace import evidence, kinds, objects, products
 from management.workspace import phases as phase_service
-from management.workspace.ask import blocked_of
+from management.workspace.ask import blocked_of, with_asked_back
 from management.workspace.data.agent import (
     STUDY_RECORD,
     agent_toolkit,
@@ -675,6 +675,9 @@ def build_runtime(
         phase = phase_service.reader(app_state, workspace.id, actor)
         tools += phase_service.toolkit(context)
 
+    if kit and role != Role.CRITIC:
+        # a question the researcher asked back about is asked again before the turn ends
+        settle = with_asked_back(app_state, workspace.id, settle)
     holder: list[Runtime] = []
     if sandbox is not None:
         # the SDK's own shell tool asks the runtime's budget before it runs
