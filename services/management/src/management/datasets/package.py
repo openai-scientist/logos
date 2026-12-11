@@ -700,6 +700,7 @@ def _parse_package_prepared(
     files: list[tuple[str, bytes]],
     limit: int,
     pool: KeyIndexPool | None = None,
+    on_file=None,
 ) -> tuple[dict, list[PackageFile], dict[tuple[str, str], BoundedKeySet], Counter, int]:
     """Read a zip or group of files, doing a single scan per CSV when a key pool is supplied."""
     try:
@@ -716,7 +717,11 @@ def _parse_package_prepared(
         ]
         if len(descriptor_names) > 1:
             raise InvalidCsv("The package has two descriptors")
+        if descriptor_names and on_file is not None:
+            on_file(descriptor_names[0], "inspecting")
         descriptor = json.loads(contents.pop(descriptor_names[0])) if descriptor_names else {}
+        if descriptor_names and on_file is not None:
+            on_file(descriptor_names[0], "inspected")
         if len(contents) >= MAX_ZIP_MEMBERS:
             raise InvalidCsv("The package has too many resources for a Data Package archive")
         if not isinstance(descriptor, dict) or not isinstance(
@@ -749,6 +754,8 @@ def _parse_package_prepared(
                 raise APIError(422, "RESOURCE_NAME_TAKEN", "Resource names must be unique")
             names.add(name)
             extension = extension_of(path)
+            if on_file is not None:
+                on_file(path, "inspecting")
             if pool is not None and extension in (".csv", ".tsv"):
                 csv_headers[path] = _scan_csv_header(content, extension)
             elif extension == ".xlsx":
@@ -757,6 +764,8 @@ def _parse_package_prepared(
                 other_summaries[path] = inspect_by_extension(io.BytesIO(content), extension)
             else:
                 other_summaries[path] = None
+            if on_file is not None:
+                on_file(path, "inspected")
             entries.append((path, name, content, declaration, extension))
 
         all_table_columns = [
@@ -811,9 +820,28 @@ def parse_package(files: list[tuple[str, bytes]], limit: int) -> tuple[dict, lis
     return descriptor, result
 
 
-def _prepare_upload(inputs: list[tuple[str, bytes]], limit: int):
+def _prepare_upload(inputs: list[tuple[str, bytes]], limit: int, progress=None):
     """Validate the uploaded files and infer their individual table schemas."""
-    metadata, files = parse_package(inputs, limit)
+    names = [name for name, _ in inputs]
+    is_zip = len(names) == 1 and extension_of(names[0]) == ".zip"
+
+    def on_file(path, status):
+        if progress is not None and not is_zip and path in names:
+            progress.update(names.index(path), status)
+
+    if progress is not None and is_zip:
+        progress.update(0, "inspecting")
+    try:
+        metadata, files, _, _, _ = _parse_package_prepared(inputs, limit, on_file=on_file)
+    except BaseException:
+        if progress is not None:
+            snapshot = progress.snapshot()
+            for index, item in enumerate(snapshot["files"]):
+                if item["status"] == "inspecting":
+                    progress.update(index, "failed")
+        raise
+    if progress is not None and is_zip:
+        progress.update(0, "inspected")
     return metadata, files, None
 
 
@@ -829,6 +857,7 @@ async def upload_package(
     *,
     create_name: str | None = None,
     create_description: str | None = None,
+    progress=None,
 ):
     if not uploads:
         raise APIError(422, "PACKAGE_NO_TABLE", "The package needs files")
@@ -840,7 +869,7 @@ async def upload_package(
         if size > limit:
             raise APIError(413, "DATASET_TOO_LARGE", "The package is too large")
         inputs.append((upload.filename or "", content))
-    metadata, files, suggestion = await run_in_threadpool(_prepare_upload, inputs, limit)
+    metadata, files, suggestion = await run_in_threadpool(_prepare_upload, inputs, limit, progress)
     tables = [item for item in files if item.summary]
     # Relationship inference is advisory; never select or combine tables on upload.
     primary = tables[0]  # Used only for legacy version metadata during creation.
@@ -936,13 +965,34 @@ async def upload_package(
         project, settings = await _locked_writable_project(db, principal, project_id, csv_entry)
         for item in tables:
             ensure_file_type_allowed(settings, DATA_TYPES[extension_of(item.path)])
+        is_zip = len(inputs) == 1 and extension_of(inputs[0][0]) == ".zip"
         for item, resource in zip(files, resources, strict=True):
+            index = (
+                0
+                if is_zip
+                else next((i for i, (name, _) in enumerate(inputs) if name == item.path), None)
+            )
+            if progress is not None and index is not None:
+                progress.update(index, "saving")
 
             async def chunks(payload: bytes = item.content):
                 yield payload
 
             stored.append(resource.storage_key)
-            await store.put(resource.storage_key, chunks())
+            try:
+                await store.put(resource.storage_key, chunks())
+            except BaseException as error:
+                if progress is not None and index is not None:
+                    progress.update(
+                        index,
+                        "cancelled" if isinstance(error, asyncio.CancelledError) else "failed",
+                    )
+                raise
+            if progress is not None and index is not None and not is_zip:
+                progress.update(index, "stored_pending_commit")
+
+        if progress is not None and is_zip:
+            progress.update(0, "stored_pending_commit")
 
         async def descriptor_chunks():
             yield canonical
@@ -991,7 +1041,14 @@ async def upload_package(
         version.relation_suggestions = relation_cache
         db.add_all(resources)
         await refresh_project_status(db, project)
-        await _commit(db, store, csv_entry)
+        try:
+            await _commit(db, store, csv_entry)
+        except BaseException:
+            if progress is not None:
+                progress.finish("unknown")
+            raise
+        if progress is not None:
+            progress.finish("committed", dataset_id, version_id)
         if create_name is not None:
             return dataset, version, outcome
         return version, resources, suggestion, combine_summary

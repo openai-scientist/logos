@@ -713,6 +713,10 @@ async def test_create_collection_storage_failure_compensates(harness, cancel):
         project = await create_project(client, session)
         base = f"{PROJECTS}/{project['id']}/datasets"
         headers = mutation_headers(session["csrf_token"])
+        started = await client.post(
+            base + "/package/progress", headers=headers, json={"files": ["one.csv", "two.csv"]}
+        )
+        progress_id = started.json()["data"]["id"]
         real_store = harness.app.state.file_store
         written = []
 
@@ -741,7 +745,7 @@ async def test_create_collection_storage_failure_compensates(harness, cancel):
                 response = await client.post(
                     base + "/package",
                     headers=headers,
-                    data={"name": "Broken"},
+                    data={"name": "Broken", "progress_id": progress_id},
                     files=[
                         ("files", ("one.csv", b"id,x\n1,2\n")),
                         ("files", ("two.csv", b"id,y\n1,3\n")),
@@ -754,6 +758,10 @@ async def test_create_collection_storage_failure_compensates(harness, cancel):
             harness.app.state.file_store = real_store
         assert written and all([not await real_store.exists(key) for key in written])
         assert (await client.get(base)).json()["data"] == []
+        state = (await client.get(base + f"/package/progress/{progress_id}")).json()["data"]
+        assert state["status"] == ("cancelled" if cancel else "failed")
+        assert state["dataset_id"] is None and state["version_id"] is None
+        assert all(f["status"] != "committed" for f in state["files"])
 
 
 @pytest.mark.asyncio
@@ -805,3 +813,191 @@ async def test_create_collection_requires_project_access(harness):
         )
         assert refused.status_code in (403, 404)
         assert (await owner_client.get(base)).json()["data"] == []
+
+
+@pytest.mark.asyncio
+async def test_collection_progress_is_per_file_and_committed_atomically(harness):
+    import asyncio
+
+    async with harness.client() as client:
+        session = await login(harness, client, uid="owner", email="progress@example.com")
+        project = await create_project(client, session)
+        base = f"{PROJECTS}/{project['id']}/datasets"
+        headers = mutation_headers(session["csrf_token"])
+        started = await client.post(
+            base + "/package/progress", headers=headers, json={"files": ["one.csv", "two.csv"]}
+        )
+        assert started.status_code == 201, started.text
+        progress_id = started.json()["data"]["id"]
+        real_store = harness.app.state.file_store
+        second_started, release = asyncio.Event(), asyncio.Event()
+        calls = 0
+
+        class SlowStore:
+            async def put(self, key, chunks):
+                nonlocal calls
+                calls += 1
+                if calls == 2:
+                    second_started.set()
+                    await release.wait()
+                return await real_store.put(key, chunks)
+
+            async def exists(self, key):
+                return await real_store.exists(key)
+
+            async def delete(self, key):
+                await real_store.delete(key)
+
+            def open(self, key):
+                return real_store.open(key)
+
+        harness.app.state.file_store = SlowStore()
+        try:
+            upload = asyncio.create_task(
+                client.post(
+                    base + "/package",
+                    headers=headers,
+                    data={"name": "Progress collection", "progress_id": progress_id},
+                    files=[
+                        ("files", ("one.csv", b"id,x\n1,2\n")),
+                        ("files", ("two.csv", b"id,y\n1,3\n")),
+                    ],
+                )
+            )
+            await asyncio.wait_for(second_started.wait(), timeout=10)
+            current = await client.get(base + f"/package/progress/{progress_id}")
+            assert current.status_code == 200, current.text
+            state = current.json()["data"]
+            assert state["status"] == "processing"
+            assert [f["status"] for f in state["files"]] == ["stored_pending_commit", "saving"]
+            assert state["dataset_id"] is None and state["version_id"] is None
+            release.set()
+            result = await upload
+            assert result.status_code == 201, result.text
+            final = (await client.get(base + f"/package/progress/{progress_id}")).json()["data"]
+            assert final["status"] == "committed"
+            assert [f["status"] for f in final["files"]] == ["committed", "committed"]
+            assert final["dataset_id"] == result.json()["data"]["id"]
+            assert final["version_id"] == result.json()["meta"]["upload"]["version_id"]
+            replay = await client.post(
+                base + "/package",
+                headers=headers,
+                data={"name": "Duplicate", "progress_id": progress_id},
+                files=[
+                    ("files", ("one.csv", b"id,x\n1,2\n")),
+                    ("files", ("two.csv", b"id,y\n1,3\n")),
+                ],
+            )
+            assert replay.status_code == 409
+            assert replay.json()["error"]["code"] == "PROGRESS_ALREADY_USED"
+        finally:
+            release.set()
+            harness.app.state.file_store = real_store
+
+
+@pytest.mark.asyncio
+async def test_collection_progress_is_owner_scoped_and_files_must_match(harness):
+    async with harness.client() as owner_client, harness.client() as other_client:
+        owner = await login(harness, owner_client, uid="owner", email="owner@example.com")
+        await login(harness, other_client, uid="other", email="other@example.com")
+        project = await create_project(owner_client, owner)
+        await add_member(owner_client, owner, project["id"], "other@example.com", "researcher")
+        base = f"{PROJECTS}/{project['id']}/datasets"
+        headers = mutation_headers(owner["csrf_token"])
+        started = await owner_client.post(
+            base + "/package/progress", headers=headers, json={"files": ["one.csv"]}
+        )
+        progress_id = started.json()["data"]["id"]
+        denied = await other_client.get(base + f"/package/progress/{progress_id}")
+        assert denied.status_code == 404
+        mismatch = await owner_client.post(
+            base + "/package",
+            headers=headers,
+            data={"name": "Mismatch", "progress_id": progress_id},
+            files={"files": ("other.csv", b"id,x\n1,2\n")},
+        )
+        assert mismatch.status_code == 422
+        assert mismatch.json()["error"]["code"] == "PROGRESS_FILES_MISMATCH"
+        assert (await owner_client.get(base)).json()["data"] == []
+
+
+@pytest.mark.asyncio
+async def test_collection_progress_unknown_on_commit_error(harness, monkeypatch):
+    async with harness.client() as client:
+        session = await login(harness, client, uid="owner", email="unknown@example.com")
+        project = await create_project(client, session)
+        base = f"{PROJECTS}/{project['id']}/datasets"
+        headers = mutation_headers(session["csrf_token"])
+        started = await client.post(
+            base + "/package/progress", headers=headers, json={"files": ["one.csv"]}
+        )
+        ident = started.json()["data"]["id"]
+
+        async def commit_error(*args):
+            raise OSError("synthetic ambiguous commit")
+
+        monkeypatch.setattr("management.datasets.package._commit", commit_error)
+        await client.post(
+            base + "/package",
+            headers=headers,
+            data={"name": "Unknown", "progress_id": ident},
+            files={"files": ("one.csv", b"id,x\n1,2\n")},
+        )
+        status = (await client.get(base + f"/package/progress/{ident}")).json()["data"]
+        assert status["status"] == "unknown"
+        assert status["files"][0]["status"] == "unknown"
+        assert status["dataset_id"] is None and status["version_id"] is None
+
+
+@pytest.mark.asyncio
+async def test_collection_progress_marks_failing_file_and_rolls_back_others(harness):
+    async with harness.client() as client:
+        session = await login(harness, client, uid="owner", email="invalid@example.com")
+        project = await create_project(client, session)
+        base = f"{PROJECTS}/{project['id']}/datasets"
+        headers = mutation_headers(session["csrf_token"])
+        started = await client.post(
+            base + "/package/progress",
+            headers=headers,
+            json={"files": ["valid.csv", "invalid.csv"]},
+        )
+        ident = started.json()["data"]["id"]
+        result = await client.post(
+            base + "/package",
+            headers=headers,
+            data={"name": "Bad", "progress_id": ident},
+            files=[
+                ("files", ("valid.csv", b"id,x\n1,2\n")),
+                ("files", ("invalid.csv", b"\xff\xfe")),
+            ],
+        )
+        assert result.status_code == 422
+        state = (await client.get(base + f"/package/progress/{ident}")).json()["data"]
+        assert state["status"] == "failed"
+        assert [f["status"] for f in state["files"]] == ["rolled_back", "failed"]
+        assert (await client.get(base)).json()["data"] == []
+
+
+@pytest.mark.asyncio
+async def test_package_version_can_use_progress_token(harness):
+    async with harness.client() as client:
+        session = await login(harness, client, uid="owner", email="versions@example.com")
+        project = await create_project(client, session)
+        dataset = (await upload_dataset(client, session, project["id"])).json()["data"]
+        base = f"{PROJECTS}/{project['id']}/datasets"
+        headers = mutation_headers(session["csrf_token"])
+        started = await client.post(
+            base + "/package/progress", headers=headers, json={"files": ["table.csv"]}
+        )
+        ident = started.json()["data"]["id"]
+        result = await client.post(
+            base + f"/{dataset['id']}/versions/package",
+            headers=headers,
+            data={"progress_id": ident},
+            files={"files": ("table.csv", b"id,x\n1,2\n")},
+        )
+        assert result.status_code == 201, result.text
+        state = (await client.get(base + f"/package/progress/{ident}")).json()["data"]
+        assert state["status"] == "committed"
+        assert state["dataset_id"] == dataset["id"]
+        assert state["version_id"] == result.json()["data"]["id"]

@@ -46,6 +46,7 @@ from management.core.telemetry import emit, set_sink
 from management.datasets.approval import router as dataset_approval_router
 from management.datasets.governance_router import router as data_governance_router
 from management.datasets.personal_columns import router as personal_columns_router
+from management.datasets.progress import ProgressRegistry
 from management.datasets.router import router as datasets_router
 from management.db.session import get_db
 from management.explore.document_classifier import classify as classify_document
@@ -364,6 +365,7 @@ def create_app(
     app.state.session_factory = app_session_factory
     app.state.get_db = get_db
     app.state.file_store = build_file_store(settings)
+    app.state.collection_progress = ProgressRegistry()
     app.state.papers_enabled = papers_enabled
     app.state.queue_paper_file = queue_paper_file
     app.state.generate_paper_profile = generate_paper_profile

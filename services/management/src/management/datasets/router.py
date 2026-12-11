@@ -11,6 +11,7 @@ from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, File, Form, Query, Request, Response, UploadFile
 from fastapi.responses import StreamingResponse
+from pydantic import BaseModel, Field
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.background import BackgroundTask
@@ -67,6 +68,7 @@ from management.datasets.package import (
 )
 from management.datasets.personal_columns import stored_overrides
 from management.datasets.preview import mask, read_rows
+from management.datasets.progress import registry_of
 from management.datasets.relations import (
     cached_relations,
     relations_cache_envelope,
@@ -308,6 +310,40 @@ async def create_dataset(
     return await _upload_response(db, dataset, version, outcome, "Dataset uploaded")
 
 
+class CollectionProgressStart(BaseModel):
+    files: list[str] = Field(min_length=1, max_length=20)
+
+
+@router.post("/package/progress", status_code=201, response_model=ApiResponse[dict])
+async def start_collection_progress(
+    project_id: UUID,
+    body: CollectionProgressStart,
+    request: Request,
+    principal: Principal = Depends(require_active_csrf),
+    db: AsyncSession = Depends(get_db, scope="function"),
+):
+    project, _ = await require_project_access(db, principal, project_id, contribute=True)
+    ensure_writable_project(project)
+    if any(not name or len(name) > 255 for name in body.files):
+        raise APIError(422, "INVALID_DATASET", "Invalid upload file name.")
+    ident = registry_of(request.app.state).create(project_id, principal.user.id, body.files)
+    return ok({"id": ident, "status": "waiting"})
+
+
+@router.get("/package/progress/{progress_id}", response_model=ApiResponse[dict])
+async def read_collection_progress(
+    project_id: UUID,
+    progress_id: UUID,
+    request: Request,
+    principal: Principal = Depends(require_active_principal),
+    db: AsyncSession = Depends(get_db, scope="function"),
+):
+    await require_project_access(db, principal, project_id)
+    return ok(
+        registry_of(request.app.state).get(progress_id, project_id, principal.user.id).snapshot()
+    )
+
+
 @router.post(
     "/package",
     response_model=DatasetUploadResponse,
@@ -326,6 +362,7 @@ async def create_dataset_package(
     name: str = Form(),
     files: list[UploadFile] = File(),
     description: str | None = Form(default=None),
+    progress_id: UUID | None = Form(default=None),
     principal: Principal = Depends(require_active_csrf),
     db: AsyncSession = Depends(get_db, scope="function"),
     store: FileStore = Depends(get_file_store),
@@ -334,22 +371,35 @@ async def create_dataset_package(
         name = _clean_name(name)
     except ValueError as exc:
         raise APIError(422, "VALIDATION_ERROR", str(exc)) from exc
-    await lock_project_scope(db, project_id)
-    project, _ = await require_project_access(db, principal, project_id, contribute=True, lock=True)
-    ensure_writable_project(project)
-    _, dataset_id = await upload_target(db, project_id, name)
-    dataset, version, outcome = await upload_package(
-        db,
-        store,
-        project_id,
-        dataset_id,
-        principal,
-        files,
-        request.app.state.settings.dataset_package_max_upload_bytes,
-        getattr(request.state, "request_id", None),
-        create_name=name,
-        create_description=description,
-    )
+    await require_project_access(db, principal, project_id, contribute=True)
+    progress = None
+    if progress_id is not None:
+        progress = registry_of(request.app.state).get(progress_id, project_id, principal.user.id)
+        progress.claim([file.filename or "" for file in files])
+    try:
+        await lock_project_scope(db, project_id)
+        project, _ = await require_project_access(
+            db, principal, project_id, contribute=True, lock=True
+        )
+        ensure_writable_project(project)
+        _, dataset_id = await upload_target(db, project_id, name)
+        dataset, version, outcome = await upload_package(
+            db,
+            store,
+            project_id,
+            dataset_id,
+            principal,
+            files,
+            request.app.state.settings.dataset_package_max_upload_bytes,
+            getattr(request.state, "request_id", None),
+            create_name=name,
+            create_description=description,
+            progress=progress,
+        )
+    except BaseException as error:
+        if progress is not None and progress.status != "unknown":
+            progress.finish("cancelled" if isinstance(error, asyncio.CancelledError) else "failed")
+        raise
     return await _upload_response(db, dataset, version, outcome, "Dataset collection uploaded")
 
 
@@ -969,6 +1019,7 @@ async def add_package_version(
     dataset_id: UUID,
     request: Request,
     files: list[UploadFile] = File(),
+    progress_id: UUID | None = Form(default=None),
     principal: Principal = Depends(require_active_csrf),
     db: AsyncSession = Depends(get_db, scope="function"),
     store: FileStore = Depends(get_file_store),
@@ -976,16 +1027,26 @@ async def add_package_version(
     project, _ = await require_project_access(db, principal, project_id, contribute=True)
     ensure_writable_project(project)
     await _get_dataset(db, project_id, dataset_id)
-    version, resources, suggestion, combine_summary = await upload_package(
-        db,
-        store,
-        project_id,
-        dataset_id,
-        principal,
-        files,
-        request.app.state.settings.dataset_package_max_upload_bytes,
-        getattr(request.state, "request_id", None),
-    )
+    progress = None
+    if progress_id is not None:
+        progress = registry_of(request.app.state).get(progress_id, project_id, principal.user.id)
+        progress.claim([file.filename or "" for file in files])
+    try:
+        version, resources, suggestion, combine_summary = await upload_package(
+            db,
+            store,
+            project_id,
+            dataset_id,
+            principal,
+            files,
+            request.app.state.settings.dataset_package_max_upload_bytes,
+            getattr(request.state, "request_id", None),
+            progress=progress,
+        )
+    except BaseException as error:
+        if progress is not None and progress.status != "unknown":
+            progress.finish("cancelled" if isinstance(error, asyncio.CancelledError) else "failed")
+        raise
     return ok(
         {
             **_version_item(version).model_dump(mode="json"),
