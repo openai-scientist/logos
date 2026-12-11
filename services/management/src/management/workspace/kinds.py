@@ -45,6 +45,10 @@ class WorkspaceKind:
     readiness: Callable[..., Any] | None = None
     handoff_current: Callable[..., Any] | None = None
     prepare_completion: Callable[..., Any] | None = None
+    #: a completed Run hands on only through the kind's completion, after its independent review
+    #: (``final_review``: one round per Run, only open blockers stop it); False: the kind gates
+    #: its review in a phase of its own (the data Workspace's Verify) and publishes as before
+    review_gates_completion: bool = False
     #: what the kind starts once a phase is entered: ``entered(app_state, workspace_id,
     #: user_id, phase)``, run after the move is written (work that may begin early)
     entered: Callable[..., Any] | None = None
@@ -75,6 +79,7 @@ def registry() -> dict[str, WorkspaceKind]:
     from management.workspace.data.tools import data_toolkit
     from management.workspace.question.agent import phase_access as question_phases
     from management.workspace.question.agent import question_toolkit
+    from management.workspace.question.phase_hooks import entered as question_entered
     from management.workspace.question.store import handoff_current as question_handoff_current
 
     kinds = [
@@ -98,7 +103,9 @@ def registry() -> dict[str, WorkspaceKind]:
             phases=question_phases,
             plan=QUESTION_PLAN,
             handoff_current=question_handoff_current,
+            entered=question_entered,
             prepare_completion=_question_completion,
+            review_gates_completion=True,
         ),
         WorkspaceKind("design"),
         WorkspaceKind("execution"),

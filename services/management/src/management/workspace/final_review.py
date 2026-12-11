@@ -1,10 +1,20 @@
-"""Final independent review policy for DSW and HWS Runs."""
+"""The independent review every Run of a kind whose review gates its completion ends with
+(``WorkspaceKind.review_gates_completion``), before it hands on: code starts it in the background
+when the Workspace enters the phase it reviews (each kind's ``entered``), so it is ready, or
+nearly, when the agent reaches the end. One round per Run (``workspace_final_review_max_rounds``);
+a repair after it is recorded with its evidence instead of a new round. Only the open blockers of
+the purpose stop the completion; every other finding stays on the record as a limitation. Outside
+a Run (a researcher's own action) it runs once, without the round policy."""
 
 from __future__ import annotations
 
 import asyncio
+import logging
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
-from typing import Literal
+from typing import Any, Literal
+from uuid import UUID
 
 from logos_agent import Refused, Result, ToolSpec, tool
 from logos_data.review import split_review_work
@@ -18,10 +28,64 @@ from management.workspace.record import Actor, append_record, study_reads, study
 STARTED = "final_review.started"
 ENDED = "final_review.ended"
 REVIEW_TIMEOUT_SECONDS = 900
+#: how a review may end and let the Run complete: ``not_independent`` (no critic model, or the
+#: assistant's own) is carried to the handoff as a limitation
+REVIEWED = ("done", "not_independent")
+#: what an automatic start meets without fault: a review already running, or the Run's round spent
+_SKIPPED = frozenset({"REVIEW_RUNNING", "REVIEW_LIMIT"})
+
+logger = logging.getLogger("management.workspace.final_review")
 
 
-def managed(run: runs.Run | None) -> bool:
-    return bool(run and (run.data.get("plan") or {}).get("final_handoff"))
+@dataclass
+class Background:
+    """The reviews code started in this process, by Workspace: one at a time, awaited by the
+    agent's review tools instead of refused while it runs."""
+
+    tasks: dict[UUID, asyncio.Task] = field(default_factory=dict)
+
+    def running(self, workspace_id: UUID) -> bool:
+        return workspace_id in self.tasks
+
+    def start(self, workspace_id: UUID, perform: Callable[[], Awaitable[Any]]) -> bool:
+        """Start ``perform`` (a kind's review, its round policy included); False when one runs."""
+        if self.running(workspace_id):
+            return False
+
+        async def go() -> None:
+            try:
+                await perform()
+            except APIError as error:
+                if error.code not in _SKIPPED:
+                    logger.warning("final review did not run: %s", error.code)
+
+        task = asyncio.create_task(go())
+        self.tasks[workspace_id] = task
+
+        def done(t: asyncio.Task) -> None:
+            self.tasks.pop(workspace_id, None)
+            if not t.cancelled() and t.exception() is not None:
+                logger.warning("final review failed: %s", type(t.exception()).__name__)
+
+        task.add_done_callback(done)
+        return True
+
+    async def wait(self, workspace_id: UUID) -> None:
+        """Until the review running for ``workspace_id`` ends (its own timeout bounds it)."""
+        task = self.tasks.get(workspace_id)
+        if task is not None:
+            await asyncio.gather(task, return_exceptions=True)
+
+    async def settle(self) -> None:
+        while self.tasks:
+            await asyncio.gather(*list(self.tasks.values()), return_exceptions=True)
+
+
+def background_of(app_state) -> Background:
+    found = getattr(app_state, "workspace_final_reviews", None)
+    if found is None:
+        found = app_state.workspace_final_reviews = Background()
+    return found
 
 
 async def _events(db, workspace_id, run):
@@ -52,9 +116,20 @@ def _active_attempt(events):
     return last if datetime.now(UTC) - started < lease else None
 
 
+async def _governed(db, workspace_id) -> runs.Run | None:
+    """The open Run whose completion the review gates; None outside a Run, or for a kind that
+    gates its review in a phase of its own."""
+    from management.workspace import kinds
+
+    workspace = await db.get(Workspace, workspace_id)
+    if workspace is None or not kinds.kind_of(workspace.kind).review_gates_completion:
+        return None
+    return await runs.open_run(db, workspace_id)
+
+
 async def rounds_available(app_state, db, workspace_id):
-    run = await runs.open_run(db, workspace_id)
-    if not managed(run):
+    run = await _governed(db, workspace_id)
+    if run is None:
         return True
     events = await _events(db, workspace_id, run)
     return (
@@ -66,8 +141,8 @@ async def rounds_available(app_state, db, workspace_id):
 async def review(app_state, workspace_id, user_id, perform):
     async with study_writes(app_state, workspace_id) as db:
         await db.get(Workspace, workspace_id, with_for_update=True)
-        run = await runs.open_run(db, workspace_id)
-        if managed(run):
+        run = await _governed(db, workspace_id)
+        if run is not None:
             events = await _events(db, workspace_id, run)
             if _active_attempt(events):
                 raise APIError(409, "REVIEW_RUNNING", "The final review is already running")
@@ -85,7 +160,7 @@ async def review(app_state, workspace_id, user_id, perform):
                 actor_kind="user",
                 actor_user_id=user_id,
             )
-    if not managed(run):
+    if run is None:
         return await perform()
     state = "failed"
     try:
@@ -116,7 +191,7 @@ async def require_review(db, workspace, run):
     events = await _events(db, workspace.id, run)
     if _active_attempt(events):
         raise APIError(409, "REVIEW_RUNNING", "Wait for the final review to finish")
-    if not any(row.kind == ENDED and row.payload.get("state") == "done" for row in events):
+    if not any(row.kind == ENDED and row.payload.get("state") in REVIEWED for row in events):
         raise APIError(
             409, "REVIEW_REQUIRED", "Complete an independent final review before handing off"
         )
@@ -132,11 +207,6 @@ def require_clear(findings: list[dict]) -> None:
         )
     if work["open_blockers"]:
         raise APIError(409, "REVIEW_BLOCKED", "Resolve the confirmed blockers before finishing")
-
-
-async def require_legacy_run(db, workspace):
-    if managed(await runs.open_run(db, workspace.id)):
-        raise APIError(409, "USE_RUN_FINISH", "Complete this Run to publish its handoff")
 
 
 def toolkit(context) -> list[ToolSpec]:
@@ -156,13 +226,14 @@ def toolkit(context) -> list[ToolSpec]:
         title="Run the independent final review",
     )
     async def run_final_review() -> Result:
-        """Request the independent Critic after the final work is ready for review."""
+        """Run the independent review when none ran on this Run (code starts it by itself when
+        the Workspace enters its last phase; this waits for that one while it runs)."""
         async with study_reads(app_state, workspace_id) as db:
             workspace = await db.get(Workspace, workspace_id)
+        if await _running_review(workspace):
+            return Result({"state": "ended"}, words=["ended", "read_review_feedback"])
         try:
             if workspace.kind == "data":
-                if critic.critics_of(app_state).running(workspace_id):
-                    return Result({"state": "running"}, words=["running"])
                 found = await critic.critique(app_state, workspace_id, user_id)
             else:
                 found = await question_critic.critique(app_state, workspace, user_id)
@@ -170,13 +241,28 @@ def toolkit(context) -> list[ToolSpec]:
             raise Refused(str(error)) from error
         return Result({"state": found["state"]}, words=[found["state"]])
 
+    async def _running_review(workspace) -> bool:
+        """Wait for the review code started in the background; False when none runs."""
+        if workspace.kind == "data":
+            task = critic.critics_of(app_state).tasks.get(workspace_id)
+        else:
+            task = background_of(app_state).tasks.get(workspace_id)
+        if task is None:
+            return False
+        await asyncio.gather(task, return_exceptions=True)
+        return True
+
     @tool(
         reads_outcome=False, changes_data=False, decision=False, title="Read final Critic feedback"
     )
     async def read_review_feedback() -> Result:
-        """Read the independent critique before the handoff and investigate proposed blockers."""
+        """Read the independent review before the handoff and recheck what it proposes. Code
+        starts the review in the background when the Workspace enters its last phase: this waits
+        for it while it runs. None: no review ran yet; run it with run_final_review."""
         async with study_reads(app_state, workspace_id) as db:
             workspace = await db.get(Workspace, workspace_id)
+        await _running_review(workspace)
+        async with study_reads(app_state, workspace_id) as db:
             if workspace.kind == "data":
                 found = await critic.latest(db, workspace)
                 report = (
@@ -198,6 +284,10 @@ def toolkit(context) -> list[ToolSpec]:
                     else {
                         "review_id": found.id,
                         "version": 1,
+                        "state": phases.critique_state(record),
+                        "agreement": None
+                        if found.agreement is None
+                        else found.agreement.model_dump(mode="json"),
                         "findings": [
                             {
                                 **item.model_dump(),

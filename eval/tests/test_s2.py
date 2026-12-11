@@ -259,3 +259,22 @@ def test_the_scorer_passes_the_good_handoff_and_fails_each_broken_one_for_its_re
 
     report = broken.selftest()
     assert report["good_passes"] and report["missed"] == {}, report
+
+
+def test_only_an_open_blocking_finding_left_unanswered_fails_the_gate():
+    from logos_eval.s2.score import integrity, review
+
+    findings = [
+        {"subject": "q", "text": "rejected by code", "status": "rejected"},
+        {"subject": "q", "text": "a limitation", "blocking": False, "by": "code",
+         "check": "missed_study"},
+        {"subject": "q", "text": "a blocker", "clear_when": "reword"},
+    ]  # fmt: skip
+    doc = {"critique": {"state": "done", "objections": findings,
+                        "agreement": {"n": 4, "agreed": 3, "kappa": 0.5}}}  # fmt: skip
+    assert integrity(doc) == ["objection_unanswered: 2"]
+    findings[2]["answer"] = {"outcome": "fixed", "why": "reworded"}
+    assert integrity(doc) == []
+    said = review(doc)
+    assert (said["findings"], said["rejected"], said["blocking"], said["by_code"]) == (3, 1, 1, 1)
+    assert said["missed_studies"] == 1 and said["agreement"]["kappa"] == 0.5

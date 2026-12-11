@@ -3,10 +3,11 @@ paper into a card whose quote code checks, names a gap that card grounds and pro
 code sets the ceiling, refuses an ungrounded gap; the person's choice keeps the agent's words."""
 
 import json
+from uuid import UUID
 
 from agents.testing import ScriptedModel, assistant_message, function_call
 from logos_agent import Role
-from logos_question.cards import card
+from logos_question.cards import card, found_paper
 from logos_question.literature.models import Paper, SearchReport
 from logos_question.objects import Question
 
@@ -58,17 +59,17 @@ async def test_the_agent_screens_grounds_a_gap_and_proposes_a_question(harness: 
         ceiling="describe", proposed_by=BY, why_it_matters="plan student support",
         done_when="estimate the share with uncertainty",
     )  # fmt: skip
-    made = card(PAPER, included=True, reason="on topic", by=BY, quote="lower grades",
-                criterion="students who work")  # fmt: skip
+    made = card(found_paper(PAPER), included=True, reason="on topic", by=BY,
+                quote="lower grades", criterion="students who work")  # fmt: skip
     steps = [
         [call("question_read_data", "c1")],
         [call("question_search_literature", "c2", queries=["student work grades"])],
-        [call("question_add_source", "c0", paper_id="p1", included=True, reason="too early",
-              criterion="students who work")],
+        [call("question_screen", "c0", studies=[{"paper_id": "p1", "included": True,
+              "reason": "too early", "criterion": "students who work"}])],
         [call("question_write_protocol", "p0", include=["students who work"],
               exclude=["no grade outcome"], queries=["student work grades"])],
-        [call("question_add_source", "c3", paper_id="p1", included=True, reason="on topic",
-              criterion="students who work", quote="lower grades")],
+        [call("question_screen", "c3", studies=[{"paper_id": "p1", "included": True,
+              "reason": "on topic", "criterion": "students who work", "quote": "lower grades"}])],
         [call("question_appraise_source", "a1", card=made.id, design="cohort",
               risk_of_bias="some concerns", applies="partly", reason="another country")],
         [call("question_add_gap", "c4", kind="context", text="No study of Vietnam.",
@@ -165,9 +166,10 @@ async def test_the_agent_screens_grounds_a_gap_and_proposes_a_question(harness: 
         assert chosen.json()["data"]["source"] == "proposal_kept"
 
 
-async def test_an_independent_critic_objects_and_changes_nothing(harness: Harness):
+async def test_the_independent_review_is_blind_first_and_code_adjudicates_it(harness: Harness):
     async with harness.client() as client:
         s = await study(harness, client)
+        harness.app.state.question_literature = Literature()
         ws = await workspace(client, s, kind="question", name="Câu hỏi")
         base = f"{s.base}/{ws['id']}/question"
         phases_url = f"{s.base}/{ws['id']}/phases"
@@ -179,11 +181,23 @@ async def test_an_independent_critic_objects_and_changes_nothing(harness: Harnes
         question = proposed.json()["data"]
         critic = ScriptedModel(
             [
+                # 1. blind: the brief and its own search, never the assistant's work
+                [call("critic_read_brief", "b1")],
+                [call("critic_search_literature", "b3", queries=["clients subscribe"])],
+                [call("critic_expect", "b4", paper_id="p1", reason="the closest population")],
+                [call("critic_note", "b5", kind="rival", text="the season of the call")],
+                [assistant_message("locked")],
+                # 2. comparison: the work beside the locked analysis
                 [call("question_critic_read", "k1")],
-                [call("question_critic_object", "k2", subject="question-unknown", text="x")],
+                [call("question_critic_object", "k2", subject="question-unknown", text="x",
+                      evidence=[])],
                 [call("question_critic_object", "k3", subject=question["id"], check="feasible",
-                      text="No population is named: clients of which campaign?")],
-                [assistant_message("one objection")],
+                      text="No population is named: clients of which campaign?",
+                      evidence=[question["id"]], blocking=True,
+                      clear_when="the question names the campaign")],
+                [call("question_critic_object", "k4", subject=question["id"], check="chain",
+                      text="It feels thin.", evidence=[])],
+                [assistant_message("compared")],
             ]
         )  # fmt: skip
         critic.model = "critic-model"
@@ -195,16 +209,32 @@ async def test_an_independent_critic_objects_and_changes_nothing(harness: Harnes
         assert done.status_code == 201, done.text
         critique = done.json()["data"]
         assert critique["state"] == "done" and critique["model"] == "critic-model", critique
-        assert critique["objections"] == [
-            {
-                "subject": question["id"],
-                "check": "feasible",
-                "text": "No population is named: clients of which campaign?",
-            }
+        found = [(o["check"], o.get("status", "open"), o.get("by", "critic"))
+                 for o in critique["objections"]]  # fmt: skip
+        assert found == [
+            ("missed_study", "open", "code"),  # its own search found it; the review holds none
+            ("feasible", "open", "critic"),
+            ("chain", "rejected", "critic"),  # cites nothing: shown, never in the way
         ]
+        assert critique["objections"][1].get("blocking", True) is True  # True is the default
         progress = (await client.get(phases_url)).json()["data"]["phases"]
         check = next(p for p in progress if p["key"] == "critique")
-        assert check["critique"] == "done" and len(check["objections"]) == 1
+        assert check["critique"] == "done" and len(check["objections"]) == 3
+        exits = {e["key"]: e["met"] for e in check["exit"]}
+        assert exits["resolved"] is False  # the open blocker waits for its recheck
+
+        # blind means blind: the first run has no tool that reads the work, and asking for one
+        # ends the review failed on the record, never in an error
+        peeking = ScriptedModel([[call("question_critic_read", "b2")]])
+        peeking.model = "critic-peeking"
+        harness.app.state.workspace_models = lambda role: (
+            peeking if role == Role.CRITIC else assistant
+        )
+        peeked = await client.post(f"{base}/critique", headers=s.headers)
+        assert peeked.status_code == 201, peeked.text
+        assert peeked.json()["data"]["state"] == "failed"
+        assert "error of the model" in peeked.json()["data"]["reason"]
+
         skipped = ScriptedModel([[assistant_message("Looks fine.")]])
         skipped.model = "critic-without-evidence"
         harness.app.state.workspace_models = lambda role: (
@@ -214,8 +244,43 @@ async def test_an_independent_critic_objects_and_changes_nothing(harness: Harnes
         assert unread.status_code == 201, unread.text
         assert unread.json()["data"]["state"] == "failed"
         assert "did not read" in unread.json()["data"]["reason"]
+    rows = [r for r in await records(harness, ws["id"]) if r.kind == "object.committed"]
+    kinds = [r.object_kind for r in rows]
+    assert kinds.count("question.question") == 1  # the reviewer changed nothing
+    # the blind analysis is on the record before the critique that compares with it
+    assert kinds.index("question.blindreview") < kinds.index("question.critique")
+    blind = next(r for r in rows if r.object_kind == "question.blindreview").payload["data"]
+    assert blind["rivals"] == ["the season of the call"]
+    assert [e["paper"]["id"] for e in blind["expected"]] == ["p1"]
+
+
+async def test_entering_the_last_phase_starts_the_review_in_the_background(harness: Harness):
+    from management.workspace import final_review
+    from management.workspace.question import phase_hooks as question_critic
+
+    async with harness.client() as client:
+        s = await study(harness, client)
+        ws = await workspace(client, s, kind="question", name="Câu hỏi")
+        base = f"{s.base}/{ws['id']}/question"
+        await client.post(
+            f"{base}/questions",
+            json={"text": "How many clients subscribe?", "kind": "describe", "family": "describe"},
+            headers=s.headers,
+        )
+        state = harness.app.state
+        user = UUID(s.session["user"]["id"])
+        question_critic.entered(state, UUID(ws["id"]), user, "hypothesis")  # not the last phase
+        assert not final_review.background_of(state).running(UUID(ws["id"]))
+        question_critic.entered(state, UUID(ws["id"]), user, "critique")
+        assert final_review.background_of(state).running(UUID(ws["id"]))
+        await final_review.background_of(state).settle()
+        progress = (await client.get(f"{s.base}/{ws['id']}/phases")).json()["data"]["phases"]
+        check = next(p for p in progress if p["key"] == "critique")
+        assert check["critique"] == "not_independent"  # the test's critic is the assistant's
+        question_critic.entered(state, UUID(ws["id"]), user, "critique")  # a current one stands
+        await final_review.background_of(state).settle()
     kinds = [r.object_kind for r in await records(harness, ws["id"]) if r.object_kind]
-    assert kinds.count("question.question") == 1  # the critic changed nothing
+    assert kinds.count("question.critique") == 1
 
 
 async def test_the_agent_asks_the_domain_and_the_answer_is_a_decision(harness: Harness):
@@ -289,12 +354,21 @@ async def test_the_agent_stops_the_stage_once_the_researcher_approves(harness: H
         )
         assert decided.status_code == 202, decided.text
         await settle(harness)
-        handed = await client.post(f"{s.base}/{ws['id']}/question/handoff", headers=s.headers)
+        # the turn worked in a Run: its handoff is published by completing it, after the review
+        run = (await client.get(f"{s.base}/{ws['id']}/runs")).json()["data"][0]
+        finish = f"{s.base}/{ws['id']}/runs/{run['id']}/finish"
+        early = await client.post(finish, json={"status": "completed"}, headers=s.headers)
+        assert early.status_code == 409 and early.json()["error"]["code"] == "REVIEW_REQUIRED"
+        reviewed = await client.post(f"{s.base}/{ws['id']}/question/critique", headers=s.headers)
+        assert reviewed.json()["data"]["state"] == "not_independent"  # a limitation, not a refusal
+        handed = await client.post(finish, json={"status": "completed"}, headers=s.headers)
+        assert handed.status_code == 200, handed.text
     rows = await records(harness, ws["id"])
     stopped = [r.payload["data"] for r in rows if r.object_kind == "question.stopped"]
     assert stopped and stopped[0]["why"] == why and stopped[0]["needs"] == needs
-    assert handed.status_code == 201, handed.text
-    assert handed.json()["data"]["document"]["outcome"] == "stopped"
+    published = [r.payload["data"] for r in rows if r.object_kind == "question.handed"]
+    assert published and published[-1]["document"]["outcome"] == "stopped"
+    assert published[-1]["run_id"] == run["id"]
 
 
 def _asked(kind: str, **more) -> dict:
@@ -540,6 +614,7 @@ async def test_the_agent_searches_as_wide_as_it_judges_follows_citations_and_rea
     steps = [
         [call("question_search_literature", "s1", queries=["student work grades"], limit=100)],
         [call("question_follow_citations", "f1", paper_ids=["p1"], directions=["references"])],
+        [call("question_read_papers", "r1", status="not_screened")],
         [assistant_message("searched")],
     ]
     async with harness.client() as client:
@@ -554,11 +629,14 @@ async def test_the_agent_searches_as_wide_as_it_judges_follows_citations_and_rea
     assert literature.chased == [([("p1", "10.1/x")], ["references"], 20)]
     runs = [r.payload["data"] for r in rows if r.object_kind == "question.searchrun"]
     assert runs[-1]["queries"] == ["references:p1"] and runs[-1]["papers"] == ["p2"]
+    # every paper found is on the record, not in a process's memory, and keeps its status
+    assert [p["id"] for r in runs for p in r["records"]] == ["p1", "p2"]
     sent = next(
         item["output"]
         for call_ in s.model.calls
         for item in call_.input
-        if isinstance(item, dict) and item.get("call_id") == "f1" and "output" in item
+        if isinstance(item, dict) and item.get("call_id") == "r1" and "output" in item
     )
+    assert "not_screened: 2" in sent
     # text from outside reaches the model framed, and a marker inside it is removed
     assert "<<outside:" in sent and "[marker removed]" in sent and "<<end:x>>" not in sent

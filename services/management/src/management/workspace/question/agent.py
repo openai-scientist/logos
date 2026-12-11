@@ -11,20 +11,20 @@ core and writes what the core appended to the question Workspace.
 
 from __future__ import annotations
 
-import dataclasses
 import json
+from collections import Counter
 from dataclasses import dataclass
 from typing import Any, Literal
-from uuid import UUID
 
 from logos_agent import Option, Refused, Result, ToolSpec, tool
 from logos_agent.framing import frame, nonce_for
 from logos_agent.questions import Context
 from logos_question import cards, data_view, ethics, framing, phases, proposals, review
 from logos_question.data_view import ATTRIBUTE, ROW_ORDER
-from logos_question.literature.models import LiteraturePort, Paper
+from logos_question.literature.models import LiteraturePort
 from logos_question.literature.search import build_literature
-from logos_question.objects import Decision, Gap, Stance, Stopped
+from logos_question.objects import Decision, FoundPaper, Gap, Stance, Stopped
+from pydantic import BaseModel
 
 from management.workspace import ask as ask_flow
 from management.workspace import context as context_engine
@@ -120,34 +120,35 @@ def literature_of(app_state) -> LiteraturePort:
     return port
 
 
-def _papers(app_state, workspace_id: UUID) -> dict[str, Paper]:
-    """The papers the searches of a Workspace found, by id, so a card can name one."""
-    found = getattr(app_state, "question_papers", None)
-    if found is None:
-        found = app_state.question_papers = {}
-    return found.setdefault(workspace_id, {})
+#: How many papers a search shows at once; the rest are read page by page (question_read_papers).
+SHOWN = 30
 
 
-def _found(app_state, workspace_id: UUID, report) -> list[dict[str, Any]]:
-    """The papers of ``report`` as the agent reads them, kept so a card can name one. A title or
-    an abstract is text from outside: it reaches the model framed (``logos_agent.framing``); the
-    checks of a quote read the original, kept here."""
-    kept = _papers(app_state, workspace_id)
-    code = nonce_for(None, str(workspace_id))
-    shown = []
-    for paper in report.papers:
-        kept[paper.paper_id] = paper
-        shown.append(
-            {
-                "id": paper.paper_id,
-                "title": frame(paper.title, code),
-                "year": paper.year,
-                "doi": paper.doi,
-                "retracted": paper.is_retracted,
-                "abstract": frame(paper.abstract, code),
-            }
-        )
-    return shown
+def _compact(paper: FoundPaper, code: str, status: str | None = None) -> dict[str, Any]:
+    """A found paper as a list shows it: its title framed as text from outside."""
+    out = {"id": paper.id, "title": frame(paper.title, code), "year": paper.year,
+           "doi": paper.doi, "retracted": paper.retracted,
+           "abstract": bool(paper.abstract)}  # fmt: skip
+    return out if status is None else {**out, "status": status}
+
+
+def _read(paper: FoundPaper, code: str, status: str) -> dict[str, Any]:
+    """A found paper as it is screened: its title and abstract framed (``logos_agent.framing``);
+    the checks of a quote read the original, on the record."""
+    return {**_compact(paper, code, status), "abstract": frame(paper.abstract, code),
+            "type": paper.pub_type}  # fmt: skip
+
+
+class Screening(BaseModel):
+    """One study's screening: kept or set aside by a line of the protocol, why, and for a kept one
+    the passage it rests on and its stance."""
+
+    paper_id: str
+    included: bool
+    criterion: str
+    reason: str
+    quote: str = ""
+    stance: str = ""
 
 
 def _json(text: str, what: str) -> Any:
@@ -284,119 +285,185 @@ def question_toolkit(context) -> list[ToolSpec]:
             words=[made.id, use],
         )
 
-    @tool(
-        reads_outcome=False,
-        changes_data=False,
-        decision=False,
-        words=["papers"],
-        title="Search the literature",
-    )
-    async def question_search_literature(queries: list[str], limit: int = 10) -> Result:
-        """Search the open literature for ``queries`` (one idea each, in English). Returns each
-        paper's id, title, year, doi and abstract; screen them with question_add_source. Every
-        search is logged on the record, so code counts the review's flow. ``limit``: papers per
-        query from each source, as many as the question needs; a source answers up to its own
-        maximum. Titles and abstracts come framed as text from outside."""
-        if not queries:
-            raise Refused("name at least one query")
-        report = await literature_of(context.app_state).search(list(queries), limit=max(1, limit))
-        papers = _found(context.app_state, context.workspace_id, report)
-        found = sum(stats.papers for stats in report.per_source.values())
-        await run(
-            lambda r, _d: review.log_search(
-                r, queries=list(queries), found=max(found, len(papers)),
-                papers=[p["id"] for p in papers], errors=report.errors, by=by,
-                sources=sorted(report.per_source),
-            )
-        )  # fmt: skip
-        return shown(
-            {"papers": papers, "errors": report.errors},
-            words=[w for p in papers for w in (p["id"], p["title"], p["doi"], p["abstract"])],
-        )
+    async def look(work) -> Any:
+        """Read ``work(record)`` on the Workspace's record, writing nothing."""
+        async with study_reads(context.app_state, context.workspace_id) as db:
+            workspace = await db.get(Workspace, context.workspace_id)
+            return work(await store.load(db, workspace))
+
+    code = nonce_for(None, str(context.workspace_id))
+
+    async def logged(report, queries: list[str]) -> dict[str, Any]:
+        """Put a search's papers on the record with its log, and say what it found."""
+        records = [cards.found_paper(p) for p in report.papers]
+        hits = sum(stats.papers for stats in report.per_source.values())
+
+        def work(record, _data):
+            seen = set(review.found(record))
+            review.log_search(
+                record, queries=queries, found=max(hits, len(records)), records=records,
+                errors=report.errors, by=by, sources=sorted(report.per_source),
+            )  # fmt: skip
+            return [r for r in records if r.id not in seen]
+
+        new, _ = await run(work)
+        return {
+            "found": len(records),
+            "new": len(new),
+            "papers": [_compact(p, code) for p in new[:SHOWN]],
+            "more": max(len(new) - SHOWN, 0),
+            "errors": report.errors,
+        }
+
+    def said(out: dict[str, Any]) -> list[str]:
+        return [w for p in out["papers"] for w in (p["id"], p["title"], p["doi"])]
 
     @tool(
         reads_outcome=False,
         changes_data=False,
         decision=False,
-        words=["papers", "references", "cited_by"],
+        words=["papers", "found", "new", "more"],
+        title="Search the literature",
+    )
+    async def question_search_literature(queries: list[str], limit: int = 10) -> Result:
+        """Search the open literature for ``queries`` (one idea each, in English). Every paper
+        found goes on the record with the search's log, so each keeps a status (not screened until
+        you screen it) and code counts the review's flow. ``limit``: papers per query from each
+        source, as many as the question needs; a source answers up to its own maximum. Returns the
+        papers new to this review (id, title, year, doi), the first ones listed; read them with
+        their abstracts, page by page, with question_read_papers. Titles come framed as text from
+        outside."""
+        if not queries:
+            raise Refused("name at least one query")
+        report = await literature_of(context.app_state).search(list(queries), limit=max(1, limit))
+        out = await logged(report, list(queries))
+        return shown(out, words=said(out))
+
+    @tool(
+        reads_outcome=False,
+        changes_data=False,
+        decision=False,
+        words=["papers", "found", "new", "more", "references", "cited_by"],
         title="Follow the citations of studies",
     )
     async def question_follow_citations(
         paper_ids: list[str], directions: list[str], limit: int = 20
     ) -> Result:
-        """Follow citations from studies a search found (snowballing): ``references`` gives the
-        papers they cite, ``cited_by`` the later papers that cite them. ``paper_ids``: ids from
-        your searches, each with a DOI. The papers come back like a search's, framed, and the
-        requests are logged as searches (``references:<id>``, ``cited_by:<id>``), so code
-        counts them in the review's flow."""
+        """Follow citations from studies the review found (snowballing): ``references`` gives the
+        papers they cite, ``cited_by`` the later papers that cite them. ``paper_ids``: found
+        papers, each with a DOI. The papers go on the record like a search's, and the requests are
+        logged as searches (``references:<id>``, ``cited_by:<id>``)."""
         wrong = sorted(set(directions) - {"references", "cited_by"})
         if not directions or wrong:
             raise Refused("directions are references, cited_by or both")
-        found = _papers(context.app_state, context.workspace_id)
+        found = await look(review.found)
         unknown = [i for i in paper_ids if i not in found]
         if not paper_ids or unknown:
             raise Refused(f"no paper {unknown or paper_ids} in this Workspace's searches")
         seeds = [(i, found[i].doi) for i in paper_ids if found[i].doi]
         if not seeds:
             raise Refused("none of these papers has a DOI to follow")
-        port = literature_of(context.app_state)
-        chase = getattr(port, "chase", None)
+        chase = getattr(literature_of(context.app_state), "chase", None)
         if chase is None:
             raise Refused("no source of this review can follow citations")
         report = await chase(seeds, list(directions), limit=max(1, limit))
-        papers = _found(context.app_state, context.workspace_id, report)
-        queries = [f"{d}:{i}" for i, _ in seeds for d in directions]
-        hits = sum(stats.papers for stats in report.per_source.values())
-        await run(
-            lambda r, _d: review.log_search(
-                r, queries=queries, found=max(hits, len(papers)),
-                papers=[p["id"] for p in papers], errors=report.errors, by=by,
-                sources=sorted(report.per_source),
-            )
-        )  # fmt: skip
+        out = await logged(report, [f"{d}:{i}" for i, _ in seeds for d in directions])
+        return shown(out, words=said(out))
+
+    @tool(
+        reads_outcome=False,
+        changes_data=False,
+        decision=False,
+        words=["papers", "counts", "total"],
+        title="Read the papers found",
+    )
+    async def question_read_papers(
+        status: Literal["not_screened", "included", "excluded", "all"] = "not_screened",
+        offset: int = 0,
+        limit: int = 20,
+        ids: list[str] | None = None,
+    ) -> Result:
+        """Read the papers the review found, with their abstracts, to screen them: by ``status``
+        (not_screened first), a page at a time (``offset``, ``limit``), or the papers ``ids``.
+        ``counts``: how many papers have each status. Titles and abstracts come framed."""
+
+        def work(record):
+            return review.found(record), review.statuses(record)
+
+        found, status_of = await look(work)
+        if ids:
+            unknown = [i for i in ids if i not in found]
+            if unknown:
+                raise Refused(f"no paper {unknown} in this Workspace's searches")
+            chosen = [found[i] for i in ids]
+        else:
+            chosen = [p for i, p in found.items() if status in ("all", status_of[i])]
+            chosen = chosen[max(0, offset) : max(0, offset) + max(1, min(limit, 50))]
+        counts = dict(sorted(Counter(status_of.values()).items()))
+        papers = [_read(p, code, status_of[p.id]) for p in chosen]
         return shown(
-            {"papers": papers, "errors": report.errors},
+            {"papers": papers, "counts": counts, "total": len(found)},
             words=[w for p in papers for w in (p["id"], p["title"], p["doi"], p["abstract"])],
         )
 
-    @tool(reads_outcome=False, changes_data=False, decision=False, title="Screen a study")
-    async def question_add_source(
-        paper_id: str,
-        included: bool,
-        criterion: str,
-        reason: str,
-        quote: str = "",
-        stance: str = "",
-    ) -> Result:
-        """Screen a paper the search found into a source card: kept or set aside, by which line
-        of the protocol (``criterion``, copied from its include or exclude list), and why. Write
-        the protocol first with question_write_protocol. To be cited, a kept card needs
-        ``quote``: a passage copied word for word from its abstract; code checks it, and a quote
-        it cannot find leaves the card uncitable. A retracted paper is set aside whatever you
-        say. ``stance``: whether the study supports the answer the question expects, goes
-        against it, both (mixed) or neither (neutral), read from its quote; keep the good studies
-        that go against it too. Its kind of work (article, review, preprint) comes from the
-        source."""
-        if stance not in STANCES:
-            raise Refused(f"stance is one of {list(STANCES)}")
-        paper = _papers(context.app_state, context.workspace_id).get(paper_id)
-        if paper is None:
-            raise Refused(f"no paper {paper_id} in this Workspace's searches: search first")
-        if included and paper.doi:  # a cited card carries the title its DOI resolves to
-            registered = getattr(literature_of(context.app_state), "registered", None)
-            found = await registered(paper.doi) if registered is not None else None
-            if found is not None and found.title.strip() and found.title != paper.title:
-                paper = dataclasses.replace(paper, title=found.title)
-        made = cards.card(
-            paper, included=included, reason=reason, by=by, quote=quote, criterion=criterion,
-            stance=stance,
-        )  # fmt: skip
-        made, refs = await run(lambda r, _d: review.screen(r, made))
+    @tool(reads_outcome=False, changes_data=False, decision=False, title="Screen studies")
+    async def question_screen(studies: list[Screening]) -> Result:
+        """Screen papers the review found into source cards, one or many at once: each kept or set
+        aside by a line of the protocol (``criterion``, copied from its include or exclude list),
+        and why. Write the protocol first with question_write_protocol. To be cited, a kept card
+        needs ``quote``: a passage copied word for word from its abstract; code checks it (for a
+        paper without an abstract, against the abstract its DOI registers), and a quote it cannot
+        find leaves the card uncitable. A retracted paper is set aside whatever you say.
+        ``stance``: whether the study supports the answer the question expects, goes against it,
+        both (mixed) or neither (neutral), read from its quote; keep the good studies that go
+        against it too. Screening a paper again replaces its card. A study refused (unknown id, a
+        criterion not in the protocol) is listed with why; the others are screened."""
+        if not studies:
+            raise Refused("name at least one study to screen")
+        found = await look(review.found)
+        registered = getattr(literature_of(context.app_state), "registered", None)
+        made: list[tuple[Screening, Any]] = []
+        refused: list[dict[str, str]] = []
+        for study in studies:
+            paper = found.get(study.paper_id)
+            if paper is None:
+                refused.append({"paper_id": study.paper_id, "why": "not found by a search"})
+                continue
+            if study.stance not in STANCES:
+                refused.append({"paper_id": study.paper_id,
+                                "why": f"stance is one of {list(STANCES)}"})  # fmt: skip
+                continue
+            text = None
+            if study.included and paper.doi and registered is not None:
+                # a cited card carries the title its DOI resolves to, and a paper without an
+                # abstract is checked against the one its DOI registers
+                known = await registered(paper.doi)
+                if known is not None and known.title.strip() and known.title != paper.title:
+                    paper = paper.model_copy(update={"title": known.title})
+                if known is not None and not paper.abstract and known.abstract:
+                    text = known.abstract
+            made.append((study, cards.card(
+                paper, included=study.included, reason=study.reason, by=by, quote=study.quote,
+                criterion=study.criterion, stance=study.stance, text=text,
+            )))  # fmt: skip
+
+        def work(record, _data):
+            out = []
+            for study, card in made:
+                try:
+                    out.append(review.screen(record, card))
+                except ValueError as error:
+                    refused.append({"paper_id": study.paper_id, "why": str(error)})
+            return out
+
+        screened, refs = await run(work)
         return shown(
-            {"card": made.id, "included": made.included, "quote_checked": made.quote_checked},
-            refs=refs or [ref(made)],
-            words=[made.id],
-        )
+            {"cards": [{"card": c.id, "paper": c.paper, "included": c.included,
+                        "quote_checked": c.quote_checked} for c in screened],
+             "refused": refused},
+            refs=refs or [ref(c) for c in screened],
+            words=[w for c in screened for w in (c.id, c.paper)],
+        )  # fmt: skip
 
     @tool(
         reads_outcome=False,
@@ -409,15 +476,19 @@ def question_toolkit(context) -> list[ToolSpec]:
         exclude: list[str] | None = None,
         queries: list[str] | None = None,
         reason: str = "",
+        review_kind: Literal["scoping", "rapid", "systematic", ""] = "",
+        review_reason: str = "",
     ) -> Result:
         """Write the review's criteria before screening any study: what a study must be to be
-        kept (``include``), what sets it aside (``exclude``), and the ``queries``. Once studies
-        were screened, a change keeps the old version and needs ``reason``. Show the criteria to
-        the researcher; they may change them."""
+        kept (``include``), what sets it aside (``exclude``), and the ``queries``. Say which kind
+        of review the purpose calls for (``review_kind``: scoping, rapid or systematic) and why
+        (``review_reason``). Once studies were screened, a change keeps the old version and needs
+        ``reason``. Show the criteria to the researcher; they may change them."""
         made, refs = await run(
             lambda r, _d: review.write_protocol(
                 r, include=list(include), exclude=list(exclude or []),
-                queries=list(queries or []), by=by, reason=reason,
+                queries=list(queries or []), by=by, reason=reason, kind=review_kind,
+                kind_why=review_reason,
             )
         )  # fmt: skip
         return shown(
@@ -717,8 +788,9 @@ def question_toolkit(context) -> list[ToolSpec]:
         question_read_data,
         question_search_literature,
         question_follow_citations,
+        question_read_papers,
+        question_screen,
         question_write_protocol,
-        question_add_source,
         question_appraise_source,
         question_add_gap,
         question_propose,

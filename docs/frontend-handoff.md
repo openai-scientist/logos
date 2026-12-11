@@ -155,12 +155,46 @@ The Evidence Registry (`GET /workspaces/{w}/data/evidence?type=&verification=&st
 
 ## Finish DSW and HWS with a handoff
 
-Start a DSW or HWS Run with `final_handoff: true` to use the final review workflow. A Question Run opened from an accepted DSW link inherits that setting. Existing Runs retain their existing finish and publication entry points.
+**HWS.** Every HWS Run ends with the independent review; there is no flag. The review starts by
+itself in the background when the Workspace enters its last phase (Critique), and the assistant
+waits for it before the handoff. `POST /question/critique` runs it on demand (one round per Run,
+`WORKSPACE_FINAL_REVIEW_MAX_ROUNDS`, default `1`; outside a Run it has no round limit). The handoff
+is published one way only: `POST /workspaces/{w}/runs/{run_id}/finish` with
+`status: "completed"`. `POST /question/handoff` is gone; `GET /question/handoff` still previews the
+document. A review that is `not_independent` (no critic model, or the assistant's own) lets the
+Run complete, carried as a limitation.
 
-- Run the independent Critic through the Workspace's review endpoint or the assistant at the final review step. `WORKSPACE_FINAL_REVIEW_MAX_ROUNDS` defaults to `1` successful independent review per final-handoff Run. A failed or unavailable review can be retried and does not satisfy completion.
+The review is blind first: the critic reads the brief, the documents and its own literature
+searches, and its analysis is committed as a `question.blindreview` object before it reads the
+assistant's work. Show, from `/question/progress` (the Critique phase's `objections`) or the
+critique object:
+
+- each finding's `check` (`support`, `chain`, `refutable`, `confounder`, `claim`, `measure`,
+  `feasible`, `other`, and two code counts: `missed_study`, `screening`), `severity`, `blocking`
+  (absent means true), `clear_when`, `evidence` (the ids it rests on), `by` (absent: the critic;
+  `code`: a fact code counted) and `code` (what code's own check found);
+- `status: "rejected"` with `rejected_why` for a finding code rejected (it cites nothing on the
+  record): show it struck through, never as work;
+- the critique's `agreement` (`n`, `agreed`, `kappa`, `disagreed`): the critic's blind screening
+  of a sample of the review's papers against the review's decisions.
+
+Only open, blocking, unanswered findings stop the completion (`REVIEW_RECHECK_REQUIRED`,
+`REVIEW_BLOCKED`); every other finding is carried as a limitation.
+
+**DSW.** The critic runs by itself from Explore and Verify gates on it, as before. A DSW Run may
+complete with `handoff: true` and `revision`; the publication route still works inside a Run.
+
 - Read `pending_rechecks` and `open_blockers` from the Workspace `/data/progress` or `/question/progress`. Show proposed blockers awaiting evidence separately from confirmed blockers requiring a fix. The assistant can read the report and record an evidence-backed recheck. Findings dismissed with evidence need no change. Nonblocking findings stay in the report.
-- Submit `POST /workspaces/{w}/runs/{run_id}/finish` with `status: "completed"`, `handoff: true`, and `revision` for DSW. Use `restatement` for a guided-mode summary or to record what changed after the independent review. The server returns `REVIEW_REQUIRED`, `REVIEW_RECHECK_REQUIRED`, `REVIEW_BLOCKED` or `REPAIRS_REQUIRED` when the corresponding condition remains open.
+- Use `restatement` for a guided-mode summary or to record what changed after the independent review. The server returns `REVIEW_REQUIRED`, `REVIEW_RECHECK_REQUIRED`, `REVIEW_BLOCKED` or `REPAIRS_REQUIRED` when the corresponding condition remains open.
 - Use `outputs.products[]` for the versioned handoff reference and hash in both workspaces. DSW additionally returns `outputs.published_datasets`. Retry the same completion request to read the saved result. Use the existing Link action to send the finished product for approval.
+
+### HWS literature
+
+Every paper a search finds is kept on the record (`question.searchrun` `records`) and has a
+status: `included`, `excluded` or `not_screened`. The Literature phase's `prisma` adds
+`not_screened`. The agent reads papers page by page (`question_read_papers`) and screens them in
+batches (`question_screen`, which replaces `question_add_source`); a card names the paper it was
+made from (`paper`).
 
 ## Explore Workspace (new routes)
 

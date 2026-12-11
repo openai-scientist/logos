@@ -9,13 +9,19 @@ phases: [literature, synthesis]
 
 ## Search and screen
 
-Scope first, then a rapid or systematic review. Search several sources and follow citations.
-Write the screening criteria before you screen and keep every study you set aside with its
-reason. A study enters the review only as a card made from a record the search returned: never
-cite a study from memory. Quote the passage a claim rests on, word for word; code checks it and
-an unchecked card is never cited. A retracted study is set aside. Search with
-`question_search_literature`, screen each record with `question_add_source` and name a gap with
-`question_add_gap`, on the cards it rests on.
+Choose the kind of review by what the answer is for: a scoping look to frame an exploration, a
+rapid review for a decision that cannot wait, a systematic review when the claim must hold up to
+scrutiny. Say which and why; the method follows the purpose, not a form. Search several sources,
+in as many queries as the question needs, and follow citations from the key studies
+(`question_follow_citations`). Write the screening criteria before you screen
+(`question_write_protocol`). Every paper a search finds is on the record and keeps a status:
+read the unscreened ones page by page with `question_read_papers` and screen them in batches
+with `question_screen`, each kept or set aside by a line of the criteria and why. How many you
+screen is your judgement: what you leave unscreened is shown and carried as a limitation. A study
+enters the review only as a card made from a record a search returned: never cite a study from
+memory. Quote the passage a claim rests on, word for word; code checks it and an unchecked card is
+never cited. A retracted study is set aside. Keep the good studies that go against the expected
+answer too. Name a gap with `question_add_gap`, on the cards it rests on.
 
 ## Gaps
 

@@ -138,8 +138,8 @@ def test_the_agent_reads_its_phase_its_minimum_and_works_on_it_only():
 
 def test_each_phase_owns_the_tools_of_its_work_and_marks_a_minimum():
     owned = {name for p in phases.PLAN.phases for name in p.tools}
-    assert "question_add_source" in phases.PLAN.tools_refused("context")
-    assert "question_add_source" not in phases.PLAN.tools_refused("literature")
+    assert "question_screen" in phases.PLAN.tools_refused("context")
+    assert "question_screen" not in phases.PLAN.tools_refused("literature")
     # reading and searching stay open in every phase
     assert "question_search_literature" not in phases.PLAN.tools_refused("context")
     assert owned == set(phases.PLAN.tools_refused("critique"))
@@ -199,6 +199,22 @@ def test_a_critique_is_stale_once_a_question_changes():
     record.append(_question("explore", {}, "explore"))
     assert phases.critique_state(record) == "stale"
     assert _exit(record, "critique")["critique"] is False
+
+
+def test_choosing_the_main_question_after_the_review_leaves_it_current():
+    from logos_question import proposals
+
+    record = MemoryRecord()
+    asked = record.append(_question("describe", {}, "describe"))
+    basis = phases.review_basis(record, include_stop=True)
+    record.append(Critique(state="done", model="critic", on=phases.subjects(record),
+                           basis_sha256=basis))  # fmt: skip
+    proposals.revise_question(record, None, asked.id, main=True, chosen_by="person:dat",
+                              source="proposal_kept")  # fmt: skip
+    assert phases.critique_state(record) == "done"  # a choice is not what the reviewer read
+    proposals.revise_question(record, None, phases.latest(list(record.items(Question)))[0].id,
+                              text="What share of students work long hours?")  # fmt: skip
+    assert phases.critique_state(record) == "stale"  # a change of meaning is
 
 
 def test_a_describe_study_needs_no_theory_and_skips_the_hypothesis_phase():

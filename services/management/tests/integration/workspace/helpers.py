@@ -342,3 +342,23 @@ async def at_phase(harness: Harness, workspace_id: str, key: str) -> None:
 def phases_url(base: str) -> str:
     """The platform's phases of the Workspace whose kind's routes are at ``base``."""
     return base.rsplit("/", 1)[0] + "/phases"
+
+
+async def hand_on(harness, client: AsyncClient, s, workspace_id: str, run_id=None) -> dict:
+    """Publish a question Workspace's handoff the one way there is: in a Run (one opens when none
+    is given), after the independent review, by completing the Run. Returns the published
+    ``question.handed`` object (``document``, ``document_sha256``, ``run_id``)."""
+    runs_url = f"{s.base}/{workspace_id}/runs"
+    if run_id is None:
+        made = await client.post(runs_url, json={"title": "Hand on"}, headers=s.headers)
+        assert made.status_code == 201, made.text
+        run_id = made.json()["data"]["id"]
+    reviewed = await client.post(f"{s.base}/{workspace_id}/question/critique", headers=s.headers)
+    assert reviewed.status_code == 201, reviewed.text
+    done = await client.post(
+        f"{runs_url}/{run_id}/finish", json={"status": "completed"}, headers=s.headers
+    )
+    assert done.status_code == 200, done.text
+    handed = [r for r in await records(harness, workspace_id)
+              if r.object_kind == "question.handed" and r.kind == "object.committed"]  # fmt: skip
+    return handed[-1].payload["data"]

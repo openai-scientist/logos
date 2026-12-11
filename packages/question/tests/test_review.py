@@ -5,7 +5,7 @@ import pytest
 
 from logos_data.record import MemoryRecord
 from logos_question import review
-from logos_question.objects import SourceCard
+from logos_question.objects import FoundPaper, SourceCard
 
 AGENT, PERSON = "agent:question", "person:dat"
 
@@ -38,17 +38,37 @@ def test_the_prisma_flow_is_counted_from_the_record():
     record = MemoryRecord()
     review.write_protocol(record, include=["students"], exclude=["no grades"], by=PERSON)
     review.log_search(
-        record, queries=["a"], found=7, papers=["p1", "p2", "p3"], errors=[], by=AGENT
+        record, queries=["a"], found=7, records=_found("p1", "p2", "p3"), errors=[], by=AGENT
     )
-    review.log_search(record, queries=["b"], found=4, papers=["p3", "p4"], errors=["crossref"],
-                      by=AGENT)  # fmt: skip
-    review.screen(record, _card(criterion="students"))
-    review.screen(record, _card(False, "no grades", title="Other"))
+    review.log_search(record, queries=["b"], found=4, records=_found("p3", "p4"),
+                      errors=["crossref"], by=AGENT)  # fmt: skip
+    review.screen(record, _card(criterion="students", paper="p1"))
+    review.screen(record, _card(False, "no grades", title="Other", paper="p2"))
     flow = review.prisma(record)
     assert flow["identified"] == 11 and flow["duplicates"] == 7
-    assert flow["screened"] == 2 and flow["included"] == 1 and flow["citable"] == 1
+    assert flow["screened"] == 2 and flow["not_screened"] == 2
+    assert flow["included"] == 1 and flow["citable"] == 1
     assert flow["excluded_by_reason"] == {"no grades": 1} and flow["excluded_by"] == {"agent": 1}
     assert flow["failed_sources"] == ["crossref"]
+
+
+def _found(*ids):
+    return [FoundPaper(id=i, title=f"Study {i}", abstract="Working students") for i in ids]
+
+
+def test_every_paper_found_keeps_a_status_on_the_record():
+    record = MemoryRecord()
+    review.write_protocol(record, include=["students"], exclude=["no grades"], by=PERSON)
+    review.log_search(record, queries=["a"], found=3, records=_found("p1", "p2", "p3"),
+                      errors=[], by=AGENT)  # fmt: skip
+    review.screen(record, _card(criterion="students", paper="p1"))
+    review.screen(record, _card(False, "no grades", title="Other", paper="p2"))
+    assert review.found(record)["p3"].title == "Study p3"
+    assert review.statuses(record) == {
+        "p1": review.INCLUDED, "p2": review.EXCLUDED, "p3": review.NOT_SCREENED,
+    }  # fmt: skip
+    review.screen(record, _card(False, "no grades", paper="p1"))  # screened again: set aside
+    assert review.statuses(record)["p1"] == review.EXCLUDED
 
 
 def test_an_agents_appraisal_waits_for_a_person():

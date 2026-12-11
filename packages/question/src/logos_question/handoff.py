@@ -226,7 +226,9 @@ def _evidence(record: StudyRecord) -> Evidence:
     return Evidence(
         protocol=None
         if rules is None
-        else rules.model_dump(include={"include", "exclude", "queries", "version", "reason"}),
+        else rules.model_dump(
+            include={"include", "exclude", "queries", "version", "reason", "review", "review_why"}
+        ),
         prisma=review.prisma(record),
         cards=[HandedCard(**_fields(HandedCard, c)) for c in cards],
         appraisals=[
@@ -246,6 +248,15 @@ def _evidence(record: StudyRecord) -> Evidence:
     )
 
 
+def _unscreened(record: StudyRecord) -> list[str]:
+    """What the review left unscreened, said as a limitation: how many to screen is the agent's
+    judgement, what it left is shown."""
+    left = review.prisma(record)["not_screened"]
+    if not left:
+        return []
+    return [f"literature: {left} papers the searches found were not screened"]
+
+
 def _critique(record: StudyRecord) -> dict[str, Any] | None:
     found = critique_of(record)
     if found is None:
@@ -255,6 +266,8 @@ def _critique(record: StudyRecord) -> dict[str, Any] | None:
         "state": critique_state(record),
         "model": found.model,
         **({"basis_sha256": found.basis_sha256} if found.basis_sha256 else {}),
+        **({"blind": found.blind} if found.blind else {}),
+        **({"agreement": found.agreement.model_dump(mode="json")} if found.agreement else {}),
         "objections": [
             {**o.model_dump(), "severity": o.severity, "blocking": o.blocking,
              "answer": None if n not in answers
@@ -418,7 +431,11 @@ def handoff(
         if (given := intake_of(record)) is None
         else given.model_dump(include={"problem", "documents", "papers", "scope", "by"}),
         limitations=list(
-            dict.fromkeys(PLAN.carried(record) + (issues_for(chosen, mine, data) if chosen else []))
+            dict.fromkeys(
+                PLAN.carried(record)
+                + (issues_for(chosen, mine, data) if chosen else [])
+                + _unscreened(record)
+            )
         ),
         data_constraints=list(data.constraints) if data is not None else [],
     ).model_dump(mode="json")

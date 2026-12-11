@@ -1,10 +1,10 @@
 """The cards of the review: a study kept or set aside, with the passage it rests on.
 
-A card is made from a ``Paper`` the search found, never from a title an agent recalls, so a study
-that does not exist has no card. The quote is checked by code against the text the source gave
-(the abstract, or a full text the researcher added), word for word after Unicode NFC, case
-folding and collapsing whitespace; an unchecked quote stays on the card but the card is never
-cited. A retracted study is set aside whatever the screening said.
+A card is made from a paper a search found and the record keeps (``FoundPaper``), never from a
+title an agent recalls, so a study that does not exist has no card. The quote is checked by code
+against the text the source gave (the abstract, or a full text the researcher added), word for
+word after Unicode NFC, case folding and collapsing whitespace; an unchecked quote stays on the
+card but the card is never cited. A retracted study is set aside whatever the screening said.
 """
 
 from __future__ import annotations
@@ -12,13 +12,22 @@ from __future__ import annotations
 from logos_data.reads import quoted
 from logos_data.record import StudyRecord
 from logos_question.literature.models import Paper
-from logos_question.objects import Gap, SourceCard
+from logos_question.objects import FoundPaper, Gap, SourceCard
 
 RETRACTED = "the source says the study is retracted"
 
 
+def found_paper(paper: Paper) -> FoundPaper:
+    """What the record keeps of a paper a source returned."""
+    return FoundPaper(
+        id=paper.paper_id, title=paper.title, doi=paper.doi, year=paper.year,
+        abstract=paper.abstract, pub_type=paper.pub_type, retracted=paper.is_retracted,
+        providers=list(paper.providers),
+    )  # fmt: skip
+
+
 def card(
-    paper: Paper,
+    paper: FoundPaper,
     *,
     included: bool,
     reason: str,
@@ -30,7 +39,7 @@ def card(
 ) -> SourceCard:
     """The card of ``paper``: ``text`` is the full text the researcher added, else the abstract.
     Its kind of work is the one its source gives (``pub_type``), never guessed."""
-    if paper.is_retracted:
+    if paper.retracted:
         included, reason = False, RETRACTED
     return SourceCard(
         title=paper.title,
@@ -43,6 +52,7 @@ def card(
         doc_type=paper.pub_type,
         stance=stance,  # type: ignore[arg-type]
         proposed_by=by,
+        paper=paper.id,
     )
 
 

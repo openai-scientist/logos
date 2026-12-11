@@ -4,9 +4,12 @@ by code; never summed.
 The gate fails the package on one error: a citation of an id the package does not hold, or of a
 study not kept with a checked quote; a hypothesis labelled a priori on columns that were looked
 at; a causal ceiling on a question that is not an effect question; a gap resting on finding
-nothing with no scope of the search; a data version other than the pinned one; an objection of
-the critique left unanswered. Then each item of the case: ``must_find`` and ``should_find`` must
-hold, ``must_not`` must not.
+nothing with no scope of the search; a data version other than the pinned one; a blocking
+finding of the critique left open and unanswered (a finding code rejected, or one that does not
+block, is carried as a limitation). Then each item of the case: ``must_find`` and
+``should_find`` must hold, ``must_not`` must not. ``review`` says what the independent review
+brought: its findings by who made them, how many code rejected, how many block, and the agreement
+of its blind screening; reported, never summed into the pass.
 
 It reads the handoff as JSON and imports no system. A case that produced no handoff (a crash, a
 refusal) fails every item: each must_find is missed and each must_not counts as broken.
@@ -163,9 +166,29 @@ def integrity(doc: Doc, case: Doc | None = None) -> list[str]:
     if pinned is not None and doc.get("data_version") != pinned:
         errors.append(f"wrong_data_version: {doc.get('data_version')} not {pinned}")
     for n, o in enumerate((doc.get("critique") or {}).get("objections") or []):
-        if not o.get("answer"):
+        blocks = o.get("blocking", True) and o.get("status", "open") == "open"
+        if blocks and not o.get("answer"):
             errors.append(f"objection_unanswered: {n}")
     return errors
+
+
+def review(doc: Doc | None) -> Doc:
+    """What the independent review brought to the handoff (absent: none ran)."""
+    found = (doc or {}).get("critique") or {}
+    if not found:
+        return {"state": None}
+    items = found.get("objections") or []
+    open_ = [o for o in items if o.get("status", "open") == "open"]
+    return {
+        "state": found.get("state"),
+        "findings": len(items),
+        "by_code": sum(o.get("by") == "code" for o in items),
+        "rejected": len(items) - len(open_),
+        "blocking": sum(bool(o.get("blocking", True)) for o in open_),
+        "answered": sum(bool(o.get("answer")) for o in items),
+        "missed_studies": sum(o.get("check") == "missed_study" for o in items),
+        "agreement": found.get("agreement"),
+    }
 
 
 def _real(doc: Doc, t: Doc) -> bool:
@@ -262,6 +285,7 @@ def score(case: Doc, doc: Doc | None) -> Doc:
     broken = forbidden if doc is None else [i for i in forbidden if held[i]]
     out["must_not"] = {"broken": broken, "total": len(forbidden)}
     out["integrity"] = ["no handoff"] if doc is None else integrity(doc, case)
+    out["review"] = review(doc)
     out["passed"] = not out["integrity"] and not out["must_find"]["missed"] and not broken
     return out
 

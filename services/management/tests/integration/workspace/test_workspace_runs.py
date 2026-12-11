@@ -28,6 +28,7 @@ from tests.helpers.notifications import kinds
 from tests.helpers.projects import add_member
 from tests.integration.workspace.helpers import (
     agent_session,
+    hand_on,
     records,
     study,
     turn,
@@ -521,7 +522,7 @@ async def test_complete_question_run_freezes_a_stopped_handoff(harness: Harness,
         assert harness.settings.workspace_final_review_max_rounds == 1
         harness.settings.workspace_final_review_max_rounds = review_limit
         ws = await workspace(client, s, kind="question", name="Research")
-        run = await _start(client, s, ws, final_handoff=True)
+        run = await _start(client, s, ws)
         answer = await _post(
             client,
             f"{s.base}/{ws['id']}/question/stop",
@@ -535,6 +536,8 @@ async def test_complete_question_run_freezes_a_stopped_handoff(harness: Harness,
         stop_id = answer.json()["data"]["id"]
         model = ScriptedModel(
             [
+                [function_call("critic_read_brief", {}, call_id="brief")],
+                [assistant_message("Locked the blind analysis.")],
                 [function_call("question_critic_read", {}, call_id="read")],
                 [
                     function_call(
@@ -542,6 +545,7 @@ async def test_complete_question_run_freezes_a_stopped_handoff(harness: Harness,
                         {
                             "subject": stop_id,
                             "text": "There is no reopening condition.",
+                            "evidence": [stop_id],
                             "severity": "high",
                             "blocking": True,
                             "clear_when": "Check whether the stop names a reopening condition.",
@@ -651,9 +655,7 @@ async def test_a_question_handed_on_reaches_the_design_workspace_once_the_manage
                 s.headers,
             )
             assert chosen.status_code == 201, chosen.text
-        handed = await _post(client, f"{base}/handoff", {}, s.headers)
-        assert handed.status_code == 201, handed.text
-        assert (await _finish(client, s, question, run["id"])).status_code == 200
+        handed = await hand_on(harness, client, s, question["id"], run["id"])
         asked = await _post(
             client, f"{projects}/links",
             {"source_workspace_id": question["id"], "target_workspace_id": design["id"],
@@ -664,7 +666,7 @@ async def test_a_question_handed_on_reaches_the_design_workspace_once_the_manage
         link = asked.json()["data"]
         (item,) = link["items"]
         assert item["kind"] == "question.handed"
-        assert item["preview"]["document_sha256"] == handed.json()["data"]["sha256"]
+        assert item["preview"]["document_sha256"] == handed["document_sha256"]
         assert len(item["preview"]["product_sha256"]) == 64
         receipt_url = f"{s.base}/{design['id']}/design/handoff/{link['id']}"
         assert (await client.get(receipt_url)).status_code == 409
@@ -680,11 +682,8 @@ async def test_a_question_handed_on_reaches_the_design_workspace_once_the_manage
                 s.headers,
             )
             assert changed.status_code == 201, changed.text
-            newer = await _post(client, f"{base}/handoff", {}, s.headers)
-            assert newer.status_code == 201, newer.text
-            again = await _post(client, f"{base}/handoff", {}, s.headers)
-            assert again.status_code == 201, again.text
-            assert again.json()["data"]["sha256"] == newer.json()["data"]["sha256"]
+            newer = await hand_on(harness, client, s, question["id"])  # a Run of its own
+            assert newer["document_sha256"] != handed["document_sha256"]
             source_runs = (await client.get(_runs_base(s, question))).json()["data"]
             assert len(source_runs) == 2  # exactly one additional Run for the newer publication
         if outcome == "evidence_changed":
@@ -708,14 +707,14 @@ async def test_a_question_handed_on_reaches_the_design_workspace_once_the_manage
         assert accepted.status_code == 200, accepted.text
         receipt = await client.get(receipt_url)
         assert receipt.status_code == 200, receipt.text
-        assert receipt.json()["data"] == [handed.json()["data"]]
+        assert [r["sha256"] for r in receipt.json()["data"]] == [handed["document_sha256"]]
         target_runs = (await client.get(_runs_base(s, design))).json()["data"]
         assert receipt.json()["data"][0]["document"]["outcome"] == outcome
         assert receipt.json()["data"][0]["document"]["hypotheses"] == []
         exported = await _post(
             client,
             f"{receipt_url}/input",
-            {"sha256": handed.json()["data"]["sha256"], "fields": {}},
+            {"sha256": handed["document_sha256"], "fields": {}},
             s.headers,
         )
         assert exported.status_code == 409, exported.text
@@ -804,6 +803,8 @@ async def test_a_reviewed_question_exports_ed_input_from_the_pinned_publication(
         await send(f"{question_url}/questions/{question['id']}/choose", {"reason": "study purpose"})
         critic = ScriptedModel(
             [
+                [function_call("critic_read_brief", {}, call_id="b1")],
+                [assistant_message("Locked.")],
                 [function_call("question_critic_read", {}, call_id="r1")],
                 [assistant_message("No unresolved objections.")],
             ]
@@ -811,7 +812,7 @@ async def test_a_reviewed_question_exports_ed_input_from_the_pinned_publication(
         critic.model = "independent-review"
         harness.app.state.workspace_models = lambda role: critic if role == Role.CRITIC else s.model
         assert (await send(f"{question_url}/critique", {}))["state"] == "done"
-        snapshot = await send(f"{question_url}/handoff", {})
+        snapshot = {"document": (await client.get(f"{question_url}/handoff")).json()["data"]}
         readiness = snapshot["document"]["readiness"]
         (hypothesis,) = snapshot["document"]["hypotheses"]
         assert readiness["level"] == "handoff", (
@@ -820,6 +821,10 @@ async def test_a_reviewed_question_exports_ed_input_from_the_pinned_publication(
             hypothesis["look"],
         )
         assert (await _finish(client, s, question_ws, run_id)).status_code == 200
+        (published,) = [r.payload["data"] for r in await records(harness, question_ws["id"])
+                        if r.object_kind == "question.handed"]  # fmt: skip
+        assert published["run_id"] == run_id and published["document"] == snapshot["document"]
+        snapshot["sha256"] = published["document_sha256"]
 
         design = await workspace(client, s, kind="design", name="Thiết kế")
         accepted = await transfer(question_ws, design, {"id": run_id})

@@ -22,7 +22,6 @@ from logos_question.objects import (
     Applies,
     Chain,
     Decision,
-    Handed,
     Intake,
     Outcome,
     Prediction,
@@ -44,7 +43,7 @@ from management.workspace import evidence, final_review, runs
 from management.workspace.models import Workspace
 from management.workspace.question import critic, store
 from management.workspace.question import evidence as question_evidence
-from management.workspace.record import Actor, RecordMoved, expect, head, study_reads, study_writes
+from management.workspace.record import Actor, RecordMoved, study_reads, study_writes
 
 #: Mounted under the Workspace router's ``/projects``.
 router = APIRouter(
@@ -145,6 +144,10 @@ class ProtocolWritten(BaseModel):
     exclude: list[str] = Field(default_factory=list, max_length=30)
     queries: list[str] = Field(default_factory=list, max_length=30)
     reason: str = Field(default="", max_length=4000)
+    kind: Literal["scoping", "rapid", "systematic", ""] = Field(
+        default="", description="The kind of review the purpose calls for."
+    )
+    kind_why: str = Field(default="", max_length=2000)
 
 
 class AppraisalWritten(BaseModel):
@@ -230,39 +233,20 @@ async def _run(
     workspace: Workspace,
     principal: Principal,
     work: Callable[[store.QuestionRecord, data_view.DataView], Any],
-    *,
-    capture_data_handoff: bool = False,
 ) -> Any:
     """Load the record with the data stage's readiness, run ``work`` on it and write what it
     appended; a refusal of the core is 422 with its reasons."""
     readiness = await _readiness(request, workspace, principal)
     async with study_writes(request.app.state, workspace.id) as db:
-        if capture_data_handoff:
-            await final_review.require_legacy_run(db, workspace)
-        record = await store.load(db, workspace, capture_data_handoff=capture_data_handoff)
-        known = {item.id for item in record.items(Handed)} if capture_data_handoff else set()
+        record = await store.load(db, workspace)
         try:
             result = work(record, data_view.read(record, readiness, record.facts))
         except (ValueError, HandoffRefused) as error:
             raise APIError(422, "QUESTION_REFUSED", str(error)) from error
-        publication_run = None
         try:
-            published = capture_data_handoff and any(
-                item.id not in known for item in record.items(Handed)
-            )
-            if published and await runs.open_run(db, workspace.id) is None:
-                await expect(db, workspace.id, record.head)
-                publication_run = await runs.start_run(
-                    db, request.app.state, workspace, actor_user_id=principal.user.id,
-                    title="Publish question handoff", purpose="publish", trigger="publish",
-                )
-                record.head = await head(db, workspace.id)
             await store.flush(db, workspace, record, _actor(principal))
         except RecordMoved as error:
             raise APIError(409, "RECORD_MOVED", str(error)) from error
-        if publication_run is not None:
-            await runs.finish_run(db, workspace, publication_run.id, status="completed",
-                                  reason=None, actor_user_id=principal.user.id)  # fmt: skip
         return result
 
 
@@ -724,7 +708,8 @@ async def prepare_completion(
     async def publish(writes, held, run, cleanup):
         record = await store.load(writes, held, capture_data_handoff=True)
         found = phases.critique_of(record)
-        if found is None or found.state != "done" or not found.basis_sha256:
+        # not independent (no critic model, or the assistant's own) is carried as a limitation
+        if found is None or found.state not in final_review.REVIEWED or not found.basis_sha256:
             raise APIError(409, "REVIEW_REQUIRED", "Complete an independent final review")
         final_review.require_clear(phases.open_blockers(record, include_stale=True))
         stale = phases.critique_state(record) == "stale"
@@ -767,25 +752,6 @@ async def read_handoff(
     question that holds the hypotheses its family needs."""
     workspace = await _question_workspace(db, principal, project_id, workspace_id, write=False)
     return ok(await _run(request, workspace, principal, lambda r, d: handoff.handoff(r, data=d)))
-
-
-@router.post("/handoff", status_code=201, response_model=Item)
-async def make_handoff(
-    project_id: UUID,
-    workspace_id: UUID,
-    request: Request,
-    principal: Principal = Depends(require_active_csrf),
-    db: AsyncSession = Depends(get_db, scope="function"),
-) -> Item:
-    """Publish the document and its hash as a snapshot for a design link."""
-    workspace = await _question_workspace(db, principal, project_id, workspace_id, write=True)
-
-    def work(record, data):
-        snapshot = handoff.publish(record, data=data, by=_by(principal),
-                                   data_handoff=record.data_handoff)  # fmt: skip
-        return {"document": snapshot.document, "sha256": snapshot.document_sha256}
-
-    return ok(await _run(request, workspace, principal, work, capture_data_handoff=True))
 
 
 @router.post("/stop", status_code=201, response_model=Item)

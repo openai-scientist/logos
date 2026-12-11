@@ -487,7 +487,7 @@ async def test_complete_data_run_publishes_and_accepts_the_handoff(harness: Harn
         ws = await _opened(client, s, intake["id"], "prepare_for_others")
         base = f"{s.base}/{ws['id']}/runs"
         started = await client.post(
-            base, json={"title": "Prepare scores", "final_handoff": True}, headers=s.headers
+            base, json={"title": "Prepare scores"}, headers=s.headers
         )
         assert started.status_code == 201, started.text
         run_id = started.json()["data"]["id"]
@@ -563,7 +563,7 @@ async def test_complete_data_run_publishes_and_accepts_the_handoff(harness: Harn
         assert accepted.status_code == 200, accepted.text
         target_run = accepted.json()["data"]["response"]["target_run_id"]
         target = await client.get(f"{s.base}/{question['id']}/runs/{target_run}")
-        assert target.json()["data"]["plan"]["final_handoff"] is True
+        assert target.status_code == 200, target.text  # every Run ends with the review: no flag
         async with harness.factory() as db:
             loaded = await question_store.load(
                 db, await db.get(Workspace, UUID(question["id"])), capture_data_handoff=True

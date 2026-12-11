@@ -832,7 +832,6 @@ async def publish_revision_as(
         project, _ = await require_project_access(writes, principal, project_id, contribute=True)
         ensure_writable_project(project)
         held = await writes.get(Workspace, workspace.id)
-        await final_review.require_legacy_run(writes, held)
         # checked again under the lock: the contract frozen is the one of the revision verified
         latest = lifecycle.ensure_latest(await lifecycle.latest_revision(writes, held), number)
         parent = await writes.get(DatasetVersion, revision.opened_from_version_id)

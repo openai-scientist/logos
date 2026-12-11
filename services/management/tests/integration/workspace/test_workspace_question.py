@@ -4,7 +4,14 @@ and nothing is written to the data Workspace."""
 
 from tests.helpers.datasets import upload_dataset
 from tests.helpers.harness import Harness
-from tests.integration.workspace.helpers import intake_of, open_data, records, study, workspace
+from tests.integration.workspace.helpers import (
+    hand_on,
+    intake_of,
+    open_data,
+    records,
+    study,
+    workspace,
+)
 from tests.integration.workspace.test_workspace_data import _job, table
 
 
@@ -291,13 +298,12 @@ async def test_an_effect_question_goes_through_every_phase_to_its_handoff(harnes
         assert "outcome_checks" not in items and question["id"] in check["data_issues"]
         assert {e["key"]: e["met"] for e in check["exit"]}["feasible"] is False
 
-        await post("/handoff", status=422)  # nobody chose yet
+        assert (await client.get(f"{base}/handoff")).status_code == 422  # nobody chose yet
         chosen = await post(f"/questions/{question['id']}/choose", {"reason": "the goal"})
-        # choosing makes a new version: the critique is stale until it runs again
-        assert (await phase("critique"))["critique"] == "stale"
-        await post("/critique")
+        # choosing is not what the reviewer read: the review stays current
+        assert (await phase("critique"))["critique"] == "not_independent"
         await decide("ethics_review", "answers still hold")  # the study may be sensitive
-        handed = await post("/handoff")
+        handed = await hand_on(harness, client, s, ws["id"])
         assert handed["document"]["question"]["id"] == chosen["id"]
         assert len(handed["document"]["hypotheses"]) == 1
         assert handed["document"]["question"]["feasibility"]
@@ -327,16 +333,14 @@ async def test_a_stop_is_handed_on_as_a_valid_result(harness: Harness):
         ws = await workspace(client, s, kind="question", name="Câu hỏi")
         base = f"{s.base}/{ws['id']}/question"
         phases_url = f"{s.base}/{ws['id']}/phases"
-        assert (await client.post(f"{base}/handoff", json={}, headers=s.headers)).status_code == 422
+        assert (await client.get(f"{base}/handoff")).status_code == 422
         stop = await client.post(
             f"{base}/stop",
             json={"why": "no column says whether a client was called", "needs": ["call log"]},
             headers=s.headers,
         )
         assert stop.status_code == 201, stop.text
-        handed = await client.post(f"{base}/handoff", json={}, headers=s.headers)
-        assert handed.status_code == 201, handed.text
-        document = handed.json()["data"]["document"]
+        document = (await hand_on(harness, client, s, ws["id"]))["document"]
         assert document["outcome"] == "stopped" and document["stopped"]["needs"] == ["call log"]
         phases = (await client.get(phases_url)).json()["data"]["phases"]
         critique = next(p for p in phases if p["key"] == "critique")

@@ -79,7 +79,6 @@ class RunStart(BaseModel):
     mode: Literal["guided", "together", "auto"] | None = Field(
         default=None, description="The agent session's mode; the latest session's by default."
     )
-    final_handoff: bool = False
 
 
 class RunFinish(BaseModel):
@@ -144,8 +143,6 @@ async def start_run(
     app_state = request.app.state
     await _contributes(db, principal, project_id)
     workspace = await _workspace(db, project_id, workspace_id)
-    if body.final_handoff and kinds.kind_of(workspace.kind).prepare_completion is None:
-        raise APIError(422, "HANDOFF_UNAVAILABLE", "This Workspace has no final handoff workflow")
     chosen = await _resolve(app_state, db, project_id, workspace, body)
     if body.until:
         await ensure_turn_allowed(app_state, db, project_id)
@@ -157,7 +154,6 @@ async def start_run(
             "outcome": body.outcome,
             "mode": body.mode,
             "combination": chosen.report,
-            "final_handoff": body.final_handoff,
         }.items()
         if value
     }
@@ -420,12 +416,9 @@ async def finish_run(
     Run that does not end completed (422 ``REASON_REQUIRED``)."""
     await _contributes(db, principal, project_id)
     workspace = await _workspace(db, project_id, workspace_id)
-    run = await runs.run_of(db, workspace_id, run_id)
-    if (
-        body.handoff
-        or body.revision is not None
-        or (body.status == "completed" and final_review.managed(run))
-    ):
+    # a kind whose review gates its completion hands on once, through the review and handoff
+    gated = kinds.kind_of(workspace.kind).review_gates_completion
+    if body.handoff or body.revision is not None or (body.status == "completed" and gated):
         return ok(
             await _complete_handoff(request, db, workspace, run_id, body, principal), "Run finished"
         )
@@ -474,7 +467,7 @@ async def _complete_handoff(request, db, workspace, run_id, body, principal):
             if replay(run):
                 return run.item()
             await runs.ensure_finishable(writes, held, run)
-            if final_review.managed(run):
+            if kinds.kind_of(held.kind).review_gates_completion:
                 await final_review.require_review(writes, held, run)
             await prepared.publish(writes, held, run, cleanup)
             done = await runs.finish_run(

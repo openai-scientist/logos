@@ -321,7 +321,7 @@ PLAN = PhasePlan(
                     "cards",
                     "every study kept has its quote checked word for word",
                     "Give each kept study a quote copied word for word from its abstract "
-                    "(question_add_source again, with the quote), or set it aside when its "
+                    "(question_screen again, with the quote), or set it aside when its "
                     "abstract holds no passage to cite. Never ask the researcher for full texts.",
                     integrity=True,
                 ),
@@ -631,7 +631,7 @@ MINIMUM: dict[str, tuple[str, ...]] = {
 TOOLS: dict[str, tuple[str, ...]] = {
     "context": ("question_write_purpose",),
     "question": ("question_propose",),
-    "literature": ("question_add_source", "question_write_protocol", "question_appraise_source"),
+    "literature": ("question_screen", "question_write_protocol", "question_appraise_source"),
     "synthesis": ("question_appraise_source", "question_add_gap", "question_draw_dag"),
     "hypothesis": ("question_propose_hypothesis", "question_name_threats", "question_draw_dag"),
     "critique": (),
@@ -725,6 +725,26 @@ def subjects(record: StudyRecord, *, include_stop: bool = False) -> list[str]:
     return sorted(i.id for i in items)  # type: ignore[attr-defined]
 
 
+#: What a person's choice of the main question changes on a question (a new version of it): not
+#: what the reviewer read, so a choice made after the review leaves it current.
+_CHOICE = frozenset({"id", "version", "based_on", "main", "chosen_by", "source"})
+
+
+def research_content(record: StudyRecord, *, include_stop: bool = False) -> list[str]:
+    """The digests of what the reviewer reads of the questions and hypotheses: their content
+    without the choice of the main one (``_CHOICE``); a hypothesis names its question by that
+    question's digest, so it stays the same when only the choice changed."""
+    questions = latest(list(record.items(Question)))
+    digest = {q.id: sha256(q.model_dump(mode="json", exclude=_CHOICE)) for q in questions}
+    hypotheses = [
+        sha256({**h.model_dump(mode="json", exclude=_CHOICE | {"question"}),
+                "question": digest.get(h.question, h.question)})
+        for h in current_hypotheses(record)
+    ]  # fmt: skip
+    stop = [stop.id] if include_stop and (stop := stopped_of(record)) else []
+    return sorted([*digest.values(), *hypotheses, *stop])
+
+
 def review_basis(record: StudyRecord, *, include_stop: bool = False) -> str:
     """Identify the evidence and framing the reviewer is asked to evaluate."""
     kinds = (Appraisal, CausalSketch, Gap, Intake, Protocol, Purpose, SearchRun, SourceCard)
@@ -734,8 +754,8 @@ def review_basis(record: StudyRecord, *, include_stop: bool = False) -> str:
         item.id for item in record.items(Decision)
         if item.stop in review_stops
     })
-    return sha256({"subjects": subjects(record, include_stop=include_stop), "evidence": evidence,
-                   "framing_decisions": framing_decisions,
+    return sha256({"subjects": research_content(record, include_stop=include_stop),
+                   "evidence": evidence, "framing_decisions": framing_decisions,
                    "data_facts": getattr(record, "facts", None)})
 
 
@@ -753,11 +773,10 @@ def critique_state(record: StudyRecord) -> str | None:
         return None
     stop = stopped_of(record)
     include_stop = bool(stop and stop.id in found.on)
-    if sorted(found.on) != subjects(record, include_stop=include_stop):
-        return "stale"
-    if found.basis_sha256 is not None and found.basis_sha256 != review_basis(
-        record, include_stop=include_stop
-    ):
+    if found.basis_sha256 is None:  # an older critique names only the ids it read
+        if sorted(found.on) != subjects(record, include_stop=include_stop):
+            return "stale"
+    elif found.basis_sha256 != review_basis(record, include_stop=include_stop):
         return "stale"
     return found.state
 
@@ -813,7 +832,7 @@ def open_blockers(record: StudyRecord, *, include_stale: bool = False) -> list[d
             objection.text,
             [objection.subject],
             objection.clear_when,
-            objection.blocking,
+            objection.blocking and objection.status == "open",
             index in answered and answered[index].outcome != "confirmed",
             index in answered,
         )
@@ -1126,7 +1145,7 @@ def _literature_row(record: StudyRecord) -> Row:
                           "question_search_literature"))  # fmt: skip
     if unchecked:
         work.append(_work("find a passage that matches word for word, or ask the researcher to "
-                          "paste the full text", "question_add_source", unchecked))  # fmt: skip
+                          "paste the full text", "question_screen", unchecked))  # fmt: skip
     if kept and not any(c.stance in ("against", "mixed") for c in kept):
         work.append(_work("search for studies that found the opposite, and give each kept card "
                           "its stance", "question_search_literature"))  # fmt: skip
@@ -1134,7 +1153,8 @@ def _literature_row(record: StudyRecord) -> Row:
         {"focal": focal,
          "scope": scope, "protocol": strategy,
          "screened": check(bool(cards), f"{len(cards)} studies screened, each with its line and "
-                           "reason", "no study is screened yet"),
+                           f"reason; {review.prisma(record)['not_screened']} found papers left "
+                           "unscreened, carried as a limitation", "no study is screened yet"),
          "quotes": quotes},
         bool(cards) or protocol is not None,
         {"screened": len(cards), "kept": len(kept), "prisma": review.prisma(record),
@@ -1392,14 +1412,15 @@ def _critique_row(
                              "the checklist is not looked at again")  # fmt: skip
     work = []
     if critiqued.state == "fail":
-        work.append(_work("have the independent critique run (the researcher's critique action) "
-                          "and answer its objections"))  # fmt: skip
+        work.append(_work("the independent review starts by itself in this phase: read it "
+                          "(read_review_feedback waits while it runs) and recheck each finding",
+                          "read_review_feedback"))  # fmt: skip
     if resolved.state == "fail":
         work.append(
             _work(
-                "help the researcher answer each objection: fixed, carried as a "
-                "limitation, or disagreed with a reason",
-                None,
+                "recheck each open blocker against the source or a fresh check and record what "
+                "you found: fixed, confirmed, or dismissed with the contrary evidence",
+                "record_finding_recheck",
                 _scope_of(resolved),
             )
         )
