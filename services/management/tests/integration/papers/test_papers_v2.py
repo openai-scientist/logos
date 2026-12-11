@@ -203,6 +203,30 @@ async def test_paper_answer_evidence_and_source_scope(harness, monkeypatch):
         assert evidence.status_code == 200, evidence.text
         assert evidence.json()["data"]["step_id"] == step["id"]
         assert evidence.json()["data"]["n"] == 1
+        evidence_id = evidence.json()["data"]["id"]
+        repeated = await http.post(
+            f"{explore}/steps/{step['id']}/citations/1/confirm", headers=headers
+        )
+        assert repeated.status_code == 200 and repeated.json()["data"]["id"] == evidence_id
+        reopened = (await http.get(explore)).json()["data"]
+        saved_step = next(item for item in reopened["steps"] if item["id"] == step["id"])
+        saved_citation = saved_step["paper_answer"]["citations"][0]
+        assert saved_citation["confirmed"] is True and saved_citation["evidence_id"] == evidence_id
+        single = (await http.get(f"{explore}/steps/{step['id']}")).json()["data"]
+        assert single["paper_answer"]["citations"][0]["evidence_id"] == evidence_id
+        from management.papers.models import PaperEvidence
+
+        async with harness.factory() as db:
+            existing = await db.get(PaperEvidence, UUID(evidence_id))
+            original_citation = existing.citation
+            existing.citation = {**original_citation, "chunk_id": "different-chunk"}
+            await db.commit()
+        mismatched = (await http.get(f"{explore}/steps/{step['id']}")).json()["data"]
+        assert mismatched["paper_answer"]["citations"][0]["confirmed"] is False
+        async with harness.factory() as db:
+            existing = await db.get(PaperEvidence, UUID(evidence_id))
+            existing.citation = original_citation
+            await db.commit()
         changed = await http.put(
             f"{base}/files/{file_id}/classification", json={"type": "other"}, headers=headers
         )
@@ -211,10 +235,12 @@ async def test_paper_answer_evidence_and_source_scope(harness, monkeypatch):
         assert (
             history.json()["data"]["paper_answer"]["snapshot"]["sources"][file_id]["sha256"] == SHA
         )
-        from management.papers.models import PaperEvidence
-
         async with harness.factory() as db:
             assert await db.get(PaperEvidence, UUID(evidence.json()["data"]["id"])) is not None
+            from management.explore.models import ProjectExploreStep
+
+            stored = await db.get(ProjectExploreStep, UUID(step["id"]))
+            assert "confirmed" not in stored.paper_answer["citations"][0]
         deleted = await http.delete(f"{base}/files/{file_id}", headers=headers)
         assert deleted.status_code == 409
         assert deleted.json()["error"]["code"] == "PAPER_HAS_EVIDENCE"
@@ -222,6 +248,8 @@ async def test_paper_answer_evidence_and_source_scope(harness, monkeypatch):
             await login(harness, outsider, uid="outsider", email="outside@example.com")
             denied = await outsider.get(f"{base}/files/{file_id}/content")
             assert denied.status_code in (403, 404)
+            assert (await outsider.get(explore)).status_code == 404
+            assert (await outsider.get(f"{explore}/steps/{step['id']}")).status_code == 404
 
 
 async def test_legal_hold_pauses_indexing_without_rejecting_file_upload(harness, monkeypatch):

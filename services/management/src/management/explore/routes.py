@@ -134,7 +134,9 @@ async def read_session(
     return ok(
         {
             "session": (await service.session_items(db, [session]))[0],
-            "steps": [service.step_item(s) for s in await service.steps(db, session.id)],
+            "steps": await service.step_items_with_evidence(
+                db, project_id, await service.steps(db, session.id)
+            ),
         }
     )
 
@@ -680,7 +682,8 @@ async def read_step(
     db: AsyncSession = Depends(get_db, scope="function"),
 ):
     await _reader(db, principal, project_id)
-    return ok(service.step_item(await _step(db, project_id, session_id, step_id)))
+    step = await _step(db, project_id, session_id, step_id)
+    return ok((await service.step_items_with_evidence(db, project_id, [step]))[0])
 
 
 @router.post(

@@ -197,7 +197,33 @@ async def sources(db: AsyncSession, store: FileStore, project_id: UUID) -> list[
 # ---- steps ---------------------------------------------------------------------------------
 
 
-def step_item(step: ProjectExploreStep) -> dict[str, Any]:
+def step_item(step: ProjectExploreStep, evidence: dict[int, Any] | None = None) -> dict[str, Any]:
+    paper_answer = step.paper_answer
+    if paper_answer is not None:
+        evidence = evidence or {}
+        citations = []
+        for citation in paper_answer.get("citations", []):
+            saved = evidence.get(citation.get("n"))
+            source = (
+                paper_answer.get("snapshot", {})
+                .get("sources", {})
+                .get(str(citation.get("project_file_id")), {})
+            )
+            matches = (
+                saved is not None
+                and str(saved.project_file_id) == str(citation.get("project_file_id"))
+                and saved.sha256 == source.get("sha256")
+                and bool(citation.get("chunk_id"))
+                and saved.citation.get("chunk_id") == citation.get("chunk_id")
+            )
+            citations.append(
+                {
+                    **citation,
+                    "confirmed": matches,
+                    "evidence_id": str(saved.id) if matches else None,
+                }
+            )
+        paper_answer = {**paper_answer, "citations": citations}
     return {
         "id": step.id,
         "session_id": step.session_id,
@@ -207,7 +233,7 @@ def step_item(step: ProjectExploreStep) -> dict[str, Any]:
         "kind": step.kind,
         "progress": step.progress or [],
         "report": step.report,
-        "paper_answer": step.paper_answer,
+        "paper_answer": paper_answer,
         "insight": step.insight,
         "message": step.message,
         "code": step.code,
@@ -232,6 +258,25 @@ def step_item(step: ProjectExploreStep) -> dict[str, Any]:
         "created_at": step.created_at,
         "created_by": step.created_by,
     }
+
+
+async def step_items_with_evidence(
+    db: AsyncSession, project_id: UUID, steps: list[ProjectExploreStep]
+) -> list[dict[str, Any]]:
+    """Overlay confirmed evidence from this project without changing saved answer snapshots."""
+    from management.papers.models import PaperEvidence
+
+    step_ids = [step.id for step in steps if step.kind == "paper_answer"]
+    by_step: dict[UUID, dict[int, PaperEvidence]] = {}
+    if step_ids:
+        rows = await db.scalars(
+            select(PaperEvidence).where(
+                PaperEvidence.project_id == project_id, PaperEvidence.step_id.in_(step_ids)
+            )
+        )
+        for row in rows:
+            by_step.setdefault(row.step_id, {})[row.number] = row
+    return [step_item(step, by_step.get(step.id)) for step in steps]
 
 
 async def versions_of(

@@ -56,6 +56,9 @@ profile generation and a cited answer against a separate migrated PostgreSQL dat
   confirms a citation and returns the saved evidence snapshot with top-level `id`, `project_id`,
   `step_id`, `n`, `project_file_id`, `sha256`, and citation fields. `GET /projects/{project_id}/files/{file_id}/content`
   streams a PDF inline. Removing a file or index with evidence returns `409 PAPER_HAS_EVIDENCE`.
+  Subsequent session and individual step reads overlay `confirmed: true` and `evidence_id` on the
+  matching `paper_answer.citations` entry; the stored answer snapshot is not rewritten. Repeating
+  confirmation of the same step and citation number returns the existing evidence ID.
 
 Index states are `queued`, `parsing`, `embedding`, `searchable`, `profiling`, `ready`, or
 `failed`; `searchable`, `profiling`, and `ready` may be asked. `PAPERS_OFF` means the optional
