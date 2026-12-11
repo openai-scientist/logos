@@ -544,6 +544,27 @@ async def test_cancel_running_ask(harness):
         assert missing.status_code == 404 and missing.json()["error"]["code"] == "ASK_NOT_RUNNING"
 
 
+async def test_streamed_data_ask_reports_only_observed_work_and_sources(harness):
+    _explorer(harness, [], REPLY)
+    async with harness.client() as client:
+        s = await study(harness, client)
+        version = await _upload(client, s)
+        session = await _session(client, s, [version])
+        response = await client.post(
+            _url(s, f"/sessions/{session['id']}/ask/stream"),
+            json={"question": "What are the jobs?"},
+            headers=s.headers,
+        )
+        assert response.status_code == 200
+        frames = [frame.splitlines() for frame in response.text.strip().split("\n\n")]
+        events = [(frame[0].removeprefix("event: "), json.loads(frame[1][6:])) for frame in frames]
+        progress = [event for name, event in events if name == "progress"]
+        assert [event["type"] for event in progress] == ["route", "retrieve", "synthesize", "code"]
+        assert progress[1]["sources"] == [{"id": version, "label": "Bank", "kind": "dataset"}]
+        assert events[-1][0] == "result" and events[-1][1]["status"] == "ok"
+        assert events[-1][1]["progress"] == progress
+
+
 async def test_preview_sealed_and_multiple_seals(harness):
     async with harness.client() as client:
         s = await study(harness, client)

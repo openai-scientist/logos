@@ -30,11 +30,27 @@ profile generation and a cited answer against a separate migrated PostgreSQL dat
   [{"project_file_id": "uuid", "sha256": "...", "pipeline_version": "..."}],
   "retrieval": {"top_k": 6, "took_ms": 123}, "snapshot": {...} }`.
   A question requiring both branches yields `status: "unsupported"` and a `message`.
+- `POST /projects/{project_id}/explore/sessions/{session_id}/ask/stream` accepts the same body,
+  authentication and CSRF headers, and returns `text/event-stream` instead of the JSON envelope.
+  Each frame has an `event` name and JSON `data`: `start` carries `{request_id}`; `progress` carries
+  `{at, type, label, sources?}`, where `type` is `route`, `retrieve`, `synthesize`, `code`, or
+  `error` and each source is `{id, label, kind: "dataset" | "paper"}`; `result` carries the same
+  persisted step object as the ordinary ask response's `data`; `error` carries `{code, message}`.
+  The stream ends after `result` or `error` and may contain SSE comment keepalives. Dataset IDs
+  identify versions and paper IDs identify project files. Events describe work observed by
+  management, not internal model thoughts: the code event appears only if the explorer returned
+  code. The persisted result's `progress` includes those emitted events and can be read from the
+  normal session/step endpoints. A client may provide `request_id`, or use the UUID in `start` with
+  the existing `POST .../ask/{request_id}/cancel`; disconnect cancels work until persistence starts.
+  There is no replay or resume after a dropped stream. Exceptions after streaming begins use the
+  `error` event with HTTP status 200; an analysis that returns an error step uses a `result` event
+  whose `status` is `error`.
 - A citation is `{ "n": 1, "project_file_id": "uuid", "filename": "paper.pdf",
   "chunk_id": "...", "page": 1, "bboxes": [[1, x0, y0, x1, y1]],
   "page_width": 612, "page_height": 792, "quote": "...", "score": 0.02,
   "support": "strong" }`. `support` is `strong` or `weak`; this lexical heuristic is not
-  a proof of entailment. Bboxes use 1-based pages and PDF points from the top left; use the
+  a proof of entailment. `section_heading` is taken from the retrieved chunk, and `authors` is
+  included only when the matching file hash has a saved profile. Bboxes use 1-based pages and PDF points from the top left; use the
   PDF.js viewport transform for the current scale and rotation, filtering bboxes by page.
 - `POST /projects/{project_id}/explore/sessions/{session_id}/steps/{step_id}/citations/{n}/confirm`
   confirms a citation and returns the saved evidence snapshot with top-level `id`, `project_id`,

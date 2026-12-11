@@ -9,8 +9,10 @@ import httpx
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.core.errors import APIError
+from management.explore import ask_progress
 from management.papers import client, service
 from management.papers.citations import normalize_citations
+from management.papers.models import PaperProfile
 from management.workspace.data import formulator
 
 NOT_FOUND = "The answer cannot be found in the provided papers."
@@ -93,6 +95,14 @@ async def answer(
         }
         for row, file in chosen
     }
+    ask_progress.emit(
+        "retrieve",
+        "Searching selected papers",
+        [
+            {"id": str(file.id), "label": file.original_filename, "kind": "paper"}
+            for _, file in chosen
+        ],
+    )
     start = time.monotonic()
     try:
         async with client.client_for(state) as http:
@@ -121,6 +131,7 @@ async def answer(
     model = await formulator.model(db, state)
     text = NOT_FOUND
     if chunks:
+        ask_progress.emit("synthesize", "Generating an answer from retrieved excerpts")
         excerpts = "\n\n".join(f"[{i}] {c['content']}" for i, c in enumerate(chunks, 1))
         context = ""
         if parent is not None and parent.kind == "paper_answer" and parent.paper_answer:
@@ -150,6 +161,13 @@ async def answer(
     else:
         text = NOT_FOUND
     text, nums = normalize_citations(text, len(chunks))
+    authors_by_file = {}
+    for row, file in chosen:
+        profile = await db.get(PaperProfile, file.id)
+        if profile and profile.sha256 == row.sha256:
+            authors = profile.profile.get("authors", [])
+            if isinstance(authors, list) and all(isinstance(author, str) for author in authors):
+                authors_by_file[str(file.id)] = authors
     citations = []
     for n in nums:
         chunk = chunks[n - 1]
@@ -168,6 +186,12 @@ async def answer(
                 "quote": chunk["content"][:500],
                 "score": chunk["score"],
                 "support": support(sentence, chunk["content"]),
+                "section_heading": " > ".join(chunk.get("headings") or []) or None,
+                **(
+                    {"authors": authors_by_file[str(chunk["file_id"])]}
+                    if str(chunk["file_id"]) in authors_by_file
+                    else {}
+                ),
             }
         )
     return {

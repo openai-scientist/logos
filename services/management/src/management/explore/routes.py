@@ -6,13 +6,17 @@ refusal as on the other routes of the project."""
 from __future__ import annotations
 
 import asyncio
+import json
+import logging
 import time
 from datetime import UTC, datetime
 from typing import Any, Literal
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import httpx
 from fastapi import APIRouter, Depends, Request, Response
+from fastapi.encoders import jsonable_encoder
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -23,13 +27,14 @@ from management.core.responses import ApiResponse, ok
 from management.core.sessions import Principal, require_active_csrf, require_active_principal
 from management.datasets.service import require_dataset_reader
 from management.db.session import get_db
-from management.explore import explanations, paper_answers, reports, service, titles
+from management.explore import ask_progress, explanations, paper_answers, reports, service, titles
 from management.explore.models import ProjectExploreSession, ProjectExploreStep
 from management.papers.models import PaperEvidence, PaperProfile
 from management.projects.models import ProjectFile
 from management.workspace.data import formulator
 
 _running: dict[tuple[UUID, UUID], asyncio.Task] = {}
+logger = logging.getLogger("management.explore.stream")
 
 router = APIRouter(prefix="/projects/{project_id}/explore", tags=["project explore"])
 
@@ -315,6 +320,7 @@ async def ask_in_session(
     if session.dataset_version_ids and paper_ids:
         scope = body.scope
         if scope == "auto":
+            ask_progress.emit("route", "Classifying the question for the selected sources")
             scope = await paper_answers.route(
                 request.app.state, await formulator.model(db, request.app.state), body.question
             )
@@ -322,6 +328,9 @@ async def ask_in_session(
         scope = "papers"
     else:
         scope = "data"
+    ask_progress.emit(
+        "route", f"Selected {scope} source" if scope != "both" else "Both sources required"
+    )
     if scope == "both":
         step = ProjectExploreStep(
             session_id=session.id,
@@ -342,6 +351,7 @@ async def ask_in_session(
             duration_ms=int((time.monotonic() - clock) * 1000),
         )
         db.add(step)
+        ask_progress.before_commit(step)
         await db.commit()
         return ok(service.step_item(step))
     if scope == "papers":
@@ -364,6 +374,7 @@ async def ask_in_session(
             duration_ms=int((time.monotonic() - clock) * 1000),
         )
         db.add(step)
+        ask_progress.before_commit(step)
         await db.commit()
         return ok(service.step_item(step))
     if parent is not None and parent.kind == "paper_answer":
@@ -389,7 +400,15 @@ async def ask_in_session(
         versions, names, reads = await service.read_all(
             request, db, project_id, versions, principal.user.id
         )
+        actual_sources = list(
+            {
+                str(v.id): {"id": str(v.id), "label": d.name, "kind": "dataset"}
+                for v, d in versions
+            }.values()
+        )
+        ask_progress.emit("retrieve", "Loaded authorized dataset tables", actual_sources)
         before = None if parent is None else (parent.dialog, parent.rows or [])
+        ask_progress.emit("synthesize", "Running data analysis")
         answer = await formulator.ask(
             request.app.state,
             model,
@@ -399,6 +418,10 @@ async def ask_in_session(
             extra_tables=list(zip(names[1:], reads[1:], strict=True)) or None,
             name=names[0],
         )
+        if answer.get("status") == "ok" and answer.get("code"):
+            ask_progress.emit("code", "Analysis returned executable code")
+        elif answer.get("status") != "ok":
+            ask_progress.emit("error", "Data analysis did not complete")
         tables = service.tables_of(versions, names, reads)
         for (version, _), read, table in zip(versions, reads, tables, strict=True):
             hidden = (
@@ -412,6 +435,7 @@ async def ask_in_session(
         step.started_at = started_at
         step.duration_ms = int((time.monotonic() - clock) * 1000)
         db.add(step)
+        ask_progress.before_commit(step)
         # Once persistence begins, the ask is no longer cancellable.
         if key is not None and _running.get(key) is task:
             _running.pop(key, None)
@@ -427,6 +451,89 @@ async def ask_in_session(
     finally:
         if key is not None and _running.get(key) is task:
             _running.pop(key, None)
+
+
+@router.post("/sessions/{session_id}/ask/stream")
+async def stream_ask(
+    project_id: UUID,
+    session_id: UUID,
+    body: SessionAsk,
+    request: Request,
+    principal: Principal = Depends(require_active_csrf),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> StreamingResponse:
+    """Stream observed progress and the persisted result, without changing the existing ask API."""
+    await _writer(db, principal, project_id)
+    await service.session_of(db, project_id, session_id)
+    request_id = body.request_id or uuid4()
+    key = (session_id, request_id)
+    if key in _running:
+        raise APIError(409, "ASK_ALREADY_RUNNING", "Request is already running")
+    queue: asyncio.Queue[tuple[str, Any]] = asyncio.Queue()
+
+    def disarm() -> None:
+        if _running.get(key) is task:
+            _running.pop(key, None)
+
+    async def run() -> None:
+        tokens = ask_progress.bind(lambda event: queue.put_nowait(("progress", event)), disarm)
+        try:
+            async with request.app.state.session_factory() as worker_db:
+                result = await ask_in_session(
+                    project_id,
+                    session_id,
+                    body.model_copy(update={"request_id": None}),
+                    request,
+                    principal,
+                    worker_db,
+                )
+                queue.put_nowait(("result", result.data))
+        except asyncio.CancelledError:
+            queue.put_nowait(("error", {"code": "ASK_CANCELLED", "message": "Ask was cancelled"}))
+        except APIError as exc:
+            queue.put_nowait(("error", {"code": exc.code, "message": exc.message}))
+        except Exception as exc:  # noqa: BLE001 - never stream provider or database internals
+            logger.warning("Streamed ask failed (%s)", type(exc).__name__)
+            queue.put_nowait(("error", {"code": "ASK_FAILED", "message": "Ask failed"}))
+        finally:
+            disarm()
+            ask_progress.reset(tokens)
+            queue.put_nowait(("done", None))
+
+    task = asyncio.create_task(run())
+    _running[key] = task
+
+    def cancelled_before_start(finished: asyncio.Task) -> None:
+        if finished.cancelled():
+            disarm()
+            queue.put_nowait(("error", {"code": "ASK_CANCELLED", "message": "Ask was cancelled"}))
+            queue.put_nowait(("done", None))
+
+    task.add_done_callback(cancelled_before_start)
+
+    async def events():
+        try:
+            yield f"event: start\ndata: {json.dumps({'request_id': str(request_id)})}\n\n"
+            while True:
+                try:
+                    name, value = await asyncio.wait_for(queue.get(), timeout=15)
+                except TimeoutError:
+                    yield ": keepalive\n\n"
+                    continue
+                if name == "done":
+                    break
+                payload = json.dumps(jsonable_encoder(value), ensure_ascii=False)
+                yield f"event: {name}\ndata: {payload}\n\n"
+        finally:
+            if not task.done() and _running.get(key) is task:
+                task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    return StreamingResponse(
+        events(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
 
 
 async def _step(db, project_id, session_id, step_id):

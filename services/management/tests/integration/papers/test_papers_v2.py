@@ -57,6 +57,7 @@ async def test_paper_answer_evidence_and_source_scope(harness, monkeypatch):
                             "bboxes": [[1, 1, 2, 30, 40]],
                             "page_width": 612,
                             "page_height": 792,
+                            "headings": ["Results"],
                         }
                     ]
                 },
@@ -76,7 +77,7 @@ async def test_paper_answer_evidence_and_source_scope(harness, monkeypatch):
 
     async def generate(*_args):
         return profiles.Profile(
-            title="Original", topics=["retrieval"], summary="A paper."
+            title="Original", authors=["Author"], topics=["retrieval"], summary="A paper."
         ), "test-model"
 
     async def embed(*_args):
@@ -139,12 +140,38 @@ async def test_paper_answer_evidence_and_source_scope(harness, monkeypatch):
         )
         assert session.status_code == 201, session.text
         explore = f"{base}/explore/sessions/{session.json()['data']['id']}"
+        suggestions = await http.get(f"{explore}/suggestions")
+        assert suggestions.status_code == 200 and len(suggestions.json()["data"]) >= 3
+        streamed = await http.post(
+            f"{explore}/ask/stream", json={"question": "What is the score?"}, headers=headers
+        )
+        assert streamed.status_code == 200
+        frames = [frame.splitlines() for frame in streamed.text.strip().split("\n\n")]
+        events = [(lines[0].removeprefix("event: "), json.loads(lines[1][6:])) for lines in frames]
+        assert [name for name, _ in events] == [
+            "start",
+            "progress",
+            "progress",
+            "progress",
+            "result",
+        ]
+        assert [payload["type"] for name, payload in events if name == "progress"] == [
+            "route",
+            "retrieve",
+            "synthesize",
+        ]
+        assert events[2][1]["sources"] == [{"id": file_id, "label": "paper.pdf", "kind": "paper"}]
+        assert events[-1][1]["progress"] == [
+            payload for name, payload in events if name == "progress"
+        ]
         answer = await http.post(
             f"{explore}/ask", json={"question": "What is the score?"}, headers=headers
         )
         assert answer.status_code == 201, answer.text
         step = answer.json()["data"]
         assert step["paper_answer"]["citations"][0]["project_file_id"] == file_id
+        assert step["paper_answer"]["citations"][0]["section_heading"] == "Results"
+        assert step["paper_answer"]["citations"][0]["authors"] == ["Author"]
         assert step["paper_answer"]["snapshot"]["sources"][file_id]["sha256"] == SHA
         assert step["paper_answer"]["sources_snapshot"][0]["sha256"] == SHA
         evidence = await http.post(
