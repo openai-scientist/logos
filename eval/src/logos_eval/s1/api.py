@@ -22,6 +22,7 @@ import os
 import re
 import uuid
 from collections.abc import AsyncIterator, Callable
+from contextlib import AsyncExitStack
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -46,6 +47,7 @@ TOPIC_REQUEST = (
     "Workspace này mở file {file}.\n\nTài liệu đi kèm file này ({name}):\n\n{document}"
 )
 REQUEST_LIMIT = 20000  # the longest turn the platform accepts
+RECONNECTS = 5  # a dropped event stream is opened again this many times in one turn
 
 
 TOKENS = ("input_tokens", "output_tokens", "cached_tokens", "reasoning_tokens")
@@ -159,9 +161,32 @@ class Platform:
             turn = self.meter.turn()
             started = await self.post(f"{session}/turns", json={"text": text})
             await self._follow(
-                stream.aiter_sse(), turn, session, dataset, started["turn_id"], asked
+                self._resumed(stream, workspace), turn, session, dataset, started["turn_id"], asked
             )
         return asked
+
+    async def _resumed(self, stream, workspace: str) -> AsyncIterator[ServerSentEvent]:
+        """The events of ``stream`` and, after a dropped connection, of a new one from the last
+        event seen (``Last-Event-ID``), as a browser's EventSource does: the turn goes on."""
+        last = None
+        async with AsyncExitStack() as held:
+            for attempt in range(RECONNECTS + 1):
+                try:
+                    async for sse in stream.aiter_sse():
+                        last = sse.id or last
+                        yield sse
+                    return
+                except (httpx.RemoteProtocolError, httpx.ReadError):
+                    if attempt == RECONNECTS or last is None:
+                        raise
+                    self.meter.extra["reconnects"] = self.meter.extra.get("reconnects", 0) + 1
+                stream = await held.enter_async_context(aconnect_sse(
+                    self.client, "GET", f"{PREFIX}{workspace}/events",
+                    headers={"Last-Event-ID": last}, timeout=httpx.Timeout(60, read=None),
+                ))  # fmt: skip
+                if stream.response.is_error:
+                    await stream.response.aread()
+                    await _data(stream.response)
 
     async def _follow(
         self,
