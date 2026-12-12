@@ -339,13 +339,15 @@ def choose_group(group: str) -> Result:
 
 
 async def test_a_wait_for_the_researcher_does_not_count_as_the_turns_work():
+    slow_runs.clear()
     choose = function_call("choose_group", {"group": "a", "why": "Choose."}, call_id="d1")
-    steps = [{"output": [choose]}, {"output": [assistant_message("chosen")]}]
-    waiting = await make(ScriptedModel(steps), tools=(choose_group,)).run("go")
+    steps = [_slow("a", "c1"), {"output": [choose]}, {"output": [assistant_message("chosen")]}]
+    waiting = await make(ScriptedModel(steps), tools=(count_slowly, choose_group)).run("go")
     assert waiting.status == "waiting_approval"
-    await asyncio.sleep(0.4)  # the researcher takes a while
-    later = make(ScriptedModel(steps[1:]), tools=(choose_group,))
+    await asyncio.sleep(0.5)  # the researcher takes a while
+    later = make(ScriptedModel(steps[2:]), tools=(count_slowly, choose_group))
     events = await collect(later.resume_stream(waiting.state, approve=["d1"]))
     assert later.outcome.status == "done"
     (used,) = of(events, "usage")
-    assert used["timing"]["worked_ms"] < 400
+    # the slow count before the card is the turn's work; the wait for the researcher is not
+    assert 300 <= used["timing"]["worked_ms"] < 500

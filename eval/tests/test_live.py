@@ -774,3 +774,14 @@ def test_the_question_researcher_tells_its_goal_once_and_a_stop_asked_again_is_l
     # asked under the same stop again, the agent wants something else: the person answers it
     assert asked("goal") == {} and asked("domain")["answer"] and asked("domain") == {}
     assert asked("rivals") == {}
+
+
+def test_the_turns_work_is_the_platforms_own_measure_its_waits_apart():
+    meter = Meter()
+    # a turn that stopped for a card, then went on: its second usage holds both runs' work
+    meter.usage({"turn_id": "t1", "timing": {"worked_ms": 60_000}})
+    meter.usage({"turn_id": "t1", "timing": {"worked_ms": 90_000}})
+    meter.usage({"turn_id": "t2", "timing": {"worked_ms": 30_000}})  # "continue": another turn
+    meter.usage({"turn_id": "t3"})  # an older platform without the measure
+    assert meter.worked() == 120.0
+    assert meter.summary()["worked_s"] == 120.0
