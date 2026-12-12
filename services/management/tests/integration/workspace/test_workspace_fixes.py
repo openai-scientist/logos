@@ -9,6 +9,7 @@ import pytest
 from agents import RunState
 from agents.testing import assistant_message, function_call
 from logos_agent import tool
+from logos_agent.runtime import SETTLE_NUDGES
 
 from management.core.errors import APIError
 from management.workspace import objects
@@ -178,6 +179,8 @@ async def test_auto_mode_counts_only_official_versions_as_evidence(harness: Harn
                 )],
                 [assistant_message("ok")],
             ]
+            # auto mode before the last phase: each answer is told to go on, up to the nudges
+            + [[assistant_message("ok")]] * SETTLE_NUDGES * runs
         )  # fmt: skip
         sess = await agent_session(client, s, ws["id"], mode="auto")
         await turn(harness, client, s, ws["id"], sess["id"])
@@ -188,6 +191,7 @@ async def test_auto_mode_counts_only_official_versions_as_evidence(harness: Harn
         assert ran == [dataset["id"]]
         (started,) = [r for r in rows if r.kind == "tool.started"]
         assert started.payload["evidence"] == [finding["id"]]
+        assert "Do not end the turn" in str(s.model.last_call.input)
         assert finished[-1].payload["status"] == "done"
     else:
         assert ran == []
