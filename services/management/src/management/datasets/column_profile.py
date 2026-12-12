@@ -7,13 +7,22 @@ import re
 from collections import Counter
 
 from management.core.errors import APIError
+from management.datasets.preview import guess_personal_column, is_masked_value
 
 MAX_BYTES = 8 * 1024 * 1024
 MAX_ROWS = 10_000
 MAX_COLUMNS = 100
 
 
-def summarize(content: bytes, *, truncated: bool, delimiter: str, total_rows: int) -> dict:
+def summarize(
+    content: bytes,
+    *,
+    truncated: bool,
+    delimiter: str,
+    total_rows: int,
+    masking: bool = False,
+    decided: dict[str, bool] | None = None,
+) -> dict:
     if truncated:
         cut = content.rfind(b"\n")
         if cut < 0:
@@ -51,10 +60,31 @@ def summarize(content: bytes, *, truncated: bool, delimiter: str, total_rows: in
             422, "PROFILE_SAMPLE_UNREADABLE", "The table sample could not be read."
         ) from error
     result = []
+    overrides = decided or {}
     for name, cells in zip(columns, values, strict=True):
+        if masking and (
+            overrides.get(name, guess_personal_column(name))
+            or any(is_masked_value(name, cell, overrides) for cell in cells)
+        ):
+            result.append(
+                {
+                    "name": name,
+                    "availability": "masked",
+                    "reason": "personal_data",
+                    "null_count": None,
+                    "valid_count": None,
+                    "distinct_count": None,
+                    "kind": "unknown",
+                    "numeric": None,
+                    "categories": [],
+                }
+            )
+            continue
         valid = [cell for cell in cells if cell.strip()]
         entry = {
             "name": name,
+            "availability": "available",
+            "reason": None,
             "null_count": count - len(valid),
             "valid_count": len(valid),
             "distinct_count": len(set(valid)),
@@ -110,5 +140,7 @@ def summarize(content: bytes, *, truncated: bool, delimiter: str, total_rows: in
         "total_rows": total_rows,
         "sampled": truncated or row_limit_hit or count != total_rows,
         "null_definition": "empty_or_whitespace",
+        "masking_applied": masking,
+        "classification_stored": bool(overrides),
         "columns": result,
     }

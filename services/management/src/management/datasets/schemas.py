@@ -11,6 +11,7 @@ from management.core.responses import ApiResponse, ResponseMeta
 
 
 class DatasetVersionItem(BaseModel):
+    name_suggestion: dict | None = None
     id: str
     dataset_id: str
     version_number: int
@@ -123,6 +124,8 @@ class ApprovalDecision(BaseModel):
 
 
 class DatasetItem(BaseModel):
+    display_name: str | None = None
+    name_edited: bool = False
     id: str
     project_id: str
     name: str

@@ -37,6 +37,9 @@ class Dataset(Base):
         Uuid(as_uuid=True), ForeignKey("projects.id", ondelete="RESTRICT"), nullable=False
     )
     name: Mapped[str] = mapped_column(String(160), nullable=False)
+    name_edited: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="false"
+    )
     description: Mapped[str | None] = mapped_column(Text)
     created_by_user_id: Mapped[UUID] = mapped_column(
         Uuid(as_uuid=True), ForeignKey("users.id", ondelete="RESTRICT"), nullable=False
@@ -129,6 +132,7 @@ class DatasetVersion(Base):
     # None for a local version: its file stays on the researcher's machine.
     storage_key: Mapped[str | None] = mapped_column(String(400), unique=True)
     original_filename: Mapped[str] = mapped_column(String(255), nullable=False)
+    name_suggestion: Mapped[dict | None] = mapped_column(JSON)
     size_bytes: Mapped[int] = mapped_column(BigInteger, nullable=False)
     sha256: Mapped[str] = mapped_column(String(64), nullable=False)
     layout: Mapped[str] = mapped_column(

@@ -19,3 +19,33 @@ def test_extreme_numeric_values_do_not_produce_invalid_numbers():
     )
     assert result["columns"][0]["kind"] == "unknown"
     assert result["columns"][0]["numeric"] is None
+
+
+def test_masking_hides_a_column_when_any_sampled_value_is_sensitive():
+    result = column_profile.summarize(
+        b"age,notes,name\n20,ordinary,Alice\n30,a@example.com,Bob\n",
+        truncated=False,
+        delimiter=",",
+        total_rows=2,
+        masking=True,
+    )
+    age, notes, name = result["columns"]
+    assert age["availability"] == "available" and age["numeric"]["mean"] == 25
+    for column in (notes, name):
+        assert column["availability"] == "masked"
+        assert column["null_count"] is None and column["distinct_count"] is None
+        assert column["numeric"] is None and column["categories"] == []
+
+
+def test_masking_honors_explicit_personal_and_nonpersonal_decisions():
+    result = column_profile.summarize(
+        b"category,name\na,Alice\nb,Bob\n",
+        truncated=False,
+        delimiter=",",
+        total_rows=2,
+        masking=True,
+        decided={"category": True, "name": False},
+    )
+    category, name = result["columns"]
+    assert category["availability"] == "masked"
+    assert name["availability"] == "available" and name["distinct_count"] == 2

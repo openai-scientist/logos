@@ -1107,7 +1107,7 @@ async def test_column_profiles_are_truthful_and_conservatively_scoped(harness):
             session,
             project["id"],
             name="Profile",
-            content=b"value,group\n1,a\n2,a\n, b\n",
+            content=b"value,group,email\n1,a,person@example.com\n2,a,other@example.com\n, b,\n",
             filename="profile.csv",
         )
         dataset = uploaded.json()["data"]
@@ -1116,7 +1116,7 @@ async def test_column_profiles_are_truthful_and_conservatively_scoped(harness):
         assert response.status_code == 200, response.text
         data = response.json()["data"]
         assert data["method"] == "prefix" and data["sampled"] is False
-        value, group = data["columns"]
+        value, group, _email = data["columns"]
         assert (value["null_count"], value["valid_count"], value["distinct_count"]) == (1, 2, 2)
         assert value["numeric"]["min"] == 1 and value["numeric"]["max"] == 2
         assert sum(bucket["count"] for bucket in value["numeric"]["histogram"]) == 2
@@ -1127,9 +1127,14 @@ async def test_column_profiles_are_truthful_and_conservatively_scoped(harness):
             json={"version": 1, "values": {"pii": True, "mask": True}},
         )
         assert settings.status_code == 200, settings.text
-        blocked = await client.get(base + f"/{dataset['id']}/versions/{version}/profile")
-        assert blocked.status_code == 409
-        assert blocked.json()["error"]["code"] == "PROFILE_MASKING_UNSUPPORTED"
+        masked = await client.get(base + f"/{dataset['id']}/versions/{version}/profile")
+        assert masked.status_code == 200, masked.text
+        value, group, email = masked.json()["data"]["columns"]
+        assert value["availability"] == group["availability"] == "available"
+        assert value["numeric"]["mean"] == 1.5
+        assert email["availability"] == "masked" and email["distinct_count"] is None
+        assert email["categories"] == [] and email["numeric"] is None
+        assert "person@example.com" not in masked.text
 
 
 @pytest.mark.asyncio
@@ -1172,7 +1177,7 @@ async def test_collection_inspect_cleans_temporary_files_on_detection_error(
 async def test_collection_resource_profile_requires_selection_and_respects_seal(
     harness, monkeypatch
 ):
-    from management.explore import service as explore_service
+    from management.datasets import holdings as holdings_module
 
     async with harness.client() as client:
         session = await login(harness, client, uid="owner", email="profile2@example.com")
@@ -1202,9 +1207,9 @@ async def test_collection_resource_profile_requires_selection_and_respects_seal(
         assert profiled.json()["data"]["sample_rows"] == 2
 
         async def sealed(*args):
-            return {version: explore_service.Holding(sealed={uuid4(): "Workspace"})}
+            return {version: holdings_module.Holding(sealed={uuid4(): "Workspace"})}
 
-        monkeypatch.setattr(explore_service, "holdings", sealed)
+        monkeypatch.setattr(holdings_module, "holdings", sealed)
         refused = await client.get(url + "/resources/items/profile")
         assert refused.status_code == 409
         assert refused.json()["error"]["code"] == "PROFILE_SEAL_RESTRICTED"

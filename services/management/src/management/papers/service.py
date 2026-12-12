@@ -19,6 +19,8 @@ SUPPORTED_KINDS = frozenset({"pdf", "docx", "text"})
 
 
 class PaperItem(BaseModel):
+    display_name: str | None = None
+    name_suggestion: dict | None = None
     id: str
     project_id: str
     project_file_id: str
@@ -45,7 +47,13 @@ class PapersListResponse(BaseModel):
 
 
 def paper_item(row: PaperIndex, file_row: ProjectFile) -> PaperItem:
+    suggestion = row.name_suggestion
+    suggested = (
+        suggestion.get("name") if suggestion and suggestion.get("status") == "suggested" else None
+    )
     return PaperItem(
+        display_name=row.title or suggested or file_row.original_filename,
+        name_suggestion=suggestion,
         id=str(row.id),
         project_id=str(row.project_id),
         project_file_id=str(row.project_file_id),
@@ -96,6 +104,10 @@ async def list_papers(db: AsyncSession, project_id: UUID) -> list[PaperItem]:
     for paper, file in rows:
         result = paper_item(paper, file)
         if profile := profiles.get(file.id):
+            if profile.edited_by is not None:
+                result.display_name = (
+                    profile.profile.get("title") or paper.title or file.original_filename
+                )
             result.profile_preview = {
                 key: profile.profile.get(key)
                 for key in ("field", "topics", "paper_type", "summary")

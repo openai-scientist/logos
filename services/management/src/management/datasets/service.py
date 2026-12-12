@@ -110,6 +110,7 @@ def _version_item(version: DatasetVersion) -> DatasetVersionItem:
         output_sha256=version.output_sha256,
         checks_version=version.checks_version,
         quality_label=version.quality_label,
+        name_suggestion=version.name_suggestion,
     )
 
 
@@ -144,10 +145,16 @@ def _approval(dataset: Dataset, names: dict[UUID, str]) -> DatasetApproval:
 def _dataset_item(
     dataset: Dataset, latest: DatasetVersion | None, names: dict[UUID, str]
 ) -> DatasetItem:
+    suggestion = latest.name_suggestion if latest else None
+    suggested = (
+        suggestion.get("name") if suggestion and suggestion.get("status") == "suggested" else None
+    )
     return DatasetItem(
         id=str(dataset.id),
         project_id=str(dataset.project_id),
         name=dataset.name,
+        display_name=dataset.name if dataset.name_edited else (suggested or dataset.name),
+        name_edited=bool(dataset.name_edited),
         description=dataset.description,
         created_by_user_id=str(dataset.created_by_user_id),
         created_at=dataset.created_at,

@@ -50,6 +50,7 @@ from management.datasets.progress import ProgressRegistry
 from management.datasets.router import router as datasets_router
 from management.db.session import get_db
 from management.explore.document_classifier import classify as classify_document
+from management.explore.names import router as content_names_router
 from management.explore.paper_profiles import generate as generate_paper_profile
 from management.explore.routes import router as explore_router
 from management.identity.default_admin import ensure_default_admin
@@ -214,6 +215,7 @@ v1_router.include_router(system_router)
 v1_router.include_router(model_gateway_router)
 v1_router.include_router(workspaces_router)
 v1_router.include_router(explore_router)
+v1_router.include_router(content_names_router)
 v1_router.include_router(skills_router)
 
 

@@ -273,6 +273,7 @@ async def create_dataset(
     project_id: UUID,
     request: Request,
     name: str = Form(min_length=2, max_length=160),
+    name_edited: bool = Form(default=False),
     description: str | None = Form(default=None, max_length=5000),
     file: UploadFile = File(
         description="CSV, TSV, .xlsx workbook, SPSS (.sav, .zsav), Stata (.dta) or .zip file"
@@ -312,6 +313,7 @@ async def create_dataset(
         csv=csv,
         request_id=getattr(request.state, "request_id", None),
     )
+    dataset.name_edited = dataset.name_edited or name_edited
     return await _upload_response(db, dataset, version, outcome, "Dataset uploaded")
 
 
@@ -396,6 +398,7 @@ async def create_dataset_package(
     project_id: UUID,
     request: Request,
     name: str = Form(),
+    name_edited: bool = Form(default=False),
     files: list[UploadFile] = File(),
     description: str | None = Form(default=None),
     progress_id: UUID | None = Form(default=None),
@@ -436,6 +439,7 @@ async def create_dataset_package(
         if progress is not None and progress.status != "unknown":
             progress.finish("cancelled" if isinstance(error, asyncio.CancelledError) else "failed")
         raise
+    dataset.name_edited = dataset.name_edited or name_edited
     return await _upload_response(db, dataset, version, outcome, "Dataset collection uploaded")
 
 
@@ -532,6 +536,8 @@ async def update_dataset(
         raise name_exists()
     for field in body.model_fields_set:
         setattr(dataset, field, getattr(body, field))
+    if "name" in body.model_fields_set:
+        dataset.name_edited = True
     record_audit(
         db,
         actor_user_id=principal.user.id,
@@ -1594,18 +1600,13 @@ async def preview_dataset_version(
 
 async def _column_profile(db, store, principal, project_id, dataset_id, version_id, resource_name):
     from management.datasets.column_profile import MAX_BYTES, summarize
-    from management.explore.service import Holding, holdings
+    from management.datasets.holdings import Holding, holdings
 
     await require_dataset_reader(db, principal, project_id)
     version = await _get_version(db, project_id, dataset_id, version_id)
     _require_raw(version)
     settings = await effective_section(db, project_id, "data")
-    if settings["pii"] and settings["mask"]:
-        raise APIError(
-            409,
-            "PROFILE_MASKING_UNSUPPORTED",
-            "Column profiles are unavailable while preview masking is enabled.",
-        )
+    masking = bool(settings["pii"] and settings["mask"])
     held = (await holdings(db, project_id)).get(str(version.id), Holding())
     if held.sealed or held.outcomes:
         raise APIError(
@@ -1664,6 +1665,8 @@ async def _column_profile(db, store, principal, project_id, dataset_id, version_
         truncated=truncated,
         delimiter="\t" if fmt == "tsv" else ",",
         total_rows=rows,
+        masking=masking,
+        decided=await stored_overrides(db, dataset_id) if masking else None,
     )
     record_audit(
         db,

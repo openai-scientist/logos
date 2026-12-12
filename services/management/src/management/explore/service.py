@@ -18,7 +18,6 @@ import io
 import json
 import re
 import tempfile
-from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -32,6 +31,8 @@ from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.core.errors import APIError
+from management.datasets.holdings import Holding as Holding
+from management.datasets.holdings import holdings as holdings
 from management.datasets.models import Dataset, DatasetVersion
 from management.datasets.package import package_resources
 from management.explore.models import (
@@ -41,77 +42,14 @@ from management.explore.models import (
 from management.infra.file_store import FileStore
 from management.workspace.data import formulator
 from management.workspace.data.jobs import KNOWN, jobs_of, refusal
-from management.workspace.data.store import CORE, SOURCE_PREFIX, Actor
+from management.workspace.data.store import Actor
 from management.workspace.data.tables import ParentUnreadable, parent_table
-from management.workspace.models import StudyRecord, Workspace
 
 #: The check an exploration of the project is recorded under, as a Look in a Workspace's record.
 LOOK_CHECK = "explore_project"
 MAX_VERSIONS = 5
 MAX_TABLES = 10
 LABEL = "khám phá"
-_CORE_KINDS = ("data.datasetversion", "data.seal", "data.constraint")
-
-
-@dataclass
-class Holding:
-    """How the data Workspaces of the project hold one dataset version."""
-
-    sealed: dict[UUID, str] = field(default_factory=dict)  # workspace id -> its name
-    #: outcome columns declared (not yet behind a seal) in Workspaces that hold the version
-    outcomes: set[str] = field(default_factory=set)
-
-
-async def holdings(db: AsyncSession, project_id: UUID) -> dict[str, Holding]:
-    """By platform version id: which data Workspaces sealed it, read from their records without
-    reading a table."""
-    names = {
-        w.id: w.name
-        for w in await db.scalars(
-            select(Workspace).where(Workspace.project_id == project_id, Workspace.kind == "data")
-        )
-    }
-    if not names:
-        return {}
-    rows = await db.execute(
-        select(StudyRecord.workspace_id, StudyRecord.payload)
-        .where(StudyRecord.study_id == project_id, StudyRecord.object_kind.in_(_CORE_KINDS))
-        .order_by(StudyRecord.workspace_id, StudyRecord.seq)
-    )
-    versions: dict[UUID, list[dict[str, Any]]] = {}
-    seals: dict[UUID, list[dict[str, Any]]] = {}
-    outcomes: dict[UUID, list[dict[str, Any]]] = {}
-    for workspace_id, payload in rows:
-        if workspace_id not in names or CORE not in (payload or {}):
-            continue
-        entry = json.loads(payload[CORE])
-        item = entry["object"]
-        match entry["type"]:
-            case "DatasetVersion":
-                versions.setdefault(workspace_id, []).append(item)
-            case "Seal":
-                seals.setdefault(workspace_id, []).append(item)
-            case "Constraint" if item.get("kind") == "outcome":
-                outcomes.setdefault(workspace_id, []).append(item)
-    held: dict[str, Holding] = {}
-    for workspace_id, found in versions.items():
-        for version in found:
-            source = str(version.get("source") or "")
-            if not source.startswith(SOURCE_PREFIX):
-                continue
-            entry = held.setdefault(source.removeprefix(SOURCE_PREFIX).partition("#")[0], Holding())
-            sealed = any(
-                s.get("raw_sha256") == version["raw_sha256"]
-                or s.get("tier1_sha256") == version["tier1_sha256"]
-                for s in seals.get(workspace_id, [])
-            )
-            if sealed:
-                entry.sealed[workspace_id] = names[workspace_id]
-                continue
-            for o in outcomes.get(workspace_id, []):
-                if version["id"] in (o.get("based_on") or []) and o.get("columns"):
-                    entry.outcomes.add(o["columns"][0])
-    return held
 
 
 async def unreadable(db: AsyncSession, store: FileStore, version: DatasetVersion) -> str | None:

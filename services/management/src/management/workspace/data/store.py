@@ -42,6 +42,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.core.errors import APIError
+from management.datasets.holdings import SOURCE_PREFIX
 from management.datasets.models import DatasetVersion as PlatformVersion
 from management.datasets.models import DatasetVersionResource
 from management.workspace import objects
@@ -59,7 +60,6 @@ from management.workspace.record import (
 )
 
 KIND_PREFIX = "data."
-SOURCE_PREFIX = "platform:"
 SEAL_DECIDED = "seal.decided"
 #: The Study Record's own records of a change of phase, beside the core objects that hold it.
 PHASE_ENTERED = "phase.entered"
