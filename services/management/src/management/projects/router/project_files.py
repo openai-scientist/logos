@@ -12,6 +12,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from management.access.service import (
     ensure_writable_project,
@@ -20,7 +21,7 @@ from management.access.service import (
 )
 from management.audit.service import record_audit
 from management.core.errors import APIError
-from management.core.responses import ApiResponse, ErrorResponse, ok, paginated
+from management.core.responses import ApiResponse, ErrorResponse, ResponseMeta, ok, paginated
 from management.core.search import SearchTerm, matches
 from management.core.sessions import Principal, require_active_csrf, require_active_principal
 from management.db.session import get_db
@@ -31,7 +32,7 @@ from management.infra.file_store import (
     iter_file,
     safe_filename,
 )
-from management.papers.models import PaperEvidence, PaperIndex
+from management.papers.models import PaperEvidence, PaperIndex, PaperProfile
 from management.projects import classification
 from management.projects.legal_holds import ensure_no_legal_hold
 from management.projects.models import DocumentClassification, ProjectFile
@@ -101,9 +102,20 @@ class ProjectFileItem(BaseModel):
     created_by_user_id: str
     created_at: datetime
     classification: dict | None = None
+    duplicate: bool = False
 
 
-def _item(row: ProjectFile, classified=None, legacy_indexed=False) -> ProjectFileItem:
+class UploadMeta(ResponseMeta):
+    duplicate: bool
+
+
+class UploadResponse(ApiResponse[ProjectFileItem]):
+    meta: UploadMeta
+
+
+def _item(
+    row: ProjectFile, classified=None, legacy_indexed=False, duplicate=False
+) -> ProjectFileItem:
     return ProjectFileItem(
         id=str(row.id),
         project_id=str(row.project_id),
@@ -114,6 +126,7 @@ def _item(row: ProjectFile, classified=None, legacy_indexed=False) -> ProjectFil
         sha256=row.sha256,
         created_by_user_id=str(row.created_by_user_id),
         created_at=row.created_at,
+        duplicate=duplicate,
         classification=(
             classification.item(classified, row, legacy_indexed)
             if row.kind in classification.SUPPORTED
@@ -214,7 +227,27 @@ async def list_project_files(
     elif documentation_only:
         filters.append(ProjectFile.kind.in_(("pdf", "docx", "text")))
     if q:
-        filters.append(matches(q, ProjectFile.original_filename))
+        paper = (
+            select(PaperIndex.title)
+            .where(PaperIndex.project_file_id == ProjectFile.id)
+            .scalar_subquery()
+        )
+        profile_title = (
+            select(PaperProfile.profile["title"].as_string())
+            .where(PaperProfile.project_file_id == ProjectFile.id)
+            .scalar_subquery()
+        )
+        suggested_name = (
+            select(PaperIndex.name_suggestion["name"].as_string())
+            .where(
+                PaperIndex.project_file_id == ProjectFile.id,
+                PaperIndex.name_suggestion["status"].as_string() == "suggested",
+            )
+            .scalar_subquery()
+        )
+        filters.append(
+            matches(q, ProjectFile.original_filename, paper, profile_title, suggested_name)
+        )
     total = int(await db.scalar(select(func.count()).select_from(ProjectFile).where(*filters)) or 0)
     rows = (
         await db.scalars(
@@ -237,6 +270,21 @@ async def list_project_files(
             select(PaperIndex.project_file_id).where(PaperIndex.project_file_id.in_(ids))
         )
     )
+    other = aliased(ProjectFile)
+    duplicate_ids = set(
+        await db.scalars(
+            select(ProjectFile.id).where(
+                ProjectFile.id.in_(ids),
+                select(other.id)
+                .where(
+                    other.project_id == ProjectFile.project_id,
+                    other.sha256 == ProjectFile.sha256,
+                    other.id != ProjectFile.id,
+                )
+                .exists(),
+            )
+        )
+    )
     return paginated(
         [
             _item(
@@ -244,6 +292,7 @@ async def list_project_files(
                 classified.get(row.id),
                 row.id in indexed
                 and (row.id not in classified or classified[row.id].confirmed_type != "paper"),
+                row.id in duplicate_ids,
             )
             for row in rows
         ],
@@ -255,7 +304,7 @@ async def list_project_files(
 
 @router.post(
     "",
-    response_model=ApiResponse[ProjectFileItem],
+    response_model=UploadResponse,
     status_code=201,
     summary="Upload a file to the project",
     description=(
@@ -278,7 +327,7 @@ async def upload_project_file(
     principal: Principal = Depends(require_active_csrf),
     db: AsyncSession = Depends(get_db, scope="function"),
     store: FileStore = Depends(get_file_store),
-) -> ApiResponse[ProjectFileItem]:
+) -> UploadResponse:
     project, _ = await require_project_access(db, principal, project_id, contribute=True)
     ensure_writable_project(project)
     filename, extension = await _check_upload(file)
@@ -294,6 +343,45 @@ async def upload_project_file(
             db, principal, project_id, contribute=True, lock=True
         )
         ensure_writable_project(project)
+        existing = await db.scalar(
+            select(ProjectFile)
+            .where(ProjectFile.project_id == project_id, ProjectFile.sha256 == stored.sha256)
+            .order_by(ProjectFile.created_at, ProjectFile.id)
+            .limit(1)
+        )
+        if existing is not None:
+            await store.delete(storage_key)
+            classified = await db.get(DocumentClassification, existing.id)
+            indexed = bool(
+                await db.scalar(
+                    select(PaperIndex.id).where(PaperIndex.project_file_id == existing.id)
+                )
+            )
+            has_other_copy = bool(
+                await db.scalar(
+                    select(ProjectFile.id)
+                    .where(
+                        ProjectFile.project_id == project_id,
+                        ProjectFile.sha256 == stored.sha256,
+                        ProjectFile.id != existing.id,
+                    )
+                    .limit(1)
+                )
+            )
+            response = ok(
+                _item(
+                    existing,
+                    classified,
+                    indexed and (not classified or classified.confirmed_type != "paper"),
+                    has_other_copy,
+                ),
+                "File already exists",
+            )
+            return UploadResponse(
+                data=response.data,
+                message=response.message,
+                meta=UploadMeta(request_id=response.meta.request_id, duplicate=True),
+            )
         row = ProjectFile(
             id=file_id,
             project_id=project_id,
@@ -328,7 +416,12 @@ async def upload_project_file(
     except Exception:
         await store.delete(storage_key)
         raise
-    return ok(_item(row, classified), "File uploaded")
+    response = ok(_item(row, classified), "File uploaded")
+    return UploadResponse(
+        data=response.data,
+        message=response.message,
+        meta=UploadMeta(request_id=response.meta.request_id, duplicate=False),
+    )
 
 
 class ClassificationConfirm(BaseModel):
