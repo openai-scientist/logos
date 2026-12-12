@@ -68,6 +68,8 @@ def test_incompatible_units_block_union_in_both_orders():
 def test_mixed_currency_column_and_unknown_metric():
     data = [table("a", value=[25, 150], currency=["USD", "EUR"])]
     assert preflight("average value", data).status == "blocked"
+    assert preflight("average value", data, {"group_by": ["category"]}).status == "blocked"
+    assert preflight("average value", data, {"group_by": ["currency"]}).status == "unverified"
     assert preflight("average mystery", [table("a", value=[1])]).status == "unverified"
 
 

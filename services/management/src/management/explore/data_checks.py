@@ -142,10 +142,14 @@ def preflight(
             match = re.search(r"_(usd|eur|gbp|vnd)$", str(name), re.IGNORECASE)
             if match:
                 observed_units.add(match.group(1).upper())
+    currency_groups = set(c.get("group_by") or []) & {"currency", "currency_code", "đơn vị tiền tệ"}
+    grouped_by_currency = any(
+        all(group in table.frame.columns for table in relevant_tables) for group in currency_groups
+    )
     if (
         len(observed_units) > 1
         and mode != "compare"
-        and not c.get("group_by")
+        and not grouped_by_currency
         and c.get("operation") != "count"
     ):
         result.clarification = (
