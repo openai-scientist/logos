@@ -525,6 +525,14 @@ def _chart_result(result: dict[str, Any], number: int) -> tuple[dict, dict]:
         "columns": list(frame.columns),
         "code": result.get("code", ""),
         "insight": None,
+        "evidence": {
+            "refined_goal": result.get("refined_goal") or {},
+            "rows_complete": (
+                content.get("virtual", {}).get("row_count") is not None
+                and int(content["virtual"]["row_count"]) <= len(rows)
+            ),
+            "source_use": "unverified",
+        },
     }
     table_ref = content.get("virtual", {}).get("table_name", identifier)
     descriptor = {
@@ -571,6 +579,7 @@ def _analyze(req: AnalyzeRequest, state: dict):
     from data_formulator.datalake.workspace import Workspace
 
     root = None
+    stage = "workspace"
 
     def emit(event):
         payload = json.dumps(event, default=str, ensure_ascii=False)
@@ -586,9 +595,25 @@ def _analyze(req: AnalyzeRequest, state: dict):
         client = _SafeClient(Client("openai", req.model, req.lease, req.gateway_base))
         agent = DataAgent(client=client, workspace=workspace, max_iterations=req.max_steps)
         charts, descriptors = [], []
+        stage = "exploration"
+        last_error = False
         for event in agent.run(tables, req.question):
             kind = event.get("type")
-            if kind in ("clarify", "delegate"):
+            if kind == "clarify":
+                yield emit(
+                    {
+                        "type": "error",
+                        "code": "REPORT_CLARIFICATION_REQUIRED",
+                        "stage": stage,
+                        "message": "The report requires clarification.",
+                    }
+                )
+                yield emit(
+                    {"type": "final", "status": "error", "code": "REPORT_CLARIFICATION_REQUIRED"}
+                )
+                return
+            if kind == "delegate":
+                last_error = False
                 break
             if kind == "tool_start" and event.get("tool") == "explore":
                 yield emit(
@@ -607,18 +632,35 @@ def _analyze(req: AnalyzeRequest, state: dict):
                     }
                 )
             elif kind == "result" and event.get("status") == "success":
+                last_error = False
+                stage = "chart"
                 block, descriptor = _chart_result(event["content"]["result"], len(charts) + 1)
+                stage = "exploration"
                 charts.append(block)
                 descriptors.append(descriptor)
                 yield emit({"type": "chart", "chart": block})
             elif kind in ("completion", "explain"):
+                last_error = False
                 yield emit(
                     {"type": "progress", "phase": "summary", "label": "Exploration complete"}
                 )
             elif kind == "error":
+                last_error = True
                 yield emit(
                     {"type": "progress", "phase": "error", "label": "An exploration step failed"}
                 )
+        if last_error:
+            yield emit(
+                {
+                    "type": "error",
+                    "code": "REPORT_EXPLORATION_FAILED",
+                    "stage": stage,
+                    "message": "Report exploration failed.",
+                }
+            )
+            yield emit({"type": "final", "status": "error", "code": "REPORT_EXPLORATION_FAILED"})
+            return
+        stage = "report_generation"
         yield emit({"type": "progress", "phase": "report", "label": "Writing report"})
         chunks, report_tables = [], {}
         for event in ReportGenAgent(client=client, workspace=workspace).run(
@@ -641,7 +683,28 @@ def _analyze(req: AnalyzeRequest, state: dict):
                 chunks.append(f"![](table://{table_id})")
         narrative = "".join(chunks)
         if narrative.startswith("Error generating report:"):
-            raise ValueError("report generation failed")
+            yield emit(
+                {
+                    "type": "error",
+                    "code": "REPORT_GENERATION_FAILED",
+                    "stage": stage,
+                    "message": "Report generation failed.",
+                }
+            )
+            yield emit({"type": "final", "status": "error", "code": "REPORT_GENERATION_FAILED"})
+            return
+        if not narrative.strip():
+            yield emit(
+                {
+                    "type": "error",
+                    "code": "REPORT_EMPTY",
+                    "stage": stage,
+                    "message": "Report generation returned no content.",
+                }
+            )
+            yield emit({"type": "final", "status": "error", "code": "REPORT_EMPTY"})
+            return
+        stage = "report_assembly"
         summary = next(
             (
                 line.strip()
@@ -654,15 +717,27 @@ def _analyze(req: AnalyzeRequest, state: dict):
             "title": req.question,
             "summary": summary,
             "blocks": _report_blocks(narrative, charts, report_tables),
+            "evidence": {
+                "df_version": metadata.version("data_formulator"),
+                "source_use": "unverified",
+                "narrative_verified": False,
+            },
         }
         for block in report["blocks"]:
             yield emit({"type": "report_block", "block": block})
         yield emit({"type": "report", "report": report})
         yield emit({"type": "final", "status": "ok"})
     except Exception as exc:  # noqa: BLE001 - agent failures are sanitized at this boundary
-        log.warning("report failed: %s", type(exc).__name__)
-        yield emit({"type": "error", "message": "Report generation failed."})
-        yield emit({"type": "final", "status": "error"})
+        log.warning("report failed: stage=%s exception=%s", stage, type(exc).__name__)
+        yield emit(
+            {
+                "type": "error",
+                "code": "REPORT_EXECUTION_FAILED",
+                "stage": stage,
+                "message": "Report generation failed.",
+            }
+        )
+        yield emit({"type": "final", "status": "error", "code": "REPORT_EXECUTION_FAILED"})
     finally:
         try:
             _release_sandbox_workers()

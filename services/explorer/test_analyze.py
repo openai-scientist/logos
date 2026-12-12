@@ -1,10 +1,11 @@
 import asyncio
+import json
 from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 from starlette.requests import ClientDisconnect
 
-from app import _ReportResponse, _run_lock, app
+from app import AnalyzeRequest, _analyze, _ReportResponse, _run_lock, app
 
 REQUEST = {
     "tables": [{"name": "data", "table": [{"x": "A", "n": 1}]}],
@@ -57,6 +58,9 @@ def test_analyze_streams_chart_and_report():
     block = events[1]["chart"]
     assert block["rows"] == [{"x": "A", "n": 1}] and block["code"] == "result = data"
     assert block["chart"]["mark"]
+    assert block["evidence"]["rows_complete"] is True
+    assert block["evidence"]["source_use"] == "unverified"
+    assert events[-2]["report"]["evidence"]["narrative_verified"] is False
     assert events[-2]["report"]["blocks"][-1] == block
     assert data.call_args.kwargs["max_iterations"] == 2
     assert report.return_value.run.call_args.args[1][0]["chart_id"] == "chart-1"
@@ -90,6 +94,59 @@ def test_analyze_failure_releases_lock_and_hides_error():
     release.assert_called_once()
 
 
+def test_report_generation_error_is_sanitized_and_terminal():
+    with (
+        patch("data_formulator.datalake.workspace.Workspace"),
+        patch("data_formulator.agents.client_utils.Client"),
+        patch("data_formulator.agents.data_agent.DataAgent") as data,
+        patch("data_formulator.agents.agent_report_gen.ReportGenAgent") as report,
+        patch("app._release_sandbox_workers"),
+    ):
+        data.return_value.run.return_value = iter([{"type": "delegate"}])
+        report.return_value.run.return_value = iter(
+            [{"type": "text_delta", "content": "Error generating report: secret"}]
+        )
+        response = TestClient(app).post("/analyze", json=REQUEST)
+    events = [json.loads(line) for line in response.text.splitlines()]
+    assert "secret" not in response.text
+    assert events[-2]["stage"] == "report_generation"
+    assert events[-1] == {"type": "final", "status": "error", "code": "REPORT_GENERATION_FAILED"}
+    assert not _run_lock.locked()
+
+
+def test_clarification_does_not_generate_report():
+    with (
+        patch("data_formulator.datalake.workspace.Workspace"),
+        patch("data_formulator.agents.client_utils.Client"),
+        patch("data_formulator.agents.data_agent.DataAgent") as data,
+        patch("data_formulator.agents.agent_report_gen.ReportGenAgent") as report,
+        patch("app._release_sandbox_workers"),
+    ):
+        data.return_value.run.return_value = iter([{"type": "clarify", "questions": ["secret"]}])
+        response = TestClient(app).post("/analyze", json=REQUEST)
+    events = [json.loads(line) for line in response.text.splitlines()]
+    assert events[-1]["code"] == "REPORT_CLARIFICATION_REQUIRED"
+    assert "secret" not in response.text
+    report.assert_not_called()
+    assert not _run_lock.locked()
+
+
+def test_failed_exploration_does_not_generate_report():
+    with (
+        patch("data_formulator.datalake.workspace.Workspace"),
+        patch("data_formulator.agents.client_utils.Client"),
+        patch("data_formulator.agents.data_agent.DataAgent") as data,
+        patch("data_formulator.agents.agent_report_gen.ReportGenAgent") as report,
+        patch("app._release_sandbox_workers"),
+    ):
+        data.return_value.run.return_value = iter([{"type": "error", "message": "secret"}])
+        response = TestClient(app).post("/analyze", json=REQUEST)
+    events = [json.loads(line) for line in response.text.splitlines()]
+    assert events[-1]["code"] == "REPORT_EXPLORATION_FAILED"
+    report.assert_not_called()
+    assert not _run_lock.locked()
+
+
 def test_disconnect_before_stream_starts_releases_lock():
     async def content():
         yield "unused"
@@ -110,3 +167,19 @@ def test_disconnect_before_stream_starts_releases_lock():
     assert _run_lock.acquire(blocking=False)
     asyncio.run(run())
     assert not _run_lock.locked()
+
+
+def test_closing_started_report_releases_resources():
+    with (
+        patch("data_formulator.datalake.workspace.Workspace"),
+        patch("data_formulator.agents.client_utils.Client"),
+        patch("data_formulator.agents.data_agent.DataAgent") as data,
+        patch("app._release_sandbox_workers") as release,
+    ):
+        data.return_value.run.return_value = iter([{"type": "action"}])
+        assert _run_lock.acquire(blocking=False)
+        stream = _analyze(AnalyzeRequest(**REQUEST), {"released": False})
+        assert json.loads(next(stream))["type"] == "progress"
+        stream.close()
+        release.assert_called_once()
+        assert not _run_lock.locked()
