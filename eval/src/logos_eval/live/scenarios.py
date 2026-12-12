@@ -1525,7 +1525,12 @@ async def _document(live: Live, workspace: str, made: synth.Synthetic) -> None:
     await live.call("POST", f"{workspace}/data/documents", files={"file": file})
 
 
-async def _question_workspace(live: Live, name: str) -> str:
+async def _question_workspace(live: Live, name: str, table: synth.Synthetic) -> str:
+    """A question Workspace. The table's documentation is a file of the project, the way a
+    researcher gives it today: the question agent reads it with ``context_read`` (the data
+    Workspace's own copy is on its record, which this Workspace does not read)."""
+    file = (synth.DOCUMENT, table.documentation.encode("utf-8"), "text/markdown")
+    await live.call("POST", f"/projects/{live.project}/files", files={"file": file})
     made = await live.call(
         "POST", f"/projects/{live.project}/workspaces", json={"kind": "question", "name": name}
     )
@@ -1622,7 +1627,7 @@ async def question_alone(live: Live) -> list[str]:
     await live.open(data, intake["id"], "explore", synth.OUTCOME)
     await live.job(data, "checks", dataset_version_id=intake["id"], outcome=synth.OUTCOME)
     await _document(live, data, made)
-    workspace = await _question_workspace(live, "câu hỏi gia hạn")
+    workspace = await _question_workspace(live, "câu hỏi gia hạn", made)
     # the researcher knows what the documentation says, word for word
     with arms._researcher("renew", made.script) as researcher:
         await _question_stage(live, workspace, researcher)
@@ -1652,7 +1657,7 @@ async def data_to_question(live: Live) -> list[str]:
     run = next((r for r in runs if r["status"] == "running"), runs[0] if runs else None)
     reason = await _complete(live, data) if run and run["status"] == "running" else None
     check("DSW: Run hoàn tất", run is not None and reason is None, reason or "đã hoàn tất")
-    workspace = await _question_workspace(live, "câu hỏi gia hạn")
+    workspace = await _question_workspace(live, "câu hỏi gia hạn", made)
     links = f"/projects/{live.project}/links"
     link = await live.call("POST", links, json={
         "source_workspace_id": live.workspaces[data], "target_workspace_id":
