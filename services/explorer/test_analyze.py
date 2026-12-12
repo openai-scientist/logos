@@ -1,11 +1,12 @@
 import asyncio
 import json
+import threading
 from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 from starlette.requests import ClientDisconnect
 
-from app import AnalyzeRequest, _analyze, _ReportResponse, _run_lock, app
+from app import AnalyzeRequest, _analyze, _ReportResponse, _run_lock, _stream_analyze, app
 
 REQUEST = {
     "tables": [{"name": "data", "table": [{"x": "A", "n": 1}]}],
@@ -114,6 +115,36 @@ def test_report_generation_error_is_sanitized_and_terminal():
     assert not _run_lock.locked()
 
 
+def test_unknown_chart_template_retains_result_table():
+    result = {
+        "content": {"rows": [{"mean_value": 25}], "virtual": {"row_count": 1}},
+        "code": "result = data.mean()",
+        "refined_goal": {"chart": {"chart_type": "not-a-template", "encodings": {}}},
+    }
+    with (
+        patch("data_formulator.datalake.workspace.Workspace"),
+        patch("data_formulator.agents.client_utils.Client"),
+        patch("data_formulator.agents.data_agent.DataAgent") as data,
+        patch("data_formulator.agents.agent_report_gen.ReportGenAgent") as report,
+        patch("app._release_sandbox_workers"),
+    ):
+        data.return_value.run.return_value = iter(
+            [
+                {"type": "result", "status": "success", "content": {"result": result}},
+                {"type": "delegate"},
+            ]
+        )
+        report.return_value.run.return_value = iter([{"type": "text_delta", "content": "Summary."}])
+        response = TestClient(app).post("/analyze", json=REQUEST)
+    events = [json.loads(line) for line in response.text.splitlines()]
+    assert events[-1]["status"] == "ok"
+    assert not any(event["type"] == "chart" for event in events)
+    table = events[-2]["report"]["blocks"][-1]
+    assert table["type"] == "table" and table["rows"] == [{"mean_value": 25}]
+    assert table["evidence"]["chart_unavailable"] is True
+    assert report.return_value.run.call_args.args[1] == []
+
+
 def test_clarification_does_not_generate_report():
     with (
         patch("data_formulator.datalake.workspace.Workspace"),
@@ -183,3 +214,69 @@ def test_closing_started_report_releases_resources():
         stream.close()
         release.assert_called_once()
         assert not _run_lock.locked()
+
+
+def test_report_timeout_returns_terminal_and_defers_cleanup_until_call_finishes():
+    started = threading.Event()
+    unblock = threading.Event()
+    closed = threading.Event()
+
+    def slow_agent(_req, _state):
+        try:
+            started.set()
+            unblock.wait(5)
+            yield '{"type":"progress"}\n'
+        finally:
+            closed.set()
+
+    try:
+        with patch("app._analyze", slow_agent), patch("app.TIMEOUT_SECONDS", 0.1):
+            response = TestClient(app).post("/analyze", json=REQUEST)
+            events = [json.loads(line) for line in response.text.splitlines()]
+            assert started.is_set()
+            assert events[-1] == {"type": "final", "status": "error", "code": "REPORT_TIMEOUT"}
+            assert _run_lock.locked()
+            assert not closed.is_set()
+    finally:
+        unblock.set()
+    assert closed.wait(5)
+    # The callback releases the lock after closing the generator.
+    assert _run_lock.acquire(timeout=5)
+    _run_lock.release()
+
+
+def test_disconnect_during_agent_call_defers_cleanup():
+    started = threading.Event()
+    unblock = threading.Event()
+    closed = threading.Event()
+
+    def slow_agent(_req, _state):
+        try:
+            started.set()
+            unblock.wait(5)
+            yield '{"type":"progress"}\n'
+        finally:
+            closed.set()
+
+    async def run():
+        state = {"released": False}
+        stream = _stream_analyze(AnalyzeRequest(**REQUEST), state)
+        task = asyncio.create_task(anext(stream))
+        assert await asyncio.to_thread(started.wait, 5)
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+        assert _run_lock.locked() and not closed.is_set()
+        unblock.set()
+        assert await asyncio.to_thread(closed.wait, 5)
+        assert await asyncio.to_thread(_run_lock.acquire, True, 5)
+        _run_lock.release()
+
+    try:
+        with patch("app._analyze", slow_agent):
+            assert _run_lock.acquire(blocking=False)
+            asyncio.run(run())
+    finally:
+        unblock.set()

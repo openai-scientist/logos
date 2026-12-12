@@ -4,6 +4,7 @@ The model is reached through the Platform model gateway with a short-lived lease
 from the environment, and nothing sensitive (lease, full question, rows) is logged.
 """
 
+import asyncio
 import base64
 import hashlib
 import io
@@ -15,6 +16,7 @@ import shutil
 import tempfile
 import threading
 import time
+import traceback
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeout
 from importlib import metadata
@@ -490,10 +492,15 @@ def explore(req: ExploreRequest) -> dict[str, Any]:
     return out
 
 
+class _UnsupportedChartType(ValueError):
+    pass
+
+
 def _chart_result(result: dict[str, Any], number: int) -> tuple[dict, dict]:
     from data_formulator.workflows.create_vl_plots import (
         assemble_vegailte_chart,
         coerce_field_type,
+        get_chart_template,
         resolve_field_type,
     )
 
@@ -502,6 +509,8 @@ def _chart_result(result: dict[str, Any], number: int) -> tuple[dict, dict]:
     frame = pd.DataFrame.from_records(rows)
     chart = (result.get("refined_goal") or {}).get("chart") or {}
     chart_type = chart.get("chart_type", "Bar Chart")
+    if not get_chart_template(chart_type):
+        raise _UnsupportedChartType()
     encodings = chart.get("encodings") or {}
     channels = {
         channel: {
@@ -544,6 +553,27 @@ def _chart_result(result: dict[str, Any], number: int) -> tuple[dict, dict]:
         "code": result.get("code", ""),
     }
     return block, descriptor
+
+
+def _table_result(result: dict[str, Any], number: int) -> dict:
+    content = result["content"]
+    rows = content.get("rows", [])[:MAX_ROWS]
+    row_count = content.get("virtual", {}).get("row_count")
+    return {
+        "type": "table",
+        "title": (result.get("refined_goal") or {}).get("display_instruction")
+        or f"Result {number}",
+        "rows": rows,
+        "row_count": int(row_count) if row_count is not None else len(rows),
+        "columns": list(rows[0]) if rows else [],
+        "code": result.get("code", ""),
+        "evidence": {
+            "refined_goal": result.get("refined_goal") or {},
+            "rows_complete": row_count is not None and int(row_count) <= len(rows),
+            "source_use": "unverified",
+            "chart_unavailable": True,
+        },
+    }
 
 
 def _report_blocks(
@@ -594,7 +624,7 @@ def _analyze(req: AnalyzeRequest, state: dict):
         tables = [{"name": item.name} for item in inputs]
         client = _SafeClient(Client("openai", req.model, req.lease, req.gateway_base))
         agent = DataAgent(client=client, workspace=workspace, max_iterations=req.max_steps)
-        charts, descriptors = [], []
+        charts, descriptors, fallback_tables = [], [], []
         stage = "exploration"
         last_error = False
         for event in agent.run(tables, req.question):
@@ -634,7 +664,20 @@ def _analyze(req: AnalyzeRequest, state: dict):
             elif kind == "result" and event.get("status") == "success":
                 last_error = False
                 stage = "chart"
-                block, descriptor = _chart_result(event["content"]["result"], len(charts) + 1)
+                result = event["content"]["result"]
+                try:
+                    block, descriptor = _chart_result(result, len(charts) + 1)
+                except _UnsupportedChartType:
+                    fallback_tables.append(_table_result(result, len(fallback_tables) + 1))
+                    stage = "exploration"
+                    yield emit(
+                        {
+                            "type": "progress",
+                            "phase": "explore",
+                            "label": "Chart unavailable; result table retained",
+                        }
+                    )
+                    continue
                 stage = "exploration"
                 charts.append(block)
                 descriptors.append(descriptor)
@@ -716,7 +759,7 @@ def _analyze(req: AnalyzeRequest, state: dict):
         report = {
             "title": req.question,
             "summary": summary,
-            "blocks": _report_blocks(narrative, charts, report_tables),
+            "blocks": _report_blocks(narrative, charts, report_tables) + fallback_tables,
             "evidence": {
                 "df_version": metadata.version("data_formulator"),
                 "source_use": "unverified",
@@ -728,7 +771,14 @@ def _analyze(req: AnalyzeRequest, state: dict):
         yield emit({"type": "report", "report": report})
         yield emit({"type": "final", "status": "ok"})
     except Exception as exc:  # noqa: BLE001 - agent failures are sanitized at this boundary
-        log.warning("report failed: stage=%s exception=%s", stage, type(exc).__name__)
+        frames = [
+            (os.path.basename(f.filename), f.lineno)
+            for f in traceback.extract_tb(exc.__traceback__)
+            if os.path.basename(f.filename) in {"app.py", "create_vl_plots.py"}
+        ]
+        log.warning(
+            "report failed: stage=%s exception=%s frames=%s", stage, type(exc).__name__, frames
+        )
         yield emit(
             {
                 "type": "error",
@@ -757,18 +807,72 @@ def analyze(req: AnalyzeRequest):
 
 async def _stream_analyze(req: AnalyzeRequest, state: dict):
     iterator = _analyze(req, state)
+    pending = None
+    deadline = time.monotonic() + TIMEOUT_SECONDS
+
+    def close_after_call(_future):
+        try:
+            iterator.close()
+        finally:
+            _release_report(state)
+
     try:
         while True:
-            event = await anyio.to_thread.run_sync(next, iterator, None)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                yield (
+                    json.dumps(
+                        {
+                            "type": "error",
+                            "code": "REPORT_TIMEOUT",
+                            "stage": "timeout",
+                            "message": "Report generation timed out.",
+                        }
+                    )
+                    + "\n"
+                )
+                yield (
+                    json.dumps({"type": "final", "status": "error", "code": "REPORT_TIMEOUT"})
+                    + "\n"
+                )
+                break
+            pending = _pool.submit(next, iterator, None)
+            try:
+                event = await asyncio.wait_for(
+                    asyncio.shield(asyncio.wrap_future(pending)), remaining
+                )
+            except TimeoutError:
+                state["deferred"] = True
+                pending.add_done_callback(close_after_call)
+                pending = None
+                yield (
+                    json.dumps(
+                        {
+                            "type": "error",
+                            "code": "REPORT_TIMEOUT",
+                            "stage": "timeout",
+                            "message": "Report generation timed out.",
+                        }
+                    )
+                    + "\n"
+                )
+                yield (
+                    json.dumps({"type": "final", "status": "error", "code": "REPORT_TIMEOUT"})
+                    + "\n"
+                )
+                break
+            pending = None
             if event is None:
                 break
             yield event
     finally:
-        # A disconnect can happen while the agent is in a model call. Wait for that call before
-        # closing its generator, so its sandbox is never cleaned up while it is still in use.
-        with anyio.CancelScope(shield=True):
-            await anyio.to_thread.run_sync(iterator.close)
-            _release_report(state)
+        if pending is not None:
+            state["deferred"] = True
+            pending.add_done_callback(close_after_call)
+        elif not state.get("deferred"):
+            with anyio.CancelScope(shield=True):
+                await anyio.to_thread.run_sync(iterator.close)
+                _release_report(state)
 
 
 class _ReportResponse(StreamingResponse):
@@ -782,4 +886,5 @@ class _ReportResponse(StreamingResponse):
         finally:
             with anyio.CancelScope(shield=True):
                 await self.body_iterator.aclose()
-                _release_report(self.state)
+                if not self.state.get("deferred"):
+                    _release_report(self.state)
