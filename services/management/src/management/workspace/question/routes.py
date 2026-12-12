@@ -15,7 +15,17 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, Request
 from logos_data.review import split_review_work
-from logos_question import canvas, cards, data_view, framing, handoff, phases, proposals, review
+from logos_question import (
+    canvas,
+    cards,
+    data_view,
+    feasibility,
+    framing,
+    handoff,
+    phases,
+    proposals,
+    review,
+)
 from logos_question.families import Family
 from logos_question.handoff import HandoffRefused
 from logos_question.objects import (
@@ -280,6 +290,14 @@ async def read_progress(
                 "domain_known": data.domain_known,
                 "roles": data.roles,
                 "readiness": data.readiness,
+                # the rows the data stage held out, and whether they are still unseen: a seal
+                # after a look at the outcome leaves none unseen; None where it does not say
+                "held_out": {
+                    "rows": data.confirmation_rows,
+                    "late_seal": data.late_seal,
+                    "rows_seen": data.rows_seen,
+                    "unseen": feasibility.unseen_rows(data),
+                },
             },
         }
 

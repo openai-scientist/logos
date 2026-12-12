@@ -785,3 +785,24 @@ def test_the_turns_work_is_the_platforms_own_measure_its_waits_apart():
     meter.usage({"turn_id": "t3"})  # an older platform without the measure
     assert meter.worked() == 120.0
     assert meter.summary()["worked_s"] == 120.0
+
+
+def test_the_looks_at_the_outcome_are_told_apart_by_the_seal_they_came_before_or_under():
+    def core(kind: str, **obj) -> dict:
+        return {"payload": {"core": json.dumps({"type": kind, "object": obj})}}
+
+    records = [
+        core("Look", seal="unsealed", rows_read=600),
+        {"payload": {"summary": "not a core"}},
+        core("Seal", method="random"),
+        core("Look", seal="seal-1", rows_read=480),
+        core("Look", seal="unsealed", rows_read=600),  # other content, not yet sealed
+    ]
+    before, after = scenarios.outcome_looks(records)
+    assert [x["rows_read"] for x in before] == [600, 600]
+    assert [x["rows_read"] for x in after] == [480]
+
+
+def test_the_late_seal_case_is_registered_after_the_handed_on_one():
+    names = [s.__name__ for s in scenarios.SCENARIOS.values()]  # by_cause keeps the name
+    assert names[-2:] == ["data_to_question", "late_seal_to_question"]

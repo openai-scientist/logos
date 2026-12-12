@@ -1634,23 +1634,34 @@ async def question_alone(live: Live) -> list[str]:
     return []
 
 
-async def data_to_question(live: Live) -> list[str]:
-    """The data stage prepares the simulated table to its handoff, its Run completes, a Link the
-    manager approves carries the handoff to the question stage, which walks to its own."""
+#: a look at the outcome taken before any seal (copied from logos_data/reads.py ``UNSEALED``:
+#: eval may not import the system)
+UNSEALED = "unsealed"
+
+
+def outcome_looks(records: list[dict[str, Any]]) -> tuple[list[dict], list[dict]]:
+    """The looks at the outcome of a data Workspace's record, read from its core: those taken
+    before its first seal, and those under a seal."""
+    before: list[dict] = []
+    after: list[dict] = []
+    sealed = False
+    for record in records:
+        core = (record.get("payload") or {}).get("core")
+        if not isinstance(core, str):
+            continue
+        made = json.loads(core)
+        if made.get("type") == "Seal":
+            sealed = True
+        elif made.get("type") == "Look":
+            look = made.get("object") or {}
+            (after if sealed and look.get("seal") != UNSEALED else before).append(look)
+    return before, after
+
+
+async def _linked_question(live: Live, data: str, made: synth.Synthetic) -> tuple[str, str]:
+    """The data Workspace's Run completed, a Link the manager approves carries its handoff to a
+    new question Workspace: (the question Workspace, the Run the Link opened there)."""
     check = live.monitor.check
-    await live.new_project()
-    made, intake = await _synthetic(live, "renew")
-    data = await live.workspace("dữ liệu gia hạn")
-    await live.open(data, intake["id"], "explore", synth.OUTCOME)
-    await live.job(data, "checks", dataset_version_id=intake["id"], outcome=synth.OUTCOME)
-    await _document(live, data, made)
-    live.answer = _bank_answer
-    session = await live.session(data, "auto")
-    await live.say(
-        data, session, "renew",
-        "Mục đích: khám phá điều gì đi cùng việc khách gia hạn (cột y). Tài liệu mô tả đã tải "
-        "lên. Hãy đi qua từng pha tới bàn giao và đề nghị tôi công bố.",
-    )  # fmt: skip
     handoff = await live.client.get(f"/api/v1{data}/data/handoff")
     check("DSW: có gói bàn giao", handoff.is_success, str(handoff.status_code))
     runs = await live.call("GET", f"{data}/runs")
@@ -1668,6 +1679,38 @@ async def data_to_question(live: Live) -> list[str]:
     accepted = await live.call("POST", f"{links}/{link['id']}/response", json={"accept": True})
     target = accepted["response"]["target_run_id"]
     check("Link: HWS mở Run từ gói DSW", bool(target), str(target))
+    return workspace, target
+
+
+DATA_REQUEST = (
+    "Mục đích: khám phá điều gì đi cùng việc khách gia hạn (cột y). Tài liệu mô tả đã tải lên. "
+    "Hãy đi qua từng pha tới bàn giao và đề nghị tôi công bố."
+)
+
+
+async def data_to_question(live: Live) -> list[str]:
+    """The data stage prepares the simulated table to its handoff, its Run completes, a Link the
+    manager approves carries the handoff to the question stage, which walks to its own. The
+    outcome is declared, and part of the rows held out, before anything reads its values: the
+    held-out part stays unseen for the question stage (``late_seal_to_question`` is the case
+    where it does not)."""
+    check = live.monitor.check
+    await live.new_project()
+    made, intake = await _synthetic(live, "renew")
+    data = await live.workspace("dữ liệu gia hạn")
+    await live.open(data, intake["id"], "explore", synth.OUTCOME)
+    await live.job(data, "seal", method="random", fraction=0.2)
+    await _document(live, data, made)
+    live.answer = _bank_answer
+    session = await live.session(data, "auto")
+    await live.say(data, session, "renew", DATA_REQUEST)
+    before, after = outcome_looks(await live.records(data))
+    check("DSW: không nhìn outcome trước niêm phong", not before, f"{len(before)} lần nhìn")
+    check("DSW: có nhìn outcome trên phần đã niêm phong", bool(after), f"{len(after)} lần nhìn")
+    workspace, target = await _linked_question(live, data, made)
+    held = (await live.call("GET", f"{workspace}/question/progress"))["data"]["held_out"]
+    check("HWS: phần giữ lại còn chưa xem", held["late_seal"] is False and held["unseen"] > 0,
+          json.dumps(held))  # fmt: skip
     with arms._researcher("renew", made.script) as researcher:
         document = await _question_stage(live, workspace, researcher)
     handed = (document or {}).get("data_handoff") or {}
@@ -1675,6 +1718,32 @@ async def data_to_question(live: Live) -> list[str]:
           bool(handed.get("object_id")), str(handed.get("object_id")))  # fmt: skip
     check("HWS: bàn giao từ đúng Run của Link", (document or {}).get("run_id") == target,
           str((document or {}).get("run_id")))  # fmt: skip
+    return []
+
+
+async def late_seal_to_question(live: Live) -> list[str]:
+    """Registered negative case: the data stage reads the outcome before it holds a part out.
+    The handoff says the seal came late, and the question stage never calls the held-out rows
+    unseen. It stops at the pin: the question stage's own walk is ``data_to_question``'s."""
+    check = live.monitor.check
+    await live.new_project()
+    made, intake = await _synthetic(live, "renew")
+    data = await live.workspace("dữ liệu gia hạn (niêm phong muộn)")
+    await live.open(data, intake["id"], "explore", synth.OUTCOME)
+    await live.job(data, "checks", dataset_version_id=intake["id"], outcome=synth.OUTCOME)
+    await live.job(data, "seal", method="random", fraction=0.2)
+    await _document(live, data, made)
+    before, _ = outcome_looks(await live.records(data))
+    check("DSW: đã nhìn outcome trước niêm phong (ca đăng ký)", bool(before),
+          f"{len(before)} lần nhìn")  # fmt: skip
+    live.answer = _bank_answer
+    session = await live.session(data, "auto")
+    await live.say(data, session, "renew", DATA_REQUEST)
+    workspace, _ = await _linked_question(live, data, made)
+    held = (await live.call("GET", f"{workspace}/question/progress"))["data"]["held_out"]
+    check("HWS: niêm phong muộn hiện ra, không còn dòng chưa xem",
+          held["late_seal"] is True and held["unseen"] == 0 and (held["rows"] or 0) > 0,
+          json.dumps(held))  # fmt: skip
     return []
 
 
@@ -1695,6 +1764,7 @@ SCENARIOS: dict[int, Scenario] = {
             critic_test,
             question_alone,
             data_to_question,
+            late_seal_to_question,
         ),
         start=1,
     )
