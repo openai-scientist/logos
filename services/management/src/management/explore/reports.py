@@ -147,6 +147,7 @@ async def run(state, step_id, request, frames, constraints, question):
             if status == "ok"
             else ("cancelled" if status == "cancelled" else "execution_error")
         )
+        checked_block = False
         if status == "ok" and report is not None:
             for block in report.get("blocks", []):
                 if block.get("type") not in {"chart", "table"}:
@@ -156,9 +157,8 @@ async def run(state, step_id, request, frames, constraints, question):
                     "rows": block.get("rows"),
                     "row_count": block.get("row_count") if evidence.get("rows_complete") else None,
                 }
-                block_check = data_checks.verify(
-                    question, frames, guard.result_data(answer), constraints
-                )
+                checked_block = True
+                block_check = guard.verify(question, frames, answer, constraints)
                 block["verification"] = {
                     "status": block_check.status,
                     "reasons": block_check.reasons,
@@ -167,6 +167,13 @@ async def run(state, step_id, request, frames, constraints, question):
                 if block_check.status == "blocked":
                     checked = block_check
                     break
+        if (
+            status == "ok"
+            and not checked_block
+            and constraints.get("source_mode") == "compare"
+            and constraints.get("comparison_column")
+        ):
+            checked = guard.verify(question, frames, {}, constraints)
         if status == "ok" and checked.status == "blocked":
             status, outcome, message, report = (
                 "error",

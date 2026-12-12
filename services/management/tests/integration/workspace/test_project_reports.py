@@ -3,6 +3,7 @@ import json
 from uuid import UUID, uuid4
 
 import httpx
+import pytest
 
 from management.explore import reports
 from management.explore.models import ProjectExploreStep
@@ -388,3 +389,66 @@ async def test_cancelled_report_retry_does_not_restart(harness):
         assert retry.json()["data"]["id"] == step["id"]
         assert retry.json()["data"]["status"] == "cancelled"
         assert len([path for path, _ in sent if path == "/analyze"]) == 1
+
+
+@pytest.mark.parametrize(
+    "question",
+    ["Compare mean value_usd for each file separately", "Compare mean value_usd by file"],
+)
+@pytest.mark.parametrize("reverse", [False, True])
+async def test_separate_comparison_report_checks_blocks_and_history(harness, reverse, question):
+    sent = []
+    payload = {"rows": [], "row_count": 2}
+    harness.app.state.settings.explorer_url = "http://explorer.test"
+
+    def respond(request):
+        sent.append(json.loads(request.content))
+        block = {
+            "type": "table",
+            "rows": payload["rows"],
+            "row_count": payload["row_count"],
+            "evidence": {"rows_complete": payload["row_count"] == len(payload["rows"])},
+        }
+        events = line({"type": "report", "report": {"title": "Comparison", "blocks": [block]}})
+        return httpx.Response(200, content=events + line({"type": "final", "status": "ok"}))
+
+    harness.app.state.explorer_transport = httpx.MockTransport(respond)
+    async with harness.client() as client:
+        s = await study(harness, client)
+        first = await _upload(client, s, "Sales A", b"value_usd\n10\n20\n")
+        second = await _upload(client, s, "Sales B", b"value_usd\n100\n200\n")
+        versions = [first, second]
+        if reverse:
+            versions.reverse()
+        session = await _session(client, s, versions)
+        rows = [{"source": f"{first}:", "average": 15}, {"source": f"{second}:", "average": 150}]
+        payload["rows"] = rows
+        url = _url(s, f"/sessions/{session['id']}/analyze")
+        saved_steps = []
+        for bad_rows, count in [
+            (rows, 2),
+            (rows[:1], 1),
+            ([{"source": "wrong", "average": 15}, rows[1]], 2),
+            ([{"average": 15}, {"average": 150}], 2),
+            (rows[:1], 2),
+        ]:
+            payload["rows"], payload["row_count"] = bad_rows, count
+            response = await client.post(url, json={"question": question}, headers=s.headers)
+            assert response.status_code == 202, response.text
+            step = response.json()["data"]
+            task = reports.running.get(UUID(step["id"]))
+            if task:
+                await asyncio.wait_for(task, 10)
+            path = _url(s, f"/sessions/{session['id']}/steps/{step['id']}")
+            saved_steps.append((await client.get(path)).json()["data"])
+        correct = saved_steps[0]
+        check = correct["report"]["blocks"][0]["verification"]
+        assert any(c["code"] == "output" and c["status"] == "pass" for c in check["checks"])
+        assert check["status"] == "unverified" and correct["provenance"]["used_sources"] is None
+        assert all(label in sent[0]["question"] for label in [f"{first}:", f"{second}:"])
+        assert all(
+            step["outcome"] == "insufficient_evidence" and step["report"] is None
+            for step in saved_steps[1:]
+        )
+        history = (await client.get(_url(s, f"/sessions/{session['id']}"))).json()["data"]["steps"]
+        assert history[0]["report"]["blocks"][0]["verification"] == check

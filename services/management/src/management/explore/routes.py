@@ -551,7 +551,7 @@ async def ask_in_session(
             await db.commit()
             return ok(service.step_item(step))
         before = None if parent is None or constraints else (parent.dialog, parent.rows or [])
-        engine_question = guard.engine_question(question, constraints)
+        engine_question = guard.engine_question(question, preflight.constraints, tables)
         ask_progress.emit("synthesize", "Running data analysis")
         answer = await formulator.ask(
             request.app.state,
@@ -575,9 +575,7 @@ async def ask_in_session(
             if hidden:
                 table["hidden_columns"] = hidden
         if answer.get("status") == "ok":
-            checked = data_checks.verify(
-                question, frames, guard.result_data(answer), preflight.constraints
-            )
+            checked = guard.verify(question, frames, answer, preflight.constraints)
             outcome = "answered" if checked.status != "blocked" else "insufficient_evidence"
             if checked.status == "blocked":
                 answer = {"status": "error", "message": "; ".join(checked.reasons)}
@@ -886,7 +884,7 @@ async def _analyze_session(project_id, session_id, body, request, principal, db)
                 model,
                 names,
                 reads,
-                guard.engine_question(question, constraints),
+                guard.engine_question(question, preflight.constraints, tables),
                 body.max_steps,
             ),
             frames,

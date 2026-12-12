@@ -102,13 +102,44 @@ def confirmation(parent, body, tables):
     return parent.question, constraints
 
 
-def engine_question(question, constraints):
+def engine_question(question, constraints, tables):
     if constraints and constraints.get("metric_confirmed"):
-        return (
-            f"{question}\nUser-confirmed definition: {constraints['metric']} is column "
+        question += (
+            f"\nUser-confirmed definition: {constraints['metric']} is column "
             f"{constraints['metric_column']} in source {constraints['source_id']}."
         )
+    if (
+        constraints
+        and constraints.get("source_mode") == "compare"
+        and constraints.get("comparison_column")
+    ):
+        labels = [f"{table['name']}: {table['source_id']}" for table in tables]
+        question += (
+            "\nFor this separate-source comparison, return one row per source with a "
+            "source column containing exactly the corresponding source ID and one numeric "
+            "column containing that source's result. Source IDs by input table: "
+            + "; ".join(labels)
+            + ". Do not combine the sources."
+        )
     return question
+
+
+def verify(question, frames, answer, constraints):
+    checked = data_checks.verify(question, frames, result_data(answer), constraints)
+    if constraints.get("source_mode") == "compare" and constraints.get("comparison_column"):
+        output = next((c for c in checked.checks if c.get("code") == "output"), None)
+        if not output or output.get("status") != "pass":
+            checked.status = "blocked"
+            reason = (
+                "A complete, independently checked value with a unique label "
+                "for each source is required."
+            )
+            if reason not in checked.reasons:
+                checked.reasons.append(reason)
+            checked.checks.append(
+                {"code": "comparison_publication", "status": "blocked", "reason": reason}
+            )
+    return checked
 
 
 def require_rollout(settings, project_id):

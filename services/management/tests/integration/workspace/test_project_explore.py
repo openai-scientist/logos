@@ -9,6 +9,7 @@ from uuid import UUID, uuid4
 
 import httpx
 import pandas as pd
+import pytest
 from sqlalchemy import select
 
 from management.datasets.models import DatasetVersion
@@ -866,6 +867,7 @@ async def test_numeric_verification_blocks_wrong_answer_and_keeps_evidence(harne
             c["status"] == "pass" and c["code"] == "output" for c in item["verification"]["checks"]
         )
         assert item["provenance"]["used_sources"] is None
+        assert sent[-1]["question"] == "What is the average value_usd?"
         result["rows"] = [{"average": 10}]
         wrong = await _ask(client, s, session, "What is the average value_usd?")
         assert wrong.status_code == 201, wrong.text
@@ -896,3 +898,50 @@ async def test_data_rollout_requires_an_explicit_project_id(harness):
         harness.app.state.settings.explore_data_project_ids = str(s.project["id"])
         allowed = await _ask(client, s, session, "Summarize")
         assert allowed.status_code == 201 and len(sent) == 1
+
+
+@pytest.mark.parametrize(
+    "question",
+    ["Compare mean value_usd for each file separately", "Compare mean value_usd by file"],
+)
+@pytest.mark.parametrize("reverse", [False, True])
+async def test_separate_comparison_answer_checks_source_labels_and_history(
+    harness, reverse, question
+):
+    sent = []
+    reply = {**REPLY, "columns": ["source", "average"], "rows": [], "row_count": 2}
+    _explorer(harness, sent, reply)
+    async with harness.client() as client:
+        s = await study(harness, client)
+        first = await _upload(client, s, "Sales A", b"value_usd\n10\n20\n")
+        second = await _upload(client, s, "Sales B", b"value_usd\n100\n200\n")
+        versions = [first, second]
+        if reverse:
+            versions.reverse()
+        session = await _session(client, s, versions)
+        labels = {f"{first}:": 15, f"{second}:": 150}
+        rows = [{"source": label, "average": value} for label, value in labels.items()]
+        reply["rows"] = rows
+        valid = await _ask(client, s, session, question)
+        item = valid.json()["data"]
+        assert item["rows"] == rows and item["outcome"] == "answered"
+        assert item["verification"]["status"] == "unverified"
+        assert any(
+            c["code"] == "output" and c["status"] == "pass" for c in item["verification"]["checks"]
+        )
+        assert item["provenance"]["used_sources"] is None
+        assert all(label in sent[-1]["question"] for label in labels)
+        for bad_rows, count in [
+            (rows[:1], 1),
+            ([{"source": "unknown", "average": 15}, rows[1]], 2),
+            ([{"average": 15}, {"average": 150}], 2),
+            (rows[:1], 2),
+            ([{"source": rows[0]["source"], "average": 150}, rows[1]], 2),
+        ]:
+            reply["rows"], reply["row_count"] = bad_rows, count
+            denied = await _ask(client, s, session, question)
+            assert denied.json()["data"]["outcome"] == "insufficient_evidence"
+            assert denied.json()["data"]["rows"] == []
+        history = (await client.get(_url(s, f"/sessions/{session['id']}"))).json()["data"]["steps"]
+        assert history[0]["verification"] == item["verification"]
+        assert all(step["verification"]["status"] == "blocked" for step in history[1:])
