@@ -1,8 +1,8 @@
 # Kế hoạch nâng cấp lõi Explore Data
 
-**Trạng thái** — Đề xuất kỹ thuật cho Project Explore, chưa thay đổi runtime.
+**Trạng thái** — Đã duyệt hướng triển khai cho Project Explore. Các tiêu chí bên dưới dùng để nghiệm thu.
 
-**Quyết định đề xuất** — Giữ Data Formulator 0.7.0 trong giai đoạn đầu. Đưa việc xác định câu hỏi, chọn nguồn, kiểm tra phép tính và quyết định có công bố kết quả hay không về Project Explore. Chỉ thay từng loại phép tính khi có bằng chứng cần thay.
+**Quyết định** — Data Formulator 0.7.0 là engine phân tích duy nhất cho Answer và Report. Thư viện tiếp tục lập kế hoạch phân tích, sinh và chạy code, tạo bảng, biểu đồ và báo cáo. Project Explore chọn nguồn, làm rõ yêu cầu, kiểm tra đầu vào và xác minh đầu ra. Không xây thêm planner, executor, dịch vụ profiling hoặc nhánh tính toán thay thế.
 
 ## 1. Vấn đề cần giải quyết
 
@@ -37,7 +37,7 @@ Ví dụ, Explore có thể đếm số khóa trùng trên hai bảng được p
 - [Explorer](../services/explorer/app.py) dùng `DataTransformationAgent.run/followup` cho Answer. Agent vừa chọn cách biến đổi vừa thực thi. Report đi qua `/analyze` với `DataAgent` và `ReportGenAgent`. Chỉ sửa prompt Answer sẽ bỏ sót Report.
 - Phiên bản thư viện được ghim trong [pyproject](../services/explorer/pyproject.toml) và [Dockerfile](../services/explorer/Dockerfile). Giữ nguyên cả hai trong đợt đầu. Không sửa mã trong thư viện.
 
-**Giới hạn quan trọng** — Kế hoạch do Explore duyệt chưa đảm bảo agent thực thi đúng kế hoạch. Truyền hướng dẫn qua prompt chỉ có tác dụng định hướng. Để kiểm soát thực tế, chỉ cấp bảng được phép, đối chiếu kết quả bằng phép tính độc lập và dùng phép toán định sẵn khi bắt buộc phải kiểm soát trước thực thi.
+**Giới hạn quan trọng** — Phần mô tả yêu cầu của Explore chưa đảm bảo agent thực thi đúng ý người dùng. Truyền hướng dẫn qua prompt chỉ có tác dụng định hướng. Để kiểm soát thực tế, chỉ cấp bảng được phép, chặn yêu cầu thiếu điều kiện và đối chiếu kết quả bằng các kiểm tra độc lập. Giá trị tính để kiểm tra chỉ dùng phát hiện sai lệch, không được thay thế câu trả lời của thư viện.
 
 ## 4. Luồng mục tiêu
 
@@ -48,7 +48,7 @@ Câu hỏi + nguồn đã chọn + ngữ cảnh hợp lệ
   → Kiểm tra điều kiện tính toán
       ├─ Thiếu định nghĩa → hỏi lại
       ├─ Thiếu nguồn hoặc không đủ quyền → dừng và giải thích an toàn
-      └─ Đủ điều kiện → thực thi
+      └─ Đủ điều kiện → Data Formulator lập kế hoạch và thực thi
   → Đối chiếu kết quả, kiểm tra nguồn và số liệu
   → Answer hoặc Report + bằng chứng theo step
 ```
@@ -67,7 +67,7 @@ Câu hỏi + nguồn đã chọn + ngữ cảnh hợp lệ
 
 ### PR2 — Kiểm tra ý nghĩa trước khi tính
 
-- Tạo kế hoạch tối thiểu cho mỗi câu hỏi gồm nguồn, cột, chỉ số, phép toán, đơn vị, bộ lọc, mức tổng hợp, mẫu số, quy tắc null và khóa join nếu cần. Chỉ yêu cầu những trường liên quan.
+- Ghi nhận những ràng buộc xác định được từ câu hỏi và schema gồm nguồn, cột, chỉ số, phép toán, đơn vị, bộ lọc, mức tổng hợp, mẫu số, quy tắc null và khóa join nếu cần. Chỉ yêu cầu những trường liên quan.
 - Phân biệt “so sánh riêng từng file”, “gộp dòng” và “nối theo khóa”. Hai bảng không liên quan vẫn có thể so sánh số dòng. Không suy ra quan hệ từ tên cột giống nhau.
 - Nếu người dùng chỉ hỏi một bảng, bỏ nguồn dư và cho biết nguồn thực sự cần thiết. Nếu họ yêu cầu cả hai nhưng một bảng thiếu dữ liệu, nêu rõ phần trả lời được và phần thiếu.
 - Chặn chỉ số tự suy diễn, gộp đơn vị không tương thích và tỷ giá không có cơ sở. Hỏi một câu cụ thể, cho phép trả lời tiếp trong cùng session. Không sửa metadata DSW.
@@ -79,7 +79,7 @@ Câu hỏi + nguồn đã chọn + ngữ cảnh hợp lệ
 - Với join, kiểm tra kiểu khóa, khóa rỗng, số lần xuất hiện, tỷ lệ khớp và nguy cơ nhân dòng trên dữ liệu được phép. Không mặc định loại trùng. Với quan hệ nhiều–nhiều thiếu quy tắc, hỏi lại trước khi tính tổng.
 - Với số đếm, tổng, trung bình và tỷ lệ, đối chiếu bằng phép tính xác định trên cùng phạm vi, trước giới hạn dòng hiển thị. Kiểm tra mẫu số, null, lọc, làm tròn và kết quả theo nhóm. Không dùng mẫu preview để chứng nhận toàn bảng.
 - Ví dụ “doanh thu trung bình mỗi khách hàng” phải xác định có tính khách chưa mua hàng hay không. Tính tổng theo khách trước khi lấy trung bình. Không dùng giá trị trung bình mỗi đơn.
-- Phân biệt nguồn được chọn, được nạp và có bằng chứng đã dùng. Nếu chưa thể chứng minh nguồn thực thi, ghi rõ điều đó. Lưu kế hoạch, phiên bản engine, kiểm tra và lý do theo step, không lưu thêm dữ liệu thô hay khóa model.
+- Phân biệt nguồn được chọn, được nạp và có bằng chứng đã dùng. Nếu chưa thể chứng minh nguồn thực thi, ghi rõ điều đó. Lưu ràng buộc đã xác nhận, phiên bản thư viện, kiểm tra và lý do theo step, không lưu thêm dữ liệu thô hay khóa model.
 - Khi kiểm tra thất bại, chặn KPI sai và giải thích điều kiện còn thiếu. Nếu chưa có bộ kiểm tra phù hợp, không gắn nhãn đã xác minh. Diễn giải chỉ được dùng các số đã công bố.
 
 **Đạt khi** kiểm thử cố ý trả số sai, đổi mẫu số hoặc nhân dòng đều phát hiện được. Phép so sánh song song không tự join. Đảo thứ tự nguồn giữ nguyên kết quả gắn với từng file.
@@ -88,7 +88,7 @@ Câu hỏi + nguồn đã chọn + ngữ cảnh hợp lệ
 
 - Dùng cùng điều kiện đầu vào cho Report. Đối chiếu số trên từng biểu đồ và phần diễn giải với bảng kết quả. Không công bố biểu đồ sai dù các phần khác hợp lệ.
 - Tách tình huống cần hỏi lại, thiếu bằng chứng, từ chối theo quyền và lỗi thực thi. Bổ sung trường phản hồi tương thích ngược. UI hiển thị nguồn, công thức, giả định và cảnh báo theo nhu cầu mở rộng.
-- Tái hiện và sửa lỗi Report theo nguyên nhân đã xác minh. Kiểm tra hủy, timeout, thử lại và chống tạo step trùng. Không tự chuyển sang engine cũ khi vi phạm điều kiện dữ liệu.
+- Tái hiện và sửa lỗi Report theo nguyên nhân đã xác minh. Kiểm tra hủy, timeout, thử lại và chống tạo step trùng. Nếu không đủ căn cứ, trả lời rõ phần còn thiếu và giữ nguyên điều kiện an toàn.
 
 **Đạt khi** Report và Answer cho cùng số liệu với cùng định nghĩa, Report có trạng thái cuối rõ ràng, không còn lỗi không phân loại trong ca tái hiện. Session cũ mở được và DSW không thay đổi hành vi.
 
@@ -103,10 +103,8 @@ Câu hỏi + nguồn đã chọn + ngữ cảnh hợp lệ
 
 Điều kiện mở thử nghiệm là không có ca lộ dữ liệu, lẫn nguồn, tự tạo chỉ số, gộp sai đơn vị hay nhân tổng do join trong bộ trọng yếu. Các phép tính xác định phải khớp đáp án theo sai số quy định từng ca. Công bố cả số ca và số lần chạy. Không suy rộng thành cam kết chính xác tuyệt đối.
 
-## 7. Khi nào nên thay engine?
+## 7. Tích hợp và triển khai
 
-1. **Giữ hiện tại** nếu các kiểm tra đáp ứng mục tiêu. Đặt lớp chuyển đổi nhỏ riêng cho Project Explore, giữ API và lưu lịch sử hiện có.
-2. **Thay một phần** nếu không thể đảm bảo phép tính có cấu trúc. Dùng hàm xác định trên bảng đã cấp quyền cho các phép tổng hợp và join đã duyệt. Data Formulator tiếp tục xử lý khám phá tự do và biểu đồ. Không xây thêm kho dữ liệu hoặc dịch vụ mới ở bước này.
-3. **Chỉ thay toàn bộ** khi benchmark cùng đầu vào chứng minh lợi ích về độ đúng, khả năng truy vết, độ trễ hoặc chi phí. Kiểm tra tương thích bảng, biểu đồ, report, hủy, lỗi và khả năng đọc lịch sử. Dialog nội bộ của thư viện không được chuyển nguyên sang engine khác.
-
-Triển khai bằng cờ riêng cho Project Explore. Chạy đối chiếu trước trên dữ liệu tổng hợp, sau đó mở theo nhóm. Khi rollback, giữ lịch sử và các chốt an toàn. Tạm khóa loại phép tính có rủi ro nếu engine cũ không đáp ứng điều kiện. Không đổi phiên bản Data Formulator dùng chung hoặc chuyển DSW sang engine mới trong kế hoạch này.
+1. Dùng đường gọi hiện có của Data Formulator. Giữ mặc định của DSW, Papers và phiên bản thư viện. Không chỉnh mã trong gói cài đặt.
+2. Dùng chung các kiểm tra đầu vào và đầu ra giữa Answer và Report khi dữ liệu cho phép. Nếu Report chỉ trả mô tả hoặc ảnh, ghi rõ giới hạn xác minh, không suy ra số liệu từ ảnh.
+3. Chạy benchmark có đối chứng trên dữ liệu tổng hợp, kiểm thử session và kiểm tra hồi quy DSW trước khi mở theo nhóm bằng cờ riêng cho Project Explore. Khi cần quay lại phiên bản trước, giữ lịch sử và chặn các phép tính đã biết có rủi ro. Không thay đổi dữ liệu nghiên cứu.
