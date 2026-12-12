@@ -155,6 +155,8 @@ class Settings(BaseSettings):
     # The explorer service that answers a researcher's question about the exploration rows of a
     # run's table. Empty: the exploration routes answer 503 EXPLORER_OFF.
     explorer_url: str = ""
+    # Comma-separated project UUIDs allowed to use Explore Data; empty holds rollout.
+    explore_data_project_ids: str = ""
     explorer_timeout_seconds: float = Field(default=180.0, gt=0, le=1800)
     # Both values must be set for the internal paper service to be enabled.
     papers_service_url: str | None = None

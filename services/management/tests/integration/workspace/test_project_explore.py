@@ -86,6 +86,8 @@ async def _looks(harness, ws) -> list:
 
 
 async def _session(client, s, versions=(), title=None):
+    settings = client._transport.app.state.settings
+    settings.explore_data_project_ids += f",{s.project['id']}"
     body = {"dataset_version_ids": list(versions), **({"title": title} if title else {})}
     made = await client.post(_url(s, "/sessions"), json=body, headers=s.headers)
     assert made.status_code == 201, made.text
@@ -734,6 +736,7 @@ async def test_collection_selection_is_persisted_and_only_selected_table_is_sent
         )
         assert package.status_code == 201, package.text
         version = package.json()["data"]["id"]
+        harness.app.state.settings.explore_data_project_ids += f",{s.project['id']}"
         session = await client.post(
             _url(s, "/sessions"),
             headers=s.headers,
@@ -870,3 +873,26 @@ async def test_numeric_verification_blocks_wrong_answer_and_keeps_evidence(harne
         assert wrong.json()["data"]["rows"] == []
         history = await client.get(_url(s, f"/sessions/{session['id']}"))
         assert history.json()["data"]["steps"][-1]["verification"]["status"] == "blocked"
+
+
+async def test_data_rollout_requires_an_explicit_project_id(harness):
+    sent = []
+    _explorer(harness, sent, REPLY)
+    async with harness.client() as client:
+        s = await study(harness, client)
+        session = await _session(client, s, [await _upload(client, s)])
+        harness.app.state.settings.explore_data_project_ids = ""
+        refused = await _ask(client, s, session, "Summarize")
+        assert (
+            refused.status_code == 403
+            and refused.json()["error"]["code"] == "EXPLORE_DATA_DISABLED"
+        )
+        report = await client.post(
+            _url(s, f"/sessions/{session['id']}/analyze"),
+            json={"question": "Summarize"},
+            headers=s.headers,
+        )
+        assert report.status_code == 403 and not sent
+        harness.app.state.settings.explore_data_project_ids = str(s.project["id"])
+        allowed = await _ask(client, s, session, "Summarize")
+        assert allowed.status_code == 201 and len(sent) == 1

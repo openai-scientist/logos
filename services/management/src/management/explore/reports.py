@@ -181,6 +181,11 @@ async def run(state, step_id, request, frames, constraints, question):
                 step = await db.get(ProjectExploreStep, step_id)
                 if step is not None:
                     tables = copy.deepcopy(step.tables or [])
+                    request_identity = {
+                        key: tables[0].get("_explore", {}).get(key)
+                        for key in ("request_id", "request_fingerprint")
+                        if tables[0].get("_explore", {}).get(key) is not None
+                    }
                     guard.store(
                         tables,
                         guard.metadata(
@@ -190,6 +195,7 @@ async def run(state, step_id, request, frames, constraints, question):
                             df_version=(report or {}).get("evidence", {}).get("df_version"),
                         ),
                     )
+                    tables[0]["_explore"].update(request_identity)
                     if outcome == "execution_error":
                         tables[0]["_explore"]["error_code"] = (
                             message

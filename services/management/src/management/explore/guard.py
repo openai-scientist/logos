@@ -1,6 +1,8 @@
 """Project Explore integration for the independent data checks."""
 
+import hashlib
 import io
+import json
 
 import pandas as pd
 
@@ -107,3 +109,27 @@ def engine_question(question, constraints):
             f"{constraints['metric_column']} in source {constraints['source_id']}."
         )
     return question
+
+
+def require_rollout(settings, project_id):
+    enabled = {value.strip().lower() for value in settings.explore_data_project_ids.split(",")}
+    if str(project_id).lower() not in enabled:
+        raise APIError(
+            403, "EXPLORE_DATA_DISABLED", "Data exploration is not enabled for this project."
+        )
+
+
+def report_fingerprint(body, session):
+    payload = {
+        "question": body.question,
+        "parent_step_id": str(body.parent_step_id) if body.parent_step_id else None,
+        "max_steps": body.max_steps,
+        "clarification_confirmation": body.clarification_confirmation.model_dump()
+        if body.clarification_confirmation
+        else None,
+        "dataset_version_ids": session.dataset_version_ids,
+        "dataset_resources": session.dataset_resources or {},
+    }
+    return hashlib.sha256(
+        json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()

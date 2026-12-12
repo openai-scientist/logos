@@ -164,7 +164,7 @@ def step_item(step: ProjectExploreStep, evidence: dict[int, Any] | None = None) 
         paper_answer = {**paper_answer, "citations": citations}
     extra = (step.tables or [{}])[0].get("_explore", {}) if step.kind != "paper_answer" else {}
     return {
-        **extra,
+        **{key: value for key, value in extra.items() if key != "request_fingerprint"},
         "id": step.id,
         "session_id": step.session_id,
         "parent_step_id": step.parent_step_id,

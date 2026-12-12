@@ -9,6 +9,7 @@ import asyncio
 import json
 import logging
 import time
+import weakref
 from datetime import UTC, datetime
 from typing import Any, Literal
 from uuid import UUID, uuid4
@@ -44,6 +45,7 @@ from management.projects.models import ProjectFile
 from management.workspace.data import formulator
 
 _running: dict[tuple[UUID, UUID], asyncio.Task] = {}
+_report_locks: weakref.WeakValueDictionary[UUID, asyncio.Lock] = weakref.WeakValueDictionary()
 logger = logging.getLogger("management.explore.stream")
 
 router = APIRouter(prefix="/projects/{project_id}/explore", tags=["project explore"])
@@ -81,6 +83,7 @@ class SessionAnalyze(BaseModel):
     question: str = Field(min_length=1, max_length=4000)
     parent_step_id: UUID | None = None
     max_steps: int = Field(default=6, ge=1, le=8)
+    request_id: UUID | None = None
     clarification_confirmation: ClarificationConfirmation | None = None
 
 
@@ -482,6 +485,7 @@ async def ask_in_session(
         finally:
             if key is not None and _running.get(key) is task:
                 _running.pop(key, None)
+    guard.require_rollout(request.app.state.settings, project_id)
     if parent is not None and parent.kind == "paper_answer":
         raise APIError(409, "PARENT_NOT_ANSWERED", "Data follow-up needs a data answer")
     if not session.dataset_version_ids:
@@ -768,6 +772,12 @@ async def analyze_session(
     principal: Principal = Depends(require_active_csrf),
     db: AsyncSession = Depends(get_db, scope="function"),
 ):
+    lock = _report_locks.setdefault(session_id, asyncio.Lock())
+    async with lock:
+        return await _analyze_session(project_id, session_id, body, request, principal, db)
+
+
+async def _analyze_session(project_id, session_id, body, request, principal, db):
     await _writer(db, principal, project_id)
     session = await db.scalar(
         select(ProjectExploreSession)
@@ -778,6 +788,24 @@ async def analyze_session(
     )
     if session is None:
         raise APIError(404, "NOT_FOUND", "Session was not found")
+    guard.require_rollout(request.app.state.settings, project_id)
+    fingerprint = guard.report_fingerprint(body, session) if body.request_id else None
+    if body.request_id:
+        previous = await db.scalars(
+            select(ProjectExploreStep).where(
+                ProjectExploreStep.session_id == session_id, ProjectExploreStep.kind == "report"
+            )
+        )
+        for existing in previous:
+            metadata = (existing.tables or [{}])[0].get("_explore", {})
+            if metadata.get("request_id") == str(body.request_id):
+                if metadata.get("request_fingerprint") != fingerprint:
+                    raise APIError(
+                        409,
+                        "REPORT_REQUEST_CONFLICT",
+                        "This request ID belongs to a different report.",
+                    )
+                return ok(service.step_item(existing))
     if await db.scalar(
         select(ProjectExploreStep.id).where(
             ProjectExploreStep.session_id == session_id,
@@ -824,6 +852,10 @@ async def analyze_session(
             preflight, tables, outcome=outcome if preflight.status == "blocked" else "running"
         ),
     )
+    if body.request_id:
+        tables[0]["_explore"].update(
+            request_id=str(body.request_id), request_fingerprint=fingerprint
+        )
     step = service.keep(
         session,
         {"status": "error", "message": preflight.clarification or "; ".join(preflight.reasons)},

@@ -1,6 +1,6 @@
 import asyncio
 import json
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import httpx
 
@@ -320,3 +320,71 @@ async def test_table_only_report_fallback_is_persisted(harness):
             for c in result["verification"]["checks"]
         )
         assert saved["report"]["evidence"]["narrative_verified"] is False
+
+
+async def test_report_request_id_is_idempotent_across_concurrent_and_terminal_retries(harness):
+    reached, resume, sent = asyncio.Event(), asyncio.Event(), []
+    configure(harness, reached, resume, sent)
+    async with harness.client() as client:
+        s = await study(harness, client)
+        session = await _session(client, s, [await _upload(client, s)])
+        url = _url(s, f"/sessions/{session['id']}/analyze")
+        request_id = str(uuid4())
+        body = {"question": "Summarize", "request_id": request_id}
+        first, retry = await asyncio.gather(
+            client.post(url, json=body, headers=s.headers),
+            client.post(url, json=body, headers=s.headers),
+        )
+        assert first.status_code == retry.status_code == 202
+        assert first.json()["data"]["id"] == retry.json()["data"]["id"]
+        await asyncio.wait_for(reached.wait(), 10)
+        conflict = await client.post(url, json={**body, "question": "Different"}, headers=s.headers)
+        assert conflict.status_code == 409
+        assert conflict.json()["error"]["code"] == "REPORT_REQUEST_CONFLICT"
+        step_id = UUID(first.json()["data"]["id"])
+        resume.set()
+        await asyncio.wait_for(reports.running[step_id], 10)
+        done = await client.post(url, json=body, headers=s.headers)
+        assert done.status_code == 202 and done.json()["data"]["id"] == str(step_id)
+        assert done.json()["data"]["status"] == "ok"
+        assert len([path for path, _ in sent if path == "/analyze"]) == 1
+        history = await client.get(_url(s, f"/sessions/{session['id']}"))
+        assert len(history.json()["data"]["steps"]) == 1
+        other = await _upload(client, s, "Other")
+        changed = await client.patch(
+            _url(s, f"/sessions/{session['id']}"),
+            json={"dataset_version_ids": [other]},
+            headers=s.headers,
+        )
+        assert changed.status_code == 200
+        conflict = await client.post(url, json=body, headers=s.headers)
+        assert (
+            conflict.status_code == 409
+            and conflict.json()["error"]["code"] == "REPORT_REQUEST_CONFLICT"
+        )
+        fresh = await client.post(url, json={**body, "request_id": str(uuid4())}, headers=s.headers)
+        assert fresh.status_code == 202 and fresh.json()["data"]["id"] != str(step_id)
+        fresh_task = reports.running.get(UUID(fresh.json()["data"]["id"]))
+        if fresh_task:
+            await asyncio.wait_for(fresh_task, 10)
+
+
+async def test_cancelled_report_retry_does_not_restart(harness):
+    reached, resume, sent = asyncio.Event(), asyncio.Event(), []
+    configure(harness, reached, resume, sent)
+    async with harness.client() as client:
+        s = await study(harness, client)
+        session = await _session(client, s, [await _upload(client, s)])
+        url = _url(s, f"/sessions/{session['id']}/analyze")
+        body = {"question": "Summarize", "request_id": str(uuid4())}
+        made = await client.post(url, json=body, headers=s.headers)
+        assert made.status_code == 202
+        step = made.json()["data"]
+        await asyncio.wait_for(reached.wait(), 10)
+        path = _url(s, f"/sessions/{session['id']}/steps/{step['id']}")
+        assert (await client.post(path + "/cancel", headers=s.headers)).status_code == 202
+        retry = await client.post(url, json=body, headers=s.headers)
+        assert retry.status_code == 202
+        assert retry.json()["data"]["id"] == step["id"]
+        assert retry.json()["data"]["status"] == "cancelled"
+        assert len([path for path, _ in sent if path == "/analyze"]) == 1
