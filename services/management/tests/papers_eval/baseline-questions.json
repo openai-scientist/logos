@@ -1,0 +1,114 @@
+{
+  "cases": [
+    {
+      "id": "baseline-01",
+      "question": "Paper này nói gì?",
+      "language": "vi",
+      "source_count": 1,
+      "group": "bert-transformer",
+      "source_type": "real_papers",
+      "provenance": "exact_original",
+      "gold_status": "not_adjudicated"
+    },
+    {
+      "id": "baseline-02",
+      "question": "What is this paper about?",
+      "language": "en",
+      "source_count": 1,
+      "group": "bert-transformer",
+      "source_type": "real_papers",
+      "provenance": "exact_original",
+      "gold_status": "not_adjudicated"
+    },
+    {
+      "id": "baseline-03",
+      "question": "Phương pháp này có giả định gì?",
+      "language": "vi",
+      "source_count": 1,
+      "group": "bert-transformer",
+      "source_type": "real_papers",
+      "provenance": "exact_original",
+      "gold_status": "not_adjudicated"
+    },
+    {
+      "id": "baseline-04",
+      "question": "Tác giả chưa giải quyết vấn đề nào?",
+      "language": "vi",
+      "source_count": 1,
+      "group": "bert-transformer",
+      "source_type": "real_papers",
+      "provenance": "exact_original",
+      "gold_status": "not_adjudicated"
+    },
+    {
+      "id": "baseline-05",
+      "question": "Hai paper này khác nhau ở đâu?",
+      "language": "vi",
+      "source_count": 2,
+      "group": "bert-transformer",
+      "source_type": "real_papers",
+      "provenance": "exact_original",
+      "gold_status": "not_adjudicated"
+    },
+    {
+      "id": "baseline-06",
+      "question": "Compare the two papers using their complete research context, not only experimental tables. Identify each paper's primary research objective, core contributions, architecture, methodology, and experimental findings. Explicitly explain how BERT builds upon the original Transformer architecture. Separate the main research objectives from secondary experiments and ablation studies. If evidence is missing, search other relevant sections of the uploaded papers before declaring that information is unavailable. Provide a comparison table, three key similarities, three key differences, and a synthesis of the relationship between the papers. Ground claims in citations to the uploaded documents.",
+      "language": "en",
+      "source_count": 2,
+      "group": "bert-transformer",
+      "source_type": "real_papers",
+      "provenance": "exact_original",
+      "gold_status": "not_adjudicated"
+    },
+    {
+      "id": "baseline-07",
+      "question": "Tổng hợp cách sử dụng attention trong hai bài",
+      "language": "vi",
+      "source_count": 2,
+      "group": "bert-transformer",
+      "source_type": "real_papers",
+      "provenance": "exact_original",
+      "gold_status": "not_adjudicated"
+    },
+    {
+      "id": "baseline-08",
+      "question": "Lập bảng methodology của hai paper",
+      "language": "vi",
+      "source_count": 2,
+      "group": "bert-transformer",
+      "source_type": "real_papers",
+      "provenance": "exact_original",
+      "gold_status": "not_adjudicated"
+    },
+    {
+      "id": "baseline-09",
+      "question": "Hai paper có kết quả trái chiều nào không?",
+      "language": "vi",
+      "source_count": 2,
+      "group": "bert-transformer",
+      "source_type": "real_papers",
+      "provenance": "exact_original",
+      "gold_status": "not_adjudicated"
+    },
+    {
+      "id": "baseline-10",
+      "question": "Xây dựng knowledge map cho hai bài",
+      "language": "vi",
+      "source_count": 2,
+      "group": "bert-transformer",
+      "source_type": "real_papers",
+      "provenance": "exact_original",
+      "gold_status": "not_adjudicated"
+    },
+    {
+      "id": "baseline-11",
+      "question": "Hai bài báo cáo mức tiêu thụ nước của máy chủ là bao nhiêu?",
+      "language": "vi",
+      "source_count": 2,
+      "group": "bert-transformer",
+      "source_type": "real_papers",
+      "provenance": "exact_original",
+      "gold_status": "not_adjudicated"
+    }
+  ]
+}
