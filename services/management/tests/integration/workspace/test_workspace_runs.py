@@ -31,6 +31,7 @@ from tests.integration.workspace.helpers import (
     agent_session,
     hand_on,
     records,
+    settle,
     study,
     turn,
     verify,
@@ -675,6 +676,72 @@ async def test_a_question_run_hands_on_with_an_objection_left_open_as_a_limitati
             "Open after the independent review (#0): The purpose asks more than this data can "
             "answer." in document["limitations"]
         )
+
+
+async def test_the_agent_asks_to_hand_on_and_the_researchers_approval_publishes_once(
+    harness: Harness,
+):
+    """As the data Workspace asks to publish, the question agent asks to hand on in the handoff
+    phase: the researcher approves the card, the package is published under their name, and the
+    Run's completion then hands on nothing twice."""
+    from logos_data.objects import PhaseEntered
+    from logos_question.phases import PLAN
+
+    from management.workspace.models import Workspace
+    from management.workspace.question import store
+    from management.workspace.record import Actor, study_writes
+
+    async with harness.client() as client:
+        s = await study(harness, client)
+        ws = await workspace(client, s, kind="question", name="Research")
+        run = await _start(client, s, ws)
+        stop = {"why": "No suitable evidence", "needs": ["New studies"]}
+        await _post(client, f"{s.base}/{ws['id']}/question/stop", stop, s.headers)
+        critic_model = ScriptedModel([
+            [function_call("critic_read_brief", {}, call_id="brief")],
+            [assistant_message("Locked the blind analysis.")],
+            [function_call("question_critic_read", {}, call_id="read")],
+            [assistant_message("Nothing to object.")],
+        ])  # fmt: skip
+        critic_model.model = "independent-question-critic"
+        harness.app.state.workspace_models = lambda role: (
+            critic_model if role == Role.CRITIC else s.model
+        )
+        harness.app.state.workspace_toolkits = None
+        reviewed = await _post(client, f"{s.base}/{ws['id']}/question/critique", {}, s.headers)
+        assert reviewed.json()["data"]["state"] == "done"
+        async with study_writes(harness.app.state, UUID(ws["id"])) as db:
+            held = await db.get(Workspace, UUID(ws["id"]))
+            record = await store.load(db, held)
+            now = PLAN.current(record)
+            entered = PhaseEntered(plan="question", phase="handoff", from_phase=now, by="test",
+                                   number=1)  # fmt: skip
+            record.append(entered)
+            await store.flush(db, held, record, Actor("user", None, None))
+        s.model.extend([
+            [function_call("question_request_handoff",
+                           {"summary": "The study stops: no suitable evidence."}, call_id="h1")],
+            [assistant_message("Handed on.")],
+        ])  # fmt: skip
+        session = await agent_session(client, s, ws["id"])
+        await turn(harness, client, s, ws["id"], session["id"], "Hand it on")
+        assert not [r for r in await records(harness, ws["id"])
+                    if r.object_kind == "question.handed"]  # the card waits  # fmt: skip
+        decided = await client.post(
+            f"{s.base}/{ws['id']}/sessions/{session['id']}/approvals",
+            json={"decisions": [{"call_id": "h1", "approve": True}]}, headers=s.headers,
+        )  # fmt: skip
+        assert decided.status_code == 202, decided.text
+        await settle(harness)
+        (handed,) = [r for r in await records(harness, ws["id"])
+                     if r.object_kind == "question.handed"]  # fmt: skip
+        assert handed.actor_kind == "user"
+        assert handed.payload["data"]["document"]["outcome"] == "stopped"
+        finish = f"{_runs_base(s, ws)}/{run['id']}/finish"
+        ended = await _post(client, finish, {"status": "completed", "handoff": True}, s.headers)
+        assert ended.status_code == 200, ended.text
+        after = await records(harness, ws["id"])
+        assert sum(r.object_kind == "question.handed" for r in after) == 1
 
 
 @pytest.mark.parametrize("outcome", ["stopped", "handed", "superseded", "evidence_changed"])

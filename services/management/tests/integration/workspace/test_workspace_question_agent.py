@@ -665,7 +665,7 @@ async def test_the_request_comes_first_and_the_phase_moves_once_the_researcher_a
             row = await db.get(AgentSession, UUID(sess["id"]))
         runtime = await make_runtime(harness.app.state, ws_row, row, row.created_by)
         now = await runtime.phase()
-        assert now.key == "context" and now.text.startswith("## Current phase: 1 of 6")
+        assert now.key == "context" and now.text.startswith("## Current phase: 1 of 7")
         assert "propose_phase_change" in runtime.specs
 
         await turn(harness, client, s, ws["id"], sess["id"])

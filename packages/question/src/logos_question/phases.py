@@ -1,4 +1,4 @@
-"""The six phases of the question Workspace, on the phase engine every kind shares.
+"""The seven phases of the question Workspace, on the phase engine every kind shares.
 
 Each phase is worth something to the study and owes the outputs that carry that worth:
 
@@ -12,9 +12,10 @@ Each phase is worth something to the study and owes the outputs that carry that 
 5. HYPOTHESIS, state what is expected: 0..N Hypothesis Records (effect, performance, structure,
    equivalence; a priori or post hoc), Conceptual Framework, Falsification Criteria. None is
    forced: the phase does not apply when no question holds a hypothesis.
-6. CRITIQUE, review and finish: Independent Critique, Readiness Assessment, Research Brief, ED
-   Handoff Package. Handing on is an action of its own: the researcher sends it through the
-   manager's approval, never an exit condition.
+6. CRITIQUE, review and repair: Independent Critique, Readiness Assessment, Research Brief, ED
+   Handoff Package. The review finds limits and additions; what stays open is a limitation.
+7. HANDOFF, hand on: the researcher approves handing the package on (the agent asks on a card,
+   as the data Workspace asks to publish); the package then goes to design through a Link.
 
 The phases are done in order: each marks its minimum (``MINIMUM``), the conditions it cannot be
 left forward without, and the agent tools that do its work (``TOOLS``), refused in the others.
@@ -614,6 +615,40 @@ PLAN = PhasePlan(
                 ),
             ),
         ),  # fmt: skip
+        Phase(
+            "handoff",
+            "Handoff: hand on to design",
+            "Hand the study on to experiment design: the main question with its hypotheses, or "
+            "the stop with its reason, and every limit the review and the readiness found. The "
+            "researcher approves it; code refuses only what would mislead design.",
+            Roles(
+                code=(
+                    "builds the package, refuses a claim on an unfound quote or a column known "
+                    "only after the outcome, and carries every open objection as a limitation"
+                ),
+                agent=(
+                    "asks the researcher to hand on (question_request_handoff), saying in plain "
+                    "words what is handed and the limits it carries"
+                ),
+                researcher="approves handing on, or sends the study back to a phase",
+            ),
+            (
+                Output(
+                    "handed",
+                    "Published handoff",
+                    "the package published for experiment design, with its limitations",
+                ),
+            ),
+            (
+                Exit(
+                    "published",
+                    "handed",
+                    "the researcher approved handing on and the package is published",
+                    "Ask the researcher to hand on with question_request_handoff.",
+                    integrity=True,
+                ),
+            ),
+        ),  # fmt: skip
     ),
 )
 #: The exit conditions each phase cannot be left forward without (``Exit.minimum``).
@@ -626,6 +661,7 @@ MINIMUM: dict[str, tuple[str, ...]] = {
     # the review finds limits and additions: an objection left open is carried as a limitation
     # of the handoff, so ``resolved`` is shown but never holds the study back
     "critique": ("critique", "feasible", "chosen", "package", "ethics"),
+    "handoff": ("published",),
 }
 #: The agent tools that write each phase's outputs (``Phase.tools``): refused while the study is
 #: in another phase. Reading and searching stay open in every phase: the data, the context, a
@@ -637,6 +673,7 @@ TOOLS: dict[str, tuple[str, ...]] = {
     "synthesis": ("question_appraise_source", "question_add_gap", "question_draw_dag"),
     "hypothesis": ("question_propose_hypothesis", "question_name_threats", "question_draw_dag"),
     "critique": (),
+    "handoff": ("question_request_handoff",),
 }  # fmt: skip
 PLAN = replace(
     PLAN,
@@ -1468,6 +1505,24 @@ def _critique_row(
     )  # fmt: skip
 
 
+def _handoff_row(record: StudyRecord) -> Row:
+    """Whether the researcher handed the study on: a handoff published on the current research."""
+    handed = handed_of(record)
+    published = check(
+        handed is not None,
+        "the package is published for experiment design",
+        "the package is not handed on yet",
+    )
+    work = (
+        []
+        if handed is not None
+        else [_work("ask the researcher to hand on, saying what is handed and its limits",
+                    "question_request_handoff")]  # fmt: skip
+    )
+    return Row({"published": published}, handed is not None, {"handed": handed is not None},
+               work=work)  # fmt: skip
+
+
 def _rows(
     record: StudyRecord,
     data: DataView | None,
@@ -1494,6 +1549,7 @@ def _rows(
         "synthesis": _synthesis_row(record, decisions, questions, applies),
         "hypothesis": _hypothesis_row(record, data, decisions, questions, applies, infeasible),
         "critique": _critique_row(record, data, questions, sensitive, critique, checks, infeasible),
+        "handoff": _handoff_row(record),
     }
 
 

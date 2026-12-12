@@ -813,6 +813,57 @@ def question_toolkit(context) -> list[ToolSpec]:
     @tool(
         reads_outcome=False,
         changes_data=False,
+        decision=True,
+        words=["published"],
+        title="Hand the study on",
+    )
+    async def question_request_handoff(summary: str) -> Result:
+        """Ask the researcher to hand the study on to experiment design, in the handoff phase.
+        ``summary``: in plain words, what is handed (the main question and its hypotheses, or
+        the stop and its reason) and the limits it carries; the researcher reads it on the card.
+        On approval the platform publishes the package as the researcher does: an objection of
+        the review still open goes in as a limitation, a study changed since the review says so,
+        and a claim on a quote code did not find, or a column known only after the outcome used
+        as its cause or predictor, refuses it with why. Once it is published the handoff is done:
+        end the turn with a short summary of what was handed and its limits, from this result."""
+        from management.core.errors import APIError
+        from management.workspace import runs
+        from management.workspace.question.routes import publish_handoff
+
+        if not summary.strip():
+            raise Refused("say what is handed and the limits it carries")
+        async with study_reads(context.app_state, context.workspace_id) as db:
+            workspace = await db.get(Workspace, context.workspace_id)
+            data_ws = await store.data_workspace(db, workspace)
+            run = await runs.open_run(db, context.workspace_id)
+        if run is None:
+            raise Refused("no Run is open: the researcher starts one to hand the study on")
+        readiness = await store.readiness_of(context.app_state, data_ws, actor)
+        # the researcher who approved the card is the one who hands on
+        person = Actor("user", context.user_id, None)
+        async with study_writes(context.app_state, context.workspace_id) as db:
+            record = await store.load(db, workspace, capture_data_handoff=True)
+            handed = phases.handed_of(record)
+            if handed is not None and handed.run_id == str(run.id):
+                raise Refused("the study is already handed on in this Run: end the turn")
+            try:
+                made = publish_handoff(record, readiness, by=str(context.user_id),
+                                       restatement=summary, run_id=str(run.id))  # fmt: skip
+                refs = await store.flush(db, workspace, record, person)
+            except APIError as error:
+                raise Refused(error.message) from error
+            except RecordMoved as error:
+                raise Refused(str(error)) from error
+        document = made.document or {}
+        return Result(
+            {"published": made.id, "outcome": document.get("outcome"),
+             "limitations": document.get("limitations", [])},
+            refs=refs or [ref(made)], words=["published"],
+        )  # fmt: skip
+
+    @tool(
+        reads_outcome=False,
+        changes_data=False,
         decision=False,
         asks=ask_flow.asks_for(context.app_state, context.workspace_id, plan),
         waits=ask_flow.waits,
@@ -866,6 +917,7 @@ def question_toolkit(context) -> list[ToolSpec]:
         question_draw_dag,
         question_write_purpose,
         question_stop,
+        question_request_handoff,
         question_read_data,
         question_search_literature,
         question_follow_citations,

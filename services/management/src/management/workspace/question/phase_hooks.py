@@ -4,11 +4,9 @@ from __future__ import annotations
 
 from uuid import UUID
 
-from logos_question.phases import PLAN
-
-#: The phase whose entry starts the independent review: the last, where the research is complete,
-#: so the review runs while the agent finishes and is ready when the handoff asks for it.
-REVIEW_FROM = PLAN.keys[-1]
+#: The phase whose entry starts the independent review: the critique, where the research is
+#: complete, so the review runs while the agent repairs and is ready before the handoff.
+REVIEW_FROM = "critique"
 
 
 def entered(app_state, workspace_id: UUID, user_id: UUID, phase: str) -> None:

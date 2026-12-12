@@ -32,6 +32,7 @@ from logos_question.objects import (
     Applies,
     Chain,
     Decision,
+    Handed,
     Intake,
     Outcome,
     Prediction,
@@ -725,35 +726,47 @@ async def prepare_completion(
 
     async def publish(writes, held, run, cleanup):
         record = await store.load(writes, held, capture_data_handoff=True)
-        found = phases.critique_of(record)
-        # not independent (no critic model, or the assistant's own) is carried as a limitation
-        if found is None or found.state not in final_review.REVIEWED or not found.basis_sha256:
-            raise APIError(409, "REVIEW_REQUIRED", "Complete an independent final review")
-        # the review finds limits and additions, it holds nothing back: an objection still open
-        # goes to the handoff as a limitation, and a study changed since the review says so; only
-        # a repair rechecked against evidence makes it "repaired", never words alone
-        stale = phases.critique_state(record) == "stale"
-        verified_repairs = any(
-            item.outcome == "fixed" and item.evidence
-            for item in phases.resolutions(record, found).values()
-        )
-        data = data_view.read(record, readiness, record.facts)
+        # a handoff the researcher approved on the agent's card in this Run is the same content:
+        # published again it adds nothing; a study changed since is handed on anew
         try:
-            handoff.publish(
-                record,
-                data=data,
-                by=_by(principal),
-                data_handoff=record.data_handoff,
-                repair_note=(restatement or "").strip() if stale and verified_repairs else None,
-                run_id=run.id,
+            publish_handoff(
+                record, readiness, by=_by(principal), restatement=restatement, run_id=str(run.id)
             )
             await store.flush(writes, held, record, _actor(principal))
-        except (ValueError, HandoffRefused) as error:
-            raise APIError(422, "QUESTION_REFUSED", str(error)) from error
         except RecordMoved as error:
             raise APIError(409, "RECORD_MOVED", str(error)) from error
 
     return runs.PreparedCompletion(publish)
+
+
+def publish_handoff(
+    record, readiness: str | None, *, by: str, restatement: str | None, run_id: str
+) -> Handed:
+    """Publish the handoff of ``record`` as the researcher ``by`` (the finish of a Run, or the
+    approval of the agent's card): one path, so both refuse and carry the same things."""
+    found = phases.critique_of(record)
+    # not independent (no critic model, or the assistant's own) is carried as a limitation
+    if found is None or found.state not in final_review.REVIEWED or not found.basis_sha256:
+        raise APIError(409, "REVIEW_REQUIRED", "Complete an independent final review")
+    # the review finds limits and additions, it holds nothing back: an objection still open
+    # goes to the handoff as a limitation, and a study changed since the review says so; only
+    # a repair rechecked against evidence makes it "repaired", never words alone
+    stale = phases.critique_state(record) == "stale"
+    verified_repairs = any(
+        item.outcome == "fixed" and item.evidence
+        for item in phases.resolutions(record, found).values()
+    )
+    try:
+        return handoff.publish(
+            record,
+            data=data_view.read(record, readiness, record.facts),
+            by=by,
+            data_handoff=record.data_handoff,
+            repair_note=(restatement or "").strip() if stale and verified_repairs else None,
+            run_id=run_id,
+        )
+    except (ValueError, HandoffRefused) as error:
+        raise APIError(422, "QUESTION_REFUSED", str(error)) from error
 
 
 @router.get("/handoff", response_model=Item)

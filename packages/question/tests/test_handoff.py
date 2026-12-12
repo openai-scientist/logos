@@ -152,7 +152,7 @@ def test_a_stop_is_a_valid_result_handed_with_the_evidence_read():
     assert document["stopped"]["needs"] == ["family income"]
     assert document["evidence"]["gaps"][0]["cards"] == [card.id]
     assert schema_errors(document) == []
-    last = progress(record, None)[-1]
+    (last,) = [p for p in progress(record, None) if p["key"] == "critique"]
     assert {e["key"]: e["met"] for e in last["exit"]}["chosen"] is True
     assert last["handed"] is False  # handing on is its own action
     record.append(_question("How many work?", "describe", main=True, chosen_by="person:dat"))

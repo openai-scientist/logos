@@ -66,12 +66,12 @@ def _question(family, targets, ceiling, **extra):
     )
 
 
-def test_six_phases_start_at_context():
+def test_seven_phases_start_at_context_and_end_with_the_handoff():
     out = phases.progress(MemoryRecord(), None)
     assert [p["key"] for p in out] == [
-        "context", "question", "literature", "synthesis", "hypothesis", "critique"
+        "context", "question", "literature", "synthesis", "hypothesis", "critique", "handoff"
     ]  # fmt: skip
-    assert [p["phase"] for p in out] == list(range(6))
+    assert [p["phase"] for p in out] == list(range(7))
     assert out[0]["current"] and out[0]["state"] == "in_progress"
 
 
@@ -94,6 +94,7 @@ def test_each_phase_says_what_it_is_worth_and_names_the_outputs_of_the_brief():
         "hypothesis": ["Hypothesis Records", "Conceptual Framework", "Falsification Criteria"],
         "critique": ["Independent Critique", "Readiness Assessment", "Research Brief",
                      "ED Handoff Package"],
+        "handoff": ["Published handoff"],
     }  # fmt: skip
     assert all(p["value"].strip() for p in phases.progress(MemoryRecord(), None))
 
@@ -127,7 +128,7 @@ def test_the_agent_reads_its_phase_its_minimum_and_works_on_it_only():
     record = MemoryRecord()
     assert phases.PLAN.current(record) == "context"
     text = phases.PLAN.now_text(phases.progress(record, None))
-    assert text.startswith("## Current phase: 1 of 6, Context")
+    assert text.startswith("## Current phase: 1 of 7, Context")
     assert "minimum open: finish it before the next phase" in text
     assert "fail (minimum): the researcher said what the answer is for" in text
     assert "Why it matters: Know what problem the study serves" in text
