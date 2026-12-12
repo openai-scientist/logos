@@ -25,6 +25,13 @@ async def test_a_question_is_proposed_chosen_and_handed_on(harness: Harness):
 
         progress = (await client.get(f"{base}/progress")).json()["data"]
         assert progress["data"]["workspace_id"] == data["id"]
+        # nothing held out yet: no rows, and nothing said about a seal
+        assert progress["data"]["held_out"] == {
+            "rows": None,
+            "late_seal": None,
+            "rows_seen": None,
+            "unseen": 0,
+        }
         flow = (await client.get(phases_url)).json()["data"]
         assert [p["key"] for p in flow["phases"]][0] == "context"
 

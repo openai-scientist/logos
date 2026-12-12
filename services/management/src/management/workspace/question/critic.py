@@ -27,7 +27,7 @@ from typing import Any, Literal
 from uuid import UUID
 
 from agents.exceptions import AgentsException
-from logos_agent import CellDisclosure, Mode, Refused, Result, Role, Runtime, ToolSpec, tool
+from logos_agent import Mode, OpenDisclosure, Refused, Result, Role, Runtime, ToolSpec, tool
 from logos_agent.events import TOOL_FINISHED
 from logos_agent.framing import frame, nonce_for
 from logos_question import cards, data_view, framing, independent, phases, proposals, review
@@ -48,7 +48,7 @@ from management.core.errors import APIError
 from management.workspace.context import context_toolkit
 from management.workspace.models import Workspace
 from management.workspace.question import store
-from management.workspace.question.agent import literature_of, shown
+from management.workspace.question.agent import READ_CHARS, literature_of
 from management.workspace.record import Actor, study_reads, study_writes
 from management.workspace.turns import (
     StudyRecordPort,
@@ -81,7 +81,8 @@ BLIND_INSTRUCTIONS = (
 COMPARE_INSTRUCTIONS = (
     "You are the independent reviewer of a study's research framing. Your blind analysis is "
     "locked. Read the assistant's work with question_critic_read: its questions, hypotheses, "
-    "source cards, gaps and searches, beside your blind analysis and what code already counted "
+    "source cards, gaps and searches (the full texts it read too, with "
+    "question_critic_read_fulltext), beside your blind analysis and what code already counted "
     "(the studies you expected that the review lacks, the papers you screened the other way, "
     "the agreement of the screening). Compare, one point at a time: support (do the quotes of "
     "the cited cards say what the claim or the gap says?), chain (does the mechanism follow from "
@@ -181,6 +182,10 @@ def _snapshot(record, blind: BlindReview, counted: list[Objection], agreement) -
             for q in questions
             if (s := framing.sketch(record, q.id)) is not None
         ],
+        "full_texts": [
+            {"paper": t.paper, "url": t.url, "chars": len(t.text)}
+            for t in review.full_texts(record).values()
+        ],
         "blind": blind.model_dump(mode="json"),
         "counted": [o.model_dump(mode="json") for o in counted],
         "agreement": agreement.model_dump(mode="json"),
@@ -245,7 +250,7 @@ async def _critique(app_state, workspace: Workspace, user_id: UUID) -> dict[str,
             tools=[*tools, *context_toolkit(context)],
             instructions=instructions,
             record=trace,
-            disclosure=CellDisclosure(),
+            disclosure=OpenDisclosure(),
             mode=Mode.TOGETHER,
             role=Role.CRITIC,
             name="critic",
@@ -292,7 +297,17 @@ async def _critique(app_state, workspace: Workspace, user_id: UUID) -> dict[str,
     trace = _ReviewRecord(context)
     allowed = _findings_on(record, on)
     status, output = await _ran(
-        runtime(_compare_tools(snapshot, allowed, findings), COMPARE_INSTRUCTIONS, trace),
+        runtime(
+            _compare_tools(
+                snapshot,
+                allowed,
+                findings,
+                {t.paper: t.text for t in review.full_texts(record).values()},
+                notes.code,
+            ),
+            COMPARE_INSTRUCTIONS,
+            trace,
+        ),
         "Compare the assistant's work with your blind analysis.",
     )
     if status != "done" or "question_critic_read" not in trace.seen:
@@ -398,13 +413,12 @@ class _BlindNotes:
             """What the study is for, the researcher's framing answers, the Research Intake and
             the data the data stage settled: what the assistant started from."""
             brief = _brief(notes.record)
-            return shown(brief, words=[*brief["data"]["columns"], *brief["data"]["roles"]])
+            return Result(brief)
 
         @tool(
             reads_outcome=False,
             changes_data=False,
             decision=False,
-            words=["papers", "found"],
             title="Search the literature",
         )
         async def critic_search_literature(queries: list[str], limit: int = 10) -> Result:
@@ -416,16 +430,12 @@ class _BlindNotes:
             notes.searches += list(queries)
             found = notes._kept(report)
             papers = notes._shown(found[:SHOWN])
-            return shown(
-                {"papers": papers, "found": len(found)},
-                words=[w for p in papers for w in p.values() if isinstance(w, str)],
-            )
+            return Result({"papers": papers, "found": len(found)})
 
         @tool(
             reads_outcome=False,
             changes_data=False,
             decision=False,
-            words=["papers", "found"],
             title="Follow citations",
         )
         async def critic_follow_citations(paper_ids: list[str], directions: list[str]) -> Result:
@@ -443,29 +453,19 @@ class _BlindNotes:
             notes.searches += [f"{d}:{i}" for i, _ in seeds for d in directions]
             found = notes._kept(report)
             papers = notes._shown(found[:SHOWN])
-            return shown(
-                {"papers": papers, "found": len(found)},
-                words=[w for p in papers for w in p.values() if isinstance(w, str)],
-            )
+            return Result({"papers": papers, "found": len(found)})
 
         @tool(
             reads_outcome=False,
             changes_data=False,
             decision=False,
-            words=["criteria", "papers"],
             title="Read the screening sample",
         )
         async def critic_screening_sample() -> Result:
             """A sample of the papers the review screened, without its decisions, and its
             criteria: screen each one yourself with critic_screen."""
             papers = notes._shown(notes.sample)
-            return shown(
-                {"criteria": notes.criteria, "papers": papers},
-                words=[
-                    *notes.criteria,
-                    *(w for p in papers for w in p.values() if isinstance(w, str)),
-                ],
-            )
+            return Result({"criteria": notes.criteria, "papers": papers})
 
         @tool(reads_outcome=False, changes_data=False, decision=False, title="Screen a paper")
         async def critic_screen(
@@ -474,7 +474,10 @@ class _BlindNotes:
             """Your screening of a paper of the sample: kept or set aside, by which line of the
             criteria, and why."""
             if paper_id not in {p.id for p in notes.sample}:
-                raise Refused("screen the papers of critic_screening_sample")
+                raise Refused(
+                    "screen only the papers of critic_screening_sample: "
+                    f"{sorted(p.id for p in notes.sample)}"
+                )
             if notes.criteria and criterion not in notes.criteria:
                 raise Refused(f"name the line that applies, one of {notes.criteria}")
             if not reason.strip():
@@ -482,7 +485,7 @@ class _BlindNotes:
             notes.screened[paper_id] = BlindScreen(
                 paper=paper_id, included=included, criterion=criterion, reason=reason.strip()
             )
-            return Result({"screened": len(notes.screened)}, words=[paper_id])
+            return Result({"screened": len(notes.screened)})
 
         @tool(reads_outcome=False, changes_data=False, decision=False, title="Expect a study")
         async def critic_expect(paper_id: str, reason: str) -> Result:
@@ -495,7 +498,7 @@ class _BlindNotes:
             notes.expected[paper_id] = ExpectedStudy(
                 paper=notes.papers[paper_id], why=reason.strip()
             )
-            return Result({"expected": len(notes.expected)}, words=[paper_id])
+            return Result({"expected": len(notes.expected)})
 
         @tool(reads_outcome=False, changes_data=False, decision=False, title="Note a point")
         async def critic_note(
@@ -507,7 +510,7 @@ class _BlindNotes:
             if not text.strip():
                 raise Refused("say it")
             notes.notes[kind].append(text.strip())
-            return Result({kind: len(notes.notes[kind])}, words=[kind])
+            return Result({kind: len(notes.notes[kind])})
 
         return [
             critic_read_brief,
@@ -524,13 +527,34 @@ CHECKS = frozenset(CriticCheck.__args__) - {"missed_study", "screening"}  # type
 
 
 def _compare_tools(
-    snapshot: dict[str, Any], allowed: list[str], findings: list[Objection]
+    snapshot: dict[str, Any],
+    allowed: list[str],
+    findings: list[Objection],
+    texts: dict[str, str],
+    code: str,
 ) -> list[ToolSpec]:
+    @tool(
+        reads_outcome=False,
+        changes_data=False,
+        decision=False,
+        title="Read a full text the review read",
+    )
+    async def question_critic_read_fulltext(paper_id: str, start: int = 0) -> Result:
+        """The methods and results of a paper whose full text the review read (``full_texts``
+        of the work), to check what a card or a claim says of it; read on from ``next``."""
+        if paper_id not in texts:
+            raise Refused(f"the review read no full text of {paper_id}; one of {sorted(texts)}")
+        part = texts[paper_id][max(0, start) : max(0, start) + READ_CHARS]
+        rest = max(0, start) + len(part)
+        return Result(
+            {"text": frame(part, code), "next": rest if rest < len(texts[paper_id]) else None},
+        )
+
     @tool(reads_outcome=False, changes_data=False, decision=False, title="Read the work to review")
     async def question_critic_read() -> Result:
         """The assistant's questions, hypotheses, source cards, gaps, searches and flow, beside
         your blind analysis, what code counted from it and the agreement of the screening."""
-        return shown(snapshot, words=allowed)
+        return Result(snapshot)
 
     @tool(reads_outcome=False, changes_data=False, decision=False, title="Record a finding")
     async def question_critic_object(
@@ -567,6 +591,6 @@ def _compare_tools(
                 evidence=[e.strip() for e in evidence if e.strip()],
             )
         )
-        return Result({"noted": len(findings)}, words=[subject, text])
+        return Result({"noted": len(findings)})
 
-    return [question_critic_read, question_critic_object]
+    return [question_critic_read, question_critic_object, question_critic_read_fulltext]

@@ -34,13 +34,12 @@ import numpy as np
 import pandas as pd
 
 from logos_data.objects import DatasetVersion, Finding, Limitation, Look, Method, Seal
+from logos_data.reads import UNSEALED
 from logos_data.record import StudyRecord
 from logos_dataset.facts import FACTS
 from logos_dataset.layers import frame_sha256, rows_sha256
 
 METHODS: tuple[Method, ...] = ("none", "random", "tail_by_order", "by_time", "by_group")
-#: The ``seal`` of a ``Look`` taken with no seal decided (the seal was skipped, not yet made).
-UNSEALED = "unsealed"
 #: The limitation of a random seal over rows that repeat a unit.
 UNITS_SPLIT = "random_seal_splits_units"
 #: The limitation of a seal that could not keep the outcome's class shares.

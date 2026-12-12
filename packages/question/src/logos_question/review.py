@@ -22,7 +22,14 @@ from typing import Any
 from logos_data.record import StudyRecord
 from logos_question.cards import RETRACTED
 from logos_question.cards import current as current_cards
-from logos_question.objects import Appraisal, FoundPaper, Protocol, SearchRun, SourceCard
+from logos_question.objects import (
+    Appraisal,
+    FoundPaper,
+    FullText,
+    Protocol,
+    SearchRun,
+    SourceCard,
+)
 
 #: The status of a found paper: kept, set aside, or not screened (yet).
 INCLUDED, EXCLUDED, NOT_SCREENED = "included", "excluded", "not_screened"
@@ -115,6 +122,18 @@ def found(record: StudyRecord) -> dict[str, FoundPaper]:
         for paper in run.records:  # type: ignore[attr-defined]
             out[paper.id] = paper
     return out
+
+
+def full_texts(record: StudyRecord) -> dict[str, FullText]:
+    """The full text read of each found paper, by its id (the latest reading)."""
+    return {t.paper: t for t in record.items(FullText)}  # type: ignore[attr-defined,misc]
+
+
+def source_text(record: StudyRecord, paper: FoundPaper) -> str:
+    """What a quote of ``paper`` is checked against: its abstract, and the methods and results of
+    its full text when one was read."""
+    read = full_texts(record).get(paper.id)
+    return paper.abstract if read is None else f"{paper.abstract}\n\n{read.text}"
 
 
 def statuses(record: StudyRecord) -> dict[str, str]:

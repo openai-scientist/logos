@@ -140,7 +140,10 @@ it can be linked at once.
 ### The critic's check of an answer
 
 An answer of fact goes back to the agent at once; the independent critic checks it in the
-background. Show its state from the Workspace stream: `critic.answer_checking` (under way, with
+background, in the data Workspace (against its documents and the library's findings) and in the
+question Workspace (against the project's documents and the pinned data handoff) alike, with the
+same records (the question Workspace's registry: `GET /workspaces/{w}/question/evidence`).
+`ask.resolved` now carries the researcher's `answer`. Show its state from the Workspace stream: `critic.answer_checking` (under way, with
 `check_id`), then `critic.answer_checked`, `critic.answer_contradiction` (with `text` and
 `evidence`) or `critic.answer_check_failed`; `critic.answer_unchecked` when no independent critic
 exists. Each record's `summary` is the sentence to show. The researcher's answer is never
@@ -294,13 +297,17 @@ exploration rows until the confirmation part is opened.
 
 The agent of a data Workspace sees the data within the permission of its dataset: a dataset
 classified `public` or `internal` (and not held `strict` by a local runner) is `open`, any other
-`strict` (results pass the disclosure checks, as before). Whatever the scope, every tool result
+`strict` (results pass the disclosure checks, as before). A Workspace whose kind reads no dataset
+(the question Workspace) holds no row and is always `open`: it reads its record, the literature,
+the documents and what an upstream Workspace handed on. Whatever the scope, every tool result
 that reached the model is one line of the ledger.
 
 | Route | Returns |
 |---|---|
 | `GET /workspaces/{w}/exposures` | `{scope, n, reads_outcome, by, exposures[]}`: `scope` now (`open` or `strict`); each line `{seq, at, turn_id, call_id, tool, status, scope, part, reads_outcome, refs, rows_shown, sent_sha256, sent_bytes, result_sha256, discarded}`, oldest first. `part`: `features` (every row, outcome out), `exploration`, `unsealed` (every row with the outcome, before any seal) or null (code in the sandbox: not known). `rows_shown` is null when the tool cannot know it. Never a value of the data. |
 
+- A `tool.finished` with `status: "refused"` carries `refusal`: the words the agent read (what
+  was wrong and the way on). A screen may show it under the refused step.
 - The record also holds `exposure` lines (kind `exposure`, right after each `tool.finished`);
   they come on the Workspace's stream like every record: a screen that does not show them skips
   that kind.

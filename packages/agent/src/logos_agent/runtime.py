@@ -49,6 +49,7 @@ import logging
 import os
 import re
 import time
+import traceback
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -690,6 +691,9 @@ class _Turn:
     retry_calls: set[str] = field(default_factory=set)
     retry_tool_ms: float = 0.0
     incomplete: bool = False
+    # seconds the turn worked in its runs before this one: a wait for the researcher between
+    # them does not count
+    worked: float = 0.0
     provider: dict[str, Any] | None = None  # the provider did not answer: why the turn stopped
     paused: set[str] = field(default_factory=set)  # calls held for the budget, by call id
     titles: list[str] = field(default_factory=list)
@@ -751,6 +755,8 @@ def _timing(turn: _Turn, spans: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
         "first_event_ms": since(turn.first_event),
         "first_token_ms": since(turn.first_token),
         "total_ms": since(time.monotonic()),
+        # the turn's work over all its runs, without the waits for the researcher between them
+        "worked_ms": round((turn.worked + time.monotonic() - turn.began) * 1000, 3),
         "model_ms": model_ms,
         "tool_ms": spent("function"),
         "tokens_per_s": round(output * 1000 / model_ms, 3) if model_ms > 0 else None,
@@ -1066,6 +1072,7 @@ class Runtime:
         turn = self._begin(saved["turn_id"])
         turn.carried = _uncounted(saved.get("carried"))
         turn.nudged = int(saved.get("nudged") or 0)
+        turn.worked = float(saved.get("worked") or 0.0)
         turn.answers = answers
         now = self.clock()
 
@@ -1526,6 +1533,7 @@ class Runtime:
                     # the runs a nudge started before this one: the SDK's state holds only its own
                     "carried": _counted(turn.carried),
                     "nudged": turn.nudged,
+                    "worked": turn.worked + time.monotonic() - turn.began,
                 }
             )
         output = result.final_output if status in ("done", "incomplete") else None
@@ -1832,6 +1840,8 @@ class Runtime:
             }
             if discarded:
                 event["discarded"] = True
+            if status == "refused":  # what the model read, so a refusal is read on the record
+                event["refusal"] = text
             await turn.channel.emit(event)
             return text
 
@@ -1878,8 +1888,14 @@ class Runtime:
         except Refused as refused:
             return await finish("refused", f"refused: {refused.reason}")
         except Exception as exc:
-            # the message of an exception may quote data: only its type reaches the model
-            return await finish("failed", f"the tool failed ({type(exc).__name__})")
+            # the message of an exception may quote data: the model, the record and the log get
+            # its type, the log also where it was raised, so a failing tool can be found
+            error = type(exc).__name__
+            where = traceback.extract_tb(exc.__traceback__)[-1]
+            logger.warning(
+                "tool %s failed: %s at %s:%s", spec.name, error, where.filename, where.lineno
+            )
+            return await finish("failed", f"the tool failed ({error})", extra={"error": error})
         finally:
             _CALLER.reset(caller)
             _ANSWER.reset(token)

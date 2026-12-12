@@ -175,6 +175,19 @@ class FoundPaper(BaseModel):
     pub_type: str = ""
     retracted: bool = False
     providers: list[str] = []
+    #: Where its source says an open-access copy can be read; empty when it says none.
+    oa_url: str = Field(default="", exclude_if=lambda value: not value)
+
+
+class FullText(Stored):
+    """The methods and results of a found paper's open-access full text, as read under the
+    network guards (``literature.fulltext``): text from outside, kept so a quote is checked
+    against it and the agent and the reviewer read the same words."""
+
+    paper: str = Field(min_length=1)
+    url: str = Field(min_length=1)
+    text: str = Field(min_length=1)
+    by: str = Field(min_length=1)
 
 
 class SearchRun(Stored):
@@ -455,5 +468,6 @@ for _cls in (
     Handed,
     Intake,
     Resolution,
+    FullText,
 ):
     KINDS.setdefault(_cls.__name__, _cls)

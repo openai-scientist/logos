@@ -11,6 +11,8 @@ from logos_question.cards import card, found_paper
 from logos_question.literature.models import Paper, SearchReport
 from logos_question.objects import Question
 
+from management.workspace import answer_check
+from management.workspace import context as context_engine
 from tests.helpers.harness import Harness
 from tests.integration.workspace.helpers import (
     agent_session,
@@ -20,10 +22,22 @@ from tests.integration.workspace.helpers import (
     turn,
     workspace,
 )
+from tests.integration.workspace.test_workspace_data_agent import sent
 
 ABSTRACT = "Students who work long hours report lower grades in their first year."
 PAPER = Paper(paper_id="p1", title="Work and grades", year=2020, doi="10.1/x", abstract=ABSTRACT)
 BY = "agent:assistant"
+
+
+OPEN = Paper(
+    paper_id="p3",
+    title="An open study",
+    year=2021,
+    doi="10.1/open",
+    abstract="Working students were surveyed.",
+    oa_url="https://europepmc.org/a/3",
+)
+METHODS = "Results\nStudents working over 20 hours had a GPA 0.3 points lower."
 
 
 CITED = Paper(
@@ -51,7 +65,8 @@ class Literature:
         return SearchReport(papers=[CITED])
 
     async def lookup(self, dois):
-        return SearchReport()
+        self.looked = list(dois)
+        return SearchReport(papers=[OPEN] if "10.1/open" in dois else [])
 
 
 def call(name: str, call_id: str, **arguments):
@@ -575,6 +590,46 @@ async def test_the_question_stage_reads_the_data_as_it_stood_when_pinned(harness
     assert record.lines == []  # data facts are inherited, not copied into the question record
 
 
+async def test_a_package_frozen_at_facts_version_1_reads_through_the_pin(harness: Harness):
+    """A data handoff frozen before the facts said when the seal came: its candidates, keyed by
+    their kind, read as today's, and its held-out rows are not called unseen."""
+    from logos_question import data_view, feasibility
+    from logos_question.objects import Hypothesis
+
+    from management.workspace.models import Workspace, WorkspaceInput
+    from management.workspace.question import store
+    from management.workspace.record import append_record
+
+    seal = {"rows": 612, "confirmation_rows": 122, "method": "random", "fraction": 0.2}
+    frozen = {
+        "facts_version": 1, "version": "v1", "columns": ["gpa", "work_hours"], "looks": [],
+        "candidates": [{"text": "Does work lower the GPA?", "pattern": "p1",
+                        "columns": ["gpa", "work_hours"], "looks": 2}],
+        "seal": seal,
+    }  # fmt: skip
+    async with harness.client() as client:
+        s = await study(harness, client)
+        data = await workspace(client, s, kind="data", name="data")
+        question = await workspace(client, s, kind="question", name="Câu hỏi")
+    data_id, question_id = UUID(data["id"]), UUID(question["id"])
+    async with harness.factory() as db:
+        await append_record(db, data_id, kind="object.created", payload={"data": {"facts": frozen}},
+                            object_id="handoff-v1", object_kind="data.handoff", version=1,
+                            actor_kind="agent", actor_user_id=None)  # fmt: skip
+        db.add(WorkspaceInput(workspace_id=question_id, object_id="handoff-v1", version=1,
+                              source_workspace_id=data_id))  # fmt: skip
+        await db.commit()
+        record = await store.load(db, await db.get(Workspace, question_id))
+    assert record.pinned is True
+    view = data_view.read(record, None, record.facts)
+    (candidate,) = view.candidates
+    assert (candidate.source, candidate.looks) == ("p1", 2)
+    assert (view.late_seal, view.confirmation_rows) == (None, 122)
+    after = Hypothesis.model_construct(look="after")
+    assert feasibility.confirm_on(after, view) == "new data or a replication"
+    assert feasibility.unseen_rows(view) == 0
+
+
 async def test_the_request_comes_first_and_the_phase_moves_once_the_researcher_approves(
     harness: Harness,
 ):
@@ -652,12 +707,151 @@ async def test_the_agent_searches_as_wide_as_it_judges_follows_citations_and_rea
     assert runs[-1]["queries"] == ["references:p1"] and runs[-1]["papers"] == ["p2"]
     # every paper found is on the record, not in a process's memory, and keeps its status
     assert [p["id"] for r in runs for p in r["records"]] == ["p1", "p2"]
-    sent = next(
-        item["output"]
-        for call_ in s.model.calls
-        for item in call_.input
-        if isinstance(item, dict) and item.get("call_id") == "r1" and "output" in item
-    )
-    assert "not_screened: 2" in sent
+    read = sent(s.model, "r1")
+    # the question Workspace holds no row: it is open, each result one line of the ledger
+    assert {r.payload["scope"] for r in rows if r.kind == "exposure"} == {"open"}
+    # the model reads the result as it is: no shape the disclosure check of rows asks for
+    assert json.loads(read)["counts"] == {"not_screened": 2}
     # text from outside reaches the model framed, and a marker inside it is removed
-    assert "<<outside:" in sent and "[marker removed]" in sent and "<<end:x>>" not in sent
+    assert "<<outside:" in read and "[marker removed]" in read and "<<end:x>>" not in read
+
+
+async def test_the_agent_looks_up_a_doi_reads_its_full_text_and_quotes_it(harness: Harness):
+    asked: list[str] = []
+
+    async def fetch(url):
+        asked.append(url)
+        return METHODS
+
+    quote = "GPA 0.3 points lower"
+    steps = [
+        [call("question_lookup_papers", "l1", dois=["10.1/open", "10.1/missing"])],
+        [call("question_read_fulltext", "t1", paper_id="p3")],
+        [call("question_read_fulltext", "t2", paper_id="p3")],  # kept: not fetched again
+        [assistant_message("read")],
+    ]
+    async with harness.client() as client:
+        s = await study(harness, client, steps=steps)
+        harness.app.state.workspace_toolkits = None
+        harness.app.state.question_literature = Literature()
+        harness.app.state.question_fulltext = fetch
+        ws = await workspace(client, s, kind="question", name="Câu hỏi")
+        sess = await agent_session(client, s, ws["id"])
+        await turn(harness, client, s, ws["id"], sess["id"])
+        rows = await records(harness, ws["id"])
+        from logos_question import cards as card_core
+        from logos_question import review
+
+        from management.workspace.models import Workspace
+        from management.workspace.question import store
+
+        async with harness.factory() as db:
+            record = await store.load(db, await db.get(Workspace, UUID(ws["id"])))
+        paper = review.found(record)["p3"]
+        made = card_core.card(paper, included=True, reason="r", by=BY, quote=quote,
+                              text=review.source_text(record, paper))  # fmt: skip
+    assert asked == ["https://europepmc.org/a/3"]  # fetched once, then read from the record
+    runs = [r.payload["data"] for r in rows if r.object_kind == "question.searchrun"]
+    assert runs[-1]["queries"] == ["doi:10.1/open", "doi:10.1/missing"]
+    assert [r.payload["data"]["paper"] for r in rows if r.object_kind == "question.fulltext"] == [
+        "p3"
+    ]
+    assert made.quote_checked  # a quote of the full text, not of the abstract, is checked
+    text = sent(s.model, "t1")
+    assert "<<outside:" in text and "0.3 points lower" in text
+
+
+async def test_an_answer_of_fact_the_documents_contradict_is_checked_and_asked_again(
+    harness: Harness,
+):
+    """The question Workspace's answers of fact go to the independent critic, as the data
+    Workspace's do, through the shared ask flow: it checks them against the project's documents
+    and the pinned handoff, a contradiction needs a quote that holds, the answer is never
+    overwritten, and the agent asks again with ``follows_check``."""
+    note = "Codebook. Each row is one phone call of the bank's campaign, not one customer."
+    asked = {
+        "stop": "domain", "subject": "data", "question": "What is one row of the data?",
+        "kind": "fact", "context": {"seen": "the data stage left the unit uncertain", "refs": []},
+        "options": [
+            {"label": "one customer", "consequence": "questions about people", "recommended": True},
+            {"label": "one call", "consequence": "questions about calls", "recommended": False},
+        ],
+        "explanation": "only the data's source knows what a row is",
+    }  # fmt: skip
+    async with harness.client() as client:
+        s = await study(harness, client, steps=[
+            [function_call("ask_researcher", asked, call_id="q")],
+            [assistant_message("Noted; the critic checks it while I go on.")],
+        ])  # fmt: skip
+        harness.app.state.workspace_toolkits = None
+        made = await client.post(
+            f"/api/v1/projects/{s.project['id']}/files",
+            files={"file": ("codebook.txt", note.encode(), "text/plain")}, headers=s.headers,
+        )  # fmt: skip
+        assert made.status_code == 201, made.text
+        ws = await workspace(client, s, kind="question", name="Câu hỏi")
+        manifest = await context_engine.assemble(harness.app.state, UUID(ws["id"]))
+        (doc,) = [i.id for i in manifest.items if i.title == "codebook.txt"]
+        quoted = json.dumps([{"ref": doc, "quote": "Each row is one phone call"}])
+        critic = ScriptedModel([
+            [function_call("critic_conclude", {
+                "verdict": "contradicts", "text": "the codebook says a row is a call",
+                "evidence_json": json.dumps([{"ref": doc, "quote": "one row per customer"}]),
+                "why": "check"}, call_id="bad")],
+            [function_call("critic_conclude", {
+                "verdict": "contradicts",
+                "text": "the codebook says each row is one phone call, not one customer",
+                "evidence_json": quoted, "why": "check"}, call_id="good")],
+            [assistant_message("The answer contradicts the codebook.")],
+            [function_call("critic_conclude", {
+                "verdict": "consistent", "text": "the codebook says each row is one call",
+                "evidence_json": quoted, "why": "check"}, call_id="holds")],
+            [assistant_message("The new answer is consistent with the codebook.")],
+        ])  # fmt: skip
+        critic.model = "critic-model"
+        models = {"assistant": s.model}
+        harness.app.state.workspace_models = lambda role: (
+            critic if role == Role.CRITIC else models["assistant"]
+        )
+        sess = await agent_session(client, s, ws["id"])
+        approvals = f"{s.base}/{ws['id']}/sessions/{sess['id']}/approvals"
+        await turn(harness, client, s, ws["id"], sess["id"])
+        decided = await client.post(approvals, json={"decisions": [
+            {"call_id": "q", "approve": True, "response": "choose", "answer": "one customer"}
+        ]}, headers=s.headers)  # fmt: skip
+        assert decided.status_code == 202, decided.text
+        await settle(harness)
+        result = json.loads(sent(models["assistant"], "q"))
+        assert result["check"] == "checking" and "in the background" in result["next"]
+        assert sent(critic, "bad").startswith("refused: the quote is not in")
+        rows = await records(harness, ws["id"])
+        (found,) = [r.payload for r in rows if r.kind == "critic.answer_contradiction"]
+        assert found["answer"] == "one customer" and found["evidence"][0]["ref"] == doc
+        decisions = [r.payload["data"] for r in rows if r.object_kind == "question.decision"]
+        assert decisions[-1]["choice"] == "one customer"  # the researcher's answer stands
+
+        # the next turn is told the contradiction with its quote, and asks again following it
+        again = {**asked, "question": "Is one row a phone call or a customer?",
+                 "follows_check": found["check_id"]}  # fmt: skip
+        models["assistant"] = s.model = ScriptedModel([
+            [function_call("ask_researcher", again, call_id="q2")],
+            [assistant_message("Thank you: one row is one call.")],
+        ])  # fmt: skip
+        await turn(harness, client, s, ws["id"], sess["id"])
+        told = s.model.calls[0].system_instructions
+        assert 'contradiction on "What is one row of the data?"' in told
+        assert "Each row is one phone call" in told and found["check_id"] in told
+        decided = await client.post(approvals, json={"decisions": [
+            {"call_id": "q2", "approve": True, "response": "choose", "answer": "one call"}
+        ]}, headers=s.headers)  # fmt: skip
+        assert decided.status_code == 202, decided.text
+        await settle(harness)
+        # the Evidence Registry shows both answers with what the critic found, as for the data
+        got = await client.get(f"{s.base}/{ws['id']}/question/evidence", params={"type": "fact"})
+        assert got.status_code == 200, got.text
+    answers = {e["source"]["question"]: e["verification"] for e in got.json()["data"]["entries"]
+               if e["source"]["kind"] == "researcher"}  # fmt: skip
+    assert answers == {asked["question"]: "contradicted", again["question"]: "not_contradicted"}
+    rows = await records(harness, ws["id"])
+    assert len([r for r in rows if r.kind == "critic.answer_checked"]) == 1
+    assert await answer_check.open_text(harness.app.state, UUID(ws["id"])) is None

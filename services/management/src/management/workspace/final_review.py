@@ -150,7 +150,7 @@ async def review(app_state, workspace_id, user_id, perform):
                 raise APIError(
                     409,
                     "REVIEW_LIMIT",
-                    "Review limit reached. Recheck findings and record repairs.",
+                    f"No review round is left for this Run. {STALE_NEXT}",
                 )
             attempt = await append_record(
                 db,
@@ -197,21 +197,66 @@ async def require_review(db, workspace, run):
         )
 
 
+#: what is left to do when the work changed after the review, and whose part each is
+STALE_NEXT = (
+    "Record each finding you repaired as fixed with record_finding_recheck, citing the evidence "
+    "you checked; the person then completes the Run with a restatement of the repairs."
+)
+
+
+def require_repairs(stale: bool, restatement: str | None, verified: bool) -> None:
+    """Refuse to complete a Run whose work changed after its review unless a finding is
+    rechecked as fixed with evidence (the agent's part) and the person restates the repairs."""
+    missing = [
+        *([] if verified else ["a finding rechecked as fixed, with its evidence"]),
+        *([] if (restatement or "").strip() else ["the restatement of the repairs"]),
+    ]
+    if stale and missing:
+        raise APIError(
+            409,
+            "REPAIRS_REQUIRED",
+            f"The work changed after the review; missing: {'; '.join(missing)}. {STALE_NEXT}",
+        )
+
+
+#: the way on from a confirmed blocker, and whose part each step is
+BLOCKED_NEXT = (
+    "Repair each one, then record it as fixed with record_finding_recheck, citing the evidence "
+    "you checked. What only the person can change, such as a choice or a fact they hold, ask "
+    "them with ask_researcher; another run of the review does not clear a finding."
+)
+
+
+def _listed(findings: list[dict]) -> str:
+    """Each finding by its number, in its words and with what clears it."""
+    return "; ".join(
+        f"#{f['index']} {f['text'][:240]}"
+        + (f" (clears when: {f['clear_when'][:160]})" if f.get("clear_when") else "")
+        for f in findings
+    )
+
+
 def require_clear(findings: list[dict]) -> None:
     work = split_review_work(findings)
     if work["pending_rechecks"]:
         raise APIError(
             409,
             "REVIEW_RECHECK_REQUIRED",
-            "Recheck the Critic's proposed blockers against evidence",
+            "Recheck these proposed blockers against evidence with record_finding_recheck: "
+            + _listed(work["pending_rechecks"]),
         )
     if work["open_blockers"]:
-        raise APIError(409, "REVIEW_BLOCKED", "Resolve the confirmed blockers before finishing")
+        raise APIError(
+            409,
+            "REVIEW_BLOCKED",
+            f"Confirmed blockers are open: {_listed(work['open_blockers'])}. {BLOCKED_NEXT}",
+        )
 
 
 def toolkit(context) -> list[ToolSpec]:
-    from logos_question import phases
+    from logos_question import phases, review
 
+    from management.workspace import context as context_engine
     from management.workspace.data import critic
     from management.workspace.question import critic as question_critic
     from management.workspace.question import store
@@ -271,6 +316,7 @@ def toolkit(context) -> list[ToolSpec]:
                     else {
                         "review_id": found["object_id"],
                         "version": found["version"],
+                        "state": found["state"],
                         "findings": found["critique"].get("disagreements", []),
                     }
                 )
@@ -297,6 +343,8 @@ def toolkit(context) -> list[ToolSpec]:
                         ],
                     }
                 )
+        if report is not None and report["state"] == "stale":
+            report["next"] = STALE_NEXT
         return Result(report)
 
     @tool(
@@ -348,6 +396,9 @@ def toolkit(context) -> list[ToolSpec]:
                     expected=(review_id, version),
                 )
             else:
+                # read before the write: the manifest reads the documents
+                manifest = await context_engine.assemble(app_state, workspace_id)
+                sources = {item.id for item in manifest.items}
                 async with study_writes(app_state, workspace_id) as db:
                     record = await store.load(db, workspace)
                     found = phases.critique_of(record)
@@ -355,11 +406,17 @@ def toolkit(context) -> list[ToolSpec]:
                         raise Refused(
                             "Read the current completed review before recording a recheck"
                         )
-                    if (
-                        set(evidence) - {item.id for item in record.items()}
-                        or review_id in evidence
-                    ):
-                        raise Refused("Cite research record items other than the Critic report")
+                    # what the agent may cite is what it may read: the record's items, the
+                    # papers its searches found and every source of its manifest
+                    citable = {item.id for item in record.items()} | set(review.found(record))
+                    citable |= sources
+                    unknown = sorted(set(evidence) - citable)
+                    if unknown or review_id in evidence:
+                        raise Refused(
+                            "Cite what you read other than the Critic report: an item of the "
+                            "record, a paper of the searches, or a source of context_index "
+                            f"(doc:..., record:..., a pinned input); not found: {unknown}"
+                        )
                     phases.resolve(
                         record,
                         objection=index,

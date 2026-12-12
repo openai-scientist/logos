@@ -11,6 +11,7 @@ core and writes what the core appended to the question Workspace.
 
 from __future__ import annotations
 
+import asyncio
 import json
 from collections import Counter
 from dataclasses import dataclass
@@ -21,14 +22,15 @@ from logos_agent.framing import frame, nonce_for
 from logos_agent.questions import Context
 from logos_question import cards, data_view, ethics, framing, phases, proposals, review
 from logos_question.data_view import ATTRIBUTE, ROW_ORDER
+from logos_question.literature import fulltext
 from logos_question.literature.models import LiteraturePort
 from logos_question.literature.search import build_literature
-from logos_question.objects import Decision, FoundPaper, Gap, Stance, Stopped
+from logos_question.objects import Decision, FoundPaper, FullText, Gap, Stance, Stopped
 from pydantic import BaseModel
 
+from management.workspace import answer_check, objects
 from management.workspace import ask as ask_flow
 from management.workspace import context as context_engine
-from management.workspace import objects
 from management.workspace.ask import Answered, Asked, AskPlan
 from management.workspace.models import Workspace
 from management.workspace.phases import PhaseAccess
@@ -62,37 +64,12 @@ RECORD_ANSWER = (
 )
 SOURCES = (
     "question_read_data: what the data stage settled (meanings, roles, context, findings)",
-    "question_search_literature and your source cards: what the studies say, quoted",
+    "the pinned data handoff (read_input): the meaning of each column with its quoted source, "
+    "the findings, the limitations and the constraints the data stage left",
+    "question_search_literature, question_lookup_papers, question_read_papers and "
+    "question_read_fulltext, and your source cards: what the studies say, quoted",
     "this Workspace's record: the purpose, the decisions at the stops, the questions",
 )
-
-
-def _text(value: Any) -> str:
-    return value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
-
-
-def _shape(value: Any) -> Any:
-    """One field in a shape the disclosure check passes: a count is a cell, a float a string, a
-    list or an object its lines of text."""
-    if value is None or isinstance(value, bool | str):
-        return value
-    if isinstance(value, int):
-        return {"n": value}
-    if isinstance(value, float):
-        return _text(round(value, 6))
-    if isinstance(value, dict):
-        return [f"{k}: {_text(v)}" for k, v in value.items()]
-    return [_text(v) for v in value]
-
-
-def shown(data: dict[str, Any], refs: Any = (), words: Any = ()) -> Result:
-    """A result of this stage's tools. They return what the Study Record holds (ids, the words of
-    questions and cards, column names, counts), never a row of the data, so every key and string
-    is an allowed word once each field has a shape the disclosure check reads."""
-    out = {key: _shape(value) for key, value in data.items()}
-    said = [s for v in out.values() for s in ([v] if isinstance(v, str) else
-            v if isinstance(v, list) else []) if isinstance(s, str)]  # fmt: skip
-    return Result(out, refs=refs, words=[*words, *out, *said])
 
 
 @dataclass(frozen=True)
@@ -122,13 +99,25 @@ def literature_of(app_state) -> LiteraturePort:
 
 #: How many papers a search shows at once; the rest are read page by page (question_read_papers).
 SHOWN = 30
+#: How many characters of a full text one read gives; the rest is read from ``next``.
+READ_CHARS = 8000
+
+
+async def _pdf_text(data: bytes) -> str:
+    """A fetched PDF's text, read as the project's documents are (``context.pages_of``)."""
+    pages = await asyncio.to_thread(context_engine.pages_of, "pdf", "paper.pdf", data)
+    return "\n".join(p.text for p in pages)
+
+
+async def _fetch_fulltext(url: str) -> str | None:
+    return await fulltext.fetch_sections(url, pdf_text=_pdf_text)
 
 
 def _compact(paper: FoundPaper, code: str, status: str | None = None) -> dict[str, Any]:
     """A found paper as a list shows it: its title framed as text from outside."""
     out = {"id": paper.id, "title": frame(paper.title, code), "year": paper.year,
            "doi": paper.doi, "retracted": paper.retracted,
-           "abstract": bool(paper.abstract)}  # fmt: skip
+           "abstract": bool(paper.abstract), "open": bool(paper.oa_url)}  # fmt: skip
     return out if status is None else {**out, "status": status}
 
 
@@ -158,6 +147,57 @@ def _json(text: str, what: str) -> Any:
         raise Refused(f"{what} is not JSON: {error.msg}") from error
 
 
+def _strings(value: Any) -> list[str]:
+    """Every text a stored object holds, its keys aside."""
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, dict):
+        return [s for v in value.values() for s in _strings(v)]
+    if isinstance(value, list | tuple):
+        return [s for v in value for s in _strings(v)]
+    return []
+
+
+async def _answer_holds(context, actor: Actor, items: list[Any]) -> None:
+    """Evidence against an answer holds when its quote is found word for word in a project
+    document or in a pinned input (the data stage's handoff)."""
+    for item in items:
+        ref = str(item.get("ref") or "") if isinstance(item, dict) else ""
+        quote = answer_check.plain(item.get("quote") or "") if isinstance(item, dict) else ""
+        if not ref or not quote:
+            raise Refused(f"evidence is a ref with a quote copied word for word: {item}")
+        if ref.startswith(context_engine.DOC):
+            text = await context_engine.document_text(context.app_state, context.workspace_id, ref)
+        else:
+            async with study_reads(context.app_state, context.workspace_id) as db:
+                pinned = [i for i in await objects.active_inputs(db, context.workspace_id)
+                          if i.object_id == ref]  # fmt: skip
+                if not pinned:
+                    raise Refused(f"{ref} is neither a document nor a pinned input")
+                row = await objects.creation(db, context.study_id, ref, pinned[-1].version)
+            text = "\n".join(_strings((row.payload or {}).get("data", {})))
+        if quote not in answer_check.plain(text):
+            raise Refused(f"the quote is not in {ref} word for word")
+
+
+def _answer_tools(context, actor: Actor) -> list[ToolSpec]:
+    from management.workspace.turns import read_input_tool  # it reads the kinds, this one too
+
+    return [*context_engine.context_toolkit(context), read_input_tool(context)]
+
+
+#: What the critic of a question Workspace reads to check an answer of fact.
+ANSWER_CHECK = answer_check.Checker(
+    against="the project's documents (context_index, context_read, context_search) and the data "
+    "stage's pinned handoff (read_input): the meaning of each column with its quoted source, the "
+    "findings, the limitations and the constraints",
+    evidence='{"ref": <document id, doc:...>, "quote": <word for word>} or {"ref": <pinned input '
+    'id>, "quote": <word for word>}',
+    tools=_answer_tools,
+    holds=_answer_holds,
+)
+
+
 def phase_access(app_state, workspace: Workspace, actor: Actor) -> PhaseAccess:
     """How the platform's phase service reaches the question Workspace's record: with the data
     stage's readiness and the context map, and on a write the flush of what it appended."""
@@ -175,7 +215,10 @@ def phase_access(app_state, workspace: Workspace, actor: Actor) -> PhaseAccess:
                 await store.flush(db, workspace, record, actor)
             return result
 
-    return PhaseAccess(run)
+    async def note() -> str | None:
+        return await answer_check.open_text(app_state, workspace.id)
+
+    return PhaseAccess(run, note=note)
 
 
 def question_toolkit(context) -> list[ToolSpec]:
@@ -239,7 +282,7 @@ def question_toolkit(context) -> list[ToolSpec]:
             }
 
         found, _ = await run(work)
-        return shown(found, words=[*found["columns"], *found["roles"].values()])
+        return Result(found)
 
     @tool(reads_outcome=False, changes_data=False, decision=False, title="Sketch a causal graph")
     async def question_draw_dag(question_id: str, edges_json: str) -> Result:
@@ -252,10 +295,9 @@ def question_toolkit(context) -> list[ToolSpec]:
         made, refs = await run(
             lambda r, _d: framing.draw(r, proposals.find(r, question_id), edges, by=by)
         )
-        return shown(
+        return Result(
             {"sketch": made.id, "edges": len(made.edges), "unsourced": framing.unsourced(made)},
             refs=refs or [ref(made)],
-            words=[made.id, *[f"{e.cause}->{e.effect}" for e in made.edges]],
         )
 
     @tool(reads_outcome=False, changes_data=False, decision=True, title="Stop the question stage")
@@ -267,9 +309,7 @@ def question_toolkit(context) -> list[ToolSpec]:
         made, refs = await run(
             lambda r, _d: r.append(Stopped(why=reason, needs=list(needs), by=str(context.user_id)))
         )
-        return shown(
-            {"stopped": made.id}, refs=refs or [ref(made)], words=[made.id, reason, *needs]
-        )
+        return Result({"stopped": made.id}, refs=refs or [ref(made)])
 
     @tool(reads_outcome=False, changes_data=False, decision=False, title="Record the purpose")
     async def question_write_purpose(use: str, if_a: str, if_b: str, users: str = "") -> Result:
@@ -282,10 +322,9 @@ def question_toolkit(context) -> list[ToolSpec]:
                 r, use=use, if_a=if_a, if_b=if_b, users=users, by=by
             )
         )
-        return shown(
+        return Result(
             {"purpose": made.id, "same_action": made.same_action},
             refs=refs or [ref(made)],
-            words=[made.id, use],
         )
 
     async def look(work) -> Any:
@@ -318,14 +357,10 @@ def question_toolkit(context) -> list[ToolSpec]:
             "errors": report.errors,
         }
 
-    def said(out: dict[str, Any]) -> list[str]:
-        return [w for p in out["papers"] for w in (p["id"], p["title"], p["doi"])]
-
     @tool(
         reads_outcome=False,
         changes_data=False,
         decision=False,
-        words=["papers", "found", "new", "more"],
         title="Search the literature",
     )
     async def question_search_literature(queries: list[str], limit: int = 10) -> Result:
@@ -333,20 +368,20 @@ def question_toolkit(context) -> list[ToolSpec]:
         found goes on the record with the search's log, so each keeps a status (not screened until
         you screen it) and code counts the review's flow. ``limit``: papers per query from each
         source, as many as the question needs; a source answers up to its own maximum. Returns the
-        papers new to this review (id, title, year, doi), the first ones listed; read them with
+        papers new to this review (id, title, year, doi, open: an open copy whose full text
+        question_read_fulltext reads), the first ones listed; read them with
         their abstracts, page by page, with question_read_papers. Titles come framed as text from
         outside."""
         if not queries:
             raise Refused("name at least one query")
         report = await literature_of(context.app_state).search(list(queries), limit=max(1, limit))
         out = await logged(report, list(queries))
-        return shown(out, words=said(out))
+        return Result(out)
 
     @tool(
         reads_outcome=False,
         changes_data=False,
         decision=False,
-        words=["papers", "found", "new", "more", "references", "cited_by"],
         title="Follow the citations of studies",
     )
     async def question_follow_citations(
@@ -371,13 +406,12 @@ def question_toolkit(context) -> list[ToolSpec]:
             raise Refused("no source of this review can follow citations")
         report = await chase(seeds, list(directions), limit=max(1, limit))
         out = await logged(report, [f"{d}:{i}" for i, _ in seeds for d in directions])
-        return shown(out, words=said(out))
+        return Result(out)
 
     @tool(
         reads_outcome=False,
         changes_data=False,
         decision=False,
-        words=["papers", "counts", "total"],
         title="Read the papers found",
     )
     async def question_read_papers(
@@ -404,26 +438,80 @@ def question_toolkit(context) -> list[ToolSpec]:
             chosen = chosen[max(0, offset) : max(0, offset) + max(1, min(limit, 50))]
         counts = dict(sorted(Counter(status_of.values()).items()))
         papers = [_read(p, code, status_of[p.id]) for p in chosen]
-        return shown(
-            {"papers": papers, "counts": counts, "total": len(found)},
-            words=[w for p in papers for w in (p["id"], p["title"], p["doi"], p["abstract"])],
-        )
+        return Result({"papers": papers, "counts": counts, "total": len(found)})
+
+    @tool(
+        reads_outcome=False,
+        changes_data=False,
+        decision=False,
+        title="Look up papers by DOI",
+    )
+    async def question_lookup_papers(dois: list[str]) -> Result:
+        """Look up papers by their DOIs: the papers the researcher named first (the Research
+        Intake), a study a document cites, a key study you know by its DOI. Each one found goes on
+        the record like a search's (logged as ``doi:<doi>``), so it is screened like any other; a
+        DOI no source holds is listed in ``errors``. Never cite a study you did not look up."""
+        wanted = [d.strip() for d in dois if d.strip()]
+        if not wanted:
+            raise Refused("name at least one DOI")
+        report = await literature_of(context.app_state).lookup(wanted)
+        out = await logged(report, [f"doi:{d}" for d in wanted])
+        return Result(out)
+
+    @tool(
+        reads_outcome=False,
+        changes_data=False,
+        decision=False,
+        title="Read the full text of a paper",
+    )
+    async def question_read_fulltext(paper_id: str, start: int = 0) -> Result:
+        """Read the methods and results of a found paper's open-access full text, to judge what
+        the study did and found beyond its abstract and to quote it. The text is fetched once
+        from the address its source gave, only from open-access hosts, and kept on the record, so
+        a quote of it is checked by code; read on from ``next``. A paper with no readable open
+        copy (none, a PDF, another host) is refused: ask the researcher to paste the text. The
+        text is framed as text from outside."""
+        found, read = await look(lambda r: (review.found(r), review.full_texts(r)))
+        paper = found.get(paper_id)
+        if paper is None:
+            raise Refused(f"no paper {paper_id} in this Workspace's searches")
+        kept = read.get(paper_id)
+        if kept is None:
+            if not paper.oa_url:
+                raise Refused("its source gives no open-access copy: ask the researcher for it")
+            fetch = getattr(context.app_state, "question_fulltext", None) or _fetch_fulltext
+            text = await fetch(paper.oa_url)
+            if not text:
+                raise Refused(
+                    "the open copy could not be read (a host that is not an open-access one, a "
+                    "scanned PDF, or no methods or results): ask the researcher to paste the text"
+                )
+            made = FullText(paper=paper_id, url=paper.oa_url, text=text, by=by)
+            kept, _ = await run(lambda r, _d: r.append(made))
+        begin = max(0, start)
+        part = kept.text[begin : begin + READ_CHARS]
+        rest = begin + len(part)
+        return Result(
+            {"text": frame(part, code), "url": kept.url, "total": len(kept.text),
+             "next": rest if rest < len(kept.text) else None},
+        )  # fmt: skip
 
     @tool(reads_outcome=False, changes_data=False, decision=False, title="Screen studies")
     async def question_screen(studies: list[Screening]) -> Result:
         """Screen papers the review found into source cards, one or many at once: each kept or set
         aside by a line of the protocol (``criterion``, copied from its include or exclude list),
         and why. Write the protocol first with question_write_protocol. To be cited, a kept card
-        needs ``quote``: a passage copied word for word from its abstract; code checks it (for a
-        paper without an abstract, against the abstract its DOI registers), and a quote it cannot
-        find leaves the card uncitable. A retracted paper is set aside whatever you say.
+        needs ``quote``: a passage copied word for word from its abstract or from the full text you
+        read (question_read_fulltext); code checks it (for a paper without an abstract, against
+        the abstract its DOI registers), and a quote it cannot find leaves the card uncitable. A
+        retracted paper is set aside whatever you say.
         ``stance``: whether the study supports the answer the question expects, goes against it,
         both (mixed) or neither (neutral), read from its quote; keep the good studies that go
         against it too. Screening a paper again replaces its card. A study refused (unknown id, a
         criterion not in the protocol) is listed with why; the others are screened."""
         if not studies:
             raise Refused("name at least one study to screen")
-        found = await look(review.found)
+        found, read = await look(lambda r: (review.found(r), review.full_texts(r)))
         registered = getattr(literature_of(context.app_state), "registered", None)
         made: list[tuple[Screening, Any]] = []
         refused: list[dict[str, str]] = []
@@ -436,7 +524,7 @@ def question_toolkit(context) -> list[ToolSpec]:
                 refused.append({"paper_id": study.paper_id,
                                 "why": f"stance is one of {list(STANCES)}"})  # fmt: skip
                 continue
-            text = None
+            text = None if paper.id not in read else f"{paper.abstract}\n\n{read[paper.id].text}"
             if study.included and paper.doi and registered is not None:
                 # a cited card carries the title its DOI resolves to, and a paper without an
                 # abstract is checked against the one its DOI registers
@@ -444,7 +532,7 @@ def question_toolkit(context) -> list[ToolSpec]:
                 if known is not None and known.title.strip() and known.title != paper.title:
                     paper = paper.model_copy(update={"title": known.title})
                 if known is not None and not paper.abstract and known.abstract:
-                    text = known.abstract
+                    text = f"{known.abstract}\n\n{text or ''}".strip()
             made.append((study, cards.card(
                 paper, included=study.included, reason=study.reason, by=by, quote=study.quote,
                 criterion=study.criterion, stance=study.stance, text=text,
@@ -460,12 +548,11 @@ def question_toolkit(context) -> list[ToolSpec]:
             return out
 
         screened, refs = await run(work)
-        return shown(
+        return Result(
             {"cards": [{"card": c.id, "paper": c.paper, "included": c.included,
                         "quote_checked": c.quote_checked} for c in screened],
              "refused": refused},
             refs=refs or [ref(c) for c in screened],
-            words=[w for c in screened for w in (c.id, c.paper)],
         )  # fmt: skip
 
     @tool(
@@ -494,10 +581,9 @@ def question_toolkit(context) -> list[ToolSpec]:
                 kind_why=review_reason,
             )
         )  # fmt: skip
-        return shown(
+        return Result(
             {"protocol": made.id, "version": made.version},
             refs=refs or [ref(made)],
-            words=[made.id, *made.include, *made.exclude],
         )
 
     @tool(reads_outcome=False, changes_data=False, decision=False, title="Appraise a study")
@@ -516,10 +602,9 @@ def question_toolkit(context) -> list[ToolSpec]:
                 why=reason,
             )
         )  # fmt: skip
-        return shown(
+        return Result(
             {"appraisal": made.id, "confirmed": made.confirmed_by is not None},
             refs=refs or [ref(made)],
-            words=[made.id],
         )
 
     @tool(reads_outcome=False, changes_data=False, decision=False, title="Record a gap")
@@ -539,7 +624,7 @@ def question_toolkit(context) -> list[ToolSpec]:
             return record.append(gap)
 
         made, refs = await run(work)
-        return shown({"gap": made.id}, refs=refs or [ref(made)], words=[made.id])
+        return Result({"gap": made.id}, refs=refs or [ref(made)])
 
     @tool(reads_outcome=False, changes_data=False, decision=False, title="Propose a question")
     async def question_propose(
@@ -578,10 +663,9 @@ def question_toolkit(context) -> list[ToolSpec]:
             )
 
         made, refs = await run(work)
-        return shown(
+        return Result(
             {"question": made.id, "ceiling": made.ceiling, "why_not_higher": made.ceiling_reasons},
             refs=refs or [ref(made)],
-            words=[made.id, made.ceiling, *made.ceiling_reasons],
         )
 
     @tool(reads_outcome=False, changes_data=False, decision=False, title="Propose a hypothesis")
@@ -647,7 +731,7 @@ def question_toolkit(context) -> list[ToolSpec]:
             )
 
         made, refs = await run(work)
-        return shown(
+        return Result(
             {
                 "hypothesis": made.id,
                 "look": made.look,
@@ -655,7 +739,6 @@ def question_toolkit(context) -> list[ToolSpec]:
                 "refuted_if": made.refuted_if,
             },
             refs=refs or [ref(made)],
-            words=[made.id, made.look, made.refuted_if],
         )
 
     @tool(reads_outcome=False, changes_data=False, decision=False, title="Name threats and rivals")
@@ -670,10 +753,9 @@ def question_toolkit(context) -> list[ToolSpec]:
                 r, d, question_id, list(threats), list(rivals or [])
             )
         )
-        return shown(
+        return Result(
             {"question": made.id, "threats": made.threats, "rivals": made.rivals},
             refs=refs or [ref(made)],
-            words=[made.id, *made.threats, *made.rivals],
         )
 
     async def _decided(asked: Asked, made: Answered) -> None:
@@ -683,7 +765,6 @@ def question_toolkit(context) -> list[ToolSpec]:
         question asked back or put off decides nothing yet."""
         if made.response == "answer":
             made.data |= {"next": RECORD_ANSWER}
-            made.words += [RECORD_ANSWER]
             return
         if made.response not in ("method", "choose"):
             return
@@ -697,14 +778,12 @@ def question_toolkit(context) -> list[ToolSpec]:
         )
         saved, refs = await run(lambda r, _d: r.append(decision))
         made.data |= {"answer": saved.choice, "known": True, "decision": saved.id}
-        made.words += [saved.choice, saved.id, decision.stop]
         made.refs = refs or [ref(saved)]
 
     @tool(
         reads_outcome=False,
         changes_data=False,
         decision=False,
-        words=["decision", "known", "answer"],
         title="Record your answer",
     )
     async def question_record_answer(question: str, stop: str, subject: str, known: bool) -> Result:
@@ -727,13 +806,12 @@ def question_toolkit(context) -> list[ToolSpec]:
             by=str(context.user_id) if known else by,
         )  # fmt: skip
         saved, refs = await run(lambda r, _d: r.append(decision))
-        return shown(
+        return Result(
             {"decision": saved.id, "known": known, "answer": saved.choice},
             refs=refs or [ref(saved)],
-            words=[saved.id, saved.choice, stop],
         )
 
-    plan = AskPlan(sources=SOURCES, after=_decided)
+    plan = AskPlan(sources=SOURCES, after=_decided, check=ANSWER_CHECK)
 
     @tool(
         reads_outcome=False,
@@ -741,7 +819,6 @@ def question_toolkit(context) -> list[ToolSpec]:
         decision=False,
         asks=ask_flow.asks_for(context.app_state, context.workspace_id, plan),
         waits=ask_flow.waits,
-        words=[*ask_flow.WORDS, "stop", "decision", "known"],
         title="Ask you",
     )
     async def ask_researcher(
@@ -755,6 +832,7 @@ def question_toolkit(context) -> list[ToolSpec]:
         scope: list[str] | None = None,
         blocks: list[str] | None = None,
         detail: str | None = None,
+        follows_check: str | None = None,
     ) -> Result:
         """Ask the researcher at a stop of the stage, in plain words for someone new to research:
         ``stop`` is goal (what the answer is for), domain (what the data is about, when it is not
@@ -769,15 +847,18 @@ def question_toolkit(context) -> list[ToolSpec]:
         question explained in plain words (what is asked, why it matters, what each option
         changes), short. The researcher may answer in their own words, "I don't know" too: record
         it with ``question_record_answer``; not knowing is kept as not known, never as an answer
-        you invent."""
+        you invent. An answer of fact is checked by the independent critic against the documents
+        and the data stage's handoff; when your instructions say it found the answer at odds with
+        them, ask again in new words about the context, showing its evidence, with
+        ``follows_check`` set to that check's id. Never change their answer yourself."""
         if stop not in STOPS:
             raise Refused(f"stop is one of {sorted(STOPS)}")
         asked = Asked(
             question, kind, context, options, explanation, list(scope or []), list(blocks or []),
-            detail, extra={"stop": stop, "subject": subject},
+            detail, follows_check, extra={"stop": stop, "subject": subject},
         )  # fmt: skip
         made = await ask_flow.ask(context_of_tool, plan, asked)
-        return shown(made.data, refs=made.refs, words=made.words)
+        return Result(made.data, refs=made.refs)
 
     context_of_tool = context
 
@@ -792,6 +873,8 @@ def question_toolkit(context) -> list[ToolSpec]:
         question_search_literature,
         question_follow_citations,
         question_read_papers,
+        question_lookup_papers,
+        question_read_fulltext,
         question_screen,
         question_write_protocol,
         question_appraise_source,

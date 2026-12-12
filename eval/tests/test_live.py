@@ -441,7 +441,8 @@ def test_each_milestone_is_one_line_as_it_arrives_and_holds_no_value(tmp_path):
 
 def test_scenarios_are_named_by_number_or_range():
     assert cli.wanted(["1..3", "6"]) == [1, 2, 3, 6]
-    for words in ([], ["12"], ["a"], ["1..x"]):
+    beyond = str(max(scenarios.SCENARIOS) + 1)  # one past the last scenario
+    for words in ([], [beyond], ["a"], ["1..x"]):
         with pytest.raises(BenchError):
             cli.wanted(words)
 
@@ -557,6 +558,28 @@ class Unfinished(FakePlatform):
             yield chunk
 
 
+class Dropped(FakePlatform):
+    """The turn's event stream drops after its first event, as a long-lived connection may; the
+    platform goes on, and the stream opened again from that event carries the end of the turn."""
+
+    def __init__(self):
+        super().__init__([_event("tool.started", tool="read_input", call_id="c0")])
+        self.opened = []
+
+    def workspace(self, request, method, workspace, rest, body):
+        if rest == ["events"]:
+            self.opened.append(request.headers.get("Last-Event-ID"))
+        return super().workspace(request, method, workspace, rest, body)
+
+    async def sse(self, workspace):
+        if len(self.opened) == 1:
+            first = _event("tool.started", tool="read_input", call_id="c0")
+            yield f"event: record\nid: 7\ndata: {json.dumps({'payload': first})}\n\n".encode()
+            raise httpx.RemoteProtocolError("peer closed connection without a complete body")
+        async for chunk in super().sse(workspace):
+            yield chunk
+
+
 def _say(tmp_path, server):
     lines = []
 
@@ -584,6 +607,13 @@ def test_an_incomplete_turn_is_sent_continue_and_the_table_counts_it(tmp_path):
     assert server.texts == ["hãy làm", "tiếp tục"]
     assert 'người giả lập gửi "tiếp tục" (lần 1)' in text
     assert "Tiếp tục: 1 lần" in table
+
+
+def test_a_dropped_event_stream_is_opened_again_from_the_last_event_and_the_turn_ends(tmp_path):
+    server = Dropped()
+    ran, _, text = _say(tmp_path, server)
+    assert ran, text
+    assert server.opened == [None, "7"]  # opened again from the last event it saw
 
 
 def test_continue_is_sent_only_as_many_times_as_the_scenario_allows(tmp_path):
@@ -730,3 +760,49 @@ def test_a_duplicate_kept_in_place_of_the_row_it_repeats_loses_no_row():
     rows = set(map(int, made.dirty["_row"]))
     scores = stage_scores.cleaning(made.clean, made.ledger, kept, made.answers, rows)
     assert scores["lost_rows"]["count"] == 0
+
+
+def test_the_question_researcher_tells_its_goal_once_and_a_stop_asked_again_is_left_to_person():
+    answer = scenarios._question_answers()
+
+    def asked(stop: str) -> dict:
+        decision: dict = {}
+        answer({"tool": "ask_researcher", "arguments": {"stop": stop}}, decision)
+        return decision
+
+    assert asked("goal") == {"response": "answer", "answer": scenarios.QUESTION_GOAL}
+    # asked under the same stop again, the agent wants something else: the person answers it
+    assert asked("goal") == {} and asked("domain")["answer"] and asked("domain") == {}
+    assert asked("rivals") == {}
+
+
+def test_the_turns_work_is_the_platforms_own_measure_its_waits_apart():
+    meter = Meter()
+    # a turn that stopped for a card, then went on: its second usage holds both runs' work
+    meter.usage({"turn_id": "t1", "timing": {"worked_ms": 60_000}})
+    meter.usage({"turn_id": "t1", "timing": {"worked_ms": 90_000}})
+    meter.usage({"turn_id": "t2", "timing": {"worked_ms": 30_000}})  # "continue": another turn
+    meter.usage({"turn_id": "t3"})  # an older platform without the measure
+    assert meter.worked() == 120.0
+    assert meter.summary()["worked_s"] == 120.0
+
+
+def test_the_looks_at_the_outcome_are_told_apart_by_the_seal_they_came_before_or_under():
+    def core(kind: str, **obj) -> dict:
+        return {"payload": {"core": json.dumps({"type": kind, "object": obj})}}
+
+    records = [
+        core("Look", seal="unsealed", rows_read=600),
+        {"payload": {"summary": "not a core"}},
+        core("Seal", method="random"),
+        core("Look", seal="seal-1", rows_read=480),
+        core("Look", seal="unsealed", rows_read=600),  # other content, not yet sealed
+    ]
+    before, after = scenarios.outcome_looks(records)
+    assert [x["rows_read"] for x in before] == [600, 600]
+    assert [x["rows_read"] for x in after] == [480]
+
+
+def test_the_late_seal_case_is_registered_after_the_handed_on_one():
+    names = [s.__name__ for s in scenarios.SCENARIOS.values()]  # by_cause keeps the name
+    assert names[-2:] == ["data_to_question", "late_seal_to_question"]

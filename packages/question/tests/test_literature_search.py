@@ -7,6 +7,7 @@ from typing import Any
 
 import pytest
 
+from logos_question.cards import found_paper
 from logos_question.literature.models import Paper
 from logos_question.literature.search import FileCache, MultiSourceSearch, ProviderError
 
@@ -135,6 +136,16 @@ async def test_skipped_provider_and_source_selection_are_reported_without_reques
     assert report.papers == []
     assert report.per_source["demo"].errors == ["skipped, no key"]
     assert skipped.calls == [] and active.calls == []
+
+
+@pytest.mark.asyncio
+async def test_a_paper_looked_up_by_doi_has_an_id_the_record_keeps():
+    # a source returns a paper with no id: the lookup gives it the one a search would
+    provider = _LookupProvider([_paper("By DOI", "10.1000/doi")])
+    report = await MultiSourceSearch([provider], inter_query_delay=0).lookup(["10.1000/doi"])
+    (paper,) = report.papers
+    assert paper.paper_id and paper.bib_key
+    assert found_paper(paper).id == paper.paper_id
 
 
 @pytest.mark.asyncio

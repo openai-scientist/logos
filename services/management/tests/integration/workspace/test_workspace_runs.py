@@ -24,7 +24,7 @@ from management.datasets.models import DatasetVersion
 from management.workspace import objects
 from management.workspace.data import lifecycle
 from management.workspace.models import AgentSession, Workspace
-from management.workspace.record import study_writes
+from management.workspace.record import append_record, study_writes
 from tests.helpers.harness import Harness
 from tests.helpers.identity import login, mutation_headers
 from tests.helpers.notifications import kinds
@@ -40,6 +40,7 @@ from tests.integration.workspace.helpers import (
 )
 from tests.integration.workspace.test_dataset_lifecycle import _approve, _published, _step
 from tests.integration.workspace.test_workspace_data import _job
+from tests.integration.workspace.test_workspace_data_agent import sent
 from tests.integration.workspace.test_workspace_design import _dry_run, _local_sandbox
 from tests.integration.workspace.test_workspace_multi_outcome import _two_outcome_workspace
 from tests.integration.workspace.test_workspace_prepare import _prepared, _say
@@ -584,26 +585,33 @@ async def test_complete_question_run_freezes_a_stopped_handoff(harness: Harness,
         assert reviews and reviews[-1].payload["data"]["state"] == "done"
         repeated = await _post(client, critique_url, {}, s.headers)
         assert repeated.status_code == 409 and repeated.json()["error"]["code"] == "REVIEW_LIMIT"
+        assert "record_finding_recheck" in repeated.json()["message"]  # the way on, not a dead end
         pending = await _post(client, finish, {"status": "completed", "handoff": True}, s.headers)
         assert (
             pending.status_code == 409
             and pending.json()["error"]["code"] == "REVIEW_RECHECK_REQUIRED"
         )
         review_id = reviews[-1].payload["data"]["id"]
+        # a decision of the manifest is evidence the agent read, like an item of the record
+        async with harness.factory() as db:
+            decided = await append_record(
+                db, UUID(ws["id"]), kind="ask.resolved",
+                payload={"summary": "Answered: may new studies reopen it?", "answer": "yes"},
+                actor_kind="user", actor_user_id=None,
+            )  # fmt: skip
+            await db.commit()
+        decision = f"record:{decided.seq}"
+        recheck = {"review_id": review_id, "version": 1, "index": 0, "verdict": "dismissed",
+                   "reason": "The stop explicitly requires new studies."}  # fmt: skip
         assistant = ScriptedModel(
             [
                 [function_call("read_review_feedback", {}, call_id="feedback")],
+                [function_call("record_finding_recheck", {**recheck, "evidence": ["nowhere"]},
+                               call_id="unread")],  # fmt: skip
                 [
                     function_call(
                         "record_finding_recheck",
-                        {
-                            "review_id": review_id,
-                            "version": 1,
-                            "index": 0,
-                            "verdict": "dismissed",
-                            "evidence": [stop_id],
-                            "reason": "The stop explicitly requires new studies.",
-                        },
+                        {**recheck, "evidence": [stop_id, decision]},
                         call_id="recheck",
                     )
                 ],
@@ -625,7 +633,8 @@ async def test_complete_question_run_freezes_a_stopped_handoff(harness: Harness,
         ]
         (finding,) = published.payload["data"]["document"]["critique"]["objections"]
         assert finding["answer"]["outcome"] == "disagree"
-        assert finding["answer"]["evidence"] == [stop_id]
+        assert finding["answer"]["evidence"] == [stop_id, decision]
+        assert "not found: ['nowhere']" in sent(assistant, "unread")
 
 
 @pytest.mark.parametrize("outcome", ["stopped", "handed", "superseded", "evidence_changed"])

@@ -222,7 +222,7 @@ class Live(api.Platform):
         self._workspace = workspace
         number = len(self.meter.turns) + 1
         before = self.meter.tokens["input"] + self.meter.tokens["output"]
-        started = self.monitor.clock()
+        worked = self.meter.worked()
         self.monitor.line(f"lượt {number} bắt đầu")
         try:
             async with asyncio.timeout(self.turn_seconds):
@@ -233,8 +233,9 @@ class Live(api.Platform):
             return self.monitor.check(f"lượt {number} chạy xong", False, type(error).__name__)
         done = self.meter.turns[-1].done
         used = self.meter.tokens["input"] + self.meter.tokens["output"] - before
-        took = self.monitor.clock() - started
-        # the product's budget is measured, never enforced by cutting the turn
+        # the product's budget is measured, never enforced by cutting the turn: on the work the
+        # platform measured, its "continue" turns included, the researcher's waits apart
+        took = self.meter.worked() - worked
         self.monitor.check(
             f"lượt {number} trong ngân sách {BUDGET_SECONDS // 60} phút",
             took <= BUDGET_SECONDS,
