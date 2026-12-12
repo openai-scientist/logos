@@ -4,6 +4,7 @@ and scripted sandbox."""
 
 from __future__ import annotations
 
+import asyncio
 import json
 
 import pytest
@@ -299,3 +300,55 @@ def test_the_model_client_waits_out_an_outage_of_the_provider():
     asked = httpx.Headers({"retry-after": "100"})
     assert client._calculate_retry_timeout(client.max_retries, options, asked) == 100
     assert client.with_options(max_retries=0).__class__ is client.__class__
+
+
+slow_runs: list[str] = []
+
+
+@tool(reads_outcome=False, changes_data=False, decision=False, title="Đếm chậm {group}")
+async def count_slowly(group: str) -> Result:
+    """Count the rows of a group, slowly."""
+    slow_runs.append(group)
+    await asyncio.sleep(0.3)
+    return Result({"count": {"n": 50}})
+
+
+def _slow(group: str, call_id: str) -> dict:
+    call = function_call("count_slowly", {"group": group, "why": "Count."}, call_id=call_id)
+    return {"output": [call]}
+
+
+async def test_a_turn_past_its_expected_time_is_told_so_and_is_never_cut():
+    slow_runs.clear()
+    model = ScriptedModel(
+        [_slow("a", "c1"), _slow("b", "c2"), {"output": [assistant_message("both counted")]}]
+    )
+    rt = make(model, tools=(count_slowly,), turn_seconds=0.1)
+    events = await collect(rt.stream("count a and b"))
+    assert slow_runs == ["a", "b"]  # every call the model made ran
+    assert events[-1]["status"] == "done" and rt.outcome.output == "both counted"
+    first, *later = model.calls
+    assert "Time: this turn has worked" not in first.system_instructions
+    assert all("a turn is expected to take about" in c.system_instructions for c in later)
+    (used,) = of(events, "usage")
+    assert used["timing"]["worked_ms"] >= 600
+
+
+@tool(reads_outcome=False, changes_data=False, decision=True, title="Chọn nhóm {group}")
+def choose_group(group: str) -> Result:
+    """Choose the group the study is about."""
+    return Result({"chosen": {"group": group}})
+
+
+async def test_a_wait_for_the_researcher_does_not_count_as_the_turns_work():
+    choose = function_call("choose_group", {"group": "a", "why": "Choose."}, call_id="d1")
+    steps = [{"output": [choose]}, {"output": [assistant_message("chosen")]}]
+    waiting = await make(ScriptedModel(steps), tools=(choose_group,), turn_seconds=0.3).run("go")
+    assert waiting.status == "waiting_approval"
+    await asyncio.sleep(0.4)  # the researcher takes longer than a turn is expected to work
+    model = ScriptedModel(steps[1:])
+    done = await make(model, tools=(choose_group,), turn_seconds=0.3).resume(
+        waiting.state, approve=["d1"]
+    )
+    assert done.status == "done"
+    assert "Time: this turn has worked" not in model.calls[0].system_instructions

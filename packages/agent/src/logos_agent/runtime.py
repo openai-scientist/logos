@@ -121,6 +121,12 @@ SHELL_TITLE = "Run code in the sandbox"
 #: that never ends, so it is far above any turn of real work. Reached, the turn ends
 #: ``incomplete`` with a summary; it does not raise.
 SAFETY_NET_TURNS = 1000
+#: told to the model once a turn worked longer than expected: it decides, nothing is cut
+OVER_TIME = (
+    "Time: this turn has worked {worked} minutes; a turn is expected to take about {expected}. "
+    "Go on with the work that changes your answer. If what is left would not, end the turn with "
+    "what you have, what is left and what comes next."
+)
 
 _ANSWER: contextvars.ContextVar[dict[str, Any] | None] = contextvars.ContextVar(
     "answer", default=None
@@ -691,6 +697,9 @@ class _Turn:
     retry_calls: set[str] = field(default_factory=set)
     retry_tool_ms: float = 0.0
     incomplete: bool = False
+    # seconds the turn worked in its runs before this one: a wait for the researcher between
+    # them does not count
+    worked: float = 0.0
     provider: dict[str, Any] | None = None  # the provider did not answer: why the turn stopped
     paused: set[str] = field(default_factory=set)  # calls held for the budget, by call id
     titles: list[str] = field(default_factory=list)
@@ -752,6 +761,8 @@ def _timing(turn: _Turn, spans: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
         "first_event_ms": since(turn.first_event),
         "first_token_ms": since(turn.first_token),
         "total_ms": since(time.monotonic()),
+        # the turn's work over all its runs, without the waits for the researcher between them
+        "worked_ms": round((turn.worked + time.monotonic() - turn.began) * 1000, 3),
         "model_ms": model_ms,
         "tool_ms": spent("function"),
         "tokens_per_s": round(output * 1000 / model_ms, 3) if model_ms > 0 else None,
@@ -894,8 +905,12 @@ class Runtime:
         model_settings: ModelSettings | None = None,
         phase: Callable[[], Any] | None = None,
         sandboxes: LiveSandboxes | None = None,
+        turn_seconds: float | None = None,
     ) -> None:
         self.record = record
+        # how long a turn is expected to work: past it the model is told, at each call, and
+        # decides whether to go on; nothing is cut
+        self.turn_seconds = turn_seconds
         self.disclosure = disclosure
         self.mode = Mode(mode)
         self.role = Role(role)
@@ -955,6 +970,8 @@ class Runtime:
                 text = "\n\n".join(
                     p for p in (self._own, self.phase_now.text, guidance, whole) if p
                 )
+            if (late := self._over_time()) is not None:
+                text = f"{text}\n\n{late}"
             if self.mode == Mode.GUIDED and self.role != Role.CRITIC:
                 return f"{text}\n\n{GUIDED_PLAN}"
             return text
@@ -1067,6 +1084,7 @@ class Runtime:
         turn = self._begin(saved["turn_id"])
         turn.carried = _uncounted(saved.get("carried"))
         turn.nudged = int(saved.get("nudged") or 0)
+        turn.worked = float(saved.get("worked") or 0.0)
         turn.answers = answers
         now = self.clock()
 
@@ -1470,6 +1488,16 @@ class Runtime:
 
         return handle
 
+    def _over_time(self) -> str | None:
+        """What the model is told once the turn worked longer than expected, or None."""
+        turn = self._turn
+        if turn is None or self.turn_seconds is None:
+            return None
+        worked = turn.worked + time.monotonic() - turn.began
+        if worked < self.turn_seconds:
+            return None
+        return OVER_TIME.format(worked=round(worked / 60), expected=round(self.turn_seconds / 60))
+
     async def _close(self, turn: _Turn) -> None:
         result = turn.result
         assert result is not None or turn.cancelled
@@ -1525,6 +1553,7 @@ class Runtime:
                     # the runs a nudge started before this one: the SDK's state holds only its own
                     "carried": _counted(turn.carried),
                     "nudged": turn.nudged,
+                    "worked": turn.worked + time.monotonic() - turn.began,
                 }
             )
         output = result.final_output if status in ("done", "incomplete") else None

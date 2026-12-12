@@ -735,6 +735,7 @@ def build_runtime(
         settle=settle,
         model_settings=settings_for(app_state, role),
         phase=phase,
+        turn_seconds=app_state.settings.workspace_turn_seconds,
     )
     holder.append(runtime)
     return runtime
