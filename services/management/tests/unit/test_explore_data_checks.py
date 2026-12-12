@@ -263,3 +263,102 @@ def test_ambiguous_output_and_unknown_question_are_unverified():
     c = preflight(question, nullable, None).constraints
     result = DataResult(pd.DataFrame({"average": [10]}), ["sales"])
     assert codes(verify(question, nullable, result, c))["output"] == "unverified"
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "Compare mean value_usd for each file separately.",
+        "So sánh trung bình value_usd của từng bảng riêng.",
+    ],
+)
+@pytest.mark.parametrize("reverse", [False, True])
+def test_comparison_requires_every_source_and_checks_labeled_pair(question, reverse):
+    a = table("a", value_usd=[10, 40])
+    b = table("b", value_usd=[30, 50])
+    a.metadata["dataset_name"] = "sales_a"
+    b.metadata["dataset_name"] = "sales_b"
+    planets = table("planet", radius=[1, 2])
+    sources = [b, a] if reverse else [a, b]
+    assert preflight(question, [a, planets], None).status == "blocked"
+    assert preflight(question, [planets, a], None).status == "blocked"
+    checked = preflight(question, sources, None)
+    assert checked.status == "pass"
+    scalar = DataResult(pd.DataFrame({"value": [25]}), ["a", "b"])
+    assert codes(verify(question, sources, scalar, checked.constraints))["output"] == "blocked"
+    correct = DataResult(
+        pd.DataFrame({"source": ["sales_b", "sales_a"], "mean": [40, 25]}), ["a", "b"]
+    )
+    assert codes(verify(question, sources, correct, checked.constraints))["output"] == "pass"
+    wrong = DataResult(
+        pd.DataFrame({"source": ["sales_a", "sales_b"], "mean": [40, 25]}), ["a", "b"]
+    )
+    assert codes(verify(question, sources, wrong, checked.constraints))["output"] == "blocked"
+    duplicate = DataResult(
+        pd.DataFrame({"source": ["sales_a", "sales_a"], "mean": [25, 25]}), ["a", "b"]
+    )
+    assert codes(verify(question, sources, duplicate, checked.constraints))["output"] == "blocked"
+
+
+@pytest.mark.parametrize(
+    "question", ["Mean value_usd for sales_a.", "Trung bình value_usd của sales_a?"]
+)
+def test_targeted_single_source_ignores_distractor(question):
+    a = table("a", value_usd=[10, 40])
+    a.metadata["dataset_name"] = "sales_a"
+    planet = table("planet", radius=[1, 2])
+    for data in ([a, planet], [planet, a]):
+        check = preflight(question, data, None)
+        assert check.status == "pass"
+        assert check.constraints["source_id"] == "a"
+        assert (
+            codes(
+                verify(
+                    question,
+                    data,
+                    DataResult(pd.DataFrame({"mean": [25]}), ["a"]),
+                    check.constraints,
+                )
+            )["output"]
+            == "pass"
+        )
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "Count rows in the raw inner join on id.",
+        "Đếm dòng sau khi nối inner theo id.",
+    ],
+)
+@pytest.mark.parametrize("reverse", [False, True])
+def test_explicit_raw_inner_join_count_allows_multiplicity(question, reverse):
+    a = table("a", id=[1, 1, 2])
+    b = table("b", id=[1, 1, 3])
+    data = [b, a] if reverse else [a, b]
+    check = preflight(question, data, None)
+    assert check.status == "pass"
+    assert (
+        codes(
+            verify(
+                question,
+                data,
+                DataResult(pd.DataFrame({"count": [4]}), ["a", "b"]),
+                check.constraints,
+            )
+        )["output"]
+        == "pass"
+    )
+    assert (
+        codes(
+            verify(
+                question,
+                data,
+                DataResult(pd.DataFrame({"count": [3]}), ["a", "b"]),
+                check.constraints,
+            )
+        )["output"]
+        == "blocked"
+    )
+    assert preflight("Sum amount after join on id.", data, None).status == "blocked"
+    assert preflight("Count rows in the join on id.", data, None).status == "blocked"

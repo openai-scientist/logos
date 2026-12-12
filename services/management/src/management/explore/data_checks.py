@@ -64,10 +64,31 @@ _METRIC_ALIASES = {
 }
 
 
+def _source_labels(table: DataTable) -> set[str]:
+    labels = {table.source_id.casefold()}
+    for key in ("name", "dataset_name", "filename", "resource_name"):
+        value = table.metadata.get(key)
+        if isinstance(value, str) and value.strip():
+            labels.add(value.strip().replace("\\", "/").split("/")[-1].casefold())
+    return labels
+
+
 def _resolve(question: str, tables: list[DataTable], constraints: dict[str, Any]) -> None:
     """Resolve a deliberately small grammar, never invent relationships or definitions."""
     original = question.strip().rstrip("?.! ")
     text = original.casefold()
+    if len(tables) > 1 and not re.search(r"\bcompare\b|so sánh|\bjoin\b|\bnối\b", text):
+        matches = []
+        for table in tables:
+            for label in _source_labels(table):
+                suffix = re.search(r"(?:\bfor|của)\s+[`\"]?" + re.escape(label) + r"[`\"]?$", text)
+                if suffix:
+                    matches.append((table, suffix.start()))
+        unique = {table.source_id: (table, start) for table, start in matches}
+        if len(unique) == 1:
+            table, start = next(iter(unique.values()))
+            _resolve(original[:start], [table], constraints)
+            return
     text = re.sub(r"^how many\s+", "count ", text)
     text = re.sub(r"^có bao nhiêu\s+", "đếm ", text)
     if re.fullmatch(
@@ -86,6 +107,27 @@ def _resolve(question: str, tables: list[DataTable], constraints: dict[str, Any]
         return
     if re.search(r"\bjoin\b|\bnối\b", text):
         constraints.setdefault("source_mode", "join")
+        raw_count = re.fullmatch(
+            r"(?:count (?:the )?rows (?:in|after) (?:the )?raw inner join on|"
+            r"đếm (?:số )?dòng (?:sau khi )?nối inner theo)\s+[`\"]?([\w]+)[`\"]?",
+            text,
+        )
+        if raw_count and len(tables) == 2:
+            key = raw_count.group(1)
+            if all(key in table.frame.columns for table in tables):
+                constraints.setdefault("operation", "count")
+                constraints.setdefault(
+                    "join",
+                    {
+                        "left": tables[0].source_id,
+                        "right": tables[1].source_id,
+                        "left_key": key,
+                        "right_key": key,
+                        "type": "inner",
+                        "raw_rows": True,
+                    },
+                )
+                return
         if re.search(r"\b(?:sum|total)\b|\btổng\b", text):
             constraints.setdefault("operation", "sum")
         match = re.search(r"(?:\bon\b|theo(?: khóa)?)\s+[`\"]?([\w]+)[`\"]?", text)
@@ -101,6 +143,22 @@ def _resolve(question: str, tables: list[DataTable], constraints: dict[str, Any]
                         "right_key": key,
                     },
                 )
+        return
+    if len(tables) > 1 and re.search(
+        r"side.by.side|separately|each (?:file|source|table)|từng (?:file|bảng|nguồn)|riêng từng",
+        text,
+    ):
+        compare = re.fullmatch(
+            r"(?:compare (?:the )?(?:mean|average)\s+([\w]+) for each "
+            r"(?:file|source|table) separately"
+            r"|so sánh trung bình\s+([\w]+) của từng (?:file|bảng|nguồn) riêng)",
+            text,
+        )
+        if compare:
+            constraints.setdefault("source_mode", "compare")
+            constraints.setdefault("operation", "mean")
+            constraints.setdefault("comparison_column", compare.group(1) or compare.group(2))
+            constraints.setdefault("required_sources", [table.source_id for table in tables])
         return
     if len(tables) != 1:
         return
@@ -180,6 +238,7 @@ def preflight(
         not metric
         and not c.get("metric_column")
         and not c.get("column")
+        and not c.get("comparison_column")
         and c.get("operation") != "count"
     ):
         _add(result, "metric", "unverified", "The requested metric has not been resolved.")
@@ -230,6 +289,30 @@ def preflight(
     ):
         mode = "compare"
         c["source_mode"] = mode
+    if mode == "compare" and c.get("comparison_column"):
+        requested = c["comparison_column"].casefold()
+        for table in tables:
+            matches = [col for col in table.frame.columns if str(col).casefold() == requested]
+            if len(matches) != 1:
+                result.clarification = (
+                    "The requested column is missing from a selected source; "
+                    "which comparable column should be used? / "
+                    "Một nguồn thiếu cột được yêu cầu; nên dùng cột tương ứng nào?"
+                )
+                _add(
+                    result,
+                    "comparison_columns",
+                    "blocked",
+                    "The requested column is missing from a required source.",
+                )
+                break
+        else:
+            _add(
+                result,
+                "comparison_columns",
+                "pass",
+                "Every required source contains the requested column.",
+            )
     relevant_tables = [by_id[source_id]] if source_id else tables
     observed_units = set()
     supplied_units = c.get("units", {})
@@ -331,6 +414,21 @@ def _check_join(
     if not pd.api.types.is_dtype_equal(a.dtype, b.dtype):
         _add(result, "join", "blocked", "Join key types differ.")
         return
+    if (
+        spec.get("raw_rows") is True
+        and spec.get("type") == "inner"
+        and result.constraints.get("operation") == "count"
+    ):
+        if a.isna().any() or b.isna().any():
+            _add(result, "join_nulls", "unverified", "Join key null semantics are unspecified.")
+        else:
+            _add(
+                result,
+                "join_cardinality",
+                "pass",
+                "Raw inner join rows include all key multiplicities.",
+            )
+        return
     if a.isna().any() or b.isna().any():
         _add(
             result,
@@ -405,6 +503,12 @@ def verify(
         _add(checked, "output", "unverified", "No structured output is available for verification.")
         return checked
     op = constraints.get("operation")
+    if constraints.get("source_mode") == "compare":
+        _verify_comparison(checked, tables, result.frame)
+        return checked
+    if constraints.get("source_mode") == "join":
+        _verify_raw_join_count(checked, tables, result.frame)
+        return checked
     source_id = constraints.get("source_id")
     table = next((t for t in tables if t.source_id == source_id), None)
     if table is None or not table.complete or op not in {"count", "sum", "mean", "ratio"}:
@@ -529,3 +633,119 @@ def verify(
             "The specified output could not be independently checked.",
         )
     return checked
+
+
+def _verify_comparison(checked: GuardResult, tables: list[DataTable], output: pd.DataFrame) -> None:
+    c = checked.constraints
+    required = c.get("required_sources", [table.source_id for table in tables])
+    if len(required) < 2:
+        _add(checked, "output", "unverified", "The comparison source scope is unresolved.")
+        return
+    if len(output) != len(required):
+        _add(
+            checked,
+            "output",
+            "blocked",
+            "The result does not contain one value per requested source.",
+        )
+        return
+    label_columns = [
+        col
+        for col in output
+        if str(col).casefold()
+        in {"source", "source_id", "file", "filename", "dataset", "table", "nguồn", "bảng"}
+    ]
+    values = [
+        col
+        for col in output
+        if col not in label_columns and pd.api.types.is_numeric_dtype(output[col])
+    ]
+    if len(label_columns) != 1 or len(values) != 1:
+        _add(checked, "output", "unverified", "A labeled value for each source is required.")
+        return
+    by_id = {table.source_id: table for table in tables}
+    if any(source not in by_id for source in required):
+        _add(checked, "output", "blocked", "A required source is unavailable.")
+        return
+    mapped = {}
+    for _, row in output.iterrows():
+        matches = [
+            source
+            for source in required
+            if str(row[label_columns[0]]).casefold() in _source_labels(by_id[source])
+        ]
+        if len(matches) != 1 or matches[0] in mapped:
+            _add(
+                checked,
+                "output",
+                "blocked",
+                "Result source labels are missing, ambiguous or duplicated.",
+            )
+            return
+        mapped[matches[0]] = row[values[0]]
+    column = c.get("comparison_column")
+    if not column or c.get("operation") != "mean":
+        _add(checked, "output", "unverified", "The comparison calculation is unresolved.")
+        return
+    try:
+        tolerance = float(c.get("tolerance", 1e-9))
+        if tolerance < 0:
+            raise ValueError
+        for source in required:
+            table = by_id[source]
+            matches = [col for col in table.frame if str(col).casefold() == column.casefold()]
+            if not table.complete or len(matches) != 1 or table.frame[matches[0]].isna().any():
+                raise ValueError
+            expected = table.frame[matches[0]].mean()
+            actual = mapped[source]
+            if pd.isna(expected) or pd.isna(actual):
+                raise ValueError
+            if abs(float(expected) - float(actual)) > tolerance:
+                _add(
+                    checked,
+                    "output",
+                    "blocked",
+                    "A source value does not match the independent check.",
+                )
+                return
+        _add(checked, "output", "pass", "All source values match the independent check.")
+    except (TypeError, ValueError, KeyError, OverflowError):
+        _add(checked, "output", "unverified", "The comparison cannot be independently checked.")
+
+
+def _verify_raw_join_count(
+    checked: GuardResult, tables: list[DataTable], output: pd.DataFrame
+) -> None:
+    spec = checked.constraints.get("join", {})
+    if not (
+        checked.constraints.get("operation") == "count"
+        and spec.get("raw_rows") is True
+        and spec.get("type") == "inner"
+    ):
+        _add(checked, "output", "unverified", "This join calculation is not independently checked.")
+        return
+    by_id = {table.source_id: table for table in tables}
+    numeric = [col for col in output if pd.api.types.is_numeric_dtype(output[col])]
+    if len(output) != 1 or len(numeric) != 1:
+        _add(checked, "output", "unverified", "A single numeric join count is required.")
+        return
+    try:
+        left, right = by_id[spec["left"]], by_id[spec["right"]]
+        a, b = left.frame[spec["left_key"]], right.frame[spec["right_key"]]
+        if not left.complete or not right.complete or a.isna().any() or b.isna().any():
+            raise ValueError
+        ac, bc = a.value_counts(), b.value_counts()
+        expected = sum(int(ac[key]) * int(bc[key]) for key in ac.index.intersection(bc.index))
+        actual = output[numeric[0]].iloc[0]
+        if pd.isna(actual):
+            raise ValueError
+        _add(
+            checked,
+            "output",
+            "pass" if float(actual) == expected else "blocked",
+            "The raw join row count matches."
+            if float(actual) == expected
+            else "The raw join row count does not match.",
+        )
+    except (KeyError, TypeError, ValueError, OverflowError):
+        _add(checked, "output", "unverified", "The raw join row count cannot be checked.")
