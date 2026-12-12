@@ -144,3 +144,127 @@ def test_durable_index_scope_retrieval_and_deletion(monkeypatch):
             cur.execute("DELETE FROM projects WHERE id IN (%s,%s)", (project_a, project_b))
             cur.execute("DELETE FROM users WHERE id=%s", (user,))
             cur.execute("DELETE FROM tenants WHERE id=%s", (tenant,))
+
+
+def test_index_rejects_unsupported_and_oversized_without_database(monkeypatch):
+    monkeypatch.setenv("PAPERS_SERVICE_TOKEN", "test-only-token")
+    http = TestClient(app.app)
+    headers = {"X-Papers-Token": "test-only-token"}
+    ids = {"project_id": str(uuid4()), "file_id": str(uuid4()), "sha256": "0" * 64}
+    assert (
+        http.post(
+            "/index", headers=headers, data=ids, files={"file": ("file.xls", b"x")}
+        ).status_code
+        == 415
+    )
+    assert (
+        http.post(
+            "/index",
+            headers=headers,
+            data=ids,
+            files={"file": ("file.csv", b"x" * (app.TABLE_MAX_BYTES + 1))},
+        ).status_code
+        == 413
+    )
+
+
+def test_retrieval_scopes_and_returns_locator(monkeypatch):
+    project, file_id = uuid4(), uuid4()
+    calls = []
+
+    class Cursor:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+        def execute(self, sql, params):
+            calls.append((sql, params))
+
+        def fetchone(self):
+            return (1,)
+
+        def fetchall(self):
+            return [
+                (
+                    "chunk",
+                    "age | Age",
+                    {"file_id": str(file_id), "page": None, "locator": {"type": "row", "row": 2}},
+                    "hash",
+                    app.PIPELINE_VERSION,
+                    0.1,
+                    0.9,
+                    None,
+                )
+            ]
+
+    class Connection:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+        def cursor(self):
+            return Cursor()
+
+    class Embeddings:
+        def query_embed(self, question):
+            return iter([[1.0]])
+
+    monkeypatch.setattr(app, "connect", Connection)
+    monkeypatch.setattr(app, "embedding_model", Embeddings)
+    result = app.retrieve(app.Retrieval(project_id=project, file_ids=[file_id], question="age"))
+    assert result["items"][0]["locator"] == {"type": "row", "row": 2}
+    assert result["items"][0]["page"] is None
+    assert all(params[0] == project and params[1] == [file_id] for _, params in calls)
+
+
+def test_worker_indexes_non_paper_reference_offline(monkeypatch):
+
+    project, file_id = uuid4(), uuid4()
+    content = b"name,description\nage,Age in years\n"
+    sha = hashlib.sha256(content).hexdigest()
+    statements = []
+
+    class Cursor:
+        rowcount = 1
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+        def execute(self, sql, params=None):
+            self.sql = sql
+            statements.append((sql, params))
+
+        def fetchone(self):
+            if "SELECT j.file_id" in self.sql:
+                return file_id, project, sha, app.PIPELINE_VERSION, "dictionary.csv", content
+            return (1,)
+
+    class Connection:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+        def cursor(self):
+            return Cursor()
+
+    class Embeddings:
+        def embed(self, texts, batch_size=32):
+            return iter([[1.0] for _ in texts])
+
+    monkeypatch.setattr(app, "connect", Connection)
+    monkeypatch.setattr(app, "embedding_model", Embeddings)
+    assert app.process_one()
+    inserts = [params for sql, params in statements if "INSERT INTO papers.chunks" in sql]
+    assert len(inserts) == 2
+    assert '"row": 2' in inserts[1][6]
+    assert inserts[1][1:3] == (project, file_id)
+    assert not any("confirmed_type" in sql for sql, _ in statements)

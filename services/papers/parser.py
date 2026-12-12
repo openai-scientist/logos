@@ -186,7 +186,7 @@ def parse_paper(
             label = str(item.get("label", ""))
             if label:
                 labels.append(label)
-            for prov in item.get("prov") or []:
+            for prov in (item.get("prov") or []) if pdf_path.suffix.lower() == ".pdf" else []:
                 pno = prov.get("page_no")
                 bbox = prov.get("bbox")
                 if pno is not None and bbox:
@@ -233,6 +233,11 @@ def parse_paper(
                 "headings": headings,
                 "doc_item_labels": sorted(set(labels)),
                 "chunk_index": idx,
+                "locator": (
+                    {"type": "page", "page": primary_page}
+                    if primary_page
+                    else {"type": "section", "headings": headings, "chunk_index": idx}
+                ),
             },
             excluded_embed_metadata_keys=list(excluded_keys),
             excluded_llm_metadata_keys=list(excluded_keys),
@@ -255,3 +260,83 @@ def parse_paper(
         "formula_chunks": formula_chunks,
     }
     return nodes, stats
+
+
+def parse_table(path: Path, *, project_id: str, file_id: str) -> tuple[list[TextNode], dict]:
+    """Index small reference tables with row locators, never synthetic pages."""
+    import csv
+    import zipfile
+
+    from openpyxl import load_workbook
+
+    max_rows, max_columns, max_cell = 10_000, 100, 10_000
+    if path.stat().st_size > 5 * 1024 * 1024:
+        raise ValueError("Reference table exceeds 5 MiB")
+    file_hash = sha256_file(path)
+    nodes: list[TextNode] = []
+    count = 0
+
+    def add_row(sheet: str | None, row_number: int, cells: list) -> None:
+        nonlocal count
+        count += 1
+        if count > max_rows or len(cells) > max_columns:
+            raise ValueError("Reference table exceeds 10000 rows or 100 columns")
+        values = [str(cell) if cell is not None else "" for cell in cells]
+        if any(len(value) > max_cell for value in values):
+            raise ValueError("Reference table cell exceeds 10000 characters")
+        if not any(values):
+            return
+        index = len(nodes)
+        locator = {"type": "row", "row": row_number}
+        if sheet is not None:
+            locator["sheet"] = sheet
+        nodes.append(
+            TextNode(
+                id_=f"{project_id}:{file_id}:{index}",
+                text=" | ".join(values),
+                metadata={
+                    "project_id": project_id,
+                    "file_id": file_id,
+                    "sha256": file_hash,
+                    "document_name": path.name,
+                    "page": None,
+                    "bboxes": [],
+                    "headings": [sheet] if sheet else [],
+                    "chunk_type": "table",
+                    "chunk_index": index,
+                    "locator": locator,
+                },
+            )
+        )
+
+    if path.suffix.lower() in (".csv", ".tsv"):
+        with path.open(encoding="utf-8-sig", newline="") as source:
+            reader = csv.reader(
+                source, delimiter="\t" if path.suffix.lower() == ".tsv" else ",", strict=True
+            )
+            try:
+                for row_number, row in enumerate(reader, 1):
+                    add_row(None, row_number, row)
+            except csv.Error as exc:
+                raise ValueError("Invalid or oversized delimited table") from exc
+    else:
+        try:
+            with zipfile.ZipFile(path) as archive:
+                entries = archive.infolist()
+                if (
+                    len(entries) > 1000
+                    or sum(item.file_size for item in entries) > 50 * 1024 * 1024
+                ):
+                    raise ValueError("Excel archive exceeds safe expansion limits")
+            workbook = load_workbook(path, read_only=True, data_only=True, keep_links=False)
+            try:
+                for sheet in workbook:
+                    if (sheet.max_row or 0) > max_rows or (sheet.max_column or 0) > max_columns:
+                        raise ValueError("Reference table exceeds 10000 rows or 100 columns")
+                    for row_number, row in enumerate(sheet.iter_rows(values_only=True), 1):
+                        add_row(sheet.title, row_number, list(row))
+            finally:
+                workbook.close()
+        except zipfile.BadZipFile as exc:
+            raise ValueError("Invalid Excel file") from exc
+    return nodes, {"chunk_count": len(nodes)}

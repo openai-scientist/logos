@@ -27,3 +27,49 @@ def test_tiny_pdf_has_page_and_bounding_boxes():
     assert nodes[0].metadata["page_width"] > 0
     assert nodes[0].metadata["page_height"] > 0
     assert nodes[0].metadata["bboxes"]
+
+
+def test_reference_tables_have_row_locators_and_limits(tmp_path):
+    from parser import parse_table
+
+    path = tmp_path / "codebook.csv"
+    path.write_text("name,description\nage,Age in years\n", encoding="utf-8")
+    nodes, _ = parse_table(path, project_id="project", file_id="file")
+    assert nodes[1].text == "age | Age in years"
+    assert nodes[1].metadata["locator"] == {"type": "row", "row": 2}
+    assert nodes[1].metadata["page"] is None
+    assert nodes[1].node_id == "project:file:1"
+    path.write_text(",".join(str(i) for i in range(101)), encoding="utf-8")
+    with pytest.raises(ValueError, match="100 columns"):
+        parse_table(path, project_id="project", file_id="file")
+
+
+def test_tsv_and_excel_reference_locators(tmp_path):
+    from openpyxl import Workbook
+
+    from parser import parse_table
+
+    path = tmp_path / "reference.tsv"
+    path.write_text("variable\tlabel\nscore\tTotal score\n", encoding="utf-8")
+    nodes, _ = parse_table(path, project_id="p", file_id="f")
+    assert nodes[1].text == "score | Total score"
+    book = Workbook()
+    book.active.title = "Dictionary"
+    book.active.append(["score", "Total score"])
+    path = tmp_path / "reference.xlsx"
+    book.save(path)
+    nodes, _ = parse_table(path, project_id="p", file_id="f")
+    assert nodes[0].metadata["locator"] == {"type": "row", "row": 1, "sheet": "Dictionary"}
+
+
+def test_excel_reference_without_declared_dimensions(tmp_path):
+    from openpyxl import Workbook
+
+    from parser import parse_table
+
+    book = Workbook(write_only=True)
+    book.create_sheet("Codebook").append(["age", "Years"])
+    path = tmp_path / "streamed.xlsx"
+    book.save(path)
+    nodes, _ = parse_table(path, project_id="p", file_id="f")
+    assert nodes[0].text == "age | Years"

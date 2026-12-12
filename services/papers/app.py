@@ -27,6 +27,11 @@ EMBEDDING_VERSION = {"local": "bge-small-en-v1.5", "gemini": "gemini-embedding-0
 PIPELINE_VERSION = f"docling-2.157-ocr0-table-accurate-hybrid512-{EMBEDDING_VERSION}-384-v1"
 logger = logging.getLogger("papers")
 
+DOCUMENT_SUFFIXES = {".pdf", ".docx", ".md", ".txt", ".rst", ".tex", ".json", ".yaml", ".yml"}
+TABLE_SUFFIXES = {".csv", ".tsv", ".xlsx"}
+TABLE_MAX_BYTES = 5 * 1024 * 1024
+MAX_BYTES = 100 * 1024 * 1024
+
 
 def connect():
     return psycopg.connect(os.environ["PAPERS_DATABASE_URL"])
@@ -97,8 +102,8 @@ def process_one() -> bool:
     with connect() as conn, conn.cursor() as cur:
         cur.execute("""
             SELECT j.file_id, j.project_id, j.sha256, j.pipeline_version, j.filename, j.content
-            FROM papers.jobs j JOIN document_classifications c ON c.project_file_id=j.file_id
-            WHERE c.confirmed_type='paper' AND ((j.status = 'queued' AND j.next_run_at <= now())
+            FROM papers.jobs j JOIN project_files f ON f.id=j.file_id AND f.project_id=j.project_id AND f.sha256=j.sha256
+            WHERE ((j.status = 'queued' AND j.next_run_at <= now())
               OR (j.status IN ('parsing', 'embedding') AND j.updated_at < now() - interval '30 minutes'))
             ORDER BY j.next_run_at FOR UPDATE OF j SKIP LOCKED LIMIT 1
         """)
@@ -114,19 +119,22 @@ def process_one() -> bool:
             (generation, file_id),
         )
     try:
-        from parser import parse_paper
+        from parser import parse_paper, parse_table
 
         suffix = Path(filename).suffix.lower()
         if suffix in (".txt", ".rst", ".tex", ".json", ".yaml", ".yml"):
             suffix = ".md"  # Docling's Markdown reader accepts the same UTF-8 source bytes.
-        if suffix not in (".pdf", ".docx", ".md"):
+        if suffix not in DOCUMENT_SUFFIXES | TABLE_SUFFIXES:
             raise ValueError("Unsupported file extension")
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / ("source" + suffix)
             path.write_bytes(bytes(content))
             if hashlib.sha256(path.read_bytes()).hexdigest() != sha:
                 raise ValueError("File hash does not match the submitted SHA-256")
-            nodes, _ = parse_paper(path, project_id=str(project_id), file_id=str(file_id))
+            if suffix in TABLE_SUFFIXES:
+                nodes, _ = parse_table(path, project_id=str(project_id), file_id=str(file_id))
+            else:
+                nodes, _ = parse_paper(path, project_id=str(project_id), file_id=str(file_id))
         if not nodes:
             raise ValueError("Document has no searchable text")
         with connect() as conn, conn.cursor() as cur:
@@ -178,14 +186,36 @@ def process_one() -> bool:
             )
     except Exception as exc:  # noqa: BLE001 - persist a failed job without stopping the worker
         logger.warning("Paper indexing failed for %s (%s)", file_id, type(exc).__name__)
+        permanent = isinstance(exc, (ValueError, UnicodeError))
+        safe_errors = {
+            "Unsupported file extension",
+            "File hash does not match the submitted SHA-256",
+            "Document has no searchable text",
+            "Reference table exceeds 5 MiB",
+            "Reference table exceeds 10000 rows or 100 columns",
+            "Reference table cell exceeds 10000 characters",
+            "Invalid or oversized delimited table",
+            "Excel archive exceeds safe expansion limits",
+            "Invalid Excel file",
+        }
+        message = (
+            str(exc)
+            if str(exc) in safe_errors
+            else f"Document indexing failed ({type(exc).__name__})"
+        )
         with connect() as conn, conn.cursor() as cur:
             cur.execute(
                 """
-                UPDATE papers.jobs SET status=CASE WHEN attempts < 3 THEN 'queued' ELSE 'failed' END,
+                UPDATE papers.jobs SET status=CASE WHEN NOT %s AND attempts < 3 THEN 'queued' ELSE 'failed' END,
                   next_run_at=now() + (power(2, attempts) * interval '30 seconds'),
                   last_error=%s, updated_at=now() WHERE file_id=%s AND generation=%s
             """,
-                (f"Paper indexing failed ({type(exc).__name__})", file_id, generation),
+                (
+                    permanent,
+                    message,
+                    file_id,
+                    generation,
+                ),
             )
     return True
 
@@ -221,20 +251,26 @@ async def index(
     sha256: Annotated[str, Form()],
     file: Annotated[UploadFile, File()],
 ):
-    content = await file.read(100 * 1024 * 1024 + 1)
-    if len(content) > 100 * 1024 * 1024:
+    suffix = Path(file.filename or "").suffix.lower()
+    if suffix not in DOCUMENT_SUFFIXES | TABLE_SUFFIXES:
+        raise HTTPException(415, "Unsupported file extension")
+    limit = TABLE_MAX_BYTES if suffix in TABLE_SUFFIXES else MAX_BYTES
+    content = await file.read(limit + 1)
+    if len(content) > limit:
         raise HTTPException(413, "File too large")
     if hashlib.sha256(content).hexdigest() != sha256:
         raise HTTPException(400, "SHA-256 mismatch")
     with connect() as conn, conn.cursor() as cur:
         cur.execute(
-            "SELECT 1 FROM project_files f JOIN document_classifications c ON c.project_file_id=f.id "
-            "WHERE f.id=%s AND f.project_id=%s AND f.sha256=%s "
-            "AND c.confirmed_type='paper' FOR SHARE OF c",
+            "SELECT f.original_filename FROM project_files f "
+            "WHERE f.id=%s AND f.project_id=%s AND f.sha256=%s FOR SHARE OF f",
             (file_id, project_id, sha256),
         )
-        if not cur.fetchone():
+        source = cur.fetchone()
+        if not source:
             raise HTTPException(404, "File not found")
+        if Path(source[0]).suffix.lower() != suffix:
+            raise HTTPException(400, "File extension does not match project file")
         cur.execute(
             "SELECT project_id, sha256, pipeline_version, status FROM papers.jobs "
             "WHERE file_id=%s FOR UPDATE",
@@ -297,6 +333,10 @@ def delete(file_id: UUID, project_id: UUID):
         )
         cur.execute(
             "DELETE FROM papers.chunks WHERE file_id=%s AND project_id=%s", (file_id, project_id)
+        )
+        cur.execute(
+            "DELETE FROM papers.profile_vectors WHERE file_id=%s AND project_id=%s",
+            (file_id, project_id),
         )
 
 
