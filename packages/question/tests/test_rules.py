@@ -8,6 +8,7 @@ from logos_data.objects import (
     Pattern,
     RaisedQuestion,
 )
+from logos_data.reads import sealing
 from logos_data.record import MemoryRecord
 from logos_question import data_view, rules
 from logos_question.objects import Chain, Decision, Hypothesis, Question
@@ -115,10 +116,17 @@ def test_the_data_facts_say_when_the_seal_came_after_a_look_at_the_outcome():
     assert (sealed["late"], sealed["rows_seen"], sealed["confirmation_rows"]) == (True, 1200, 240)
     view = data_view.read(late)
     assert (view.late_seal, view.rows_seen) == (True, 1200)
-    # a second seal, of other content, after the look was tagged with the first: the facts
-    # read the flag and the rows from the same seal, the one they hand on
-    late.append(_seal(raw_sha256="other"))
-    assert data_view.facts_of(late)["seal"]["late"] is True
+    # a seal on time, then a look at other content not yet sealed, then that content's seal:
+    # the facts read the flag and the rows of the first seal, the one the gate keeps and a
+    # publication hands on, never the flag of one with the rows of the other
+    first = _record()
+    first.append(_seal())
+    first.append(Look(check="association", columns=["gpa"], seal="unsealed", rows_read=612,
+                      rows_digest="d2", comparisons=1, sequence=10))  # fmt: skip
+    first.append(_seal(raw_sha256="other", method="none", confirmation_rows=0))
+    sealed = data_view.facts_of(first)["seal"]
+    assert (sealed["late"], sealed["rows_seen"], sealed["confirmation_rows"]) == (False, 0, 240)
+    assert sealing(list(first.items())).seal.raw_sha256 == "r"
 
 
 def _question(family="effect", targets=None, ceiling="adjusted_association", **extra):

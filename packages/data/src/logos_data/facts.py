@@ -37,7 +37,7 @@ def facts(record: StudyRecord) -> dict[str, Any]:
     columns = [c for c in record.items(Column) if version is not None and version in c.based_on]
     context = context_of(record)
     # the seal the package hands on, and whether the outcome was looked at before it
-    sealed = sealing(list(record.items()), latest=True)
+    sealed = sealing(list(record.items()))
     seal = sealed.seal
     found = list(record.items(Finding))
     replaced = {b for f in found for b in f.based_on}

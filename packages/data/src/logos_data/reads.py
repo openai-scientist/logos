@@ -48,12 +48,13 @@ class Sealing:
         return "confirmatory" if self.held_out and not self.late else "exploratory"
 
 
-def sealing(items: list[Stored], *, latest: bool = False) -> Sealing:
-    """A seal of ``items`` (the record in order), the first or the ``latest``, and the looks
-    taken before any seal was decided that came before it."""
+def sealing(items: list[Stored]) -> Sealing:
+    """The seal of ``items`` (the record in order) and the looks taken before any seal was
+    decided that came before it. It is the first seal: the one whose part the gate keeps and a
+    publication hands on, so every reader of the seal (facts, gate, publication) reads the same."""
     seals = [i for i in items if isinstance(i, Seal)]
     looks = [i for i in items if isinstance(i, Look)]
-    seal = (seals[-1] if latest else seals[0]) if seals else None
+    seal = seals[0] if seals else None
     before: list[Look] = []
     if seal is not None:
         position = items.index(seal)
