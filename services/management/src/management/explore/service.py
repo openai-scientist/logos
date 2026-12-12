@@ -162,7 +162,9 @@ def step_item(step: ProjectExploreStep, evidence: dict[int, Any] | None = None) 
                 }
             )
         paper_answer = {**paper_answer, "citations": citations}
+    extra = (step.tables or [{}])[0].get("_explore", {}) if step.kind != "paper_answer" else {}
     return {
+        **extra,
         "id": step.id,
         "session_id": step.session_id,
         "parent_step_id": step.parent_step_id,
@@ -189,7 +191,23 @@ def step_item(step: ProjectExploreStep, evidence: dict[int, Any] | None = None) 
         "rows_read": step.rows_read,
         "with_outcome": step.with_outcome,
         "label": LABEL if step.with_outcome else None,
-        "tables": step.tables,
+        "tables": [
+            {
+                key: value
+                for key, value in table.items()
+                if key
+                in {
+                    "dataset_version_id",
+                    "name",
+                    "part",
+                    "rows_read",
+                    "with_outcome",
+                    "hidden_columns",
+                }
+                or (key == "resource_name" and value is not None)
+            }
+            for table in (step.tables or [])
+        ],
         "df_version": step.df_version,
         "started_at": step.started_at,
         "duration_ms": step.duration_ms,
@@ -352,6 +370,7 @@ async def create_session(
         title=title or data_title(names),
         title_source="user" if title else ("data" if names else "default"),
         dataset_version_ids=[str(v) for v in ids],
+        dataset_resources={},
         created_by=by,
     )
     db.add(session)
@@ -383,7 +402,12 @@ async def parent_of(
     parent = await db.get(ProjectExploreStep, step_id)
     if parent is None or parent.session_id != session.id:
         raise APIError(404, "NOT_FOUND", "Step was not found in this session")
-    if parent.status != "ok" or (parent.kind != "paper_answer" and not parent.dialog):
+    clarification = bool(
+        parent.tables and parent.tables[0].get("_explore", {}).get("outcome") == "clarification"
+    )
+    if not clarification and (
+        parent.status != "ok" or (parent.kind != "paper_answer" and not parent.dialog)
+    ):
         raise APIError(
             409, "PARENT_NOT_ANSWERED", "A follow-up needs a parent step that was answered"
         )
@@ -579,6 +603,50 @@ def tables_of(
         }
         for (v, _d), name, read in zip(versions, names, reads, strict=True)
     ]
+
+
+async def snapshot_tables(db, project_id, versions, reads, selections):
+    """Snapshot authorized source identity and read scope without retaining rows."""
+    held, entries, names = await table_plan(db, project_id, versions, selections=selections)
+    tables = tables_of([(v, d) for v, d, _ in entries], names, reads)
+    for table, (version, dataset, resource), read in zip(tables, entries, reads, strict=True):
+        table.update(
+            project_id=str(project_id),
+            dataset_name=dataset.name,
+            source_id=f"{version.id}:{resource.name if resource else ''}",
+            filename=resource.path if resource else version.original_filename,
+            resource_name=resource.name if resource else None,
+            sha256=resource.sha256 if resource else version.sha256,
+            columns=list(read.columns),
+            workspace_ids=sorted(str(w) for w in held.get(str(version.id), Holding()).sealed),
+        )
+    return tables
+
+
+def require_same_sources(parent, tables):
+    """Reuse dialogs only when their exact data and access scope match."""
+    keys = (
+        "project_id",
+        "dataset_version_id",
+        "resource_name",
+        "sha256",
+        "part",
+        "with_outcome",
+        "columns",
+        "workspace_ids",
+    )
+    previous = parent.tables or []
+    if len(previous) != len(tables) or any(
+        not old.get("sha256")
+        or not old.get("project_id")
+        or any(old.get(key) != new.get(key) for key in keys)
+        for old, new in zip(previous, tables, strict=False)
+    ):
+        raise APIError(
+            409,
+            "SOURCE_CHANGED",
+            "Sources or access scope changed. Start a new analysis or restore previous sources.",
+        )
 
 
 def keep(

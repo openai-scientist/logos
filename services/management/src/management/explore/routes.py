@@ -29,7 +29,9 @@ from management.datasets.service import require_dataset_reader
 from management.db.session import get_db
 from management.explore import (
     ask_progress,
+    data_checks,
     explanations,
+    guard,
     intent,
     paper_answers,
     reports,
@@ -61,17 +63,25 @@ class SessionUpdate(BaseModel):
     paper_file_ids: list[UUID] | None = Field(default=None, max_length=100)
 
 
+class ClarificationConfirmation(BaseModel):
+    source_id: str
+    metric_column: str
+    confirmed: Literal[True]
+
+
 class SessionAsk(BaseModel):
     question: str = Field(min_length=1, max_length=4000)
     parent_step_id: UUID | None = None
     request_id: UUID | None = None
     scope: Literal["auto", "data", "papers"] = "auto"
+    clarification_confirmation: ClarificationConfirmation | None = None
 
 
 class SessionAnalyze(BaseModel):
     question: str = Field(min_length=1, max_length=4000)
     parent_step_id: UUID | None = None
     max_steps: int = Field(default=6, ge=1, le=8)
+    clarification_confirmation: ClarificationConfirmation | None = None
 
 
 class InsightBody(BaseModel):
@@ -492,6 +502,7 @@ async def ask_in_session(
         _running[key] = task
     try:
         model = await formulator.model(db, request.app.state)
+        selected_versions = versions
         versions, names, reads = await service.read_all(
             request,
             db,
@@ -507,13 +518,42 @@ async def ask_in_session(
             }.values()
         )
         ask_progress.emit("retrieve", "Loaded authorized dataset tables", actual_sources)
-        before = None if parent is None else (parent.dialog, parent.rows or [])
+        tables = await service.snapshot_tables(
+            db, project_id, selected_versions, reads, session.dataset_resources
+        )
+        if parent is not None:
+            service.require_same_sources(parent, tables)
+        question, constraints = guard.confirmation(parent, body, tables)
+        frames = guard.data_tables(tables, reads)
+        preflight = data_checks.preflight(question, frames, constraints)
+        if preflight.status == "blocked":
+            outcome = "clarification" if preflight.clarification else "insufficient_evidence"
+            guard.store(tables, guard.metadata(preflight, tables, outcome=outcome))
+            step = service.keep(
+                session,
+                {
+                    "status": "error",
+                    "message": preflight.clarification or "; ".join(preflight.reasons),
+                },
+                question,
+                parent,
+                tables,
+                principal.user.id,
+            )
+            step.started_at = started_at
+            step.duration_ms = int((time.monotonic() - clock) * 1000)
+            db.add(step)
+            ask_progress.before_commit(step)
+            await db.commit()
+            return ok(service.step_item(step))
+        before = None if parent is None or constraints else (parent.dialog, parent.rows or [])
+        engine_question = guard.engine_question(question, constraints)
         ask_progress.emit("synthesize", "Running data analysis")
         answer = await formulator.ask(
             request.app.state,
             model,
             reads[0],
-            body.question,
+            engine_question,
             before,
             extra_tables=list(zip(names[1:], reads[1:], strict=True)) or None,
             name=names[0],
@@ -522,8 +562,6 @@ async def ask_in_session(
             ask_progress.emit("code", "Analysis returned executable code")
         elif answer.get("status") != "ok":
             ask_progress.emit("error", "Data analysis did not complete")
-        tables = service.tables_of(versions, names, reads)
-        _snapshot_resources(tables, session.dataset_resources)
         for (version, _), read, table in zip(versions, reads, tables, strict=True):
             hidden = (
                 sorted(set(version.column_names or []) - set(read.columns))
@@ -532,7 +570,20 @@ async def ask_in_session(
             )
             if hidden:
                 table["hidden_columns"] = hidden
-        step = service.keep(session, answer, body.question, parent, tables, principal.user.id)
+        if answer.get("status") == "ok":
+            checked = data_checks.verify(
+                question, frames, guard.result_data(answer), preflight.constraints
+            )
+            outcome = "answered" if checked.status != "blocked" else "insufficient_evidence"
+            if checked.status == "blocked":
+                answer = {"status": "error", "message": "; ".join(checked.reasons)}
+        else:
+            checked, outcome = preflight, "execution_error"
+        guard.store(
+            tables,
+            guard.metadata(checked, tables, outcome=outcome, df_version=answer.get("df_version")),
+        )
+        step = service.keep(session, answer, question, parent, tables, principal.user.id)
         step.started_at = started_at
         step.duration_ms = int((time.monotonic() - clock) * 1000)
         db.add(step)
@@ -748,6 +799,7 @@ async def analyze_session(
         db, project_id, [UUID(v) for v in session.dataset_version_ids]
     )
     model = await formulator.model(db, request.app.state)
+    selected_versions = versions
     versions, names, reads = await service.read_all(
         request,
         db,
@@ -757,11 +809,34 @@ async def analyze_session(
         hide_outcome=True,
         selections=session.dataset_resources,
     )
-    tables = service.tables_of(versions, names, reads)
-    _snapshot_resources(tables, session.dataset_resources)
-    step = service.keep(
-        session, {"status": "error"}, body.question, parent, tables, principal.user.id
+    tables = await service.snapshot_tables(
+        db, project_id, selected_versions, reads, session.dataset_resources
     )
+    if parent is not None:
+        service.require_same_sources(parent, tables)
+    question, constraints = guard.confirmation(parent, body, tables)
+    frames = guard.data_tables(tables, reads)
+    preflight = data_checks.preflight(question, frames, constraints)
+    outcome = "clarification" if preflight.clarification else "insufficient_evidence"
+    guard.store(
+        tables,
+        guard.metadata(
+            preflight, tables, outcome=outcome if preflight.status == "blocked" else "running"
+        ),
+    )
+    step = service.keep(
+        session,
+        {"status": "error", "message": preflight.clarification or "; ".join(preflight.reasons)},
+        question,
+        parent,
+        tables,
+        principal.user.id,
+    )
+    if preflight.status == "blocked":
+        step.kind, step.started_at = "report", datetime.now(UTC)
+        db.add(step)
+        await db.commit()
+        return ok(service.step_item(step))
     step.kind, step.status, step.progress, step.started_at = (
         "report",
         "running",
@@ -775,7 +850,16 @@ async def analyze_session(
         reports.run(
             request.app.state,
             step.id,
-            reports.payload(model, names, reads, body.question, body.max_steps),
+            reports.payload(
+                model,
+                names,
+                reads,
+                guard.engine_question(question, constraints),
+                body.max_steps,
+            ),
+            frames,
+            preflight.constraints,
+            question,
         )
     )
     reports.running[step.id] = task

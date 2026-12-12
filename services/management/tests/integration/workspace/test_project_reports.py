@@ -92,7 +92,9 @@ async def test_report_progress_conflict_and_insight_cache(harness):
             "explore",
             "chart",
         ]
-        assert got["report"]["blocks"] == [CHART]
+        block = got["report"]["blocks"][0]
+        assert {k: v for k, v in block.items() if k != "verification"} == CHART
+        assert block["verification"]["status"] == "unverified"
         first = await client.post(
             path + "/insight", json={"chart_id": "chart-1"}, headers=s.headers
         )
@@ -110,7 +112,7 @@ async def test_report_progress_conflict_and_insight_cache(harness):
         ] == first.json()["data"]
 
 
-async def test_cancel_keeps_partial_charts_and_sealed_input(harness):
+async def test_cancel_hides_partial_charts_and_keeps_sealed_input(harness):
     reached, resume, sent = asyncio.Event(), asyncio.Event(), []
     configure(harness, reached, resume, sent)
     async with harness.client() as client:
@@ -126,7 +128,7 @@ async def test_cancel_keeps_partial_charts_and_sealed_input(harness):
         cancelled = await client.post(path + "/cancel", headers=s.headers)
         assert cancelled.status_code == 202
         got = (await client.get(path)).json()["data"]
-        assert got["status"] == "cancelled" and got["report"]["blocks"] == [CHART]
+        assert got["status"] == "cancelled" and got["report"] is None
         assert len(await _looks(harness, ws)) == before + 1
         frame = _frame(sent[0][1]["tables"][0])
         assert "y" not in frame.columns and len(frame) < 1200
@@ -198,3 +200,123 @@ async def test_ask_returns_busy_when_report_holds_explorer(harness):
         response = await _ask(client, s, session)
         assert response.status_code == 409
         assert response.json()["error"]["code"] == "EXPLORER_BUSY"
+
+
+async def test_report_rejects_a_numerically_wrong_chart(harness):
+    harness.app.state.settings.explorer_url = "http://explorer.test"
+    chart = {
+        **CHART,
+        "rows": [{"average": 10}],
+        "columns": ["average"],
+        "evidence": {"rows_complete": True, "source_use": "unverified"},
+    }
+    events = (
+        line({"type": "chart", "chart": chart})
+        + line({"type": "report", "report": {"title": "Report", "blocks": [chart]}})
+        + line({"type": "final", "status": "ok"})
+    )
+    harness.app.state.explorer_transport = httpx.MockTransport(
+        lambda request: httpx.Response(200, content=events)
+    )
+    async with harness.client() as client:
+        s = await study(harness, client)
+        version = await _upload(client, s, content=b"value_usd\n10\n20\n30\n")
+        session = await _session(client, s, [version])
+        made = await client.post(
+            _url(s, f"/sessions/{session['id']}/analyze"),
+            json={"question": "What is the average value_usd?"},
+            headers=s.headers,
+        )
+        assert made.status_code == 202, made.text
+        step = made.json()["data"]
+        task = reports.running.get(UUID(step["id"]))
+        if task:
+            await asyncio.wait_for(task, 10)
+        path = _url(s, f"/sessions/{session['id']}/steps/{step['id']}")
+        saved = (await client.get(path)).json()["data"]
+        assert saved["outcome"] == "insufficient_evidence"
+        assert saved["verification"]["status"] == "blocked"
+        assert saved["report"] is None
+
+
+async def test_report_timeout_is_a_terminal_error(harness):
+    harness.app.state.settings.explorer_url = "http://explorer.test"
+
+    def timeout(request):
+        raise httpx.ReadTimeout("timeout", request=request)
+
+    harness.app.state.explorer_transport = httpx.MockTransport(timeout)
+    async with harness.client() as client:
+        s = await study(harness, client)
+        session = await _session(client, s, [await _upload(client, s)])
+        made = await start(client, s, session)
+        assert made.status_code == 202, made.text
+        step = made.json()["data"]
+        task = reports.running.get(UUID(step["id"]))
+        if task:
+            await asyncio.wait_for(task, 10)
+        path = _url(s, f"/sessions/{session['id']}/steps/{step['id']}")
+        saved = (await client.get(path)).json()["data"]
+        assert saved["error_code"] == "REPORT_TIMEOUT"
+        assert (saved["status"], saved["outcome"], saved["message"], saved["report"]) == (
+            "error",
+            "execution_error",
+            "REPORT_TIMEOUT",
+            None,
+        )
+
+
+async def test_table_only_report_fallback_is_persisted(harness):
+    harness.app.state.settings.explorer_url = "http://explorer.test"
+    block = {
+        "type": "table",
+        "title": "Result 1",
+        "rows": [{"average": 20}],
+        "row_count": 1,
+        "columns": ["average"],
+        "code": "x",
+        "evidence": {
+            "chart_unavailable": True,
+            "rows_complete": True,
+            "source_use": "unverified",
+            "refined_goal": {},
+        },
+    }
+    events = line(
+        {
+            "type": "report",
+            "report": {
+                "title": "Report",
+                "blocks": [block],
+                "evidence": {"narrative_verified": False, "source_use": "unverified"},
+            },
+        }
+    )
+    events += line({"type": "final", "status": "ok"})
+    harness.app.state.explorer_transport = httpx.MockTransport(
+        lambda request: httpx.Response(200, content=events)
+    )
+    async with harness.client() as client:
+        s = await study(harness, client)
+        version = await _upload(client, s, content=b"value_usd\n10\n20\n30\n")
+        session = await _session(client, s, [version])
+        made = await client.post(
+            _url(s, f"/sessions/{session['id']}/analyze"),
+            json={"question": "What is the average value_usd?"},
+            headers=s.headers,
+        )
+        assert made.status_code == 202, made.text
+        step = made.json()["data"]
+        task = reports.running.get(UUID(step["id"]))
+        if task:
+            await asyncio.wait_for(task, 10)
+        path = _url(s, f"/sessions/{session['id']}/steps/{step['id']}")
+        saved = (await client.get(path)).json()["data"]
+        assert saved["status"] == "ok"
+        result = saved["report"]["blocks"][0]
+        assert result["type"] == "table" and result["evidence"]["chart_unavailable"]
+        assert any(
+            c["code"] == "output" and c["status"] == "pass"
+            for c in result["verification"]["checks"]
+        )
+        assert saved["report"]["evidence"]["narrative_verified"] is False

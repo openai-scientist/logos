@@ -1,0 +1,109 @@
+"""Project Explore integration for the independent data checks."""
+
+import io
+
+import pandas as pd
+
+from management.core.errors import APIError
+from management.explore import data_checks
+
+
+def data_tables(tables, reads):
+    return [
+        data_checks.DataTable(
+            source_id=table["source_id"],
+            frame=pd.read_parquet(io.BytesIO(read.parquet)),
+            metadata=table,
+            complete=True,
+        )
+        for table, read in zip(tables, reads, strict=True)
+    ]
+
+
+def result_data(answer):
+    rows = answer.get("rows")
+    count = answer.get("row_count")
+    frame = pd.DataFrame(rows) if isinstance(rows, list) and count == len(rows) else None
+    return data_checks.DataResult(frame=frame, used_sources=None)
+
+
+def metadata(result, tables, *, outcome, df_version=None):
+    return {
+        "outcome": outcome,
+        "clarification": {
+            "kind": "metric_definition"
+            if any(
+                c.get("code") == "metric" and c.get("status") == "blocked" for c in result.checks
+            )
+            else "rephrase",
+            "question": result.clarification,
+            "choices": [],
+        }
+        if result.clarification
+        else None,
+        "verification": {
+            "status": result.status,
+            "reasons": result.reasons,
+            "checks": result.checks,
+        },
+        "provenance": {
+            "selected_sources": [
+                {k: v for k, v in t.items() if k not in {"_explore", "hidden_columns"}}
+                for t in tables
+            ],
+            "loaded_sources": [
+                {k: v for k, v in t.items() if k not in {"_explore", "hidden_columns"}}
+                for t in tables
+            ],
+            "used_sources": None,
+            "execution_source_evidence": "unavailable",
+            "constraints": result.constraints,
+            "df_version": df_version,
+        },
+    }
+
+
+def store(tables, value):
+    if tables:
+        tables[0]["_explore"] = value
+
+
+def confirmation(parent, body, tables):
+    previous = (parent.tables or [{}])[0].get("_explore", {}) if parent else {}
+    supplied = body.clarification_confirmation
+    if supplied is None:
+        if previous.get("outcome") == "clarification":
+            raise APIError(
+                422, "CONFIRMATION_REQUIRED", "Confirm the requested definition explicitly."
+            )
+        return body.question, None
+    expected_kind = "report" if body.__class__.__name__ == "SessionAnalyze" else "answer"
+    if (
+        not parent
+        or parent.kind != expected_kind
+        or previous.get("outcome") != "clarification"
+        or (previous.get("clarification") or {}).get("kind") != "metric_definition"
+        or not supplied.confirmed
+    ):
+        raise APIError(422, "INVALID_CONFIRMATION", "Confirmation requires a clarification step.")
+    constraints = dict(previous.get("provenance", {}).get("constraints") or {})
+    if not constraints.get("metric"):
+        raise APIError(
+            422, "INVALID_CONFIRMATION", "This clarification does not request a metric definition."
+        )
+    source = next((t for t in tables if t["source_id"] == supplied.source_id), None)
+    if not source or supplied.metric_column not in source["columns"]:
+        raise APIError(422, "INVALID_CONFIRMATION", "The selected source or column is unavailable.")
+    constraints.update(
+        source_id=supplied.source_id, metric_column=supplied.metric_column, metric_confirmed=True
+    )
+    return parent.question, constraints
+
+
+def engine_question(question, constraints):
+    if constraints and constraints.get("metric_confirmed"):
+        return (
+            f"{question}\nUser-confirmed definition: {constraints['metric']} is column "
+            f"{constraints['metric_column']} in source {constraints['source_id']}."
+        )
+    return question

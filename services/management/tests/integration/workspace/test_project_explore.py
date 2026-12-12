@@ -802,3 +802,71 @@ async def test_conservative_intent_routing_requires_explicit_scope(harness):
         assert (
             ambiguous.status_code == 422 and ambiguous.json()["error"]["code"] == "SCOPE_REQUIRED"
         )
+
+
+async def test_metric_confirmation_is_bound_to_question_and_source_snapshot(harness):
+    sent = []
+    _explorer(harness, sent, {**REPLY, "rows": [{"average": 15}], "columns": ["average"]})
+    async with harness.client() as client:
+        s = await study(harness, client)
+        version = await _upload(client, s, content=b"value_usd\n10\n20\n")
+        session = await _session(client, s, [version])
+        first = await _ask(client, s, session, "What is average profit?")
+        assert first.status_code == 201, first.text
+        clarification = first.json()["data"]
+        assert clarification["outcome"] == "clarification"
+        assert clarification["clarification"]["kind"] == "metric_definition"
+        assert clarification["rows"] == [] and not sent
+        source = clarification["provenance"]["loaded_sources"][0]
+        url = _url(s, f"/sessions/{session['id']}/ask")
+        body = {
+            "question": "Confirmed",
+            "parent_step_id": clarification["id"],
+            "clarification_confirmation": {
+                "source_id": source["source_id"],
+                "metric_column": "value_usd",
+                "confirmed": True,
+            },
+        }
+        answer = await client.post(url, json=body, headers=s.headers)
+        assert answer.status_code == 201, answer.text
+        assert answer.json()["data"]["question"] == "What is average profit?"
+        assert len(sent) == 1 and "User-confirmed definition" in sent[0]["question"]
+        again = await client.get(_url(s, f"/sessions/{session['id']}"))
+        assert again.json()["data"]["steps"][0]["outcome"] == "clarification"
+        other = await _upload(client, s, name="Other", content=b"value_usd\n5\n")
+        changed = await client.patch(
+            _url(s, f"/sessions/{session['id']}"),
+            json={"dataset_version_ids": [other]},
+            headers=s.headers,
+        )
+        assert changed.status_code == 200
+        stale = await client.post(url, json=body, headers=s.headers)
+        assert stale.status_code == 409 and stale.json()["error"]["code"] == "SOURCE_CHANGED"
+        assert len(sent) == 1
+
+
+async def test_numeric_verification_blocks_wrong_answer_and_keeps_evidence(harness):
+    sent = []
+    result = {**REPLY, "rows": [{"average": 20}], "columns": ["average"], "row_count": 1}
+    _explorer(harness, sent, result)
+    async with harness.client() as client:
+        s = await study(harness, client)
+        version = await _upload(client, s, content=b"value_usd\n10\n20\n30\n")
+        session = await _session(client, s, [version])
+        correct = await _ask(client, s, session, "What is the average value_usd?")
+        assert correct.status_code == 201, correct.text
+        item = correct.json()["data"]
+        assert item["rows"] == [{"average": 20}]
+        assert item["verification"]["status"] == "unverified"
+        assert any(
+            c["status"] == "pass" and c["code"] == "output" for c in item["verification"]["checks"]
+        )
+        assert item["provenance"]["used_sources"] is None
+        result["rows"] = [{"average": 10}]
+        wrong = await _ask(client, s, session, "What is the average value_usd?")
+        assert wrong.status_code == 201, wrong.text
+        assert wrong.json()["data"]["outcome"] == "insufficient_evidence"
+        assert wrong.json()["data"]["rows"] == []
+        history = await client.get(_url(s, f"/sessions/{session['id']}"))
+        assert history.json()["data"]["steps"][-1]["verification"]["status"] == "blocked"
