@@ -314,6 +314,7 @@ async def verify_claims(
                 "spans": parts,
             }
         )
+    ask_progress.emit("verify", "Checking citations")
     raw = await _verify_completion(
         state,
         model,

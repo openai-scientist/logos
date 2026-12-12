@@ -6,7 +6,7 @@ from uuid import uuid4
 import pytest
 
 from management.core.errors import APIError
-from management.explore import paper_answers
+from management.explore import ask_progress, paper_answers
 from management.explore.paper_answers import cited_sentences, grounded_markdown, support
 from management.papers.citations import normalize_citations
 
@@ -155,6 +155,36 @@ async def test_verification_retry_stops_after_two_failures(monkeypatch):
         assert calls == 2
     finally:
         paper_answers._paper_deadline.reset(token)
+
+
+@pytest.mark.asyncio
+async def test_verification_progress_is_emitted_once_only_when_claims_are_checked(monkeypatch):
+    events = []
+    attempts = 0
+
+    async def complete(*_args):
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise APIError(502, "PAPER_MODEL_ERROR", "failed", reason="provider_transient")
+        return json.dumps({"claims": [{"id": 0, "status": "supported", "spans": ["1:0"]}]})
+
+    monkeypatch.setattr(paper_answers, "complete", complete)
+    tokens = ask_progress.bind(events.append, lambda: None)
+    deadline = paper_answers._paper_deadline.set(asyncio.get_running_loop().time() + 60)
+    try:
+        assert await paper_answers.verify_claims(None, None, "No citations.", []) == ("", {})
+        assert events == []
+        ask_progress.emit("synthesize", "Generating an answer from retrieved excerpts")
+        await paper_answers.verify_claims(None, None, "Score 78 [1].", [{"content": "Score 78."}])
+        assert attempts == 2
+        assert [(event["type"], event["label"]) for event in events] == [
+            ("synthesize", "Generating an answer from retrieved excerpts"),
+            ("verify", "Checking citations"),
+        ]
+    finally:
+        paper_answers._paper_deadline.reset(deadline)
+        ask_progress.reset(tokens)
 
 
 @pytest.mark.asyncio

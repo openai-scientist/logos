@@ -208,17 +208,22 @@ async def test_paper_answer_evidence_and_source_scope(harness, monkeypatch):
             "progress",
             "progress",
             "progress",
+            "progress",
             "result",
         ]
         assert [payload["type"] for name, payload in events if name == "progress"] == [
             "route",
             "retrieve",
             "synthesize",
+            "verify",
         ]
+        assert events[-2][1]["label"] == "Checking citations"
         assert events[2][1]["sources"] == [{"id": file_id, "label": "paper.pdf", "kind": "paper"}]
         assert events[-1][1]["progress"] == [
             payload for name, payload in events if name == "progress"
         ]
+        streamed_step = (await http.get(f"{explore}/steps/{events[-1][1]['id']}")).json()["data"]
+        assert streamed_step["progress"] == events[-1][1]["progress"]
         table_response = await http.post(
             f"{explore}/ask/stream", json={"question": "Show a table"}, headers=headers
         )
