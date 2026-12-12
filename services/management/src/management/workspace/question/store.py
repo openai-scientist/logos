@@ -144,7 +144,7 @@ async def package_facts(
     made = await _pinned_handoff(db, workspace, data)
     if made is not None:
         manifest = products.verified(made)
-        payload = made.payload["data"]
+        payload = made.payload.get("data") or {}
         frozen = payload.get("facts")
         contract = payload.get("research_contract", {})
         carried = {

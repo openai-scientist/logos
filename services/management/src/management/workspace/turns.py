@@ -687,15 +687,15 @@ def model_name(model: Any) -> str:
     return name if isinstance(name, str) else type(model).__name__
 
 
-def independent_critic(app_state) -> tuple[Any, str | None, str | None]:
+async def independent_critic(app_state) -> tuple[Any, str | None, str | None]:
     """The critic of every kind of Workspace: its model, the model's name and why the critique
     would not be independent: ``missing`` (no critic model is set) or ``same_model`` (the
     assistant's own); None when it is independent."""
-    critic = critic_for(app_state)
+    critic = await resolved_model(app_state, Role.CRITIC, optional=True)
     if critic is None:
         return None, None, "missing"
     try:
-        assistant = model_for(app_state, Role.ASSISTANT)
+        assistant = await resolved_model(app_state, Role.ASSISTANT)
     except APIError:
         assistant = None
     same = assistant is not None and model_name(assistant) == model_name(critic)

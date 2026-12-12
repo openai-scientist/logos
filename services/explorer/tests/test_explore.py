@@ -14,6 +14,7 @@ class FakeWorkspace:
 
     def write_parquet(self, frame, name):
         CALLS["table_rows"] = len(frame)
+        CALLS.setdefault("table_names", []).append(name)
 
 
 class FakeClient:
@@ -113,6 +114,33 @@ def test_rules_reach_the_agent(client):
     client.post("/explore", json=_body(coding_rules="R", language_instruction="L"))
     assert CALLS["init"]["agent_coding_rules"] == "R"
     assert CALLS["init"]["language_instruction"] == "L"
+
+
+def test_multiple_tables_preserve_rules_and_measured_output(client):
+    body = _body(coding_rules="R", language_instruction="L")
+    del body["table"]
+    del body["table_name"]
+    body["tables"] = [{"name": "a", "table": [{"a": 1}]}, {"name": "b", "table": [{"b": 2}]}]
+    out = client.post("/explore", json=body).json()
+    assert out["status"] == "ok"
+    assert CALLS["table_names"] == ["a", "b"]
+    assert CALLS["run"][0] == [{"name": "a"}, {"name": "b"}]
+    assert CALLS["init"]["agent_coding_rules"] == "R"
+    assert out["model_saw"]["calls"] == 1
+
+
+def test_explanation_call_does_not_change_agent_prompt_measurement(client, monkeypatch):
+    import app
+
+    def explain(client, *args):
+        client.get_completion(messages=[{"role": "user", "content": "explanation"}])
+        return "An explanation."
+
+    monkeypatch.setattr(app, "_passes_through", lambda *args: False)
+    monkeypatch.setattr(app, "_explain", explain)
+    out = client.post("/explore", json=_body()).json()
+    assert out["explanation"] == "An explanation."
+    assert out["model_saw"]["calls"] == 1
 
 
 def test_without_dialog_runs(client):

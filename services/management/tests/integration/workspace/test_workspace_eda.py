@@ -217,7 +217,8 @@ async def test_the_story_the_gate_of_the_outcome_and_the_handoff_through_the_api
         progress = keep(await client.get(phases_url(base))).json()["data"]
         assert [p["phase"] for p in progress["phases"]] == list(range(9))
         decisions = {p["key"]: p["decision"] for p in progress["phases"]}
-        assert decisions["explore"] == "complete" and decisions["handoff"] != "complete"
+        # Charts alone do not complete the statistical exploration and metric decisions.
+        assert decisions["explore"] == "open" and decisions["handoff"] != "complete"
         coverage = keep(await client.get(f"{base}/progress")).json()["data"]["coverage"]
         assert coverage["entries"]
 

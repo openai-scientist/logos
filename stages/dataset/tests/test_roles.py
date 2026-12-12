@@ -135,6 +135,7 @@ def test_a_description_reaches_analysis_with_no_outcome_once_its_unit_is_settled
     assert {c["name"]: c["holds"] for c in described["conditions"]} == {
         "verified_clean": True,
         "unit_settled": False,
+        "phase_exits_met": True,
     }
     _meant(cleaning, {"resp": "other"})
     confirm_role(cleaning, "resp", "unit", "ana")

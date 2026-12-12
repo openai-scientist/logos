@@ -166,4 +166,3 @@ def test_the_agent_reads_the_phase_who_does_what_the_work_left_and_the_guide():
     # the work of the other phases is not shown: the agent works on the current one only
     other = PLAN.now_text(PLAN.progress(_rows(work=work), "a"))
     assert "do y" not in other
-

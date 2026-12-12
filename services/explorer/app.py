@@ -402,14 +402,26 @@ def _run_agent(req: ExploreRequest, root: str) -> dict[str, Any]:
             frames = [_frame(item.table) for item in inputs]
             for item, frame in zip(inputs, frames, strict=True):
                 workspace.write_parquet(frame, item.name)
-            client = _SafeClient(_measured(Client("openai", req.model, req.lease, req.gateway_base), seen))
-            agent = DataTransformationAgent(client=client, workspace=workspace,
-                agent_coding_rules=req.coding_rules, language_instruction=req.language_instruction)
+            client = _SafeClient(
+                _measured(Client("openai", req.model, req.lease, req.gateway_base), seen)
+            )
+            agent = DataTransformationAgent(
+                client=client,
+                workspace=workspace,
+                agent_coding_rules=req.coding_rules,
+                language_instruction=req.language_instruction,
+            )
             tables = [{"name": item.name} for item in inputs]
             if req.dialog:
-                result = agent.followup(tables, req.dialog, (req.data_sample or req.sample)[:FOLLOWUP_SAMPLE_ROWS], req.question)[0]
+                result = agent.followup(
+                    tables,
+                    req.dialog,
+                    (req.data_sample or req.sample)[:FOLLOWUP_SAMPLE_ROWS],
+                    req.question,
+                )[0]
             else:
                 result = agent.run(tables, req.question)[0]
+            agent_seen = list(seen)
             if result.get("status") == "ok":
                 got = result["content"]
                 got_rows = got["rows"][:MAX_ROWS]
@@ -443,9 +455,9 @@ def _run_agent(req: ExploreRequest, root: str) -> dict[str, Any]:
         "explanation": explanation,
         "output_variable": refined.get("output_variable"),
         "model_saw": {
-            "calls": len(seen),
-            "sample_rows": max((c["sample_rows"] for c in seen), default=0),
-            "prompt_chars": sum(c["prompt_chars"] for c in seen),
+            "calls": len(agent_seen),
+            "sample_rows": max((c["sample_rows"] for c in agent_seen), default=0),
+            "prompt_chars": sum(c["prompt_chars"] for c in agent_seen),
         },
         "df_version": metadata.version("data_formulator"),
     }

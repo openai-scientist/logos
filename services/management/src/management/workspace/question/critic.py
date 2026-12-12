@@ -53,7 +53,6 @@ from management.workspace.record import Actor, study_reads, study_writes
 from management.workspace.turns import (
     StudyRecordPort,
     WorkspaceContext,
-    check_api,
     independent_critic,
     settings_for,
 )
@@ -217,8 +216,7 @@ async def critique(app_state, workspace: Workspace, user_id: UUID) -> dict[str, 
 
 async def _critique(app_state, workspace: Workspace, user_id: UUID) -> dict[str, Any]:
     """Run the review of ``workspace`` now and record it; returns the critique."""
-    await check_api(app_state, Role.CRITIC)
-    critic, name, why = independent_critic(app_state)
+    critic, name, why = await independent_critic(app_state)
     reason = why or ""
     actor = Actor("agent", user_id, f"{Role.CRITIC}:{name or 'none'}")
     async with study_reads(app_state, workspace.id) as db:
