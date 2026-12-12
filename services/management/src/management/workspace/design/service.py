@@ -185,6 +185,8 @@ def _fold(rows: list[StudyRecord], object_id: str) -> Design | None:
             design.dry_runs.append({**row.payload["dry_run"], "seq": row.seq})
             design.started.pop(row.payload.get("job_id"), None)
         elif row.kind == CRITIQUE:
+            if (design.critic or {}).get("plan_hash") != row.payload.get("plan_hash"):
+                design.critic_runs = 0
             design.critic = {**row.payload, "seq": row.seq}
             design.critic_runs += 1
         elif row.kind == AGGREGATES:
@@ -434,11 +436,49 @@ def filled(design: Design, *, held_by: str | None = None) -> Filled | None:
         found = found.model_copy(
             update={"note": "The critique ran on an earlier version of the plan."}
         )
+        problems.append(
+            Problem(
+                code="REVIEW_STALE",
+                field="critique",
+                message="Run the critique again on the current design before submitting.",
+            )
+        )
     problems += review.critique_problems(found, required=critic is None)
     problems += fix_problems(design, found, content)
     limits = list(dict.fromkeys(protocol.limits + review.accepted_limits(found)))
     protocol = protocol.model_copy(update={"critique": found, "limits": limits})
     return Filled(protocol=protocol, problems=problems)
+
+
+def critique_attempts(design: Design, plan_hash: str) -> int:
+    """The critique budget applies to the currently reviewed version of the plan."""
+    return design.critic_runs if (design.critic or {}).get("plan_hash") == plan_hash else 0
+
+
+def finding_basis(design: Design, item_id: str) -> str | None:
+    """The plan on which the critic originally raised this finding."""
+    report = design.critic or {}
+    return (report.get("carried_from") or {}).get(item_id, report.get("plan_hash"))
+
+
+def retained_blockers(design: Design, plan_hash: str) -> list[dict[str, Any]]:
+    """A fresh review cannot silently drop earlier Level 1 findings."""
+    previous = (design.critic or {}).get("items", [])
+    verified = design.verified or {}
+    checks = (
+        verified.get("checks", {})
+        if verified.get("independent") and verified.get("plan_hash") == plan_hash
+        else {}
+    )
+    return [
+        item
+        for item in previous
+        if item["blocking"]
+        and not (
+            design.answers.get(item["id"], {}).get("resolution") == "fixed"
+            and checks.get(item["id"], {}).get("resolved")
+        )
+    ]
 
 
 def fix_problems(design: Design, found, plan_hash: str) -> list[Problem]:

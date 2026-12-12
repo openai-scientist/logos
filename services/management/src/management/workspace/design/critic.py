@@ -29,6 +29,7 @@ from management.workspace.models import Workspace
 from management.workspace.turns import (
     StudyRecordPort,
     WorkspaceContext,
+    budget_of,
     check_api,
     critic_for,
     model_for,
@@ -176,6 +177,7 @@ async def run_critic(
         tools=[design_critique_note],
         instructions=INSTRUCTIONS,
         record=StudyRecordPort(context),
+        budget=budget_of(context),
         disclosure=CellDisclosure(),
         mode=Mode.TOGETHER,
         role=Role.CRITIC,
@@ -258,6 +260,7 @@ async def verify_fixes(
         tools=[design_fix_check],
         instructions=FIX_INSTRUCTIONS,
         record=StudyRecordPort(context),
+        budget=budget_of(context),
         disclosure=CellDisclosure(),
         mode=Mode.TOGETHER,
         role=Role.CRITIC,

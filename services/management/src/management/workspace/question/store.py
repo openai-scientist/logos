@@ -84,12 +84,20 @@ async def data_workspace(db: AsyncSession, workspace: Workspace) -> Workspace | 
     (a data handoff accepted through a link), the latest pin first. With no such pin, the
     project's data Workspace when it has exactly one; with several and none pinned, none: which
     one is the researcher's to pin, never the code's to guess."""
+    fallback = None
     for pinned in reversed(await objects.active_inputs(db, workspace.id)):
         if pinned.source_workspace_id is None:
             continue
         source = await db.get(Workspace, pinned.source_workspace_id)
-        if source is not None and source.kind == "data":
+        if source is None or source.kind != "data":
+            continue
+        made = await objects.creation(db, workspace.project_id, pinned.object_id, pinned.version)
+        if made is not None and made.object_kind == "data.handoff":
             return source
+        if fallback is None:
+            fallback = source
+    if fallback is not None:
+        return fallback
     found = list(
         await db.scalars(
             select(Workspace)

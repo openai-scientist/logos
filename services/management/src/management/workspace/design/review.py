@@ -36,6 +36,7 @@ from management.workspace.models import Workspace
 from management.workspace.turns import (
     StudyRecordPort,
     WorkspaceContext,
+    budget_of,
     check_api,
     critic_for,
     model_for,
@@ -300,6 +301,7 @@ async def review_step(
         tools=[step_propose, step_note],
         instructions=_instructions(step, teach, fields),
         record=StudyRecordPort(context(Role.ASSISTANT, stage)),
+        budget=budget_of(context(Role.ASSISTANT, stage)),
         disclosure=CellDisclosure(),
         mode=Mode.TOGETHER,
         role=Role.ASSISTANT,
@@ -349,6 +351,7 @@ async def review_step(
             tools=[step_challenge],
             instructions=SKEPTIC,
             record=StudyRecordPort(context(Role.CRITIC, review)),
+            budget=budget_of(context(Role.CRITIC, review)),
             disclosure=CellDisclosure(),
             mode=Mode.TOGETHER,
             role=Role.CRITIC,

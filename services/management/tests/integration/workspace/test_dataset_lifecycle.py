@@ -562,12 +562,60 @@ async def test_complete_data_run_publishes_and_accepts_the_handoff(harness: Harn
         target_run = accepted.json()["data"]["response"]["target_run_id"]
         target = await client.get(f"{s.base}/{question['id']}/runs/{target_run}")
         assert target.status_code == 200, target.text  # every Run ends with the review: no flag
+        other = await workspace(client, s, kind="data", name="Reference workspace")
+        from management.workspace import objects
+        from management.workspace.record import study_writes
+
+        async with study_writes(harness.app.state, UUID(other["id"])) as writes:
+            source = await writes.get(Workspace, UUID(other["id"]))
+            reference = await objects.create_object(
+                writes, source, object_kind="data.reference", data={"label": "A separate note"},
+                status="committed", actor_kind="user",
+                actor_user_id=UUID(s.session["user"]["id"]),
+            )  # fmt: skip
+        pinned = await client.post(
+            f"{s.base}/{question['id']}/inputs",
+            json={"object_id": reference.object_id, "version": reference.version},
+            headers=s.headers,
+        )
+        assert pinned.status_code == 201, pinned.text
         async with harness.factory() as db:
             loaded = await question_store.load(
                 db, await db.get(Workspace, UUID(question["id"])), capture_data_handoff=True
             )
             assert loaded.data_handoff.object_id == publication.object_id
             assert loaded.facts["data_constraints"] == manifest["constraints"]
+
+
+async def test_direct_publication_cleans_up_if_its_run_cannot_finish(harness: Harness, monkeypatch):
+    async with harness.client() as client:
+        s = await study(harness, client)
+        dataset = await _upload(client, s, SCORES, "Scores")
+        intake = await _intake(client, s, dataset)
+        ws = await _opened(client, s, intake["id"])
+        await _verified(harness, client, s, ws)
+
+        published_keys = []
+        publish = lifecycle.publish
+
+        async def track_publication(*args, **kwargs):
+            version = await publish(*args, **kwargs)
+            published_keys.append(version.storage_key)
+            return version
+
+        async def fail_finish(*args, **kwargs):
+            raise APIError(409, "RUN_BUSY", "Simulated failure after publication")
+
+        with monkeypatch.context() as fault:
+            fault.setattr(lifecycle, "publish", track_publication)
+            fault.setattr(runs, "finish_run", fail_finish)
+            failed = await _publish(harness, client, s, ws, 1)
+
+        assert failed.status_code == 409, failed.text
+        assert await _versions(client, s, dataset["id"], "published") == []
+        (key,) = published_keys
+        assert not await harness.app.state.file_store.exists(key)
+        assert (await _published(harness, client, s, ws, 1))["status"] == "active"
 
 
 async def test_a_step_waiting_for_review_refuses_the_publication(harness: Harness):

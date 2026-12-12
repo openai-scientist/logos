@@ -15,6 +15,7 @@ from agents.testing import ScriptedModel, assistant_message, function_call
 from logos_agent import Role
 from sqlalchemy import select
 
+from management.research.models import BudgetAccount
 from management.workspace.design.routes import settle_reviews
 from management.workspace.design.run import design_jobs
 from management.workspace.models import StudyRecord
@@ -339,6 +340,7 @@ async def test_the_main_flow_from_a_draft_to_a_locked_protocol(harness: Harness)
         submitted = await client.post(f"{url}/submit", headers=s.headers)
         assert submitted.status_code == 200, submitted.text
         assert submitted.json()["data"]["status"] == "proposed"
+        assert submitted.json()["data"]["steps"][-1]["state"] == "waiting"
         # a submitted design waits: it cannot change
         frozen = await client.put(
             f"{url}/statement",
@@ -373,6 +375,7 @@ async def test_the_main_flow_from_a_draft_to_a_locked_protocol(harness: Harness)
         locked = approved.json()["data"]
         assert locked["versions"][-1]["self_approved"] is False
         assert locked["status"] == "committed"
+        assert locked["steps"][-1]["state"] == "done"
         statuses = [(v["version"], v["status"]) for v in locked["versions"]]
         assert statuses[0] == (1, "draft")
         assert (2, "rejected") in statuses
@@ -1013,6 +1016,102 @@ async def test_a_blocking_critique_item_is_fixed_never_accepted(harness: Harness
         )
         yes = await client.post(f"{url}/critique/verify", headers=s.headers)
         assert not any(p["field"] == "critic:1" for p in yes.json()["data"]["submit_blockers"])
+
+
+async def test_a_changed_plan_requires_a_fresh_critique(harness: Harness):
+    async with harness.client() as client:
+        s = await study(harness, client)
+        _, _, url, _ = await _decided(harness, client, s)
+        note = {"ref": "SAP", "text": "Check calibration.", "verdict": "limit"}
+        blocker = {
+            **note,
+            "text": "Keep each unit in one fold.",
+            "verdict": "fix",
+            "level_one": "units_whole",
+        }
+        await _critic(harness, s, [
+            [
+                function_call("design_critique_note", note, call_id="first"),
+                function_call("design_critique_note", blocker, call_id="blocker"),
+            ],
+            [assistant_message("One limitation.")],
+            [function_call("design_critique_note", {**note, "text": "Check balance."},
+                           call_id="second")],
+            [assistant_message("One different limitation.")],
+        ])  # fmt: skip
+        first = await client.post(f"{url}/critique", headers=s.headers)
+        assert first.status_code == 200, first.text
+        view = first.json()["data"]
+        first_item = next(
+            i for i in view["protocol"]["critique"]["items"] if i["source"] == "critic"
+        )
+        accepted = await client.put(
+            f"{url}/critique/{first_item['id']}",
+            json={
+                "resolution": "limit", "reason": "Calibration will be checked in a separate study.",
+                "base_seq": view["base_seq"],
+            },
+            headers=s.headers,
+        )  # fmt: skip
+        assert accepted.status_code == 200, accepted.text
+        changed = await client.put(
+            f"{url}/decisions",
+            json={"decisions": {**DECISIONS, "forecast": 0.6},
+                  "base_seq": accepted.json()["data"]["base_seq"]},
+            headers=s.headers,
+        )  # fmt: skip
+        assert changed.status_code == 200, changed.text
+        assert any(p["code"] == "REVIEW_STALE" for p in changed.json()["data"]["submit_blockers"])
+        submit = await client.post(f"{url}/submit", headers=s.headers)
+        assert submit.status_code == 409
+        assert any(x["field"] == "REVIEW_STALE" for x in submit.json()["error"]["details"])
+        latest = await client.post(f"{url}/critique", headers=s.headers)
+        assert latest.status_code == 200, latest.text
+        view = latest.json()["data"]
+        assert not any(p["code"] == "REVIEW_STALE" for p in view["submit_blockers"])
+        second = next(
+            i for i in view["protocol"]["critique"]["items"] if i["text"] == "Check balance."
+        )
+        (retained,) = [
+            i for i in view["protocol"]["critique"]["items"] if i["text"] == blocker["text"]
+        ]
+        assert retained["blocking"]
+        assert view["critique"]["runs"] == 1
+        assert second["id"] != first_item["id"] and second["resolution"] is None
+        fixed = await client.put(
+            f"{url}/critique/{retained['id']}",
+            json={
+                "resolution": "fixed",
+                "reason": "The revised protocol keeps a unit in one fold.",
+                "base_seq": view["base_seq"],
+            },
+            headers=s.headers,
+        )
+        assert fixed.status_code == 200, fixed.text
+        assert any(
+            p["field"] == retained["id"] and "check your fix" in p["message"]
+            for p in fixed.json()["data"]["submit_blockers"]
+        )
+
+
+async def test_design_reviews_respect_the_frozen_project_budget(harness: Harness):
+    async with harness.client() as client:
+        s = await study(harness, client)
+        _, _, url, _ = await _decided(harness, client, s)
+        async with harness.factory() as db:
+            db.add(
+                BudgetAccount(
+                    project_id=UUID(s.project["id"]),
+                    state="frozen",
+                    purged_credits=0,
+                    kept_credits=0,
+                )
+            )
+            await db.commit()
+        for review_url in ("critique", "steps/plan/review"):
+            refused = await client.post(f"{url}/{review_url}", headers=s.headers)
+            assert refused.status_code == 409, refused.text
+            assert refused.json()["error"]["code"] == "ACCOUNT_FROZEN"
 
 
 async def test_a_steps_agents_propose_challenge_and_never_decide(harness: Harness):

@@ -12,7 +12,7 @@ from __future__ import annotations
 from dataclasses import replace
 from datetime import date
 from typing import Any, Literal
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, Request, Response
 from logos_design import (
@@ -58,6 +58,7 @@ from management.workspace.design import review as step_agents
 from management.workspace.design.service import KIND, Design
 from management.workspace.models import Workspace
 from management.workspace.record import append_record, study_reads, study_writes
+from management.workspace.turns import ensure_turn_allowed
 
 router = APIRouter(
     prefix="/{project_id}/workspaces/{workspace_id}/design", tags=["workspace design"]
@@ -261,7 +262,9 @@ def _steps(design: Design, protocol: Protocol | None, problems, running: bool) -
             if protocol.question_type == "explore":
                 state = "done"
         elif step == last:
-            state = "done" if design.status in ("proposed", "approved", "committed") else "open"
+            state = {"proposed": "waiting", "approved": "waiting", "committed": "done"}.get(
+                design.status, "open"
+            )
         elif (
             step == "S6"
             and protocol.diagnosis is not None
@@ -343,7 +346,10 @@ async def _view(
             "budget": 1 + int(load().budgets["dry_run_fixes"]),
         },
         "critique": {
-            "runs": design.critic_runs,
+            "runs": 0
+            if protocol is None
+            else service.critique_attempts(design, dry_check.content_hash(protocol)),
+            "stale": any(p.code == "REVIEW_STALE" for p in problems),
             "budget": int(load().budgets["critique_runs"]),
         },
         "suggestions": await toolkit.suggestions_of(db, workspace.id, design.object_id),
@@ -1460,6 +1466,8 @@ async def list_assignments(
 
 
 async def _filled_or_refused(writes, project_id: UUID, design: Design):
+    data = await facts.with_current_exposure(writes, project_id, design.data)
+    design = replace(design, data=data)
     held = await service.sealed_held_by_other(writes, project_id, design)
     try:
         made = service.filled(design, held_by=held)
@@ -1620,20 +1628,42 @@ async def run_critique(
         design = await _design(reads, workspace, design_id)
         await _ensure_editor(reads, workspace, design, membership, principal.user.id)
         _ensure_editable(design)
+        await ensure_turn_allowed(request.app.state, reads, project_id)
         made = await _filled_or_refused(reads, project_id, design)
+    plan_hash = dry_check.content_hash(made.protocol)
     budget = int(load(made.protocol.standard).budgets["critique_runs"])
-    if design.critic_runs >= budget:
+    if service.critique_attempts(design, plan_hash) >= budget:
         raise APIError(
             409,
             "CRITIQUE_BUDGET",
             "The critique already ran on this version: answer its items, then submit",
             reason="BR-ED-19",
         )
-    plan_hash = dry_check.content_hash(made.protocol)
     found = await critic.run_critic(
         request.app.state, workspace, design_id, made.protocol, principal.user.id
     )
     async with study_writes(request.app.state, workspace.id) as writes:
+        await writes.get(Workspace, workspace.id, with_for_update=True)
+        current = await _design(writes, workspace, design_id)
+        _ensure_editable(current)
+        latest = await _filled_or_refused(writes, project_id, current)
+        if dry_check.content_hash(latest.protocol) != plan_hash:
+            raise APIError(409, "REVIEW_STALE", "The plan changed while the critique was running.")
+        if service.critique_attempts(current, plan_hash) >= budget:
+            raise APIError(409, "CRITIQUE_BUDGET", "This version was already reviewed.")
+        if current.critic is not None:
+            review_id = uuid4().hex[:12]
+            retained = service.retained_blockers(current, plan_hash)
+            found["carried_from"] = {
+                item["id"]: service.finding_basis(current, item["id"]) for item in retained
+            }
+            found["items"] = [
+                *retained,
+                *[
+                    {**item, "id": f"critic:{review_id}:{index}"}
+                    for index, item in enumerate(found["items"], start=1)
+                ],
+            ]
         await append_record(
             writes,
             workspace.id,
@@ -1727,6 +1757,7 @@ async def start_review(app_state, workspace, design, step: str, user_id: UUID) -
     if design.object_id in jobs:
         raise APIError(409, "REVIEW_RUNNING", "The agents are already reading this design")
     async with study_writes(app_state, workspace.id) as writes:
+        await ensure_turn_allowed(app_state, writes, workspace.project_id)
         await append_record(
             writes,
             workspace.id,
@@ -1834,7 +1865,7 @@ async def answer_critique(
     found = review.answer_problems(item, body.resolution, body.reason)
     if not found and item.source == "critic" and body.resolution == "fixed":
         now = dry_check.content_hash(made.protocol)
-        if design.critic is not None and design.critic.get("plan_hash") == now:
+        if service.finding_basis(design, item_id) == now:
             raise APIError(
                 409,
                 "NOTHING_CHANGED",
@@ -1888,6 +1919,7 @@ async def verify_critique_fixes(
         design = await _design(reads, workspace, design_id)
         await _ensure_editor(reads, workspace, design, membership, principal.user.id)
         _ensure_editable(design)
+        await ensure_turn_allowed(request.app.state, reads, project_id)
         made = await _filled_or_refused(reads, project_id, design)
     # a verdict that found a fix resolved is shown again, so a re-check overturns it only when
     # the plan changed where it pointed (live run v5: the same fix flipped between two checks)
