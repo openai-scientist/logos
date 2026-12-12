@@ -4,7 +4,7 @@ import asyncio
 import hashlib
 import json
 from types import SimpleNamespace
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import httpx
 from pydantic import SecretStr
@@ -70,6 +70,20 @@ async def test_paper_answer_evidence_and_source_scope(harness, monkeypatch):
         return SimpleNamespace(model="test-model")
 
     async def complete(*_args):
+        if _args[-2].startswith("Verify each claim"):
+            claims = json.loads(_args[-1])["claims"]
+            return json.dumps(
+                {
+                    "claims": [
+                        {
+                            "id": claim["id"],
+                            "status": "supported",
+                            "spans": ["1:0"],
+                        }
+                        for claim in claims
+                    ]
+                }
+            )
         if "Show a table" in _args[-1]:
             return (
                 "| Claim [1] | Evidence [1] |\n|---|---|\n"
@@ -150,6 +164,37 @@ async def test_paper_answer_evidence_and_source_scope(harness, monkeypatch):
         )
         assert session.status_code == 201, session.text
         explore = f"{base}/explore/sessions/{session.json()['data']['id']}"
+        entered = asyncio.Event()
+        original_answer = paper_answers.answer
+
+        async def blocked_answer(*_args):
+            entered.set()
+            await asyncio.Event().wait()
+
+        monkeypatch.setattr(paper_answers, "answer", blocked_answer)
+        request_id = str(uuid4())
+        pending = asyncio.create_task(
+            http.post(
+                f"{explore}/ask",
+                json={"question": "What is the score?", "request_id": request_id},
+                headers=headers,
+            )
+        )
+        await asyncio.wait_for(entered.wait(), 10)
+        duplicate = await http.post(
+            f"{explore}/ask",
+            json={"question": "What is the score?", "request_id": request_id},
+            headers=headers,
+        )
+        assert (
+            duplicate.status_code == 409
+            and duplicate.json()["error"]["code"] == "ASK_ALREADY_RUNNING"
+        )
+        cancelled = await http.post(f"{explore}/ask/{request_id}/cancel", headers=headers)
+        result = await pending
+        assert cancelled.status_code == 202 and result.json()["error"]["code"] == "ASK_CANCELLED"
+        assert (await http.get(explore)).json()["data"]["steps"] == []
+        monkeypatch.setattr(paper_answers, "answer", original_answer)
         suggestions = await http.get(f"{explore}/suggestions")
         assert suggestions.status_code == 200 and len(suggestions.json()["data"]) >= 3
         streamed = await http.post(
@@ -183,7 +228,7 @@ async def test_paper_answer_evidence_and_source_scope(harness, monkeypatch):
         ]
         table_answer = table_events[-1][1]["paper_answer"]
         assert table_answer["answer"] == (
-            "| Claim [1] | Evidence [1] |\n|---|---|\n"
+            "| Claim  | Evidence  |\n|---|---|\n"
             "| Retrieved paper excerpt [1] | The score is 78.4 [1] |"
         )
         assert [citation["n"] for citation in table_answer["citations"]] == [1]

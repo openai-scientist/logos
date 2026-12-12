@@ -435,28 +435,43 @@ async def ask_in_session(
         await db.commit()
         return ok(service.step_item(step))
     if scope == "papers":
-        payload = await paper_answers.answer(
-            request.app.state, db, project_id, paper_ids, body.question, parent
-        )
-        step = ProjectExploreStep(
-            session_id=session.id,
-            parent_step_id=parent.id if parent else None,
-            question=body.question,
-            status="ok",
-            kind="paper_answer",
-            paper_answer=payload,
-            part="none",
-            rows_read=0,
-            with_outcome=False,
-            tables=[],
-            created_by=principal.user.id,
-            started_at=started_at,
-            duration_ms=int((time.monotonic() - clock) * 1000),
-        )
-        db.add(step)
-        ask_progress.before_commit(step)
-        await db.commit()
-        return ok(service.step_item(step))
+        key = (session_id, body.request_id) if body.request_id is not None else None
+        task = asyncio.current_task()
+        if key is not None and key in _running:
+            raise APIError(409, "ASK_ALREADY_RUNNING", "Request is already running")
+        if key is not None and task is not None:
+            _running[key] = task
+        try:
+            payload = await paper_answers.answer(
+                request.app.state, db, project_id, paper_ids, body.question, parent
+            )
+            step = ProjectExploreStep(
+                session_id=session.id,
+                parent_step_id=parent.id if parent else None,
+                question=body.question,
+                status="ok",
+                kind="paper_answer",
+                paper_answer=payload,
+                part="none",
+                rows_read=0,
+                with_outcome=False,
+                tables=[],
+                created_by=principal.user.id,
+                started_at=started_at,
+                duration_ms=int((time.monotonic() - clock) * 1000),
+            )
+            db.add(step)
+            ask_progress.before_commit(step)
+            if key is not None and _running.get(key) is task:
+                _running.pop(key, None)
+            await db.commit()
+            return ok(service.step_item(step))
+        except asyncio.CancelledError:
+            await db.rollback()
+            raise APIError(409, "ASK_CANCELLED", "Ask was cancelled") from None
+        finally:
+            if key is not None and _running.get(key) is task:
+                _running.pop(key, None)
     if parent is not None and parent.kind == "paper_answer":
         raise APIError(409, "PARENT_NOT_ANSWERED", "Data follow-up needs a data answer")
     if not session.dataset_version_ids:
@@ -577,7 +592,10 @@ async def stream_ask(
         except asyncio.CancelledError:
             queue.put_nowait(("error", {"code": "ASK_CANCELLED", "message": "Ask was cancelled"}))
         except APIError as exc:
-            queue.put_nowait(("error", {"code": exc.code, "message": exc.message}))
+            error = {"code": exc.code, "message": exc.message}
+            if exc.reason:
+                error["reason"] = exc.reason
+            queue.put_nowait(("error", error))
         except Exception as exc:  # noqa: BLE001 - never stream provider or database internals
             logger.warning("Streamed ask failed (%s)", type(exc).__name__)
             queue.put_nowait(("error", {"code": "ASK_FAILED", "message": "Ask failed"}))
