@@ -153,3 +153,113 @@ def test_ratio_and_unsupported_group_checks():
         )["output"]
         == "unverified"
     )
+
+
+@pytest.mark.parametrize(
+    ("question", "column", "values", "correct", "wrong"),
+    [
+        ("What is the average value_usd?", "value_usd", [10, 20, 30], 20, 10),
+        ("Trung bình amount là bao nhiêu?", "amount", [10, 20, 30], 20, 10),
+        ("What is the sum of amount?", "amount", [10, 20, 30], 60, 30),
+        ("Tổng amount là bao nhiêu?", "amount", [10, 20, 30], 60, 30),
+        ("How many rows?", "amount", [10, 20, 30], 3, 2),
+        ("Có bao nhiêu dòng?", "amount", [10, 20, 30], 3, 2),
+    ],
+)
+def test_natural_question_checks_correct_and_wrong_output(question, column, values, correct, wrong):
+    data = [table("sales", **{column: values})]
+    checked = preflight(question, data, None)
+    assert checked.status == "pass"
+    good = verify(
+        question,
+        data,
+        DataResult(pd.DataFrame({"result": [correct]}), ["sales"]),
+        checked.constraints,
+    )
+    bad = verify(
+        question,
+        data,
+        DataResult(pd.DataFrame({"result": [wrong]}), ["sales"]),
+        checked.constraints,
+    )
+    assert codes(good)["output"] == "pass"
+    assert codes(bad)["output"] == "blocked"
+    assert (
+        codes(
+            verify(
+                question, data, DataResult(pd.DataFrame({"result": [correct]})), checked.constraints
+            )
+        )["source_usage"]
+        == "unverified"
+    )
+
+
+@pytest.mark.parametrize(
+    "question",
+    ["What is average revenue?", "Doanh thu trung bình là bao nhiêu?", "What is total cost?"],
+)
+def test_other_missing_metrics_are_blocked(question):
+    assert preflight(question, [table("sales", value=[1, 2])], None).status == "blocked"
+
+
+def test_natural_filter_and_group_checks():
+    data = [table("sales", amount=[10, 20, 40], region=["east", "east", "west"])]
+    for question, good, bad in [
+        ("What is the sum of amount where region = 'east'?", {"total": [30]}, {"total": [70]}),
+        (
+            "What is the average amount by region?",
+            {"region": ["east", "west"], "average": [15, 40]},
+            {"region": ["east", "west"], "average": [10, 40]},
+        ),
+    ]:
+        checked = preflight(question, data, None)
+        assert checked.status == "pass"
+        assert (
+            codes(
+                verify(
+                    question, data, DataResult(pd.DataFrame(good), ["sales"]), checked.constraints
+                )
+            )["output"]
+            == "pass"
+        )
+        assert (
+            codes(
+                verify(
+                    question, data, DataResult(pd.DataFrame(bad), ["sales"]), checked.constraints
+                )
+            )["output"]
+            == "blocked"
+        )
+
+
+def test_natural_entity_and_join_require_safety():
+    sales = table("sales", customer_id=[1, 1], amount=[10, 20])
+    customers = table("customers", customer_id=[1, 1], customer_name=["a", "b"])
+    assert preflight("What is average revenue per customer?", [sales], None).status == "blocked"
+    checked = preflight(
+        "Join sales and customers on customer_id and sum amount", [sales, customers], None
+    )
+    assert codes(checked)["join_cardinality"] == "blocked"
+    comparison = preflight("Compare row counts for each file separately", [sales, customers], None)
+    assert comparison.status != "blocked"
+    customers.frame["currency"] = ["EUR", "EUR"]
+    sales.frame["currency"] = ["USD", "USD"]
+    assert preflight("Compare row counts", [sales, customers], None).status != "blocked"
+    customers.frame = customers.frame.iloc[:1]
+    check = preflight(
+        "Join sales and customers on customer_id and sum amount", [sales, customers], None
+    )
+    assert codes(check)["join_cardinality"] == "blocked"
+
+
+def test_ambiguous_output_and_unknown_question_are_unverified():
+    data = [table("sales", amount=[10, 20])]
+    question = "What is the average amount?"
+    c = preflight(question, data, None).constraints
+    result = DataResult(pd.DataFrame({"first": [15], "second": [15]}), ["sales"])
+    assert codes(verify(question, data, result, c))["output"] == "unverified"
+    assert preflight("What is the average amount in 2024?", data, None).status == "unverified"
+    nullable = [table("sales", amount=[10, None])]
+    c = preflight(question, nullable, None).constraints
+    result = DataResult(pd.DataFrame({"average": [10]}), ["sales"])
+    assert codes(verify(question, nullable, result, c))["output"] == "unverified"

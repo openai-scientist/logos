@@ -47,10 +47,116 @@ def _add(result: GuardResult, code: str, status: Status, reason: str) -> None:
 
 
 def _metric(question: str) -> str | None:
-    # Only aliases with a defined meaning: unknown terms must not be guessed.
-    if re.search(r"\bprofit\b|lợi\s+nhuận", question, re.IGNORECASE):
-        return "profit"
+    for metric, pattern in {
+        "profit": r"\bprofit\b|lợi\s+nhuận",
+        "revenue": r"\brevenue\b|doanh\s+thu",
+        "cost": r"\bcost\b|chi\s+phí",
+    }.items():
+        if re.search(pattern, question, re.IGNORECASE):
+            return metric
     return None
+
+
+_METRIC_ALIASES = {
+    "profit": {"profit", "lợi nhuận", "loi_nhuan"},
+    "revenue": {"revenue", "doanh thu", "doanh_thu"},
+    "cost": {"cost", "chi phí", "chi_phi"},
+}
+
+
+def _resolve(question: str, tables: list[DataTable], constraints: dict[str, Any]) -> None:
+    """Resolve a deliberately small grammar, never invent relationships or definitions."""
+    original = question.strip().rstrip("?.! ")
+    text = original.casefold()
+    text = re.sub(r"^how many\s+", "count ", text)
+    text = re.sub(r"^có bao nhiêu\s+", "đếm ", text)
+    if re.fullmatch(
+        r"compare (?:the )?(?:row counts|number of rows)(?: for each file separately)?"
+        r"|so sánh số (?:dòng|bản ghi)(?: của từng bảng)?",
+        text,
+    ):
+        constraints.setdefault("source_mode", "compare")
+        constraints.setdefault("operation", "count")
+        return
+    reverse = re.fullmatch(r"(.+?)\s+(trung bình|tổng)(?:\s+là bao nhiêu)?", text)
+    if reverse:
+        text = f"{reverse.group(2)} {reverse.group(1)}"
+    if re.search(r"\b(?:per|each)\s+(?:customer|client|user)\b|mỗi\s+khách\s+hàng", text):
+        constraints.setdefault("operation", "mean_per_entity")
+        return
+    if re.search(r"\bjoin\b|\bnối\b", text):
+        constraints.setdefault("source_mode", "join")
+        if re.search(r"\b(?:sum|total)\b|\btổng\b", text):
+            constraints.setdefault("operation", "sum")
+        match = re.search(r"(?:\bon\b|theo(?: khóa)?)\s+[`\"]?([\w]+)[`\"]?", text)
+        if len(tables) == 2 and match:
+            key = match.group(1)
+            if all(key in table.frame.columns for table in tables):
+                constraints.setdefault(
+                    "join",
+                    {
+                        "left": tables[0].source_id,
+                        "right": tables[1].source_id,
+                        "left_key": key,
+                        "right_key": key,
+                    },
+                )
+        return
+    if len(tables) != 1:
+        return
+    # Matching the whole question prevents silently dropping an unknown filter or condition.
+    pattern = (
+        r"^(?:(?:what is|what's|calculate|show|find|give me|how many|"
+        r"hãy tính|tính|cho biết|có bao nhiêu)\s+(?:the\s+)?)?"
+        r"(?P<operation>average|mean|sum|total|count|number of|trung bình|tổng|số lượng|đếm)"
+        r"(?:\s+(?:of|của))?\s+(?P<column>[\w ]+?)"
+        r"(?:\s+(?:where|với)\s+(?P<filter>[\w]+)\s*=\s*['\"](?P<value>[^'\"]+)['\"])?"
+        r"(?:\s+(?:by|theo)\s+(?P<group>[\w]+))?"
+        r"(?:\s+(?:là bao nhiêu|là bao nhiêu vậy))?$"
+    )
+    match = re.fullmatch(pattern, text)
+    if not match:
+        return
+    raw_op, raw_column = match.group("operation"), match.group("column").strip()
+    operation = (
+        "mean"
+        if raw_op in {"average", "mean", "trung bình"}
+        else "sum"
+        if raw_op in {"sum", "total", "tổng"}
+        else "count"
+    )
+    table = tables[0]
+    columns = {str(col).casefold(): col for col in table.frame.columns}
+    metric = _metric(question)
+    aliases = _METRIC_ALIASES.get(metric, set())
+    choices = aliases if raw_column in aliases else {raw_column}
+    found = [column for key, column in columns.items() if key in choices]
+    if not found and constraints.get("metric_confirmed") and constraints.get("metric_column"):
+        candidate = constraints["metric_column"]
+        if candidate in table.frame.columns:
+            found = [candidate]
+    is_rows = raw_column in {"rows", "row", "records", "record", "dòng", "bản ghi"}
+    if not (operation == "count" and is_rows) and len(found) != 1:
+        return
+    group = match.group("group")
+    filter_column = match.group("filter")
+    if group and group not in columns or filter_column and filter_column not in columns:
+        return
+    constraints.setdefault("source_id", table.source_id)
+    constraints.setdefault("operation", operation)
+    if found and not (operation == "count" and is_rows):
+        constraints.setdefault("column", found[0])
+    if group:
+        constraints.setdefault("group_by", [columns[group]])
+    if filter_column:
+        literal = re.search(
+            r"(?:where|với)\s+[\w]+\s*=\s*['\"]([^'\"]+)['\"]", original, re.IGNORECASE
+        )
+        if literal is None:
+            return
+        constraints.setdefault(
+            "filters", [{"column": columns[filter_column], "value": literal.group(1)}]
+        )
 
 
 def preflight(
@@ -62,6 +168,9 @@ def preflight(
     if len(by_id) != len(tables) or not tables:
         _add(result, "sources", "blocked", "Sources must be present and uniquely identified.")
         return result
+    _resolve(question, tables, c)
+    if c.get("group_by") and not re.search(r"\bby\b|\btheo\b", question, re.IGNORECASE):
+        _add(result, "group_scope", "unverified", "The question does not establish grouping.")
     source_id = c.get("source_id")
     if source_id is not None and source_id not in by_id:
         _add(result, "sources", "blocked", "The requested source is unavailable.")
@@ -78,7 +187,7 @@ def preflight(
         c["metric"] = metric
         relevant = [by_id[source_id]] if source_id else tables
         column = c.get("metric_column")
-        aliases = {"profit": {"profit", "lợi nhuận", "loi_nhuan"}}
+        aliases = _METRIC_ALIASES
         if column:
             exists = all(column in t.frame.columns for t in relevant)
             matches = str(column).casefold() in aliases.get(
@@ -203,6 +312,8 @@ def preflight(
             "What population belongs in the denominator? / Mẫu số gồm những đối tượng nào?"
         )
         _add(result, "denominator", "blocked", "The denominator population is not defined.")
+    if not c.get("operation"):
+        _add(result, "operation", "unverified", "The requested operation is not resolved.")
     return result
 
 
@@ -247,6 +358,13 @@ def _check_join(
         )
         _add(result, "join_cardinality", "blocked", "The join can multiply rows on both sides.")
     elif any(ac.loc[k] > 1 or bc.loc[k] > 1 for k in common):
+        if result.constraints.get("operation") == "sum" and not spec.get("multiplicity_confirmed"):
+            result.clarification = (
+                "How should duplicated join contributions be counted? / "
+                "Tính các giá trị bị lặp sau khi nối như thế nào?"
+            )
+            _add(result, "join_cardinality", "blocked", "The join may multiply the requested sum.")
+            return
         _add(
             result,
             "join_cardinality",
@@ -263,6 +381,7 @@ def verify(
     checked = preflight(question, tables, constraints)
     if checked.status == "blocked":
         return checked
+    constraints = checked.constraints
     selected = {t.source_id for t in tables}
     if result.used_sources is None:
         _add(checked, "source_usage", "unverified", "Execution source usage is not evidenced.")
@@ -296,11 +415,7 @@ def verify(
             "No supported complete-scope independent check is specified.",
         )
         return checked
-    if (
-        constraints.get("source_mode") in {"join", "union"}
-        or constraints.get("filters")
-        or constraints.get("group_by")
-    ):
+    if constraints.get("source_mode") in {"join", "union"}:
         _add(
             checked,
             "output",
@@ -310,7 +425,20 @@ def verify(
         return checked
     column = constraints.get("column") or constraints.get("metric_column")
     output_column = constraints.get("output_column")
-    if not output_column or output_column not in result.frame or len(result.frame) != 1:
+    groups = constraints.get("group_by") or []
+    if not output_column:
+        candidates = [
+            name
+            for name in result.frame.columns
+            if name not in groups and pd.api.types.is_numeric_dtype(result.frame[name])
+        ]
+        if len(candidates) == 1:
+            output_column = candidates[0]
+    if (
+        not output_column
+        or output_column not in result.frame
+        or (not groups and len(result.frame) != 1)
+    ):
         _add(
             checked,
             "output",
@@ -319,19 +447,66 @@ def verify(
         )
         return checked
     try:
+        frame = table.frame
+        for condition in constraints.get("filters") or []:
+            field, value = condition["column"], condition["value"]
+            if field not in frame or not pd.api.types.is_string_dtype(frame[field]):
+                raise ValueError
+            frame = frame[frame[field] == value]
+        if column is not None and column in frame and frame[column].isna().any():
+            if constraints.get("null_policy") != "exclude":
+                _add(
+                    checked, "output", "unverified", "The treatment of null values is unspecified."
+                )
+                return checked
+        if groups:
+            if len(groups) != 1 or groups[0] not in frame or groups[0] not in result.frame:
+                raise ValueError
+            group = groups[0]
+            if frame[group].isna().any() or result.frame[group].isna().any():
+                raise ValueError
+            if result.frame[group].duplicated().any() or op == "ratio":
+                raise ValueError
+            grouped = frame.groupby(group, dropna=False)
+            if op == "count":
+                expected_groups = grouped.size() if column is None else grouped[column].count()
+            elif op == "sum":
+                expected_groups = grouped[column].sum(min_count=1)
+            else:
+                expected_groups = grouped[column].mean()
+            actual_groups = result.frame.set_index(group)[output_column]
+            if set(expected_groups.index) != set(actual_groups.index):
+                _add(checked, "output", "blocked", "Reported groups do not match the input scope.")
+                return checked
+            tolerance = float(constraints.get("tolerance", 1e-9))
+            if tolerance < 0 or expected_groups.isna().any() or actual_groups.isna().any():
+                raise ValueError
+            matches = all(
+                abs(float(expected_groups[k]) - float(actual_groups[k])) <= tolerance
+                for k in expected_groups.index
+            )
+            _add(
+                checked,
+                "output",
+                "pass" if matches else "blocked",
+                "Reported groups match the independent check."
+                if matches
+                else "Reported groups do not match the independent check.",
+            )
+            return checked
         if op == "count":
-            expected = len(table.frame) if column is None else table.frame[column].count()
+            expected = len(frame) if column is None else frame[column].count()
         elif op == "ratio":
             denominator = constraints["denominator"]
             if (
                 not isinstance(denominator, dict)
                 or denominator.get("kind") != "row_count"
-                or column not in table.frame
+                or column not in frame
             ):
                 raise ValueError
-            expected = table.frame[column].sum(min_count=1) / len(table.frame)
+            expected = frame[column].sum(min_count=1) / len(frame)
         else:
-            values = table.frame[column]
+            values = frame[column]
             expected = values.sum(min_count=1) if op == "sum" else values.mean()
         actual = result.frame[output_column].iloc[0]
         tolerance = float(constraints.get("tolerance", 1e-9))
