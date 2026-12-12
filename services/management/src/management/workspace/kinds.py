@@ -35,6 +35,8 @@ class WorkspaceKind:
     #: workspace, actor)`` gives a ``phases.PhaseAccess``; the platform's phase service serves
     #: the progress, the moves and the agent's phase text from it
     phases: Callable[..., Any] | None = None
+    #: A turn can focus on a phase of its bound object, independently of Workspace progress.
+    session_phase: Callable[..., Any] | None = None
     #: its phases, declared on the shared engine (``logos_data.phase_plan.PhasePlan``): the
     #: kernel reads its criteria, readiness and moves from it; None: the kind has none yet
     plan: Any = None
@@ -79,6 +81,7 @@ def registry() -> dict[str, WorkspaceKind]:
     from management.workspace.data.phase_hooks import entered as data_entered
     from management.workspace.data.store import facts_of as data_facts
     from management.workspace.data.tools import data_toolkit
+    from management.workspace.design.assistant import phase_reader as design_phase
     from management.workspace.design.models import runtime_model as design_model
     from management.workspace.design.toolkit import DESIGN_INSTRUCTIONS, design_toolkit
     from management.workspace.question.agent import phase_access as question_phases
@@ -112,7 +115,11 @@ def registry() -> dict[str, WorkspaceKind]:
             review_gates_completion=True,
         ),
         WorkspaceKind(
-            "design", design_toolkit, instructions=DESIGN_INSTRUCTIONS, runtime_model=design_model
+            "design",
+            design_toolkit,
+            session_phase=design_phase,
+            instructions=DESIGN_INSTRUCTIONS,
+            runtime_model=design_model,
         ),
         WorkspaceKind("execution"),
         WorkspaceKind("explore", hands_to={"question": "explore.nomination"}),

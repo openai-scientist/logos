@@ -30,7 +30,7 @@ from logos_design.standard import load
 from pydantic import ValidationError
 
 from management.core.errors import APIError
-from management.workspace.design import service
+from management.workspace.design import guidance, service
 from management.workspace.design.models import env_configured, platform_model
 from management.workspace.models import Workspace
 from management.workspace.turns import (
@@ -80,6 +80,9 @@ def step_text(protocol: Protocol, step: str) -> str:
     """What both agents read: the question, the data facts, the decisions and the step's part."""
     body = protocol.model_dump(mode="json")
     data = body["data"]
+    decisions = body["decisions"]
+    if step != "plan":
+        decisions = {field: decisions[field] for field in STEP_FIELDS[step] if field in decisions}
     read = {
         "step": step,
         "question": body["question"],
@@ -94,7 +97,7 @@ def step_text(protocol: Protocol, step: str) -> str:
             "looks": data.get("looks", []),
             "limitations": data.get("limitations", []),
         },
-        "decisions": body["decisions"],
+        "decisions": decisions,
         "part": {k: body.get(k) for k in STEP_PARTS[step]},
         "limits": body.get("limits", []),
     }
@@ -256,6 +259,7 @@ async def review_step(
             user_id=user_id,
             role=str(role),
             model=_name(model),
+            design_id=design.object_id,
         )
 
     @tool(
@@ -296,19 +300,24 @@ async def review_step(
         notes.append(text.strip()[:1200])
         return Result({"noted": {"n": len(notes)}})
 
+    method_context = context(Role.ASSISTANT, stage)
+    method_guidance = await guidance.for_review(
+        method_context, workspace, "methodologist", _instructions(step, teach, fields)
+    )
     methodologist = Runtime(
         model=stage,
         tools=[step_propose, step_note],
-        instructions=_instructions(step, teach, fields),
-        record=StudyRecordPort(context(Role.ASSISTANT, stage)),
-        budget=budget_of(context(Role.ASSISTANT, stage)),
+        instructions=method_guidance.instructions,
+        record=StudyRecordPort(method_context),
+        budget=budget_of(method_context),
         disclosure=CellDisclosure(),
         mode=Mode.TOGETHER,
         role=Role.ASSISTANT,
         name=f"design-methodologist-{step}",
         model_settings=stage_settings,
     )
-    _finished(await methodologist.run(text), "methodologist")
+    _finished(await methodologist.run(text, turn_id=method_guidance.turn_id), "methodologist")
+    review_skills = {"methodologist": method_guidance.skills}
 
     independent = review is not None and _name(review) != _name(stage)
     if review is not None:
@@ -346,12 +355,14 @@ async def review_step(
             )
             return Result({"challenged": {"n": len(challenges)}})
 
+        skeptic_context = context(Role.CRITIC, review)
+        skeptic_guidance = await guidance.for_review(skeptic_context, workspace, "skeptic", SKEPTIC)
         skeptic = Runtime(
             model=review,
             tools=[step_challenge],
-            instructions=SKEPTIC,
-            record=StudyRecordPort(context(Role.CRITIC, review)),
-            budget=budget_of(context(Role.CRITIC, review)),
+            instructions=skeptic_guidance.instructions,
+            record=StudyRecordPort(skeptic_context),
+            budget=budget_of(skeptic_context),
             disclosure=CellDisclosure(),
             mode=Mode.TOGETHER,
             role=Role.CRITIC,
@@ -359,7 +370,8 @@ async def review_step(
             name=f"design-skeptic-{step}",
             model_settings=review_settings,
         )
-        _finished(await skeptic.run(read), "skeptic")
+        _finished(await skeptic.run(read, turn_id=skeptic_guidance.turn_id), "skeptic")
+        review_skills["skeptic"] = skeptic_guidance.skills
 
     return {
         "step": step,
@@ -371,5 +383,6 @@ async def review_step(
             "skeptic": None if review is None else _name(review),
         },
         "independent": independent,
+        "skills": review_skills,
         "plan_hash": service.dry_check.content_hash(protocol),
     }

@@ -1,8 +1,6 @@
 """The design's assistant as a researcher meets it.
 
-- One conversation per researcher in a design Workspace: the latest assistant session the
-  researcher opened there is taken again, so the agent remembers the talk after a reload (its
-  memory is the session's).
+- One conversation per researcher and design. The session's memory survives a reload.
 - Each question goes with what the researcher has in front of them: the stage and the part of the
   page they look at, what they asked about from the page, what they changed and did not save, and
   what waits for them. The platform adds what it knows of the design (its status, what still
@@ -21,6 +19,9 @@ import logging
 from typing import Any
 from uuid import UUID
 
+from logos_agent import PhaseNow
+from logos_design.explain import nine
+from logos_design.standard import load
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 
@@ -152,15 +153,48 @@ def screen_block(view: dict[str, Any], screen: Screen | None) -> str:
     return SCREEN + "\n" + "\n".join(lines) + "\n</screen>"
 
 
-async def session_for(app_state, workspace: Workspace, user_id: UUID) -> AgentSession:
-    """The researcher's conversation with the assistant in this Workspace: the latest one they
-    opened, else a new one. Refused while it answers or waits for their approval."""
+def focus_step(view: dict[str, Any], screen: Screen | None) -> str:
+    """Choose a valid step from the saved view, taking the screen's current step when known."""
+    steps = view["steps"]
+    requested = (screen.step or "").upper() if screen is not None else ""
+    if requested.isdecimal():
+        requested = f"S{requested}"
+    if requested in {item["step"] for item in steps}:
+        return requested
+    return next(
+        (item["step"] for item in steps if item["state"] in ("open", "running")),
+        steps[-1]["step"],
+    )
+
+
+def phase_reader(context, step: str):
+    """The design's focal step, supplied to the shared agent and its phase-aware Skills."""
+    standard = load("ed-1.1") if step.startswith("B") else load()
+    teaching = standard.step(step)
+    text = (
+        f"Active design: {context.design_id}. Focus: {step} — {teaching['title']}. "
+        f"Expected output: {teaching['output']}. Read saved decisions with design_read. "
+        "You may consult other steps of this design as needed."
+    )
+
+    async def phase() -> PhaseNow:
+        return PhaseNow(key=step, text=text)
+
+    return phase
+
+
+async def session_for(
+    app_state, workspace: Workspace, user_id: UUID, design_id: str
+) -> AgentSession:
+    """The researcher's conversation about this design. Refused while a turn is pending."""
     async with study_writes(app_state, workspace.id) as db:
+        await db.get(Workspace, workspace.id, with_for_update=True)
         row = await db.scalar(
             select(AgentSession)
             .where(
                 AgentSession.workspace_id == workspace.id,
                 AgentSession.created_by == user_id,
+                AgentSession.design_id == design_id,
                 AgentSession.role == "assistant",
             )
             .order_by(AgentSession.created_at.desc())
@@ -173,6 +207,7 @@ async def session_for(app_state, workspace: Workspace, user_id: UUID) -> AgentSe
                 role="assistant",
                 status="idle",
                 created_by=user_id,
+                design_id=design_id,
             )
             db.add(row)
             await db.flush()
@@ -188,7 +223,14 @@ async def session_for(app_state, workspace: Workspace, user_id: UUID) -> AgentSe
 
 
 async def start(
-    app_state, workspace: Workspace, session: AgentSession, user_id: UUID, text: str, title: str
+    app_state,
+    workspace: Workspace,
+    session: AgentSession,
+    user_id: UUID,
+    text: str,
+    *,
+    step: str,
+    base_seq: int,
 ) -> str:
     """Start a turn of the session on ``text`` in the background, as the workspace's own route
     does: within the project's budget, inside a Run."""
@@ -201,16 +243,23 @@ async def start(
 
     async with study_reads(app_state, workspace.id) as db:
         await ensure_turn_allowed(app_state, db, workspace.project_id)
-    runtime = await make_runtime(app_state, workspace, session, user_id)
-    session = await set_running(app_state, workspace.id, session.id, waiting=False)
+    session = await set_running(
+        app_state,
+        workspace.id,
+        session.id,
+        waiting=False,
+        design_step=step,
+        design_base_seq=base_seq,
+    )
     try:
+        runtime = await make_runtime(app_state, workspace, session, user_id)
         async with study_writes(app_state, workspace.id) as writes:
             await runs.ensure_open(
                 writes,
                 app_state,
-                await writes.get(Workspace, workspace.id),
+                await writes.get(Workspace, workspace.id, with_for_update=True),
                 actor_user_id=user_id,
-                title=title[:200],
+                title="Design assistant",
             )
     except BaseException:
         async with study_writes(app_state, workspace.id) as writes:
@@ -218,7 +267,13 @@ async def start(
             row.status = "idle"
         raise
     turns_of(app_state).start(
-        app_state, session.id, runtime, workspace.id, text=text, turn_id=session.turn_id
+        app_state,
+        session.id,
+        runtime,
+        workspace.id,
+        text=text,
+        turn_id=session.turn_id,
+        design_scoped=True,
     )
     return str(session.turn_id)
 
@@ -262,8 +317,6 @@ def fix_text(design, dry: dict[str, Any], attempt: int, allowed: int) -> str:
 async def fix_dry_run(app_state, workspace_id: UUID, design_id: str, user_id: UUID) -> str | None:
     """Hand a failed dry run to the researcher's assistant; None when it cannot take it now (it is
     answering, or waits for an approval: the screen offers the same request by hand)."""
-    from logos_design.standard import load
-
     from management.workspace.design import run, service
 
     async with study_reads(app_state, workspace_id) as db:
@@ -278,18 +331,20 @@ async def fix_dry_run(app_state, workspace_id: UUID, design_id: str, user_id: UU
     if dry["status"] == "passed":
         return None
     failed = len(run.failures(design, made.protocol))
-    allowed = 1 + int(load(made.protocol.standard).budgets["dry_run_fixes"])
+    standard = load(made.protocol.standard)
+    allowed = 1 + int(standard.budgets["dry_run_fixes"])
     if failed >= allowed:
         return None
     try:
-        session = await session_for(app_state, workspace, user_id)
+        session = await session_for(app_state, workspace, user_id, design_id)
         return await start(
             app_state,
             workspace,
             session,
             user_id,
             fix_text(design, dry, failed, allowed),
-            "Fix the failed dry run",
+            step="S8" if nine(standard) else "B5",
+            base_seq=design.revision,
         )
     except APIError as refused:
         logger.info("dry run fix not started: %s", refused.code)

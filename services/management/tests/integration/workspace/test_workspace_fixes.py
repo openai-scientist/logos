@@ -12,9 +12,9 @@ from logos_agent import tool
 
 from management.core.errors import APIError
 from management.workspace import objects
-from management.workspace.data.agent import ensure_seeded
 from management.workspace.models import AgentSession, Workspace, WorkspaceInput
 from management.workspace.record import append_record, study_reads, study_writes
+from management.workspace.skill_context import ensure_seeded
 from management.workspace.turns import build_runtime, turns_of
 from tests.helpers.harness import Harness
 from tests.helpers.projects import PROJECTS, create_project

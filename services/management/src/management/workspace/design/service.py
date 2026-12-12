@@ -30,7 +30,7 @@ from logos_design.runfn import source as platform_source
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from management.workspace.models import StudyRecord
+from management.workspace.models import StudyRecord, Workspace
 
 KIND = "design.protocol"
 EVENTS = (
@@ -95,6 +95,11 @@ class Design:
     @property
     def family_key(self) -> str | None:
         return self.question.family.key if self.question.family is not None else None
+
+    @property
+    def revision(self) -> int:
+        """The latest saved change to the draft or the family rule that shapes its plan."""
+        return max(self.last_seq, (self.family_choice or {}).get("seq", 0))
 
     @property
     def latest(self) -> dict[str, Any]:
@@ -205,7 +210,12 @@ def _fold(rows: list[StudyRecord], object_id: str) -> Design | None:
     return design
 
 
-async def design_of(db: AsyncSession, workspace_id: UUID, object_id: str) -> Design | None:
+async def design_of(
+    db: AsyncSession, workspace_id: UUID, object_id: str, *, for_update: bool = False
+) -> Design | None:
+    if for_update:
+        # The Study Record serializes writes on this row. Lock it before checking the revision.
+        await db.get(Workspace, workspace_id, with_for_update=True)
     design = _fold(await _rows(db, workspace_id, object_id), object_id)
     if design is not None and design.family_key is not None:
         design.family_choice = await family_choice(db, workspace_id, design.family_key)

@@ -24,7 +24,7 @@ from management.core.errors import APIError
 from management.core.roles import ProjectRole
 from management.projects.models import ProjectMembership
 from management.workspace.design import run, service
-from management.workspace.models import Workspace
+from management.workspace.models import AgentSession, Workspace
 from management.workspace.record import Actor, append_record, study_reads, study_writes
 
 DESIGN_INSTRUCTIONS = (
@@ -82,9 +82,16 @@ def _result(data: Any) -> Result:
 def design_toolkit(context) -> list[ToolSpec]:
     actor = Actor("agent", context.user_id, f"{context.role}:{context.model}")
 
-    async def _load(db, design_id: str):
+    def _wrong_design(design_id: str | None) -> str | None:
+        if context.design_id is not None and design_id != context.design_id:
+            return "This session is scoped to its open design."
+        return None
+
+    async def _load(db, design_id: str, *, for_update: bool = False):
+        if problem := _wrong_design(design_id):
+            raise Refused(problem)
+        design = await service.design_of(db, context.workspace_id, design_id, for_update=for_update)
         workspace = await db.get(Workspace, context.workspace_id)
-        design = await service.design_of(db, context.workspace_id, design_id)
         if design is None:
             raise Refused(f"no design {design_id} in this Workspace: list them first")
         return workspace, design
@@ -96,6 +103,10 @@ def design_toolkit(context) -> list[ToolSpec]:
             raise Refused(error.message) from error
 
     async def _may_change(db, workspace, design) -> None:
+        if context.design_id is not None and design.revision != context.design_base_seq:
+            raise Refused(
+                "The saved plan changed during this turn. Start a new turn from the design."
+            )
         if design.status not in service.EDITABLE:
             raise Refused(f"the design is {design.status}: it waits for the Project Manager")
         role = await db.scalar(
@@ -117,7 +128,11 @@ def design_toolkit(context) -> list[ToolSpec]:
     async def design_list() -> Result:
         """The designs of this Workspace: id, title, status, question."""
         async with study_reads(context.app_state, context.workspace_id) as db:
-            found = await service.designs_of(db, context.workspace_id)
+            if context.design_id is None:
+                found = await service.designs_of(db, context.workspace_id)
+            else:
+                _, design = await _load(db, context.design_id)
+                found = [design]
         return _result(
             [
                 {
@@ -209,7 +224,7 @@ def design_toolkit(context) -> list[ToolSpec]:
         except json.JSONDecodeError as error:
             raise Refused("value_json is not JSON") from error
         async with study_writes(context.app_state, context.workspace_id) as db:
-            workspace, design = await _load(db, design_id)
+            workspace, design = await _load(db, design_id, for_update=True)
             await _may_change(db, workspace, design)
             row = await append_record(
                 db,
@@ -249,7 +264,7 @@ def design_toolkit(context) -> list[ToolSpec]:
         if resolution == "limit" and len(text) < 20:
             raise Refused("a limit needs a reason of at least 20 characters")
         async with study_writes(context.app_state, context.workspace_id) as db:
-            workspace, design = await _load(db, design_id)
+            workspace, design = await _load(db, design_id, for_update=True)
             await _may_change(db, workspace, design)
             made = _filled(design)
             critique = None if made is None else made.protocol.critique
@@ -284,6 +299,7 @@ def design_toolkit(context) -> list[ToolSpec]:
         changes_data=False,
         decision=True,
         title="Viết hàm chạy cho {design_id}",
+        refuses=lambda arguments: _wrong_design(arguments.get("design_id")),
     )
     async def design_write_run_function(design_id: str, source: str, why_text: str) -> Result:
         """Replace the run function of a draft. It defines build(config_id, seed) returning an
@@ -292,15 +308,17 @@ def design_toolkit(context) -> list[ToolSpec]:
         Start from the platform's function (design_read_run_function gives it as
         platform_source); writing that text unchanged goes back to the platform's function. Run
         the dry run after."""
+        if problem := _wrong_design(design_id):
+            raise Refused(problem)
         found = dry_check.static(source)
         if found:
             raise Refused("; ".join(p.message for p in found))
         async with study_writes(context.app_state, context.workspace_id) as db:
-            workspace, design = await _load(db, design_id)
+            workspace, design = await _load(db, design_id, for_update=True)
             await _may_change(db, workspace, design)
             made = _filled(design)
             back = made is not None and source.strip() == service.platform_run(made).strip()
-            await append_record(
+            row = await append_record(
                 db,
                 context.workspace_id,
                 kind="design.run_function",
@@ -318,6 +336,11 @@ def design_toolkit(context) -> list[ToolSpec]:
                 object_id=design_id,
                 object_kind=service.KIND,
             )
+            if context.design_id is not None:
+                session = await db.get(AgentSession, context.session_id)
+                session.design_base_seq = row.seq
+        if context.design_id is not None:
+            context.design_base_seq = row.seq
         return _result(
             {"written": dry_check.sha256(source)[:12], "platform": "yes" if back else "no"}
         )
@@ -353,7 +376,7 @@ def design_toolkit(context) -> list[ToolSpec]:
         ended (design_dry_run_wait); a failed run may be fixed only as often as the standard's
         budget allows."""
         async with study_writes(context.app_state, context.workspace_id) as db:
-            workspace, design = await _load(db, design_id)
+            workspace, design = await _load(db, design_id, for_update=True)
             await _may_change(db, workspace, design)
             made = _filled(design)
             if made is None:

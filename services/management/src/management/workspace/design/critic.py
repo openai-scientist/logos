@@ -24,6 +24,7 @@ from logos_agent import CellDisclosure, Mode, Refused, Result, Role, Runtime, to
 from logos_design.model import Protocol
 
 from management.core.errors import APIError
+from management.workspace.design import guidance
 from management.workspace.design.models import env_configured, platform_model
 from management.workspace.models import Workspace
 from management.workspace.turns import (
@@ -171,11 +172,13 @@ async def run_critic(
         user_id=user_id,
         role=str(Role.CRITIC),
         model=name or "none",
+        design_id=design_id,
     )
+    reviewed = await guidance.for_review(context, workspace, "critic", INSTRUCTIONS)
     runtime = Runtime(
         model=critic,
         tools=[design_critique_note],
-        instructions=INSTRUCTIONS,
+        instructions=reviewed.instructions,
         record=StudyRecordPort(context),
         budget=budget_of(context),
         disclosure=CellDisclosure(),
@@ -186,7 +189,7 @@ async def run_critic(
         model_settings=settings,
     )
     # the design's id opens the text, so the screen finds this design's critic among the turns
-    out = await runtime.run(f"[design {design_id}]\n" + text)
+    out = await runtime.run(f"[design {design_id}]\n" + text, turn_id=reviewed.turn_id)
     _finished(out)
     return {
         "items": notes,
@@ -195,6 +198,7 @@ async def run_critic(
         "text": (out.output or "")[:2000] if out is not None else "",
         "design_id": design_id,
         "read": read,
+        "skills": {"critic": reviewed.skills},
     }
 
 
@@ -254,11 +258,13 @@ async def verify_fixes(
         user_id=user_id,
         role=str(Role.CRITIC),
         model=name or "none",
+        design_id=design_id,
     )
+    reviewed = await guidance.for_review(context, workspace, "critic", FIX_INSTRUCTIONS)
     runtime = Runtime(
         model=critic,
         tools=[design_fix_check],
-        instructions=FIX_INSTRUCTIONS,
+        instructions=reviewed.instructions,
         record=StudyRecordPort(context),
         budget=budget_of(context),
         disclosure=CellDisclosure(),
@@ -283,7 +289,13 @@ async def verify_fixes(
     )
     _finished(
         await runtime.run(
-            f"[design {design_id}]\nFixes to check:\n{listed}\n\n" + protocol_text(protocol)
+            f"[design {design_id}]\nFixes to check:\n{listed}\n\n" + protocol_text(protocol),
+            turn_id=reviewed.turn_id,
         )
     )
-    return {"checks": checks, "independent": True, "model": name}
+    return {
+        "checks": checks,
+        "independent": True,
+        "model": name,
+        "skills": {"critic": reviewed.skills},
+    }

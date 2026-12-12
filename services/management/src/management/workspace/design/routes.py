@@ -39,7 +39,7 @@ from management.core.responses import ApiResponse, error_response, ok
 from management.core.roles import ProjectRole
 from management.core.sessions import Principal, require_active_csrf, require_active_principal
 from management.db.session import get_db
-from management.workspace import objects
+from management.workspace import objects, skill_context
 from management.workspace.data.store import Actor
 from management.workspace.design import (
     aggregates,
@@ -177,8 +177,10 @@ async def _workspace(
     return row, membership
 
 
-async def _design(db: AsyncSession, workspace: Workspace, design_id: str) -> Design:
-    found = await service.design_of(db, workspace.id, design_id)
+async def _design(
+    db: AsyncSession, workspace: Workspace, design_id: str, *, for_update: bool = False
+) -> Design:
+    found = await service.design_of(db, workspace.id, design_id, for_update=for_update)
     if found is None:
         raise APIError(404, "NOT_FOUND", "Design was not found")
     return found
@@ -350,6 +352,7 @@ async def _view(
             if protocol is None
             else service.critique_attempts(design, dry_check.content_hash(protocol)),
             "stale": any(p.code == "REVIEW_STALE" for p in problems),
+            "skills": (design.critic or {}).get("skills", {}),
             "budget": int(load().budgets["critique_runs"]),
         },
         "suggestions": await toolkit.suggestions_of(db, workspace.id, design.object_id),
@@ -497,21 +500,35 @@ async def waiting_sessions(
     workspace_id: UUID,
     principal: Principal = Depends(require_active_principal),
     db: AsyncSession = Depends(get_db, scope="function"),
+    design_id: str | None = None,
 ) -> ApiResponse[list[dict[str, Any]]]:
-    """The sessions of this design Workspace whose turn waits for the researcher's approval, by
-    turn: the screen finds the session of an approval it shows, after a reload too."""
-    from sqlalchemy import select
+    """Find the sessions behind approvals the screen can show after a reload."""
+    from sqlalchemy import and_, or_, select
 
     from management.workspace.models import AgentSession
 
     workspace, _ = await _workspace(db, principal, project_id, workspace_id)
+    mine = and_(AgentSession.created_by == principal.user.id, AgentSession.design_id.is_not(None))
+    scope = (
+        and_(mine, AgentSession.design_id == design_id)
+        if design_id is not None
+        else or_(AgentSession.design_id.is_(None), mine)
+    )
     rows = await db.scalars(
         select(AgentSession).where(
             AgentSession.workspace_id == workspace.id,
             AgentSession.status == "waiting_approval",
+            scope,
         )
     )
-    found = [{"id": str(r.id), "turn_id": r.turn_id} for r in rows]
+    found = [
+        {
+            "id": str(r.id),
+            "turn_id": r.turn_id,
+            **({"design_id": r.design_id} if r.design_id is not None else {}),
+        }
+        for r in rows
+    ]
     await db.commit()
     return ok(found)
 
@@ -536,10 +553,18 @@ async def ask_assistant(
     async with study_reads(request.app.state, workspace.id) as reads:
         design = await _design(reads, workspace, design_id)
         view = await _view(reads, workspace, design, principal.user.id)
-    session = await assistant.session_for(request.app.state, workspace, principal.user.id)
+    session = await assistant.session_for(
+        request.app.state, workspace, principal.user.id, design.object_id
+    )
     text = assistant.prefix(design) + body.text.strip() + assistant.screen_block(view, body.screen)
     turn_id = await assistant.start(
-        request.app.state, workspace, session, principal.user.id, text, body.text
+        request.app.state,
+        workspace,
+        session,
+        principal.user.id,
+        text,
+        step=assistant.focus_step(view, body.screen),
+        base_seq=design.revision,
     )
     return ok({"turn_id": turn_id, "session_id": str(session.id)})
 
@@ -985,7 +1010,7 @@ async def _record_event(
     workspace, membership = await _workspace(db, principal, project_id, workspace_id, write=True)
     await db.commit()
     async with study_writes(request.app.state, workspace.id) as writes:
-        design = await _design(writes, workspace, design_id)
+        design = await _design(writes, workspace, design_id, for_update=True)
         await _ensure_editor(writes, workspace, design, membership, principal.user.id)
         _ensure_editable(design)
         _ensure_fresh(design, base_seq)
@@ -1156,7 +1181,7 @@ async def refresh_data(
         request.app.state, db, project_id, UUID(design.data_workspace_id), principal.user.id
     )
     async with study_writes(request.app.state, workspace.id) as writes:
-        design = await _design(writes, workspace, design_id)
+        design = await _design(writes, workspace, design_id, for_update=True)
         await _ensure_editor(writes, workspace, design, membership, principal.user.id)
         _ensure_editable(design)
         if data.model_dump(mode="json") != design.data.model_dump(mode="json"):
@@ -1201,7 +1226,7 @@ async def submit_design(
     workspace, membership = await _workspace(db, principal, project_id, workspace_id, write=True)
     await db.commit()
     async with study_writes(request.app.state, workspace.id) as writes:
-        design = await _design(writes, workspace, design_id)
+        design = await _design(writes, workspace, design_id, for_update=True)
         await _ensure_editor(writes, workspace, design, membership, principal.user.id)
         _ensure_editable(design)
         await _ensure_current_handoff(writes, workspace, design)
@@ -1566,7 +1591,7 @@ async def start_dry_run(
     workspace, membership = await _workspace(db, principal, project_id, workspace_id, write=True)
     await db.commit()
     async with study_writes(request.app.state, workspace.id) as writes:
-        design = await _design(writes, workspace, design_id)
+        design = await _design(writes, workspace, design_id, for_update=True)
         await _ensure_editor(writes, workspace, design, membership, principal.user.id)
         _ensure_editable(design)
         made = await _filled_or_refused(writes, project_id, design)
@@ -1754,9 +1779,12 @@ async def start_review(app_state, workspace, design, step: str, user_id: UUID) -
         raise APIError(409, "NO_DECISIONS", "Save the decisions of step 1 first")
     step_agents.check_step(made.protocol, step)
     jobs = review_jobs(app_state)
-    if design.object_id in jobs:
-        raise APIError(409, "REVIEW_RUNNING", "The agents are already reading this design")
+    # Seed before scheduling work alongside the request's read of the updated design.
+    if not skill_context.skills_off(app_state):
+        await skill_context.ensure_seeded(app_state)
     async with study_writes(app_state, workspace.id) as writes:
+        if design.object_id in jobs:
+            raise APIError(409, "REVIEW_RUNNING", "The agents are already reading this design")
         await ensure_turn_allowed(app_state, writes, workspace.project_id)
         await append_record(
             writes,
@@ -2121,6 +2149,7 @@ async def put_family(
     workspace, membership = await _workspace(db, principal, project_id, workspace_id, write=True)
     await db.commit()
     async with study_writes(request.app.state, workspace.id) as writes:
+        await writes.get(Workspace, workspace.id, with_for_update=True)
         members = await _family_members(writes, workspace, key)
         for d in members:
             await _ensure_editor(writes, workspace, d, membership, principal.user.id)

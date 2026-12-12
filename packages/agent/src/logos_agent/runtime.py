@@ -1084,8 +1084,10 @@ class Runtime:
         async for event in self._drive(turn, opening, run_state, max_turns):
             yield event
 
-    async def run(self, text: str, *, max_turns: int | None = None) -> Outcome:
-        async for _ in self.stream(text, max_turns=max_turns):
+    async def run(
+        self, text: str, *, max_turns: int | None = None, turn_id: str | None = None
+    ) -> Outcome:
+        async for _ in self.stream(text, max_turns=max_turns, turn_id=turn_id):
             pass
         assert self.outcome is not None
         return self.outcome

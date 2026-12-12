@@ -26,7 +26,7 @@ from management.core.sessions import (
     require_origin,
 )
 from management.db.session import get_db
-from management.workspace import exposure, objects, runs
+from management.workspace import exposure, objects, runs, skill_context
 from management.workspace.data.lifecycle_routes import router as lifecycle_router
 from management.workspace.data.routes import router as data_router
 from management.workspace.design.routes import router as design_router
@@ -241,9 +241,15 @@ async def _workspace(db: AsyncSession, project_id: UUID, workspace_id: UUID) -> 
     return row
 
 
-async def _session(db: AsyncSession, workspace: Workspace, session_id: UUID) -> AgentSession:
+async def _session(
+    db: AsyncSession, workspace: Workspace, session_id: UUID, user_id: UUID
+) -> AgentSession:
     row = await db.get(AgentSession, session_id)
-    if row is None or row.workspace_id != workspace.id:
+    if (
+        row is None
+        or row.workspace_id != workspace.id
+        or (row.design_id is not None and row.created_by != user_id)
+    ):
         raise APIError(404, "NOT_FOUND", "Session was not found")
     return row
 
@@ -417,6 +423,45 @@ async def unpin_input(
     return ok({"id": str(input_id), "unpinned": True})
 
 
+@router.get(
+    "/{project_id}/workspaces/{workspace_id}/skills",
+    response_model=ApiResponse[list[dict[str, Any]]],
+)
+async def list_skills(
+    project_id: UUID,
+    workspace_id: UUID,
+    request: Request,
+    principal: Principal = Depends(require_active_principal),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[list[dict[str, Any]]]:
+    """List the Skills for this Workspace, their pinned versions and offers to upgrade."""
+    await require_project_access(db, principal, project_id)
+    workspace = await _workspace(db, project_id, workspace_id)
+    await db.commit()
+    return ok(await skill_context.list_skills(request.app.state, workspace))
+
+
+@router.post(
+    "/{project_id}/workspaces/{workspace_id}/skills/{name}/upgrade",
+    response_model=ApiResponse[dict[str, Any]],
+)
+async def upgrade_skill(
+    project_id: UUID,
+    workspace_id: UUID,
+    name: str,
+    request: Request,
+    principal: Principal = Depends(require_active_csrf),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[dict[str, Any]]:
+    """Accept the offered Skill version for later turns in this Workspace."""
+    await _writable(db, principal, project_id)
+    workspace = await _workspace(db, project_id, workspace_id)
+    await db.commit()
+    return ok(
+        await skill_context.upgrade_skill(request.app.state, workspace, name, principal.user.id)
+    )
+
+
 @router.post(
     "/{project_id}/workspaces/{workspace_id}/sessions",
     status_code=201,
@@ -460,7 +505,9 @@ async def send_turn(
     """Start a turn in the background; its events come on the Workspace's stream."""
     await _writable(db, principal, project_id)
     workspace = await _workspace(db, project_id, workspace_id)
-    session = await _session(db, workspace, session_id)
+    session = await _session(db, workspace, session_id, principal.user.id)
+    if session.design_id is not None:
+        raise APIError(409, "USE_DESIGN_ASK", "Start this session's turn from its design.")
     await ensure_turn_allowed(request.app.state, db, project_id)
     runtime = await make_runtime(request.app.state, workspace, session, principal.user.id)
     session = await set_running(request.app.state, workspace_id, session.id, waiting=False)
@@ -528,7 +575,7 @@ async def decide_approvals(
     """Approve or reject the waiting calls; the turn goes on in the background."""
     await _writable(db, principal, project_id)
     workspace = await _workspace(db, project_id, workspace_id)
-    session = await _session(db, workspace, session_id)
+    session = await _session(db, workspace, session_id, principal.user.id)
     if session.status != "waiting_approval" or session.run_state is None:
         raise APIError(409, "NOTHING_WAITING", "No call of this session waits for a decision")
     if session.mode == Mode.GUIDED:
@@ -583,7 +630,7 @@ async def change_mode(
     the next turns from their start. The change goes into the Study Record."""
     await _writable(db, principal, project_id)
     workspace = await _workspace(db, project_id, workspace_id)
-    await _session(db, workspace, session_id)
+    await _session(db, workspace, session_id, principal.user.id)
     await db.commit()
     async with study_writes(request.app.state, workspace.id) as writes:
         row = await writes.scalar(
@@ -629,7 +676,7 @@ async def send_message(
     call (``user.message.delivered``). With no turn running, send a turn instead."""
     await _writable(db, principal, project_id)
     workspace = await _workspace(db, project_id, workspace_id)
-    session = await _session(db, workspace, session_id)
+    session = await _session(db, workspace, session_id, principal.user.id)
     await db.commit()
     if not turns_of(request.app.state).send(session.id, body.text):
         raise APIError(409, "NOT_RUNNING", "No turn of this session is running: send a turn")
@@ -666,7 +713,7 @@ async def cancel_turn(
     answer comes once the turn has ended, with nothing left running."""
     await _writable(db, principal, project_id)
     workspace = await _workspace(db, project_id, workspace_id)
-    session = await _session(db, workspace, session_id)
+    session = await _session(db, workspace, session_id, principal.user.id)
     await db.commit()
     if not await turns_of(request.app.state).cancel(session.id):
         raise APIError(409, "NOT_RUNNING", "No turn of this session is running")

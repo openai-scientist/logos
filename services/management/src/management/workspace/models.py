@@ -79,6 +79,9 @@ class AgentSession(Base):
     never sent to a client."""
 
     __tablename__ = "agent_sessions"
+    __table_args__ = (
+        Index("ix_agent_sessions_design_owner", "workspace_id", "created_by", "design_id"),
+    )
 
     id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
     workspace_id: Mapped[UUID] = mapped_column(
@@ -90,6 +93,10 @@ class AgentSession(Base):
     status: Mapped[str] = mapped_column(String(30), nullable=False, default="idle")
     turn_id: Mapped[str | None] = mapped_column(String(64))
     run_state: Mapped[str | None] = mapped_column(Text)
+    # ED conversations keep their design and the turn's saved plan revision across approvals.
+    design_id: Mapped[str | None] = mapped_column(String(64))
+    design_step: Mapped[str | None] = mapped_column(String(10))
+    design_base_seq: Mapped[int | None] = mapped_column(BigInteger)
     created_by: Mapped[UUID | None] = mapped_column(
         Uuid(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL")
     )

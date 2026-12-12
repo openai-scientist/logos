@@ -2,6 +2,7 @@
 name: dry-run-fixes
 when: When a dry run failed or did not match the plan, or when the researcher asks you to write or change the run function.
 stages: design
+phases: S8,B5
 ---
 
 # The run function and the dry run

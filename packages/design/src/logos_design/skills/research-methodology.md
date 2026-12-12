@@ -2,6 +2,7 @@
 name: research-methodology
 when: When the researcher asks why a design holds what it holds, what to enter at a step, or how to decide the smallest difference that matters, a level, or the role of a variable.
 stages: design
+phases: S1,S2,S3,S4,S5,S6,S7,S9,B1,B2,B3,B4,B6
 ---
 
 # Guiding a researcher through a design
