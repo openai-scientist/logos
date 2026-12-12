@@ -34,7 +34,13 @@ from logos_question import ethics, framing, review
 from logos_question.cards import current as current_cards
 from logos_question.cards import gap_problems
 from logos_question.data_view import DataView
-from logos_question.feasibility import confirm_on, feasibility, feasible, issues_for
+from logos_question.feasibility import (
+    TIME_ORDERED,
+    confirm_on,
+    feasibility,
+    feasible,
+    issues_for,
+)
 from logos_question.objects import DataHandoffRef, Decision, Gap, Handed, Question
 from logos_question.phases import (
     PLAN,
@@ -277,6 +283,40 @@ def _critique(record: StudyRecord) -> dict[str, Any] | None:
     }  # fmt: skip
 
 
+def _unsound(
+    record: StudyRecord, chosen: Question, mine: list[Any], data: DataView | None
+) -> list[str]:
+    """What the design stage must never receive, whoever decided to hand on: a claim resting on a
+    card whose quote code did not find, or a column known only after the outcome used to predict
+    or cause it. Everything else the review or the readiness finds is handed on as a limitation."""
+    cards = {c.id: c for c in current_cards(record)}
+    used: list[str] = []
+    for h in mine:
+        used += [*h.grounds, *(h.chain.theory_grounds if h.chain else [])]
+    unchecked = sorted({r for r in used if r in cards and not (
+        cards[r].included and cards[r].quote_checked)})  # fmt: skip
+    problems = [f"{r}: cited, but its quote was not found in its source" for r in unchecked]
+    if data is not None:
+        for role in TIME_ORDERED.get(chosen.family, ()):
+            columns = {*chosen.targets.get(role, [])}
+            columns |= {c for h in mine for c in h.columns.get(role, [])}
+            problems += [
+                f"{c}: known only after the outcome, it cannot be a {role} column"
+                for c in sorted(columns)
+                if data.known_before.get(c) is False
+            ]
+    return problems
+
+
+def _left_open(record: StudyRecord) -> list[str]:
+    """The blocking objections of the review still open at the handoff, each a limitation in the
+    reviewer's words: the review finds limits, the researcher decides to hand on with them."""
+    return [
+        f"Open after the independent review (#{item['index']}): {item['text']}"
+        for item in open_blockers(record, include_stale=True)
+    ]
+
+
 def _condition(name: str, holds: bool, yes: str, no: str) -> dict[str, Any]:
     return {"name": name, "holds": holds, "why": yes if holds else no}
 
@@ -379,7 +419,11 @@ def handoff(
     mine = [h for h in hypotheses if chosen and h.question == chosen.id]
     if chosen is not None:
         weak = [f"{h.id}: {p}" for h in mine for p in chain_problems(h)]
-        if problems := set_problems(chosen, hypotheses) + weak:
+        if (
+            problems := set_problems(chosen, hypotheses)
+            + weak
+            + _unsound(record, chosen, mine, data)
+        ):
             raise HandoffRefused("; ".join(problems))
     considered = [
         Considered(id=q.id, kind="question", text=q.text, kept=q is chosen, family=q.family)
@@ -435,6 +479,15 @@ def handoff(
                 PLAN.carried(record)
                 + (issues_for(chosen, mine, data) if chosen else [])
                 + _unscreened(record)
+                + _left_open(record)
+                + (
+                    [
+                        "the study changed after the independent review: the changes were not "
+                        "reviewed or rechecked against evidence"
+                    ]
+                    if critique is not None and critique["state"] == "stale"
+                    else []
+                )
             )
         ),
         data_constraints=list(data.constraints) if data is not None else [],

@@ -674,8 +674,15 @@ def build_runtime(
             "runs) before the handoff. Recheck each finding against the source, the data or a "
             "fresh check, and record what you found (record_finding_recheck): fixed, with the "
             "check that shows it; confirmed; or dismissed, with the contrary evidence. The "
-            "reviewer may be wrong, and so may you. Only open blockers stop the handoff; the "
-            "other findings are carried as limitations. A repair does not call for another round."
+            "reviewer may be wrong, and so may you. "
+            + (
+                "No finding stops the handoff: repair what you can here, and what stays open "
+                "goes to the handoff as a limitation; the researcher decides to hand on."
+                if workspace.kind == "question"
+                else "Only open blockers stop the handoff; the other findings are carried as "
+                "limitations."
+            )
+            + " A repair does not call for another round."
         )
     if (rule := language_rule(language)) is not None:
         instructions = f"{instructions}\n\n{rule}"

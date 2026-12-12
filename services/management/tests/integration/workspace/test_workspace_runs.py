@@ -574,11 +574,6 @@ async def test_complete_question_run_freezes_a_stopped_handoff(harness: Harness,
         repeated = await _post(client, critique_url, {}, s.headers)
         assert repeated.status_code == 409 and repeated.json()["error"]["code"] == "REVIEW_LIMIT"
         assert "record_finding_recheck" in repeated.json()["message"]  # the way on, not a dead end
-        pending = await _post(client, finish, {"status": "completed", "handoff": True}, s.headers)
-        assert (
-            pending.status_code == 409
-            and pending.json()["error"]["code"] == "REVIEW_RECHECK_REQUIRED"
-        )
         review_id = reviews[-1].payload["data"]["id"]
         # a decision of the manifest is evidence the agent read, like an item of the record
         async with harness.factory() as db:
@@ -623,6 +618,63 @@ async def test_complete_question_run_freezes_a_stopped_handoff(harness: Harness,
         assert finding["answer"]["outcome"] == "disagree"
         assert finding["answer"]["evidence"] == [stop_id, decision]
         assert "not found: ['nowhere']" in sent(assistant, "unread")
+
+
+async def test_a_question_run_hands_on_with_an_objection_left_open_as_a_limitation(
+    harness: Harness,
+):
+    """The review finds limits, it holds nothing back: a blocking objection nobody could fix in
+    the Workspace goes to the handoff in the reviewer's words, and the researcher hands on."""
+    async with harness.client() as client:
+        s = await study(harness, client)
+        ws = await workspace(client, s, kind="question", name="Research")
+        run = await _start(client, s, ws)
+        answer = await _post(
+            client,
+            f"{s.base}/{ws['id']}/question/stop",
+            {"why": "No suitable evidence", "needs": ["New studies"]},
+            s.headers,
+        )
+        stop_id = answer.json()["data"]["id"]
+        model = ScriptedModel(
+            [
+                [function_call("critic_read_brief", {}, call_id="brief")],
+                [assistant_message("Locked the blind analysis.")],
+                [function_call("question_critic_read", {}, call_id="read")],
+                [
+                    function_call(
+                        "question_critic_object",
+                        {
+                            "subject": stop_id,
+                            "text": "The purpose asks more than this data can answer.",
+                            "evidence": [stop_id],
+                            "severity": "high",
+                            "blocking": True,
+                            "clear_when": "The purpose is narrowed to what the data can answer.",
+                        },
+                        call_id="finding",
+                    )
+                ],
+                [assistant_message("Recorded an objection.")],
+            ]
+        )
+        model.model = "independent-question-critic"
+        harness.app.state.workspace_models = lambda role: model if role == Role.CRITIC else s.model
+        reviewed = await _post(client, f"{s.base}/{ws['id']}/question/critique", {}, s.headers)
+        assert reviewed.json()["data"]["state"] == "done"
+        finish = f"{_runs_base(s, ws)}/{run['id']}/finish"
+        ended = await _post(client, finish, {"status": "completed", "handoff": True}, s.headers)
+        assert ended.status_code == 200, ended.text
+        (published,) = [
+            row for row in await records(harness, ws["id"]) if row.object_kind == "question.handed"
+        ]
+        document = published.payload["data"]["document"]
+        (finding,) = document["critique"]["objections"]
+        assert finding["answer"] is None and finding["blocking"] is True
+        assert (
+            "Open after the independent review (#0): The purpose asks more than this data can "
+            "answer." in document["limitations"]
+        )
 
 
 @pytest.mark.parametrize("outcome", ["stopped", "handed", "superseded", "evidence_changed"])

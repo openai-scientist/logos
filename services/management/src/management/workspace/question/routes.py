@@ -729,13 +729,14 @@ async def prepare_completion(
         # not independent (no critic model, or the assistant's own) is carried as a limitation
         if found is None or found.state not in final_review.REVIEWED or not found.basis_sha256:
             raise APIError(409, "REVIEW_REQUIRED", "Complete an independent final review")
-        final_review.require_clear(phases.open_blockers(record, include_stale=True))
+        # the review finds limits and additions, it holds nothing back: an objection still open
+        # goes to the handoff as a limitation, and a study changed since the review says so; only
+        # a repair rechecked against evidence makes it "repaired", never words alone
         stale = phases.critique_state(record) == "stale"
         verified_repairs = any(
             item.outcome == "fixed" and item.evidence
             for item in phases.resolutions(record, found).values()
         )
-        final_review.require_repairs(stale, restatement, verified_repairs)
         data = data_view.read(record, readiness, record.facts)
         try:
             handoff.publish(
@@ -743,7 +744,7 @@ async def prepare_completion(
                 data=data,
                 by=_by(principal),
                 data_handoff=record.data_handoff,
-                repair_note=(restatement or "").strip() if stale else None,
+                repair_note=(restatement or "").strip() if stale and verified_repairs else None,
                 run_id=run.id,
             )
             await store.flush(writes, held, record, _actor(principal))

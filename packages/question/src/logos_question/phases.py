@@ -623,7 +623,9 @@ MINIMUM: dict[str, tuple[str, ...]] = {
     "literature": ("protocol", "screened", "quotes"),
     "synthesis": ("gaps", "grounded", "gap_chosen"),
     "hypothesis": ("standing", "measured", "look", "within_ceiling", "falsifiable"),
-    "critique": ("critique", "resolved", "feasible", "chosen", "package", "ethics"),
+    # the review finds limits and additions: an objection left open is carried as a limitation
+    # of the handoff, so ``resolved`` is shown but never holds the study back
+    "critique": ("critique", "feasible", "chosen", "package", "ethics"),
 }
 #: The agent tools that write each phase's outputs (``Phase.tools``): refused while the study is
 #: in another phase. Reading and searching stay open in every phase: the data, the context, a
@@ -1418,8 +1420,9 @@ def _critique_row(
     if resolved.state == "fail":
         work.append(
             _work(
-                "recheck each open blocker against the source or a fresh check and record what "
-                "you found: fixed, confirmed, or dismissed with the contrary evidence",
+                "recheck each open objection against the source or a fresh check and record "
+                "what you found: fixed, confirmed, or dismissed with the contrary evidence; one "
+                "you cannot fix here stays open and goes to the handoff as a limitation",
                 "record_finding_recheck",
                 _scope_of(resolved),
             )
