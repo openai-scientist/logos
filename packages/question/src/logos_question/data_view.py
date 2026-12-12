@@ -24,6 +24,14 @@ DOMAIN = "domain"
 ATTRIBUTE = "attribute"
 #: The stop where a person says the order of the rows was verified (a date, a documented sort).
 ROW_ORDER = "row_order"
+#: The versions of the data facts this stage reads: a package frozen at version 1 is still read,
+#: its candidates by the key of their kind, its seal with no word on whether it came late.
+READS = (1, FACTS_VERSION)
+
+
+def _source(candidate: Mapping[str, Any]) -> str:
+    """The pattern or look a candidate question came from, in any version of the facts."""
+    return candidate.get("source") or candidate.get("pattern") or candidate["look"]
 
 
 @dataclass(frozen=True)
@@ -88,9 +96,14 @@ class DataView:
     known_before: dict[str, bool] = field(default_factory=dict)
     #: The distinct values the data stage counted per column (none for the outcome before the seal).
     distinct: dict[str, int] = field(default_factory=dict)
-    #: The rows of the data, and those set aside unseen for confirmation; None with no seal.
+    #: The rows of the data, and those set aside for confirmation; None with no seal.
     rows: int | None = None
     confirmation_rows: int | None = None
+    #: Whether the outcome was looked at before the seal, and the most rows a look read then:
+    #: a late seal's part is set aside but no longer unseen. None when the package does not say
+    #: (version 1).
+    late_seal: bool | None = None
+    rows_seen: int | None = None
     #: The columns the researcher marked as attributes nobody can change (sex, ethnicity, age).
     attributes: frozenset[str] = frozenset()
     #: What the data stage's checks found, and the checks it skipped (by check name).
@@ -119,9 +132,9 @@ def read(
     ``domain``, known) stands as a domain a person confirmed: the data stage is not asked again."""
     if facts is None:
         facts = facts_of(record)
-    if facts.get("facts_version") != FACTS_VERSION:
+    if facts.get("facts_version") not in READS:
         raise ValueError(
-            f"the data facts are of version {facts.get('facts_version')!r}, not {FACTS_VERSION}"
+            f"the data facts are of version {facts.get('facts_version')!r}, not one of {READS}"
         )
     context = facts.get("context") or {}
     decisions = list(record.items(Decision))
@@ -144,7 +157,7 @@ def read(
         domain_by_person=by_person,
         looks=tuple(Look.model_validate(x) for x in facts.get("looks", [])),
         candidates=tuple(
-            CandidateQuestion(c["text"], c["source"], tuple(c["columns"]), c["looks"])
+            CandidateQuestion(c["text"], _source(c), tuple(c["columns"]), c["looks"])
             for c in facts.get("candidates", [])
         ),
         readiness=facts.get("readiness", readiness),
@@ -153,6 +166,8 @@ def read(
         distinct=dict(facts.get("distinct", {})),
         rows=None if seal is None else seal["rows"],
         confirmation_rows=None if seal is None else seal["confirmation_rows"],
+        late_seal=None if seal is None else seal.get("late"),
+        rows_seen=None if seal is None else seal.get("rows_seen"),
         attributes=frozenset(
             d.subject
             for d in decisions

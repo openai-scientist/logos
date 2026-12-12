@@ -39,10 +39,10 @@ from uuid import UUID, uuid4
 import pandas as pd
 from fastapi.concurrency import run_in_threadpool
 from logos_data.objects import DatasetVersion as CoreVersion
-from logos_data.objects import Finding, Limitation, Look, PurposeView, Seal, Step, Stored
+from logos_data.objects import Finding, Limitation, Look, PurposeView, Step, Stored
 from logos_data.params import SUITE_VERSION
 from logos_data.product import ProductDraft, sha256
-from logos_data.reads import lineage
+from logos_data.reads import Sealing, lineage, sealing
 from logos_dataset.cleaning import current, declared_outcomes
 from logos_dataset.coverage import (
     columns_in_use,
@@ -65,7 +65,7 @@ from logos_dataset.rebuild import (
     table_bytes,
     table_from_bytes,
 )
-from logos_dataset.seal import UNSEALED, published_part
+from logos_dataset.seal import published_part
 from logos_dataset.steps import CODE, CodeRunner, StepRefused, code_runner, fresh
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -252,38 +252,6 @@ async def outcomes(
 ) -> list[str]:
     """``outcomes_of`` the Workspace's core record as the Study Record holds it now."""
     return outcomes_of(await core_items(db, workspace_id), opened_from, outcome)
-
-
-@dataclass
-class Sealing:
-    """What the Workspace's record says about its seal and its looks at the outcome."""
-
-    seal: Seal | None
-    looks: list[Look]
-    looks_before_seal: list[Look]
-
-    @property
-    def held_out(self) -> bool:
-        return self.seal is not None and self.seal.method != "none"
-
-    @property
-    def late(self) -> bool:
-        return self.held_out and bool(self.looks_before_seal)
-
-    @property
-    def claim_level(self) -> str:
-        return "confirmatory" if self.held_out and not self.late else "exploratory"
-
-
-def sealing(items: list[Stored]) -> Sealing:
-    seals = [i for i in items if isinstance(i, Seal)]
-    looks = [i for i in items if isinstance(i, Look)]
-    seal = seals[0] if seals else None
-    before: list[Look] = []
-    if seal is not None:
-        position = items.index(seal)
-        before = [i for i in items[:position] if isinstance(i, Look) and i.seal == UNSEALED]
-    return Sealing(seal, looks, before)
 
 
 def seal_suggestion(purpose: str) -> dict[str, Any] | None:
@@ -976,6 +944,7 @@ async def publish(
                 }
             if facts["seal"] is not None:
                 facts["seal"] = {
+                    **facts["seal"],
                     "rows": version.row_count,
                     "confirmation_rows": sealed["confirmation_rows"] if sealed else 0,
                 }

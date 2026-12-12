@@ -17,14 +17,14 @@ from logos_data.objects import (
     Look,
     Pattern,
     RaisedQuestion,
-    Seal,
     TimingAnswer,
 )
-from logos_data.reads import AGENT, confirmed_roles, context_of, roles_of
+from logos_data.reads import AGENT, confirmed_roles, context_of, roles_of, sealing
 from logos_data.record import StudyRecord
 
 #: The version of this section of the package: a reader refuses a version it does not know.
-FACTS_VERSION = 1
+#: 2: one shape for the candidates (``source``), and the seal says whether it came late.
+FACTS_VERSION = 2
 
 
 def facts(record: StudyRecord) -> dict[str, Any]:
@@ -36,8 +36,9 @@ def facts(record: StudyRecord) -> dict[str, Any]:
     version = versions[-1].id if versions else None
     columns = [c for c in record.items(Column) if version is not None and version in c.based_on]
     context = context_of(record)
-    seals = list(record.items(Seal))
-    seal = seals[-1] if seals else None
+    # the seal the package hands on, and whether the outcome was looked at before it
+    sealed = sealing(list(record.items()), latest=True)
+    seal = sealed.seal
     found = list(record.items(Finding))
     replaced = {b for f in found for b in f.based_on}
     current = [f for f in found if f.id not in replaced and f.source != "rejected"]  # type: ignore[attr-defined]
@@ -76,6 +77,9 @@ def facts(record: StudyRecord) -> dict[str, Any]:
             "confirmation_rows": seal.confirmation_rows  # type: ignore[attr-defined]
             if seal.label == "confirmatory"  # type: ignore[attr-defined]
             else 0,
+            # looks at the outcome before the seal: the part held out is no longer unseen
+            "late": sealed.late,
+            "rows_seen": sealed.rows_seen,
         },
         "findings": [
             {

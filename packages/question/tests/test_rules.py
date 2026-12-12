@@ -1,3 +1,5 @@
+import pytest
+
 from logos_data.objects import (
     Column,
     DataContext,
@@ -71,6 +73,52 @@ def test_the_questions_a_pattern_and_a_chart_raised_are_both_read_with_where_the
         ("Do late years work more?", pattern.id, 2),
         ("Does the GPA fall with work?", "look-1", 1),
     ]
+    # a package frozen at version 1 keyed each candidate by its kind: it reads the same
+    facts = data_view.facts_of(record)
+    old = {**facts, "facts_version": 1, "candidates": [
+        {"text": c["text"], ("pattern" if c["source"] == pattern.id else "look"): c["source"],
+         "columns": c["columns"], "looks": c["looks"]}
+        for c in facts["candidates"]
+    ]}  # fmt: skip
+    assert data_view.read(record, facts=old).candidates == data_view.read(record).candidates
+    # and one frozen at version 1 after the shape became one: ``source`` already
+    assert data_view.read(record, facts={**facts, "facts_version": 1}).candidates == (
+        data_view.read(record).candidates
+    )  # fmt: skip
+    with pytest.raises(ValueError, match="version 9"):
+        data_view.read(record, facts={**facts, "facts_version": 9})
+
+
+def _seal(**extra):
+    from logos_data.objects import Seal
+
+    base = dict(
+        method="random", fraction=0.2, raw_sha256="r", tier1_sha256="t", seed=1, rows=1200,
+        exploration_rows=960, confirmation_rows=240, exploration_digest="e",
+        confirmation_digest="c", label="confirmatory",
+    )  # fmt: skip
+    return Seal(**{**base, **extra})
+
+
+def test_the_data_facts_say_when_the_seal_came_after_a_look_at_the_outcome():
+    # _record looks at the outcome on 900 rows with seal "s"; a look with no seal is "unsealed"
+    on_time = _record()
+    on_time.append(_seal())
+    assert data_view.facts_of(on_time)["seal"] | {"late": False, "rows_seen": 0} == (
+        data_view.facts_of(on_time)["seal"]
+    )  # fmt: skip
+    late = _record()
+    late.append(Look(check="association", columns=["gpa"], seal="unsealed", rows_read=1200,
+                     rows_digest="d", comparisons=1, sequence=9))  # fmt: skip
+    late.append(_seal())
+    sealed = data_view.facts_of(late)["seal"]
+    assert (sealed["late"], sealed["rows_seen"], sealed["confirmation_rows"]) == (True, 1200, 240)
+    view = data_view.read(late)
+    assert (view.late_seal, view.rows_seen) == (True, 1200)
+    # a second seal, of other content, after the look was tagged with the first: the facts
+    # read the flag and the rows from the same seal, the one they hand on
+    late.append(_seal(raw_sha256="other"))
+    assert data_view.facts_of(late)["seal"]["late"] is True
 
 
 def _question(family="effect", targets=None, ceiling="adjusted_association", **extra):
