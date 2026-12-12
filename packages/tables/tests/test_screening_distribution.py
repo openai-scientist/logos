@@ -36,15 +36,40 @@ def test_the_share_of_zeros_expected_from_the_values_above_zero_matches_r(column
     assert got == pytest.approx(REFERENCE[f"{column}_expected"], abs=2e-3)
 
 
-def test_the_ceiling_share_matches_r_and_a_threshold_above_it_reports_nothing():
+def test_the_ceiling_share_matches_r_and_a_cap_that_is_the_mode_stays_above_any_threshold():
     found = answer()["findings"]
     [ceiling] = [
         f for f in found if f["check_id"] == "floor_ceiling" and f["columns"] == ["capped"]
     ]
     assert ceiling["statistic"]["name"] == "ceiling_share"
     assert ceiling["statistic"]["value"] == pytest.approx(REFERENCE["ceiling_share"], abs=1e-6)
+    # the cap at 80 holds more rows than any other value: the data shows the pile itself
     above = call(floor_ceiling_share=REFERENCE["ceiling_share"] + 0.01)
-    assert "capped" not in hits("floor_ceiling", args=above)
+    assert "capped" in hits("floor_ceiling", args=above)
+
+
+def _continuous(n: int, seed: int) -> np.ndarray:
+    return np.round(np.random.default_rng(seed).normal(50, 10, n), 3)
+
+
+def test_a_few_percent_of_rows_capped_at_the_top_is_a_ceiling_below_the_share():
+    values = _continuous(2000, 1)
+    values[:100] = 90.0  # 5% at one value above every other: a top-coded column
+    values = np.minimum(values, 90.0)
+    found = hits("floor_ceiling", pd.DataFrame({"price": values}), call(numeric=["price"]))
+    assert found["price"]["statistic"]["name"] == "ceiling_share"
+    assert found["price"]["counts"]["n_at_end"] >= 100
+
+
+def test_a_continuous_column_with_no_pile_at_an_end_has_no_floor_or_ceiling():
+    frame = pd.DataFrame({"weight": _continuous(2000, 2)})
+    assert "weight" not in hits("floor_ceiling", frame, call(numeric=["weight"]))
+
+
+def test_an_end_that_ties_another_value_for_the_most_rows_is_not_a_pile_of_its_own():
+    values = np.repeat(np.arange(1.0, 11.0), 20)  # ten levels, 20 rows each: no end stands out
+    frame = pd.DataFrame({"score": values})
+    assert "score" not in hits("floor_ceiling", frame, call(numeric=["score"]))
 
 
 def test_an_outcome_reports_its_few_zeros_and_the_same_values_elsewhere_report_none():

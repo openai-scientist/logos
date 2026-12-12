@@ -1,6 +1,6 @@
 """Features, patterns and the cleaning multiverse on a table shaped like Bank: a feature makes a
 new column and is labelled by how it learns, one learnt from the outcome waits for the seal and
-looks once on the exploration rows, a pattern needs its run, "đã hiệu chỉnh" needs a run that
+looks once on the exploration rows, a pattern needs its run, "corrected" needs a run that
 reports its correction, and every result carries the runs and looks the record holds."""
 
 import pytest
@@ -82,7 +82,7 @@ def test_a_ratio_of_two_columns_passes_the_locality_test_with_every_field(tmp_pa
     assert feature.runs == record.count(Run) == 1
     assert feature.looks == record.count(Look)
     view = shown(feature)
-    assert view["claim_label"] == "khám phá, chưa hiệu chỉnh"
+    assert view["claim_label"] == "exploratory, not corrected"
     assert view["attempts"] == {"runs": 1, "looks": record.count(Look)}
 
     approved, constraint = explore.approve_feature(feature.id, "binh")
@@ -95,7 +95,7 @@ def test_a_frequency_feature_learns_from_the_data_and_hands_on_learn_in_fold(tmp
     feature = explore.propose_feature(
         "frequency", "job_share", ["job"], reason="rare jobs", by="agent:assistant"
     )
-    assert feature.learning == "data" and feature.label == "học từ dữ liệu"
+    assert feature.learning == "data" and feature.label == "learns from the data"
     assert feature.locality["local"] is False and feature.learned_from == "all"
     approved, constraint = explore.approve_feature(feature.id, "binh", "ok")
     assert constraint is not None and constraint.kind == "learn_in_fold"
@@ -280,7 +280,7 @@ def test_a_candidate_question_from_a_pattern_is_in_the_handoff_with_its_source(t
     assert schema_errors(document) == []
     (question,) = document["candidate_questions"]
     assert question["source"] == pattern.id and question["run"] == run.id
-    assert question["label"] == AFTER_LOOKING and question["claim"] == "khám phá, chưa hiệu chỉnh"
+    assert question["label"] == AFTER_LOOKING and question["claim"] == "exploratory, not corrected"
     assert (question["runs"], question["looks"]) == (pattern.runs, pattern.looks)
 
 

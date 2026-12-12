@@ -1,0 +1,138 @@
+"""The independent review as code checks it: the blind sample, the agreement of the screening,
+the studies the reviewer expected and the review lacks, and the adjudication of each finding."""
+
+from logos_data.record import MemoryRecord
+from logos_question import independent, phases, review
+from logos_question.data_view import DataView
+from logos_question.objects import (
+    BlindReview,
+    BlindScreen,
+    ExpectedStudy,
+    FoundPaper,
+    Objection,
+    Question,
+    SourceCard,
+)
+
+AGENT, PERSON = "agent:question", "person:dat"
+
+
+def _paper(i, **extra):
+    return FoundPaper(id=i, title=f"Study {i}", abstract="Working students", **extra)
+
+
+def _card(paper, included, criterion="students"):
+    return SourceCard(
+        title=paper.title, doi=paper.doi or None, quote="q", quote_checked=True,
+        included=included, reason="screened", criterion=criterion, proposed_by=AGENT,
+        paper=paper.id,
+    )  # fmt: skip
+
+
+def _review():
+    """A review that found six papers, kept two, set two aside and left two unscreened."""
+    record = MemoryRecord()
+    review.write_protocol(record, include=["students"], exclude=["no grades"], by=PERSON)
+    papers = [_paper(f"p{n}", doi=f"10.1/{n}") for n in range(1, 7)]
+    review.log_search(record, queries=["work and grades"], found=6, records=papers, errors=[],
+                      by=AGENT)  # fmt: skip
+    for paper, kept in zip(papers[:4], (True, True, False, False), strict=True):
+        review.screen(record, _card(paper, kept, "students" if kept else "no grades"))
+    question = record.append(Question(
+        text="Do working hours go with grades?", source="agent", kind="associate",
+        family="associate", targets={"exposure": ["hours"], "outcome": ["gpa"]},
+        ceiling="association", proposed_by=AGENT,
+    ))  # fmt: skip
+    return record, papers, question
+
+
+def _blind(record, **fields):
+    return BlindReview(model="critic", basis_sha256=phases.review_basis(record), **fields)
+
+
+def test_the_blind_sample_holds_both_decisions_in_an_order_that_says_neither():
+    record, _, _ = _review()
+    picked = independent.sample(record, "seed")
+    assert {p.id for p in picked} == {"p1", "p2", "p3", "p4"}  # never an unscreened paper
+    assert independent.sample(record, "seed") == picked  # the same record, the same sample
+
+
+def test_kappa_is_agreement_beyond_chance_and_undefined_when_chance_is_complete():
+    assert independent.cohen_kappa([(True, True), (False, False)]) == 1.0
+    assert independent.cohen_kappa([(True, True)]) is None
+    assert independent.cohen_kappa([(True, True), (True, True)]) is None
+    assert round(independent.cohen_kappa([(True, True), (True, False), (False, False),
+                                          (False, True)]), 3) == 0.0  # fmt: skip
+
+
+def test_the_screening_agreement_and_each_disagreement_are_counted_by_code():
+    record, papers, question = _review()
+    blind = _blind(record, screened=[
+        BlindScreen(paper="p1", included=True, criterion="students", reason="students"),
+        BlindScreen(paper="p2", included=False, criterion="no grades", reason="no outcome"),
+        BlindScreen(paper="p3", included=False, criterion="no grades", reason="no grades"),
+        BlindScreen(paper="p4", included=False, criterion="no grades", reason="no grades"),
+    ])  # fmt: skip
+    agreed = independent.agreement(record, blind)
+    assert (agreed.n, agreed.agreed, agreed.disagreed) == (4, 3, ["p2"])
+    assert agreed.kappa == 0.5
+    found = independent.counted(record, blind, [question.id])
+    assert [(f.check, f.by, f.blocking, f.severity) for f in found] == [
+        ("screening", "code", False, "low")
+    ]
+    assert "p2" in found[0].evidence and found[0].subject.startswith("sourcecard-")
+
+
+def test_a_study_the_reviewer_expected_and_the_review_lacks_is_a_finding_saying_where_it_was():
+    record, papers, question = _review()
+    elsewhere = FoundPaper(id="p-x", title="A landmark", doi="10.9/landmark")
+    blind = _blind(record, expected=[
+        ExpectedStudy(paper=papers[0], why="it is kept: no finding"),
+        ExpectedStudy(paper=papers[4], why="closest population"),
+        ExpectedStudy(paper=elsewhere, why="the landmark study"),
+    ])  # fmt: skip
+    found = independent.counted(record, blind, [question.id])
+    assert [f.check for f in found] == ["missed_study", "missed_study"]
+    assert "never screened" in found[0].text and "no search of the review" in found[1].text
+    assert found[1].subject == review.protocol(record).id
+    assert not any(f.blocking for f in found)  # a fact: the reviewer says when it matters
+
+
+def test_code_rejects_a_finding_that_cites_nothing_on_the_record_and_reads_the_ceiling():
+    record, papers, question = _review()
+    blind = _blind(record, expected=[ExpectedStudy(paper=_paper("p-x"), why="landmark")])
+    data = DataView(version="v1", columns=frozenset({"hours", "gpa"}), roles={}, confirmed={},
+                    domain=None, certainty=None, domain_by_person=False)  # fmt: skip
+    kept = [c.id for c in record.items(SourceCard) if c.included][0]
+    judged = independent.adjudicate(record, [
+        Objection(subject=question.id, check="chain", text="no reason", evidence=[]),
+        Objection(subject=question.id, check="measure", text="?", evidence=["column:nope"]),
+        Objection(subject=question.id, check="support", text="the quote", evidence=[question.id]),
+        Objection(subject=question.id, check="claim", text="causal words", evidence=[question.id],
+                  blocking=True, clear_when="reword as an association"),
+        Objection(subject=question.id, check="confounder", text="the landmark finds a rival",
+                  evidence=["p-x", "column:hours"], blocking=True),
+        Objection(subject=question.id, check="support", text="does not say", evidence=[kept]),
+    ], blind=blind, data=data)  # fmt: skip
+    assert [j.status for j in judged] == ["rejected", "rejected", "rejected", "open", "open",
+                                          "open"]  # fmt: skip
+    assert "cites no evidence" in judged[0].rejected_why
+    assert "column:nope" in judged[1].rejected_why
+    assert "card" in judged[2].rejected_why
+    assert judged[3].blocking and judged[3].code.startswith("the ceiling rules")
+    assert not judged[4].blocking  # a blocker says what clears it
+
+
+def test_only_open_findings_block_the_handoff():
+    record, _, question = _review()
+    from logos_question.objects import Critique
+
+    record.append(Critique(
+        state="done", model="critic", on=phases.subjects(record),
+        basis_sha256=phases.review_basis(record), objections=[
+            Objection(subject=question.id, text="rejected", status="rejected",
+                      rejected_why="cites nothing", clear_when="x"),
+            Objection(subject=question.id, text="open", clear_when="reword it"),
+        ],
+    ))  # fmt: skip
+    assert [b["text"] for b in phases.open_blockers(record)] == ["open"]

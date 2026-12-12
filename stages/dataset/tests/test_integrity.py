@@ -394,18 +394,21 @@ def test_a_rare_outcome_keeps_its_share_in_the_confirmation_part(tmp_path):
         {"age": rng.integers(18, 90, n), "y": np.where(np.arange(n) % 9 == 0, "yes", "no")}
     )
     assert abs((frame["y"] == "yes").mean() - 0.11) < 0.005
-    for text in ("random:0.2", "tail_by_order:0.2"):
-        (tmp_path / text[:4]).mkdir()
-        _, cleaning = _checked(tmp_path / text[:4], frame, seal=text)
-        seal = cleaning.seal
-        assert seal.strata == "y"
-        confirm = seal_mask(cleaning.frame, seal)
-        sides = [cleaning.frame["y"][confirm], cleaning.frame["y"][~confirm]]
-        positives = [int((part == "yes").sum()) for part in sides]
-        expected = int(round((frame["y"] == "yes").sum() * 0.2))
-        assert positives[0] == expected  # the class share, within rounding
-        assert abs(len(sides[0]) - round(n * 0.2)) <= 1
-        assert not [x for x in cleaning.limitations() if x.kind == NOT_STRATIFIED]
+    _, cleaning = _checked(tmp_path, frame, seal="random:0.2")
+    seal = cleaning.seal
+    assert seal.strata == "y"
+    confirm = seal_mask(cleaning.frame, seal)
+    sides = [cleaning.frame["y"][confirm], cleaning.frame["y"][~confirm]]
+    positives = [int((part == "yes").sum()) for part in sides]
+    expected = int(round((frame["y"] == "yes").sum() * 0.2))
+    assert positives[0] == expected  # the class share, within rounding
+    assert abs(len(sides[0]) - round(n * 0.2)) <= 1
+    assert not [x for x in cleaning.limitations() if x.kind == NOT_STRATIFIED]
+    # a cut by order is one cut for every row: the seal says it is not stratified
+    (tmp_path / "order").mkdir()
+    _, cleaning = _checked(tmp_path / "order", frame, seal="tail_by_order:0.2")
+    assert cleaning.seal.strata is None
+    assert not [x for x in cleaning.limitations() if x.kind == NOT_STRATIFIED]
 
 
 def test_a_class_too_small_to_split_leaves_the_seal_unstratified_with_a_limitation(tmp_path):
@@ -420,7 +423,7 @@ def test_a_class_too_small_to_split_leaves_the_seal_unstratified_with_a_limitati
 # ---- what a clean version changed ---------------------------------------------------------------
 
 
-def test_a_finding_gone_with_dropped_rows_is_fixed_only_when_a_step_names_it(tmp_path):
+def test_copies_a_step_drops_are_fixed_whether_or_not_it_names_them(tmp_path):
     frame = _table()
     frame = pd.concat([frame, frame.iloc[:6]], ignore_index=True)  # six exact copies
     record, cleaning = _checked(tmp_path, frame)
@@ -432,8 +435,9 @@ def test_a_finding_gone_with_dropped_rows_is_fixed_only_when_a_step_names_it(tmp
     version = cleaning.head()
     result = verify(cleaning, version)
     findings = next(c for c in result.conditions if c["name"] == "findings")
-    assert findings["fixed"] == 0  # gone from layer 2, but no step names it
-    assert copies.id in {x["id"] for x in result.limitations if x["kind"] == "finding"}
+    # counted again on layer 2: none is left, and a step on these very columns took them
+    assert findings["rechecked"][copies.id] == 0 and findings["fixed_ids"] == [copies.id]
+    assert copies.id not in {x["id"] for x in result.limitations if x["kind"] == "finding"}
     (change,) = next(c for c in result.conditions if c["name"] == "steps")["changes"]
     dropped = int(cleaning.frame.drop(columns=["y"]).duplicated().sum())
     assert change["rows_dropped"] == dropped >= 6 and change["cells_changed"] == 0
@@ -490,3 +494,27 @@ def test_timing_questions_follow_the_effect_size_and_capped_columns_are_listed(t
     left = card["leakage"]["not_considered"]
     assert left["n"] == 2
     assert left["columns"] == ["strong (over_max_candidates)", "noise (over_max_candidates)"]
+
+
+def test_a_corrected_pattern_leaves_no_older_version_unchecked(tmp_path):
+    from tests.phasing import progress
+
+    record, cleaning = _checked(tmp_path, _table())
+    SealGate(cleaning.frame, cleaning.seal, record).exploration("agent_sandbox", ["y"])
+    run = add_run(
+        record, command="c", image="img", status="ok", version_id=cleaning.version.id,
+        output={"p_value": 0.01}, reads_outcome=True,
+    )  # fmt: skip
+    explore = Exploration(cleaning)
+    pattern = explore.add_pattern(
+        description="a pattern", run=run.id, columns=["age"], size=3, by="agent:x"
+    )
+
+    def state() -> dict:
+        (explored,) = [p for p in progress(cleaning) if p["key"] == "explore"]
+        return next(c for c in explored["exit"] if c["key"] == "patterns_checked")
+
+    before = state()
+    assert before["state"] == "unknown" and pattern.id in before["why"]
+    explore.correct(pattern.id, run.id)
+    assert state()["state"] == "pass"

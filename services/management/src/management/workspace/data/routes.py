@@ -16,6 +16,7 @@ from uuid import UUID
 
 import pandas as pd
 from fastapi import APIRouter, Depends, File, Request, UploadFile
+from logos_data.review import split_review_work
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -28,12 +29,10 @@ from management.datasets.models import Dataset, DatasetVersionResource
 from management.datasets.models import DatasetVersion as PlatformVersion
 from management.datasets.package import resource_bytes
 from management.db.session import get_db
-from management.skills import service as skill_registry
+from management.workspace import skill_context
 from management.workspace.data import critic, dossier, evidence, formulator, service
-from management.workspace.data.agent import SKILL_UPGRADED, skill_entries, skills_off
 from management.workspace.data.jobs import KNOWN, job_state, jobs_of, refusal
 from management.workspace.data.lifecycle import opening, published_from_recipe
-from management.workspace.data.store import Actor
 from management.workspace.data.tables import (
     TABLE_NAME,
     ParentUnreadable,
@@ -41,7 +40,7 @@ from management.workspace.data.tables import (
     workspace_table,
 )
 from management.workspace.models import Workspace
-from management.workspace.record import append_record, study_reads, study_writes
+from management.workspace.record import Actor, study_reads
 
 #: Mounted under the Workspace router's ``/projects``.
 router = APIRouter(prefix="/{project_id}/workspaces/{workspace_id}/data", tags=["workspace data"])
@@ -137,15 +136,6 @@ class RowFilter(BaseModel):
     op: Literal["==", "!=", "<", "<=", ">", ">=", "in", "not_in", "not_missing"]
     value: Any = None
     reason: str = Field(min_length=1, max_length=4000)
-
-
-class PhaseChange(BaseModel):
-    """A change of phase the researcher makes: where to, what was done, and why (required to go
-    back to an earlier phase)."""
-
-    to: str = Field(min_length=1, max_length=40)
-    summary: str = Field(min_length=1, max_length=4000)
-    reason: str | None = Field(default=None, max_length=4000)
 
 
 class PurposeViewCreate(BaseModel):
@@ -524,8 +514,8 @@ async def read_dictionary(
     principal: Principal = Depends(require_active_principal),
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[dict[str, Any]]:
-    """What each column means, its unit and role, the checked quote ("có nguồn") or none
-    ("chưa có nguồn"), and the source documents."""
+    """What each column means, its unit and role, the checked quote ("sourced") or none
+    ("no source"), and the source documents."""
     workspace = await _data_workspace(db, principal, project_id, workspace_id, write=False)
     await db.commit()
     return ok(await _run(request, workspace, principal, service.dictionary))
@@ -737,7 +727,7 @@ async def verify_version(
 
 
 class Decision(BaseModel):
-    choice: Literal["assistant", "critic", "neither"]
+    choice: Literal["assistant", "critic", "neither", "fixed"]
     reason: str = Field(min_length=1, max_length=4000)
 
 
@@ -753,6 +743,12 @@ async def start_critic_review(
     locked, then the comparison with the assistant's work. Its state is read from
     ``critique``."""
     workspace = await _data_workspace(db, principal, project_id, workspace_id, write=True)
+    from management.workspace import final_review
+
+    if not await final_review.rounds_available(request.app.state, db, workspace.id):
+        raise APIError(
+            409, "REVIEW_LIMIT", "Review limit reached. Recheck findings and record repairs."
+        )
     await db.commit()
     started = critic.critics_of(request.app.state).start(
         request.app.state, workspace.id, principal.user.id
@@ -770,13 +766,17 @@ async def read_critic_review(
     principal: Principal = Depends(require_active_principal),
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[dict[str, Any] | None]:
-    """The latest critique: its state (running, done, not_independent, stale), the critic's
+    """The latest critique: its state (running, done, not_independent, stale, failed, or
+    unavailable once it failed again), the critic's
     own findings, each difference with how code judged it, and the limitations it puts on the
     label."""
     workspace = await _data_workspace(db, principal, project_id, workspace_id, write=False)
     await db.commit()
-    if critic.critics_of(request.app.state).running(workspace.id):
+    critics = critic.critics_of(request.app.state)
+    if critics.running(workspace.id):
         return ok({"state": "running"})
+    if workspace.id in critics.failed:
+        return ok(await critic.state_of(request.app.state, workspace))
     async with study_reads(request.app.state, workspace.id) as reads:
         return ok(await critic.latest(reads, workspace))
 
@@ -1064,44 +1064,16 @@ async def read_progress(
     critique = await critic.state_of(request.app.state, workspace)
     return ok(
         await _run(
-            request, workspace, principal, lambda r: service.progress(r, published, critique)
-        )
-    )
-
-
-@router.post("/phase", status_code=201, response_model=ApiResponse[dict[str, Any]])
-async def change_phase(
-    project_id: UUID,
-    workspace_id: UUID,
-    body: PhaseChange,
-    request: Request,
-    principal: Principal = Depends(require_active_csrf),
-    db: AsyncSession = Depends(get_db, scope="function"),
-) -> ApiResponse[dict[str, Any]]:
-    """Move the Workspace to another phase: a summary of the phase left (with its counts and the
-    exit conditions not met, each an open limitation when moving forward) and the phase entered.
-    Going back to an earlier phase needs a reason."""
-    workspace = await _data_workspace(db, principal, project_id, workspace_id, write=True)
-    published = await published_from_recipe(db, workspace)
-    await db.commit()
-    found = await critic.state_of(request.app.state, workspace)
-    state = None if found is None else found["state"]
-    by = _by(principal)
-    return ok(
-        await _run(
             request,
             workspace,
             principal,
-            lambda r: service.change_phase(
-                r,
-                body.to,
-                by=by,
-                summary=body.summary,
-                reason=body.reason,
-                published=published,
-                critique=state,
-            ),
-        )  # fmt: skip
+            lambda r: {
+                **service.progress(r, published, critique),
+                **split_review_work(
+                    critic.open_blockers(critique, service.purpose_of(r), include_stale=True)
+                ),
+            },
+        )
     )
 
 
@@ -1203,9 +1175,7 @@ async def list_skills(
     when they read none (the ablation ``LOGOS_AGENT_SKILLS=off``)."""
     workspace = await _data_workspace(db, principal, project_id, workspace_id, write=False)
     await db.commit()
-    if skills_off(request.app.state):
-        return ok([])
-    return ok([e.item() for e in await skill_entries(request.app.state, workspace)])
+    return ok(await skill_context.list_skills(request.app.state, workspace))
 
 
 @router.post("/skills/{name}/upgrade", response_model=ApiResponse[dict[str, Any]])
@@ -1221,32 +1191,9 @@ async def upgrade_skill(
     Study Record says so. Results built on reads of the old version do not change."""
     workspace = await _data_workspace(db, principal, project_id, workspace_id, write=True)
     await db.commit()
-    state = request.app.state
-    await skill_entries(state, workspace)
-    async with study_writes(state, workspace.id) as writes:
-        found = await skill_registry.entries(
-            writes, workspace_id=workspace.id, project_id=project_id, stage=workspace.kind
-        )
-        entry = next((e for e in found if e.skill.name == name), None)
-        if entry is None:
-            raise APIError(404, "NOT_FOUND", "Skill was not found in this Workspace")
-        before = entry.version.number
-        after = await skill_registry.upgrade(writes, workspace.id, entry, principal.user.id)
-        await append_record(
-            writes,
-            workspace.id,
-            kind=SKILL_UPGRADED,
-            payload={
-                "name": name,
-                "scope": entry.skill.scope,
-                "from": before,
-                "version": after.number,
-                "sha256": after.sha256,
-            },
-            actor_kind="user",
-            actor_user_id=principal.user.id,
-        )
-    return ok({"name": name, "from": before, "version": after.number, "sha256": after.sha256})
+    return ok(
+        await skill_context.upgrade_skill(request.app.state, workspace, name, principal.user.id)
+    )
 
 
 # ---- the cards of what was found and what is proposed -------------------------------------------

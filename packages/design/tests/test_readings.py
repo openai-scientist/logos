@@ -1,0 +1,166 @@
+"""Step 5 written out before any result: how each result will be read, the figures the report will
+show, and how hypotheses handed on together are read as one family."""
+
+from __future__ import annotations
+
+import copy
+from typing import Any
+
+from fixtures import gpa_data
+from test_inputs import AGG, gpa_input
+
+from logos_design import fill
+from logos_design.check import content_hash, plan_hash
+from logos_design.export import document, latex
+from logos_design.fill import readings_of
+from logos_design.inputs import DesignInput, prefilled, question_of, tightened
+
+
+def _two(second: dict[str, Any] | None = None) -> dict[str, Any]:
+    doc = gpa_input()
+    h2 = copy.deepcopy(doc["hypotheses"][0])
+    h2.update(
+        {
+            "id": "H2",
+            "statement": "Students working more than 15 hours a week fail more courses.",
+            "prediction": "Working students fail more courses.",
+        }
+    )
+    h2.update(second or {})
+    doc["hypotheses"].append(h2)
+    return doc
+
+
+def _filled(doc: dict[str, Any], hid: str = "H1", **kw: Any):
+    parsed = DesignInput.model_validate(doc)
+    question = question_of(parsed, hid)
+    data = tightened(gpa_data(), parsed)
+    decisions, _ = prefilled(parsed, hid, ["mean_difference"])
+    level = kw.pop("level", "confirmation")
+    decisions = decisions.model_copy(update={"sesoi": 0.15, "level": level})
+    return fill(question, data, decisions, aggregates=AGG, **kw)
+
+
+def test_each_result_of_the_rule_has_its_reading_and_the_predicted_side_fits():
+    p = _filled(gpa_input()).protocol
+    by = {r.id: r for r in p.readings}
+    # "decrease": the working group is predicted lower on a measure where higher reads better
+    assert by["worse"].hypothesis == "fits"
+    assert by["better_meaningful"].hypothesis == "against"
+    assert by["equivalent"].hypothesis == "against"
+    assert by["inconclusive"].hypothesis == "not_settled"
+    assert "0.15" in by["better_meaningful"].when
+    assert "Working more than 15 h" in by["worse"].say
+    # what qualifies every reading: the refutation the hypothesis stage named, the rivals left open
+    assert "±0.15" in by["falsified"].say
+    assert by["rivals_open"].hypothesis == "qualifies"
+
+
+def test_an_exploration_reads_every_result_as_a_lead():
+    p = _filled(gpa_input(), level="exploration").protocol
+    assert any(r.id == "exploration" for r in p.readings)
+    assert p.readings[0].say.startswith("As a lead only")
+
+
+def test_a_hypothesis_of_no_difference_is_supported_only_by_equivalence():
+    p = _filled(gpa_input(direction="no_difference")).protocol
+    by = {r.id: r.hypothesis for r in p.readings}
+    assert by["equivalent"] == "fits" and by["better_meaningful"] == "against"
+
+
+def test_the_figures_follow_the_question_and_the_checks_kept():
+    p = _filled(gpa_input()).protocol
+    # the GPA plan adjusts for income and major: the balance of the two groups is shown
+    assert [f.key for f in p.figures] == ["flow", "balance", "effect", "groups", "robustness"]
+    assert [f.id for f in p.figures] == ["F1", "F2", "F3", "F4", "F5"]
+
+
+def test_a_single_hypothesis_has_no_family():
+    p = _filled(gpa_input()).protocol
+    assert p.question.family is None and p.family is None
+
+
+def test_two_primary_hypotheses_share_the_level_by_holm_at_confirmation():
+    p = _filled(_two()).protocol
+    assert p.family is not None and p.family.primary == 2
+    assert p.family.combine == "holm" and p.family.combine_set_by == "standard"
+    assert p.family.alpha == 0.025
+    # the rule says the family sets its level (live run v5: it read "95%" under Holm)
+    # the rule says how Execution judges its tests in the family (live run v5)
+    assert p.analysis.rule.family and "Holm-adjusted p-value with 0.05" in p.analysis.rule.family
+    assert "held to 0.025" in p.analysis.rule.family
+    assert p.diagnosis is not None and p.diagnosis.alpha == 0.025
+    assert any(r.id == "family_holm" for r in p.readings)
+    # the same document gives the same family to each of its designs
+    other = _filled(_two(), hid="H2").protocol
+    assert other.family is not None and other.family.key == p.family.key
+
+
+def test_at_exploration_the_family_says_holm_shares_no_level():
+    p = _filled(_two(), level="exploration").protocol
+    assert p.family is not None and p.family.alpha == 0.05
+    assert "no level is shared out" in p.family.text
+    assert p.analysis.rule.family and "judged at 0.05" in p.analysis.rule.family
+
+
+def test_a_secondary_hypothesis_does_not_count_in_the_family():
+    p = _filled(_two({"primary": False})).protocol
+    assert p.family is not None and p.family.primary == 1 and p.family.alpha == 0.05
+
+
+def test_every_hypothesis_needed_tests_each_at_the_full_level():
+    p = _filled(_two(), family_combine="all").protocol
+    assert p.family is not None and p.family.alpha == 0.05
+    assert p.family.combine_set_by == "researcher"
+
+
+def test_separate_questions_need_a_reason_at_confirmation():
+    found = _filled(_two(), family_combine="separate")
+    blocked = [x for x in found.problems if x.code == "EX-ED-32"]
+    assert blocked and blocked[0].blocking
+    ok = _filled(_two(), family_combine="separate", family_reason="Two offices act on them")
+    assert not any(x.code == "EX-ED-32" for x in ok.problems)
+
+
+def test_how_the_family_combines_does_not_change_what_the_dry_run_ran():
+    a = _filled(_two()).protocol
+    b = _filled(_two(), family_combine="all").protocol
+    assert plan_hash(a, "x") == plan_hash(b, "x")
+    # but a reader reads it: a fix there is a change of the plan for the critic (live run v5)
+    assert content_hash(a) != content_hash(b)
+
+
+def test_the_readings_follow_a_new_diagnosis():
+    p = _filled(_two()).protocol
+    assert p.diagnosis is not None
+    low = p.diagnosis.model_copy(update={"adequate": False, "power_at_sesoi": 0.42})
+    again = readings_of(p.model_copy(update={"diagnosis": low}))
+    assert any(r.id == "low_power" and "42%" in r.say for r in again)
+
+
+def test_the_plan_document_prints_the_readings_the_figures_and_the_family():
+    p = _filled(_two()).protocol
+    admin = {"title": "H1", "version": 1, "status": "draft", "lock_hash": None, "history": []}
+    ids = [s["id"] for s in document(p, admin)["sections"]]
+    assert {"readings", "figures", "family"} <= set(ids)
+
+
+def test_the_latex_prints_the_new_sections():
+    p = _filled(_two()).protocol
+    admin = {"title": "H1", "version": 1, "status": "draft", "lock_hash": None, "history": []}
+    text = latex(p, admin)
+    assert "How each result will be read" in text and "Figures the report will show" in text
+
+
+def test_a_hypothesis_of_a_family_says_so_in_its_analysis():
+    """The critic's finding on a live run: the analysis said no correction was needed while the
+    hypothesis was read with another primary one."""
+    assert _filled(_two()).protocol.analysis.multiplicity == "family"
+    assert _filled(gpa_input()).protocol.analysis.multiplicity == "none_needed"
+
+
+def test_the_readings_of_a_comparison_never_overlap():
+    """An interval within ±margin that excludes zero is 'equivalent' only (rules.apply reads it
+    first): the 'better, size unclear' reading says it is not wholly within the margin."""
+    by = {r.id: r.when for r in _filled(gpa_input()).protocol.readings}
+    assert "not wholly within ±0.15" in by["better_size_unclear"]

@@ -1,11 +1,11 @@
 """What the runtime needs from the study, without depending on how the study is stored.
 
-``Record`` is the append-only ledger, ``SealState`` says whether the seal is decided, and
-``Disclosure`` makes a tool result safe to show the model. Their methods may be coroutines: the
-runtime awaits what they return when it is awaitable. A record may also ``lookup`` an object of
-the Study Record by id (its kind, version and ``based_on``); the runtime uses it to check the
-evidence of a value change, and without it no evidence counts. The in-memory record and seal here
-serve tests and scripts; the study's own storage implements the same methods.
+``Record`` is the append-only ledger and ``Disclosure`` makes a tool result safe to show the
+model. Their methods may be coroutines: the runtime awaits what they return when it is
+awaitable. A record may also ``lookup`` an object of the Study Record by id (its kind, version
+and ``based_on``); the runtime uses it to check the evidence of a value change, and without it no
+evidence counts. The in-memory record here serves tests and scripts; the study's own storage
+implements the same methods.
 """
 
 from __future__ import annotations
@@ -18,11 +18,6 @@ from typing import Any, Protocol, runtime_checkable
 @runtime_checkable
 class Record(Protocol):
     def append(self, obj: Mapping[str, Any]) -> Any: ...
-
-
-@runtime_checkable
-class SealState(Protocol):
-    def decided(self) -> Any: ...
 
 
 @runtime_checkable
@@ -74,14 +69,3 @@ class MemoryRecord:
 
     def lookup(self, object_id: str) -> dict[str, Any] | None:
         return self.objects.get(object_id)
-
-
-@dataclass
-class MemorySeal:
-    is_decided: bool = False
-
-    def decided(self) -> bool:
-        return self.is_decided
-
-    def decide(self) -> None:
-        self.is_decided = True

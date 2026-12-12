@@ -135,7 +135,10 @@ def floor_ceiling(table: Table) -> list[Found]:
     ``floor_ceiling_share`` of its rows hold: the declared bound or the observed end. The share is
     a rule of thumb for the lowest or highest possible score of a questionnaire (Terwee et al.
     2007, J Clin Epidemiol, after McHorney and Tarlov 1995); an observed end only stands in for
-    that score. A zero already reported as zero inflation is not reported again.
+    that score. An end is also reported when the data itself shows a pile there: more than one
+    row holds it and it holds more rows than any other value of the column (a value capped at a
+    limit, such as a top-coded price, piles there whatever its share). A zero already reported as
+    zero inflation is not reported again.
 
     An outcome with more than two distinct values is reported at each end it holds and at a zero
     inside its range whatever its share and number of levels: a few rows at an end of the outcome
@@ -147,7 +150,11 @@ def floor_ceiling(table: Table) -> list[Found]:
     for column in table.numeric:
         values = _filled(table, column)
         outcome = column in a.outcomes
-        levels = len(np.unique(values))
+        distinct, counts = np.unique(values, return_counts=True)
+        levels = len(distinct)
+        # the most rows one value holds, and whether a single value holds them
+        top = int(counts.max()) if levels else 0
+        alone = levels > 0 and int((counts == top).sum()) == 1
         if levels <= 2 or (not outcome and levels < a.floor_ceiling_min_levels):
             continue  # two values are two groups: a share at an end says nothing of a scale
         low, high = a.bounds.get(column, (float(values.min()), float(values.max())))
@@ -156,7 +163,8 @@ def floor_ceiling(table: Table) -> list[Found]:
                 continue
             at = int((values == end).sum())
             piled = at > 1 or (at > 0 and column in a.bounds)
-            if at / len(values) >= a.floor_ceiling_share or (outcome and piled):
+            mode = at > 1 and at == top and alone  # the end is the column's one most common value
+            if at / len(values) >= a.floor_ceiling_share or mode or (outcome and piled):
                 counts = {"n_rows": len(values), "n_at_end": at}
                 found.append(
                     Hit(

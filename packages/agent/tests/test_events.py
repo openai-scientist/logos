@@ -15,9 +15,9 @@ from agents.usage import Usage
 from logos_agent import (
     CellDisclosure,
     MemoryRecord,
-    MemorySeal,
     Mode,
     PredictionRequired,
+    Refused,
     Result,
     Role,
     Runtime,
@@ -33,13 +33,12 @@ def usage(i: int, o: int) -> Usage:
     return Usage(requests=1, input_tokens=i, output_tokens=o, total_tokens=i + o)
 
 
-def make(model, tools, *, record=None, seal=None, mode=Mode.TOGETHER, **kw) -> Runtime:
+def make(model, tools, *, record=None, mode=Mode.TOGETHER, **kw) -> Runtime:
     return Runtime(
         model=model,
         tools=tools,
         instructions="You are a research assistant.",
         record=record if record is not None else MemoryRecord(),
-        seal=seal if seal is not None else MemorySeal(True),
         disclosure=CellDisclosure(),
         mode=mode,
         **kw,
@@ -93,7 +92,7 @@ async def test_a_turn_with_a_tool_streams_its_events_in_order_and_the_record_reb
     assert {(e["role"], e["model"], e["v"]) for e in events} == {("critic", "ScriptedModel", 1)}
     assert all(e["summary"] for e in events)
     started, finished = events[1], events[2]
-    assert started["summary"] == "Bắt đầu: Đếm số dòng của a."
+    assert started["summary"] == "Started: Đếm số dòng của a."
     assert (started["arguments"], finished["status"]) == ({"group": "a"}, "ran")
     assert finished["refs"] == [{"kind": "dataset", "id": "d1", "version": 2}]
     (used,) = [e for e in events if e["type"] == "usage"]
@@ -126,7 +125,7 @@ async def test_deltas_are_gathered_for_at_most_the_window():
 
 
 @pytest.mark.parametrize("mode", ALL_MODES)
-async def test_an_outcome_read_is_blocked_before_the_seal_and_recorded_after(mode):
+async def test_an_outcome_read_runs_before_any_seal_and_is_recorded_as_a_look(mode):
     @tool(reads_outcome=True, changes_data=False, decision=False)
     def outcome_rate(group: str) -> dict:
         """Share of positive outcomes."""
@@ -135,23 +134,14 @@ async def test_an_outcome_read_is_blocked_before_the_seal_and_recorded_after(mod
     model = ScriptedModel(
         [
             [function_call("outcome_rate", {"group": "a"}, call_id="early")],
-            [assistant_message("wait")],
-            [function_call("outcome_rate", {"group": "a"}, call_id="late")],
             [assistant_message("done")],
         ]
     )
-    seal = MemorySeal()
-    rt = make(model, [outcome_rate], seal=seal, mode=mode)
+    rt = make(model, [outcome_rate], mode=mode)
 
-    before = await collect(rt.stream("look"))
-    assert types(before)[1:4] == ["tool.started", "rule.seal_blocked", "tool.finished"]
-    assert before[3]["status"] == "refused"
-    assert before[2]["summary"] == "Chưa niêm phong nên agent chưa được xem outcome."
-
-    seal.decide()
-    after = await collect(rt.stream("look again"))
-    assert types(after)[1:4] == ["tool.started", "rule.look_recorded", "tool.finished"]
-    assert after[3]["status"] == "ran"
+    events = await collect(rt.stream("look"))
+    assert types(events)[1:4] == ["tool.started", "rule.look_recorded", "tool.finished"]
+    assert events[3]["status"] == "ran"
 
 
 def change_tool(tier, ran: list, *, target=None):
@@ -286,8 +276,8 @@ async def test_guided_asks_for_a_prediction_before_an_approval_and_records_it():
     rt = make(model, [change_tool("format", ran)], record=record, mode=Mode.GUIDED)
     await collect(rt.stream("tidy the formats"))
     (asked,) = record.of_type("approval.requested")
-    assert asked["question"] == "Bạn đoán điều gì sẽ xảy ra?"
-    assert asked["summary"].endswith("Bạn đoán điều gì sẽ xảy ra?")
+    assert asked["question"] == "What do you expect to happen?"
+    assert asked["summary"].endswith("What do you expect to happen?")
 
     with pytest.raises(PredictionRequired):
         await collect(rt.resume_stream(rt.outcome.state, approve=["c1"]))
@@ -384,3 +374,40 @@ async def test_cancelling_lets_the_running_tool_finish_drops_its_result_and_leav
     await asyncio.sleep(0)
     others = [t for t in asyncio.all_tasks() if t is not asyncio.current_task()]
     assert others == []
+
+
+async def test_a_refusal_is_on_the_record_in_the_words_the_model_read():
+    @tool(reads_outcome=False, changes_data=False, decision=False, title="Read a paper")
+    def read_paper(paper: str) -> str:
+        """Read one paper of the searches."""
+        raise Refused(f"no paper {paper} in the searches")
+
+    model = ScriptedModel(
+        [[function_call("read_paper", {"paper": "p9"}, call_id="r")], [assistant_message("ok")]]
+    )
+    record = MemoryRecord()
+    await make(model, [read_paper], record=record).run("read it")
+    (finished,) = record.of_type("tool.finished")
+    assert finished["status"] == "refused"
+    assert finished["refusal"] == "refused: no paper p9 in the searches"
+
+
+async def test_a_failed_tool_leaves_its_error_type_and_where_it_was_raised_never_its_message(
+    caplog,
+):
+    @tool(reads_outcome=False, changes_data=False, decision=False, title="Read a paper")
+    def read_paper(paper: str) -> str:
+        """Read one paper of the searches."""
+        raise ValueError(f"secret row {paper}")
+
+    model = ScriptedModel(
+        [[function_call("read_paper", {"paper": "p9"}, call_id="r")], [assistant_message("ok")]]
+    )
+    record = MemoryRecord()
+    with caplog.at_level("WARNING", logger="logos_agent.runtime"):
+        await make(model, [read_paper], record=record).run("read it")
+    (finished,) = record.of_type("tool.finished")
+    assert finished["status"] == "failed" and finished["error"] == "ValueError"
+    (logged,) = [r.getMessage() for r in caplog.records if "read_paper" in r.getMessage()]
+    assert "ValueError" in logged and "test_events.py:" in logged
+    assert "secret" not in logged

@@ -11,6 +11,7 @@ import random
 import subprocess
 import time
 import traceback
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -61,9 +62,11 @@ def run_system(
     raw: Path,
     connection: dict[str, str] | None = None,
 ) -> list[dict[str, Any]]:
-    """One row per dataset. A crash is a row with ``error`` that caught nothing."""
-    rows = []
-    for dataset, spec in answers["datasets"].items():
+    """One row per dataset, in the key's order. A crash is a row with ``error`` that caught
+    nothing. ``BENCH_WORKERS`` datasets run at once (default 1): each row's ``seconds`` is then
+    measured under that load, and the row says how many ran beside it."""
+
+    def one(dataset: str, spec: dict[str, Any]) -> dict[str, Any]:
         start = time.perf_counter()
         error = spent = None
         try:
@@ -77,11 +80,16 @@ def run_system(
             spent = getattr(crash, "run", None)  # what the failed run had spent
             result = score(spec, {})
         seconds = round(time.perf_counter() - start, 3)
-        rows.append(
+        return (
             {"system": name, "dataset": dataset, **result, "seconds": seconds, "error": error}
+            | {"workers": workers}
             | ({"run": spent} if spent else {})
         )
-    return rows
+
+    workers = max(1, int(os.environ.get("BENCH_WORKERS", "1")))
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        running = [pool.submit(one, d, spec) for d, spec in answers["datasets"].items()]
+        return [r.result() for r in running]
 
 
 BASELINE = "library"
@@ -314,6 +322,11 @@ def render_repeat(
         f"- commit: `{head['commit']}`",
         f"- scorer sha256: `{head['scorer_sha256']}`",
         f"- answers sha256: `{head['answers_sha256']}`",
+        *(
+            [f"- datasets at once: {head['workers']} (seconds of a dataset are under that load)"]
+            if head.get("workers", 1) > 1
+            else []
+        ),
         *(
             f"- {label} sha256: `{head[key]}`"
             for key, label in (

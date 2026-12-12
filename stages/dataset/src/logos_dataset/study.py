@@ -28,6 +28,7 @@ from logos_dataset.layers import Ingested, ingest
 from logos_dataset.profile import Profile, profile, view_of
 from logos_dataset.seal import (
     METHODS,
+    ORDER_CUTS,
     SealError,
     SealGate,
     aside_limitation,
@@ -162,9 +163,11 @@ def _checked(
         method, fraction, columns = parse_seal(seal_text)
         if not columns and method in ("by_group", "by_time"):
             columns = prof.recommendation.columns if prof.recommendation.method == method else []
-        # a categorical outcome: the seal keeps its class shares on both sides
+        # a categorical outcome: the seal keeps its class shares on both sides, but for a cut by
+        # order, which is one cut for every row
         strata = None
-        if outcome is not None and outcome in ingested.frame.columns:
+        by_order = (method if seal is None else seal.method) in ORDER_CUTS
+        if outcome is not None and outcome in ingested.frame.columns and not by_order:
             _, numeric = _outcome_values(prof.view, ingested.frame, p.ordinal_max_levels)
             strata = None if numeric else outcome
         asked = decide(ingested.frame, version, method, fraction, columns, strata)  # type: ignore[arg-type]

@@ -8,7 +8,14 @@ import pytest
 from logos_data.objects import Look
 from logos_data.record import MemoryRecord
 from logos_dataset.layers import ingest
-from logos_dataset.seal import NotSealed, SealGate, confirmation_mask, decide, rows_digest
+from logos_dataset.seal import (
+    NotSealed,
+    SealGate,
+    confirmation_mask,
+    decide,
+    rows_digest,
+    seal_mask,
+)
 
 
 def _ingested(tmp_path, frame):
@@ -152,3 +159,19 @@ def test_a_unit_whose_attribute_varies_is_named_and_asked_never_sealed_by_its_co
     assert bare.profile.units == []  # a candidate that did not hold names no unit
     declared = _check(tmp_path, frame, "declared", {"school_id": "unit"}).profile.recommendation
     assert (declared.method, declared.columns) == ("by_group", ["school_id"])
+
+
+def test_an_order_cut_with_classes_is_one_cut_for_every_row(tmp_path):
+    # a rare class early in the file: cut within each class, its tail would start earlier
+    y = ["yes" if i % 9 == 0 and i < 450 else "no" for i in range(900)]
+    frame = pd.DataFrame({"y": y, "x": range(900)})
+    frame.to_csv(tmp_path / "t.csv", index=False)
+    version = ingest(tmp_path / "t.csv", MemoryRecord()).version
+    seal = decide(frame, version, "tail_by_order", 0.2, strata="y")
+    mask = seal_mask(frame, seal)
+    first = int(np.argmax(mask))
+    assert mask[first:].all() and not mask[:first].any()
+    # the seal says how it was cut, and one sealed within classes before still gives its rows
+    assert seal.strata is None
+    older = seal.model_copy(update={"strata": "y"})
+    assert not np.array_equal(seal_mask(frame, older), mask)

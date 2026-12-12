@@ -1,5 +1,6 @@
 """The phase heads the instructions and the Skill index and changes between two model calls of one
-turn; a tool of another phase still runs and records the phase. The reasoning effort is sent only
+turn; a tool of another phase is refused with why, and every call records the phase. The
+reasoning effort is sent only
 when set, for the assistant and the critic apart, and the usage event names it. On the Responses
 API the encrypted reasoning comes back and is sent again; an endpoint without it is refused at
 once."""
@@ -18,7 +19,6 @@ from logos_agent import (
     CellDisclosure,
     ConfigError,
     MemoryRecord,
-    MemorySeal,
     Mode,
     PhaseNow,
     Runtime,
@@ -52,7 +52,6 @@ def make(model, tools, record, **more) -> Runtime:
         tools=tools,
         instructions="You are a research assistant.",
         record=record,
-        seal=MemorySeal(True),
         disclosure=CellDisclosure(),
         mode=Mode.TOGETHER,
         **more,
@@ -114,10 +113,43 @@ async def test_the_phase_heads_the_instructions_and_changes_within_a_turn():
     assert first.index("alpha-general") < first.index("zeta-survey")
     assert second.index("zeta-survey") < second.index("alpha-general")
     assert "zeta-survey: When surveying. (current phase)" in second
-    # no tool is locked to a phase: each ran, and records the phase it was called in
+    # a tool no phase refuses runs, and records the phase it was called in
     started = {e["tool"]: e["phase"] for e in record.of_type("tool.started")}
     assert started == {"move_on": "understand", "count_rows": "survey"}
     assert {e["status"] for e in record.of_type("tool.finished")} == {"ran"}
+
+
+async def test_the_skills_of_the_phase_come_whole_in_the_instructions_read_once():
+    skills = StaticSkills(
+        [
+            Skill(name="alpha-general", description="Any time.", text="General rule."),
+            Skill(name="zeta-survey", description="d", text="Survey rule.", phases=("survey",)),
+        ]
+    )
+    phase = PhaseNow("survey", "## Current phase")
+    model = Seen(
+        [[function_call("count_rows", {"group": "a"}, call_id="c1")], [assistant_message("ok")]]
+    )
+    await make(model, [count_rows], MemoryRecord(), skills=skills, phase=lambda: phase).run("go")
+    first, second = model.instructions
+    assert "Survey rule." in first and first == second  # the same text at each call
+    assert "General rule." not in first  # a Skill of no phase is read on demand
+    assert [r["name"] for r in skills.reads] == ["zeta-survey"]  # read once, and recorded
+
+
+async def test_a_tool_of_another_phase_is_refused_with_the_phase_it_belongs_to():
+    why = "refused: count_rows does the work of Survey; the study is in Understand."
+    model = Seen(
+        [
+            [function_call("count_rows", {"group": "a"}, call_id="c1")],
+            [assistant_message("It belongs to the survey.")],
+        ]
+    )
+    record = MemoryRecord()
+    phase = PhaseNow("understand", "## Current phase", {"count_rows": why})
+    await make(model, [count_rows], record, phase=lambda: phase).run("count")
+    (finished,) = record.of_type("tool.finished")
+    assert (finished["status"], finished["reason"]) == ("refused", "other_phase")
 
 
 async def test_without_a_phase_the_instructions_stay_as_they_were():
@@ -178,9 +210,9 @@ async def _chat_request(config: AgentConfig) -> tuple[dict, MemoryRecord]:
 @pytest.mark.parametrize(
     ("env", "assistant", "critic"),
     [
-        ({}, None, None),
-        ({"LOGOS_AGENT_REASONING_EFFORT": "medium"}, "medium", None),
-        ({"LOGOS_CRITIC_REASONING_EFFORT": "high"}, None, "high"),
+        ({}, "medium", "medium"),  # unset, medium is sent: no effort named thinks longest
+        ({"LOGOS_AGENT_REASONING_EFFORT": "low"}, "low", "medium"),
+        ({"LOGOS_CRITIC_REASONING_EFFORT": "high"}, "medium", "high"),
         (
             {"LOGOS_AGENT_REASONING_EFFORT": "low", "LOGOS_CRITIC_REASONING_EFFORT": "high"},
             "low",
@@ -188,7 +220,7 @@ async def _chat_request(config: AgentConfig) -> tuple[dict, MemoryRecord]:
         ),
     ],
 )
-async def test_the_effort_is_sent_only_when_set_for_each_role(env, assistant, critic):
+async def test_each_role_sends_its_effort_and_medium_when_none_is_set(env, assistant, critic):
     config = AgentConfig.from_env({**ENV, **env})
     for role_config, effort in ((config, assistant), (config.critic(), critic)):
         body, record = await _chat_request(role_config)
@@ -207,7 +239,9 @@ def test_an_unknown_effort_or_api_is_refused():
     with pytest.raises(ConfigError, match="LOGOS_AGENT_API=grpc"):
         AgentConfig.from_env({**ENV, "LOGOS_AGENT_API": "grpc"})
     assert AgentConfig.from_env(ENV).api == "chat"
-    assert AgentConfig.from_env(ENV).model_settings() is None
+    # several tool calls in one step are always allowed; unset, the effort is medium
+    plain = AgentConfig.from_env(ENV).model_settings()
+    assert plain.parallel_tool_calls is True and plain.reasoning.effort == "medium"
 
 
 # ---- the Responses API --------------------------------------------------------------------------
@@ -322,3 +356,31 @@ async def test_an_endpoint_without_the_responses_api_is_refused_at_once():
     # chat is never checked
     await ensure_api(AgentConfig.from_env(ENV), http_client=client)
     assert calls.count("ok") == 1
+
+
+def test_old_tool_results_are_sent_as_a_line_and_the_recent_ones_whole():
+    """A long turn does not send every result it ever read at each model call: the last
+    ``KEPT_RESULTS`` go whole, older long ones become a line naming the tool ``TRIM_STEP`` at a
+    time, and what the researcher answered is never shortened."""
+    from logos_agent.runtime import KEPT_RESULTS, TRIM_ABOVE, TRIM_STEP, trimmed
+
+    long = "x" * (TRIM_ABOVE + 1)
+    items: list = [{"role": "user", "content": "go"}]
+    for n in range(KEPT_RESULTS + TRIM_STEP + 2):
+        name = "ask_researcher" if n == 1 else "data_columns"
+        items.append({"type": "function_call", "call_id": f"c{n}", "name": name,
+                      "arguments": '{"levels": 3}'})  # fmt: skip
+        items.append({"type": "function_call_output", "call_id": f"c{n}", "output": long})
+    items.append({"type": "function_call_output", "call_id": "c0", "output": "short"})
+    out = trimmed(items)
+    outputs = [i["output"] for i in out if i.get("type") == "function_call_output"]
+    assert outputs[0].startswith('[an earlier result of data_columns({"levels": 3})')
+    assert outputs[1] == long  # the researcher's answer stays whole
+    assert all(o.startswith("[an earlier result") for o in outputs[2:TRIM_STEP])
+    assert outputs[TRIM_STEP:-1] == [long] * (KEPT_RESULTS + 2)  # the next ones wait for a step
+    # one more result does not shorten one more: what was sent before is sent again as it was
+    later = trimmed([*items, {"type": "function_call_output", "call_id": "c1", "output": long}])
+    assert later[: len(out)] == out
+    assert outputs[-1] == "short"
+    assert out[0] == items[0] and len(out) == len(items)
+    assert items[2]["output"] == long  # the input itself is left as it was

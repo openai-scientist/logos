@@ -1,0 +1,478 @@
+"""What the question stage hands the design stage, in a form a machine reads.
+
+- **The question** (required): the one the researcher chose as main, with its kind, family,
+  columns by role, unit, population, the criterion of "done", the ceiling and why it is not
+  higher, its threats and rivals, and the measurement validity of its columns.
+- **The hypotheses** (0..n): those of the main question; a describe or structure question hands
+  none. Each says whether it was stated before or after its columns were looked at.
+- **The denominator**: every question and hypothesis considered, the dropped ones too, so the
+  design stage can correct for the comparisons the study made.
+- **Requests back**: what the data stage was asked for (a variable, the source of the data).
+- **Evidence**: the studies read (kept or set aside, each quote checked or not) and the gaps
+  named on them, conflicts among them: what the field said before this study.
+- **Ethics**: the five questions of the checklist with the researcher's answers, and what code
+  warned of (small groups, a causal claim on an attribute).
+- **Limitations**: every exit condition left unmet when the researcher moved on past a phase.
+
+The outcome is ``handed`` (a question) or ``stopped``: "this data cannot answer the question you
+care about, because ..., it needs ..." is a valid result, handed on as such.
+
+Nothing is handed before a person chose the main question; the stage refuses instead.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from typing import Any, Literal
+
+from jsonschema import Draft202012Validator
+from pydantic import BaseModel, ConfigDict, Field
+
+from logos_data.record import StudyRecord
+from logos_question import ethics, framing, review
+from logos_question.cards import current as current_cards
+from logos_question.cards import gap_problems
+from logos_question.data_view import DataView
+from logos_question.feasibility import confirm_on, feasibility, feasible, issues_for
+from logos_question.objects import DataHandoffRef, Decision, Gap, Handed, Question
+from logos_question.phases import (
+    PLAN,
+    critique_of,
+    critique_state,
+    current_hypotheses,
+    intake_of,
+    latest,
+    open_blockers,
+    publication_basis,
+    resolutions,
+    sensitive_of,
+    stopped_of,
+)
+from logos_question.rules import ceiling_problems, chain_problems, set_problems
+
+HANDOFF_VERSION = "1.0.0"
+SCHEMA_ID = f"https://logos.local/schemas/question-handoff/{HANDOFF_VERSION}.json"
+#: The stop at which a person sends a request back to the data stage.
+REQUEST_BACK = "request_back"
+
+
+class HandoffRefused(ValueError):
+    """The stage has nothing it may hand on yet."""
+
+
+class _Strict(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+
+class HandedQuestion(_Strict):
+    id: str
+    text: str
+    source: str
+    why_it_matters: str
+    kind: str
+    family: str
+    unit: str
+    population: str
+    targets: dict[str, list[str]]
+    done_when: str
+    ceiling: str
+    ceiling_reasons: list[str]
+    threats: list[str]
+    rivals: list[str]
+    measurement_validity: dict[str, str]
+    chosen_by: str
+    feasibility: list[dict[str, Any]]
+    #: The arrows of an effect question's causal graph, ``source`` None when unsourced.
+    dag: list[dict[str, Any]]
+
+
+class HandedHypothesis(_Strict):
+    id: str
+    form: str
+    reasoning: list[str]
+    statement: str
+    refuted_if: str
+    chain: dict[str, Any] | None
+    prediction: str | None
+    sesoi: dict[str, Any] | None
+    zone: list[float | None]
+    unit: str
+    rival: bool
+    rival_prediction: str
+    confirm_on: Literal["the same rows", "unseen rows", "new data or a replication"]
+    columns: dict[str, list[str]]
+    look: Literal["before", "after"]
+    looked: list[str]
+    grounds: list[str]
+    dag_reviewed_by: str | None
+    limits: list[str]
+
+
+class Considered(_Strict):
+    """One question or hypothesis of the denominator."""
+
+    id: str
+    kind: Literal["question", "hypothesis"]
+    text: str
+    kept: bool
+    #: the family of a question, the form of a hypothesis: what a stopped stage still shows
+    family: str | None = None
+    form: str | None = None
+
+
+class RequestBack(_Strict):
+    asked: str
+    reason: str
+    by: str
+
+
+class HandedCard(_Strict):
+    id: str
+    title: str
+    doi: str | None
+    quote: str
+    quote_checked: bool
+    included: bool
+    reason: str
+    criterion: str
+    #: what kind of work it is, as its source says; empty when nobody said
+    doc_type: str
+    #: whether it goes with the expected answer, against it, both or neither; empty when not said
+    stance: str
+
+
+class HandedGap(_Strict):
+    id: str
+    kind: str
+    text: str
+    cards: list[str]
+    #: where and up to when it was searched: a gap claims only "not found within this scope"
+    scope: str
+
+
+class Evidence(_Strict):
+    protocol: dict[str, Any] | None
+    prisma: dict[str, Any]
+    cards: list[HandedCard]
+    appraisals: list[dict[str, Any]]
+    gaps: list[HandedGap]
+
+
+class StopResult(_Strict):
+    why: str
+    needs: list[str]
+    by: str
+
+
+class Handoff(_Strict):
+    """The handoff document, version ``HANDOFF_VERSION``."""
+
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+        title="Question handoff",
+        json_schema_extra={"$id": SCHEMA_ID},
+    )
+
+    schema_version: Literal["1.0.0"] = HANDOFF_VERSION
+    data_version: str | None
+    outcome: Literal["handed", "stopped"]
+    question: HandedQuestion | None
+    stopped: StopResult | None
+    evidence: Evidence
+    ethics: dict[str, Any]
+    #: What the answer is for and what answer A and B lead to; None when never stated.
+    purpose: dict[str, Any] | None
+    hypotheses: list[HandedHypothesis]
+    considered: list[Considered]
+    requests_back: list[RequestBack]
+    #: the independent critique of the current version: its state, the critic's model and each
+    #: objection with the researcher's answer (None while unanswered); None when none ran
+    critique: dict[str, Any] | None
+    #: what the researcher brought first: the problem, the documents and papers read first, the
+    #: scope; None when not given
+    intake: dict[str, Any] | None
+    #: the levels it reaches (exploration, research, handoff), each by its conditions
+    readiness: dict[str, Any]
+    limitations: list[str]
+    data_constraints: list[dict[str, Any]] = Field(default_factory=list, exclude_if=lambda v: not v)
+
+
+SCHEMA: dict[str, Any] = Handoff.model_json_schema()
+Draft202012Validator.check_schema(SCHEMA)
+_VALIDATOR = Draft202012Validator(SCHEMA)
+
+
+def schema_errors(document: dict[str, Any]) -> list[str]:
+    """The ways ``document`` breaks ``SCHEMA``; empty when it is valid."""
+    return [e.message for e in _VALIDATOR.iter_errors(document)]
+
+
+def _fields(model: type[BaseModel], item: Any, **given: Any) -> dict[str, Any]:
+    def plain(value: Any) -> Any:
+        return value.model_dump() if isinstance(value, BaseModel) else value
+
+    return {
+        name: given[name] if name in given else plain(getattr(item, name))
+        for name in model.model_fields
+    }
+
+
+def _evidence(record: StudyRecord) -> Evidence:
+    cards = current_cards(record)
+    ids = {c.id for c in cards}
+    rules = review.protocol(record)
+    return Evidence(
+        protocol=None
+        if rules is None
+        else rules.model_dump(
+            include={"include", "exclude", "queries", "version", "reason", "review", "review_why"}
+        ),
+        prisma=review.prisma(record),
+        cards=[HandedCard(**_fields(HandedCard, c)) for c in cards],
+        appraisals=[
+            a.model_dump(exclude={"id", "based_on", "version"})
+            for a in review.appraisals(record).values()
+        ],
+        gaps=[
+            HandedGap(
+                id=g.id,
+                kind=g.kind,
+                text=g.text,
+                scope=g.scope,
+                cards=[b for b in g.based_on if b in ids],
+            )
+            for g in record.items(Gap)  # type: ignore[attr-defined]
+        ],
+    )
+
+
+def _unscreened(record: StudyRecord) -> list[str]:
+    """What the review left unscreened, said as a limitation: how many to screen is the agent's
+    judgement, what it left is shown."""
+    left = review.prisma(record)["not_screened"]
+    if not left:
+        return []
+    return [f"literature: {left} papers the searches found were not screened"]
+
+
+def _critique(record: StudyRecord) -> dict[str, Any] | None:
+    found = critique_of(record)
+    if found is None:
+        return None
+    answers = resolutions(record, found)
+    return {
+        "state": critique_state(record),
+        "model": found.model,
+        **({"basis_sha256": found.basis_sha256} if found.basis_sha256 else {}),
+        **({"blind": found.blind} if found.blind else {}),
+        **({"agreement": found.agreement.model_dump(mode="json")} if found.agreement else {}),
+        "objections": [
+            {**o.model_dump(), "severity": o.severity, "blocking": o.blocking,
+             "answer": None if n not in answers
+             else answers[n].model_dump(include={"outcome", "why", "by", "evidence"})}
+            for n, o in enumerate(found.objections)
+        ],
+    }  # fmt: skip
+
+
+def _condition(name: str, holds: bool, yes: str, no: str) -> dict[str, Any]:
+    return {"name": name, "holds": holds, "why": yes if holds else no}
+
+
+def readiness(
+    record: StudyRecord,
+    data: DataView | None = None,
+    *,
+    repair_note: str | None = None,
+) -> dict[str, Any]:
+    """The levels what the stage hands on reaches, each by its conditions read from the record,
+    as the data Workspace's handoff carries its own (``logos_dataset.handoff.readiness``): a level
+    is reached when its conditions hold and the level before it is reached. ``exploration``: the
+    work can go on exploring; ``research``: the question can be researched as framed; ``handoff``:
+    experiment design can take it over."""
+    questions: list[Question] = latest(list(record.items(Question)))  # type: ignore[arg-type]
+    hypotheses = current_hypotheses(record)
+    main = [q for q in questions if q.main and q.chosen_by]
+    stop = stopped_of(record)
+    mine = [h for h in hypotheses if main and h.question == main[0].id]
+    kept = [c for c in current_cards(record) if c.included]
+    gaps = list(record.items(Gap))
+    found = critique_of(record)
+    state = critique_state(record)
+    repaired = bool(repair_note and found and found.state == "done" and found.basis_sha256)
+    sensitive = sensitive_of(record)
+    levels = [
+        {"level": "exploration", "conditions": [
+            _condition("purpose", framing.purpose(record) is not None
+                       or any(d.stop == "goal" for d in record.items(Decision)),  # type: ignore[attr-defined]
+                       "what the answer is for is written", "nobody said what the answer is for"),
+            _condition("question", bool(questions), f"{len(questions)} questions proposed",
+                       "no question is proposed"),
+            _condition("within_ceiling", not any(ceiling_problems(q, data) for q in questions),
+                       "no question claims more than its ceiling",
+                       "a question claims more than its ceiling"),
+        ]},
+        {"level": "research", "conditions": [
+            _condition("chosen", len(main) == 1 or stop is not None,
+                       "the main question is chosen, or the study stopped with its reason",
+                       "no main question is chosen"),
+            _condition("evidence",
+                       all(c.quote_checked for c in kept) and (bool(kept) or stop is not None),
+                       f"{len(kept)} kept studies, each quote checked",
+                       "no kept study, or a kept study without a checked quote"),
+            _condition("grounded", not any(gap_problems(g, record) for g in gaps),
+                       "every gap rests on kept, checked studies", "a gap rests on no kept study"),
+            _condition("hypotheses", not main or not (
+                set_problems(main[0], hypotheses) or any(chain_problems(h) for h in mine)),
+                       "the main question holds the hypotheses its type allows, with their chain",
+                       "the main question's hypotheses are missing or lack their chain"),
+        ]},
+        {"level": "handoff", "conditions": [
+            _condition("critique", state == "done" or repaired,
+                        "review and repairs recorded" if repaired else "this version was reviewed",
+                       "no independent critique of the current version"),
+             _condition("answered",
+                        found is not None and not open_blockers(record, include_stale=repaired),
+                        "every blocking objection of the critique is answered",
+                        "a blocking objection of the critique is not answered"),
+            _condition("feasible", stop is not None or (bool(main) and feasible(
+                feasibility(main[0], mine, data))), "the main question can be answered on the data",
+                       "the main question cannot be answered on the data yet"),
+            _condition("ethics", sensitive is False or ethics.reviewed(record),
+                       "the ethics checklist is looked at again, or the study is not sensitive",
+                       "the ethics checklist is not looked at again"),
+        ]},
+    ]  # fmt: skip
+    reached, still = None, True
+    for level in levels:
+        level["reached"] = still and all(c["holds"] for c in level["conditions"])
+        still = level["reached"]
+        if still:
+            reached = level["level"]
+    return {"level": reached, "levels": levels}
+
+
+def handoff(
+    record: StudyRecord,
+    data_version: str | None = None,
+    data: DataView | None = None,
+    *,
+    repair_note: str | None = None,
+) -> dict[str, Any]:
+    """The handoff document of ``record``: the chosen main question, or the researcher's stop.
+    Refused until a person chose exactly one main question or stopped. With ``data``, the
+    question carries its feasibility and each hypothesis where it may be confirmed (one stated
+    after looking: only on unseen rows or new data)."""
+    if data is not None and data_version is None:
+        data_version = data.version
+    questions: list[Question] = latest(list(record.items(Question)))  # type: ignore[arg-type]
+    hypotheses = current_hypotheses(record)
+    main = [q for q in questions if q.main and q.chosen_by]
+    stop = stopped_of(record)
+    if len(main) != 1 and stop is None:
+        raise HandoffRefused(
+            "a person chooses exactly one main question, or stops saying why, before the handoff"
+        )
+    chosen = main[0] if main else None
+    mine = [h for h in hypotheses if chosen and h.question == chosen.id]
+    if chosen is not None:
+        weak = [f"{h.id}: {p}" for h in mine for p in chain_problems(h)]
+        if problems := set_problems(chosen, hypotheses) + weak:
+            raise HandoffRefused("; ".join(problems))
+    considered = [
+        Considered(id=q.id, kind="question", text=q.text, kept=q is chosen, family=q.family)
+        for q in questions
+    ] + [
+        Considered(id=h.id, kind="hypothesis", text=h.statement, kept=h in mine, form=h.form)
+        for h in hypotheses
+    ]
+    requests = [
+        RequestBack(asked=d.choice, reason=d.reason, by=d.by)
+        for d in record.items(Decision)
+        if d.stop == REQUEST_BACK  # type: ignore[attr-defined]
+    ]
+    critique = _critique(record)
+    if repair_note and critique is not None and critique["state"] == "stale":
+        critique = {**critique, "state": "repaired", "repair_note": repair_note}
+    document = Handoff(
+        data_version=data_version,
+        outcome="handed" if chosen else "stopped",
+        question=None
+        if chosen is None
+        else HandedQuestion(
+            **_fields(
+                HandedQuestion,
+                chosen,
+                feasibility=feasibility(chosen, mine, data),
+                dag=[]
+                if (g := framing.sketch(record, chosen.id)) is None
+                else [e.model_dump() for e in g.edges],
+            )
+        ),
+        stopped=None
+        if chosen or stop is None
+        else StopResult(why=stop.why, needs=stop.needs, by=stop.by),
+        evidence=_evidence(record),
+        purpose=None
+        if (p := framing.purpose(record)) is None
+        else p.model_dump(include={"use", "users", "if_a", "if_b", "same_action", "by"}),
+        ethics=ethics.checklist(record, [chosen] if chosen else questions, data),
+        hypotheses=[
+            HandedHypothesis(**_fields(HandedHypothesis, h, confirm_on=confirm_on(h, data)))
+            for h in mine
+        ],
+        considered=considered,
+        requests_back=requests,
+        critique=critique,
+        readiness=readiness(record, data, repair_note=repair_note),
+        intake=None
+        if (given := intake_of(record)) is None
+        else given.model_dump(include={"problem", "documents", "papers", "scope", "by"}),
+        limitations=list(
+            dict.fromkeys(
+                PLAN.carried(record)
+                + (issues_for(chosen, mine, data) if chosen else [])
+                + _unscreened(record)
+            )
+        ),
+        data_constraints=list(data.constraints) if data is not None else [],
+    ).model_dump(mode="json")
+    if errors := schema_errors(document):
+        raise HandoffRefused(f"the handoff breaks its schema: {errors}")
+    return document
+
+
+def document_hash(document: dict[str, Any]) -> str:
+    content = json.dumps(document, sort_keys=True, ensure_ascii=False).encode()
+    return hashlib.sha256(content).hexdigest()
+
+
+def publish(
+    record: StudyRecord,
+    *,
+    by: str,
+    data: DataView | None = None,
+    data_handoff: DataHandoffRef | None = None,
+    repair_note: str | None = None,
+    run_id: str | None = None,
+) -> Handed:
+    document = handoff(record, data=data, repair_note=repair_note)
+    question = document["question"]
+    stop = stopped_of(record) if question is None else None
+    subject = stop.id if stop is not None else question["id"]
+    snapshot = Handed(question=subject, document_sha256=document_hash(document), by=by,
+                      document=document, based_on=[subject], data_handoff=data_handoff,
+                      basis_sha256=publication_basis(record), run_id=run_id)  # fmt: skip
+    record.append(snapshot)
+    return snapshot
+
+
+def read_snapshot(snapshot: Handed) -> dict[str, Any]:
+    document = snapshot.document
+    if document is None:
+        raise HandoffRefused("This older handoff has no stored document. Publish it again.")
+    if document_hash(document) != snapshot.document_sha256:
+        raise HandoffRefused("The stored document does not match its published hash.")
+    return document

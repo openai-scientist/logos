@@ -23,12 +23,18 @@ from management.workspace.data import service
 from management.workspace.data.jobs import jobs_of
 from management.workspace.data.lifecycle import recipe_id
 from management.workspace.data.sandbox import image
-from management.workspace.data.store import Actor, object_id
 from management.workspace.models import Workspace
-from management.workspace.record import append_record, study_writes
+from management.workspace.record import Actor, append_record, object_id, study_writes
 from tests.helpers.datasets import upload_dataset
 from tests.helpers.harness import Harness
-from tests.integration.workspace.helpers import intake_of, open_data, records, study, workspace
+from tests.integration.workspace.helpers import (
+    intake_of,
+    open_data,
+    phases_url,
+    records,
+    study,
+    workspace,
+)
 from tests.integration.workspace.test_workspace_data import _job, table
 from tests.integration.workspace.test_workspace_data_agent import needs_docker
 from tests.integration.workspace.test_workspace_spending import usage
@@ -124,7 +130,8 @@ async def _critic_review(harness, client, s, base) -> dict:
 async def _progress(client, base) -> dict:
     answer = await client.get(f"{base}/progress")
     assert answer.status_code == 200, answer.text
-    return answer.json()["data"]
+    phases = (await client.get(phases_url(base))).json()["data"]["phases"]
+    return {**answer.json()["data"], "phases": phases}
 
 
 def _phase(progress: dict, key: str = "verify") -> dict:
@@ -299,9 +306,9 @@ async def test_each_difference_is_judged_by_the_replayed_evidence_of_both_sides(
         assert opened["status"] == "open"
         unrep = judged["Thu nhập trung bình là 1.5."]
         assert unrep["status"] == "unreproduced" and unrep["unreproduced"] == ["critic"]
-        assert unrep["reason"] == "bằng chứng của bên phản biện không tái lập được"
+        assert unrep["reason"] == "the critic's evidence did not reproduce"
         bare = judged["Trợ lý sai ở pdays."]
-        assert bare["status"] == "rejected" and "thiếu bằng chứng của trợ lý" in bare["reason"]
+        assert bare["status"] == "rejected" and "no evidence from the assistant" in bare["reason"]
         # a number no evidence gives is flagged, not a reason to reject
         flagged = judged["Có 12345 dòng lệch ở pdays."]
         assert flagged["status"] != "rejected" and flagged["unsourced_numbers"] == ["12345"]
@@ -313,7 +320,7 @@ async def test_each_difference_is_judged_by_the_replayed_evidence_of_both_sides(
         # default and nothing it said was applied
         assert len(progress["critique_limitations"]) == 4
         assert "Mã 999 của pdays cần xử lý khác." in progress["critique_limitations"][0]
-        assert "số không có trong bằng chứng: 12345" in progress["critique_limitations"][1]
+        assert "numbers not in the evidence: 12345" in progress["critique_limitations"][1]
 
         index = found["critique"]["disagreements"].index(opened)
         decided = await client.post(
@@ -375,7 +382,7 @@ async def test_the_verification_waits_for_the_critic_review_and_a_new_revision_m
         verified = await _work(harness, ws, "user", lambda r: service.verify(r, None))
         assert verified["clean"], verified["label"]
         progress = await _progress(client, base)
-        assert progress["critique"] is None and _phase(progress)["state"] == "in_progress"
+        assert progress["critique"] is None and _phase(progress)["decision"] == "open"
 
         # the verification starts the critique by code; with no critic model it is recorded as
         # not independent, a limitation, and phase 7 may end
@@ -384,7 +391,7 @@ async def test_the_verification_waits_for_the_critic_review_and_a_new_revision_m
         await critic_module.critics_of(harness.app.state).settle()
         progress = await _progress(client, base)
         assert progress["critique"] == "not_independent"
-        assert _phase(progress)["state"] == "done"
+        assert _phase(progress)["decision"] == "complete"
         assert NOT_INDEPENDENT in progress["critique_limitations"]
         assert NOT_INDEPENDENT in progress["label"]
         found = (await client.get(f"{base}/critique")).json()["data"]
@@ -403,8 +410,27 @@ async def test_the_verification_waits_for_the_critic_review_and_a_new_revision_m
         )  # fmt: skip
         assert added.status_code == 201, added.text
         progress = await _progress(client, base)
-        assert progress["critique"] == "stale" and _phase(progress)["state"] == "in_progress"
+        assert progress["critique"] == "stale" and _phase(progress)["decision"] == "open"
         assert (await client.get(f"{base}/critique")).json()["data"]["state"] == "stale"
+
+
+async def test_a_critique_that_fails_again_holds_the_study_no_more(harness: Harness, monkeypatch):
+    async def down(*args, **kwargs):
+        raise ConnectionError("no model")
+
+    monkeypatch.setattr(critic_module, "critique", down)
+    async with harness.client() as client:
+        s, ws, base = await _open_lifecycle(harness, client)
+        seen = []
+        for _ in range(2):
+            await _job(harness, client, base, await client.post(f"{base}/verify", json={},
+                                                                headers=s.headers))  # fmt: skip
+            await critic_module.critics_of(harness.app.state).settle()
+            progress = await _progress(client, base)
+            seen.append((progress["critique"], _phase(progress)["decision"]))
+        # once: the verification is asked again; twice: it goes on, and the label says so
+        assert seen == [("failed", "open"), ("unavailable", "complete")]
+        assert "critique failed" in progress["critique_limitations"][0]
 
 
 async def _critic_review_row(harness, ws):
@@ -425,8 +451,9 @@ async def test_a_critic_on_the_assistants_own_model_is_not_independent(harness: 
 
 
 def _docker():
-    import docker
     from agents.sandbox.sandboxes.docker import DockerSandboxClient, DockerSandboxClientOptions
+
+    import docker
 
     return DockerSandboxClient(docker.from_env()), DockerSandboxClientOptions(
         image=image(), network_mode="none"
@@ -481,8 +508,9 @@ async def test_the_critic_runs_code_in_its_sandbox_under_the_seal_and_its_runs_r
     assert [r.payload["data"]["execution_status"] for r in runs] == ["succeeded", "succeeded"]
     assert [r.payload["data"]["output_status"] for r in runs] == ["shown", "shown"]
     assert all(r.actor_label == CRITIC for r in runs)
-    early = next(r for r in rows if r.kind == "rule.seal_blocked")
-    assert early.payload["role"] == "critic"
+    # the critic reviews independently: its look at the outcome waits for the seal
+    early = next(r for r in rows if r.kind == "tool.finished" and r.payload["call_id"] == "early")
+    assert early.payload["role"] == "critic" and early.payload["status"] == "refused"
     looks = [r for r in rows if r.object_kind == "data.look" and r.actor_label == CRITIC]
     # the load is one look and the run that read the outcome after it is another
     assert [x.payload["data"]["check"] for x in looks] == ["agent_sandbox", "agent_run"]
@@ -561,7 +589,7 @@ async def test_a_critic_review_on_an_older_working_revision_is_stale(harness: Ha
         await _job(harness, client, base, await client.post(f"{base}/verify", json={},
                                                             headers=s.headers))  # fmt: skip
         await critic_module.critics_of(harness.app.state).settle()
-        assert _phase(await _progress(client, base))["state"] == "done"
+        assert _phase(await _progress(client, base))["decision"] == "complete"
         version = await _work(harness, ws, "user", critic_module._version_id)
         # a critique that started on revision 1, recorded after revision 2 was committed: the
         # critic's own write marks it stale (``object.stale``), nothing compares later
@@ -589,7 +617,7 @@ async def test_a_critic_review_on_an_older_working_revision_is_stale(harness: Ha
         progress = await _progress(client, base)
 
     assert progress["critique"] == "stale"
-    assert _phase(progress)["state"] == "in_progress"
+    assert _phase(progress)["decision"] == "open"
 
 
 async def test_each_turn_of_the_critic_books_one_cost_entry_with_its_tokens(harness: Harness):

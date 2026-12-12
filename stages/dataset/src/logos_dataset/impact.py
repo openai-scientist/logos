@@ -121,6 +121,18 @@ def summary(series: pd.Series, min_cell: int) -> dict[str, Any]:
     return out
 
 
+def _respaced(old: pd.Series, new: pd.Series) -> np.ndarray:
+    """True where both cells are text and one is the other with edge spaces removed or added."""
+    if pd.api.types.is_numeric_dtype(old) or pd.api.types.is_numeric_dtype(new):
+        return np.zeros(len(old), dtype=bool)
+    pairs = zip(old.tolist(), new.tolist(), strict=True)
+    return np.array(
+        [isinstance(a, str) and isinstance(b, str) and a != b and a.strip() == b.strip()
+         for a, b in pairs],
+        dtype=bool,
+    )  # fmt: skip
+
+
 def frame_change(before: pd.DataFrame, after: pd.DataFrame, outcome: Outcomes) -> dict[str, Any]:
     """Rows and cells that differ between two versions of one table, matched by row identity;
     ``outcome_touched``: a step changed a cell of a column of ``outcome``."""
@@ -131,7 +143,8 @@ def frame_change(before: pd.DataFrame, after: pd.DataFrame, outcome: Outcomes) -
     by_column: dict[str, int] = {}
     for name in shared:
         old, new = before.loc[common, name], after.loc[common, name]
-        differ = ~same_cells(old, new)
+        # edge spaces are no new meaning, yet "WEST " and "WEST" are two levels to an analysis
+        differ = ~same_cells(old, new) | _respaced(old, new)
         n = int(differ.sum())
         if n:
             by_column[str(name)] = n

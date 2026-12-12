@@ -25,6 +25,31 @@ ROW_SAMPLE = 400
 Answer = Callable[[dict[str, Any], dict[str, Any]], None]
 
 
+#: The product's time budget for one turn of the researcher (the Bank journey in auto mode):
+#: measured and reported, the turn is never cut at it.
+BUDGET_SECONDS = 25 * 60
+
+
+def _unshown(record: dict[str, Any]) -> dict[str, Any]:
+    """A record without the output of a Run the model was allowed to see: that output is the
+    ledger of what it saw, kept on purpose; every other field is still searched for rows."""
+    payload = record.get("payload") or {}
+    data = payload.get("data")
+    if not (
+        isinstance(data, dict)
+        and str(data.get("id", "")).startswith("run-")
+        and data.get("output_status") in ("shown", "partial")
+    ):
+        return record
+    kept = {**payload, "data": {k: v for k, v in data.items() if k != "output"}}
+    if isinstance(payload.get("core"), str):  # the same Run as the core wrote it, as JSON text
+        core = json.loads(payload["core"])
+        if isinstance(core.get("object"), dict):
+            core["object"] = {k: v for k, v in core["object"].items() if k != "output"}
+        kept["core"] = json.dumps(core, ensure_ascii=False)
+    return {**record, "payload": kept}
+
+
 class Refusal(Exception):
     """A call the platform refused."""
 
@@ -94,9 +119,10 @@ class Live(api.Platform):
 
     async def progress(self) -> list[dict[str, Any]]:
         try:
-            read = await self.get(f"{self._workspace}/data/progress")
+            # the phases are the platform's, the same route for every kind of Workspace
+            read = await self.get(f"{self._workspace}/phases")
         except httpx.HTTPStatusError:
-            return []  # nothing checked yet
+            return []  # nothing read yet
         phases = read.get("phases") or []
         self.monitor.phases(phases)
         return phases
@@ -196,6 +222,7 @@ class Live(api.Platform):
         self._workspace = workspace
         number = len(self.meter.turns) + 1
         before = self.meter.tokens["input"] + self.meter.tokens["output"]
+        worked = self.meter.worked()
         self.monitor.line(f"lượt {number} bắt đầu")
         try:
             async with asyncio.timeout(self.turn_seconds):
@@ -206,6 +233,14 @@ class Live(api.Platform):
             return self.monitor.check(f"lượt {number} chạy xong", False, type(error).__name__)
         done = self.meter.turns[-1].done
         used = self.meter.tokens["input"] + self.meter.tokens["output"] - before
+        # the product's budget is measured, never enforced by cutting the turn: on the work the
+        # platform measured, its "continue" turns included, the researcher's waits apart
+        took = self.meter.worked() - worked
+        self.monitor.check(
+            f"lượt {number} trong ngân sách {BUDGET_SECONDS // 60} phút",
+            took <= BUDGET_SECONDS,
+            f"{took:.0f}s",
+        )
         self.monitor.line(f"lượt {number} kết thúc", done)
         return self.monitor.check(
             f"lượt {number} có token, tiền và độ trễ",
@@ -279,6 +314,9 @@ class Live(api.Platform):
 
     async def closing_checks(self, planted: Sequence[str] = ()) -> None:
         written = []
+        # every usage the record holds, of every turn: a turn cut short by the time limit goes on
+        # on the platform, and its later usage is in the record, not in what the meter followed
+        recorded = {"input": 0, "output": 0}
         outside = {"input": 0, "output": 0}  # usage of runs no turn of ours followed (critic)
         for workspace in self.workspaces:
             await self.critique_settled(workspace)
@@ -287,15 +325,18 @@ class Live(api.Platform):
             for body in records:
                 self.monitor.record(body)  # Run, Look and Finding made outside a turn
                 used = body.get("payload") or {}
-                if body.get("kind") == "usage" and used.get("turn_id") not in self.followed:
+                if body.get("kind") == "usage":
                     new = api._new_tokens(used, counted.setdefault(used.get("turn_id"), {}))
-                    for kind in outside:
-                        outside[kind] += new.get(f"{kind}_tokens") or 0
-            written.append(json.dumps(records, ensure_ascii=False))
+                    for kind in recorded:
+                        recorded[kind] += new.get(f"{kind}_tokens") or 0
+                        if used.get("turn_id") not in self.followed:
+                            outside[kind] += new.get(f"{kind}_tokens") or 0
+            written.append(json.dumps([_unshown(r) for r in records], ensure_ascii=False))
         canaries = self.canaries | set(planted)
         for name, read in (("sự kiện và Study Record", None), ("log của management", self.logs)):
             try:
-                text = "\n".join(written + [json.dumps(self.events, ensure_ascii=False)])
+                streamed = [_unshown({"payload": e})["payload"] for e in self.events]
+                text = "\n".join(written + [json.dumps(streamed, ensure_ascii=False)])
                 text = text if read is None else read()
             except Exception as error:
                 self.monitor.check(f"không giá trị dòng thô trong {name}", False, repr(error)[:80])
@@ -308,7 +349,8 @@ class Live(api.Platform):
             )
         usage = await self.call("GET", f"/projects/{self.project}/spending/usage")
         ledger = [usage["totals"].get(f"{k}_tokens") or 0 for k in ("input", "output")]
-        events = [self.meter.tokens[k] + outside[k] for k in ("input", "output")]
+        # what the meter followed plus the rest, or the record's whole count when it holds more
+        events = [max(self.meter.tokens[k] + outside[k], recorded[k]) for k in ("input", "output")]
         self.monitor.check(
             "sổ chi phí khớp sự kiện usage",
             ledger == events,

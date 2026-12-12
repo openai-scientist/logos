@@ -16,7 +16,7 @@ from logos_dataset import charts
 from management.workspace.data.jobs import jobs_of
 from tests.helpers.datasets import upload_dataset
 from tests.helpers.harness import Harness
-from tests.integration.workspace.helpers import RAW_VALUE, records, study, workspace
+from tests.integration.workspace.helpers import RAW_VALUE, phases_url, records, study, workspace
 
 
 def table(n: int = 1200, seed: int = 7) -> bytes:
@@ -214,11 +214,12 @@ async def test_the_story_the_gate_of_the_outcome_and_the_handoff_through_the_api
         assert kinds["keep_row_order"]["binding"] is True
         assert [v["name"] for v in document["views"]] == ["model"]
 
-        progress = keep(await client.get(f"{base}/progress")).json()["data"]
+        progress = keep(await client.get(phases_url(base))).json()["data"]
         assert [p["phase"] for p in progress["phases"]] == list(range(9))
-        states = {p["key"]: p["state"] for p in progress["phases"]}
-        assert states["explore"] == "done" and states["handoff"] == "in_progress"
-        assert progress["coverage"]["entries"]
+        decisions = {p["key"]: p["decision"] for p in progress["phases"]}
+        assert decisions["explore"] == "complete" and decisions["handoff"] != "complete"
+        coverage = keep(await client.get(f"{base}/progress")).json()["data"]["coverage"]
+        assert coverage["entries"]
 
     assert all(RAW_VALUE not in body for body in bodies)
     rows = await records(harness, ws["id"])

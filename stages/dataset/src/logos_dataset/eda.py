@@ -33,7 +33,15 @@ import numpy as np
 import pandas as pd
 
 from logos_data import leads
-from logos_data.objects import Finding, Lineup, LineupChoice, Look, Prediction, digest
+from logos_data.objects import (
+    Finding,
+    Lineup,
+    LineupChoice,
+    Look,
+    Prediction,
+    RaisedQuestion,
+    digest,
+)
 from logos_data.params import Params
 from logos_data.record import StudyRecord
 from logos_dataset import charts, explain
@@ -1120,6 +1128,7 @@ def outcome_view(
     note: str | None = None,
     findings: list[Finding] | None = None,
     p: Params | None = None,
+    forbidden: frozenset[str] = frozenset(),
 ) -> OutcomeView:
     """The chart of each column's relation with the outcome, against the noise bar. Refused before
     the seal decision (``NotSealed``), unless the gate may go without one (``allow_unsealed``: it
@@ -1252,12 +1261,21 @@ def outcome_view(
         [look.id, prediction.id],
     )
     _held(item)
+    raised = questions(view.outcome, above, findings or [], forbidden=forbidden)
+    for q in raised:
+        # each kept with where it comes from, so the next stage reads it as raised after looking
+        gate.record.append(
+            RaisedQuestion(
+                text=q["text"], form=q["form"], columns=q["columns"], part=part, look=look.id,
+                prediction=prediction.id, based_on=[look.id, prediction.id, *q["based_on"]],
+            )
+        )  # fmt: skip
     return OutcomeView(
         item,
         prediction,
         look,
         above,
-        questions(view.outcome, above, findings or []),
+        raised,
         {"beat_the_bar": hit, "did_not": missed, "not_expected": unexpected},
     )
 
@@ -1267,10 +1285,17 @@ def rows_word(part: str) -> str:
 
 
 def questions(
-    outcome: str, above: list[dict[str, Any]], findings: list[Finding], most: int = 10
+    outcome: str,
+    above: list[dict[str, Any]],
+    findings: list[Finding],
+    most: int = 10,
+    *,
+    forbidden: frozenset[str] = frozenset(),
 ) -> list[dict[str, Any]]:
     """Open questions the charts raise: to describe, to predict or to compare. Each is marked as
-    generated after looking, so it is never taken for a question stated beforehand."""
+    generated after looking, so it is never taken for a question stated beforehand. A column
+    forbidden as a predictor (known only after the outcome) raises none: a question would hand
+    it on as a lead the next stage must not follow."""
     found: list[dict[str, Any]] = []
 
     def ask(text: str, form: str, columns: list[str], based_on: list[str]) -> None:
@@ -1284,7 +1309,7 @@ def questions(
             }
         )
 
-    for a in above[:3]:
+    for a in [a for a in above if a["column"] not in forbidden][:3]:
         ask(
             f"Does {a['column']} predict {outcome} on the rows kept aside?",
             "predict",

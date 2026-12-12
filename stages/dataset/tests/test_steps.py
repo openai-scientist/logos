@@ -47,7 +47,7 @@ def test_mean_fill_is_labelled_as_learning_and_missing_codes_pass_unlabelled(tmp
     # layer 2 learns nothing: the step is handed on to be fitted in each fold, never approved
     assert fill.state == "in_fold"
     assert fill.locality["reason"] == "learns_from_other_rows"
-    assert fill.locality["label"] == "học từ dữ liệu"
+    assert fill.locality["label"] == "learns from the data"
     (constraint,) = [c for c in record.items(Constraint) if c.kind == "learn_in_fold"]
     assert constraint.columns == ["pdays"] and constraint.value["binding"] is True
     assert fill.id in constraint.based_on
@@ -139,6 +139,43 @@ def test_a_mean_fill_learns_from_the_data_even_when_the_test_sample_misses_its_g
     cleaning = Cleaning(record, next(iter(record.items(DatasetVersion))))
     fill = cleaning.propose("fill_mean", ["x"], reason="five gaps", by="ana")
     assert cleaning.preview(fill.id)["locality"]["local"] is False
-    assert fill.state == "in_fold" and fill.locality["label"] == "học từ dữ liệu"
+    assert fill.state == "in_fold" and fill.locality["label"] == "learns from the data"
     (constraint,) = [c for c in record.items(Constraint) if c.kind == "learn_in_fold"]
     assert constraint.columns == ["x"] and fill.id in constraint.based_on
+
+
+def test_dates_written_several_ways_become_one_day_and_an_ambiguous_cell_refuses_the_step():
+    from logos_dataset.steps import StepRefused, spec
+
+    frame = pd.DataFrame({"joined": ["2024-06-21", "21/06/2024", None], "y": [1, 0, 1]})
+    step = {"kind": "parse_date", "columns": ["joined"],
+            "params": {"formats": ["%Y-%m-%d", "%d/%m/%Y"]}}  # fmt: skip
+    out = apply_step(frame, step, "y")
+    assert out["joined"].tolist()[:2] == ["2024-06-21", "2024-06-21"]
+    assert out["joined"].isna().tolist()[2] and out["y"].tolist() == [1, 0, 1]
+    both = {**step, "params": {"formats": ["%d/%m/%Y", "%m/%d/%Y"]}}
+    with pytest.raises(StepRefused, match="1 read as more than one day") as refused:
+        apply_step(pd.DataFrame({"joined": ["03/04/2024"], "y": [1]}), both, "y")
+    assert "03/04" not in str(refused.value)  # counts, never a cell
+    with pytest.raises(StepRefused, match="directive"):
+        spec("parse_date", ["joined"], {"formats": ["dd/mm/yyyy"]}, ["joined", "y"], "y")
+
+
+def test_units_converted_only_beyond_a_fixed_bound_leave_the_other_rows_as_they_were():
+    frame = pd.DataFrame({"weight_kg": [60.0, 72000.0, None, 55.5], "y": [1, 0, 1, 0]})
+    step = {"kind": "convert_units", "columns": ["weight_kg"],
+            "params": {"factor": 0.001, "above": 1000}}  # fmt: skip
+    out = apply_step(frame, step, "y")
+    assert out["weight_kg"].tolist()[:2] == [60.0, 72.0] and out["weight_kg"].tolist()[3] == 55.5
+    assert out["weight_kg"].isna().tolist()[2]
+
+
+def test_a_bounded_conversion_keeps_every_other_cell_and_a_date_format_must_be_a_whole_day():
+    from logos_dataset.steps import StepRefused, spec
+
+    frame = pd.DataFrame({"w": ["60000", "unparsed", "55"], "y": [1, 0, 1]})
+    step = {"kind": "convert_units", "columns": ["w"], "params": {"factor": 0.001, "above": 1000}}
+    assert apply_step(frame, step, "y")["w"].tolist() == ["60.0", "unparsed", "55"]  # text stays
+    for bad in (["%d/%m"], ["%d %b %Y"], ["%d/%d/%Y"]):
+        with pytest.raises(StepRefused):
+            spec("parse_date", ["j"], {"formats": bad}, ["j", "y"], "y")

@@ -1,0 +1,15 @@
+{
+ "id": "dv-intake",
+ "dataset_id": "ds-1",
+ "kind": "intake",
+ "parent_version_id": "dv-raw",
+ "row_count": 41188,
+ "column_names": [
+  "age",
+  "job",
+  "duration",
+  "pdays",
+  "y"
+ ],
+ "sha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+}

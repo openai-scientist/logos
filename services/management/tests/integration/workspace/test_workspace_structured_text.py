@@ -7,7 +7,7 @@ import json
 from agents.testing import function_call
 
 from tests.helpers.harness import Harness
-from tests.integration.workspace.helpers import RAW_VALUE, agent_session, records
+from tests.integration.workspace.helpers import RAW_VALUE, agent_session, at_phase, records
 from tests.integration.workspace.test_workspace_prepare import (
     _finished,
     _prepared,
@@ -28,6 +28,7 @@ def _propose(call_id: str, kind: str, spec: dict, evidence: str = "the level nam
 async def test_a_text_structure_is_checked_then_waits_for_the_researcher(harness: Harness):
     async with harness.client() as client:
         s, ws, base = await _prepared(harness, client)
+        await at_phase(harness, ws["id"], "treat")
         sess = await agent_session(client, s, ws["id"])
         order = {"order": ["hanoi", "hue", "danang"], "outside": ["unknown"]}
         await _say(

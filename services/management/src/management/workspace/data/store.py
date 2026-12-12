@@ -11,7 +11,7 @@ core's content id with the Workspace's mark (two Workspaces of a Study may hold 
 content). A feature keeps one object for its life: proposed, then approved or rejected by a
 transition of that object, each carrying the core's new state; steps are not core objects, the
 Working Revision (the ``recipe`` object) keeps them. A new claim of a feature or a pattern
-("đã hiệu chỉnh") is a new version of its object, the version before it superseded.
+("corrected") is a new version of its object, the version before it superseded.
 ``based_on`` holds the refs of the objects the core says it is based on. The core line is kept
 in ``payload.core`` and the object in ``payload.data``; neither holds a row of data.
 """
@@ -24,8 +24,9 @@ from dataclasses import dataclass, field
 from typing import Any, TypeVar
 from uuid import UUID
 
+from logos_data.facts import facts as data_facts
+from logos_data.objects import DatasetVersion as CoreVersion
 from logos_data.objects import (
-    KINDS,
     Feature,
     Multiverse,
     NumberWarning,
@@ -35,7 +36,6 @@ from logos_data.objects import (
     Seal,
     Stored,
 )
-from logos_data.objects import DatasetVersion as CoreVersion
 from logos_data.record import MemoryRecord
 from logos_dataset.explore import CLAIMS
 from sqlalchemy import func, select
@@ -48,42 +48,27 @@ from management.workspace import objects
 from management.workspace.data.tables import ParentUnreadable, workspace_table
 from management.workspace.models import StudyRecord, Workspace
 from management.workspace.objects import OFFICIAL
-from management.workspace.record import append_record
+from management.workspace.record import (
+    CORE,
+    Actor,
+    append_record,
+    core_events,
+    core_lines,
+    object_id,
+    replay,
+)
 
 KIND_PREFIX = "data."
-CORE = "core"
 SOURCE_PREFIX = "platform:"
 SEAL_DECIDED = "seal.decided"
 #: The Study Record's own records of a change of phase, beside the core objects that hold it.
 PHASE_ENTERED = "phase.entered"
 PHASE_SUMMARY = "phase.summary"
-MARK = "~"
 T = TypeVar("T")
-
-
-@dataclass(frozen=True)
-class Actor:
-    kind: str  # user or agent
-    user_id: UUID | None
-    label: str | None = None
-
-
-def object_id(core_id: str, workspace_id: UUID) -> str:
-    return f"{core_id}{MARK}{workspace_id.hex[:8]}"
-
-
-def core_id(any_id: str) -> str:
-    """The core id of a Workspace object id, or the id itself."""
-    return any_id.split(MARK, 1)[0]
 
 
 def object_kind(item: Stored) -> str:
     return KIND_PREFIX + type(item).__name__.lower()
-
-
-def parse(line: str) -> Stored:
-    entry = json.loads(line)
-    return KINDS[entry["type"]].model_validate(entry["object"])
 
 
 class WorkspaceRecord(MemoryRecord):
@@ -224,13 +209,6 @@ async def _bytes(file_store, key: str) -> bytes:
     return b"".join(chunks)
 
 
-def _data_rows(workspace_id: UUID):
-    return select(StudyRecord).where(
-        StudyRecord.workspace_id == workspace_id,
-        StudyRecord.object_kind.like(f"{KIND_PREFIX}%"),
-    )
-
-
 async def _tail(db: AsyncSession, workspace_id: UUID) -> tuple[int, int]:
     """The last ``seq`` of the Workspace's data records, and how many there are."""
     row = (
@@ -286,10 +264,6 @@ async def _raws(
             raws[item["raw_sha256"]] = await _bytes(app_state.file_store, platform.storage_key)
 
 
-def _core_lines(rows) -> list[str]:
-    return [row.payload[CORE] for row in rows if CORE in (row.payload or {})]
-
-
 async def load(db: AsyncSession, app_state, workspace: Workspace) -> WorkspaceRecord:
     """The core record of ``workspace``, ready for an operation (``begin``). The record kept
     from the operation before is used as it is when no data record was written since, or with
@@ -301,13 +275,13 @@ async def load(db: AsyncSession, app_state, workspace: Workspace) -> WorkspaceRe
     if held is not None and (held.seq, held.rows) != (seq, rows):
         later = list(
             await db.scalars(
-                _data_rows(workspace.id)
+                core_events(workspace.id, KIND_PREFIX)
                 .where(StudyRecord.seq > held.seq)
                 .order_by(StudyRecord.seq.asc())
             )
         )
         if held.seq <= seq and held.rows + len(later) == rows:
-            lines = _core_lines(later)
+            lines = core_lines(later)
             await _raws(db, app_state, workspace.id, lines, held.record.raws)
             held.record.extend(lines)
             held.seq, held.rows = seq, rows
@@ -315,8 +289,10 @@ async def load(db: AsyncSession, app_state, workspace: Workspace) -> WorkspaceRe
         else:
             held = None
     if held is None:
-        found = await db.scalars(_data_rows(workspace.id).order_by(StudyRecord.seq.asc()))
-        lines = _core_lines(found)
+        found = await db.scalars(
+            core_events(workspace.id, KIND_PREFIX).order_by(StudyRecord.seq.asc())
+        )
+        lines = core_lines(found)
         raws: dict[str, bytes] = {}
         await _raws(db, app_state, workspace.id, lines, raws)
         held = projections.held[workspace.id] = Projection(WorkspaceRecord(lines, raws), seq, rows)
@@ -336,12 +312,12 @@ async def written(db: AsyncSession, app_state, workspace_id: UUID, record: Works
 
 
 #: Core objects whose later versions are the same Workspace object: its life (proposed, then
-#: approved or rejected) by transitions, a new claim ("đã hiệu chỉnh") by a new version.
+#: approved or rejected) by transitions, a new claim ("corrected") by a new version.
 LINEAGES = (Feature, Pattern)
 STATES = {
-    "proposed": "đề xuất",
-    "approved": "đã duyệt",
-    "rejected": "bị từ chối",
+    "proposed": "proposed",
+    "approved": "approved",
+    "rejected": "rejected",
 }
 
 
@@ -349,16 +325,16 @@ def _summary(item: Stored) -> str:
     match item:
         case Feature():
             return (
-                f"Đặc trưng {item.name} = {item.formula}: {STATES[item.state]} ({item.label}; "
-                f"{CLAIMS[item.claim]}; {item.runs} lần chạy, {item.looks} lần nhìn outcome)."
+                f"Feature {item.name} = {item.formula}: {STATES[item.state]} ({item.label}; "
+                f"{CLAIMS[item.claim]}; {item.runs} runs, {item.looks} looks at the outcome)."
             )
         case Pattern():
             return (
-                f"Mẫu hình trên {', '.join(item.columns)}: {CLAIMS[item.claim]}; "
-                f"{item.runs} lần chạy, {item.looks} lần nhìn outcome."
+                f"Pattern on {', '.join(item.columns)}: {CLAIMS[item.claim]}; "
+                f"{item.runs} runs, {item.looks} looks at the outcome."
             )
         case NumberWarning():
-            return f"Cảnh báo: số không có trong bằng chứng được trích: {', '.join(item.numbers)}."
+            return f"Warning: numbers not in the cited evidence: {', '.join(item.numbers)}."
         case PhaseEntered():
             moved = f" from {item.from_phase}" if item.from_phase else ""
             why = f": {item.reason}" if item.reason else ""
@@ -368,8 +344,8 @@ def _summary(item: Stored) -> str:
             return f"Summary of phase {item.phase}: {item.text}{left}"
         case Multiverse():
             return (
-                f"Multiverse làm sạch: {len(item.universes)}/{item.combinations} tổ hợp, "
-                f"{len(item.limitations)} giới hạn."
+                f"Cleaning multiverse: {len(item.universes)} of {item.combinations} combinations, "
+                f"{len(item.limitations)} limitations."
             )
         case _:
             name = type(item).__name__
@@ -463,7 +439,7 @@ async def flush(
             if action == "version" and previous is not None and previous.status in OFFICIAL:
                 await objects.transition(
                     db, workspace.project_id, mine["id"], previous.version, "superseded",
-                    payload={"summary": f"Thay bằng phiên bản {life.version}."}, **actor_args,
+                    payload={"summary": f"Replaced by version {life.version}."}, **actor_args,
                 )  # fmt: skip
         if isinstance(item, CoreVersion) and (mine["id"], 1) not in versions:
             # a new data version: what rests on the older ones is stale (nothing runs again)
@@ -475,7 +451,7 @@ async def flush(
                 db,
                 workspace.id,
                 kind=SEAL_DECIDED,
-                payload={"summary": f"Đã niêm phong: {item.method} {item.fraction}."},
+                payload={"summary": f"Sealed: {item.method} {item.fraction}."},
                 refs=[mine],
                 **actor_args,
             )
@@ -492,3 +468,11 @@ async def flush(
             )
         written.append(mine)
     return written
+
+
+async def facts_of(db: AsyncSession, workspace: Workspace, until: int | None = None) -> dict:
+    """What this data Workspace hands on of its data (``logos_data.facts``), as its record stands
+    up to ``until``: what a Workspace downstream reads when no package of it is frozen yet."""
+    record = MemoryRecord()
+    record.lines = await replay(db, workspace.id, KIND_PREFIX, until=until)
+    return data_facts(record)

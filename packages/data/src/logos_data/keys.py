@@ -4,13 +4,14 @@ from __future__ import annotations
 
 from typing import Any
 
+import numpy as np
 import pandas as pd
 
 
 def is_row_sequence(series: pd.Series) -> bool:
     if series.isna().any() or len(series) == 0:
         return False
-    numbers = pd.to_numeric(series, errors="coerce")
+    numbers = pd.Series(pd.to_numeric(series, errors="coerce").to_numpy("float64", na_value=np.nan))
     if numbers.isna().any() or not (numbers % 1 == 0).all():
         return False
     values = set(numbers.astype("int64"))

@@ -1,0 +1,176 @@
+"""What the question core reads of the data Workspace: the facts of its handoff package
+(``logos_data.facts``), never its record; with the question Workspace's own decisions on top.
+
+Nothing here is asked again of the researcher: a domain a person corrected, a role a person
+confirmed and every look of the ledger come as the data core recorded them. What is missing is
+said, so the ceiling can be lowered for it instead of guessed around.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from typing import Any
+
+from logos_data.facts import FACTS_VERSION
+from logos_data.facts import facts as facts_of
+from logos_data.objects import Look
+from logos_data.record import StudyRecord
+from logos_question.objects import Decision
+
+#: The stop where the researcher gives the domain (``phases.DOMAIN``).
+DOMAIN = "domain"
+#: The stop where the researcher marks a column as an attribute nobody can change.
+ATTRIBUTE = "attribute"
+#: The stop where a person says the order of the rows was verified (a date, a documented sort).
+ROW_ORDER = "row_order"
+#: The versions of the data facts this stage reads: a package frozen at version 1 is still read,
+#: its candidates by the key of their kind, its seal with no word on whether it came late.
+READS = (1, FACTS_VERSION)
+
+
+def _source(candidate: Mapping[str, Any]) -> str:
+    """The pattern or look a candidate question came from, in any version of the facts."""
+    return candidate.get("source") or candidate.get("pattern") or candidate["look"]
+
+
+@dataclass(frozen=True)
+class Issue:
+    """A finding of the data stage's checks that a question built on the data must carry."""
+
+    id: str
+    kind: str
+    check: str
+    columns: tuple[str, ...]
+    counts: dict
+
+
+#: Finding kinds that are suggestions to the data stage, not problems of the data.
+NOT_ISSUES = ("skipped",)
+SUGGESTION = "_candidate"
+
+
+def issues_of(facts: Mapping[str, Any]) -> tuple[tuple[Issue, ...], frozenset[str]]:
+    """The data stage's current findings that are problems of the data, and the checks it
+    skipped."""
+    found = facts.get("findings", [])
+    skipped = frozenset(f["check"] for f in found if f["kind"] == "skipped")
+    issues = tuple(
+        Issue(f["id"], f["kind"], f["check"], tuple(f["columns"]), dict(f["counts"]))
+        for f in found
+        if f["kind"] not in NOT_ISSUES and not f["kind"].endswith(SUGGESTION)
+    )
+    return issues, skipped
+
+
+@dataclass(frozen=True)
+class CandidateQuestion:
+    """An open question a pattern of the exploration or a chart of the outcome raised, generated
+    after looking: ``source`` is the pattern or the look it comes from."""
+
+    text: str
+    source: str
+    columns: tuple[str, ...]
+    looks: int
+
+
+@dataclass(frozen=True)
+class DataView:
+    """The data a question can stand on. ``domain_known``: a person corrected the context, or the
+    agent settled it (``certainty`` ``settled``); an uncertain domain only the agent read is not
+    known, so the stage asks the researcher before any question that needs its meaning."""
+
+    version: str | None
+    columns: frozenset[str]
+    roles: dict[str, str]
+    confirmed: dict[str, str]
+    domain: str | None
+    certainty: str | None
+    domain_by_person: bool
+    looks: tuple[Look, ...] = ()
+    candidates: tuple[CandidateQuestion, ...] = field(default=())
+    #: The level the data stage's clean version reaches (exploration, analysis, confirmation),
+    #: None while it has no clean version: the platform reads it from the data stage's handoff.
+    readiness: str | None = None
+    #: The researcher's latest answer per column to "is it known before the outcome?".
+    known_before: dict[str, bool] = field(default_factory=dict)
+    #: The distinct values the data stage counted per column (none for the outcome before the seal).
+    distinct: dict[str, int] = field(default_factory=dict)
+    #: The rows of the data, and those set aside for confirmation; None with no seal.
+    rows: int | None = None
+    confirmation_rows: int | None = None
+    #: Whether the outcome was looked at before the seal, and the most rows a look read then:
+    #: a late seal's part is set aside but no longer unseen. None when the package does not say
+    #: (version 1).
+    late_seal: bool | None = None
+    rows_seen: int | None = None
+    #: The columns the researcher marked as attributes nobody can change (sex, ethnicity, age).
+    attributes: frozenset[str] = frozenset()
+    #: What the data stage's checks found, and the checks it skipped (by check name).
+    issues: tuple[Issue, ...] = ()
+    skipped: frozenset[str] = frozenset()
+    order_verified: bool = False
+    constraints: tuple[dict[str, Any], ...] = ()
+
+    @property
+    def domain_known(self) -> bool:
+        return self.domain is not None and (self.domain_by_person or self.certainty == "settled")
+
+    def looks_of(self, columns: set[str]) -> list[str]:
+        """The looks of the ledger that read any of ``columns``, by id."""
+        return [look.id for look in self.looks if columns & set(look.columns)]
+
+
+def read(
+    record: StudyRecord,
+    readiness: str | None = None,
+    facts: Mapping[str, Any] | None = None,
+) -> DataView:
+    """The data view: the data Workspace's ``facts`` (from its handoff package; by default read
+    from ``record`` itself, where a test keeps both cores in one record) with this stage's own
+    decisions on ``record``. A domain the researcher gave at this stage's own stop (``Decision``
+    ``domain``, known) stands as a domain a person confirmed: the data stage is not asked again."""
+    if facts is None:
+        facts = facts_of(record)
+    if facts.get("facts_version") not in READS:
+        raise ValueError(
+            f"the data facts are of version {facts.get('facts_version')!r}, not one of {READS}"
+        )
+    context = facts.get("context") or {}
+    decisions = list(record.items(Decision))
+    given = [d for d in decisions if d.stop == DOMAIN and d.known and d.choice.strip()]  # type: ignore[attr-defined]
+    domain, by_person = context.get("domain"), bool(context.get("by_person"))
+    if given:
+        domain, by_person = given[-1].choice, True  # type: ignore[attr-defined]
+    seal = facts.get("seal")
+    issues, skipped = issues_of(facts)
+    return DataView(
+        issues=issues,
+        order_verified=any(d.stop == ROW_ORDER and d.known for d in decisions),  # type: ignore[attr-defined]
+        skipped=skipped,
+        version=facts.get("version"),
+        columns=frozenset(facts.get("columns", [])),
+        roles=dict(facts.get("roles", {})),
+        confirmed=dict(facts.get("confirmed", {})),
+        domain=domain,
+        certainty=context.get("certainty"),
+        domain_by_person=by_person,
+        looks=tuple(Look.model_validate(x) for x in facts.get("looks", [])),
+        candidates=tuple(
+            CandidateQuestion(c["text"], _source(c), tuple(c["columns"]), c["looks"])
+            for c in facts.get("candidates", [])
+        ),
+        readiness=facts.get("readiness", readiness),
+        constraints=tuple(facts.get("data_constraints", [])),
+        known_before=dict(facts.get("known_before", {})),
+        distinct=dict(facts.get("distinct", {})),
+        rows=None if seal is None else seal["rows"],
+        confirmation_rows=None if seal is None else seal["confirmation_rows"],
+        late_seal=None if seal is None else seal.get("late"),
+        rows_seen=None if seal is None else seal.get("rows_seen"),
+        attributes=frozenset(
+            d.subject
+            for d in decisions
+            if d.stop == ATTRIBUTE and d.known  # type: ignore[attr-defined]
+        ),
+    )

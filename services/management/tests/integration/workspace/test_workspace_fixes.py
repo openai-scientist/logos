@@ -9,11 +9,13 @@ import pytest
 from agents import RunState
 from agents.testing import assistant_message, function_call
 from logos_agent import tool
+from logos_agent.runtime import SETTLE_NUDGES
 
 from management.core.errors import APIError
 from management.workspace import objects
 from management.workspace.models import AgentSession, Workspace, WorkspaceInput
 from management.workspace.record import append_record, study_reads, study_writes
+from management.workspace.skill_context import ensure_seeded
 from management.workspace.turns import build_runtime, turns_of
 from tests.helpers.harness import Harness
 from tests.helpers.projects import PROJECTS, create_project
@@ -93,6 +95,9 @@ async def test_two_turns_at_once_start_one_and_a_busy_session_starts_no_other(ha
         )
         ws = await workspace(client, s)
         sess = await agent_session(client, s, ws["id"])
+        # the Skills are seeded at start-up, which the harness does not run: seed them first,
+        # so the two turns race only for the session
+        await ensure_seeded(harness.app.state)
         url = f"{s.base}/{ws['id']}/sessions/{sess['id']}/turns"
         responses = await asyncio.gather(
             client.post(url, json={"text": "one"}, headers=s.headers),
@@ -174,6 +179,8 @@ async def test_auto_mode_counts_only_official_versions_as_evidence(harness: Harn
                 )],
                 [assistant_message("ok")],
             ]
+            # auto mode before the last phase: each answer is told to go on, up to the nudges
+            + [[assistant_message("ok")]] * SETTLE_NUDGES * runs
         )  # fmt: skip
         sess = await agent_session(client, s, ws["id"], mode="auto")
         await turn(harness, client, s, ws["id"], sess["id"])
@@ -184,6 +191,7 @@ async def test_auto_mode_counts_only_official_versions_as_evidence(harness: Harn
         assert ran == [dataset["id"]]
         (started,) = [r for r in rows if r.kind == "tool.started"]
         assert started.payload["evidence"] == [finding["id"]]
+        assert "Do not end the turn" in str(s.model.last_call.input)
         assert finished[-1].payload["status"] == "done"
     else:
         assert ran == []
@@ -277,6 +285,23 @@ async def test_an_unpinned_external_source_still_lowers_the_claim(harness: Harne
     assert made.labels == [objects.EXTERNAL]
     (done,) = [r for r in rows if r.kind == "message.done"]
     assert done.payload["claim"] == "exploratory"
+
+
+async def test_an_external_label_written_before_the_core_spoke_english_still_counts(
+    harness: Harness,
+):
+    async with harness.client() as client:
+        s = await study(harness, client)
+        ws = await workspace(client, s)
+    async with study_writes(harness.app.state) as db:
+        row = await db.get(Workspace, UUID(ws["id"]))
+        await objects.create_object(
+            db, row, object_kind="finding", data={"n": 1}, status="committed",
+            actor_kind="agent", actor_user_id=None, labels=["nguồn ngoài, chưa kiểm"],
+        )  # fmt: skip
+    async with study_reads(harness.app.state) as db:
+        assert await objects.labelled(db, UUID(ws["id"]), *objects.EXTERNAL_LABELS)
+        assert not await objects.labelled(db, UUID(ws["id"]), "another label")
 
 
 async def test_an_object_is_marked_stale_once_for_an_input_replaced_twice(harness: Harness):

@@ -18,8 +18,8 @@ from management.workspace.data import critic as critic_module
 from management.workspace.data import lifecycle, service
 from management.workspace.data.jobs import jobs_of
 from management.workspace.data.sandbox import FEATURES, data_sandbox
-from management.workspace.data.store import Actor
 from management.workspace.data.tables import parent_table
+from management.workspace.record import Actor
 from tests.helpers.datasets import upload_dataset
 from tests.helpers.harness import Harness
 from tests.integration.workspace.helpers import (
@@ -29,6 +29,7 @@ from tests.integration.workspace.helpers import (
     open_data,
     records,
     study,
+    verify,
     workspace,
 )
 from tests.integration.workspace.test_workspace_data import _job
@@ -93,7 +94,7 @@ def _declare(column: str):
     return work
 
 
-async def _two_outcome_workspace(harness, client, purpose: str):
+async def _two_outcome_workspace(harness, client, purpose: str, *, seal_before_checks=False):
     s = await study(harness, client)
     ws = await workspace(client, s)
     base = f"{s.base}/{ws['id']}/data"
@@ -104,7 +105,18 @@ async def _two_outcome_workspace(harness, client, purpose: str):
     version_id = await intake_of(client, s, uploaded.json()["data"])
     opened = await open_data(client, s, ws, version_id, outcome="y", purpose=purpose)
     assert opened["outcomes"] == ["y"]
-    body = {"dataset_version_id": version_id}
+    if seal_before_checks:
+        # Materialize the opened version and declare its outcome before any profiling.
+        def prepare(record):
+            service._revising(record).declare_outcome("y")
+
+        await jobs_of(harness.app.state).run(harness.app.state, UUID(ws["id"]), prepare, AGENT)
+        sealed = await client.post(
+            f"{base}/seal", json={"method": "random", "fraction": 0.2}, headers=s.headers
+        )
+        await _job(harness, client, base, sealed)
+    # the checks read the outcome the Workspace was opened with, as a researcher's run does
+    body = {"dataset_version_id": version_id, "outcome": "y"}
     await _job(harness, client, base, await client.post(f"{base}/checks", json=body,
                                                         headers=s.headers))  # fmt: skip
     await jobs_of(harness.app.state).run(harness.app.state, UUID(ws["id"]), _declare("y2"), AGENT)
@@ -140,6 +152,7 @@ async def test_a_step_on_the_second_outcome_is_built_published_and_rebuilt_with_
         table = await _parent(harness, version_id)
         assert revision["output_sha256"] == _hash_with(table, revision["steps"], ["y", "y2"])
 
+        await verify(harness, client, s, base)
         published = await client.post(
             f"{base}/revisions/{revision['number']}/publish", headers=s.headers
         )
@@ -188,6 +201,7 @@ async def test_a_code_step_sees_neither_outcome_in_the_revision_its_preview_or_n
         assert approved.status_code == 200, approved.text
         revision = approved.json()["data"]
         number = revision["number"]
+        await verify(harness, client, s, base)
         preview = await client.get(f"{s.base}/{ws['id']}/data/revisions/{number}/publish-preview")
         assert preview.status_code == 200, preview.text
         notebook = await client.get(f"{s.base}/{ws['id']}/data/revisions/{number}/notebook")

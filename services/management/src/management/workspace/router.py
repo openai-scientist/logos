@@ -26,10 +26,13 @@ from management.core.sessions import (
     require_origin,
 )
 from management.db.session import get_db
-from management.workspace import objects, runs
+from management.workspace import exposure, objects, runs, skill_context
 from management.workspace.data.lifecycle_routes import router as lifecycle_router
 from management.workspace.data.routes import router as data_router
 from management.workspace.data.threads_routes import router as threads_router
+from management.workspace.design.routes import router as design_router
+from management.workspace.explore.routes import router as explore_router
+from management.workspace.kinds import Kind
 from management.workspace.links_routes import router as links_router
 from management.workspace.models import (
     AgentSession,
@@ -37,6 +40,8 @@ from management.workspace.models import (
     Workspace,
     WorkspaceInput,
 )
+from management.workspace.phases_routes import router as phases_router
+from management.workspace.question.routes import router as question_router
 from management.workspace.record import (
     append_record,
     hub_of,
@@ -55,14 +60,18 @@ router.include_router(data_router)
 router.include_router(threads_router)
 router.include_router(lifecycle_router)
 router.include_router(runs_router)
+router.include_router(phases_router)
 router.include_router(links_router)
+router.include_router(explore_router)
+router.include_router(question_router)
+router.include_router(design_router)
 
 KEEP_ALIVE_SECONDS = 15
 STREAM_PAGE = 500
 
 
 class WorkspaceCreate(BaseModel):
-    kind: Literal["data", "question", "design", "execution"]
+    kind: Kind
     name: str = Field(min_length=1, max_length=200)
 
 
@@ -124,9 +133,9 @@ class Decision(BaseModel):
     prediction: str | None = Field(default=None, max_length=4000)
     # the response to a question of the agent (ask_researcher); it approves the call: choose
     # (``answer`` is the option's label), answer (``answer`` is the researcher's words), clarify
-    # (``answer`` is their question back), delegate (the system decides) or defer (later). An
-    # ``answer`` alone is a choice when it is an option's label, else the researcher's words.
-    response: Literal["choose", "answer", "clarify", "delegate", "defer"] | None = None
+    # (``answer`` is their question back) or defer (later). An ``answer`` alone is a choice when
+    # it is an option's label, else the researcher's words.
+    response: Literal["choose", "answer", "clarify", "defer"] | None = None
     answer: str | None = Field(default=None, min_length=1, max_length=4000)
 
     def responded(self) -> bool:
@@ -234,9 +243,15 @@ async def _workspace(db: AsyncSession, project_id: UUID, workspace_id: UUID) -> 
     return row
 
 
-async def _session(db: AsyncSession, workspace: Workspace, session_id: UUID) -> AgentSession:
+async def _session(
+    db: AsyncSession, workspace: Workspace, session_id: UUID, user_id: UUID
+) -> AgentSession:
     row = await db.get(AgentSession, session_id)
-    if row is None or row.workspace_id != workspace.id:
+    if (
+        row is None
+        or row.workspace_id != workspace.id
+        or (row.design_id is not None and row.created_by != user_id)
+    ):
         raise APIError(404, "NOT_FOUND", "Session was not found")
     return row
 
@@ -278,7 +293,7 @@ async def create_workspace(
             writes,
             row.id,
             kind="workspace.created",
-            payload={"summary": f"Tạo Workspace {body.name} ({body.kind})."},
+            payload={"summary": f"Created Workspace {body.name} ({body.kind})."},
             actor_kind="user",
             actor_user_id=principal.user.id,
         )
@@ -296,6 +311,27 @@ async def list_workspaces(
         select(Workspace).where(Workspace.project_id == project_id).order_by(Workspace.created_at)
     )
     return ok([workspace_item(row) for row in rows])
+
+
+@router.get(
+    "/{project_id}/workspaces/{workspace_id}/exposures", response_model=ApiResponse[dict[str, Any]]
+)
+async def list_exposures(
+    project_id: UUID,
+    workspace_id: UUID,
+    principal: Principal = Depends(require_active_principal),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[dict[str, Any]]:
+    """The ledger of what the Workspace's agents saw: one line per tool result that reached the
+    model (its scope, part of the rows, whether it read the outcome, hash and size), never a
+    value; with the Workspace's scope now."""
+    await require_project_access(db, principal, project_id)
+    workspace = await db.get(Workspace, workspace_id)
+    if workspace is None or workspace.project_id != project_id:
+        raise APIError(404, "NOT_FOUND", "Workspace was not found")
+    return ok(
+        {"scope": await exposure.scope_of(db, workspace), **await exposure.ledger(db, workspace.id)}
+    )
 
 
 @router.get("/{project_id}/workspaces/graph", response_model=ApiResponse[Graph])
@@ -405,6 +441,45 @@ async def unpin_input(
     return ok({"id": str(input_id), "unpinned": True})
 
 
+@router.get(
+    "/{project_id}/workspaces/{workspace_id}/skills",
+    response_model=ApiResponse[list[dict[str, Any]]],
+)
+async def list_skills(
+    project_id: UUID,
+    workspace_id: UUID,
+    request: Request,
+    principal: Principal = Depends(require_active_principal),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[list[dict[str, Any]]]:
+    """List the Skills for this Workspace, their pinned versions and offers to upgrade."""
+    await require_project_access(db, principal, project_id)
+    workspace = await _workspace(db, project_id, workspace_id)
+    await db.commit()
+    return ok(await skill_context.list_skills(request.app.state, workspace))
+
+
+@router.post(
+    "/{project_id}/workspaces/{workspace_id}/skills/{name}/upgrade",
+    response_model=ApiResponse[dict[str, Any]],
+)
+async def upgrade_skill(
+    project_id: UUID,
+    workspace_id: UUID,
+    name: str,
+    request: Request,
+    principal: Principal = Depends(require_active_csrf),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[dict[str, Any]]:
+    """Accept the offered Skill version for later turns in this Workspace."""
+    await _writable(db, principal, project_id)
+    workspace = await _workspace(db, project_id, workspace_id)
+    await db.commit()
+    return ok(
+        await skill_context.upgrade_skill(request.app.state, workspace, name, principal.user.id)
+    )
+
+
 @router.post(
     "/{project_id}/workspaces/{workspace_id}/sessions",
     status_code=201,
@@ -448,7 +523,9 @@ async def send_turn(
     """Start a turn in the background; its events come on the Workspace's stream."""
     await _writable(db, principal, project_id)
     workspace = await _workspace(db, project_id, workspace_id)
-    session = await _session(db, workspace, session_id)
+    session = await _session(db, workspace, session_id, principal.user.id)
+    if session.design_id is not None:
+        raise APIError(409, "USE_DESIGN_ASK", "Start this session's turn from its design.")
     await ensure_turn_allowed(request.app.state, db, project_id)
     runtime = await make_runtime(request.app.state, workspace, session, principal.user.id)
     session = await set_running(request.app.state, workspace_id, session.id, waiting=False)
@@ -516,7 +593,7 @@ async def decide_approvals(
     """Approve or reject the waiting calls; the turn goes on in the background."""
     await _writable(db, principal, project_id)
     workspace = await _workspace(db, project_id, workspace_id)
-    session = await _session(db, workspace, session_id)
+    session = await _session(db, workspace, session_id, principal.user.id)
     if session.status != "waiting_approval" or session.run_state is None:
         raise APIError(409, "NOTHING_WAITING", "No call of this session waits for a decision")
     if session.mode == Mode.GUIDED:
@@ -529,7 +606,7 @@ async def decide_approvals(
             raise APIError(
                 422,
                 "PREDICTION_REQUIRED",
-                "Bạn đoán điều gì sẽ xảy ra? State a prediction before approving: "
+                "What do you expect to happen? State a prediction before approving: "
                 + ", ".join(missing),
             )
     decisions = {
@@ -571,7 +648,7 @@ async def change_mode(
     the next turns from their start. The change goes into the Study Record."""
     await _writable(db, principal, project_id)
     workspace = await _workspace(db, project_id, workspace_id)
-    await _session(db, workspace, session_id)
+    await _session(db, workspace, session_id, principal.user.id)
     await db.commit()
     async with study_writes(request.app.state, workspace.id) as writes:
         row = await writes.scalar(
@@ -584,7 +661,7 @@ async def change_mode(
             workspace.id,
             kind="session.mode_changed",
             payload={
-                "summary": f"Đổi chế độ: {before} → {body.mode}.",
+                "summary": f"Mode changed: {before} → {body.mode}.",
                 "session_id": str(session_id),
                 "from": before,
                 "to": str(body.mode),
@@ -617,7 +694,7 @@ async def send_message(
     call (``user.message.delivered``). With no turn running, send a turn instead."""
     await _writable(db, principal, project_id)
     workspace = await _workspace(db, project_id, workspace_id)
-    session = await _session(db, workspace, session_id)
+    session = await _session(db, workspace, session_id, principal.user.id)
     await db.commit()
     if not turns_of(request.app.state).send(session.id, body.text):
         raise APIError(409, "NOT_RUNNING", "No turn of this session is running: send a turn")
@@ -627,7 +704,7 @@ async def send_message(
             workspace.id,
             kind="user.message.queued",
             payload={
-                "summary": "Tin nhắn của bạn chờ tới lần gọi model kế tiếp.",
+                "summary": "Your message waits for the next model call.",
                 "session_id": str(session.id),
                 "turn_id": session.turn_id,
                 "text": body.text,
@@ -654,7 +731,7 @@ async def cancel_turn(
     answer comes once the turn has ended, with nothing left running."""
     await _writable(db, principal, project_id)
     workspace = await _workspace(db, project_id, workspace_id)
-    session = await _session(db, workspace, session_id)
+    session = await _session(db, workspace, session_id, principal.user.id)
     await db.commit()
     if not await turns_of(request.app.state).cancel(session.id):
         raise APIError(409, "NOT_RUNNING", "No turn of this session is running")

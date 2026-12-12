@@ -1,14 +1,14 @@
 """The Evidence Registry of a Dataset Workspace (``logos_agent.evidence``), built by code from
 its Study Record: the objects of its core (findings, column meanings, runs of code, number
-warnings, limitations) and the records of its turns (the researcher's answers and the critic's
-checks of them, what the agent settled or chose). It writes nothing."""
+warnings, limitations); the records of its turns (the researcher's answers and the critic's
+checks of them, what the agent settled or chose) are the part every kind shares
+(``management.workspace.evidence``). It writes nothing."""
 
 from __future__ import annotations
 
 from typing import Any
-from uuid import UUID
 
-from logos_agent.evidence import Entry, counts
+from logos_agent.evidence import Entry
 from logos_data.objects import (
     CleanVersion,
     ColumnMeaning,
@@ -21,31 +21,10 @@ from logos_data.objects import (
     Stored,
 )
 from logos_dataset.cleaning import current
-from sqlalchemy import select
 
-from management.workspace.data.agent import ASK, METHOD_CHOSEN
-from management.workspace.data.critic import (
-    ANSWER_CHECK_FAILED,
-    ANSWER_CHECKED,
-    ANSWER_CHECKING,
-    ANSWER_CONTRADICTION,
-    ANSWER_UNCHECKED,
-)
 from management.workspace.data.store import WorkspaceRecord
-from management.workspace.models import StudyRecord
-from management.workspace.record import study_reads
+from management.workspace.evidence import from_turns, registry  # noqa: F401 (shared part)
 
-#: What the critic's check of an answer says of it, by the record of the check.
-CHECKED = {
-    ANSWER_CHECKING: "checking",
-    ANSWER_CHECKED: "not_contradicted",  # a critic's silence is not a proof
-    ANSWER_CONTRADICTION: "contradicted",
-    ANSWER_CHECK_FAILED: "unchecked",
-    ANSWER_UNCHECKED: "unchecked",
-}
-SETTLED = ("role.settled", "timing.settled")
-#: Records that say what a claim may not be read as.
-LIMITS = ("claim.lowered", "ask.limitation")
 COMMAND_SHOWN = 400
 
 
@@ -97,10 +76,10 @@ def objects(record: WorkspaceRecord) -> dict[str, Any]:
             if f.source == "library" or backed
             else "unchecked"
         )
-        part = None if f.part == "all" else f"Chỉ đọc phần {f.part} của dữ liệu."
+        part = None if f.part == "all" else f"Reads only the {f.part} part of the data."
         entries.append(Entry(
             id=f.id,
-            claim=f"{f.check} ({f.kind}) trên " + (", ".join(f.columns) or "toàn bảng"),
+            claim=f"{f.check} ({f.kind}) on " + (", ".join(f.columns) or "the whole table"),
             type="calculation" if f.statistics else "fact",
             source={"kind": f.source, "check": f.check, "based_on": list(f.based_on)},
             method=f"{f.check}@{f.check_version}" + (f" {f.params}" if f.params else ""),
@@ -113,16 +92,16 @@ def objects(record: WorkspaceRecord) -> dict[str, Any]:
         where, stale = version(m)
         entries.append(Entry(
             id=m.id,
-            claim=f"Cột {m.column}: {m.meaning}" + (f" ({m.unit})" if m.unit else "")
-            + f", vai trò {m.role}",
+            claim=f"Column {m.column}: {m.meaning}" + (f" ({m.unit})" if m.unit else "")
+            + f", role {m.role}",
             type="literature" if m.document else "inference",
             source={"kind": "document" if m.document else "agent", "document": m.document,
                     "quote": m.quote, "proposed_by": m.proposed_by,
                     "confirmed_by": m.confirmed_by},
-            method="trích nguyên văn, code tìm thấy trong tài liệu" if m.sourced else None,
+            method="quoted word for word, found by code in the document" if m.sourced else None,
             version=where,
             verification="verified" if m.sourced else "unchecked",
-            limitation=None if m.sourced else "chưa có nguồn",
+            limitation=None if m.sourced else "no source",
             stale=stale, warnings=warned.get(m.id, []),
         ))  # fmt: skip
     for r in (i for i in items if isinstance(i, Run) and i.execution_status == "succeeded"):
@@ -130,13 +109,13 @@ def objects(record: WorkspaceRecord) -> dict[str, Any]:
         held = r.output_status == "withheld"
         entries.append(Entry(
             id=r.id,
-            claim=f"Lần chạy code #{r.sequence}",
+            claim=f"Code run #{r.sequence}",
             type="calculation",
             source={"kind": "sandbox", "tables": r.tables, "image": r.image},
             method=r.command[:COMMAND_SHOWN],
             version=where or {"tables": r.tables},
             verification="unchecked" if held else "verified",
-            limitation=f"Kết quả bị giữ lại ({r.reason_code})." if held else None,
+            limitation=f"Result held back ({r.reason_code})." if held else None,
             stale=stale, values=None if held else {"output_sha256": r.output_sha256},
         ))  # fmt: skip
     limitations = [
@@ -144,7 +123,7 @@ def objects(record: WorkspaceRecord) -> dict[str, Any]:
         for x in items
         if isinstance(x, Limitation)
     ] + [
-        {"id": f.id, "kind": "check_skipped", "text": f"Kiểm tra {f.check} không chạy"
+        {"id": f.id, "kind": "check_skipped", "text": f"Check {f.check} did not run"
          + (f": {f.reason}" if f.reason else (f" ({f.counts})" if f.counts else "")) + ".",
          "columns": f.columns}
         for f in findings
@@ -154,98 +133,4 @@ def objects(record: WorkspaceRecord) -> dict[str, Any]:
         "current_version": None if latest is None else latest.id,
         "entries": entries,
         "limitations": limitations,
-    }
-
-
-async def from_turns(app_state, workspace_id: UUID) -> tuple[list[Entry], list[dict[str, Any]]]:
-    """The entries of the turns' records: each answer of the researcher (a fact with the
-    critic's check of it, or a value they decided), what the agent settled and the methods it
-    chose; and the limits the turns set."""
-    async with study_reads(app_state, workspace_id) as db:
-        rows = list(
-            await db.scalars(
-                select(StudyRecord)
-                .where(
-                    StudyRecord.workspace_id == workspace_id,
-                    StudyRecord.kind.in_(
-                        ["approval.requested", "approval.decided", *CHECKED, *SETTLED,
-                         METHOD_CHOSEN, *LIMITS]
-                    ),
-                )
-                .order_by(StudyRecord.seq.asc())
-            )
-        )  # fmt: skip
-    asked = {
-        (r.payload or {}).get("call_id"): r
-        for r in rows
-        if r.kind == "approval.requested" and (r.payload or {}).get("tool") == ASK
-    }
-    checks: dict[str, str] = {}
-    for r in rows:
-        if r.kind in CHECKED:
-            checks[str((r.payload or {}).get("question"))] = CHECKED[r.kind]
-    entries: list[Entry] = []
-    for r in rows:
-        p = r.payload or {}
-        if r.kind == "approval.decided" and p.get("call_id") in asked:
-            q = asked[p["call_id"]].payload or {}
-            if p.get("response") not in ("choose", "answer", "delegate"):
-                continue
-            fact = q.get("kind") == "fact"
-            given = p.get("answer") if p.get("response") != "delegate" else None
-            entries.append(Entry(
-                id=str(r.id),
-                claim=f"{q.get('question')} → {given if given is not None else 'giao hệ thống'}",
-                type="fact" if fact else "value",
-                source={"kind": "researcher", "question": q.get("question"),
-                        "seq": r.seq, "asked_seq": asked[p["call_id"]].seq},
-                verification=(checks.get(str(q.get("question")), "unchecked") if fact
-                              else "decided"),
-                limitation=None if given is not None else "Người dùng giao hệ thống: áp dụng "
-                "mặc định an toàn, mức khẳng định bị hạ trong phạm vi câu hỏi.",
-            ))  # fmt: skip
-        elif r.kind in SETTLED:
-            entries.append(Entry(
-                id=str(r.id), claim=str(p.get("summary")), type="inference",
-                source={"kind": "agent", "by": p.get("by"), "evidence": p.get("evidence"),
-                        "seq": r.seq},
-                method=p.get("reason"), verification="unchecked",
-                limitation="Agent tự chốt từ bằng chứng; bạn có thể sửa.",
-            ))  # fmt: skip
-        elif r.kind == METHOD_CHOSEN:
-            entries.append(Entry(
-                id=str(r.id), claim=str(p.get("chosen")), type="method",
-                source={"kind": "agent", "question": p.get("question"), "seq": r.seq},
-                method=p.get("consequence"), verification="unchecked",
-                limitation="Agent chọn cách làm; bạn có thể đổi lại.",
-            ))  # fmt: skip
-    limits = [
-        {"id": str(r.id), "kind": r.kind, "text": (r.payload or {}).get("summary")}
-        for r in rows
-        if r.kind in LIMITS
-    ]
-    return entries, limits
-
-
-def filtered(
-    entries: list[Entry], *, type: str | None, verification: str | None, stale: bool | None
-) -> list[Entry]:
-    return [
-        e
-        for e in entries
-        if (type is None or e.type == type)
-        and (verification is None or e.verification == verification)
-        and (stale is None or e.stale == stale)
-    ]
-
-
-def registry(made: dict[str, Any], turns: list[Entry], limits: list[dict[str, Any]], **only):
-    """The answer of the route: the entries (filtered by ``only``), the counts of all of them,
-    the limitations and the current data version."""
-    every = [*made["entries"], *turns]
-    return {
-        "current_version": made["current_version"],
-        "counts": counts(every),
-        "entries": [e.model_dump(mode="json") for e in filtered(every, **only)],
-        "limitations": [*made["limitations"], *limits],
     }

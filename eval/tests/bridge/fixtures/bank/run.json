@@ -1,0 +1,41 @@
+{
+  "started": "2026-01-05T08:00:00+00:00",
+  "finished": "2026-01-05T08:02:00+00:00",
+  "outcome": "package",
+  "turns": [
+    {
+      "id": "turn-1",
+      "status": "ok",
+      "t_request": 60.0,
+      "t_first_event": 60.4,
+      "t_first_token": 61.0,
+      "t_finished": 90.0,
+      "tokens_in": 2000,
+      "tokens_out": 300,
+      "usd": 0.0,
+      "out_tokens_per_s": 20.0,
+      "wait_human_s": 0.0,
+      "calls": [],
+      "tools": []
+    }
+  ],
+  "phases": [],
+  "api_errors": [],
+  "provider_unavailable": 0,
+  "models": [
+    {
+      "name": "fake-assistant",
+      "role": "agent"
+    }
+  ],
+  "machine": {
+    "machine_class": "fixture",
+    "cores": 8,
+    "ram_gib": 32,
+    "docker": "-",
+    "start": "warm"
+  },
+  "commit": "fixture",
+  "label": "diagnostic",
+  "machine_class": "fixture"
+}

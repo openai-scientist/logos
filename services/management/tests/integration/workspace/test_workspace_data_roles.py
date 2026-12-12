@@ -7,7 +7,7 @@ import json
 import numpy as np
 
 from management.workspace.data.jobs import jobs_of
-from management.workspace.data.store import CORE
+from management.workspace.record import CORE
 from tests.helpers.datasets import upload_dataset
 from tests.helpers.harness import Harness
 from tests.helpers.projects import PROJECTS

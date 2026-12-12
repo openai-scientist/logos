@@ -1,6 +1,6 @@
-"""The question protocol has no "I do not know" string: a researcher who does not know hands the
-decision to the system (the response ``delegate``). Nothing in the agent core or in management
-holds the old string or its constant."""
+"""The question protocol has no "I do not know" string: a researcher who does not know says so in
+their own words (Other), and the agent applies its recommended option. Nothing in the agent core
+or in management holds the old string or its constant."""
 
 from __future__ import annotations
 

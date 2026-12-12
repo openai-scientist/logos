@@ -10,7 +10,7 @@ from agents.testing import assistant_message, function_call
 
 from management.workspace.data.jobs import jobs_of
 from tests.helpers.harness import Harness
-from tests.integration.workspace.helpers import records, turn
+from tests.integration.workspace.helpers import at_phase, records, turn
 from tests.integration.workspace.test_workspace_data_agent import job, script, sent
 from tests.integration.workspace.test_workspace_documents import checked
 
@@ -32,6 +32,7 @@ def planted(n: int = 1200) -> pd.DataFrame:
 async def test_the_agent_mines_and_a_pattern_rests_on_the_run(harness: Harness):
     async with harness.client() as client:
         w = await checked(harness, client, planted())
+        await at_phase(harness, w.ws["id"], "explore")
         first = [
             [function_call("data_mine", {"method": "clusters", "columns": ["spend", "visits"]},
                            call_id="clusters")],
@@ -56,8 +57,12 @@ async def test_the_agent_mines_and_a_pattern_rests_on_the_run(harness: Harness):
         assert "region=north -> plan=gold" in rules["rules"] and rules["found"]["n"] >= 1
         # the outcome is never a column clusters or rules read
         assert "not a column of the clean version" in sent(model, "outcome")
-        # the outcome is read only after the seal: the researcher decides it, then it is read
-        assert "the seal must be decided" in sent(model, "early")
+        # a look before the seal is not refused: it reads every row and is recorded as unsealed
+        early = json.loads(sent(model, "early"))
+        assert early["rows"]["n"] == 1200
+        before = [r.payload["data"] for r in await records(harness, w.ws["id"])
+                  if r.object_kind == "data.look"]  # fmt: skip
+        assert [k["seal"] for k in before if k["check"] == "mining_subgroups"] == ["unsealed"]
         sealed = await client.post(
             f"{w.base}/seal", json={"method": "random", "fraction": 0.2}, headers=w.s.headers
         )
@@ -104,6 +109,7 @@ async def test_the_options_of_several_findings_come_side_by_side_in_one_call(har
     async with harness.client() as client:
         frame = bank()
         w = await checked(harness, client, pd.concat([frame, frame.head(12)], ignore_index=True))
+        await at_phase(harness, w.ws["id"], "diagnose")
         found = (await client.get(f"{w.base}/findings")).json()["data"]
         code = next(f for f in found if f["kind"] == "end_code" and f["columns"] == ["pdays"])
         dup = next(f for f in found if f["kind"] == "exact_duplicates")

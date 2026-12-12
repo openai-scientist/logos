@@ -73,7 +73,16 @@ def test_a_code_kept_as_a_signal_still_asks_how_it_is_represented(tmp_path):
     code = cleaning.classify(found.id, "signal", "documented: never contacted", "a")
     (ask,) = [i for i in worklist.worklist(cleaning, "treat", []) if i.get("finding") == code.id]
     assert ask["tool"].startswith("data_treatment_options") and "stays among" in ask["text"]
-    step = {"id": "s1", "kind": "to_missing", "columns": ["pdays"], "findings": [code.id],
-            "state": "approved"}  # fmt: skip
-    left = worklist.worklist(cleaning, "treat", [step])
-    assert not [i for i in left if i.get("finding") == code.id]
+
+    def asked() -> bool:
+        items = worklist.worklist(cleaning, "treat", cleaning.step_dicts())
+        return any(i.get("finding") == code.id for i in items)
+
+    # a step that names the finding but takes another value leaves it to weigh
+    for value, still in ((998, True), (999, False)):
+        step = cleaning.propose("to_missing", ["pdays"], {"values": [value], "reason": "unknown"},
+                                reason="codebook", by="agent:a", findings=[code.id])  # fmt: skip
+        cleaning.approve(step.id, "ana", "the codebook")
+        assert asked() is still
+        if still:
+            cleaning.reject(step.id, "ana", "the wrong value")

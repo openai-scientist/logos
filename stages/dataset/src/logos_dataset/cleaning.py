@@ -28,7 +28,10 @@ finding the agent adds needs such evidence too."""
 
 from __future__ import annotations
 
+import copy
 import json
+import threading
+from collections import OrderedDict
 from dataclasses import dataclass
 from typing import Any
 from uuid import uuid4
@@ -53,6 +56,7 @@ from logos_data.objects import (
     Stored,
 )
 from logos_data.params import SUITE_VERSION, Params
+from logos_data.reads import current, latest, lineage  # noqa: F401 - read here by the stage
 from logos_data.record import StudyRecord
 from logos_dataset.coverage import columns_in_use, coverage, set_aside, suite_checks
 from logos_dataset.impact import finding_change, findings_of, frame_change, impact
@@ -76,7 +80,13 @@ from logos_dataset.steps import (
 )
 from logos_dataset.suite import OUTCOME_CHECKS
 
-LEARNS = "học từ dữ liệu"
+LEARNS = "learns from the data"
+
+#: Previews kept by what they were measured on: the approval card measures the step the agent
+#: has just previewed, on the same rows, and the checks on 41 thousand rows take about a minute.
+PREVIEWS_KEPT = 32
+_previews: OrderedDict[str, dict[str, Any]] = OrderedDict()
+_previews_lock = threading.Lock()
 LEARNS_FROM_OTHER_ROWS = "learns_from_other_rows"
 AFTER_SEEING = "proposed after seeing the outcome"
 #: The declaration that a data version has no outcome (yet): code may then run on every column.
@@ -110,12 +120,6 @@ def _next(item: Stored, **changes: Any) -> Any:
     content["based_on"] = [*item.based_on, item.id, *changes.pop("_also", [])]
     content.pop("_also", None)
     return type(item)(**content)
-
-
-def current(items: list[Any]) -> list[Any]:
-    """The latest version of each lineage: the items no other item is based on."""
-    replaced = {i for item in items for i in item.based_on}
-    return [item for item in items if item.id not in replaced]
 
 
 def _payload(item: Stored) -> Any:
@@ -223,7 +227,10 @@ class Cleaning:
     def declare_no_outcome(self) -> Constraint:
         """The data version has no outcome (yet): code may run on every column."""
         if self.outcome is not None:
-            raise CleaningError(f"the outcome is already declared: {self.outcome}")
+            raise CleaningError(
+                f"the outcome is already declared: {self.outcome}; to change it, confirm another "
+                "column's role as the outcome"
+            )
         return self._append(Constraint(kind=NO_OUTCOME, based_on=[self.version.id]))  # type: ignore[return-value]
 
     def declare_outcome(self, column: str) -> tuple[Constraint, list[Look]]:
@@ -291,15 +298,15 @@ class Cleaning:
     def findings(self) -> list[Finding]:
         """The latest version of every finding of this data version, rejected ones included."""
         own = [f for f in self.record.items(Finding) if self.version.id in f.based_on]
-        return current(own)  # type: ignore[arg-type]
+        return latest(own)
 
     def finding(self, finding_id: str) -> Finding:
         """The latest version of a finding of this data version or of one of its clean versions
         (what verify found running the suite again on layer 2)."""
         roots = {self.version.id, *(v.id for v in self.versions())}
         own = [f for f in self.record.items(Finding) if roots & set(f.based_on)]
-        for f in current(own):  # type: ignore[arg-type]
-            if f.id == finding_id or finding_id in f.based_on:
+        for f in latest(own):
+            if finding_id in lineage(f, own):
                 return f
         raise CleaningError(f"no finding {finding_id}")
 
@@ -478,17 +485,29 @@ class Cleaning:
         warn(self.record, made, strange)
         return made  # type: ignore[return-value]
 
-    def add_limitation(self, kind: str, text: str, columns: list[str] | None = None) -> Limitation:
+    def add_limitation(
+        self, kind: str, text: str, columns: list[str] | None = None, about: str | None = None
+    ) -> Limitation:
         """A limit of what was checked on this data version, for the quality card; ``columns``:
-        the columns it limits, the whole data version when empty."""
+        the columns it limits, the whole data version when empty; ``about``: the finding it
+        decides, if any."""
         absent = [c for c in columns or [] if c not in self.frame.columns]
         if absent:
             raise CleaningError(f"no column {absent[0]}")
+        based_on = [self.version.id, *([about] if about else [])]
         return self._append(  # type: ignore[return-value]
-            Limitation(
-                kind=kind, text=text, columns=list(columns or []), based_on=[self.version.id]
-            )
+            Limitation(kind=kind, text=text, columns=list(columns or []), based_on=based_on)
         )
+
+    def kept(self) -> set[str]:
+        """The findings a decision keeps as they are (each names its finding)."""
+        return {
+            f
+            for x in self.limitations()
+            if x.kind == KEPT_AS_IS
+            for f in x.based_on
+            if f != self.version.id
+        }
 
     def keep_as_is(self, finding_id: str, reason: str, by: str) -> Limitation:
         """The decision to leave what a finding names as it is, with why (a code that the
@@ -500,7 +519,7 @@ class Cleaning:
         columns = [c for c in finding.columns[:1] if c in self.frame.columns]
         return self.add_limitation(
             KEPT_AS_IS, f"{finding.kind} on {', '.join(columns) or 'the table'} kept as it is "
-            f"({by}): {reason.strip()}", columns,
+            f"({by}): {reason.strip()}", columns, about=finding.id,
         )  # fmt: skip
 
     def limitations(self) -> list[Limitation]:
@@ -655,12 +674,14 @@ class Cleaning:
         findings: list[str] | None = None,
         derived_from: list[str] | None = None,
         outcome_free_evidence: bool = False,
+        changes_something: bool = False,
     ) -> Step:
         """A proposed step, after the steps of the Working Revision. Refused at once
         (``StepRefused``, ``OutcomeUsed``) when it is not in the catalogue, names no column of the
         table, or is chosen by the outcome; with ``outcome_free_evidence`` (the agent's
-        proposals), also when an object it cites as evidence read the outcome. A kind the
-        catalogue knows learns is handed on to the fold at once."""
+        proposals), also when an object it cites as evidence read the outcome; with
+        ``changes_something`` (the platform's proposals), also when it would leave the table as it
+        is. A kind the catalogue knows learns is handed on to the fold at once."""
         protected = self.protected
         frame = apply_recipe(self.frame, self.recipe(), protected)
         names = [str(c) for c in frame.columns]
@@ -670,6 +691,8 @@ class Cleaning:
         step_class, params = spec(kind, columns, params, names, protected, derived_from)
         answered = self._answered(findings or [], outcome_free_evidence)
         learns = CATALOGUE[kind].learns
+        if changes_something and not learns:
+            self._changes_something(kind, columns, params, step_class, frame)
         step = Step(
             id=uuid4().hex[:12],
             kind=kind,
@@ -689,6 +712,46 @@ class Cleaning:
         if learns:
             self._fold(step)
         return step
+
+    def _changes_something(
+        self,
+        kind: str,
+        columns: list[str],
+        params: dict[str, Any],
+        step_class: str,
+        frame: pd.DataFrame,
+    ) -> None:
+        """Refuses a step that would leave the table as it is, as one written as code is: a code
+        an earlier step took out, a spelling no cell holds. A flag that is false on every row is
+        no change. A step that cannot be applied is left to its review, which says why."""
+        entry = {"kind": kind, "step_class": step_class, "columns": columns, "params": params}
+        try:
+            after = apply_recipe(frame, [entry], self.protected)
+        except StepRefused:
+            return
+        change = frame_change(frame, after, None)
+        added = change["columns_added"] if kind not in ("to_missing", "flag_value") else []
+        retyped = any(str(frame[c].dtype) != str(after[c].dtype) for c in columns if c in after)
+        if change["cells_changed"] or change["rows_dropped"] or added or (
+            retyped and kind == "cast"
+        ):  # fmt: skip
+            return
+        before = [
+            f"{s.kind} {json.dumps(s.params, ensure_ascii=False, default=str)} ({s.id})"
+            for s in self._steps
+            if s.state == "approved" and set(s.columns) & set(columns)
+        ]
+        done = f"; approved on it already: {'; '.join(before)}" if before else ""
+        raise StepRefused(
+            "step_changes_nothing",
+            f"this {kind} changes no cell of {', '.join(columns[:4])} as the table is now{done}",
+        )
+
+    def effect(self, step_id: str) -> dict[str, int]:
+        """What a step changes on the exploration rows, counted without running the checks."""
+        before, after = self._frames(self.step(step_id))
+        change = frame_change(before, after, self.protected)
+        return {k: change[k] for k in ("cells_changed", "cells_to_missing", "rows_dropped")}
 
     def _blind(self) -> dict[str, Any]:
         looks = seen_looks(self.record)
@@ -809,8 +872,30 @@ class Cleaning:
         return locality(entry, before, self.protected, seed=seed)
 
     def preview(self, step_id: str) -> dict[str, Any]:
-        """The measured effect of the step on the exploration rows (all rows with no seal)."""
+        """The measured effect of the step on the exploration rows (all rows with no seal). The
+        same step on the same rows, recipe, seal and settings is measured once
+        (``PREVIEWS_KEPT``)."""
         step = self.step(step_id)
+        key = json.dumps(
+            [self.version.id, None if self.seal is None else self.seal.id, step.id, step.kind,
+             step.params, step.columns, self.recipe_before(step), sorted(self.protected),
+             repr(self.p), SUITE_VERSION],
+            sort_keys=True, default=str,
+        )  # fmt: skip
+        with _previews_lock:
+            if key in _previews:
+                _previews.move_to_end(key)
+                return copy.deepcopy(_previews[key])
+        seen = self._preview(step)
+        if step.kind == CODE:  # its run may fail in the sandbox now and pass later: not kept
+            return seen
+        with _previews_lock:
+            _previews[key] = copy.deepcopy(seen)
+            while len(_previews) > PREVIEWS_KEPT:
+                _previews.popitem(last=False)
+        return seen
+
+    def _preview(self, step: Step) -> dict[str, Any]:
         before, after = self._frames(step)
         entry = {"kind": step.kind, "step_class": step.step_class, "columns": step.columns}
         try:
@@ -899,12 +984,31 @@ class Cleaning:
         )
         return Review(approved, None)
 
+    def failing(self, without: str | None = None) -> list[str]:
+        """The approved steps that cannot be applied, in order (``without``: a step left out)."""
+        frame, out = self.frame, []
+        for entry in self.recipe():
+            if entry["step"] == without:
+                continue
+            try:
+                frame = apply_recipe(frame, [entry], self.protected)
+            except (StepRefused, KeyError):
+                out.append(entry["step"])
+        return out
+
     def reject(self, step_id: str, reviewer: str, reason: str) -> Step:
+        """A step refused, with why: one that waits, or an approved one withdrawn (a later look
+        showed it wrong, or it can no longer be applied). An approved step that another one needs
+        waits for that one to be withdrawn first."""
         step = self.step(step_id)
-        if step.state != "proposed":
-            raise CleaningError(f"this step is {step.state}, not proposed")
+        if step.state not in ("proposed", "approved"):
+            raise CleaningError(f"this step is {step.state}: nothing to reject")
         if not reason.strip():
             raise CleaningError("a rejection needs a reason")
+        if step.state == "approved":
+            needing = set(self.failing(without=step.id)) - set(self.failing())
+            if needing:
+                raise CleaningError(f"reject first what needs this step: {', '.join(needing)}")
         return self._put(_reviewed(step, state="rejected", reviewer=reviewer, review_reason=reason))
 
     # ---- comparing two versions ------------------------------------------------------------
@@ -987,35 +1091,35 @@ def _sides(a: CleanVersion, b: CleanVersion) -> dict[str, str]:
 def _text(a: CleanVersion, b: CleanVersion, answers: dict[str, Any]) -> list[str]:
     names = _sides(a, b)
     steps = "; ".join(
-        f"chỉ ở {names[k]}: {', '.join(v) or 'không có'}" for k, v in answers["steps"].items()
+        f"only in {names[k]}: {', '.join(v) or 'none'}" for k, v in answers["steps"].items()
     )
     impact = answers["impact"]
-    gone = ", ".join(f"{f['check']}/{f['kind']}" for f in impact["findings"]["gone"]) or "không"
-    new = ", ".join(f"{f['check']}/{f['kind']}" for f in impact["findings"]["new"]) or "không"
+    gone = ", ".join(f"{f['check']}/{f['kind']}" for f in impact["findings"]["gone"]) or "none"
+    new = ", ".join(f"{f['check']}/{f['kind']}" for f in impact["findings"]["new"]) or "none"
     reasons = (
         "; ".join(
             f"{w['step']}: Finding "
-            + (", ".join(f"{x['check']}/{x['kind']}" for x in w["findings"]) or "không có")
-            + f", lý do: {w['reason']}"
+            + (", ".join(f"{x['check']}/{x['kind']}" for x in w["findings"]) or "none")
+            + f", reason: {w['reason']}"
             for w in answers["why"]
         )
-        or "không có bước khác nhau"
+        or "no step differs"
     )
     people = (
         "; ".join(
-            f"{w['step']}: {w['reviewer']} duyệt"
+            f"{w['step']}: approved by {w['reviewer']}"
             + (f" ({w['review_reason']})" if w["review_reason"] else "")
             for w in answers["who"]
         )
-        or "không có bước khác nhau"
+        or "no step differs"
     )
     return [
-        f"Khác bước nào: {steps}.",
-        f"Tác động: {impact['rows_changed']} dòng, {impact['cells_changed']} ô khác; "
-        f"{impact['rows_dropped'] + impact['rows_added']} dòng chỉ có ở một bản; "
-        f"cột chỉ ở {names['a']}: {', '.join(impact['columns_removed']) or 'không'}, "
-        f"chỉ ở {names['b']}: {', '.join(impact['columns_added']) or 'không'}; "
-        f"Finding có ở {names['a']} mà không ở {names['b']}: {gone}; ngược lại: {new}.",
-        f"Vì sao: {reasons}.",
-        f"Ai duyệt: {people}.",
+        f"Steps that differ: {steps}.",
+        f"Effect: {impact['rows_changed']} rows, {impact['cells_changed']} cells differ; "
+        f"{impact['rows_dropped'] + impact['rows_added']} rows are in one version only; "
+        f"columns only in {names['a']}: {', '.join(impact['columns_removed']) or 'none'}, "
+        f"only in {names['b']}: {', '.join(impact['columns_added']) or 'none'}; "
+        f"findings in {names['a']} and not in {names['b']}: {gone}; the other way: {new}.",
+        f"Why: {reasons}.",
+        f"Who approved: {people}.",
     ]

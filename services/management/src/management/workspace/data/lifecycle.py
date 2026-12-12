@@ -30,6 +30,7 @@ recipes, never a byte of data.
 from __future__ import annotations
 
 import asyncio
+import io
 import logging
 from dataclasses import dataclass, field
 from typing import Any
@@ -38,8 +39,10 @@ from uuid import UUID, uuid4
 import pandas as pd
 from fastapi.concurrency import run_in_threadpool
 from logos_data.objects import DatasetVersion as CoreVersion
-from logos_data.objects import Finding, Limitation, Look, PurposeView, Seal, Stored
+from logos_data.objects import Finding, Limitation, Look, PurposeView, Step, Stored
 from logos_data.params import SUITE_VERSION
+from logos_data.product import ProductDraft, sha256
+from logos_data.reads import Sealing, lineage, sealing
 from logos_dataset.cleaning import current, declared_outcomes
 from logos_dataset.coverage import (
     columns_in_use,
@@ -49,7 +52,9 @@ from logos_dataset.coverage import (
     unchecked,
     unknown_findings,
 )
+from logos_dataset.decisions import treating
 from logos_dataset.findings import CODE_KINDS, SKIPPED
+from logos_dataset.handoff import PHASE_EXIT, carried_conditions
 from logos_dataset.layers import environment
 from logos_dataset.rebuild import (
     RebuildError,
@@ -58,8 +63,9 @@ from logos_dataset.rebuild import (
     rebuild_table_elsewhere,
     recipe_sha256,
     table_bytes,
+    table_from_bytes,
 )
-from logos_dataset.seal import UNSEALED
+from logos_dataset.seal import published_part
 from logos_dataset.steps import CODE, CodeRunner, StepRefused, code_runner, fresh
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -69,7 +75,7 @@ from management.core.errors import APIError
 from management.datasets.models import Dataset, DatasetVersion
 from management.infra.file_store import FileStore
 from management.workspace import objects
-from management.workspace.data.store import CORE, KIND_PREFIX, SOURCE_PREFIX, Actor, parse
+from management.workspace.data.store import KIND_PREFIX, SOURCE_PREFIX, facts_of
 from management.workspace.data.tables import (
     RECIPE,
     ParentUnreadable,
@@ -77,7 +83,7 @@ from management.workspace.data.tables import (
     line_table,
 )
 from management.workspace.models import StudyRecord, Workspace
-from management.workspace.record import append_record
+from management.workspace.record import CORE, Actor, append_record, parse
 
 logger = logging.getLogger("management.workspace.data")
 
@@ -92,11 +98,11 @@ WITHDRAWN = "input.withdrawn"
 #: ``describe``: a description of one population, maybe weighted; it needs no outcome.
 PURPOSES = ("explore", "predict_or_test", "describe", "prepare_for_others")
 OPENABLE = ("intake", "published")
-CLAIMS = {"exploratory": "khám phá", "confirmatory": "khẳng định"}
+CLAIMS = {"exploratory": "exploratory", "confirmatory": "confirmatory"}
 SEAL_ADVICE = (
-    "Dự đoán hoặc kiểm định cần một phần dữ liệu giữ riêng, quyết định trước mọi lần nhìn "
-    "quan hệ với outcome: nếu không, mọi kết quả chỉ là khám phá, vì chính dữ liệu đã gợi ý "
-    "điều đang được kiểm. Niêm phong trước khi chạy các kiểm tra đọc outcome."
+    "A prediction or a test needs a held-out part of the data, set aside before any look at "
+    "the relation with the outcome: otherwise every result is only exploratory, since the "
+    "data itself suggested what is tested. Seal before running checks that read the outcome."
 )
 
 
@@ -248,38 +254,6 @@ async def outcomes(
     return outcomes_of(await core_items(db, workspace_id), opened_from, outcome)
 
 
-@dataclass
-class Sealing:
-    """What the Workspace's record says about its seal and its looks at the outcome."""
-
-    seal: Seal | None
-    looks: list[Look]
-    looks_before_seal: list[Look]
-
-    @property
-    def held_out(self) -> bool:
-        return self.seal is not None and self.seal.method != "none"
-
-    @property
-    def late(self) -> bool:
-        return self.held_out and bool(self.looks_before_seal)
-
-    @property
-    def claim_level(self) -> str:
-        return "confirmatory" if self.held_out and not self.late else "exploratory"
-
-
-def sealing(items: list[Stored]) -> Sealing:
-    seals = [i for i in items if isinstance(i, Seal)]
-    looks = [i for i in items if isinstance(i, Look)]
-    seal = seals[0] if seals else None
-    before: list[Look] = []
-    if seal is not None:
-        position = items.index(seal)
-        before = [i for i in items[:position] if isinstance(i, Look) and i.seal == UNSEALED]
-    return Sealing(seal, looks, before)
-
-
 def seal_suggestion(purpose: str) -> dict[str, Any] | None:
     if purpose != "predict_or_test":
         return None
@@ -291,7 +265,7 @@ def warnings_for(version: DatasetVersion, replaced_by: DatasetVersion | None) ->
         return [
             {
                 "code": "withdrawn",
-                "message": "Phiên bản này đã bị thu hồi.",
+                "message": "This version was withdrawn.",
                 "reason": version.status_reason,
             }
         ]
@@ -299,7 +273,7 @@ def warnings_for(version: DatasetVersion, replaced_by: DatasetVersion | None) ->
         return [
             {
                 "code": "superseded",
-                "message": "Phiên bản này đã có bản thay thế.",
+                "message": "This version has a replacement.",
                 "reason": version.status_reason,
                 "replaced_by": None if replaced_by is None else str(replaced_by.id),
             }
@@ -408,15 +382,15 @@ class Assessment:
 
     def label(self, dataset: Dataset, number: int, parent: DatasetVersion, steps: int) -> str:
         head = (
-            f"{dataset.name} · v{number} (đã công bố) · cha: {parent.kind} "
-            f"v{parent.version_number} · {steps} bước · theo bộ kiểm tra {SUITE_VERSION} · "
-            f"mức khẳng định: {CLAIMS[self.claim_level]}"
+            f"{dataset.name} · v{number} (published) · parent: {parent.kind} "
+            f"v{parent.version_number} · {steps} steps · checks {SUITE_VERSION} · "
+            f"claim: {CLAIMS[self.claim_level]}"
         )
         if not self.limitations:
-            return head + " · không có giới hạn"
+            return head + " · no limitations"
         return (
             head
-            + f" · {len(self.limitations)} giới hạn: "
+            + f" · {len(self.limitations)} limitations: "
             + "; ".join(item["text"] for item in self.limitations)
         )
 
@@ -428,7 +402,7 @@ def _integrity_of_steps(steps: list[dict[str, Any]], seal: Sealing) -> list[dict
         errors.append(
             {
                 "code": "unapproved_steps",
-                "message": f"{len(waiting)} bước chưa được duyệt: duyệt hoặc bỏ chúng.",
+                "message": f"{len(waiting)} steps are not approved: approve or drop them.",
                 "steps": waiting,
             }
         )
@@ -439,8 +413,8 @@ def _integrity_of_steps(steps: list[dict[str, Any]], seal: Sealing) -> list[dict
             {
                 "code": "learns_from_holdout",
                 "message": (
-                    f"{len(learning)} bước học từ mọi dòng, kể cả phần giữ riêng đã niêm phong: "
-                    "bỏ bước đó hoặc dùng tham số cố định."
+                    f"{len(learning)} steps learn from every row, the sealed held-out part "
+                    "included: drop them or use fixed parameters."
                 ),
                 "steps": learning,
             }
@@ -479,19 +453,21 @@ def _limitations(
         found.append(
             {
                 "code": "unknown_findings",
-                "text": f"{len(unknown)} Finding chưa biết",
+                "text": f"{len(unknown)} unknown findings",
                 "findings": [f.id for f in unknown],
             }
         )
     # a code among a column's values (999, "unknown") that no approved step re-encodes stays in
     # the published table, whatever its class: an analysis reads it as a value of the measure
-    treated = {c for s in steps if s.get("state") == "approved" for c in s.get("columns", [])}
+    approved = [Step(**s) for s in steps if s.get("state") == "approved"]
+    every = [i for i in items if isinstance(i, Finding)]
     coded = [
         f
         for f in findings
         if f.kind in CODE_KINDS
         and f.status != "rejected"
-        and not set(f.columns[:1]) & treated
+        and f.columns
+        and treating(f, lineage(f, every), approved) is None
         and touches(f.columns, f.reads_outcome, in_use)
     ]
     if coded:
@@ -499,9 +475,39 @@ def _limitations(
         found.append(
             {
                 "code": "codes_among_values",
-                "text": f"{len(coded)} mã còn lẫn trong giá trị của {', '.join(columns)}",
+                "text": f"{len(coded)} codes still among the values of {', '.join(columns)}",
                 "findings": [f.id for f in coded],
                 "columns": columns,
+            }
+        )
+    # an exit condition still unmet from a move forward: the version carries it on its label
+    unmet = carried_conditions(_Held(items))
+    if unmet:
+        found.append(
+            {
+                "code": PHASE_EXIT,
+                "text": f"{len(unmet)} phase conditions not met when the study moved on: "
+                + "; ".join(unmet),
+                "conditions": unmet,
+            }
+        )
+    # what the study recorded as a limit (an unknown unit, a decision to keep a value, a question
+    # left open, a seal that splits units) goes on the label as the handoff hands it on
+    # of the version the recipe was opened from: another version's limits are its own
+    source = f"{SOURCE_PREFIX}{parent.id}"
+    read = {i.id for i in items if isinstance(i, CoreVersion) and i.source == source}
+    recorded = [
+        x
+        for x in current([i for i in items if isinstance(i, Limitation)])
+        if x.kind != PHASE_EXIT and read & set(x.based_on)  # type: ignore[attr-defined]
+    ]
+    if recorded:
+        found.append(
+            {
+                "code": "recorded_limitations",
+                "text": f"{len(recorded)} limitations recorded: "
+                + "; ".join(x.text for x in recorded),  # type: ignore[attr-defined]
+                "limitations": [x.id for x in recorded],
             }
         )
     ran = suite_checks() if any(f.source == "library" for f in findings) else set()
@@ -513,29 +519,30 @@ def _limitations(
         found.append(
             {
                 "code": "unchecked_errors",
-                "text": f"{len(gaps)} loại lỗi chưa kiểm ({', '.join(e['name'] for e in gaps)})",
+                "text": f"{len(gaps)} kinds of error not checked "
+                f"({', '.join(e['name'] for e in gaps)})",
                 "kinds": [e["kind"] for e in gaps],
             }
         )
     for learns, code, words in (
-        ("data", "learns_from_data", "học từ dữ liệu"),
-        ("outcome", "learns_from_outcome", "học từ outcome"),
+        ("data", "learns_from_data", "learn from the data"),
+        ("outcome", "learns_from_outcome", "learn from the outcome"),
     ):
         learning = [s for s in steps if s.get("learns") == learns]
         if learning:
             described = ", ".join(
-                f"{s['kind']}({', '.join(s['columns'])}) trên phần {s['learned_from']}"
+                f"{s['kind']}({', '.join(s['columns'])}) on the {s['learned_from']} part"
                 for s in learning
             )
             found.append(
                 {
                     "code": code,
-                    "text": f"{len(learning)} bước {words}: {described}",
+                    "text": f"{len(learning)} steps {words}: {described}",
                     "steps": [s["id"] for s in learning],
                 }
             )
     if not seal.held_out:
-        found.append({"code": "no_holdout", "text": "không có phần giữ riêng"})
+        found.append({"code": "no_holdout", "text": "no held-out part"})
     elif seal.late:
         seen = max(look.rows_read for look in seal.looks_before_seal)
         columns = sorted({c for look in seal.looks_before_seal for c in look.columns})
@@ -543,8 +550,8 @@ def _limitations(
             {
                 "code": "late_seal",
                 "text": (
-                    f"niêm phong muộn: {len(seal.looks_before_seal)} lần nhìn outcome trước khi "
-                    f"niêm phong đã thấy {seen} dòng, phần đó không còn được tính là giữ riêng"
+                    f"late seal: {len(seal.looks_before_seal)} looks at the outcome before the "
+                    f"seal saw {seen} rows, which no longer count as held out"
                 ),
                 "looks_before_seal": len(seal.looks_before_seal),
                 "rows_seen": seen,
@@ -557,8 +564,8 @@ def _limitations(
             {
                 "code": "uncalibrated_exploration",
                 "text": (
-                    f"khám phá chưa hiệu chỉnh: {len(seal.looks)} lần nhìn outcome, "
-                    f"{comparisons} phép so sánh chưa hiệu chỉnh đa so sánh"
+                    f"exploratory, not corrected: {len(seal.looks)} looks at the outcome, "
+                    f"{comparisons} comparisons not corrected for multiple comparisons"
                 ),
                 "looks": len(seal.looks),
                 "comparisons": comparisons,
@@ -568,11 +575,11 @@ def _limitations(
         found.append(
             {
                 "code": "parent_withdrawn",
-                "text": f"cha đã bị thu hồi ({parent.status_reason})",
+                "text": f"the parent was withdrawn ({parent.status_reason})",
             }
         )
     elif parent.status == "superseded":
-        found.append({"code": "parent_superseded", "text": "cha đã có bản thay thế"})
+        found.append({"code": "parent_superseded", "text": "the parent has a replacement"})
     return found
 
 
@@ -614,7 +621,7 @@ async def assess(
         errors.append(
             {
                 "code": "outcome_read_without_look",
-                "message": ("Có lần đọc outcome không ghi Look: " + ", ".join(missing) + "."),
+                "message": ("Outcome reads with no Look recorded: " + ", ".join(missing) + "."),
                 "checks": missing,
             }
         )
@@ -653,8 +660,8 @@ async def assess(
                         {
                             "code": "rebuild_mismatch",
                             "message": (
-                                "Dựng lại từ cha cộng công thức trong tiến trình mới không ra "
-                                "output_sha256 đã ghi."
+                                "Rebuilding from the parent plus the recipe in a new process does "
+                                "not give the recorded output_sha256."
                             ),
                             "recorded_sha256": revision.output_sha256,
                             "rebuilt_sha256": again["output_sha256"],
@@ -725,6 +732,60 @@ async def handoff_of(db: AsyncSession, workspace_id: UUID, dataset_id: UUID) -> 
     return None
 
 
+def _part_bytes(part) -> bytes:
+    buffer = io.BytesIO()
+    pd.DataFrame({"confirmation": part}).to_parquet(buffer, index=False)
+    return buffer.getvalue()
+
+
+async def _sealed_part(
+    db: AsyncSession,
+    store: FileStore,
+    workspace: Workspace,
+    assessment: Assessment,
+    recipe: list[dict[str, Any]],
+    key: str,
+) -> dict[str, Any] | None:
+    """The part of each published row when the Workspace sealed its data, stored beside the table
+    (``published.part.parquet``, one column ``confirmation``) so the table itself is unchanged
+    for every reader; a reader opens it only through ``PartGate``. None without a seal, or when
+    the part cannot be followed from the parent rows: a reader then cannot open the version's
+    confirmation rows, and nothing is guessed."""
+    seal = sealing(await core_items(db, workspace.id)).seal
+    if seal is None or assessment.table is None or assessment.child is None:
+        return None
+    if any(step.get("kind") == CODE for step in recipe):
+        # a step written as code runs only in the sandbox: its rows are not followed here
+        return None
+    parent = await run_in_threadpool(table_from_bytes, assessment.table)
+    try:
+        found = await run_in_threadpool(
+            published_part, parent, seal, recipe, list(assessment.outcomes), assessment.child
+        )
+    except (StepRefused, ValueError, KeyError) as error:
+        logger.warning("seal part not followed: %s", type(error).__name__)
+        found = None
+    if found is None:
+        return None
+    part, facts = found
+    data = await run_in_threadpool(_part_bytes, part)
+
+    async def chunks():
+        yield data
+
+    part_key = key.removesuffix("published.parquet") + "published.part.parquet"
+    stored = await store.put(part_key, chunks())
+    return {
+        "seal_id": seal.id,
+        "method": seal.method,
+        "source_exploration_digest": seal.exploration_digest,
+        "source_confirmation_digest": seal.confirmation_digest,
+        "storage_key": part_key,
+        "sha256": stored.sha256,
+        **facts,
+    }
+
+
 async def publish(
     db: AsyncSession,
     store: FileStore,
@@ -757,9 +818,11 @@ async def publish(
         yield buffer
 
     stored = await store.put(key, chunks())
-    recipe = recipe_of(revision.steps)
-    env = environment()
+    sealed = None
     try:
+        recipe = recipe_of(revision.steps)
+        sealed = await _sealed_part(db, store, workspace, assessment, recipe, key)
+        env = environment()
         version = DatasetVersion(
             id=version_id,
             dataset_id=dataset.id,
@@ -790,6 +853,8 @@ async def publish(
                 # the other files the line's table was made of (``tables.line_table``)
                 **({"inputs": revision.inputs} if revision.inputs else {}),
                 **({"research_contract": contract} if contract else {}),
+                # the part of each row, followed from its parent row (``published_part``)
+                **({"seal_part": sealed} if sealed else {}),
             },
             recipe_sha256=recipe_sha256(recipe),
             output_sha256=assessment.output_sha256,
@@ -838,7 +903,7 @@ async def publish(
             if await line_root(db, old) != root:
                 continue
             old.status = "superseded"
-            old.status_reason = f"Thay bằng v{number} ({version.id})"
+            old.status_reason = f"Replaced by v{number} ({version.id})"
             record_audit(
                 db,
                 actor_user_id=user_id,
@@ -854,8 +919,8 @@ async def publish(
                 old,
                 STALE,
                 (
-                    f"Đầu vào đã cũ: {dataset.name} có bản công bố v{number}, Workspace này vẫn "
-                    f"dùng v{old.version_number}. Không có gì tự chạy lại."
+                    f"Input is stale: {dataset.name} has published v{number}, this Workspace still "
+                    f"uses v{old.version_number}. Nothing reruns by itself."
                 ),
                 user_id,
                 by=str(version.id),
@@ -865,7 +930,7 @@ async def publish(
             workspace.id,
             kind=PUBLISHED,
             payload={
-                "summary": f"Công bố {dataset.name} v{number} từ revision {revision.number}.",
+                "summary": f"Published {dataset.name} v{number} from revision {revision.number}.",
                 "dataset_version_id": str(version.id),
                 "revision": revision.number,
                 "label": version.quality_label["text"],
@@ -877,19 +942,59 @@ async def publish(
             # one handoff per dataset of the Workspace, a new version at each publication: a
             # Workspace that pinned an earlier one is told its input is stale
             earlier = await handoff_of(db, workspace.id, dataset.id)
+            facts = await facts_of(db, workspace)
+            facts["columns"] = version.column_names
+            for key_name in ("roles", "confirmed", "known_before", "distinct"):
+                facts[key_name] = {
+                    column: value
+                    for column, value in facts[key_name].items()
+                    if column in version.column_names
+                }
+            if facts["seal"] is not None:
+                facts["seal"] = {
+                    **facts["seal"],
+                    "rows": version.row_count,
+                    "confirmation_rows": sealed["confirmation_rows"] if sealed else 0,
+                }
+            payload = {
+                "dataset_version_id": str(version.id),
+                "dataset_id": str(dataset.id),
+                "dataset": dataset.name,
+                "version_number": number,
+                "quality_label": version.quality_label,
+                "research_contract": contract,
+                "facts": facts,
+            }
+            product = ProductDraft(
+                product_schema="logos.data-handoff/1",
+                result={"outcome": "produced", "content_sha256": sha256(payload),
+                        "dataset_version_id": str(version.id), "dataset_sha256": version.sha256},
+                inputs=[
+                    {"kind": "dataset_version", "id": str(parent.id), "sha256": parent.sha256,
+                     "role": "primary"},
+                    *[{"kind": "dataset_version", "id": item["version_id"],
+                       "sha256": item.get("sha256"), "role": item["role"]}
+                      for item in revision.inputs if item["version_id"] != str(parent.id)],
+                ],
+                exposure=facts.get("looks", []),
+                quality={"label": version.quality_label,
+                         "verification": contract.get("verification")},
+                readiness=[contract["readiness"]] if contract.get("readiness") else [],
+                constraints=contract.get("constraints", []),
+                open_items=[{"text": item} for item in contract.get("limitations", [])],
+            )  # fmt: skip
             await objects.create_object(
                 db, workspace, object_kind=HANDOFF, status="committed", object_id=earlier,
-                data={"dataset_version_id": str(version.id), "dataset_id": str(dataset.id),
-                      "dataset": dataset.name,
-                      "version_number": number, "quality_label": version.quality_label,
-                      "research_contract": contract},
+                data=payload, product=product,
                 actor_kind="user", actor_user_id=user_id,
-                summary=f"Bàn giao {dataset.name} v{number}: hợp đồng nghiên cứu để Workspace khác "
-                "ghim khi được duyệt.",
+                summary=f"Handed off {dataset.name} v{number}: a research contract other "
+                "Workspaces pin once approved.",
             )  # fmt: skip
         await db.flush()
     except BaseException:
         await asyncio.shield(_discard(store, key))
+        if sealed:
+            await asyncio.shield(_discard(store, sealed["storage_key"]))
         raise
     return version
 
@@ -921,16 +1026,18 @@ async def withdraw(
         db,
         version,
         WITHDRAWN,
-        f"Cảnh báo: {dataset.name} {version.kind} v{version.version_number} "
-        f"đã bị thu hồi: {reason}",
+        f"Warning: {dataset.name} {version.kind} v{version.version_number} was withdrawn: {reason}",
         user_id,
         reason=reason,
     )
 
 
-async def published_from_recipe(db: AsyncSession, workspace: Workspace) -> bool:
+async def published_from_recipe(
+    db: AsyncSession, workspace: Workspace, revision: int | None = None
+) -> bool:
     """Whether an active published version of the project was made from this Workspace's recipe
-    (``data/revisions/{n}/publish`` keeps the recipe in its source details)."""
+    (``data/revisions/{n}/publish`` keeps the recipe in its source details); with ``revision``,
+    from that revision of it."""
     recipe = await recipe_id(db, workspace.id)
     if recipe is None:
         return False
@@ -943,4 +1050,8 @@ async def published_from_recipe(db: AsyncSession, workspace: Workspace) -> bool:
             DatasetVersion.status == "active",
         )
     )
-    return any((v.source_details or {}).get("recipe_object_id") == recipe for v in versions)
+    return any(
+        (v.source_details or {}).get("recipe_object_id") == recipe
+        and (revision is None or (v.source_details or {}).get("revision") == revision)
+        for v in versions
+    )

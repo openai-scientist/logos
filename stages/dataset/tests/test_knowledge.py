@@ -35,7 +35,6 @@ STARTING = {
     "codes-and-zeros",
     "leakage-and-timing",
     "structured-text",
-    "explaining-to-a-beginner",
     "dataset-context",
     "survey-design",
     "choosing-a-research-target",
@@ -76,7 +75,11 @@ def test_every_skill_loads_with_its_name_and_when():
 
 
 def test_the_five_roles_of_teaching_live_in_the_skill_not_in_the_code():
-    (beginner,) = [s for s in read_skills(SKILLS) if s.name == "explaining-to-a-beginner"]
+    from logos_agent.platform_skills import SKILLS as PLATFORM_SKILLS
+
+    # one teaching Skill for every stage: the platform's, not the data stage's own
+    (beginner,) = [s for s in read_skills(PLATFORM_SKILLS) if s.name == "explaining-to-a-beginner"]
+    assert "stages:" not in beginner.path.read_text(encoding="utf-8").split("---")[1]
     for role in ("Model", "Coach", "Scaffold", "predict", "explain back"):
         assert role in beginner.text
     code = "\n".join(p.read_text(encoding="utf-8") for p in SRC.rglob("*.py"))
@@ -108,6 +111,22 @@ def test_a_zero_and_an_end_code_keep_both_readings_and_stay_unknown(tmp_path):
         assert finding.statistics["skill"] == "codes-and-zeros"
     assert code.statistics["value"] == 999 and code.counts["n_rows"] == 20
     assert zero.counts["n_rows"] == 8
+
+
+def test_a_minus_one_beside_zero_below_a_column_of_no_other_negative_is_an_end_code(tmp_path):
+    rng = np.random.default_rng(3)
+    waits = rng.integers(0, 60, 400).astype(float)
+    waits[:100] = -1  # "not recorded", one step below the real zeros
+    change = rng.integers(-5, 6, 400).astype(float)  # a measure that is negative by itself
+    path = tmp_path / "waits.csv"
+    pd.DataFrame({"waits": waits, "change": change, "x": rng.normal(size=400)}).to_csv(
+        path, index=False
+    )
+    found = check(path, MemoryRecord()).findings
+    (code,) = [f for f in found if f.kind == "end_code" and f.columns == ["waits"]]
+    assert code.statistics["value"] == -1 and code.counts["n_rows"] == 100
+    assert code.status == "unknown" and len(code.statistics["readings"]) >= 2
+    assert not [f for f in found if f.kind == "end_code" and f.columns == ["change"]]
 
 
 def test_no_module_freezes_params_and_the_functions_take_p():

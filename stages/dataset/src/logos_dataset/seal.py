@@ -12,11 +12,13 @@ order (``rows_sha256``) keep the seal first decided for them (``seal_of``), so r
 again with its rows shuffled draws no new seal. A random seal over a table whose rows repeat a
 unit (``unit_candidates``) leaves rows of one unit on both sides: ``unit_limitation`` says so.
 
-With a categorical outcome the seal is stratified (``strata``): the method runs within each class
-of the outcome (for ``by_group``, the class most of a group's rows hold), so the confirmation part
-keeps the class shares, within rounding. Only the class of each row is read to place it; no value
-leaves. When a class has too few rows to put one on each side, the seal is not stratified and
-``strata_limitation`` gives the rows of each class on each side.
+With a categorical outcome a random or by_group seal is stratified (``strata``): the method runs
+within each class of the outcome (for ``by_group``, the class most of a group's rows hold), so the
+confirmation part keeps the class shares, within rounding. Only the class of each row is read to
+place it; no value leaves. A cut by order or by time is one cut for every row: within each class,
+the rarer one's tail would start earlier and the two parts would share periods. When a class has
+too few rows to put one on each side, the seal is not stratified and ``strata_limitation`` gives the
+rows of each class on each side.
 
 A check that reads the outcome's values asks the gate for rows. With no seal the gate refuses,
 unless the Workspace chose to go without one (``allow_unsealed``): it then gives every row and still
@@ -32,17 +34,18 @@ import numpy as np
 import pandas as pd
 
 from logos_data.objects import DatasetVersion, Finding, Limitation, Look, Method, Seal
+from logos_data.reads import UNSEALED
 from logos_data.record import StudyRecord
 from logos_dataset.facts import FACTS
 from logos_dataset.layers import frame_sha256, rows_sha256
 
 METHODS: tuple[Method, ...] = ("none", "random", "tail_by_order", "by_time", "by_group")
-#: The ``seal`` of a ``Look`` taken with no seal decided (the seal was skipped, not yet made).
-UNSEALED = "unsealed"
 #: The limitation of a random seal over rows that repeat a unit.
 UNITS_SPLIT = "random_seal_splits_units"
 #: The limitation of a seal that could not keep the outcome's class shares.
 NOT_STRATIFIED = "seal_not_stratified"
+#: The seals that make one cut along the rows.
+ORDER_CUTS = ("tail_by_order", "by_time")
 
 
 class SealError(ValueError):
@@ -305,13 +308,14 @@ def decide(
     strata: str | None = None,
 ) -> Seal:
     """The seal of ``method`` over the table of ``version``, stratified by the classes of
-    ``strata`` when every class can have a row on each side (``Seal.strata`` says whether)."""
+    ``strata`` when the method is no cut by order and every class can have a row on each side
+    (``Seal.strata`` says whether)."""
     if method not in METHODS:
         raise SealError(f"unknown method {method}")
     fraction = 0.0 if method == "none" else fraction
     columns = [] if method in ("none", "random") else list(columns or [])
     seed = seed_of(version.raw_sha256)
-    strata = None if method == "none" else strata
+    strata = None if method in ("none", *ORDER_CUTS) else strata
     try:
         confirm = confirmation_mask(frame, method, fraction, seed, columns, strata)
     except SealError:
@@ -411,4 +415,74 @@ class SealGate:
                 based_on=[s.id, *(based_on or [])],
             )
         )
+        return self.frame.iloc[positions]
+
+
+# ---- the part of each row of a published version ------------------------------------------------
+
+
+def _split_groups(frame: pd.DataFrame, part: np.ndarray) -> int:
+    """Groups of identical rows that sit on both sides: a copy of a confirmation row in the
+    exploration part."""
+    hashes = pd.util.hash_pandas_object(frame, index=False).to_numpy()
+    rows = pd.DataFrame({"row": hashes, "part": part})
+    copies = rows[rows["row"].duplicated(keep=False)]
+    if copies.empty:
+        return 0
+    return int((copies.groupby("row")["part"].nunique() > 1).sum())
+
+
+def published_part(
+    parent: pd.DataFrame,
+    seal: Seal,
+    recipe: list[dict],
+    outcomes: list[str],
+    child: pd.DataFrame,
+) -> tuple[np.ndarray, dict] | None:
+    """The part of each row of ``child`` (True: confirmation), followed from the parent row it
+    came from, never computed again on the child: a recipe that drops rows shifts every position
+    after them. None when it cannot be followed (the parent is not the content of the seal, a
+    step does not keep the parent's row labels, or the recipe does not give ``child`` again):
+    a reader then cannot open the confirmation part, and nothing is guessed."""
+    from logos_dataset.rebuild import table_bytes, table_from_bytes
+    from logos_dataset.steps import apply_recipe
+
+    if seal.method == "none" or frame_sha256(parent) != seal.tier1_sha256:
+        return None
+    mask = seal_mask(parent, seal)
+    if len(parent) != seal.rows or rows_digest(np.flatnonzero(~mask)) != seal.exploration_digest:
+        return None
+    built = apply_recipe(parent, recipe, outcomes)
+    labels = built.index
+    if not labels.is_unique or not labels.isin(parent.index).all():
+        return None
+    if frame_sha256(table_from_bytes(table_bytes(built))) != frame_sha256(child):
+        return None
+    part = mask[parent.index.get_indexer(labels)]
+    return part, {
+        "rows": len(part),
+        "confirmation_rows": int(part.sum()),
+        "exploration_digest": rows_digest(np.flatnonzero(~part)),
+        "split_duplicate_groups": _split_groups(child, part),
+    }
+
+
+class PartGate:
+    """The only way a reader of a published version opens its rows when the version was sealed:
+    the exploration rows, checked against the digest written at publication."""
+
+    def __init__(self, frame: pd.DataFrame, part: np.ndarray | None, recorded: dict | None):
+        self.frame = frame
+        self.part = part
+        self.recorded = recorded
+
+    def exploration(self) -> pd.DataFrame:
+        if self.recorded is None or self.part is None:
+            raise NotSealed("the version records no part for its rows")
+        part = np.asarray(self.part, dtype=bool)
+        if len(part) != len(self.frame) or len(self.frame) != self.recorded.get("rows"):
+            raise SealBroken("the part does not cover the version's rows")
+        positions = np.flatnonzero(~part)
+        if rows_digest(positions) != self.recorded.get("exploration_digest"):
+            raise SealBroken("the exploration rows are not those recorded at publication")
         return self.frame.iloc[positions]

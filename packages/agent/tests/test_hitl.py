@@ -18,7 +18,6 @@ from logos_agent import (
     CellDisclosure,
     Change,
     MemoryRecord,
-    MemorySeal,
     Mode,
     Result,
     Runtime,
@@ -59,7 +58,6 @@ def make(model, record, **kw) -> Runtime:
         tools=[count_rows, retype, interrupt],
         instructions="You are a research assistant.",
         record=record,
-        seal=MemorySeal(True),
         disclosure=CellDisclosure(),
         **kw,
     )

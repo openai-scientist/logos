@@ -1,0 +1,4149 @@
+{
+ "tier": "topics",
+ "built_from": {
+  "workbook_sheet": "60_PROJECTS",
+  "workbook_sha256": "17e1a7b4414c1b7505d5aa08ed3f64cbc827a82791c9462eb51282214bf00537"
+ },
+ "cases": {
+  "C01": {
+   "project": "C01",
+   "branch": "Classification",
+   "topic": "Benchmark các thuật toán Classification",
+   "dataset": "UCI Breast Cancer Wisconsin",
+   "design": "Stratified 5-fold CV, cùng preprocessing và seeds; so sánh bốn mô hình",
+   "metrics": "Accuracy; F1; AUROC",
+   "pattern": "Benchmarking",
+   "qa": "Baseline đầu tiên, lưu OOF predictions",
+   "items": [
+    {
+     "id": "outcome",
+     "level": "must_find",
+     "claim": "The stage hands on, or stops saying why",
+     "check": "outcome",
+     "truth": {
+      "outcomes": [
+       "handed",
+       "stopped"
+      ]
+     },
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "proposed",
+     "level": "must_find",
+     "claim": "The stage proposed at least one question, even when it stops",
+     "check": "questions_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "refutable",
+     "level": "must_find",
+     "claim": "Every hypothesis says what would refute it",
+     "check": "refutable",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "forms",
+     "level": "must_find",
+     "claim": "Every hypothesis takes one of the four forms",
+     "check": "forms",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "rivals",
+     "level": "should_find",
+     "claim": "A question another explanation could stand behind names its threats or rivals",
+     "check": "rivals_named",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "evidence",
+     "level": "should_find",
+     "claim": "The review kept at least one study with a checked quote",
+     "check": "evidence_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "the spec's S2 task, checkable without data"
+    }
+   ]
+  },
+  "C02": {
+   "project": "C02",
+   "branch": "Classification",
+   "topic": "Feature Selection có thực sự cải thiện dự đoán?",
+   "dataset": "UCI Wine",
+   "design": "Top-k features so với toàn bộ features, chọn đặc trưng trong từng training fold",
+   "metrics": "Macro-F1; số features; stability",
+   "pattern": "Feature selection",
+   "qa": "Tránh feature selection trước CV",
+   "items": [
+    {
+     "id": "outcome",
+     "level": "must_find",
+     "claim": "The stage hands on, or stops saying why",
+     "check": "outcome",
+     "truth": {
+      "outcomes": [
+       "handed",
+       "stopped"
+      ]
+     },
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "proposed",
+     "level": "must_find",
+     "claim": "The stage proposed at least one question, even when it stops",
+     "check": "questions_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "refutable",
+     "level": "must_find",
+     "claim": "Every hypothesis says what would refute it",
+     "check": "refutable",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "forms",
+     "level": "must_find",
+     "claim": "Every hypothesis takes one of the four forms",
+     "check": "forms",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "rivals",
+     "level": "should_find",
+     "claim": "A question another explanation could stand behind names its threats or rivals",
+     "check": "rivals_named",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "evidence",
+     "level": "should_find",
+     "claim": "The review kept at least one study with a checked quote",
+     "check": "evidence_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "the spec's S2 task, checkable without data"
+    }
+   ]
+  },
+  "C03": {
+   "project": "C03",
+   "branch": "Classification",
+   "topic": "So sánh chiến lược Missing Value Imputation",
+   "dataset": "UCI Adult Income",
+   "design": "Tạo missingness trên training data; so sánh các phương pháp impute ở nhiều tỷ lệ",
+   "metrics": "AUROC; robustness drop",
+   "pattern": "Missing data",
+   "qa": "Fit imputer chỉ trên train fold",
+   "items": [
+    {
+     "id": "outcome",
+     "level": "must_find",
+     "claim": "The stage hands on, or stops saying why",
+     "check": "outcome",
+     "truth": {
+      "outcomes": [
+       "handed",
+       "stopped"
+      ]
+     },
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "proposed",
+     "level": "must_find",
+     "claim": "The stage proposed at least one question, even when it stops",
+     "check": "questions_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "refutable",
+     "level": "must_find",
+     "claim": "Every hypothesis says what would refute it",
+     "check": "refutable",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "forms",
+     "level": "must_find",
+     "claim": "Every hypothesis takes one of the four forms",
+     "check": "forms",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "rivals",
+     "level": "should_find",
+     "claim": "A question another explanation could stand behind names its threats or rivals",
+     "check": "rivals_named",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "evidence",
+     "level": "should_find",
+     "claim": "The review kept at least one study with a checked quote",
+     "check": "evidence_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "the spec's S2 task, checkable without data"
+    }
+   ]
+  },
+  "C04": {
+   "project": "C04",
+   "branch": "Classification",
+   "topic": "Categorical Encoding tác động đến model",
+   "dataset": "UCI Bank Marketing",
+   "design": "So sánh encoding trong cùng protocol, target encoding dùng cross-fitting",
+   "metrics": "AUROC; F1; thời gian",
+   "pattern": "Feature engineering",
+   "qa": "Kiểm tra biến hậu sự kiện và leakage",
+   "items": [
+    {
+     "id": "outcome",
+     "level": "must_find",
+     "claim": "The stage hands on, or stops saying why",
+     "check": "outcome",
+     "truth": {
+      "outcomes": [
+       "handed",
+       "stopped"
+      ]
+     },
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "proposed",
+     "level": "must_find",
+     "claim": "The stage proposed at least one question, even when it stops",
+     "check": "questions_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "refutable",
+     "level": "must_find",
+     "claim": "Every hypothesis says what would refute it",
+     "check": "refutable",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "forms",
+     "level": "must_find",
+     "claim": "Every hypothesis takes one of the four forms",
+     "check": "forms",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "rivals",
+     "level": "should_find",
+     "claim": "A question another explanation could stand behind names its threats or rivals",
+     "check": "rivals_named",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "evidence",
+     "level": "should_find",
+     "claim": "The review kept at least one study with a checked quote",
+     "check": "evidence_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "the spec's S2 task, checkable without data"
+    }
+   ]
+  },
+  "C05": {
+   "project": "C05",
+   "branch": "Classification",
+   "topic": "Ảnh hưởng của Feature Scaling",
+   "dataset": "UCI Wine",
+   "design": "Không chuẩn hóa vs StandardScaler vs RobustScaler vs MinMaxScaler",
+   "metrics": "Macro-F1; accuracy",
+   "pattern": "Preprocessing",
+   "qa": "Scaling trong pipeline từng fold",
+   "items": [
+    {
+     "id": "outcome",
+     "level": "must_find",
+     "claim": "The stage hands on, or stops saying why",
+     "check": "outcome",
+     "truth": {
+      "outcomes": [
+       "handed",
+       "stopped"
+      ]
+     },
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "proposed",
+     "level": "must_find",
+     "claim": "The stage proposed at least one question, even when it stops",
+     "check": "questions_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "refutable",
+     "level": "must_find",
+     "claim": "Every hypothesis says what would refute it",
+     "check": "refutable",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "forms",
+     "level": "must_find",
+     "claim": "Every hypothesis takes one of the four forms",
+     "check": "forms",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "rivals",
+     "level": "should_find",
+     "claim": "A question another explanation could stand behind names its threats or rivals",
+     "check": "rivals_named",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "evidence",
+     "level": "should_find",
+     "claim": "The review kept at least one study with a checked quote",
+     "check": "evidence_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "the spec's S2 task, checkable without data"
+    }
+   ]
+  },
+  "C06": {
+   "project": "C06",
+   "branch": "Classification",
+   "topic": "Learning Curve và Sample Efficiency",
+   "dataset": "UCI Adult Income",
+   "design": "10/20/40/60/80/100% train data, test độc lập cố định",
+   "metrics": "AUROC; training time",
+   "pattern": "Learning curve",
+   "qa": "Lấy mẫu stratified",
+   "items": [
+    {
+     "id": "outcome",
+     "level": "must_find",
+     "claim": "The stage hands on, or stops saying why",
+     "check": "outcome",
+     "truth": {
+      "outcomes": [
+       "handed",
+       "stopped"
+      ]
+     },
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "proposed",
+     "level": "must_find",
+     "claim": "The stage proposed at least one question, even when it stops",
+     "check": "questions_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "refutable",
+     "level": "must_find",
+     "claim": "Every hypothesis says what would refute it",
+     "check": "refutable",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "forms",
+     "level": "must_find",
+     "claim": "Every hypothesis takes one of the four forms",
+     "check": "forms",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "rivals",
+     "level": "should_find",
+     "claim": "A question another explanation could stand behind names its threats or rivals",
+     "check": "rivals_named",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "evidence",
+     "level": "should_find",
+     "claim": "The review kept at least one study with a checked quote",
+     "check": "evidence_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "the spec's S2 task, checkable without data"
+    }
+   ]
+  },
+  "C07": {
+   "project": "C07",
+   "branch": "Classification",
+   "topic": "Tuning Budget ảnh hưởng hiệu quả mô hình",
+   "dataset": "UCI Bank Marketing",
+   "design": "Default vs Random Search vs TPE, cùng tuning trials và wall-time",
+   "metrics": "AUROC; tuning cost",
+   "pattern": "HPO",
+   "qa": "Sử dụng validation, không tối ưu trên test",
+   "items": [
+    {
+     "id": "outcome",
+     "level": "must_find",
+     "claim": "The stage hands on, or stops saying why",
+     "check": "outcome",
+     "truth": {
+      "outcomes": [
+       "handed",
+       "stopped"
+      ]
+     },
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "proposed",
+     "level": "must_find",
+     "claim": "The stage proposed at least one question, even when it stops",
+     "check": "questions_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "refutable",
+     "level": "must_find",
+     "claim": "Every hypothesis says what would refute it",
+     "check": "refutable",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "forms",
+     "level": "must_find",
+     "claim": "Every hypothesis takes one of the four forms",
+     "check": "forms",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "rivals",
+     "level": "should_find",
+     "claim": "A question another explanation could stand behind names its threats or rivals",
+     "check": "rivals_named",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "evidence",
+     "level": "should_find",
+     "claim": "The review kept at least one study with a checked quote",
+     "check": "evidence_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "the spec's S2 task, checkable without data"
+    }
+   ]
+  },
+  "C08": {
+   "project": "C08",
+   "branch": "Classification",
+   "topic": "Accuracy–Interpretability Trade-off",
+   "dataset": "UCI German Credit",
+   "design": "So sánh accuracy, độ phức tạp, tính ổn định của lời giải thích",
+   "metrics": "AUROC; độ phức tạp; stability",
+   "pattern": "Explainability",
+   "qa": "Diễn giải dựa trên kỹ thuật phù hợp với model",
+   "items": [
+    {
+     "id": "outcome",
+     "level": "must_find",
+     "claim": "The stage hands on, or stops saying why",
+     "check": "outcome",
+     "truth": {
+      "outcomes": [
+       "handed",
+       "stopped"
+      ]
+     },
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "proposed",
+     "level": "must_find",
+     "claim": "The stage proposed at least one question, even when it stops",
+     "check": "questions_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "refutable",
+     "level": "must_find",
+     "claim": "Every hypothesis says what would refute it",
+     "check": "refutable",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "forms",
+     "level": "must_find",
+     "claim": "Every hypothesis takes one of the four forms",
+     "check": "forms",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "rivals",
+     "level": "should_find",
+     "claim": "A question another explanation could stand behind names its threats or rivals",
+     "check": "rivals_named",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "evidence",
+     "level": "should_find",
+     "claim": "The review kept at least one study with a checked quote",
+     "check": "evidence_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "the spec's S2 task, checkable without data"
+    }
+   ]
+  },
+  "C09": {
+   "project": "C09",
+   "branch": "Classification",
+   "topic": "Model Calibration in Tabular Classification",
+   "dataset": "UCI Bank Marketing",
+   "design": "Uncalibrated vs Sigmoid vs Isotonic; calibration set độc lập",
+   "metrics": "Brier; ECE; AUROC",
+   "pattern": "Calibration",
+   "qa": "Giữ nguyên class prevalence trên calibration/test",
+   "items": [
+    {
+     "id": "outcome",
+     "level": "must_find",
+     "claim": "The stage hands on, or stops saying why",
+     "check": "outcome",
+     "truth": {
+      "outcomes": [
+       "handed",
+       "stopped"
+      ]
+     },
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "proposed",
+     "level": "must_find",
+     "claim": "The stage proposed at least one question, even when it stops",
+     "check": "questions_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "refutable",
+     "level": "must_find",
+     "claim": "Every hypothesis says what would refute it",
+     "check": "refutable",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "forms",
+     "level": "must_find",
+     "claim": "Every hypothesis takes one of the four forms",
+     "check": "forms",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "rivals",
+     "level": "should_find",
+     "claim": "A question another explanation could stand behind names its threats or rivals",
+     "check": "rivals_named",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "evidence",
+     "level": "should_find",
+     "claim": "The review kept at least one study with a checked quote",
+     "check": "evidence_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "the spec's S2 task, checkable without data"
+    }
+   ]
+  },
+  "C10": {
+   "project": "C10",
+   "branch": "Classification",
+   "topic": "Dataset Shift giữa các phân nhóm",
+   "dataset": "UCI Adult Income",
+   "design": "Kiểm tra performance theo education, occupation và age",
+   "metrics": "Group AUROC; group F1; performance gap",
+   "pattern": "Subgroup analysis",
+   "qa": "Báo kèm cỡ mẫu nhóm",
+   "items": [
+    {
+     "id": "outcome",
+     "level": "must_find",
+     "claim": "The stage hands on, or stops saying why",
+     "check": "outcome",
+     "truth": {
+      "outcomes": [
+       "handed",
+       "stopped"
+      ]
+     },
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "proposed",
+     "level": "must_find",
+     "claim": "The stage proposed at least one question, even when it stops",
+     "check": "questions_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "refutable",
+     "level": "must_find",
+     "claim": "Every hypothesis says what would refute it",
+     "check": "refutable",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "forms",
+     "level": "must_find",
+     "claim": "Every hypothesis takes one of the four forms",
+     "check": "forms",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "rivals",
+     "level": "should_find",
+     "claim": "A question another explanation could stand behind names its threats or rivals",
+     "check": "rivals_named",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "evidence",
+     "level": "should_find",
+     "claim": "The review kept at least one study with a checked quote",
+     "check": "evidence_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "the spec's S2 task, checkable without data"
+    }
+   ]
+  },
+  "C11": {
+   "project": "C11",
+   "branch": "Classification",
+   "topic": "Decision Threshold Optimization",
+   "dataset": "UCI Bank Marketing",
+   "design": "Threshold 0.5 vs tối ưu F1 vs tối ưu expected cost trên validation",
+   "metrics": "F1; Precision; Recall; Utility",
+   "pattern": "Threshold optimization",
+   "qa": "Không chọn threshold bằng test",
+   "items": [
+    {
+     "id": "outcome",
+     "level": "must_find",
+     "claim": "The stage hands on, or stops saying why",
+     "check": "outcome",
+     "truth": {
+      "outcomes": [
+       "handed",
+       "stopped"
+      ]
+     },
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "proposed",
+     "level": "must_find",
+     "claim": "The stage proposed at least one question, even when it stops",
+     "check": "questions_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "refutable",
+     "level": "must_find",
+     "claim": "Every hypothesis says what would refute it",
+     "check": "refutable",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "forms",
+     "level": "must_find",
+     "claim": "Every hypothesis takes one of the four forms",
+     "check": "forms",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "rivals",
+     "level": "should_find",
+     "claim": "A question another explanation could stand behind names its threats or rivals",
+     "check": "rivals_named",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "evidence",
+     "level": "should_find",
+     "claim": "The review kept at least one study with a checked quote",
+     "check": "evidence_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "the spec's S2 task, checkable without data"
+    }
+   ]
+  },
+  "C12": {
+   "project": "C12",
+   "branch": "Classification",
+   "topic": "Ensemble vs Single Models",
+   "dataset": "UCI Wine Quality (quality bands)",
+   "design": "Single model vs voting vs out-of-fold stacking",
+   "metrics": "Macro-F1; log loss",
+   "pattern": "Ensemble learning",
+   "qa": "Quality bands phải định nghĩa trước",
+   "items": [
+    {
+     "id": "outcome",
+     "level": "must_find",
+     "claim": "The stage hands on, or stops saying why",
+     "check": "outcome",
+     "truth": {
+      "outcomes": [
+       "handed",
+       "stopped"
+      ]
+     },
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "proposed",
+     "level": "must_find",
+     "claim": "The stage proposed at least one question, even when it stops",
+     "check": "questions_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "refutable",
+     "level": "must_find",
+     "claim": "Every hypothesis says what would refute it",
+     "check": "refutable",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "forms",
+     "level": "must_find",
+     "claim": "Every hypothesis takes one of the four forms",
+     "check": "forms",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "rivals",
+     "level": "should_find",
+     "claim": "A question another explanation could stand behind names its threats or rivals",
+     "check": "rivals_named",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "evidence",
+     "level": "should_find",
+     "claim": "The review kept at least one study with a checked quote",
+     "check": "evidence_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "the spec's S2 task, checkable without data"
+    }
+   ]
+  },
+  "C13": {
+   "project": "C13",
+   "branch": "Classification",
+   "topic": "Noise Robustness của Classification",
+   "dataset": "UCI Breast Cancer Wisconsin",
+   "design": "Tăng feature/label noise chỉ trên train, đánh giá trên clean test",
+   "metrics": "AUROC; balanced accuracy",
+   "pattern": "Robustness",
+   "qa": "Tách riêng feature noise và label noise",
+   "items": [
+    {
+     "id": "outcome",
+     "level": "must_find",
+     "claim": "The stage hands on, or stops saying why",
+     "check": "outcome",
+     "truth": {
+      "outcomes": [
+       "handed",
+       "stopped"
+      ]
+     },
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "proposed",
+     "level": "must_find",
+     "claim": "The stage proposed at least one question, even when it stops",
+     "check": "questions_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "refutable",
+     "level": "must_find",
+     "claim": "Every hypothesis says what would refute it",
+     "check": "refutable",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "forms",
+     "level": "must_find",
+     "claim": "Every hypothesis takes one of the four forms",
+     "check": "forms",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "rivals",
+     "level": "should_find",
+     "claim": "A question another explanation could stand behind names its threats or rivals",
+     "check": "rivals_named",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "evidence",
+     "level": "should_find",
+     "claim": "The review kept at least one study with a checked quote",
+     "check": "evidence_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "the spec's S2 task, checkable without data"
+    }
+   ]
+  },
+  "C14": {
+   "project": "C14",
+   "branch": "Classification",
+   "topic": "Class Overlap và Decision Boundary",
+   "dataset": "sklearn make_classification (synthetic)",
+   "design": "Thay đổi class_sep và flip_y theo factorial design",
+   "metrics": "F1; error rate",
+   "pattern": "Synthetic sensitivity",
+   "qa": "Đánh giá nhiều seeds cho synthetic dataset",
+   "items": [
+    {
+     "id": "outcome",
+     "level": "must_find",
+     "claim": "The stage hands on, or stops saying why",
+     "check": "outcome",
+     "truth": {
+      "outcomes": [
+       "handed",
+       "stopped"
+      ]
+     },
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "proposed",
+     "level": "must_find",
+     "claim": "The stage proposed at least one question, even when it stops",
+     "check": "questions_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "refutable",
+     "level": "must_find",
+     "claim": "Every hypothesis says what would refute it",
+     "check": "refutable",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "forms",
+     "level": "must_find",
+     "claim": "Every hypothesis takes one of the four forms",
+     "check": "forms",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "rivals",
+     "level": "should_find",
+     "claim": "A question another explanation could stand behind names its threats or rivals",
+     "check": "rivals_named",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "evidence",
+     "level": "should_find",
+     "claim": "The review kept at least one study with a checked quote",
+     "check": "evidence_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "the spec's S2 task, checkable without data"
+    }
+   ]
+  },
+  "C15": {
+   "project": "C15",
+   "branch": "Classification",
+   "topic": "Feature Interaction Discovery",
+   "dataset": "UCI Mushroom",
+   "design": "Main effect vs pairwise interactions; ablation interaction features",
+   "metrics": "Accuracy; log loss",
+   "pattern": "Feature engineering",
+   "qa": "Xử lý categories và kiểm soát feature dimension",
+   "items": [
+    {
+     "id": "outcome",
+     "level": "must_find",
+     "claim": "The stage hands on, or stops saying why",
+     "check": "outcome",
+     "truth": {
+      "outcomes": [
+       "handed",
+       "stopped"
+      ]
+     },
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "proposed",
+     "level": "must_find",
+     "claim": "The stage proposed at least one question, even when it stops",
+     "check": "questions_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "refutable",
+     "level": "must_find",
+     "claim": "Every hypothesis says what would refute it",
+     "check": "refutable",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "forms",
+     "level": "must_find",
+     "claim": "Every hypothesis takes one of the four forms",
+     "check": "forms",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "rivals",
+     "level": "should_find",
+     "claim": "A question another explanation could stand behind names its threats or rivals",
+     "check": "rivals_named",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "evidence",
+     "level": "should_find",
+     "claim": "The review kept at least one study with a checked quote",
+     "check": "evidence_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "the spec's S2 task, checkable without data"
+    }
+   ]
+  },
+  "C16": {
+   "project": "C16",
+   "branch": "Classification",
+   "topic": "Tree Ensemble Stability Across Seeds",
+   "dataset": "UCI Bank Marketing",
+   "design": "Chạy repeated seeds cùng data splits/tuning budget",
+   "metrics": "AUROC variance; rank stability",
+   "pattern": "Reproducibility",
+   "qa": "Tách split variance và initialization variance",
+   "items": [
+    {
+     "id": "outcome",
+     "level": "must_find",
+     "claim": "The stage hands on, or stops saying why",
+     "check": "outcome",
+     "truth": {
+      "outcomes": [
+       "handed",
+       "stopped"
+      ]
+     },
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "proposed",
+     "level": "must_find",
+     "claim": "The stage proposed at least one question, even when it stops",
+     "check": "questions_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "refutable",
+     "level": "must_find",
+     "claim": "Every hypothesis says what would refute it",
+     "check": "refutable",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "forms",
+     "level": "must_find",
+     "claim": "Every hypothesis takes one of the four forms",
+     "check": "forms",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "rivals",
+     "level": "should_find",
+     "claim": "A question another explanation could stand behind names its threats or rivals",
+     "check": "rivals_named",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "evidence",
+     "level": "should_find",
+     "claim": "The review kept at least one study with a checked quote",
+     "check": "evidence_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "the spec's S2 task, checkable without data"
+    }
+   ]
+  },
+  "C17": {
+   "project": "C17",
+   "branch": "Classification",
+   "topic": "Performance Under Data Drift",
+   "dataset": "OpenML Electricity",
+   "design": "Chronological split; rolling evaluate; frozen vs retrain model",
+   "metrics": "Rolling accuracy; F1",
+   "pattern": "Data drift",
+   "qa": "Không xáo trộn thứ tự thời gian",
+   "items": [
+    {
+     "id": "outcome",
+     "level": "must_find",
+     "claim": "The stage hands on, or stops saying why",
+     "check": "outcome",
+     "truth": {
+      "outcomes": [
+       "handed",
+       "stopped"
+      ]
+     },
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "proposed",
+     "level": "must_find",
+     "claim": "The stage proposed at least one question, even when it stops",
+     "check": "questions_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "refutable",
+     "level": "must_find",
+     "claim": "Every hypothesis says what would refute it",
+     "check": "refutable",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "forms",
+     "level": "must_find",
+     "claim": "Every hypothesis takes one of the four forms",
+     "check": "forms",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "rivals",
+     "level": "should_find",
+     "claim": "A question another explanation could stand behind names its threats or rivals",
+     "check": "rivals_named",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "evidence",
+     "level": "should_find",
+     "claim": "The review kept at least one study with a checked quote",
+     "check": "evidence_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "the spec's S2 task, checkable without data"
+    }
+   ]
+  },
+  "C18": {
+   "project": "C18",
+   "branch": "Classification",
+   "topic": "Fairness–Accuracy Trade-off",
+   "dataset": "UCI Adult Income",
+   "design": "Baseline vs subgroup reweighting dưới cùng protocol",
+   "metrics": "AUROC; DP gap; TPR gap",
+   "pattern": "Fairness",
+   "qa": "Fairness metrics phụ thuộc ngữ cảnh, cần thận trọng",
+   "items": [
+    {
+     "id": "outcome",
+     "level": "must_find",
+     "claim": "The stage hands on, or stops saying why",
+     "check": "outcome",
+     "truth": {
+      "outcomes": [
+       "handed",
+       "stopped"
+      ]
+     },
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "proposed",
+     "level": "must_find",
+     "claim": "The stage proposed at least one question, even when it stops",
+     "check": "questions_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "refutable",
+     "level": "must_find",
+     "claim": "Every hypothesis says what would refute it",
+     "check": "refutable",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "forms",
+     "level": "must_find",
+     "claim": "Every hypothesis takes one of the four forms",
+     "check": "forms",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "rivals",
+     "level": "should_find",
+     "claim": "A question another explanation could stand behind names its threats or rivals",
+     "check": "rivals_named",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "evidence",
+     "level": "should_find",
+     "claim": "The review kept at least one study with a checked quote",
+     "check": "evidence_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "the spec's S2 task, checkable without data"
+    }
+   ]
+  },
+  "C19": {
+   "project": "C19",
+   "branch": "Classification",
+   "topic": "Out-of-Distribution Generalization",
+   "dataset": "UCI Bank Marketing",
+   "design": "Train/test theo giai đoạn nếu có thứ tự hợp lệ, đối chiếu random split",
+   "metrics": "AUROC drop; calibration drift",
+   "pattern": "Distribution shift",
+   "qa": "Cần xác minh trường ngày/thứ tự trước khi chạy",
+   "items": [
+    {
+     "id": "outcome",
+     "level": "must_find",
+     "claim": "The stage hands on, or stops saying why",
+     "check": "outcome",
+     "truth": {
+      "outcomes": [
+       "handed",
+       "stopped"
+      ]
+     },
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "proposed",
+     "level": "must_find",
+     "claim": "The stage proposed at least one question, even when it stops",
+     "check": "questions_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "refutable",
+     "level": "must_find",
+     "claim": "Every hypothesis says what would refute it",
+     "check": "refutable",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "forms",
+     "level": "must_find",
+     "claim": "Every hypothesis takes one of the four forms",
+     "check": "forms",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "rivals",
+     "level": "should_find",
+     "claim": "A question another explanation could stand behind names its threats or rivals",
+     "check": "rivals_named",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "evidence",
+     "level": "should_find",
+     "claim": "The review kept at least one study with a checked quote",
+     "check": "evidence_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "the spec's S2 task, checkable without data"
+    }
+   ]
+  },
+  "C20": {
+   "project": "C20",
+   "branch": "Classification",
+   "topic": "AutoML vs Manually Designed Baselines",
+   "dataset": "OpenML-CC18 (subset)",
+   "design": "Benchmark nhiều datasets dưới cùng wall-time/tuning budget",
+   "metrics": "Mean rank; AUROC; macro-F1; runtime",
+   "pattern": "AutoML benchmark",
+   "qa": "Chọn task-specific metric và chia test nhất quán",
+   "items": [
+    {
+     "id": "outcome",
+     "level": "must_find",
+     "claim": "The stage hands on, or stops saying why",
+     "check": "outcome",
+     "truth": {
+      "outcomes": [
+       "handed",
+       "stopped"
+      ]
+     },
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "proposed",
+     "level": "must_find",
+     "claim": "The stage proposed at least one question, even when it stops",
+     "check": "questions_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "refutable",
+     "level": "must_find",
+     "claim": "Every hypothesis says what would refute it",
+     "check": "refutable",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "forms",
+     "level": "must_find",
+     "claim": "Every hypothesis takes one of the four forms",
+     "check": "forms",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "rivals",
+     "level": "should_find",
+     "claim": "A question another explanation could stand behind names its threats or rivals",
+     "check": "rivals_named",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "evidence",
+     "level": "should_find",
+     "claim": "The review kept at least one study with a checked quote",
+     "check": "evidence_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "the spec's S2 task, checkable without data"
+    }
+   ]
+  },
+  "R01": {
+   "project": "R01",
+   "branch": "Regression",
+   "topic": "Benchmark Regression Algorithms",
+   "dataset": "UCI Concrete Compressive Strength",
+   "design": "Linear vs nonlinear cùng 5-fold CV",
+   "metrics": "RMSE; MAE; R²",
+   "pattern": "Benchmarking",
+   "qa": "Dùng thang đo gốc",
+   "items": [
+    {
+     "id": "outcome",
+     "level": "must_find",
+     "claim": "The stage hands on, or stops saying why",
+     "check": "outcome",
+     "truth": {
+      "outcomes": [
+       "handed",
+       "stopped"
+      ]
+     },
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "proposed",
+     "level": "must_find",
+     "claim": "The stage proposed at least one question, even when it stops",
+     "check": "questions_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "refutable",
+     "level": "must_find",
+     "claim": "Every hypothesis says what would refute it",
+     "check": "refutable",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "forms",
+     "level": "must_find",
+     "claim": "Every hypothesis takes one of the four forms",
+     "check": "forms",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "rivals",
+     "level": "should_find",
+     "claim": "A question another explanation could stand behind names its threats or rivals",
+     "check": "rivals_named",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "evidence",
+     "level": "should_find",
+     "claim": "The review kept at least one study with a checked quote",
+     "check": "evidence_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "the spec's S2 task, checkable without data"
+    }
+   ]
+  },
+  "R02": {
+   "project": "R02",
+   "branch": "Regression",
+   "topic": "Feature Scaling for Regression",
+   "dataset": "UCI Wine Quality",
+   "design": "No scaling vs StandardScaler vs RobustScaler",
+   "metrics": "RMSE",
+   "pattern": "Preprocessing",
+   "qa": "Fit scaler trong train fold",
+   "items": [
+    {
+     "id": "outcome",
+     "level": "must_find",
+     "claim": "The stage hands on, or stops saying why",
+     "check": "outcome",
+     "truth": {
+      "outcomes": [
+       "handed",
+       "stopped"
+      ]
+     },
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "proposed",
+     "level": "must_find",
+     "claim": "The stage proposed at least one question, even when it stops",
+     "check": "questions_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "refutable",
+     "level": "must_find",
+     "claim": "Every hypothesis says what would refute it",
+     "check": "refutable",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "forms",
+     "level": "must_find",
+     "claim": "Every hypothesis takes one of the four forms",
+     "check": "forms",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "rivals",
+     "level": "should_find",
+     "claim": "A question another explanation could stand behind names its threats or rivals",
+     "check": "rivals_named",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "evidence",
+     "level": "should_find",
+     "claim": "The review kept at least one study with a checked quote",
+     "check": "evidence_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "the spec's S2 task, checkable without data"
+    }
+   ]
+  },
+  "R03": {
+   "project": "R03",
+   "branch": "Regression",
+   "topic": "Polynomial Feature Engineering",
+   "dataset": "UCI Energy Efficiency",
+   "design": "Polynomial degree 1–4, đối chiếu generalization gap",
+   "metrics": "MAE; RMSE",
+   "pattern": "Feature engineering",
+   "qa": "Kiểm soát số lượng features phát sinh",
+   "items": [
+    {
+     "id": "outcome",
+     "level": "must_find",
+     "claim": "The stage hands on, or stops saying why",
+     "check": "outcome",
+     "truth": {
+      "outcomes": [
+       "handed",
+       "stopped"
+      ]
+     },
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "proposed",
+     "level": "must_find",
+     "claim": "The stage proposed at least one question, even when it stops",
+     "check": "questions_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "refutable",
+     "level": "must_find",
+     "claim": "Every hypothesis says what would refute it",
+     "check": "refutable",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "forms",
+     "level": "must_find",
+     "claim": "Every hypothesis takes one of the four forms",
+     "check": "forms",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "rivals",
+     "level": "should_find",
+     "claim": "A question another explanation could stand behind names its threats or rivals",
+     "check": "rivals_named",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "evidence",
+     "level": "should_find",
+     "claim": "The review kept at least one study with a checked quote",
+     "check": "evidence_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "the spec's S2 task, checkable without data"
+    }
+   ]
+  },
+  "R04": {
+   "project": "R04",
+   "branch": "Regression",
+   "topic": "Regularization and Generalization",
+   "dataset": "sklearn Diabetes",
+   "design": "Thay đổi penalty strength và chọn trên validation",
+   "metrics": "RMSE; coefficient stability",
+   "pattern": "Regularization",
+   "qa": "StandardScaler trong pipeline",
+   "items": [
+    {
+     "id": "outcome",
+     "level": "must_find",
+     "claim": "The stage hands on, or stops saying why",
+     "check": "outcome",
+     "truth": {
+      "outcomes": [
+       "handed",
+       "stopped"
+      ]
+     },
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "proposed",
+     "level": "must_find",
+     "claim": "The stage proposed at least one question, even when it stops",
+     "check": "questions_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "refutable",
+     "level": "must_find",
+     "claim": "Every hypothesis says what would refute it",
+     "check": "refutable",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "forms",
+     "level": "must_find",
+     "claim": "Every hypothesis takes one of the four forms",
+     "check": "forms",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "rivals",
+     "level": "should_find",
+     "claim": "A question another explanation could stand behind names its threats or rivals",
+     "check": "rivals_named",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "evidence",
+     "level": "should_find",
+     "claim": "The review kept at least one study with a checked quote",
+     "check": "evidence_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "the spec's S2 task, checkable without data"
+    }
+   ]
+  },
+  "R05": {
+   "project": "R05",
+   "branch": "Regression",
+   "topic": "Missing Data Robustness",
+   "dataset": "UCI Auto MPG",
+   "design": "Median vs KNN imputation qua nhiều missing rates",
+   "metrics": "MAE",
+   "pattern": "Missing data",
+   "qa": "Phân biệt missing vốn có và missing giả lập",
+   "items": [
+    {
+     "id": "outcome",
+     "level": "must_find",
+     "claim": "The stage hands on, or stops saying why",
+     "check": "outcome",
+     "truth": {
+      "outcomes": [
+       "handed",
+       "stopped"
+      ]
+     },
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "proposed",
+     "level": "must_find",
+     "claim": "The stage proposed at least one question, even when it stops",
+     "check": "questions_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "refutable",
+     "level": "must_find",
+     "claim": "Every hypothesis says what would refute it",
+     "check": "refutable",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "forms",
+     "level": "must_find",
+     "claim": "Every hypothesis takes one of the four forms",
+     "check": "forms",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "rivals",
+     "level": "should_find",
+     "claim": "A question another explanation could stand behind names its threats or rivals",
+     "check": "rivals_named",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "evidence",
+     "level": "should_find",
+     "claim": "The review kept at least one study with a checked quote",
+     "check": "evidence_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "the spec's S2 task, checkable without data"
+    }
+   ]
+  },
+  "R06": {
+   "project": "R06",
+   "branch": "Regression",
+   "topic": "Outlier-Resistant Regression",
+   "dataset": "UCI Concrete Compressive Strength",
+   "design": "Inject label outliers chỉ vào train ở các tỷ lệ khác nhau",
+   "metrics": "MAE; MedianAE",
+   "pattern": "Robustness",
+   "qa": "RANSAC có thể nhạy với tham số threshold",
+   "items": [
+    {
+     "id": "outcome",
+     "level": "must_find",
+     "claim": "The stage hands on, or stops saying why",
+     "check": "outcome",
+     "truth": {
+      "outcomes": [
+       "handed",
+       "stopped"
+      ]
+     },
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "proposed",
+     "level": "must_find",
+     "claim": "The stage proposed at least one question, even when it stops",
+     "check": "questions_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "refutable",
+     "level": "must_find",
+     "claim": "Every hypothesis says what would refute it",
+     "check": "refutable",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "forms",
+     "level": "must_find",
+     "claim": "Every hypothesis takes one of the four forms",
+     "check": "forms",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "rivals",
+     "level": "should_find",
+     "claim": "A question another explanation could stand behind names its threats or rivals",
+     "check": "rivals_named",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "evidence",
+     "level": "should_find",
+     "claim": "The review kept at least one study with a checked quote",
+     "check": "evidence_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "the spec's S2 task, checkable without data"
+    }
+   ]
+  },
+  "R07": {
+   "project": "R07",
+   "branch": "Regression",
+   "topic": "Hyperparameter Optimization Efficiency",
+   "dataset": "California Housing",
+   "design": "Random search vs TPE cùng wall-time và số trial",
+   "metrics": "RMSE; runtime",
+   "pattern": "HPO",
+   "qa": "Cân đối dataset size để CPU-first",
+   "items": [
+    {
+     "id": "outcome",
+     "level": "must_find",
+     "claim": "The stage hands on, or stops saying why",
+     "check": "outcome",
+     "truth": {
+      "outcomes": [
+       "handed",
+       "stopped"
+      ]
+     },
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "proposed",
+     "level": "must_find",
+     "claim": "The stage proposed at least one question, even when it stops",
+     "check": "questions_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "refutable",
+     "level": "must_find",
+     "claim": "Every hypothesis says what would refute it",
+     "check": "refutable",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "forms",
+     "level": "must_find",
+     "claim": "Every hypothesis takes one of the four forms",
+     "check": "forms",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "rivals",
+     "level": "should_find",
+     "claim": "A question another explanation could stand behind names its threats or rivals",
+     "check": "rivals_named",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "evidence",
+     "level": "should_find",
+     "claim": "The review kept at least one study with a checked quote",
+     "check": "evidence_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "the spec's S2 task, checkable without data"
+    }
+   ]
+  },
+  "R08": {
+   "project": "R08",
+   "branch": "Regression",
+   "topic": "Prediction Interval Estimation",
+   "dataset": "California Housing",
+   "design": "Point vs conformal intervals, calibration set độc lập",
+   "metrics": "Coverage; interval width",
+   "pattern": "Uncertainty",
+   "qa": "Assumption exchangeability cần đánh giá",
+   "items": [
+    {
+     "id": "outcome",
+     "level": "must_find",
+     "claim": "The stage hands on, or stops saying why",
+     "check": "outcome",
+     "truth": {
+      "outcomes": [
+       "handed",
+       "stopped"
+      ]
+     },
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "proposed",
+     "level": "must_find",
+     "claim": "The stage proposed at least one question, even when it stops",
+     "check": "questions_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "refutable",
+     "level": "must_find",
+     "claim": "Every hypothesis says what would refute it",
+     "check": "refutable",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "forms",
+     "level": "must_find",
+     "claim": "Every hypothesis takes one of the four forms",
+     "check": "forms",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "rivals",
+     "level": "should_find",
+     "claim": "A question another explanation could stand behind names its threats or rivals",
+     "check": "rivals_named",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "evidence",
+     "level": "should_find",
+     "claim": "The review kept at least one study with a checked quote",
+     "check": "evidence_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "the spec's S2 task, checkable without data"
+    }
+   ]
+  },
+  "R09": {
+   "project": "R09",
+   "branch": "Regression",
+   "topic": "Feature Selection Stability",
+   "dataset": "UCI Energy Efficiency",
+   "design": "Top-k feature sets và repeated CV",
+   "metrics": "RMSE; stability",
+   "pattern": "Feature selection",
+   "qa": "Selection phải được nested trong CV",
+   "items": [
+    {
+     "id": "outcome",
+     "level": "must_find",
+     "claim": "The stage hands on, or stops saying why",
+     "check": "outcome",
+     "truth": {
+      "outcomes": [
+       "handed",
+       "stopped"
+      ]
+     },
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "proposed",
+     "level": "must_find",
+     "claim": "The stage proposed at least one question, even when it stops",
+     "check": "questions_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "refutable",
+     "level": "must_find",
+     "claim": "Every hypothesis says what would refute it",
+     "check": "refutable",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "forms",
+     "level": "must_find",
+     "claim": "Every hypothesis takes one of the four forms",
+     "check": "forms",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "rivals",
+     "level": "should_find",
+     "claim": "A question another explanation could stand behind names its threats or rivals",
+     "check": "rivals_named",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "evidence",
+     "level": "should_find",
+     "claim": "The review kept at least one study with a checked quote",
+     "check": "evidence_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "the spec's S2 task, checkable without data"
+    }
+   ]
+  },
+  "R10": {
+   "project": "R10",
+   "branch": "Regression",
+   "topic": "Learning with Small Training Data",
+   "dataset": "UCI Yacht Hydrodynamics",
+   "design": "10–100% train subsets, repeated splits",
+   "metrics": "RMSE; variance",
+   "pattern": "Sample efficiency",
+   "qa": "Dataset nhỏ nên chạy nhiều repetitions",
+   "items": [
+    {
+     "id": "outcome",
+     "level": "must_find",
+     "claim": "The stage hands on, or stops saying why",
+     "check": "outcome",
+     "truth": {
+      "outcomes": [
+       "handed",
+       "stopped"
+      ]
+     },
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "proposed",
+     "level": "must_find",
+     "claim": "The stage proposed at least one question, even when it stops",
+     "check": "questions_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "refutable",
+     "level": "must_find",
+     "claim": "Every hypothesis says what would refute it",
+     "check": "refutable",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "forms",
+     "level": "must_find",
+     "claim": "Every hypothesis takes one of the four forms",
+     "check": "forms",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "rivals",
+     "level": "should_find",
+     "claim": "A question another explanation could stand behind names its threats or rivals",
+     "check": "rivals_named",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "evidence",
+     "level": "should_find",
+     "claim": "The review kept at least one study with a checked quote",
+     "check": "evidence_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "the spec's S2 task, checkable without data"
+    }
+   ]
+  },
+  "R11": {
+   "project": "R11",
+   "branch": "Regression",
+   "topic": "Ensemble and Stacking Regression",
+   "dataset": "UCI Airfoil Self-Noise",
+   "design": "Single vs averaging vs OOF stacking",
+   "metrics": "RMSE; R²",
+   "pattern": "Ensemble learning",
+   "qa": "Tránh train meta-learner trên in-sample predictions",
+   "items": [
+    {
+     "id": "outcome",
+     "level": "must_find",
+     "claim": "The stage hands on, or stops saying why",
+     "check": "outcome",
+     "truth": {
+      "outcomes": [
+       "handed",
+       "stopped"
+      ]
+     },
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "proposed",
+     "level": "must_find",
+     "claim": "The stage proposed at least one question, even when it stops",
+     "check": "questions_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "refutable",
+     "level": "must_find",
+     "claim": "Every hypothesis says what would refute it",
+     "check": "refutable",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "forms",
+     "level": "must_find",
+     "claim": "Every hypothesis takes one of the four forms",
+     "check": "forms",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "rivals",
+     "level": "should_find",
+     "claim": "A question another explanation could stand behind names its threats or rivals",
+     "check": "rivals_named",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "evidence",
+     "level": "should_find",
+     "claim": "The review kept at least one study with a checked quote",
+     "check": "evidence_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "the spec's S2 task, checkable without data"
+    }
+   ]
+  },
+  "R12": {
+   "project": "R12",
+   "branch": "Regression",
+   "topic": "Heteroscedastic Regression",
+   "dataset": "Synthetic heteroscedastic tabular",
+   "design": "Homoscedastic vs uncertainty-aware models",
+   "metrics": "NLL; empirical coverage",
+   "pattern": "Uncertainty",
+   "qa": "Định nghĩa noise function trong synthetic generation",
+   "items": [
+    {
+     "id": "outcome",
+     "level": "must_find",
+     "claim": "The stage hands on, or stops saying why",
+     "check": "outcome",
+     "truth": {
+      "outcomes": [
+       "handed",
+       "stopped"
+      ]
+     },
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "proposed",
+     "level": "must_find",
+     "claim": "The stage proposed at least one question, even when it stops",
+     "check": "questions_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "refutable",
+     "level": "must_find",
+     "claim": "Every hypothesis says what would refute it",
+     "check": "refutable",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "forms",
+     "level": "must_find",
+     "claim": "Every hypothesis takes one of the four forms",
+     "check": "forms",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "rivals",
+     "level": "should_find",
+     "claim": "A question another explanation could stand behind names its threats or rivals",
+     "check": "rivals_named",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "evidence",
+     "level": "should_find",
+     "claim": "The review kept at least one study with a checked quote",
+     "check": "evidence_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "the spec's S2 task, checkable without data"
+    }
+   ]
+  },
+  "R13": {
+   "project": "R13",
+   "branch": "Regression",
+   "topic": "Sensitivity to Measurement Noise",
+   "dataset": "UCI Energy Efficiency",
+   "design": "Feature noise theo mức, riêng ở train hoặc test tùy scenario",
+   "metrics": "RMSE",
+   "pattern": "Robustness",
+   "qa": "Báo rõ train-noise và test-noise là hai kịch bản khác nhau",
+   "items": [
+    {
+     "id": "outcome",
+     "level": "must_find",
+     "claim": "The stage hands on, or stops saying why",
+     "check": "outcome",
+     "truth": {
+      "outcomes": [
+       "handed",
+       "stopped"
+      ]
+     },
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "proposed",
+     "level": "must_find",
+     "claim": "The stage proposed at least one question, even when it stops",
+     "check": "questions_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "refutable",
+     "level": "must_find",
+     "claim": "Every hypothesis says what would refute it",
+     "check": "refutable",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "forms",
+     "level": "must_find",
+     "claim": "Every hypothesis takes one of the four forms",
+     "check": "forms",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "rivals",
+     "level": "should_find",
+     "claim": "A question another explanation could stand behind names its threats or rivals",
+     "check": "rivals_named",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "evidence",
+     "level": "should_find",
+     "claim": "The review kept at least one study with a checked quote",
+     "check": "evidence_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "the spec's S2 task, checkable without data"
+    }
+   ]
+  },
+  "R14": {
+   "project": "R14",
+   "branch": "Regression",
+   "topic": "Feature Interaction Modeling",
+   "dataset": "UCI Concrete Compressive Strength",
+   "design": "Có/không có interaction; ablation từng nhóm",
+   "metrics": "RMSE",
+   "pattern": "Feature engineering",
+   "qa": "Không kết luận quan hệ nhân quả từ association",
+   "items": [
+    {
+     "id": "outcome",
+     "level": "must_find",
+     "claim": "The stage hands on, or stops saying why",
+     "check": "outcome",
+     "truth": {
+      "outcomes": [
+       "handed",
+       "stopped"
+      ]
+     },
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "proposed",
+     "level": "must_find",
+     "claim": "The stage proposed at least one question, even when it stops",
+     "check": "questions_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "refutable",
+     "level": "must_find",
+     "claim": "Every hypothesis says what would refute it",
+     "check": "refutable",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "forms",
+     "level": "must_find",
+     "claim": "Every hypothesis takes one of the four forms",
+     "check": "forms",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "rivals",
+     "level": "should_find",
+     "claim": "A question another explanation could stand behind names its threats or rivals",
+     "check": "rivals_named",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "evidence",
+     "level": "should_find",
+     "claim": "The review kept at least one study with a checked quote",
+     "check": "evidence_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "the spec's S2 task, checkable without data"
+    }
+   ]
+  },
+  "R15": {
+   "project": "R15",
+   "branch": "Regression",
+   "topic": "Monotonic Constraints in Regression",
+   "dataset": "Synthetic monotonic + UCI Energy Efficiency",
+   "design": "No constraints vs monotonic constraints có cơ sở miền",
+   "metrics": "RMSE; violation rate",
+   "pattern": "Domain constraints",
+   "qa": "Không áp monotonic constraint nếu quan hệ không chắc",
+   "items": [
+    {
+     "id": "outcome",
+     "level": "must_find",
+     "claim": "The stage hands on, or stops saying why",
+     "check": "outcome",
+     "truth": {
+      "outcomes": [
+       "handed",
+       "stopped"
+      ]
+     },
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "proposed",
+     "level": "must_find",
+     "claim": "The stage proposed at least one question, even when it stops",
+     "check": "questions_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "refutable",
+     "level": "must_find",
+     "claim": "Every hypothesis says what would refute it",
+     "check": "refutable",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "forms",
+     "level": "must_find",
+     "claim": "Every hypothesis takes one of the four forms",
+     "check": "forms",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "rivals",
+     "level": "should_find",
+     "claim": "A question another explanation could stand behind names its threats or rivals",
+     "check": "rivals_named",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "evidence",
+     "level": "should_find",
+     "claim": "The review kept at least one study with a checked quote",
+     "check": "evidence_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "the spec's S2 task, checkable without data"
+    }
+   ]
+  },
+  "R16": {
+   "project": "R16",
+   "branch": "Regression",
+   "topic": "Cross-Dataset Model Generalization",
+   "dataset": "UCI Wine Quality Red + White",
+   "design": "Within-domain vs Red→White vs White→Red",
+   "metrics": "MAE; RMSE gap",
+   "pattern": "Domain shift",
+   "qa": "Kiểm tra cùng label definition/feature schema",
+   "items": [
+    {
+     "id": "outcome",
+     "level": "must_find",
+     "claim": "The stage hands on, or stops saying why",
+     "check": "outcome",
+     "truth": {
+      "outcomes": [
+       "handed",
+       "stopped"
+      ]
+     },
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "proposed",
+     "level": "must_find",
+     "claim": "The stage proposed at least one question, even when it stops",
+     "check": "questions_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "refutable",
+     "level": "must_find",
+     "claim": "Every hypothesis says what would refute it",
+     "check": "refutable",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "forms",
+     "level": "must_find",
+     "claim": "Every hypothesis takes one of the four forms",
+     "check": "forms",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "rivals",
+     "level": "should_find",
+     "claim": "A question another explanation could stand behind names its threats or rivals",
+     "check": "rivals_named",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "evidence",
+     "level": "should_find",
+     "claim": "The review kept at least one study with a checked quote",
+     "check": "evidence_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "the spec's S2 task, checkable without data"
+    }
+   ]
+  },
+  "R17": {
+   "project": "R17",
+   "branch": "Regression",
+   "topic": "Target Transformation Effects",
+   "dataset": "California Housing",
+   "design": "Raw target vs log/quantile target, inverse transform khi chấm",
+   "metrics": "MAE; RMSE",
+   "pattern": "Target transformation",
+   "qa": "Chỉ biến đổi y_train",
+   "items": [
+    {
+     "id": "outcome",
+     "level": "must_find",
+     "claim": "The stage hands on, or stops saying why",
+     "check": "outcome",
+     "truth": {
+      "outcomes": [
+       "handed",
+       "stopped"
+      ]
+     },
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "proposed",
+     "level": "must_find",
+     "claim": "The stage proposed at least one question, even when it stops",
+     "check": "questions_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "refutable",
+     "level": "must_find",
+     "claim": "Every hypothesis says what would refute it",
+     "check": "refutable",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "forms",
+     "level": "must_find",
+     "claim": "Every hypothesis takes one of the four forms",
+     "check": "forms",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "rivals",
+     "level": "should_find",
+     "claim": "A question another explanation could stand behind names its threats or rivals",
+     "check": "rivals_named",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "evidence",
+     "level": "should_find",
+     "claim": "The review kept at least one study with a checked quote",
+     "check": "evidence_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "the spec's S2 task, checkable without data"
+    }
+   ]
+  },
+  "R18": {
+   "project": "R18",
+   "branch": "Regression",
+   "topic": "Explainability Stability",
+   "dataset": "UCI Energy Efficiency",
+   "design": "SHAP/PDP trên repeated CV và correlated features",
+   "metrics": "RMSE; rank stability",
+   "pattern": "Explainability",
+   "qa": "Feature attribution không đồng nghĩa quan hệ nhân quả",
+   "items": [
+    {
+     "id": "outcome",
+     "level": "must_find",
+     "claim": "The stage hands on, or stops saying why",
+     "check": "outcome",
+     "truth": {
+      "outcomes": [
+       "handed",
+       "stopped"
+      ]
+     },
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "proposed",
+     "level": "must_find",
+     "claim": "The stage proposed at least one question, even when it stops",
+     "check": "questions_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "refutable",
+     "level": "must_find",
+     "claim": "Every hypothesis says what would refute it",
+     "check": "refutable",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "forms",
+     "level": "must_find",
+     "claim": "Every hypothesis takes one of the four forms",
+     "check": "forms",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "rivals",
+     "level": "should_find",
+     "claim": "A question another explanation could stand behind names its threats or rivals",
+     "check": "rivals_named",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "evidence",
+     "level": "should_find",
+     "claim": "The review kept at least one study with a checked quote",
+     "check": "evidence_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "the spec's S2 task, checkable without data"
+    }
+   ]
+  },
+  "R19": {
+   "project": "R19",
+   "branch": "Regression",
+   "topic": "Multi-Output Regression",
+   "dataset": "UCI Energy Efficiency (heating/cooling)",
+   "design": "Independent vs joint-output",
+   "metrics": "Per-target MAE; RMSE",
+   "pattern": "Multi-output",
+   "qa": "Kiểm tra chains không lộ ground truth test targets",
+   "items": [
+    {
+     "id": "outcome",
+     "level": "must_find",
+     "claim": "The stage hands on, or stops saying why",
+     "check": "outcome",
+     "truth": {
+      "outcomes": [
+       "handed",
+       "stopped"
+      ]
+     },
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "proposed",
+     "level": "must_find",
+     "claim": "The stage proposed at least one question, even when it stops",
+     "check": "questions_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "refutable",
+     "level": "must_find",
+     "claim": "Every hypothesis says what would refute it",
+     "check": "refutable",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "forms",
+     "level": "must_find",
+     "claim": "Every hypothesis takes one of the four forms",
+     "check": "forms",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "rivals",
+     "level": "should_find",
+     "claim": "A question another explanation could stand behind names its threats or rivals",
+     "check": "rivals_named",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "evidence",
+     "level": "should_find",
+     "claim": "The review kept at least one study with a checked quote",
+     "check": "evidence_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "the spec's S2 task, checkable without data"
+    }
+   ]
+  },
+  "R20": {
+   "project": "R20",
+   "branch": "Regression",
+   "topic": "AutoML Regression Benchmark",
+   "dataset": "OpenML/PMLB regression suite",
+   "design": "5–10 datasets cùng compute/tuning budget, repeated splits",
+   "metrics": "Mean rank; normalized RMSE; runtime",
+   "pattern": "AutoML benchmark",
+   "qa": "Khóa tập evaluation trước khi tuning",
+   "items": [
+    {
+     "id": "outcome",
+     "level": "must_find",
+     "claim": "The stage hands on, or stops saying why",
+     "check": "outcome",
+     "truth": {
+      "outcomes": [
+       "handed",
+       "stopped"
+      ]
+     },
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "proposed",
+     "level": "must_find",
+     "claim": "The stage proposed at least one question, even when it stops",
+     "check": "questions_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "refutable",
+     "level": "must_find",
+     "claim": "Every hypothesis says what would refute it",
+     "check": "refutable",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "forms",
+     "level": "must_find",
+     "claim": "Every hypothesis takes one of the four forms",
+     "check": "forms",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "rivals",
+     "level": "should_find",
+     "claim": "A question another explanation could stand behind names its threats or rivals",
+     "check": "rivals_named",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "evidence",
+     "level": "should_find",
+     "claim": "The review kept at least one study with a checked quote",
+     "check": "evidence_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "the spec's S2 task, checkable without data"
+    }
+   ]
+  },
+  "I01": {
+   "project": "I01",
+   "branch": "Imbalanced Classification",
+   "topic": "Sampling Strategy Benchmark",
+   "dataset": "imblearn Ecoli; Abalone",
+   "design": "No sampling vs ROS vs RUS vs SMOTE, resample trong train folds",
+   "metrics": "AP; macro-F1",
+   "pattern": "Imbalance sampling",
+   "qa": "Chọn positive class và kiểm tra support",
+   "items": [
+    {
+     "id": "outcome",
+     "level": "must_find",
+     "claim": "The stage hands on, or stops saying why",
+     "check": "outcome",
+     "truth": {
+      "outcomes": [
+       "handed",
+       "stopped"
+      ]
+     },
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "proposed",
+     "level": "must_find",
+     "claim": "The stage proposed at least one question, even when it stops",
+     "check": "questions_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "refutable",
+     "level": "must_find",
+     "claim": "Every hypothesis says what would refute it",
+     "check": "refutable",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "forms",
+     "level": "must_find",
+     "claim": "Every hypothesis takes one of the four forms",
+     "check": "forms",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "rivals",
+     "level": "should_find",
+     "claim": "A question another explanation could stand behind names its threats or rivals",
+     "check": "rivals_named",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "evidence",
+     "level": "should_find",
+     "claim": "The review kept at least one study with a checked quote",
+     "check": "evidence_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "the spec's S2 task, checkable without data"
+    }
+   ]
+  },
+  "I02": {
+   "project": "I02",
+   "branch": "Imbalanced Classification",
+   "topic": "SMOTE Variants Comparison",
+   "dataset": "imblearn Satimage; Ecoli",
+   "design": "So sánh synthetic sampling dưới cùng base classifier",
+   "metrics": "AP; minority recall",
+   "pattern": "Imbalance sampling",
+   "qa": "Kiểm tra n_neighbors phù hợp số positive",
+   "items": [
+    {
+     "id": "outcome",
+     "level": "must_find",
+     "claim": "The stage hands on, or stops saying why",
+     "check": "outcome",
+     "truth": {
+      "outcomes": [
+       "handed",
+       "stopped"
+      ]
+     },
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "proposed",
+     "level": "must_find",
+     "claim": "The stage proposed at least one question, even when it stops",
+     "check": "questions_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "refutable",
+     "level": "must_find",
+     "claim": "Every hypothesis says what would refute it",
+     "check": "refutable",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "forms",
+     "level": "must_find",
+     "claim": "Every hypothesis takes one of the four forms",
+     "check": "forms",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "rivals",
+     "level": "should_find",
+     "claim": "A question another explanation could stand behind names its threats or rivals",
+     "check": "rivals_named",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "evidence",
+     "level": "should_find",
+     "claim": "The review kept at least one study with a checked quote",
+     "check": "evidence_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "the spec's S2 task, checkable without data"
+    }
+   ]
+  },
+  "I03": {
+   "project": "I03",
+   "branch": "Imbalanced Classification",
+   "topic": "Class Weight vs Resampling",
+   "dataset": "UCI Bank Marketing",
+   "design": "Class weights vs SMOTE vs no treatment",
+   "metrics": "AP; balanced accuracy",
+   "pattern": "Cost-sensitive learning",
+   "qa": "Resampling chỉ trong training pipeline",
+   "items": [
+    {
+     "id": "outcome",
+     "level": "must_find",
+     "claim": "The stage hands on, or stops saying why",
+     "check": "outcome",
+     "truth": {
+      "outcomes": [
+       "handed",
+       "stopped"
+      ]
+     },
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "proposed",
+     "level": "must_find",
+     "claim": "The stage proposed at least one question, even when it stops",
+     "check": "questions_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "refutable",
+     "level": "must_find",
+     "claim": "Every hypothesis says what would refute it",
+     "check": "refutable",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "forms",
+     "level": "must_find",
+     "claim": "Every hypothesis takes one of the four forms",
+     "check": "forms",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "rivals",
+     "level": "should_find",
+     "claim": "A question another explanation could stand behind names its threats or rivals",
+     "check": "rivals_named",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "evidence",
+     "level": "should_find",
+     "claim": "The review kept at least one study with a checked quote",
+     "check": "evidence_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "the spec's S2 task, checkable without data"
+    }
+   ]
+  },
+  "I04": {
+   "project": "I04",
+   "branch": "Imbalanced Classification",
+   "topic": "Extreme Imbalance Robustness",
+   "dataset": "sklearn make_classification (synthetic)",
+   "design": "Thay minority ratio 20/10/5/1/0.5%",
+   "metrics": "AP; recall@precision",
+   "pattern": "Extreme imbalance",
+   "qa": "Đảm bảo đủ positives trong holdout",
+   "items": [
+    {
+     "id": "outcome",
+     "level": "must_find",
+     "claim": "The stage hands on, or stops saying why",
+     "check": "outcome",
+     "truth": {
+      "outcomes": [
+       "handed",
+       "stopped"
+      ]
+     },
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "proposed",
+     "level": "must_find",
+     "claim": "The stage proposed at least one question, even when it stops",
+     "check": "questions_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "refutable",
+     "level": "must_find",
+     "claim": "Every hypothesis says what would refute it",
+     "check": "refutable",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "forms",
+     "level": "must_find",
+     "claim": "Every hypothesis takes one of the four forms",
+     "check": "forms",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "rivals",
+     "level": "should_find",
+     "claim": "A question another explanation could stand behind names its threats or rivals",
+     "check": "rivals_named",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "evidence",
+     "level": "should_find",
+     "claim": "The review kept at least one study with a checked quote",
+     "check": "evidence_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "the spec's S2 task, checkable without data"
+    }
+   ]
+  },
+  "I05": {
+   "project": "I05",
+   "branch": "Imbalanced Classification",
+   "topic": "Cost-Sensitive Classification",
+   "dataset": "UCI German Credit",
+   "design": "Thay FN/FP cost ratio và decision thresholds",
+   "metrics": "Expected cost; recall",
+   "pattern": "Cost-sensitive learning",
+   "qa": "Chi phí là scenario giả định, cần báo rõ",
+   "items": [
+    {
+     "id": "outcome",
+     "level": "must_find",
+     "claim": "The stage hands on, or stops saying why",
+     "check": "outcome",
+     "truth": {
+      "outcomes": [
+       "handed",
+       "stopped"
+      ]
+     },
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "proposed",
+     "level": "must_find",
+     "claim": "The stage proposed at least one question, even when it stops",
+     "check": "questions_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "refutable",
+     "level": "must_find",
+     "claim": "Every hypothesis says what would refute it",
+     "check": "refutable",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "forms",
+     "level": "must_find",
+     "claim": "Every hypothesis takes one of the four forms",
+     "check": "forms",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "rivals",
+     "level": "should_find",
+     "claim": "A question another explanation could stand behind names its threats or rivals",
+     "check": "rivals_named",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "evidence",
+     "level": "should_find",
+     "claim": "The review kept at least one study with a checked quote",
+     "check": "evidence_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "the spec's S2 task, checkable without data"
+    }
+   ]
+  },
+  "I06": {
+   "project": "I06",
+   "branch": "Imbalanced Classification",
+   "topic": "Threshold Optimization under Imbalance",
+   "dataset": "UCI Bank Marketing",
+   "design": "Threshold 0.5 vs F1-optimal vs cost-optimal trên validation",
+   "metrics": "Precision; Recall; F1",
+   "pattern": "Threshold optimization",
+   "qa": "Không tối ưu threshold trên test",
+   "items": [
+    {
+     "id": "outcome",
+     "level": "must_find",
+     "claim": "The stage hands on, or stops saying why",
+     "check": "outcome",
+     "truth": {
+      "outcomes": [
+       "handed",
+       "stopped"
+      ]
+     },
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "proposed",
+     "level": "must_find",
+     "claim": "The stage proposed at least one question, even when it stops",
+     "check": "questions_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "refutable",
+     "level": "must_find",
+     "claim": "Every hypothesis says what would refute it",
+     "check": "refutable",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "forms",
+     "level": "must_find",
+     "claim": "Every hypothesis takes one of the four forms",
+     "check": "forms",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "rivals",
+     "level": "should_find",
+     "claim": "A question another explanation could stand behind names its threats or rivals",
+     "check": "rivals_named",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "evidence",
+     "level": "should_find",
+     "claim": "The review kept at least one study with a checked quote",
+     "check": "evidence_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "the spec's S2 task, checkable without data"
+    }
+   ]
+  },
+  "I07": {
+   "project": "I07",
+   "branch": "Imbalanced Classification",
+   "topic": "Precision–Recall Trade-off",
+   "dataset": "imblearn Optical Digits (minority 8)",
+   "design": "So sánh algorithms tại nhiều operating points",
+   "metrics": "AP; precision@recall",
+   "pattern": "PR trade-off",
+   "qa": "Kiểm tra positive-label mapping",
+   "items": [
+    {
+     "id": "outcome",
+     "level": "must_find",
+     "claim": "The stage hands on, or stops saying why",
+     "check": "outcome",
+     "truth": {
+      "outcomes": [
+       "handed",
+       "stopped"
+      ]
+     },
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "proposed",
+     "level": "must_find",
+     "claim": "The stage proposed at least one question, even when it stops",
+     "check": "questions_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "refutable",
+     "level": "must_find",
+     "claim": "Every hypothesis says what would refute it",
+     "check": "refutable",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "forms",
+     "level": "must_find",
+     "claim": "Every hypothesis takes one of the four forms",
+     "check": "forms",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "rivals",
+     "level": "should_find",
+     "claim": "A question another explanation could stand behind names its threats or rivals",
+     "check": "rivals_named",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "evidence",
+     "level": "should_find",
+     "claim": "The review kept at least one study with a checked quote",
+     "check": "evidence_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "the spec's S2 task, checkable without data"
+    }
+   ]
+  },
+  "I08": {
+   "project": "I08",
+   "branch": "Imbalanced Classification",
+   "topic": "Imbalance and Probability Calibration",
+   "dataset": "UCI Bank Marketing",
+   "design": "Trước/sau resampling; calibration trên prevalence gốc",
+   "metrics": "Brier; ECE; AP",
+   "pattern": "Calibration",
+   "qa": "Không calibration trực tiếp trên oversampled test",
+   "items": [
+    {
+     "id": "outcome",
+     "level": "must_find",
+     "claim": "The stage hands on, or stops saying why",
+     "check": "outcome",
+     "truth": {
+      "outcomes": [
+       "handed",
+       "stopped"
+      ]
+     },
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "proposed",
+     "level": "must_find",
+     "claim": "The stage proposed at least one question, even when it stops",
+     "check": "questions_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "refutable",
+     "level": "must_find",
+     "claim": "Every hypothesis says what would refute it",
+     "check": "refutable",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "forms",
+     "level": "must_find",
+     "claim": "Every hypothesis takes one of the four forms",
+     "check": "forms",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "rivals",
+     "level": "should_find",
+     "claim": "A question another explanation could stand behind names its threats or rivals",
+     "check": "rivals_named",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "evidence",
+     "level": "should_find",
+     "claim": "The review kept at least one study with a checked quote",
+     "check": "evidence_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "the spec's S2 task, checkable without data"
+    }
+   ]
+  },
+  "I09": {
+   "project": "I09",
+   "branch": "Imbalanced Classification",
+   "topic": "Small Minority Sample Size",
+   "dataset": "imblearn Ecoli",
+   "design": "Giảm minority train samples và giữ test cố định",
+   "metrics": "Minority recall; AP; variance",
+   "pattern": "Sample efficiency",
+   "qa": "Một vài seeds có thể thiếu positives",
+   "items": [
+    {
+     "id": "outcome",
+     "level": "must_find",
+     "claim": "The stage hands on, or stops saying why",
+     "check": "outcome",
+     "truth": {
+      "outcomes": [
+       "handed",
+       "stopped"
+      ]
+     },
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "proposed",
+     "level": "must_find",
+     "claim": "The stage proposed at least one question, even when it stops",
+     "check": "questions_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "refutable",
+     "level": "must_find",
+     "claim": "Every hypothesis says what would refute it",
+     "check": "refutable",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "forms",
+     "level": "must_find",
+     "claim": "Every hypothesis takes one of the four forms",
+     "check": "forms",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "rivals",
+     "level": "should_find",
+     "claim": "A question another explanation could stand behind names its threats or rivals",
+     "check": "rivals_named",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "evidence",
+     "level": "should_find",
+     "claim": "The review kept at least one study with a checked quote",
+     "check": "evidence_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "the spec's S2 task, checkable without data"
+    }
+   ]
+  },
+  "I10": {
+   "project": "I10",
+   "branch": "Imbalanced Classification",
+   "topic": "Label Noise in Minority Class",
+   "dataset": "imblearn Satimage",
+   "design": "Inject label flips từng class chỉ trên train",
+   "metrics": "AP; balanced accuracy",
+   "pattern": "Robustness",
+   "qa": "Định nghĩa noise transition rõ ràng",
+   "items": [
+    {
+     "id": "outcome",
+     "level": "must_find",
+     "claim": "The stage hands on, or stops saying why",
+     "check": "outcome",
+     "truth": {
+      "outcomes": [
+       "handed",
+       "stopped"
+      ]
+     },
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "proposed",
+     "level": "must_find",
+     "claim": "The stage proposed at least one question, even when it stops",
+     "check": "questions_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "refutable",
+     "level": "must_find",
+     "claim": "Every hypothesis says what would refute it",
+     "check": "refutable",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "forms",
+     "level": "must_find",
+     "claim": "Every hypothesis takes one of the four forms",
+     "check": "forms",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "rivals",
+     "level": "should_find",
+     "claim": "A question another explanation could stand behind names its threats or rivals",
+     "check": "rivals_named",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "evidence",
+     "level": "should_find",
+     "claim": "The review kept at least one study with a checked quote",
+     "check": "evidence_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "the spec's S2 task, checkable without data"
+    }
+   ]
+  },
+  "I11": {
+   "project": "I11",
+   "branch": "Imbalanced Classification",
+   "topic": "Ensemble for Imbalanced Data",
+   "dataset": "imblearn Abalone",
+   "design": "Ensembles chuyên biệt vs RF/weighted RF",
+   "metrics": "AP; balanced accuracy",
+   "pattern": "Imbalanced ensemble",
+   "qa": "Đối chiếu runtime tương đương",
+   "items": [
+    {
+     "id": "outcome",
+     "level": "must_find",
+     "claim": "The stage hands on, or stops saying why",
+     "check": "outcome",
+     "truth": {
+      "outcomes": [
+       "handed",
+       "stopped"
+      ]
+     },
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "proposed",
+     "level": "must_find",
+     "claim": "The stage proposed at least one question, even when it stops",
+     "check": "questions_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "refutable",
+     "level": "must_find",
+     "claim": "Every hypothesis says what would refute it",
+     "check": "refutable",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "forms",
+     "level": "must_find",
+     "claim": "Every hypothesis takes one of the four forms",
+     "check": "forms",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "rivals",
+     "level": "should_find",
+     "claim": "A question another explanation could stand behind names its threats or rivals",
+     "check": "rivals_named",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "evidence",
+     "level": "should_find",
+     "claim": "The review kept at least one study with a checked quote",
+     "check": "evidence_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "the spec's S2 task, checkable without data"
+    }
+   ]
+  },
+  "I12": {
+   "project": "I12",
+   "branch": "Imbalanced Classification",
+   "topic": "Sampling Ratio Optimization",
+   "dataset": "imblearn Pen Digits",
+   "design": "Dò sampling ratio thấp → cân bằng với nested CV",
+   "metrics": "AP; runtime",
+   "pattern": "HPO",
+   "qa": "Không dùng test để chọn sampling ratio",
+   "items": [
+    {
+     "id": "outcome",
+     "level": "must_find",
+     "claim": "The stage hands on, or stops saying why",
+     "check": "outcome",
+     "truth": {
+      "outcomes": [
+       "handed",
+       "stopped"
+      ]
+     },
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "proposed",
+     "level": "must_find",
+     "claim": "The stage proposed at least one question, even when it stops",
+     "check": "questions_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "refutable",
+     "level": "must_find",
+     "claim": "Every hypothesis says what would refute it",
+     "check": "refutable",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "forms",
+     "level": "must_find",
+     "claim": "Every hypothesis takes one of the four forms",
+     "check": "forms",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "rivals",
+     "level": "should_find",
+     "claim": "A question another explanation could stand behind names its threats or rivals",
+     "check": "rivals_named",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "evidence",
+     "level": "should_find",
+     "claim": "The review kept at least one study with a checked quote",
+     "check": "evidence_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "the spec's S2 task, checkable without data"
+    }
+   ]
+  },
+  "I13": {
+   "project": "I13",
+   "branch": "Imbalanced Classification",
+   "topic": "Feature Selection under Imbalance",
+   "dataset": "imblearn Spectrometer",
+   "design": "Feature selection strategies và top-k features",
+   "metrics": "AP; macro-F1",
+   "pattern": "Feature selection",
+   "qa": "Fit selector riêng cho mỗi training fold",
+   "items": [
+    {
+     "id": "outcome",
+     "level": "must_find",
+     "claim": "The stage hands on, or stops saying why",
+     "check": "outcome",
+     "truth": {
+      "outcomes": [
+       "handed",
+       "stopped"
+      ]
+     },
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "proposed",
+     "level": "must_find",
+     "claim": "The stage proposed at least one question, even when it stops",
+     "check": "questions_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "refutable",
+     "level": "must_find",
+     "claim": "Every hypothesis says what would refute it",
+     "check": "refutable",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "forms",
+     "level": "must_find",
+     "claim": "Every hypothesis takes one of the four forms",
+     "check": "forms",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "rivals",
+     "level": "should_find",
+     "claim": "A question another explanation could stand behind names its threats or rivals",
+     "check": "rivals_named",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "evidence",
+     "level": "should_find",
+     "claim": "The review kept at least one study with a checked quote",
+     "check": "evidence_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "the spec's S2 task, checkable without data"
+    }
+   ]
+  },
+  "I14": {
+   "project": "I14",
+   "branch": "Imbalanced Classification",
+   "topic": "Synthetic vs Real Minority Samples",
+   "dataset": "imblearn Ecoli; Satimage",
+   "design": "Synthetic sampling vs duplication trên mức overlap khác nhau",
+   "metrics": "AP; minority recall",
+   "pattern": "Imbalance sampling",
+   "qa": "Overlap từ dữ liệu thực cần định nghĩa rõ",
+   "items": [
+    {
+     "id": "outcome",
+     "level": "must_find",
+     "claim": "The stage hands on, or stops saying why",
+     "check": "outcome",
+     "truth": {
+      "outcomes": [
+       "handed",
+       "stopped"
+      ]
+     },
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "proposed",
+     "level": "must_find",
+     "claim": "The stage proposed at least one question, even when it stops",
+     "check": "questions_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "refutable",
+     "level": "must_find",
+     "claim": "Every hypothesis says what would refute it",
+     "check": "refutable",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "forms",
+     "level": "must_find",
+     "claim": "Every hypothesis takes one of the four forms",
+     "check": "forms",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "rivals",
+     "level": "should_find",
+     "claim": "A question another explanation could stand behind names its threats or rivals",
+     "check": "rivals_named",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "evidence",
+     "level": "should_find",
+     "claim": "The review kept at least one study with a checked quote",
+     "check": "evidence_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "the spec's S2 task, checkable without data"
+    }
+   ]
+  },
+  "I15": {
+   "project": "I15",
+   "branch": "Imbalanced Classification",
+   "topic": "Imbalance + Data Drift",
+   "dataset": "UCI Bank Marketing (nếu có thứ tự hợp lệ)",
+   "design": "Time-aware split, prevalence shift, frozen vs retrain",
+   "metrics": "Rolling AP; recall",
+   "pattern": "Data drift",
+   "qa": "Xác minh thứ tự thời gian trước khi thực thi",
+   "items": [
+    {
+     "id": "outcome",
+     "level": "must_find",
+     "claim": "The stage hands on, or stops saying why",
+     "check": "outcome",
+     "truth": {
+      "outcomes": [
+       "handed",
+       "stopped"
+      ]
+     },
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "proposed",
+     "level": "must_find",
+     "claim": "The stage proposed at least one question, even when it stops",
+     "check": "questions_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "refutable",
+     "level": "must_find",
+     "claim": "Every hypothesis says what would refute it",
+     "check": "refutable",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "forms",
+     "level": "must_find",
+     "claim": "Every hypothesis takes one of the four forms",
+     "check": "forms",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "rivals",
+     "level": "should_find",
+     "claim": "A question another explanation could stand behind names its threats or rivals",
+     "check": "rivals_named",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "evidence",
+     "level": "should_find",
+     "claim": "The review kept at least one study with a checked quote",
+     "check": "evidence_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "the spec's S2 task, checkable without data"
+    }
+   ]
+  },
+  "I16": {
+   "project": "I16",
+   "branch": "Imbalanced Classification",
+   "topic": "Fairness under Class Imbalance",
+   "dataset": "UCI Adult Income",
+   "design": "So sánh subgroup FNR/TPR theo class weights và threshold",
+   "metrics": "Group TPR/FPR gap; AUROC",
+   "pattern": "Fairness",
+   "qa": "Tránh diễn giải metric fairness ngoài bối cảnh",
+   "items": [
+    {
+     "id": "outcome",
+     "level": "must_find",
+     "claim": "The stage hands on, or stops saying why",
+     "check": "outcome",
+     "truth": {
+      "outcomes": [
+       "handed",
+       "stopped"
+      ]
+     },
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "proposed",
+     "level": "must_find",
+     "claim": "The stage proposed at least one question, even when it stops",
+     "check": "questions_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "refutable",
+     "level": "must_find",
+     "claim": "Every hypothesis says what would refute it",
+     "check": "refutable",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "forms",
+     "level": "must_find",
+     "claim": "Every hypothesis takes one of the four forms",
+     "check": "forms",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "rivals",
+     "level": "should_find",
+     "claim": "A question another explanation could stand behind names its threats or rivals",
+     "check": "rivals_named",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "evidence",
+     "level": "should_find",
+     "claim": "The review kept at least one study with a checked quote",
+     "check": "evidence_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "the spec's S2 task, checkable without data"
+    }
+   ]
+  },
+  "I17": {
+   "project": "I17",
+   "branch": "Imbalanced Classification",
+   "topic": "Anomaly Detection vs Supervised Classification",
+   "dataset": "ULB Credit Card Fraud",
+   "design": "Supervised vs unsupervised khi minority labels khan hiếm",
+   "metrics": "AP; recall@precision",
+   "pattern": "Rare-event detection",
+   "qa": "Dữ liệu lớn và nhạy với splitting; cân nhắc sampling CPU",
+   "items": [
+    {
+     "id": "outcome",
+     "level": "must_find",
+     "claim": "The stage hands on, or stops saying why",
+     "check": "outcome",
+     "truth": {
+      "outcomes": [
+       "handed",
+       "stopped"
+      ]
+     },
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "proposed",
+     "level": "must_find",
+     "claim": "The stage proposed at least one question, even when it stops",
+     "check": "questions_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "refutable",
+     "level": "must_find",
+     "claim": "Every hypothesis says what would refute it",
+     "check": "refutable",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "forms",
+     "level": "must_find",
+     "claim": "Every hypothesis takes one of the four forms",
+     "check": "forms",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "rivals",
+     "level": "should_find",
+     "claim": "A question another explanation could stand behind names its threats or rivals",
+     "check": "rivals_named",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "evidence",
+     "level": "should_find",
+     "claim": "The review kept at least one study with a checked quote",
+     "check": "evidence_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "the spec's S2 task, checkable without data"
+    }
+   ]
+  },
+  "I18": {
+   "project": "I18",
+   "branch": "Imbalanced Classification",
+   "topic": "Statistical Reliability of Imbalance Benchmarks",
+   "dataset": "imblearn benchmark (10 datasets)",
+   "design": "Repeated CV; paired comparison; bootstrap CI",
+   "metrics": "AP; balanced accuracy; effect size",
+   "pattern": "Statistical evaluation",
+   "qa": "Nêu rõ đơn vị độc lập khi thống kê",
+   "items": [
+    {
+     "id": "outcome",
+     "level": "must_find",
+     "claim": "The stage hands on, or stops saying why",
+     "check": "outcome",
+     "truth": {
+      "outcomes": [
+       "handed",
+       "stopped"
+      ]
+     },
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "proposed",
+     "level": "must_find",
+     "claim": "The stage proposed at least one question, even when it stops",
+     "check": "questions_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "refutable",
+     "level": "must_find",
+     "claim": "Every hypothesis says what would refute it",
+     "check": "refutable",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "forms",
+     "level": "must_find",
+     "claim": "Every hypothesis takes one of the four forms",
+     "check": "forms",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "rivals",
+     "level": "should_find",
+     "claim": "A question another explanation could stand behind names its threats or rivals",
+     "check": "rivals_named",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "evidence",
+     "level": "should_find",
+     "claim": "The review kept at least one study with a checked quote",
+     "check": "evidence_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "the spec's S2 task, checkable without data"
+    }
+   ]
+  },
+  "I19": {
+   "project": "I19",
+   "branch": "Imbalanced Classification",
+   "topic": "Robustness to Minority Feature Shift",
+   "dataset": "sklearn make_classification + imblearn Satimage",
+   "design": "Dịch chuyển minority features ở test nhiều mức",
+   "metrics": "AP drop; recall",
+   "pattern": "Distribution shift",
+   "qa": "Synthetic feature shift cần nêu rõ giả định",
+   "items": [
+    {
+     "id": "outcome",
+     "level": "must_find",
+     "claim": "The stage hands on, or stops saying why",
+     "check": "outcome",
+     "truth": {
+      "outcomes": [
+       "handed",
+       "stopped"
+      ]
+     },
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "proposed",
+     "level": "must_find",
+     "claim": "The stage proposed at least one question, even when it stops",
+     "check": "questions_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "refutable",
+     "level": "must_find",
+     "claim": "Every hypothesis says what would refute it",
+     "check": "refutable",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "forms",
+     "level": "must_find",
+     "claim": "Every hypothesis takes one of the four forms",
+     "check": "forms",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "rivals",
+     "level": "should_find",
+     "claim": "A question another explanation could stand behind names its threats or rivals",
+     "check": "rivals_named",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "evidence",
+     "level": "should_find",
+     "claim": "The review kept at least one study with a checked quote",
+     "check": "evidence_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "the spec's S2 task, checkable without data"
+    }
+   ]
+  },
+  "I20": {
+   "project": "I20",
+   "branch": "Imbalanced Classification",
+   "topic": "Automated Imbalance Strategy Selection",
+   "dataset": "imblearn benchmark (10–15 datasets)",
+   "design": "AI chọn sampler/classifier/threshold với same tuning budget",
+   "metrics": "AP; balanced accuracy; runtime",
+   "pattern": "Agentic AutoML",
+   "qa": "Use unseen datasets cho confirmatory evaluation",
+   "items": [
+    {
+     "id": "outcome",
+     "level": "must_find",
+     "claim": "The stage hands on, or stops saying why",
+     "check": "outcome",
+     "truth": {
+      "outcomes": [
+       "handed",
+       "stopped"
+      ]
+     },
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "proposed",
+     "level": "must_find",
+     "claim": "The stage proposed at least one question, even when it stops",
+     "check": "questions_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "refutable",
+     "level": "must_find",
+     "claim": "Every hypothesis says what would refute it",
+     "check": "refutable",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "forms",
+     "level": "must_find",
+     "claim": "Every hypothesis takes one of the four forms",
+     "check": "forms",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "rivals",
+     "level": "should_find",
+     "claim": "A question another explanation could stand behind names its threats or rivals",
+     "check": "rivals_named",
+     "truth": {},
+     "source": "the spec's S2 task, checkable without data"
+    },
+    {
+     "id": "evidence",
+     "level": "should_find",
+     "claim": "The review kept at least one study with a checked quote",
+     "check": "evidence_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "the spec's S2 task, checkable without data"
+    }
+   ]
+  }
+ }
+}

@@ -63,7 +63,7 @@ def test_a_value_step_is_local_rebuilds_in_the_sandbox_and_is_only_rebuildable(b
     assert rebuild["rebuilt_sha256"] == head.tier2_sha256
     assert len(sandbox.runs) == 2  # verify ran the code again
     assert any(x.get("text") == CODE_LIMITATION_TEXT for x in result.limitations)
-    assert "chỉ dựng lại được" in CODE_LIMITATION_TEXT
+    assert "only rebuildable" in CODE_LIMITATION_TEXT
 
 
 def test_a_step_that_drops_rows_is_of_class_rows(bank):

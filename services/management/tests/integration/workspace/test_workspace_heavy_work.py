@@ -15,6 +15,7 @@ from tests.helpers.datasets import upload_dataset
 from tests.helpers.harness import Harness
 from tests.integration.workspace.helpers import (
     agent_session,
+    at_phase,
     intake_of,
     open_data,
     records,
@@ -82,6 +83,7 @@ async def test_a_turn_builds_each_data_version_once(harness: Harness, monkeypatc
         monkeypatch.setattr(tables, "parent_table", counted_parent)
         tables.cache_of(harness.app.state).facts.clear()  # as after a restart of the service
 
+        await at_phase(harness, ws["id"], "treat")
         s.model.extend([*_calls(), [assistant_message("done")]])
         await turn(harness, client, s, ws["id"], session["id"])
         finished = [

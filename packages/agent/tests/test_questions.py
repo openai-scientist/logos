@@ -2,7 +2,7 @@
 
 import json
 
-from logos_agent.questions import question_problem, waits
+from logos_agent.questions import DETAIL_MAX, question_problem, waits
 
 
 def _ask(**more):
@@ -15,7 +15,6 @@ def _ask(**more):
             {"label": "before the call", "consequence": "it is kept", "recommended": False},
         ],
         "explanation": "only the data's source knows when it is written",
-        "safe_default": "treat it as known after the call",
         **more,
     }
 
@@ -38,7 +37,6 @@ def test_each_missing_part_of_the_contract_is_named():
     assert _code(question_problem(_ask(kind="guess"))) == "unknown_kind"
     assert _code(question_problem(_ask(context={"seen": "", "refs": []}))) == "missing_context"
     assert _code(question_problem(_ask(explanation=""))) == "missing_explanation"
-    assert _code(question_problem(_ask(safe_default=""))) == "missing_safe_default"
 
 
 def test_the_researcher_chooses_from_specific_options_never_types():
@@ -51,13 +49,10 @@ def test_the_researcher_chooses_from_specific_options_never_types():
     assert _code(question_problem(typing)) == "recommended_is_typing"
 
 
-def test_handing_over_a_question_that_settles_items_must_close_them():
-    open_ended = _ask(settles=["steps"])
-    assert _code(question_problem(open_ended, settles=["steps"])) == "safe_default_must_close"
-    assert question_problem(_ask(settles=["steps"], default_decision="reject"),
-                            settles=["steps"]) is None  # fmt: skip
-    assert _code(question_problem(_ask(settles=["rows"], default_decision="reject"),
-                                  settles=["steps"])) == "safe_default_must_close"  # fmt: skip
+def test_a_plain_explanation_may_come_with_the_question_and_is_kept_short():
+    assert question_problem(_ask(detail="Whether the call's length is known in time.")) is None
+    long = _ask(detail="x" * (DETAIL_MAX + 1))
+    assert _code(question_problem(long)) == "detail_too_long"
 
 
 def test_a_method_is_chosen_and_does_not_wait():

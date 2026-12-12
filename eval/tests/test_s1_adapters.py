@@ -1,6 +1,7 @@
 """The adapters of S1 against a recorded platform and a scripted model: no network, no model."""
 
 import ast
+import asyncio
 import json
 from dataclasses import replace
 from functools import partial
@@ -180,8 +181,13 @@ def test_the_recorded_platform_gives_a_report_the_scorer_grades(wine):
 def test_the_simulated_researcher_answers_and_rejects_a_step_on_the_outcome(wine):
     _, server = drive(wine)
     asked, step = server.decisions
-    # not knowing is the response "delegate": the system decides with its safe default
-    assert asked == {"call_id": "c1", "approve": True, "response": "delegate"}
+    # not knowing is said in its own words (Other): the agent applies its recommended option
+    assert asked == {
+        "call_id": "c1",
+        "approve": True,
+        "response": "answer",
+        "answer": person.DONT_KNOW,
+    }
     assert step == {"call_id": "c2", "approve": False}
 
 
@@ -264,6 +270,40 @@ def test_a_failure_part_way_is_an_error_row_that_keeps_what_was_spent(wine, plat
     (row,) = run_system("logos", adapter, {"datasets": {"wine": WINE}}, Path("."))
     assert said in row["error"] and row["run"]["errors"] == 1
     assert row["must_find"]["found"] == 0
+
+
+class SlowPlatform(RecordedPlatform):
+    """A turn that never ends: the agent is still at work when its time runs out."""
+
+    async def events(self):
+        yield b": keep-alive\n\n"
+        await asyncio.sleep(3600)
+        yield b""
+
+
+def test_a_turn_out_of_time_is_cancelled_and_keeps_the_findings_it_wrote(wine, monkeypatch):
+    monkeypatch.setenv("BENCH_TURN_TIMEOUT", "0.2")
+    clock = Clock()
+    server = SlowPlatform(clock)
+    report = api.run_dataset(
+        wine, CONNECTION, transport=httpx.MockTransport(server), meter=Meter(clock)
+    )
+    assert report["run"]["timed_out"] == ["wine.data"]
+    cancelled = [(m, p) for m, p in server.requests if p.endswith("/cancel")]
+    assert len(cancelled) == 1 and cancelled[0][0] == "POST" and "/sessions/" in cancelled[0][1]
+    assert score(WINE, report)["must_find"]["found"] > 0
+
+
+def test_datasets_run_at_once_keep_the_order_of_the_key(monkeypatch):
+    monkeypatch.setenv("BENCH_WORKERS", "3")
+    datasets = {name: WINE for name in ("a", "b", "c")}
+
+    def adapter(paths, spec, connection):
+        return {"findings": [], "handoff": {}, "run": {}}
+
+    rows = run_system("logos", adapter, {"datasets": datasets}, Path("."))
+    assert [r["dataset"] for r in rows] == ["a", "b", "c"]
+    assert {r["workers"] for r in rows} == {3}
 
 
 def test_the_result_names_the_hashes_the_model_the_money_and_the_speed(wine):
@@ -377,7 +417,10 @@ def test_the_researcher_answers_facts_only_and_picks_only_a_named_option():
         "response": "answer",
         "answer": "999 means client was not previously contacted",
     }
-    assert person.response("bank", {**ask, "kind": "value"}) == {"response": "delegate"}
+    assert person.response("bank", {**ask, "kind": "value"}) == {
+        "response": "answer",
+        "answer": person.DONT_KNOW,
+    }
 
 
 @pytest.mark.skipif(
@@ -463,3 +506,19 @@ def test_no_file_of_the_bench_imports_the_system():
             else:
                 continue
             assert not [n for n in names if banned(n.split(".")[0])], path
+
+
+def test_the_researcher_chooses_the_recommended_method_and_delegates_only_a_fact_it_does_not_know():
+    from logos_eval.s1 import person
+
+    options = [{"label": "Hold the last 20% by row order", "recommended": True},
+               {"label": "Hold 20% at random", "recommended": False}]  # fmt: skip
+    for kind in ("method", "value"):
+        asked = {"kind": kind, "question": "How should the confirmation part be held?",
+                 "options": options}  # fmt: skip
+        assert person.response("bank", asked) == {
+            "response": "choose",
+            "answer": "Hold the last 20% by row order",
+        }
+    unknown = {"kind": "fact", "question": "Who typed the file?", "options": options}
+    assert person.response("bank", unknown) == {"response": "answer", "answer": person.DONT_KNOW}

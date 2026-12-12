@@ -1,0 +1,454 @@
+"""The parts a statistical analysis plan needs beyond the nine steps' core, written before any
+result and computed by code alone:
+
+- missing data: how much, why, how the main analysis handles it, what is run the other way
+  (Sterne et al. 2009; Gamble et al. 2017);
+- balance of the two groups on what the plan adjusts for (Austin 2009);
+- unmeasured confounding: the E-value (VanderWeele & Ding 2017);
+- the rows a prediction model needs (Riley et al. 2019; Riley et al. 2020);
+- subgroups declared before any result (Wang et al. 2007; Schandelmaier et al. 2020);
+- the tables the report will show (STROBE, von Elm et al. 2007).
+
+Every number comes from the ``Aggregates`` the data host computed (counts, shares, means and
+spreads: never the relation of the exposure to the outcome, never the sealed part) or from the
+Protocol. Every text comes from the standard."""
+
+from __future__ import annotations
+
+import math
+from typing import Any
+
+from logos_design.model import (
+    Balance,
+    BalanceRow,
+    DataFacts,
+    Decisions,
+    Estimator,
+    EValuePlan,
+    EValuePoint,
+    MissingPlan,
+    MissingRow,
+    QuestionFacts,
+    SampleSize,
+    SizeCriterion,
+    Subgroup,
+    SubgroupPlan,
+    TablePlan,
+)
+from logos_design.standard import Standard
+
+PREDICTIVE = ("predict", "compare_methods", "ablation", "forecast")
+#: Questions whose analysis the platform runs as a registered method on complete cases.
+REGISTERED = ("compare_groups", "describe")
+
+
+def _table(s: Standard, name: str) -> dict[str, Any]:
+    return dict(s.data.get(name, {}))
+
+
+# --- missing data ---------------------------------------------------------------------------------
+
+
+def missing_plan(
+    question: QuestionFacts,
+    data: DataFacts,
+    d: Decisions,
+    uses: dict[str, str],
+    shares: dict[str, float] | None,
+    s: Standard,
+) -> MissingPlan:
+    """How missing values are handled. ``uses``: each column the plan reads and how (outcome,
+    group, adjust, feature); ``shares``: the share missing of each, from the data host."""
+    t = _table(s, "missing")
+    cap = float(t.get("complete_case_max", 0.05))
+    texts: dict[str, str] = t.get("primary", {})
+    if shares is None:
+        return MissingPlan(primary="pending", primary_text=texts.get("pending", ""))
+    rows = [
+        MissingRow(column=c, use=u, share=round(float(shares.get(c, 0.0)), 4))
+        for c, u in uses.items()
+        if c in shares
+    ]
+    rows.sort(key=lambda r: -r.share)
+    largest = rows[0].share if rows else 0.0
+    mechanism = d.missing_mechanism
+    sensitivity: list[str] = []
+    limit = None
+    if largest == 0:
+        primary = "none"
+    elif question.question_type in PREDICTIVE:
+        primary = "impute_in_fold"
+        sensitivity.append(texts.get("sens_complete_case", ""))
+    else:
+        primary = "complete_case"
+        if largest > cap:
+            sensitivity.append(texts.get("sens_imputation", ""))
+            if mechanism != "mcar":
+                limit = texts.get("limit_mar", "")
+        elif mechanism != "mcar":
+            # few values missing still say which rows the result speaks for, and what it assumes
+            limit = texts.get("limit_small", "").format(share=f"{largest:.1%}")
+    if mechanism == "mnar" and largest > 0:
+        sensitivity.append(texts.get("sens_tipping", ""))
+        limit = texts.get("limit_mnar", "")
+    return MissingPlan(
+        rows=rows,
+        largest=largest,
+        mechanism=mechanism,
+        reason=d.missing_reason,
+        primary=primary,  # type: ignore[arg-type]
+        primary_text=texts.get(primary, primary).format(cap=f"{cap:.0%}"),
+        sensitivity=[x for x in sensitivity if x],
+        limit=limit,
+    )
+
+
+def needs_mechanism(plan: MissingPlan, s: Standard) -> bool:
+    """Whether the researcher must say why values are missing: more than the standard's share."""
+    cap = float(_table(s, "missing").get("complete_case_max", 0.05))
+    return plan.largest is not None and plan.largest > cap and plan.mechanism is None
+
+
+# --- balance --------------------------------------------------------------------------------------
+
+
+def balance(
+    question: QuestionFacts,
+    adjust_for: list[str],
+    found: dict[str, dict[str, Any]] | None,
+    s: Standard,
+) -> Balance | None:
+    """The standardized mean difference of each column adjusted for, between the two groups;
+    None when the question compares no groups or adjusts for nothing."""
+    if question.question_type != "compare_groups" or not adjust_for:
+        return None
+    t = _table(s, "balance")
+    some, severe = float(t.get("some", 0.1)), float(t.get("severe", 0.25))
+    texts: dict[str, str] = t.get("text", {})
+    if found is None:
+        return Balance(verdict="pending", text=texts.get("pending", ""))
+    rows = [
+        BalanceRow(
+            column=c, smd=round(float(v["smd"]), 4), a=str(v.get("a", "")), b=str(v.get("b", ""))
+        )
+        for c, v in found.items()
+        if c in adjust_for and v.get("smd") is not None
+    ]
+    rows.sort(key=lambda r: -abs(r.smd))
+    largest = abs(rows[0].smd) if rows else 0.0
+    verdict = "balanced"
+    if largest > severe:
+        verdict = "severe"
+    elif largest > some:
+        verdict = "some"
+    return Balance(
+        rows=rows,
+        largest=round(largest, 4),
+        verdict=verdict,  # type: ignore[arg-type]
+        text=texts.get(verdict, verdict).format(some=some, severe=severe),
+    )
+
+
+# --- unmeasured confounding -----------------------------------------------------------------------
+
+
+def e_value(rr: float) -> float:
+    """The E-value of a risk ratio (VanderWeele & Ding 2017): the strength, on the risk-ratio
+    scale, an unmeasured confounder would need with both exposure and outcome to explain it."""
+    rr = rr if rr >= 1 else 1 / rr
+    return rr + math.sqrt(rr * (rr - 1))
+
+
+def e_value_plan(
+    question: QuestionFacts,
+    outcome_kind: str,
+    sesoi: float | None,
+    detectable: float | None,
+    baseline: float | None,
+    sd: float | None,
+    s: Standard,
+) -> EValuePlan | None:
+    """Only for an associational claim. A risk difference is read as a risk ratio at the overall
+    share of the outcome; a mean difference through the standardized difference (risk ratio about
+    exp(0.91 d), VanderWeele 2017)."""
+    claim = (question.hypothesis or {}).get("claim") or question.max_claim
+    if question.question_type != "compare_groups" or claim not in (None, "associational"):
+        return None
+    t = _table(s, "e_value")
+    texts: dict[str, str] = t.get("text", {})
+    anchor = sesoi if sesoi is not None else detectable
+
+    def rr_of(effect: float) -> float | None:
+        if outcome_kind == "binary":
+            if baseline is None or not 0 < baseline < 1 or baseline + effect >= 1:
+                return None
+            return (baseline + effect) / baseline
+        if sd is None or sd <= 0:
+            return None
+        return math.exp(0.91 * effect / sd)
+
+    scale = texts.get("scale_binary" if outcome_kind == "binary" else "scale_continuous", "")
+    curve: list[EValuePoint] = []
+    if anchor is not None:
+        for m in (0.5, 1.0, 1.5, 2.0, 3.0):
+            rr = rr_of(anchor * m)
+            if rr is not None and rr > 0:
+                curve.append(
+                    EValuePoint(
+                        effect=round(anchor * m, 6),
+                        risk_ratio=round(rr, 4),
+                        e_value=round(e_value(rr), 3),
+                    )
+                )
+    at = None
+    if sesoi is not None:
+        rr = rr_of(sesoi)
+        at = None if rr is None else round(e_value(rr), 3)
+    text = texts.get("at_sesoi" if at is not None else "no_sesoi", "").format(
+        e=at if at is not None else ""
+    )
+    return EValuePlan(
+        scale=scale,
+        baseline=None if baseline is None else round(baseline, 4),
+        at_sesoi=at,
+        curve=curve,
+        report=texts.get("report", ""),
+        text=text,
+    )
+
+
+# --- the rows a prediction model needs ------------------------------------------------------------
+
+
+def _shrinkage_n(p: int, r2: float, shrink: float) -> int:
+    return math.ceil(p / ((shrink - 1) * math.log(1 - r2 / shrink)))
+
+
+def sample_size(
+    question: QuestionFacts,
+    outcome_kind: str,
+    n: int | None,
+    parameters: int,
+    prevalence: float | None,
+    s: Standard,
+) -> SampleSize | None:
+    """Riley et al.'s criteria for a model that does not overfit. Binary outcome (Riley et al.
+    2020): a global shrinkage of at least 0.9, a small optimism in the apparent R2, a precise
+    overall risk. Continuous outcome (Riley et al. 2019): the shrinkage criterion and a precise
+    residual spread. The anticipated R2 is the standard's conservative default when no earlier
+    model is known (15% of the largest R2 the outcome allows)."""
+    if question.question_type not in PREDICTIVE or n is None or parameters < 1:
+        return None
+    t = _table(s, "sample_size")
+    shrink = float(t.get("shrinkage", 0.9))
+    delta = float(t.get("optimism", 0.05))
+    margin = float(t.get("intercept_margin", 0.05))
+    share = float(t.get("r2_share_of_max", 0.15))
+    texts: dict[str, str] = t.get("text", {})
+    criteria: list[SizeCriterion] = []
+    if outcome_kind == "binary":
+        if prevalence is None or not 0 < prevalence < 1:
+            return None
+        phi = prevalence
+        max_r2 = 1 - (phi**phi * (1 - phi) ** (1 - phi)) ** 2
+        r2 = share * max_r2
+        basis = texts.get("basis_binary", "").format(share=f"{share:.0%}", max=f"{max_r2:.3f}")
+        criteria.append(
+            SizeCriterion(
+                name=texts.get("shrinkage", "").format(s=shrink),
+                required=_shrinkage_n(parameters, r2, shrink),
+                source="Riley et al. 2020, criterion (i)",
+            )
+        )
+        s_vh = r2 / (r2 + delta * max_r2)
+        criteria.append(
+            SizeCriterion(
+                name=texts.get("optimism", "").format(d=delta),
+                required=_shrinkage_n(parameters, r2, s_vh),
+                source="Riley et al. 2020, criterion (ii)",
+            )
+        )
+        criteria.append(
+            SizeCriterion(
+                name=texts.get("intercept", "").format(m=margin),
+                required=math.ceil((1.96 / margin) ** 2 * phi * (1 - phi)),
+                source="Riley et al. 2020, criterion (iii)",
+            )
+        )
+    elif outcome_kind == "continuous":
+        r2 = float(t.get("continuous_r2", 0.15))
+        basis = texts.get("basis_continuous", "").format(r2=r2)
+        criteria.append(
+            SizeCriterion(
+                name=texts.get("shrinkage", "").format(s=shrink),
+                required=_shrinkage_n(parameters, r2, shrink),
+                source="Riley et al. 2019, criterion (i)",
+            )
+        )
+        criteria.append(
+            SizeCriterion(
+                name=texts.get("residual", ""),
+                required=234 + parameters,
+                source="Riley et al. 2019, criterion (iii)",
+            )
+        )
+    else:
+        return None
+    required = max(c.required for c in criteria)
+    enough = n >= required
+    return SampleSize(
+        n=n,
+        parameters=parameters,
+        prevalence=None if prevalence is None else round(prevalence, 4),
+        r2=round(r2, 4),
+        r2_basis=basis,
+        criteria=criteria,
+        required=required,
+        enough=enough,
+        text=texts.get("enough" if enough else "short", "").format(
+            n=n, required=required, p=parameters
+        ),
+    )
+
+
+def parameters_of(features: list[str], levels: dict[str, int] | None) -> int:
+    """The parameters a model fits for these columns: one per numeric column, one per level
+    beyond the first of a categorical one."""
+    levels = levels or {}
+    return sum(max(1, int(levels.get(c, 2)) - 1) for c in features)
+
+
+# --- subgroups ------------------------------------------------------------------------------------
+
+
+def subgroup_plan(question: QuestionFacts, d: Decisions, s: Standard) -> SubgroupPlan:
+    t = _table(s, "subgroups")
+    texts: dict[str, str] = t.get("text", {})
+    test = texts.get(
+        "test_predictive" if question.question_type in PREDICTIVE else "test_groups", ""
+    )
+    found = [
+        Subgroup(
+            column=g.column,
+            reason=g.reason,
+            direction=g.direction,
+            test=test,
+            credible=[
+                x
+                for x, ok in (
+                    (texts.get("ok_declared", ""), True),
+                    (texts.get("ok_reason", ""), bool(g.reason.strip())),
+                    (texts.get("ok_direction", ""), bool(g.direction.strip())),
+                )
+                if ok and x
+            ],
+        )
+        for g in d.subgroups
+    ]
+    multiplicity = str(t.get("multiplicity", "holm"))
+    return SubgroupPlan(
+        subgroups=found,
+        multiplicity=multiplicity,
+        text=texts.get("some" if found else "none", "").format(k=len(found)),
+    )
+
+
+# --- the tables of the report ---------------------------------------------------------------------
+
+
+def tables(
+    question: QuestionFacts,
+    d: Decisions,
+    features: list[str],
+    adjust_for: list[str],
+    sensitivity: list[str],
+    subgroups: SubgroupPlan,
+    s: Standard,
+) -> list[TablePlan]:
+    t: dict[str, dict[str, str]] = _table(s, "tables")
+    qtype = question.question_type
+    found: list[TablePlan] = []
+
+    def add(key: str, rows: list[str], columns: list[str]) -> None:
+        if key in t:
+            found.append(
+                TablePlan(
+                    id=f"T{len(found) + 1}",
+                    title=t[key]["title"],
+                    rows=rows,
+                    columns=columns,
+                    note=t[key].get("note", ""),
+                )
+            )
+
+    if qtype == "compare_groups" and d.groups is not None:
+        add("characteristics_groups", list(adjust_for), [d.groups.a_label, d.groups.b_label, "SMD"])
+        add("main_groups", ["Main analysis"], ["Estimate", "95% interval", "Conclusion"])
+    elif qtype in PREDICTIVE:
+        add("characteristics_all", list(features)[:40], ["All rows", "Missing"])
+        add("main_models", ["Each configuration"], ["Primary metric", "95% interval", "Difference"])
+    else:
+        add("characteristics_all", list(features or adjust_for)[:40], ["All rows", "Missing"])
+    if sensitivity:
+        add(
+            "robustness",
+            ["Main analysis", *sensitivity],
+            ["Estimate", "95% interval", "Conclusion"],
+        )
+    if subgroups.subgroups:
+        add(
+            "subgroups",
+            [g.column for g in subgroups.subgroups],
+            ["Estimate per level", "Interaction"],
+        )
+    return found
+
+
+# --- how the estimand is computed -----------------------------------------------------------------
+
+
+def estimator(
+    question: QuestionFacts, data: DataFacts, d: Decisions, adjust_for: list[str], s: Standard
+) -> Estimator | None:
+    """The estimator of the plan's estimand, from the standard's table: a comparison adjusted for
+    confounders is standardized (g-computation for a binary outcome, ANCOVA for a continuous one);
+    a crude one compares proportions or means; a comparison of models is cross-validated."""
+    table: dict[str, dict[str, str]] = _table(s, "estimators")
+    qtype = question.question_type
+    outcome = d.outcome or data.outcome or "the outcome"
+    a = d.groups.a_label if d.groups else "the compared"
+    b = d.groups.b_label if d.groups else "the reference"
+    if qtype == "compare_groups":
+        from logos_design.parts import group_exposure
+
+        binary = data.outcome_kind == "binary"
+        found = group_exposure(d.groups) if d.groups is not None else None
+        # the registry compares two sets of levels directly; a threshold, or any adjustment, is a
+        # regression on the 0/1 group (with no covariate it gives the crude difference itself)
+        if adjust_for:
+            key = "standardized_risk" if binary else "ancova"
+        elif found is not None and found["kind"] == "threshold":
+            key = "crude_risk" if binary else "crude_mean"
+        else:
+            key = "two_proportions" if binary else "two_means"
+    elif qtype in PREDICTIVE:
+        key = "cross_validated"
+    else:
+        return None
+    t = table.get(key)
+    if not t:
+        return None
+    values = {
+        "outcome": outcome,
+        "covariates": f" and {', '.join(adjust_for)}" if adjust_for else "",
+        "a": a,
+        "b": b,
+    }
+    return Estimator(
+        name=t["name"],
+        model=t["model"].format(**values),
+        contrast=t["contrast"].format(**values),
+        interval=t["interval"],
+        source=t["source"],
+        executed_as=t.get("executed_as"),
+    )

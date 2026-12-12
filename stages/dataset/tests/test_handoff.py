@@ -13,6 +13,7 @@ from logos_dataset.cleaning import Cleaning
 from logos_dataset.layers import frame_sha256
 from logos_dataset.verify import verify
 from tests.bank_like import checked_bank
+from tests.phasing import progress
 
 
 def _kinds(document):
@@ -141,6 +142,35 @@ def test_a_step_that_learns_from_the_data_asks_to_be_fitted_in_the_fold(tmp_path
     assert "learn_in_fold" not in _kinds(handoff.handoff(cleaning))
 
 
+def test_a_code_taken_out_for_a_reason_not_known_is_handed_on_as_a_limitation(tmp_path):
+    record, version = checked_bank(tmp_path)
+    cleaning = Cleaning(record, version)
+    params = {"values": [999], "reason": "unknown"}
+    step = cleaning.propose(
+        "to_missing", ["pdays"], params, reason="the codebook and previous disagree", by="ana"
+    )
+    cleaning.approve(step.id, "ana")
+    document = handoff.handoff(cleaning)
+    assert handoff.schema_errors(document) == []
+    limited = [x for x in document["limitations"] if x["kind"] == handoff.CODE_MEANING_UNKNOWN]
+    assert [x["columns"] for x in limited] == [["pdays"]]
+    assert "999" in limited[0]["text"]
+    scoped = document["readiness"]["scoped"]
+    assert any(x["limitation"] == limited[0]["id"] for x in scoped)
+    # a reason that is known carries no such limitation
+    kept = [s for s in cleaning.step_dicts() if s["id"] != step.id]
+    cleaning = Cleaning(record, version, steps=kept)
+    known = cleaning.propose(
+        "to_missing", ["pdays"], {"values": [999], "reason": "not_applicable"},
+        reason="never contacted", by="ana",
+    )  # fmt: skip
+    cleaning.approve(known.id, "ana")
+    assert not [
+        x for x in handoff.handoff(cleaning)["limitations"]
+        if x["kind"] == handoff.CODE_MEANING_UNKNOWN
+    ]  # fmt: skip
+
+
 def test_readiness_rises_with_its_conditions_and_progress_names_nine_phases(tmp_path):
     record, version = checked_bank(tmp_path)
     cleaning = Cleaning(record, version)
@@ -150,7 +180,7 @@ def test_readiness_rises_with_its_conditions_and_progress_names_nine_phases(tmp_
     names = {c["name"]: c["holds"] for c in analysis["conditions"]}
     assert names["verified_clean"] is False and names["outcome_named"] is True
 
-    phases = handoff.progress(cleaning)
+    phases = progress(cleaning)
     assert [p["phase"] for p in phases] == list(range(9))
     states = {p["key"]: p["state"] for p in phases}
     assert states["intake"] == "done" and states["handoff"] == "not_started"
@@ -273,6 +303,44 @@ def test_analysis_needs_the_relation_to_the_outcome_checked_after_the_seal(tmp_p
     assert reached["analysis"] is True
 
 
+def test_a_constraint_on_the_agents_word_alone_is_handed_on_unconfirmed(tmp_path):
+    record, version = checked_bank(tmp_path)
+    cleaning = Cleaning(record, version)
+    handoff.answer_timing(cleaning, "duration", False, "logged after the call", "agent:assistant")
+
+    def forbidden():
+        made = handoff.constraints(cleaning)
+        return next(
+            c for c in made if c["kind"] == "forbidden_column" and c["columns"] == ["duration"]
+        )
+
+    made = forbidden()
+    assert (made["settled_by"], made["confirmed"]) == ("agent:assistant", False)
+    handoff.answer_timing(cleaning, "duration", False, "the codebook says so", "person:ana")
+    assert (forbidden()["settled_by"], forbidden()["confirmed"]) == ("person:ana", True)
+
+
+def test_a_look_at_the_outcome_before_the_seal_keeps_the_version_from_confirming(tmp_path):
+    """The rows a look read before the seal no longer confirm anything: the confirmation level
+    is not reached, and says why."""
+    from logos_data.objects import Look
+
+    record, version = checked_bank(tmp_path)
+    sealed = Cleaning(record, version)
+    head = _clean_verdict(sealed)
+
+    def confirmation():
+        levels = handoff.readiness(sealed, head)["levels"]
+        level = next(x for x in levels if x["level"] == "confirmation")
+        return next(c for c in level["conditions"] if c["name"] == "seal_before_looks")
+
+    assert confirmation()["holds"] is True
+    record.append(Look(check="eda_outcome", columns=["y"], seal="unsealed", rows_read=400,
+                       rows_digest="d" * 64, comparisons=1, sequence=0))  # fmt: skip
+    late = confirmation()
+    assert late["holds"] is False and "late seal: 1 looks" in late["why"] and "400" in late["why"]
+
+
 def test_a_workspace_without_a_seal_opens_the_chart_with_a_prediction_too(tmp_path):
     from logos_data.objects import DatasetVersion
     from logos_data.params import Params
@@ -302,6 +370,18 @@ def test_a_workspace_without_a_seal_opens_the_chart_with_a_prediction_too(tmp_pa
         eda.outcome_view(prof, gate, p=fast)
     view = eda.outcome_view(prof, gate, expected=["duration"], p=fast)
     assert view.item.part == "all" and view.item.spec is not None
+    # each question the chart raised is kept, traced to its look and the prediction before it
+    from logos_data.objects import RaisedQuestion
+
+    raised = list(record.items(RaisedQuestion))
+    assert len(raised) == len(view.questions) > 0
+    # a column known only after the outcome raises no question to hand on
+    kept = eda.outcome_view(prof, gate, expected=["duration"], p=fast,
+                            forbidden=frozenset({"duration"}))  # fmt: skip
+    assert not any("duration" in q["columns"] for q in kept.questions)
+    origin = {view.look.id, view.prediction.id}
+    assert all(q.look == view.look.id and q.prediction == view.prediction.id for q in raised)
+    assert all(origin <= set(q.based_on) for q in raised)
     assert handoff.outcome_open(cleaning) is True
     assert "duration" in [q["column"] for q in handoff.timing_questions(cleaning, gated=True)]
 
@@ -345,7 +425,7 @@ def test_an_unknown_finding_limits_the_label_only_where_it_touches_the_question(
     narrowed = verify(cleaning, cleaning.head())
     assert unused.id not in listed(narrowed.limitations)
     assert outcome.id in listed(narrowed.limitations)
-    assert f"còn {len(narrowed.limitations)} giới hạn" in narrowed.label
+    assert f"{len(narrowed.limitations)} limitations left" in narrowed.label
     assert len(narrowed.limitations) < len(whole.limitations)
     card = next(c for c in record.items(Coverage) if c.id in narrowed.based_on)
     assert unused.id in {e["id"] for e in card.see_also}
@@ -355,4 +435,4 @@ def test_an_unknown_finding_limits_the_label_only_where_it_touches_the_question(
     handoff.purpose_view(cleaning, columns=["duration"], **{**view, "name": "calls"})
     handed = handoff.handoff(cleaning)["verification"]
     assert unused.id in listed(handed["limitations"])
-    assert f"còn {len(handed['limitations'])} giới hạn" in handed["label"]
+    assert f"{len(handed['limitations'])} limitations left" in handed["label"]

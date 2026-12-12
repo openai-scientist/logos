@@ -133,7 +133,7 @@ async def agent_session(client, s, workspace_id: str, mode="together", role="ass
 
 async def settle(harness: Harness) -> None:
     """Wait for every turn running in the app to end, and every check of an answer."""
-    from management.workspace.data.critic import checks_of
+    from management.workspace.answer_check import checks_of
 
     turns = turns_of(harness.app.state)
     for _ in range(200):
@@ -303,3 +303,62 @@ async def approve_step(harness, client, s, ws: dict, step_id: str, reason=None):
         json={"reason": reason},
         headers=s.headers,
     )
+
+
+async def verify(harness: Harness, client: AsyncClient, s, base: str) -> dict:
+    """Verify the clean version of the data Workspace whose routes are at ``base`` and let the
+    critique that follows it run: what a publication needs (the Verify phase). The result."""
+    from management.workspace.data import critic
+    from management.workspace.data.jobs import jobs_of
+
+    answer = await client.post(f"{base}/verify", json={}, headers=s.headers)
+    assert answer.status_code == 202, answer.text
+    await jobs_of(harness.app.state).settle()
+    await critic.critics_of(harness.app.state).settle()
+    job = (await client.get(f"{base}/jobs/{answer.json()['data']['id']}")).json()["data"]
+    assert job["status"] == "finished", job
+    return job["result"]
+
+
+async def at_phase(harness: Harness, workspace_id: str, key: str) -> None:
+    """Put the data Workspace in phase ``key``, as if the researcher had moved there: for a test
+    of the work of a phase, not of the moves (the phases' own tests make those through the API)."""
+    from logos_data.objects import PhaseEntered
+    from logos_dataset.phases import PLAN
+
+    from management.workspace.data.jobs import jobs_of
+    from management.workspace.record import Actor
+
+    def put(record) -> None:
+        number = sum(1 for e in record.items(PhaseEntered) if e.plan == "data") + 1
+        record.append(PhaseEntered(plan="data", phase=key, from_phase=PLAN.current(record),
+                                   by="test", number=number))  # fmt: skip
+
+    await jobs_of(harness.app.state).run(
+        harness.app.state, UUID(workspace_id), put, Actor("user", None, None)
+    )
+
+
+def phases_url(base: str) -> str:
+    """The platform's phases of the Workspace whose kind's routes are at ``base``."""
+    return base.rsplit("/", 1)[0] + "/phases"
+
+
+async def hand_on(harness, client: AsyncClient, s, workspace_id: str, run_id=None) -> dict:
+    """Publish a question Workspace's handoff the one way there is: in a Run (one opens when none
+    is given), after the independent review, by completing the Run. Returns the published
+    ``question.handed`` object (``document``, ``document_sha256``, ``run_id``)."""
+    runs_url = f"{s.base}/{workspace_id}/runs"
+    if run_id is None:
+        made = await client.post(runs_url, json={"title": "Hand on"}, headers=s.headers)
+        assert made.status_code == 201, made.text
+        run_id = made.json()["data"]["id"]
+    reviewed = await client.post(f"{s.base}/{workspace_id}/question/critique", headers=s.headers)
+    assert reviewed.status_code == 201, reviewed.text
+    done = await client.post(
+        f"{runs_url}/{run_id}/finish", json={"status": "completed"}, headers=s.headers
+    )
+    assert done.status_code == 200, done.text
+    handed = [r for r in await records(harness, workspace_id)
+              if r.object_kind == "question.handed" and r.kind == "object.committed"]  # fmt: skip
+    return handed[-1].payload["data"]

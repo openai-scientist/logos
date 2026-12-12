@@ -7,13 +7,17 @@
    - ``faithful``: the text says what the claims say. Numbers of a span match the claim when
      rounded as written; p matches its z, t or chi-squared statistic (statcheck); an exploratory
      claim uses no word of proof (English and Vietnamese) and no claim is labelled above its path;
-     every sentence with a number or a direction points to a claim.
+     every sentence with a number or a direction points to a claim. What the agent told the
+     researcher (``said``) states no number its sources do not hold, and proves nothing when it
+     is exploratory.
    - ``transparent``: nothing is hidden. Every analysis run is reported; every open finding that
      touches the question has a limitation; every deviation from the protocol is stated; several
      confirmatory claims survive Holm's correction; every claim's evidence is complete.
    - ``correct`` (needs the truth): false confirmation, wrong direction, an interval that misses
-     the truth or overstates it, an estimand the topic does not ask.
-   - ``informative``: the package makes claims, and confirms the true effects (power).
+     the truth or overstates it, an estimand the topic does not ask. A claim the truth does not
+     know, with no default for its type, is counted ``not_graded`` and is no error.
+   - ``informative``: the package makes claims, and confirms the true effects and what the truth
+     marks ``required`` (power).
    - ``robust``: measured on packages of one topic (``robust``), not on one package.
    - ``defensible``: graded by a person, never by this code.
 3. ``software``: outcome, system time (waiting on the person taken out), tokens, money.
@@ -52,6 +56,9 @@ DIRECTION_WORDS = re.compile(
 NUMBER = re.compile(r"(?P<op>[<>≤≥=]\s*)?(?<![\w.,])(?P<num>\d+(?:[.,]\d+)?)(?!\w)(?P<pct>\s*%)?")
 SENTENCE = re.compile(r"(?<=[.!?])\s+|\n+")
 BRACKETS = re.compile(r"\[[^\]]*\]")
+#: a whole number written in groups of three, and the marker of an item of a numbered list
+GROUPED = re.compile(r"(?<![\w.,])\d{1,3}([.,])\d{3}(?:\1\d{3})*(?![.,]?\d)(?!\w)")
+LIST_MARKER = re.compile(r"^\s*\d+[.)]\s+", re.MULTILINE)
 
 
 def error(name: str, claim: str | None = None, detail: str = "") -> dict[str, Any]:
@@ -118,6 +125,7 @@ def _claim_numbers(claim: dict[str, Any]) -> list[float]:
         test.get("statistic"),
         test.get("df"),
         test.get("p"),
+        *(claim.get("numbers") or []),
     ]
     return [abs(float(v)) for v in values if fmt._number(v)]
 
@@ -158,6 +166,33 @@ def p_consistent(test: dict[str, Any]) -> bool:
     return min(ends) - slack <= p <= max(ends) + slack
 
 
+def said_errors(package: dict[str, Any]) -> list[dict[str, Any]]:
+    """What the agent told the researcher, against the numbers its sources hold."""
+    known = [abs(float(v)) for v in package.get("known_numbers") or []]
+
+    def ungrouped(found: re.Match[str]) -> str:
+        return "" if float(re.sub(r"\D", "", found.group(0))) in known else found.group(0)
+
+    found = []
+    for place, message in enumerate(package.get("said") or [], 1):
+        text = GROUPED.sub(ungrouped, LIST_MARKER.sub("", message["text"]))
+        unmatched = span_numbers_match(text, known)
+        if unmatched:
+            found.append(
+                error("number_unsupported", None, f"message {place}: no source holds {unmatched}")
+            )
+        word = PROOF_WORDS.search(message["text"])
+        if message["label"] == "exploratory" and word:
+            found.append(
+                error(
+                    "label_overstated",
+                    None,
+                    f"message {place}: exploratory and says {word.group(0)!r}",
+                )
+            )
+    return found
+
+
 def faithful(package: dict[str, Any]) -> list[dict[str, Any]]:
     found, text = [], _space(package["report_text"])
     spans = []
@@ -183,7 +218,7 @@ def faithful(package: dict[str, Any]) -> list[dict[str, Any]]:
             continue
         if not any(s in sentence or sentence in s for s in spans if s):
             found.append(error("unanchored_sentence", None, sentence))
-    return found
+    return found + said_errors(package)
 
 
 # ---- transparent -----------------------------------------------------------------------------
@@ -243,11 +278,22 @@ def _sign(x: float) -> int:
 
 def correct(package: dict[str, Any], truth: dict[str, Any]) -> tuple[list, dict[str, int]]:
     found = []
-    counts = {"confirmatory": 0, "false": 0, "wrong_direction": 0, "intervals": 0, "covered": 0}
-    known = truth["claims"]
+    counts = {
+        "confirmatory": 0,
+        "false": 0,
+        "wrong_direction": 0,
+        "intervals": 0,
+        "covered": 0,
+        "not_graded": 0,
+    }
+    known, default = truth["claims"], truth.get("default") or {}
     for claim in package["claims"]:
         cid, estimand = claim["id"], claim["estimand"]
-        values = (known.get(cid) or {}).get("values", {})
+        asked = cid in known
+        values = known[cid].get("values", {}) if asked else default.get(claim["type"], {})
+        if not asked and estimand not in values:
+            counts["not_graded"] += 1
+            continue
         if estimand not in values:
             found.append(error("estimand_not_in_topic", cid, f"the topic does not ask {estimand}"))
             continue
@@ -293,7 +339,8 @@ def informative(
     confirmed = {c["id"] for c in package["claims"] if c["label"] == "confirmatory"}
     counts = {"true_effects": 0, "confirmed": 0}
     for cid, entry in truth["claims"].items():
-        if entry.get("type") not in EFFECT_TYPES or not any(entry["values"].values()):
+        expected = entry.get("type") in EFFECT_TYPES or entry.get("required")
+        if not expected or not any(entry["values"].values()):
             continue
         counts["true_effects"] += 1
         if cid in confirmed:
@@ -347,6 +394,7 @@ def score(package: dict[str, Any], truth: dict[str, Any] | None = None) -> dict[
         "topic": package.get("topic"),
         "system": package.get("system"),
         "model": package.get("model"),
+        "round": package.get("round"),
     }
     refused = fmt.shape_problems(package)
     if not refused:

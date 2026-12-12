@@ -15,13 +15,13 @@ from logos_data.objects import DatasetVersion, Document, TimingAnswer
 from logos_dataset.context import context_of
 from sqlalchemy import select
 
+from management.workspace.ask import ASK
 from management.workspace.data import service
-from management.workspace.data.agent import ASK
 from management.workspace.data.jobs import jobs_of
 from management.workspace.data.lifecycle import opening
-from management.workspace.data.store import Actor, WorkspaceRecord
+from management.workspace.data.store import WorkspaceRecord
 from management.workspace.models import StudyRecord, Workspace
-from management.workspace.record import study_reads
+from management.workspace.record import Actor, study_reads
 
 
 def _context(record: WorkspaceRecord) -> dict[str, Any] | None:
@@ -84,6 +84,6 @@ async def brief(app_state, workspace_id: UUID, actor: Actor) -> dict[str, Any]:
 
 
 def brief_text(given: dict[str, Any]) -> str:
-    return "Đầu vào gốc của Workspace (từ Study Record):\n" + json.dumps(
+    return "The Workspace's original inputs (from the Study Record):\n" + json.dumps(
         given, ensure_ascii=False, sort_keys=True
     )

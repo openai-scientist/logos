@@ -15,6 +15,7 @@ from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID, uuid4
 
+from logos_data.product import ProductDraft
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -22,7 +23,10 @@ from management.core.errors import APIError
 from management.workspace.models import StudyRecord, Workspace, WorkspaceInput
 from management.workspace.record import append_record
 
-EXTERNAL = "nguồn ngoài, chưa kiểm"
+EXTERNAL = "external source, not checked"
+#: Every word the label was ever written with: the Study Record is append-only, so records
+#: written before the core spoke English keep the label they were written with.
+EXTERNAL_LABELS = (EXTERNAL, "nguồn ngoài, chưa kiểm")
 OFFICIAL = ("approved", "committed")
 ALLOWED = {
     None: {"draft", "proposed", "committed"},
@@ -32,23 +36,24 @@ ALLOWED = {
     "committed": {"superseded"},
 }
 STATUS_TEXT = {
-    "draft": "nháp",
-    "proposed": "đề xuất",
-    "approved": "đã duyệt",
-    "committed": "đã cam kết",
-    "rejected": "bị từ chối",
-    "superseded": "bị thay thế",
+    "draft": "draft",
+    "proposed": "proposed",
+    "approved": "approved",
+    "committed": "committed",
+    "rejected": "rejected",
+    "superseded": "superseded",
 }
 #: Kinds whose committed version is final: no new version, no change of life. The blind
 #: analysis of the critic is locked before it reads the assistant's work; to run it again is
 #: to make a new one.
 FROZEN = ("critic.blind_analysis",)
 FROZEN_TEXT = "A committed blind analysis is never changed; run the critique again for a new one"
-REQUEST_KINDS = ("xin_du_lieu", "doi_pham_vi", "sai_lech_thiet_ke")
+REQUEST_KINDS = ("xin_du_lieu", "doi_pham_vi", "sai_lech_thiet_ke", "data_issue")
 REQUEST_NAMES = {
-    "xin_du_lieu": "xin dữ liệu",
-    "doi_pham_vi": "đổi phạm vi",
-    "sai_lech_thiet_ke": "sai lệch thiết kế",
+    "data_issue": "data issue",
+    "xin_du_lieu": "data request",
+    "doi_pham_vi": "scope change",
+    "sai_lech_thiet_ke": "design deviation",
 }
 
 # The impact of a request is the target stage's to tell: (target kind, request kind) → a
@@ -149,6 +154,7 @@ async def create_object(
     labels: Iterable[str] = (),
     object_id: str | None = None,
     summary: str | None = None,
+    product: ProductDraft | None = None,
 ) -> StudyRecord:
     """A new object, or a new version of ``object_id``, in ``workspace``."""
     if status not in ALLOWED[None]:
@@ -166,14 +172,27 @@ async def create_object(
     all_labels = sorted(
         set(labels) | set(await _inherited_labels(db, workspace.project_id, based_on))
     )
+    payload: dict[str, Any] = {
+        "summary": summary or f"Created {object_kind} version {version} ({STATUS_TEXT[status]}).",
+        "data": dict(data),
+    }
+    if product is not None:
+        from management.workspace import products
+
+        previous = None
+        if version > 1:
+            previous = await creation(db, workspace.project_id, object_id, version - 1)
+        prior = products.verified(previous) if previous is not None else None
+        payload["product"] = await products.publication(
+            db, workspace, product, kind=object_kind, product_id=object_id, version=version,
+            previous={"version": version - 1, "sha256": prior["sha256"] if prior else None}
+            if previous else None, actor_user_id=actor_user_id,
+        )  # fmt: skip
     row = await append_record(
         db,
         workspace.id,
         kind=f"object.{status}",
-        payload={
-            "summary": summary or f"Tạo {object_kind} phiên bản {version} ({STATUS_TEXT[status]}).",
-            "data": dict(data),
-        },
+        payload=payload,
         actor_kind=actor_kind,
         actor_user_id=actor_user_id,
         actor_label=actor_label,
@@ -221,7 +240,7 @@ async def transition(
         row.workspace_id,
         kind=f"object.{to}",
         payload={
-            "summary": f"{row.object_kind} phiên bản {version}: {STATUS_TEXT[to]}.",
+            "summary": f"{row.object_kind} version {version}: {STATUS_TEXT[to]}.",
             **(payload or {}),
         },
         actor_kind=actor_kind,
@@ -274,8 +293,8 @@ async def _became_official(
             kind="input.stale",
             payload={
                 "summary": (
-                    f"Đầu vào đã cũ: {newer.object_kind} có phiên bản {version}, Workspace "
-                    f"này vẫn dùng phiên bản {item.version}. Không có gì tự chạy lại."
+                    f"Input is stale: {newer.object_kind} has version {version}, this Workspace "
+                    f"still uses version {item.version}. Nothing reruns by itself."
                 ),
                 "input_id": str(item.id),
                 "by": new_ref,
@@ -326,8 +345,8 @@ async def _mark_stale(
                     kind="object.stale",
                     payload={
                         "summary": (
-                            f"{row.object_kind} phiên bản {row.version} đã cũ: nó dựa trên "
-                            "một phiên bản đã có bản mới hơn. Không có gì tự chạy lại."
+                            f"{row.object_kind} version {row.version} is stale: it rests on "
+                            "a version that has a newer one. Nothing reruns by itself."
                         ),
                         "by": cause,
                     },
@@ -361,7 +380,8 @@ async def pin_input(
             actor_kind="user",
             actor_user_id=actor_user_id,
             labels=[EXTERNAL],
-            summary=f"Nguồn ngoài: {external.get('title') or external.get('source')} ({EXTERNAL}).",
+            summary=f"External source: {external.get('title') or external.get('source')} "
+            f"({EXTERNAL}).",
         )
         object_id, version, source, object_kind = made.object_id, 1, None, "external"
     else:
@@ -388,7 +408,7 @@ async def pin_input(
         workspace.id,
         kind="input.pinned",
         payload={
-            "summary": f"Ghim đầu vào: {object_kind} phiên bản {version}.",
+            "summary": f"Pinned input: {object_kind} version {version}.",
             "input_id": str(item.id),
             "source_workspace_id": None if source is None else str(source),
         },
@@ -411,15 +431,15 @@ async def unpin_input(
         db,
         workspace.id,
         kind="input.unpinned",
-        payload={"summary": "Bỏ ghim một đầu vào.", "input_id": str(item.id)},
+        payload={"summary": "Unpinned an input.", "input_id": str(item.id)},
         actor_kind="user",
         actor_user_id=actor_user_id,
         refs=[ref(None, item.object_id, item.version)],
     )
 
 
-async def labelled(db: AsyncSession, workspace_id: UUID, label: str) -> bool:
-    """Whether an object of the Workspace, at any version, carries ``label``."""
+async def labelled(db: AsyncSession, workspace_id: UUID, *label: str) -> bool:
+    """Whether an object of the Workspace, at any version, carries one of ``label``."""
     rows = await db.scalars(
         select(StudyRecord.labels).where(
             StudyRecord.workspace_id == workspace_id,
@@ -427,12 +447,13 @@ async def labelled(db: AsyncSession, workspace_id: UUID, label: str) -> bool:
             StudyRecord.kind.like("object.%"),
         )
     )
-    return any(label in labels for labels in rows)
+    return any(set(label) & set(labels) for labels in rows)
 
 
-async def readable(db: AsyncSession, workspace_id: UUID, limit: int = 40) -> str:
-    """The objects a reader of ``workspace_id`` may open, newest first, as ``id: kind`` pairs:
-    those made in it and the inputs it pins."""
+async def readable(db: AsyncSession, workspace_id: UUID) -> str:
+    """The objects a reader of ``workspace_id`` may open, by kind, newest kind first: the id of
+    the newest of each kind and how many more there are; then the inputs it pins. Short, so
+    a refusal that names them is never trimmed from the agent's history."""
     rows = await db.execute(
         select(StudyRecord.object_id, StudyRecord.object_kind, func.max(StudyRecord.seq))
         .where(
@@ -442,10 +463,15 @@ async def readable(db: AsyncSession, workspace_id: UUID, limit: int = 40) -> str
         )
         .group_by(StudyRecord.object_id, StudyRecord.object_kind)
         .order_by(func.max(StudyRecord.seq).desc())
-        .limit(limit)
     )
-    pairs = [f"{object_id}: {kind}" for object_id, kind, _ in rows]
-    pairs += [f"{item.object_id}: pinned input" for item in await active_inputs(db, workspace_id)]
+    kinds: dict[str, list[str]] = {}
+    for object_id, kind, _ in rows:
+        kinds.setdefault(kind, []).append(object_id)
+    pairs = [
+        f"{kind}: {ids[0]}" + (f" (+{len(ids) - 1} more)" if len(ids) > 1 else "")
+        for kind, ids in kinds.items()
+    ]
+    pairs += [f"pinned input: {item.object_id}" for item in await active_inputs(db, workspace_id)]
     return "; ".join(dict.fromkeys(pairs))
 
 
@@ -471,19 +497,22 @@ async def create_request(
     message: str,
     based_on: Iterable[Mapping[str, Any]],
     actor_user_id: UUID,
+    extra: Mapping[str, Any] | None = None,
 ) -> StudyRecord:
     """A request back up the chain: proposed in the target's stream with the target's preview of
-    its impact, and noted in the source's stream."""
+    its impact, and noted in the source's stream. ``extra``: what else the request carries (the
+    evidence of a data issue)."""
     if source.project_id != target.project_id or source.id == target.id:
         raise APIError(422, "INVALID_TARGET", "A request goes to another Workspace of the Study")
-    body = {"message": message, "from_workspace_id": str(source.id)}
+    body = {**(extra or {}), "message": message, "from_workspace_id": str(source.id)}
     preview_fn = IMPACT_PREVIEWS.get((target.kind, kind))
     preview = (
         dict(preview_fn(target, body))
         if preview_fn
         else {
             "available": False,
-            "summary": "Workspace đích chưa có xem trước tác động cho loại yêu cầu này.",
+            "summary": "The target Workspace has no preview of the effect for this kind of "
+            "request.",
         }
     )
     made = await create_object(
@@ -496,13 +525,13 @@ async def create_request(
         actor_user_id=actor_user_id,
         based_on=based_on,
         refs=[ref("workspace", str(source.id), None)],
-        summary=f"Yêu cầu {REQUEST_NAMES[kind]} từ Workspace {source.name}: {message}",
+        summary=f"Request ({REQUEST_NAMES[kind]}) from Workspace {source.name}: {message}",
     )
     await append_record(
         db,
         source.id,
         kind="request.sent",
-        payload={"summary": f"Đã gửi yêu cầu {REQUEST_NAMES[kind]} tới Workspace {target.name}."},
+        payload={"summary": f"Sent a request ({REQUEST_NAMES[kind]}) to Workspace {target.name}."},
         actor_kind="user",
         actor_user_id=actor_user_id,
         refs=[ref(kind, made.object_id, 1), ref("workspace", str(target.id), None)],
@@ -527,8 +556,8 @@ async def decide_request(
             UUID(source_id),
             kind="request.decided",
             payload={
-                "summary": f"Yêu cầu {REQUEST_NAMES[row.object_kind]} gửi Workspace "
-                f"{target.name} {STATUS_TEXT[status]}.",
+                "summary": f"Request ({REQUEST_NAMES[row.object_kind]}) sent to Workspace "
+                f"{target.name}: {STATUS_TEXT[status]}.",
                 "status": status,
             },
             actor_kind="user",

@@ -16,6 +16,7 @@ from logos_eval.live import __main__ as cli
 from logos_eval.live import replay, scenarios, tables
 from logos_eval.live.monitor import Monitor
 from logos_eval.live.platform import Live
+from logos_eval.s1 import person
 from logos_eval.s1.key import BenchError
 from logos_eval.s1.meter import Meter
 
@@ -215,6 +216,9 @@ class FakePlatform:
             for decision in body["decisions"]:
                 self.write(workspace, "approval.decided", {"type": "approval.decided", **decision})
             return self.ok({"turn_id": "t1"})
+        if rest == ["phases"]:  # the platform's phases, the same route for every kind
+            phases = [{"phase": 0, "key": "choose", "name": "Chọn dữ liệu", "state": "done"}]
+            return self.ok({"phases": phases, "current": "choose"})
         what = rest[1:]
         if what == ["open"]:
             parent = self.versions[body["version_id"]]
@@ -234,8 +238,7 @@ class FakePlatform:
             )
             return self.ok({"revision": first})
         if what == ["progress"]:
-            phases = [{"phase": 0, "key": "choose", "name": "Chọn dữ liệu", "state": "done"}]
-            return self.ok({"phases": phases, "clean_version": "clean-1"})
+            return self.ok({"clean_version": "clean-1"})
         if what[0] == "revisions" and what[-1] == "publish":
             return self.publish(workspace)
         if what[0] == "revisions" and what[-1] == "approve":
@@ -334,7 +337,14 @@ def test_the_dirty_data_scenario_scores_the_recipe_on_the_ground_truth(tmp_path)
         _step("to_missing", "days_gap", values=[999]),
     ]
     passed, text = run(5, tmp_path, FakePlatform(TURN, recipe))
-    assert passed, text
+    # the fake turn never walks to the handoff: only its checks fail, every score holds
+    failed = {line.split("TRƯỢT: ")[1].split(" (")[0] for line in text.splitlines()
+              if "TRƯỢT: " in line}  # fmt: skip
+    assert failed <= {
+        "phản biện chạy trên model khác",
+        "agent tự vào pha Bàn giao",
+        "agent đề nghị công bố và người dùng duyệt",
+    }, text
     assert "ĐẠT: bp: 0 là mã thiếu (thấy: 20/20)" in text
     assert "điểm sửa đúng:" in text and "pandas.read_csv" in text
     assert "zqx-" not in text
@@ -396,6 +406,7 @@ def test_each_milestone_is_one_line_as_it_arrives_and_holds_no_value(tmp_path):
 
     asyncio.run(go())
     said = [line.split(" | ")[3] for line in lines]
+    assert said[-3].startswith("ĐẠT: lượt 1 trong ngân sách 25 phút")
     assert said == [
         "lượt 1 bắt đầu",
         "tool exec_command bắt đầu",
@@ -407,13 +418,19 @@ def test_each_milestone_is_one_line_as_it_arrives_and_holds_no_value(tmp_path):
         "phản biện (model model-b) bắt đầu",
         "phản biện (model model-b) kết thúc: ran",
         "câu hỏi cho người dùng (loại fact, 2 phương án)",
-        "người giả lập trả lời: giao cho hệ thống",
+        "người giả lập trả lời: không biết (Other)",
+        said[-3],  # the budget, measured: its seconds vary
         "lượt 1 kết thúc",
         "ĐẠT: lượt 1 có token, tiền và độ trễ (thấy: 1100 token, 0.002 USD, "
         + said[-1].split("USD, ")[1],
     ]
-    # not knowing is the response "delegate" on the platform
-    assert server.decisions[0] == {"call_id": "c2", "approve": True, "response": "delegate"}
+    # not knowing is said in its own words on the platform
+    assert server.decisions[0] == {
+        "call_id": "c2",
+        "approve": True,
+        "response": "answer",
+        "answer": person.DONT_KNOW,
+    }
     assert lines[3].endswith("| 2.5s")
     assert all(re.match(r"\d\d:\d\d:\d\d \| kb1 \| ", line) for line in lines)
     assert "1100 token, 0.0020 USD" in lines[-1]
@@ -424,7 +441,8 @@ def test_each_milestone_is_one_line_as_it_arrives_and_holds_no_value(tmp_path):
 
 def test_scenarios_are_named_by_number_or_range():
     assert cli.wanted(["1..3", "6"]) == [1, 2, 3, 6]
-    for words in ([], ["12"], ["a"], ["1..x"]):
+    beyond = str(max(scenarios.SCENARIOS) + 1)  # one past the last scenario
+    for words in ([], [beyond], ["a"], ["1..x"]):
         with pytest.raises(BenchError):
             cli.wanted(words)
 
@@ -438,6 +456,22 @@ def test_the_dirty_table_holds_every_planted_error_and_its_truth():
     assert len(made.cells("bp", 0)) == 20 and len(made.cells("days_gap", 999)) == 20
     assert made.cells("children", 0) and made.cells("price", 999)
     assert "_row" not in made.csv.decode().splitlines()[0]
+
+
+def test_the_replay_writes_the_flags_and_lets_a_step_on_the_outcome_see_it():
+    frame = pd.DataFrame({"days": [999, 4, 999], "y": ["a", "b", "a"]})
+    steps = [
+        {"kind": "to_missing", "columns": ["days"],
+         "params": {"values": [999], "reason": "not_applicable"}},
+        {"kind": "map_values", "columns": ["y"], "params": {"mapping": {"a": "no", "b": "yes"}}},
+        # the platform compares every column of the clean table, its flags included
+        {"kind": "drop_duplicates", "columns": ["days", "days__not_applicable"], "params": {}},
+    ]  # fmt: skip
+    out = replay.recipe(frame, steps, "y")
+    assert out["y"].tolist() == ["no", "yes"]
+    assert out["days__not_applicable"].tolist() == [True, False]
+    with pytest.raises(replay.Unreplayable, match="days_text"):
+        replay.recipe(frame, [{"kind": "cast", "columns": ["days_text"], "params": {}}], "y")
 
 
 def _monitor(tmp_path):
@@ -524,6 +558,28 @@ class Unfinished(FakePlatform):
             yield chunk
 
 
+class Dropped(FakePlatform):
+    """The turn's event stream drops after its first event, as a long-lived connection may; the
+    platform goes on, and the stream opened again from that event carries the end of the turn."""
+
+    def __init__(self):
+        super().__init__([_event("tool.started", tool="read_input", call_id="c0")])
+        self.opened = []
+
+    def workspace(self, request, method, workspace, rest, body):
+        if rest == ["events"]:
+            self.opened.append(request.headers.get("Last-Event-ID"))
+        return super().workspace(request, method, workspace, rest, body)
+
+    async def sse(self, workspace):
+        if len(self.opened) == 1:
+            first = _event("tool.started", tool="read_input", call_id="c0")
+            yield f"event: record\nid: 7\ndata: {json.dumps({'payload': first})}\n\n".encode()
+            raise httpx.RemoteProtocolError("peer closed connection without a complete body")
+        async for chunk in super().sse(workspace):
+            yield chunk
+
+
 def _say(tmp_path, server):
     lines = []
 
@@ -551,6 +607,13 @@ def test_an_incomplete_turn_is_sent_continue_and_the_table_counts_it(tmp_path):
     assert server.texts == ["hãy làm", "tiếp tục"]
     assert 'người giả lập gửi "tiếp tục" (lần 1)' in text
     assert "Tiếp tục: 1 lần" in table
+
+
+def test_a_dropped_event_stream_is_opened_again_from_the_last_event_and_the_turn_ends(tmp_path):
+    server = Dropped()
+    ran, _, text = _say(tmp_path, server)
+    assert ran, text
+    assert server.opened == [None, "7"]  # opened again from the last event it saw
 
 
 def test_continue_is_sent_only_as_many_times_as_the_scenario_allows(tmp_path):
@@ -599,17 +662,18 @@ def test_the_beginner_answers_with_the_five_responses_on_a_platform_in_memory(tm
 
     records = asyncio.run(go())
     responses = {d["call_id"]: d.get("response") for d in server.decisions}
-    assert responses == {"q1": "clarify", "q2": "defer", "q3": "delegate", "q4": "answer"}
+    assert responses == {"q1": "clarify", "q2": "defer", "q3": "answer", "q4": "answer"}
+    assert server.decisions[2]["answer"] == person.DONT_KNOW
     assert server.decisions[0]["answer"] == scenarios.CLARIFY
     assert all("prediction" not in d for d in server.decisions)  # a response needs none
     said = [line.split(" | ")[3] for line in lines if "người giả lập" in line]
     assert said == [
         "người giả lập trả lời: hỏi lại",
         "người giả lập trả lời: để sau",
-        "người giả lập trả lời: giao cho hệ thống",
+        "người giả lập trả lời: không biết (Other)",
         "người giả lập trả lời: trả lời theo tài liệu",
     ]
-    assert {"clarify", "defer", "delegate", "answer"} <= scenarios.responses_of(records)
+    assert {"clarify", "defer", "answer"} <= scenarios.responses_of(records)
     assert scenarios.asked_again(records) == []
 
 
@@ -653,3 +717,92 @@ def test_a_provider_down_shows_its_reason_and_the_turn_is_continued_not_raised(t
     said = [line.split(" | ")[3] for line in lines]
     assert "lượt dừng: provider_unavailable (mã 503, 6 lần thử, 600s)" in said
     assert server.turns >= 2  # "continue" was sent
+
+
+def test_the_output_the_model_was_allowed_to_see_is_not_searched_for_rows_but_the_rest_is():
+    from logos_eval.live.platform import _unshown
+
+    run = {"id": "run-1", "output_status": "shown", "output": {"text": SECRET}, "command": "x"}
+    core = json.dumps({"object": {"output": {"text": SECRET}, "command": "x"}})
+    record = {"kind": "object.committed", "payload": {"data": run, "core": core}}
+    assert SECRET not in json.dumps(_unshown(record))
+    held = {**run, "output_status": "withheld"}
+    assert SECRET in json.dumps(_unshown({"payload": {"data": held}}))
+    elsewhere = {"payload": {"data": {"id": "step-1", "output_status": "shown", "why": SECRET}}}
+    assert SECRET in json.dumps(_unshown(elsewhere))
+
+
+def test_the_replay_reads_dates_as_the_platform_does_and_refuses_an_ambiguous_one():
+    frame = pd.DataFrame({"joined": ["2024-06-21", "21/06/2024", None]})
+    step = {"kind": "parse_date", "columns": ["joined"],
+            "params": {"formats": ["%Y-%m-%d", "%d/%m/%Y"]}}  # fmt: skip
+    out = replay.recipe(frame, [step], None)
+    assert out["joined"].tolist()[:2] == ["2024-06-21", "2024-06-21"]
+    with pytest.raises(replay.Unreplayable):
+        both = {**step, "params": {"formats": ["%d/%m/%Y", "%m/%d/%Y"]}}
+        replay.recipe(pd.DataFrame({"joined": ["03/04/2024"]}), [both], None)
+
+
+def test_the_replay_converts_units_only_beyond_the_bound_the_step_names():
+    frame = pd.DataFrame({"w": [60.0, 72000.0]})
+    step = {"kind": "convert_units", "columns": ["w"], "params": {"factor": 0.001, "above": 1000}}
+    assert replay.recipe(frame, [step], None)["w"].tolist() == [60.0, 72.0]
+
+
+def test_a_duplicate_kept_in_place_of_the_row_it_repeats_loses_no_row():
+    from logos_eval.value_bench import stage_scores
+
+    made = tables.dirty()
+    copy = made.ledger[made.ledger["kind"] == "duplicate"].iloc[0]
+    original = int(copy["dirty"])
+    # the copy comes first and the original is the one dropped: the same row stays
+    kept = made.dirty[made.dirty["_row"] != original]
+    rows = set(map(int, made.dirty["_row"]))
+    scores = stage_scores.cleaning(made.clean, made.ledger, kept, made.answers, rows)
+    assert scores["lost_rows"]["count"] == 0
+
+
+def test_the_question_researcher_tells_its_goal_once_and_a_stop_asked_again_is_left_to_person():
+    answer = scenarios._question_answers()
+
+    def asked(stop: str) -> dict:
+        decision: dict = {}
+        answer({"tool": "ask_researcher", "arguments": {"stop": stop}}, decision)
+        return decision
+
+    assert asked("goal") == {"response": "answer", "answer": scenarios.QUESTION_GOAL}
+    # asked under the same stop again, the agent wants something else: the person answers it
+    assert asked("goal") == {} and asked("domain")["answer"] and asked("domain") == {}
+    assert asked("rivals") == {}
+
+
+def test_the_turns_work_is_the_platforms_own_measure_its_waits_apart():
+    meter = Meter()
+    # a turn that stopped for a card, then went on: its second usage holds both runs' work
+    meter.usage({"turn_id": "t1", "timing": {"worked_ms": 60_000}})
+    meter.usage({"turn_id": "t1", "timing": {"worked_ms": 90_000}})
+    meter.usage({"turn_id": "t2", "timing": {"worked_ms": 30_000}})  # "continue": another turn
+    meter.usage({"turn_id": "t3"})  # an older platform without the measure
+    assert meter.worked() == 120.0
+    assert meter.summary()["worked_s"] == 120.0
+
+
+def test_the_looks_at_the_outcome_are_told_apart_by_the_seal_they_came_before_or_under():
+    def core(kind: str, **obj) -> dict:
+        return {"payload": {"core": json.dumps({"type": kind, "object": obj})}}
+
+    records = [
+        core("Look", seal="unsealed", rows_read=600),
+        {"payload": {"summary": "not a core"}},
+        core("Seal", method="random"),
+        core("Look", seal="seal-1", rows_read=480),
+        core("Look", seal="unsealed", rows_read=600),  # other content, not yet sealed
+    ]
+    before, after = scenarios.outcome_looks(records)
+    assert [x["rows_read"] for x in before] == [600, 600]
+    assert [x["rows_read"] for x in after] == [480]
+
+
+def test_the_late_seal_case_is_registered_after_the_handed_on_one():
+    names = [s.__name__ for s in scenarios.SCENARIOS.values()]  # by_cause keeps the name
+    assert names[-2:] == ["data_to_question", "late_seal_to_question"]

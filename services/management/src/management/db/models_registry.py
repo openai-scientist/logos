@@ -16,3 +16,4 @@ import management.research.models  # noqa: F401
 import management.research.release.models  # noqa: F401
 import management.runners.models  # noqa: F401
 import management.skills.models  # noqa: F401
+import management.workspace.models  # noqa: F401

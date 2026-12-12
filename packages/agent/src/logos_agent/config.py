@@ -23,10 +23,12 @@ API_KEY = "LOGOS_AGENT_API_KEY"
 MODEL = "LOGOS_AGENT_MODEL"
 #: The critic's model, behind the same endpoint; it must differ from the assistant's.
 CRITIC_MODEL = "LOGOS_AGENT_CRITIC_MODEL"
-#: How hard the assistant and the critic think (``Reasoning.effort``); unset, nothing is sent.
+#: How hard the assistant and the critic think (``Reasoning.effort``); unset, ``DEFAULT_EFFORT``
+#: is sent: a call that names no effort was measured to think longer than one asking ``high``.
 REASONING_EFFORT = "LOGOS_AGENT_REASONING_EFFORT"
 CRITIC_REASONING_EFFORT = "LOGOS_CRITIC_REASONING_EFFORT"
 EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
+DEFAULT_EFFORT = "medium"
 #: ``chat`` (Chat Completions, the default) or ``responses`` (the Responses API, which keeps the
 #: model's encrypted reasoning from one call to the next).
 API = "LOGOS_AGENT_API"
@@ -35,7 +37,11 @@ APIS = ("chat", "responses")
 ENCRYPTED_REASONING = "reasoning.encrypted_content"
 
 
-MODEL_RETRIES = 5
+#: How long the client waits before each retry of a failed model call, in seconds: an outage of
+#: the provider of a few minutes passes without losing the turn. A wait the provider asks for
+#: (``Retry-After``) is kept when it is longer.
+RETRY_WAITS = (5.0, 15.0, 30.0, 60.0, 120.0)
+MODEL_RETRIES = len(RETRY_WAITS)
 
 
 class ConfigError(Exception):
@@ -48,8 +54,8 @@ class AgentConfig:
     model: str
     api_key: str = field(repr=False)
     critic_model: str | None = None
-    reasoning_effort: str | None = None
-    critic_reasoning_effort: str | None = None
+    reasoning_effort: str | None = DEFAULT_EFFORT
+    critic_reasoning_effort: str | None = DEFAULT_EFFORT
     api: str = "chat"
 
     @classmethod
@@ -58,7 +64,9 @@ class AgentConfig:
         missing = [name for name in (BASE_URL, API_KEY, MODEL) if not env.get(name)]
         if missing:
             raise ConfigError(f"missing settings: {', '.join(missing)}")
-        efforts = {n: env.get(n) or None for n in (REASONING_EFFORT, CRITIC_REASONING_EFFORT)}
+        efforts = {
+            n: env.get(n) or DEFAULT_EFFORT for n in (REASONING_EFFORT, CRITIC_REASONING_EFFORT)
+        }
         wrong = [f"{n}={v}" for n, v in efforts.items() if v is not None and v not in EFFORTS]
         api = env.get(API) or "chat"
         if api not in APIS:
@@ -93,9 +101,11 @@ class AgentConfig:
         )
 
     def model_settings(self) -> ModelSettings | None:
-        """What every call of this model sends besides its input: the effort when set, and on
-        the Responses API no storing and the encrypted reasoning back. None: nothing is added."""
-        settings: dict[str, object] = {}
+        """What every call of this model sends besides its input: several tool calls allowed in
+        one step (calls that do not depend on one another run in one model call, not one each),
+        the effort when set, and on the Responses API no storing and the encrypted reasoning
+        back."""
+        settings: dict[str, object] = {"parallel_tool_calls": True}
         if self.reasoning_effort is not None:
             settings["reasoning"] = Reasoning(effort=self.reasoning_effort)  # type: ignore[arg-type]
         if self.api == "responses":
@@ -104,12 +114,23 @@ class AgentConfig:
         return ModelSettings(**settings) if settings else None  # type: ignore[arg-type]
 
 
+class _PatientOpenAI(AsyncOpenAI):
+    """The SDK's client, retrying as it does (an error of the provider, no connection, a rate
+    limit) but waiting ``RETRY_WAITS`` between tries: its own waits, at most 8 seconds, let a
+    provider's outage of a minute end the turn."""
+
+    def _calculate_retry_timeout(self, remaining_retries, options, response_headers=None):  # type: ignore[no-untyped-def]
+        asked = super()._calculate_retry_timeout(remaining_retries, options, response_headers)
+        done = max(options.get_max_retries(self.max_retries) - remaining_retries, 0)
+        return max(asked, RETRY_WAITS[min(done, len(RETRY_WAITS) - 1)])
+
+
 def _client(config: AgentConfig, http_client: httpx.AsyncClient | None) -> AsyncOpenAI:
     redact.register(config.api_key, API_KEY)
     redact.install_log_scrubbing()
     local_tracing()
     # a network error or a rate limit is tried again by the client, spaced out, and costs no turn
-    return AsyncOpenAI(
+    return _PatientOpenAI(
         base_url=config.base_url,
         api_key=config.api_key,
         http_client=http_client,

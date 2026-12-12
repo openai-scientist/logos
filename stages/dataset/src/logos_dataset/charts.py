@@ -25,7 +25,7 @@ import math
 from collections.abc import Iterator
 from functools import lru_cache
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 Spec = dict[str, Any]
 
@@ -374,10 +374,11 @@ def lines(
     n: int,
     part: str,
     layer: str,
+    x_type: Literal["quantitative", "temporal"] = "quantitative",
     notes: list[str] | None = None,
     **meta: Any,
 ) -> Spec:
-    """One line per ``series`` through (``x``, ``y``)."""
+    """One line per ``series`` through (``x``, ``y``); ``x`` is a number or, if temporal, a date."""
     spec = _base(title, n, part, layer, notes, **meta)
     spec.update(
         {
@@ -385,7 +386,7 @@ def lines(
             "data": _values(records),
             "mark": {"type": "line", "point": True},
             "encoding": {
-                "x": {"field": "x", "type": "quantitative", "title": x_title},
+                "x": {"field": "x", "type": x_type, "title": x_title},
                 "y": {
                     "field": "y",
                     "type": "quantitative",
@@ -395,7 +396,7 @@ def lines(
                 "color": {"field": "series", "type": "nominal", "title": None},
                 "tooltip": [
                     {"field": "series", "type": "nominal"},
-                    {"field": "x", "type": "quantitative"},
+                    {"field": "x", "type": x_type},
                     {"field": "y", "type": "quantitative", "format": ".2f"},
                 ],
             },

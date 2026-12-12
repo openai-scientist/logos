@@ -431,7 +431,10 @@ it can be linked at once.
 ### The critic's check of an answer
 
 An answer of fact goes back to the agent at once; the independent critic checks it in the
-background. Show its state from the Workspace stream: `critic.answer_checking` (under way, with
+background, in the data Workspace (against its documents and the library's findings) and in the
+question Workspace (against the project's documents and the pinned data handoff) alike, with the
+same records (the question Workspace's registry: `GET /workspaces/{w}/question/evidence`).
+`ask.resolved` now carries the researcher's `answer`. Show its state from the Workspace stream: `critic.answer_checking` (under way, with
 `check_id`), then `critic.answer_checked`, `critic.answer_contradiction` (with `text` and
 `evidence`) or `critic.answer_check_failed`; `critic.answer_unchecked` when no independent critic
 exists. Each record's `summary` is the sentence to show. The researcher's answer is never
@@ -443,6 +446,178 @@ answer they check, not as a turn of the assistant.
 The Evidence Registry (`GET /workspaces/{w}/data/evidence?type=&verification=&stale=`) backs
 "Xem bằng chứng": each entry has `claim`, `type`, `source`, `method`, `version`,
 `verification`, `limitation`, `stale`, `values` and `warnings`; `counts` covers every entry.
+
+## Finish DSW and HWS with a handoff
+
+**HWS.** Every HWS Run ends with the independent review; there is no flag. The review starts by
+itself in the background when the Workspace enters its last phase (Critique), and the assistant
+waits for it before the handoff. `POST /question/critique` runs it on demand (one round per Run,
+`WORKSPACE_FINAL_REVIEW_MAX_ROUNDS`, default `1`; outside a Run it has no round limit). The handoff
+is published one way only: `POST /workspaces/{w}/runs/{run_id}/finish` with
+`status: "completed"`. `POST /question/handoff` is gone; `GET /question/handoff` still previews the
+document. A review that is `not_independent` (no critic model, or the assistant's own) lets the
+Run complete, carried as a limitation.
+
+The review is blind first: the critic reads the brief, the documents and its own literature
+searches, and its analysis is committed as a `question.blindreview` object before it reads the
+assistant's work. Show, from `/question/progress` (the Critique phase's `objections`) or the
+critique object:
+
+- each finding's `check` (`support`, `chain`, `refutable`, `confounder`, `claim`, `measure`,
+  `feasible`, `other`, and two code counts: `missed_study`, `screening`), `severity`, `blocking`
+  (absent means true), `clear_when`, `evidence` (the ids it rests on), `by` (absent: the critic;
+  `code`: a fact code counted) and `code` (what code's own check found);
+- `status: "rejected"` with `rejected_why` for a finding code rejected (it cites nothing on the
+  record): show it struck through, never as work;
+- the critique's `agreement` (`n`, `agreed`, `kappa`, `disagreed`): the critic's blind screening
+  of a sample of the review's papers against the review's decisions.
+
+Only open, blocking, unanswered findings stop the completion (`REVIEW_RECHECK_REQUIRED`,
+`REVIEW_BLOCKED`); every other finding is carried as a limitation.
+
+**DSW.** The critic runs by itself from Explore and Verify gates on it, as before. A DSW Run may
+complete with `handoff: true` and `revision`; the publication route still works inside a Run.
+
+- Read `pending_rechecks` and `open_blockers` from the Workspace `/data/progress` or `/question/progress`. Show proposed blockers awaiting evidence separately from confirmed blockers requiring a fix. The assistant can read the report and record an evidence-backed recheck. Findings dismissed with evidence need no change. Nonblocking findings stay in the report.
+- Use `restatement` for a guided-mode summary or to record what changed after the independent review. The server returns `REVIEW_REQUIRED`, `REVIEW_RECHECK_REQUIRED`, `REVIEW_BLOCKED` or `REPAIRS_REQUIRED` when the corresponding condition remains open.
+- Use `outputs.products[]` for the versioned handoff reference and hash in both workspaces. DSW additionally returns `outputs.published_datasets`. Retry the same completion request to read the saved result. Use the existing Link action to send the finished product for approval.
+
+### HWS literature
+
+Every paper a search finds is kept on the record (`question.searchrun` `records`) and has a
+status: `included`, `excluded` or `not_screened`. The Literature phase's `prisma` adds
+`not_screened`. The agent reads papers page by page (`question_read_papers`) and screens them in
+batches (`question_screen`, which replaces `question_add_source`); a card names the paper it was
+made from (`paper`).
+
+## Explore Workspace (new routes)
+
+A Workspace of kind `explore` (`POST /workspaces` `{kind: "explore", name}`) asks questions of a
+version a data Workspace published. Pin that version's `data.handoff` object as an input
+(`POST /workspaces/{w}/inputs`), then ask. All under `/api/v1/projects/{project_id}`.
+
+| Route | Returns |
+|---|---|
+| `POST /workspaces/{w}/explore/cells` `{question, input_id?, parent_cell_id?}` | The new cell. `parent_cell_id` asks a follow-up of that cell, answered or not (a failed cell is followed with its error). |
+| `GET /workspaces/{w}/explore/cells` | Every cell, newest first. |
+| `GET /workspaces/{w}/explore/cells/{cell_id}` | One cell. |
+
+Refusals: 409 `EXPLORE_NO_INPUT` (nothing pinned), 422 `EXPLORE_INPUT_REQUIRED` (several inputs:
+send `input_id`), 409 `WRONG_WORKSPACE_KIND`, 503 `EXPLORER_OFF` or `EXPLORE_SANDBOX_OFF`. A failure after the question
+reached the explorer is a cell with `status: "error"`, answered with 200.
+
+A cell holds:
+
+- `status` (`ok` or `error`), `question`, `parent_cell_id`, `input_id`, `dataset_version_id`,
+  `language`, `created_at`.
+- `result`: `columns`, `rows` (at most 500) and `rows_total`. Every number was computed by the
+  Platform's own re-run of the code, never by the model.
+- `code`, `output_variable`: the code that ran.
+- `effects`: what the code did to the data. `effects[]` items have `kind` (`rows_dropped` or
+  `cells_blanked`), `line`, `code`, counts, `marks` (values only the dropped rows hold) and
+  `sample` (dropped rows the researcher may open). Also `grain`, `support` (`agrees`: the `n` the
+  code wrote matches the rows counted again) and `limits`.
+- `reading`: `summary` `{key, params, text}`, `flags` and `flag_notes[]` `{key, params, text}`,
+  `small` (small groups), `x`, `y`, `n_column`.
+- `chart` (Vega-Lite) and `chart_problems` (empty when the chart keeps the honesty rules).
+- `model_saw`, `usage` (model calls and tokens of this question). The dialog with the model
+  stays on the record for follow-ups and is not sent.
+- `findings_here[]` `{finding_id, kind, column, limitation, statistic {name, value}, rows,
+  readings, text, ask_again?}`: what the data Workspace found on a column this code reads and
+  published undecided (from the version's label). Show them beside the answer: the code read the
+  column as it is. A code (`end_code`, `missing_word`, `zero_at_end`) carries `ask_again`
+  `{missing_values}`: the body to add to `POST .../explore/cells` (with `parent_cell_id`) for a
+  button "ask again with these as missing".
+- On error: `error_key`, `error_params`, `error_text`.
+
+Every `text` is in the project's language (`general.language`, English by default); keys and
+params are the same in every language. `shown_language` names the language of the texts.
+
+### The loop with the data Workspace
+
+| Route | Returns |
+|---|---|
+| `POST /workspaces/{w}/explore/cells` also takes `missing_values[]` and `keep_values[]`, each `{column, values[]}` | Ask again treating those values as missing, or keeping them (the buttons of an open issue). The cell keeps them in `asked_with`. |
+| `POST /workspaces/{w}/explore/cells/{cell_id}/issues` `{effect_index, message}` | 201 with the data issue `{object_id, status, message, evidence, seen_in, sent}`. It goes to the data Workspace that published the version as a request of kind `data_issue`, with `evidence` `{column, values, counts, rows, effect_kind, code_line, dataset_version_id}`. The same column and values while the first is open are counted on it: 200, `sent: false`, `seen_in` grows. |
+| `GET /workspaces/{w}/explore/issues` | The data issues this Workspace sent that are still open. |
+| `POST /workspaces/{w}/explore/inputs/{input_id}/advance` | Pins the newest version the data Workspace handed on in place of the input and runs every cell that read it again, without the model: `{input_id, version, cells[], skipped[]}`. |
+
+- `effect_index` points into `effects.effects[]`. Only `rows_dropped` with `marks` and
+  `cells_blanked` can be reported: else 422 `EXPLORE_EFFECT_NOT_REPORTABLE`.
+- Every cell now carries `issues_here[]` `{object_id, status, column, values, rows, seen_in, text}`:
+  open data issues on the version it read, whose column its code names and whose values it does
+  not handle. Show their buttons "ask again, treat as missing" and "ask again, keep them".
+- A cell run again has `version` 2 or more, `replayed_from` `{version, dataset_version_id}` and
+  `diff` `{answer_changed, rows_read, effects_change[] {kind, column, before, after, text},
+  data_changed, text}`. The list shows each cell once, at its newest version.
+- The data Workspace sees the issue among its requests (`data_issue`, with a `preview`
+  `{key: "data_issue.preview", params}`) and approves or rejects it as any request; a rejected
+  issue reaches no cell any more.
+- Refusals: 409 `EXPLORE_INPUT_CURRENT` (no newer version), 403 `DATA_USE_DENIED` before the
+  model is asked when the project may no longer use the dataset.
+
+### Sealed versions, the confirmation part, nominations
+
+A version published after the data Workspace sealed its data carries `source_details.seal_part`
+`{seal_id, rows, confirmation_rows, exploration_digest, split_duplicate_groups}`: the part of
+each row, followed from its parent row and stored beside the table. Explore reads only its
+exploration rows until the confirmation part is opened.
+
+| Route | Returns |
+|---|---|
+| `POST /workspaces/{w}/explore/inputs/{input_id}/open-confirmation` `{reason}` | 201 `{seal_id, dataset_version_id}`. The reason (any, not empty) is kept in the Study Record for good; it cannot be closed again. |
+| `POST /workspaces/{w}/explore/nominations` `{cell_ids[], statement, target_workspace_id, message}` | 201 with the nomination and its `link_id`: a link to a `question` Workspace that a manager approves and the requester accepts, as every link. |
+
+- Every cell carries `part` and `part_text`: `exploration` (the exploration rows of a sealed
+  version), `all_opened` (every row, the confirmation part opened), `all_unsealed`, or
+  `all_untraced` (every row of a sealed version whose part cannot be traced: published before
+  the part was written, or a part that no longer matches its record; read, never refused). Each
+  question and each cell run again is one look (`explore.look` in the stream).
+- A nomination holds `statement`, `claim_level: "exploratory"` (never "confirmed"), `looks`
+  (the looks taken at the same content), `confirmation` (`sealed`, `opened`, `untraced` or
+  `unsealed`) and
+  `cells[]` with each `question`, `summary`, `part`, `looks` and `correction`: Benjamini-Hochberg
+  `{method, m, column, p_values, adjusted, label: "corrected"}` when the result has a p value
+  column, else `{method: null, m, label: "uncorrected"}`. The link's item preview shows the
+  statement, the claim level, the looks, the confirmation state and each cell's correction label.
+- Refusals: 422 `REASON_REQUIRED` (an empty reason), 409 `ALREADY_OPENED`, 409
+  `EXPLORE_NOT_SEALED`, 422 `EXPLORE_CELL_NOT_ANSWERED`. A sealed version is never refused for
+  its seal: `EXPLORE_SEALED_VERSION` and `EXPLORE_SEAL_BROKEN` are gone.
+
+## What the agent saw: the exposure ledger (new route)
+
+The agent of a data Workspace sees the data within the permission of its dataset: a dataset
+classified `public` or `internal` (and not held `strict` by a local runner) is `open`, any other
+`strict` (results pass the disclosure checks, as before). A Workspace whose kind reads no dataset
+(the question Workspace) holds no row and is always `open`: it reads its record, the literature,
+the documents and what an upstream Workspace handed on. Whatever the scope, every tool result
+that reached the model is one line of the ledger.
+
+| Route | Returns |
+|---|---|
+| `GET /workspaces/{w}/exposures` | `{scope, n, reads_outcome, by, exposures[]}`: `scope` now (`open` or `strict`); each line `{seq, at, turn_id, call_id, tool, status, scope, part, reads_outcome, refs, rows_shown, sent_sha256, sent_bytes, result_sha256, discarded}`, oldest first. `part`: `features` (every row, outcome out), `exploration`, `unsealed` (every row with the outcome, before any seal) or null (code in the sandbox: not known). `rows_shown` is null when the tool cannot know it. Never a value of the data. |
+
+- A `tool.finished` with `status: "refused"` carries `refusal`: the words the agent read (what
+  was wrong and the way on). A screen may show it under the refused step.
+- The record also holds `exposure` lines (kind `exposure`, right after each `tool.finished`);
+  they come on the Workspace's stream like every record: a screen that does not show them skips
+  that kind.
+- `rule.seal_blocked` is gone: an agent's look at the outcome before the seal runs, is recorded
+  (`rule.look_recorded`) and makes a later seal late, so the claim stays exploratory. The critic
+  still waits for the seal.
+
+## The words of the record are English
+
+The data Workspace, the agent runtime and the dataset stage now write every sentence in English:
+a record's `summary`, a tool's `title`, a quality label, a limitation, a coverage error's `name`, a
+column's `label` (`sourced`, `no source`). They are what the agent reads back, so the core keeps
+one language. Records written before keep their words (the Study Record is append-only).
+
+- Show a record's `summary` and a tool's `title` as written; to show another language, translate
+  from the record's `kind` and fields (`tool`, `arguments`, `status`, `column`, `role`, ...), never
+  by matching the English sentence.
+- Explore cells are the exception that already does this on the server: `text` beside each `key`
+  in the project's language (`shown_language`).
 
 ## Frontend defects, not fixed here
 
@@ -460,6 +635,7 @@ The Evidence Registry (`GET /workspaces/{w}/data/evidence?type=&verification=&st
 | 1. Handoff defects | written | no | no |
 | 2. Stage reports | written | no | no |
 | 3. Workspaces, Runs and links | written | no | no |
+| 4. Explore Workspace | written | no | no |
 
 ### Project Explore: timing, cancellation and data preview
 

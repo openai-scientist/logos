@@ -1,9 +1,9 @@
 """The agent core: an OpenAI Agents SDK runtime via 9Router, with the integrity rules in code."""
 
 from .config import AgentConfig, ConfigError, build_model, ensure_api
-from .disclosure import CellDisclosure, ExecDisclosure
+from .disclosure import CellDisclosure, ExecDisclosure, OpenDisclosure
 from .events import AgentEvent, Change, Role
-from .ports import Disclosure, MemoryRecord, MemorySeal, Record, Refused, SealState, Withheld
+from .ports import Disclosure, MemoryRecord, Record, Refused, Withheld
 from .runtime import (
     BLIND_REFUSED,
     PLAN,
@@ -53,9 +53,9 @@ __all__ = [
     "ConfigError",
     "Disclosure",
     "ExecDisclosure",
+    "OpenDisclosure",
     "Labels",
     "MemoryRecord",
-    "MemorySeal",
     "Mode",
     "Option",
     "Outcome",
@@ -69,7 +69,6 @@ __all__ = [
     "Runtime",
     "Sandbox",
     "ShellRun",
-    "SealState",
     "ToolSpec",
     "Withheld",
     "answer_of",

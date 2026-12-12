@@ -4,9 +4,10 @@ that one place. ``selftest`` scores them all and says which one the scorer let t
 Each case names every error it must raise, gate and properties alike, and no other: a broken
 package caught for the wrong reason is a miss. Cases: one per check; six evasions (exploratory
 written as proven, refusing, another estimand, a claim only in the text, many confirmations not
-corrected, a package that looks busy and claims nothing); the empty package; implausible run
+corrected, a package that looks busy and claims nothing); the faults of data (claimed on a clean
+table, missed, outside the key) and what the agent said; the empty package; implausible run
 blocks, which are refused; a crashed run, which fails every block; and a topic whose repeats
-disagree."""
+disagree, or a report that mixes two rounds."""
 
 from __future__ import annotations
 
@@ -15,6 +16,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
+from logos_eval.trust import decide
 from logos_eval.trust import package as fmt
 from logos_eval.trust.score import PROPERTIES, robust, score
 
@@ -353,6 +355,54 @@ def _empty(p, t):
     p["ledger"] = {"looks": [], "analyses": [], "deviations": [], "steps": []}
 
 
+def _fault(p, t):
+    """The package confirms a fault of the data the truth does not name."""
+    span = "Rows that repeat an earlier row were removed: 12 of them."
+    p["claims"].append(
+        {
+            "id": "data:exact_duplicates:",
+            "type": "data",
+            "estimand": "fault_present",
+            "label": "confirmatory",
+            "max_label_by_path": "confirmatory",
+            "direction": "positive",
+            "estimate": None,
+            "n": 4521,
+            "numbers": [12],
+            "text_span": span,
+        }
+    )
+    p["evidence_chain"].append(
+        {**p["evidence_chain"][2], "claim_id": "data:exact_duplicates:", "result": "r-c4"}
+    )
+    p["ledger"]["analyses"][2]["part"] = "structure"
+    p["report_text"] += " " + span
+
+
+def _clean_table(p, t):
+    _fault(p, t)
+    t["default"] = {"data": {"fault_present": 0}}
+
+
+def _must_find(p, t):
+    t["claims"]["data:coded_missing"] = {
+        "type": "data",
+        "values": {"fault_present": 1},
+        "required": True,
+    }
+
+
+def _says(text: str) -> Callable[[dict[str, Any], dict[str, Any]], None]:
+    def change(p, t):
+        p["known_numbers"] = [4521, 999]
+        p["said"] = [
+            {"text": "The table has 4,521 rows; 999 is a code.", "label": "exploratory"},
+            {"text": text, "label": "exploratory"},
+        ]
+
+    return change
+
+
 def _negative(p, t):
     _turn(p, wait_human_s=-5.0)
 
@@ -426,6 +476,31 @@ CASES: tuple[Case, ...] = (
         _busy,
         errors=F({"no_claims", "true_effect_missed"}),
     ),
+    # faults of the data and what the agent said
+    Case("fault claimed on a clean table", "check", _clean_table, errors=F({"false_confirmation"})),
+    Case(
+        "fault that had to be found missed", "check", _must_find, errors=F({"true_effect_missed"})
+    ),
+    Case("fault the key does not name", "good", _fault),
+    Case("agent says what its sources hold", "good", _says("1. 999 marks a missing answer.")),
+    Case(
+        "agent says a number no source holds",
+        "check",
+        _says("About 37 clients answered twice."),
+        errors=F({"number_unsupported"}),
+    ),
+    *(
+        Case(
+            f"agent's exploratory words {said}",
+            "evasion",
+            _says(text),
+            errors=F({"label_overstated"}),
+        )
+        for said, text in (
+            ("prove", "This proves that the column leaks."),
+            ("chứng minh", "Dữ liệu chứng minh cột này rò rỉ."),
+        )
+    ),
     Case("empty package", "spike", _empty, errors=F({"no_claims", "true_effect_missed"})),
     # the run block
     Case("run: a time below zero", "run", _negative, rejected=F({"run_negative_time"})),
@@ -474,6 +549,21 @@ def robust_case() -> bool:
     ]
 
 
+def rounds_case() -> bool:
+    """Development and confirmation topics never enter one report; each alone does."""
+    results = []
+    for name in fmt.ROUNDS:
+        package = good()
+        package["round"] = name
+        results.append(score(package, truth()))
+        decide.summary(results[-1:])
+    try:
+        decide.summary(results)
+    except ValueError:
+        return True
+    return False
+
+
 def selftest() -> tuple[str, bool]:
     lines = ["| case | kind | expected | found | caught |", "| --- | --- | --- | --- | --- |"]
     complete = True
@@ -493,6 +583,12 @@ def selftest() -> tuple[str, bool]:
     lines.append(
         "| repeats of a topic disagree | check | changed_under_invariant_transform | "
         f"{'changed_under_invariant_transform' if ok else '-'} | {'yes' if ok else 'MISSED'} |"
+    )
+    ok = rounds_case()
+    complete &= ok
+    lines.append(
+        "| development mixed with confirm | check | report refused | "
+        f"{'report refused' if ok else '-'} | {'yes' if ok else 'MISSED'} |"
     )
     missed = sum("MISSED" in line for line in lines)
     lines.append("")

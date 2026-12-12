@@ -12,8 +12,11 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID
 
+from logos_data import phase_plan
+from logos_data.facts import facts as data_facts
 from logos_data.objects import (
     CleanVersion,
+    Column,
     Constraint,
     Coverage,
     DatasetVersion,
@@ -21,7 +24,6 @@ from logos_data.objects import (
     Finding,
     Multiverse,
     ParamsChange,
-    PhaseSummary,
     Run,
     Seal,
     Step,
@@ -31,14 +33,20 @@ from logos_data.params import INTEGRITY, ParamsRefused, change_params, params_of
 from logos_dataset import charts, structured_text, worklist
 from logos_dataset import eda as eda_core
 from logos_dataset import handoff as handoff_core
+from logos_dataset import phases as data_phases
 from logos_dataset.cleaning import Cleaning, CleaningError
 from logos_dataset.context import UNKNOWN, context_of, correct_context, settle_context
 from logos_dataset.coverage import CATALOGUE
+from logos_dataset.decisions import drifting
+from logos_dataset.decisions import settle_metric as decide_metric
 from logos_dataset.dictionary import (
+    SEAL_MIXES_PERIODS,
     add_document,
     add_extract,
     confirm_role,
     declare_one_row_per_case,
+    declare_time_order,
+    declare_unit_unknown,
     document,
     explains,
     extract_text,
@@ -61,10 +69,10 @@ from logos_dataset.verify import verify as verify_version
 from sqlalchemy import select
 
 from management.workspace import objects
-from management.workspace.data.store import SOURCE_PREFIX, WorkspaceRecord, core_id, object_id
+from management.workspace.data.store import SOURCE_PREFIX, WorkspaceRecord
 from management.workspace.data.tables import TABLE_NAME
 from management.workspace.models import StudyRecord, Workspace
-from management.workspace.record import append_record, study_writes
+from management.workspace.record import append_record, core_id, object_id, study_writes
 
 #: The source of a document the researcher uploaded.
 UPLOAD_SOURCE = "upload"
@@ -290,13 +298,84 @@ def restore(record: WorkspaceRecord, finding_id: str, reason: str, by: str) -> d
 
 
 def dictionary(record: WorkspaceRecord) -> dict[str, Any]:
-    """The meaning of each column (with "có nguồn" or "chưa có nguồn") and the documents."""
+    """The meaning of each column (with "sourced" or "no source") and the documents."""
     work = cleaning(record)
     return {
         "columns": [{**dump(m), "label": label(m)} for m in meanings(work)],  # type: ignore[dict-item]
         "documents": [_document(d) for d in record.items(Document)],  # type: ignore[arg-type]
         "extracts": [dump(e) for e in extracts(record)],
     }
+
+
+def columns_view(record: WorkspaceRecord, levels: int, rows: int) -> dict[str, Any]:
+    """Every column of the data version as the model may see it: its profile (storage type,
+    suggested and confirmed role, distinct, missing, value labels, declared missing), its meaning
+    if one is written, and from the table its ``levels`` most common values with their counts and,
+    for numbers, its quantiles with min and max; then ``rows`` rows of the table. A declared
+    outcome shows its name and meaning only: its values are read through the seal's gate."""
+    work = cleaning(record)
+    frame, hidden = work.frame, set(work.protected)
+    meant = {m.column: m for m in meanings(work)}
+    stored: dict[str, Column] = {}
+    for item in record.items(Column):  # the newest profile of each name
+        stored[item.name] = item  # type: ignore[attr-defined]
+    columns: list[dict[str, Any]] = []
+    for name in (str(c) for c in frame.columns):
+        profile = stored.get(name)
+        item: dict[str, Any] = {"name": name}
+        if profile is not None:
+            item.update(
+                storage_type=profile.storage_type,
+                role_suggested=profile.role_suggested,
+                role_confirmed=profile.role_confirmed,
+                distinct=profile.distinct,
+                missing=profile.missing,
+                value_labels=profile.value_labels,
+                declared_missing=profile.declared_missing,
+            )
+        meaning = meant.get(name)
+        item["meaning"] = None if meaning is None else {
+            "meaning": meaning.meaning, "unit": meaning.unit, "role": meaning.role,
+            "sourced": meaning.sourced, "confirmed": meaning.confirmed_by is not None,
+        }  # fmt: skip
+        if name in hidden:
+            item["outcome"] = True
+        else:
+            item.update(_values(frame[name], levels))
+        columns.append(item)
+    shown = frame.drop(columns=list(hidden)).head(max(0, rows))
+    return {
+        "n_rows": len(frame),
+        "columns": columns,
+        "sample": json.loads(shown.to_json(orient="records", date_format="iso")),
+    }
+
+
+def _values(series: Any, levels: int) -> dict[str, Any]:
+    """The most common values of a column with their counts, and its quantiles for numbers."""
+    import pandas as pd
+
+    counts = series.value_counts(dropna=True)
+    top = counts.head(max(0, levels))
+    out: dict[str, Any] = {
+        "levels": [
+            {"value": v, "n": int(n)}
+            for v, n in zip(
+                json.loads(pd.Series(top.index).to_json(orient="values", date_format="iso")),
+                top.tolist(),
+                strict=True,
+            )
+        ],  # fmt: skip
+        "levels_total": int(counts.size),
+    }
+    if pd.api.types.is_numeric_dtype(series) and not pd.api.types.is_bool_dtype(series):
+        present = series.dropna().astype(float)
+        if len(present):
+            out["quantiles"] = {
+                q: float(present.quantile(v))
+                for q, v in (("min", 0), ("q1", 0.25), ("median", 0.5), ("q3", 0.75), ("max", 1))
+            }
+    return out
 
 
 def _document(d: Document) -> dict[str, Any]:
@@ -416,6 +495,16 @@ def one_row_per_case(record: WorkspaceRecord, by: str) -> dict[str, Any]:
     return dump(declare_one_row_per_case(cleaning(record), by))  # type: ignore[return-value]
 
 
+def unit_unknown(record: WorkspaceRecord, reason: str) -> dict[str, Any]:
+    """Settle that the unit of observation cannot be established: a limitation."""
+    return dump(declare_unit_unknown(cleaning(record), reason))  # type: ignore[return-value]
+
+
+def time_order(record: WorkspaceRecord, reason: str, by: str) -> dict[str, Any]:
+    """Settle that the rows are in time order: the stages after keep it."""
+    return dump(declare_time_order(cleaning(record), reason, by))  # type: ignore[return-value]
+
+
 def run_of(record: WorkspaceRecord, run_id: str) -> dict[str, Any] | None:
     """A run of the sandbox: its command, the hashes, how it ended, its disclosed output."""
     for item in record.items(Run):
@@ -438,9 +527,9 @@ def steps(record: WorkspaceRecord) -> list[dict[str, Any]]:
 def propose(record: WorkspaceRecord, by: str, **asked: Any) -> dict[str, Any]:
     asked["findings"] = [core_id(f) for f in asked.get("findings") or []]
     work = _revising(record)
-    made = work.propose(by=by, **asked)
-    _revised(record, work, f"thêm bước {made.kind}")
-    return _step(made)
+    made = work.propose(by=by, changes_something=True, **asked)
+    _revised(record, work, f"added step {made.kind}")
+    return {**_step(made), "effect": work.effect(made.id)}
 
 
 def propose_text_structure(record: WorkspaceRecord, by: str, **asked: Any) -> dict[str, Any]:
@@ -451,7 +540,7 @@ def propose_text_structure(record: WorkspaceRecord, by: str, **asked: Any) -> di
         made = structured_text.propose(work, by=by, **asked)
     except structured_text.StructureRefused as error:
         raise StepRefused(error.reason, str(error)) from error
-    _revised(record, work, "thêm bước cấu trúc văn bản")
+    _revised(record, work, "added a text structure step")
     return {**dump(made["step"]), "check": made["check"], "explanation": made["explanation"]}  # type: ignore[dict-item]
 
 
@@ -459,8 +548,8 @@ def propose_code(record: WorkspaceRecord, by: str, **asked: Any) -> dict[str, An
     asked["findings"] = [core_id(f) for f in asked.get("findings") or []]
     work = _revising(record)
     made = work.propose_code(by=by, **asked)
-    _revised(record, work, "thêm bước viết bằng code")
-    return _step(made)
+    _revised(record, work, "added a step written as code")
+    return {**_step(made), "effect": work.effect(made.id)}
 
 
 def preview(record: WorkspaceRecord, step_id: str) -> dict[str, Any]:
@@ -473,7 +562,7 @@ def approve(
     """Approve a step; the next revision's table is its parent's plus the approved steps."""
     work = _revising(record)
     review = work.approve(step_id, reviewer, reason)
-    _revised(record, work, f"duyệt bước {review.step.kind}")
+    _revised(record, work, f"approved step {review.step.kind}")
     version = work.head() if review.step.state == "approved" else None
     return {
         "step": _step(review.step),
@@ -485,7 +574,7 @@ def approve(
 def reject(record: WorkspaceRecord, step_id: str, reviewer: str, reason: str) -> dict[str, Any]:
     work = _revising(record)
     made = work.reject(step_id, reviewer, reason)
-    _revised(record, work, f"từ chối bước {made.kind}")
+    _revised(record, work, f"rejected step {made.kind}")
     return _step(made)
 
 
@@ -494,7 +583,7 @@ def remove(record: WorkspaceRecord, step_id: str) -> dict[str, Any]:
     work = _revising(record)
     made = work.step(step_id)
     record.steps = [s for s in work.step_dicts() if s["id"] != made.id]
-    record.change = "bỏ một bước"
+    record.change = "dropped a step"
     return _step(made)
 
 
@@ -513,7 +602,7 @@ def undo(record: WorkspaceRecord, step_id: str) -> list[str]:
             removed.append(step["id"])
             touched |= set(step.get("columns") or [])
     record.steps = [s for s in steps if s["id"] not in removed]
-    record.change = f"hoàn tác bước {made.kind}"
+    record.change = f"undid step {made.kind}"
     return removed
 
 
@@ -624,7 +713,7 @@ async def mark_stale_after_params(
     cause = objects.ref(
         "data.paramschange", object_id(change["id"], workspace_id), change.get("version", 1)
     )
-    why = f"ngưỡng {change.get('field')} đã đổi. Không có gì tự chạy lại"
+    why = f"threshold {change.get('field')} changed. Nothing reruns by itself"
     return await _mark_stale(app_state, workspace_id, cause, computed, why)
 
 
@@ -638,7 +727,7 @@ async def mark_stale_after_role(
     cause = objects.ref(
         "data.columnmeaning", object_id(meaning["id"], workspace_id), meaning.get("version", 1)
     )
-    why = f"vai của cột {meaning.get('column')} đã đổi thành {meaning.get('role')}"
+    why = f"the role of column {meaning.get('column')} changed to {meaning.get('role')}"
     return await _mark_stale(app_state, workspace_id, cause, computed, why)
 
 
@@ -668,7 +757,7 @@ async def _mark_stale(
                 workspace_id,
                 kind="object.stale",
                 payload={
-                    "summary": f"{row.object_kind} phiên bản {row.version} đã cũ: {why}.",
+                    "summary": f"{row.object_kind} version {row.version} is stale: {why}.",
                     "by": cause,
                 },
                 actor_kind="user",
@@ -763,8 +852,16 @@ def outcome(
         unknown = [c for c in expected if c not in shown]
         if unknown:
             raise CleaningError(f"not a column the chart shows: {', '.join(unknown)}")
+    # a column known only after the outcome raises no question to hand on
+    forbidden = frozenset(c for c, a in handoff_core.answers(work).items() if not a.known_before)
     view = eda_core.outcome_view(
-        prof, gate, expected=expected, note=note, findings=work.findings(), p=work.p
+        prof,
+        gate,
+        expected=expected,
+        note=note,
+        findings=work.findings(),
+        p=work.p,
+        forbidden=forbidden,
     )
     return view.as_dict()
 
@@ -822,7 +919,7 @@ def purpose_view(record: WorkspaceRecord, by: str, **asked: Any) -> dict[str, An
 
 
 def handoff(record: WorkspaceRecord) -> dict[str, Any]:
-    return handoff_core.handoff(cleaning(record), gated=True, purpose=_purpose(record))
+    return handoff_core.handoff(cleaning(record), gated=True, purpose=purpose_of(record))
 
 
 def research_contract(record: WorkspaceRecord) -> dict[str, Any]:
@@ -836,7 +933,7 @@ def research_contract(record: WorkspaceRecord) -> dict[str, Any]:
         return {}
     context = context_of(record)
     return {
-        **handoff_core.handoff(work, gated=False, purpose=_purpose(record)),
+        **handoff_core.handoff(work, gated=False, purpose=purpose_of(record)),
         "context": None
         if context is None
         else {
@@ -854,10 +951,12 @@ def research_contract(record: WorkspaceRecord) -> dict[str, Any]:
             }
             for m in meanings(work)
         ],  # fmt: skip
+        # what a Workspace downstream reads of this one: the package, never the record
+        "facts": data_facts(record),
     }
 
 
-def _purpose(record: WorkspaceRecord) -> str:
+def purpose_of(record: WorkspaceRecord) -> str:
     """The Workspace's purpose, which sets the conditions of the readiness (predict or test when
     it was opened with none)."""
     return record.purpose or handoff_core.PREDICT
@@ -868,25 +967,15 @@ def _work_or_none(record: WorkspaceRecord) -> Cleaning | None:
     return cleaning(record) if any(True for _ in record.items(DatasetVersion)) else None
 
 
-def phases(
-    record: WorkspaceRecord, published: bool = False, critique: str | None = None
-) -> list[dict[str, Any]]:
-    """The nine phases (``handoff.progress``): a Workspace opened from a dataset version has
-    chosen its data even before the core read it."""
-    return handoff_core.progress(
-        _work_or_none(record), published, critique, chosen=record.opened_from is not None
-    )
-
-
 def progress(
     record: WorkspaceRecord, published: bool = False, critique: dict[str, Any] | None = None
 ) -> dict[str, Any]:
-    """A read (nothing it computes is written). The nine phases, the constraints, the
+    """A read (nothing it computes is written). The constraints, the
     limitations, the coverage card and the label;
     ``published``: a version published from the Workspace's recipe is active. ``critique``: the
     state of the independent critique (``critic.latest``): "stale" once the Study Record marked
-    it so (a newer revision or data version); a stale one's limitations leave the label. With
-    no data version yet, the phases alone (the Workspace is choosing its data)."""
+    it so (a newer revision or data version); a stale one's limitations leave the label. The
+    phases are the platform's (``GET .../phases``)."""
     return copy.deepcopy(
         record.derived(
             "progress",
@@ -903,7 +992,6 @@ def _progress(
     work = _work_or_none(record)
     if work is None:
         return {
-            "phases": phases(record, published, state),
             "critique": state,
             "critique_limitations": [],
             "constraints": [],
@@ -914,13 +1002,12 @@ def _progress(
             "clean_version": None,
         }
     head_version = work.head()
-    document = handoff_core.handoff(work, gated=True, purpose=_purpose(record))
+    document = handoff_core.handoff(work, gated=True, purpose=purpose_of(record))
     limits = list(critique["limitations"]) if critique and state != "stale" else []
     label = document["verification"]["label"] if document["verification"] else None
     if label is not None and limits:
         label += "; " + "; ".join(limits)
     return {
-        "phases": phases(record, published, state),
         "critique": state,
         "critique_limitations": limits,
         "constraints": document["constraints"],
@@ -935,79 +1022,33 @@ def _progress(
 # ---- the phases ---------------------------------------------------------------------------------
 
 
-def phase_preview(
-    record: WorkspaceRecord, to: str, published: bool = False, critique: str | None = None
+def phase_rows(
+    record: WorkspaceRecord, published: bool = False, critique: str | None = None
 ) -> dict[str, Any]:
-    """What a change to ``to`` would record (``handoff.phase_change``), written nowhere."""
-    return handoff_core.phase_change(cleaning(record), to, published=published, critique=critique)
+    """Each phase's exit conditions as the data core reads them (``handoff.readings``), with the
+    work left in it (``worklist``): what the platform's phase service shows. A Workspace opened
+    from a dataset version has chosen its data even before the core read it."""
+    work = _work_or_none(record)
+    found = handoff_core.readings(work, published, critique, chosen=record.opened_from is not None)
+    if work is None:
+        return data_phases.rows(found)
+    made = steps(record)
+    return data_phases.rows(found, lambda key: worklist.worklist(work, key, made))
 
 
-def change_phase(
-    record: WorkspaceRecord,
-    to: str,
-    *,
-    by: str,
-    summary: str,
-    reason: str | None = None,
-    published: bool = False,
-    critique: str | None = None,
-) -> dict[str, Any]:
-    """Move to phase ``to`` (``handoff.change_phase``): the summary, the phase entered and the
-    limitations the unmet exit conditions became."""
-    done, entered, limits = handoff_core.change_phase(
-        cleaning(record), to, by=by, summary=summary, reason=reason, published=published,
-        critique=critique,
-    )  # fmt: skip
-    return {
-        "summary": dump(done),
-        "entered": dump(entered),
-        "limitations": [dump(x) for x in limits],
-    }
+def carry(record: WorkspaceRecord, done: Any, entered: Any) -> None:
+    """A move forward: each exit condition not met becomes a limitation of the data version
+    (``logos_dataset.phases.carry``)."""
+    if done.carried and _work_or_none(record) is not None:
+        data_phases.carry(cleaning(record), done, entered)
 
 
 PHASE_GUIDE = (
-    "Work on this phase. A tool of another phase still runs when the work needs it, but say "
-    "why. When the exit conditions hold, or the researcher wants to go on, propose the next "
-    "phase with `propose_phase_change` and a plain summary of what was done: the researcher "
-    "approves every change, and an exit condition not met becomes an open limitation carried "
-    "to the handoff. Going back to an earlier phase needs a reason. No phase changes by itself."
+    f"{phase_plan.GUIDE} A problem of the data "
+    "you find that no finding of the library holds is a finding: add it with `data_add_finding` "
+    "before you tell it. Your answer tells about the record; what is only in your answer is not "
+    "in it."
 )
-
-
-def phase_now(
-    record: WorkspaceRecord, published: bool = False, critique: str | None = None
-) -> dict[str, Any]:
-    """The current phase for the agent's instructions: its ``key`` and a ``text`` with its
-    goal, its exit conditions met and not met, and what the phase before left open."""
-    return copy.deepcopy(
-        record.derived(
-            "phase_now",
-            lambda: record.read(lambda: _phase_now(record, published, critique)),
-            key=(published, critique),
-        )
-    )
-
-
-def _phase_now(record: WorkspaceRecord, published: bool, critique: str | None) -> dict[str, Any]:
-    rows = phases(record, published, critique)
-    (now,) = [p for p in rows if p["current"]]
-    criteria = [f"- {c['state']}: {c['text']} ({c['why']})" for c in now["exit"]]
-    lines = [
-        f"## Current phase: {now['phase'] + 1} of {len(rows)}, {now['name']} ({now['key']})",
-        f"Goal: {now['goal']}",
-        f"Criteria (read by code from the record; decision: {now['decision']}):\n"
-        + "\n".join(criteria),
-    ]
-    left = list(record.items(PhaseSummary))
-    if left and left[-1].open:  # type: ignore[attr-defined]
-        lines.append("Open from earlier phases: " + "; ".join(left[-1].open))  # type: ignore[attr-defined]
-    if any(record.items(DatasetVersion)):
-        # the work the record shows is left in this phase, so the agent reasons, not searches
-        work = worklist.worklist(cleaning(record), now["key"], steps(record))
-        if work:
-            lines.append("Work left in this phase (worked out by code):\n" + worklist.text(work))
-    lines.append(PHASE_GUIDE)
-    return {"key": now["key"], "text": "\n\n".join(lines)}
 
 
 # ---- features, patterns and the multiverse ------------------------------------------------------
@@ -1169,6 +1210,36 @@ def check_pattern(
         },
     )
     return {"run": run.id, "rows": min(len(table), settings.sample), "numbers": judged}
+
+
+def seal_knowing(
+    record: WorkspaceRecord, method: str, fraction: float | None, columns: list[str], why: str
+) -> dict[str, Any]:
+    """The agent's seal: when columns change along the file, a seal that does not keep the order
+    needs ``why``, and leaves the limitation that the rows kept aside mix periods."""
+    drift = drifting(cleaning(record))
+    out_of_order = bool(drift) and method in ("random", "by_group")
+    if out_of_order and not why.strip():
+        raise CleaningError(
+            f"{len(drift)} columns change along the file ({', '.join(drift[:6])}): its rows may "
+            "follow time. Read the documents for the order of the rows; then seal by "
+            "tail_by_order (no column: the file's order) or by_time, or give why this seal is "
+            "right. A seal is decided once"
+        )
+    done = seal(record, method, fraction, columns)
+    if out_of_order:
+        cleaning(record).add_limitation(
+            SEAL_MIXES_PERIODS,
+            f"a {method} seal over rows that change along the file: the rows kept aside mix the "
+            f"periods, so they do not confirm what holds later in time ({why.strip()})",
+        )
+    return done
+
+
+def settle_metric(
+    record: WorkspaceRecord, metric: str, baseline: str, reason: str, by: str
+) -> dict[str, Any]:
+    return dump(decide_metric(cleaning(record), metric, baseline, reason, by))  # type: ignore[return-value]
 
 
 def keep_as_is(record: WorkspaceRecord, finding_id: str, reason: str, by: str) -> dict[str, Any]:

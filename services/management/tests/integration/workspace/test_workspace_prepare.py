@@ -12,7 +12,7 @@ from logos_data.objects import Run
 
 from management.workspace.data import service
 from management.workspace.data.jobs import jobs_of
-from management.workspace.data.store import Actor
+from management.workspace.record import Actor
 from tests.helpers.datasets import upload_dataset
 from tests.helpers.harness import Harness
 from tests.integration.workspace.helpers import (
@@ -20,6 +20,7 @@ from tests.integration.workspace.helpers import (
     add_step,
     agent_session,
     approve_step,
+    at_phase,
     intake_of,
     open_data,
     records,
@@ -32,7 +33,7 @@ from tests.integration.workspace.test_workspace_data import _job, table
 MODES = ["guided", "together", "auto"]
 
 
-async def _prepared(harness, client, *, sealed=True, critic=False):
+async def _prepared(harness, client, *, sealed=True, critic=False, content=None):
     s = await study(harness, client)
     harness.app.state.workspace_toolkits = None  # the platform's own tools
     if not critic:
@@ -40,7 +41,7 @@ async def _prepared(harness, client, *, sealed=True, critic=False):
     ws = await workspace(client, s)
     base = f"{s.base}/{ws['id']}/data"
     uploaded = await upload_dataset(
-        client, s.session, s.project["id"], content=table(), filename="bank.csv"
+        client, s.session, s.project["id"], content=content or table(), filename="bank.csv"
     )
     version_id = await intake_of(client, s, uploaded.json()["data"])
     await open_data(client, s, ws, version_id, outcome="y")
@@ -109,6 +110,7 @@ async def test_features_and_patterns_show_their_runs_and_looks_as_the_study_reco
     bodies: list[str] = []
     async with harness.client() as client:
         s, ws, base = await _prepared(harness, client)
+        await at_phase(harness, ws["id"], "treat")
         run = await jobs_of(harness.app.state).run(
             harness.app.state,
             UUID(ws["id"]),
@@ -137,6 +139,15 @@ async def test_features_and_patterns_show_their_runs_and_looks_as_the_study_reco
                  "reason": "thu nhập theo tuổi"},
                 call_id="f1",
             ),
+        )  # fmt: skip
+        # the feature is the treatment's work, the patterns the exploration's
+        await at_phase(harness, ws["id"], "explore")
+        await _say(
+            harness,
+            client,
+            s,
+            ws,
+            sess,
             function_call(
                 "data_add_pattern",
                 {"description": "ba thành phố có cỡ khác nhau", "run_id": run.id,
@@ -161,13 +172,13 @@ async def test_features_and_patterns_show_their_runs_and_looks_as_the_study_reco
     runs, looks = _count(rows, "data.run"), _count(rows, "data.look")
     assert runs == 1 and looks > 0
     (feature,) = features.json()["data"]
-    assert feature["label"] == "cục bộ" and feature["formula"] == "income / age"
-    assert feature["claim_label"] == "khám phá, chưa hiệu chỉnh" and feature["after_outcome"]
+    assert feature["label"] == "row by row" and feature["formula"] == "income / age"
+    assert feature["claim_label"] == "exploratory, not corrected" and feature["after_outcome"]
     assert feature["attempts"] == {"runs": runs, "looks": looks}
     (pattern,) = patterns.json()["data"]
     assert pattern["run"] == run.id and pattern["attempts"] == {"runs": runs, "looks": looks}
     assert pattern["question"] == "Thành phố có liên quan gì?"
-    assert pattern["question_label"] == "sinh ra sau khi nhìn"
+    assert pattern["question_label"] == "raised after looking"
     kinds = {(r.object_kind, r.status) for r in rows if r.object_kind}
     assert {("data.feature", "proposed"), ("data.pattern", "committed")} <= kinds
     assert all(RAW_VALUE not in body for body in bodies)
@@ -180,6 +191,7 @@ async def test_a_label_encoding_waits_for_the_seal_then_looks_once_and_always_as
 ):
     async with harness.client() as client:
         s, ws, base = await _prepared(harness, client, sealed=False)
+        await at_phase(harness, ws["id"], "treat")
         sess = await agent_session(client, s, ws["id"], mode=mode)
         early = function_call(
             "data_propose_outcome_feature",
@@ -188,9 +200,10 @@ async def test_a_label_encoding_waits_for_the_seal_then_looks_once_and_always_as
         )
         await _say(harness, client, s, ws, sess, early)
         before_seal = await records(harness, ws["id"])
+        # a feature learnt from the outcome is built on the exploration rows: it needs the seal,
+        # and the refusal says what to do next (a mere look at the outcome would have run)
         assert _finished(before_seal)["e1"]["status"] == "refused"
-        assert any(r.kind == "rule.seal_blocked" for r in before_seal)
-        assert "seal" in _received(s, "e1")
+        assert "data_seal" in _received(s, "e1") and "data_load_outcome" in _received(s, "e1")
         assert not any(r.object_kind == "data.feature" for r in before_seal)
 
         await _job(
@@ -212,7 +225,8 @@ async def test_a_label_encoding_waits_for_the_seal_then_looks_once_and_always_as
         assert _finished(rows)["l1"]["status"] == "ran"
         assert _count(rows, "data.look") == looks + 1
         (feature,) = (await client.get(f"{base}/features")).json()["data"]
-        assert feature["label"] == "học từ outcome" and feature["learned_from"] == "exploration"
+        assert feature["label"] == "learns from the outcome"
+        assert feature["learned_from"] == "exploration"
         sealed = next(r for r in rows if r.object_kind == "data.seal").payload["data"]
         assert feature["rows_digest"] == sealed["exploration_digest"]
 
@@ -242,6 +256,7 @@ async def test_changing_a_column_that_exists_from_the_outcome_is_refused_as_a_cl
 ):
     async with harness.client() as client:
         s, ws, _base = await _prepared(harness, client)
+        await at_phase(harness, ws["id"], "treat")
         looks = _count(await records(harness, ws["id"]), "data.look")
         sess = await agent_session(client, s, ws["id"], mode="auto")
         await _say(
@@ -258,7 +273,7 @@ async def test_changing_a_column_that_exists_from_the_outcome_is_refused_as_a_cl
         )
     rows = await records(harness, ws["id"])
     assert _finished(rows)["x1"]["status"] == "refused"
-    assert "đây là bước làm sạch" in _received(s, "x1")
+    assert "that is a cleaning step" in _received(s, "x1")
     assert _count(rows, "data.look") == looks
 
 
@@ -268,6 +283,7 @@ async def test_a_mean_fill_the_agent_proposes_learns_from_the_data_and_always_as
 ):
     async with harness.client() as client:
         s, ws, base = await _prepared(harness, client)
+        await at_phase(harness, ws["id"], "treat")
         found = (await client.get(f"{base}/findings")).json()["data"]
         nines = next(f for f in found if f["kind"] == "end_code" and f["columns"] == ["pdays"])
         first = await add_step(
@@ -296,10 +312,10 @@ async def test_a_mean_fill_the_agent_proposes_learns_from_the_data_and_always_as
         assert _finished(await records(harness, ws["id"]))["s1"]["status"] == "ran"
         steps = (await client.get(f"{base}/steps")).json()["data"]
         fill = next(x for x in steps if x["kind"] == "fill_mean")
-        assert "Phương án khác: giữ ô thiếu và thêm cờ" in fill["reason"]
-        assert "Không chọn vì: mô hình sau cần số" in fill["reason"]
+        assert "Alternative: giữ ô thiếu và thêm cờ" in fill["reason"]
+        assert "Not chosen because: mô hình sau cần số" in fill["reason"]
         # it learns from the data: never in layer 2, handed on to the fold, binding
-        assert fill["state"] == "in_fold" and fill["locality"]["label"] == "học từ dữ liệu"
+        assert fill["state"] == "in_fold" and fill["locality"]["label"] == "learns from the data"
 
     rows = await records(harness, ws["id"])
     folds = [
@@ -313,8 +329,11 @@ async def test_a_mean_fill_the_agent_proposes_learns_from_the_data_and_always_as
 async def test_in_auto_mode_evidence_that_read_the_outcome_is_refused_and_rows_steps_ask(
     harness: Harness,
 ):
+    lines = table().splitlines(keepends=True)
+    doubled = b"".join([*lines, lines[1]])  # one row twice: dropping it changes the table
     async with harness.client() as client:
-        s, ws, base = await _prepared(harness, client)
+        s, ws, base = await _prepared(harness, client, content=doubled)
+        await at_phase(harness, ws["id"], "treat")
         rows = await records(harness, ws["id"])
         look = next(r for r in rows if r.object_kind == "data.look").payload["data"]["id"]
         sess = await agent_session(client, s, ws["id"], mode="auto")

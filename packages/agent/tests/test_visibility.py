@@ -4,6 +4,7 @@ and scripted sandbox."""
 
 from __future__ import annotations
 
+import asyncio
 import json
 
 import pytest
@@ -21,7 +22,6 @@ from logos_agent import (
     CellDisclosure,
     ExecDisclosure,
     MemoryRecord,
-    MemorySeal,
     Result,
     Runtime,
     Sandbox,
@@ -57,7 +57,6 @@ def make(model, tools=(count_rows,), **kw) -> Runtime:
         tools=list(tools),
         instructions="You are a research assistant.",
         record=kw.pop("record", MemoryRecord()),
-        seal=MemorySeal(True),
         disclosure=CellDisclosure(),
         **kw,
     )
@@ -165,7 +164,7 @@ async def test_the_turns_usage_counts_held_back_runs_retries_and_what_the_retrie
     ]
     assert finished[0]["status"] == "withheld"
     (started, _) = of(events, "tool.started")
-    assert (started["why"], started["title"]) == ("Look.", "Chạy code trong sandbox")
+    assert (started["why"], started["title"]) == ("Look.", "Run code in the sandbox")
     (used,) = of(events, "usage")
     retries = used["retries"]
     assert (retries["withheld_runs"], retries["retries"]) == (1, 1)
@@ -280,3 +279,75 @@ def test_the_model_client_tries_a_network_error_again_without_a_turn():
 
     model = build_model(AgentConfig(base_url="http://x.test/v1", model="m", api_key="k"))
     assert MODEL_RETRIES >= 3 and model._client.max_retries == MODEL_RETRIES
+
+
+def test_the_model_client_waits_out_an_outage_of_the_provider():
+    """The SDK's own waits (at most 8 s) ended the turn on a minute's outage: the client waits
+    ``RETRY_WAITS``, or longer when the provider asks for it."""
+    import httpx
+    from openai._models import FinalRequestOptions
+
+    from logos_agent import AgentConfig, build_model
+    from logos_agent.config import RETRY_WAITS
+
+    client = build_model(AgentConfig(base_url="http://x.test/v1", model="m", api_key="k"))._client
+    options = FinalRequestOptions(method="post", url="/chat/completions")
+    waits = [
+        client._calculate_retry_timeout(left, options, None)
+        for left in range(client.max_retries, 0, -1)
+    ]
+    assert waits == list(RETRY_WAITS) and sum(waits) >= 120
+    asked = httpx.Headers({"retry-after": "100"})
+    assert client._calculate_retry_timeout(client.max_retries, options, asked) == 100
+    assert client.with_options(max_retries=0).__class__ is client.__class__
+
+
+slow_runs: list[str] = []
+
+
+@tool(reads_outcome=False, changes_data=False, decision=False, title="Đếm chậm {group}")
+async def count_slowly(group: str) -> Result:
+    """Count the rows of a group, slowly."""
+    slow_runs.append(group)
+    await asyncio.sleep(0.3)
+    return Result({"count": {"n": 50}})
+
+
+def _slow(group: str, call_id: str) -> dict:
+    call = function_call("count_slowly", {"group": group, "why": "Count."}, call_id=call_id)
+    return {"output": [call]}
+
+
+async def test_a_turn_is_measured_by_its_work_and_never_cut_or_told_of_time():
+    slow_runs.clear()
+    model = ScriptedModel(
+        [_slow("a", "c1"), _slow("b", "c2"), {"output": [assistant_message("both counted")]}]
+    )
+    rt = make(model, tools=(count_slowly,))
+    events = await collect(rt.stream("count a and b"))
+    assert slow_runs == ["a", "b"] and rt.outcome.output == "both counted"
+    first, *later = model.calls
+    assert all(c.system_instructions == first.system_instructions for c in later)
+    (used,) = of(events, "usage")
+    assert used["timing"]["worked_ms"] >= 600
+
+
+@tool(reads_outcome=False, changes_data=False, decision=True, title="Chọn nhóm {group}")
+def choose_group(group: str) -> Result:
+    """Choose the group the study is about."""
+    return Result({"chosen": {"group": group}})
+
+
+async def test_a_wait_for_the_researcher_does_not_count_as_the_turns_work():
+    slow_runs.clear()
+    choose = function_call("choose_group", {"group": "a", "why": "Choose."}, call_id="d1")
+    steps = [_slow("a", "c1"), {"output": [choose]}, {"output": [assistant_message("chosen")]}]
+    waiting = await make(ScriptedModel(steps), tools=(count_slowly, choose_group)).run("go")
+    assert waiting.status == "waiting_approval"
+    await asyncio.sleep(0.5)  # the researcher takes a while
+    later = make(ScriptedModel(steps[2:]), tools=(count_slowly, choose_group))
+    events = await collect(later.resume_stream(waiting.state, approve=["d1"]))
+    assert later.outcome.status == "done"
+    (used,) = of(events, "usage")
+    # the slow count before the card is the turn's work; the wait for the researcher is not
+    assert 300 <= used["timing"]["worked_ms"] < 500

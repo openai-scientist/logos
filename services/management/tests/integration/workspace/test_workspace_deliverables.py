@@ -68,7 +68,7 @@ async def test_the_deliverables_of_a_published_revision(harness: Harness, tmp_pa
             params={"values": ["hue"], "reason": "unknown"},
         )  # fmt: skip
         three = await _approve(client, s, ws, two)
-        published = await _published(client, s, ws, three["number"])
+        published = await _published(harness, client, s, ws, three["number"])
         proposed = await client.post(
             f"{s.base}/{ws['id']}/data/revisions/{three['number']}/steps",
             json={"kind": "clip", "columns": ["age"], "params": {"upper": 70}, "reason": "why"},

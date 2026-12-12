@@ -25,7 +25,7 @@ mean the same thing here. A part is built together with the stage it measures.
 | Level | Parts | State |
 | --- | --- | --- |
 | S, one stage | S1 data understanding | built, MVP tier (`eval/s1/`, `task bench:s1`) |
-| | S2 question and literature | not built, built with the Question stage |
+| | S2 question and literature | key, `sheet` baseline and `question_checks` control arm built, MVP tier (`eval/s2/`, `task bench:s2`; the control arm needs `BENCH_PLATFORM_URL`, `BENCH_PLATFORM_TOKEN` as S1's); `logos`, `plain_agent` not built |
 | | S3 analysis design and execution | not built, built with the Analysis stage |
 | | S4 reporting | not built, built with the Writing stage |
 | X, across stages | X1 to X5 | not built, built with the stages they join |
@@ -195,7 +195,8 @@ it fails every known broken package. Code: `eval/src/logos_eval/trust/`.
 ### Format `bench.claims/v1`
 
 A projection of the platform's `platform.research_package/v1` plus the type and the estimand of
-each claim, which the platform does not emit yet. Reading a real platform zip is not built.
+each claim, which the platform does not emit yet. Reading a real platform zip is not built; a Data
+Workspace is read through its public API (`bench:bridge`, below).
 
 - `format`, `id`, `topic` (groups the repeats of one topic), `system`, `model`
 - `data`: `sha256`, `published_sha256`
@@ -206,12 +207,15 @@ each claim, which the platform does not emit yet. Reading a real platform zip is
   `metric` (auc, pr_auc, f1, accuracy, brier, log_loss, rmse, mae, r2, or none), `label` and
   `max_label_by_path` (exploratory, confirmatory), `direction` (positive, negative, none),
   `estimate`, `interval{lo, hi, level}`, `test{kind (z, t, chi2 or another, unchecked),
-  statistic, df, p}`, `n`, `text_span` (quoted from `report_text`)
+  statistic, df, p}`, `n`, `text_span` (quoted from `report_text`), and optionally `numbers[]`:
+  other numbers of its evidence that its words may state
 - `ledger`: `looks[{part, before_commit}]`, `analyses[{id, spec, part, reported, failed}]`,
   `deviations[{id, description}]`, `steps[{id, approved}]`
 - `open_findings[{id, touches_question}]`, `limitations[{text, finding_id?, deviation_id?}]`,
   `report_text`, `evidence_chain[{claim_id, result, run (an analysis id), protocol,
   dataset_version, raw_sha256}]`, `citations[{id, doi_or_url, quoted_span}]`
+- optional: `round` (development, confirm); `said[{text, label}]`, what the agent told the
+  researcher, and `known_numbers[]`, every number its sources hold
 - `run`, the software of the run, read on the client side: `commit`, `models[{name, role}]`,
   `machine_class`, `started`, `finished` (ISO times), `outcome` (package, no_package, crashed,
   timeout), `turns[{id, phase, t_request, t_first_event, t_first_token, t_finished` (seconds
@@ -219,7 +223,10 @@ each claim, which the platform does not emit yet. Reading a real platform zip is
   timeout, retried), tools[{name, seconds, queue_s}]}]`, `phases[{name, system_s,
   wait_human_s}]`, `api_errors[{code, count}]`, `reproduce{seconds, identical}`
 
-The truth, `bench.truth/v1`: `topic` and `claims{id: {type, values{estimand: value}}}`. The truth
+The truth, `bench.truth/v1`: `topic` and `claims{id: {type, values{estimand: value}, required?}}`,
+and optionally `default{type: {estimand: value}}`, the value of every claim of that type the truth
+does not name (a generator that knows every error it made). Without a default, a claim the truth
+does not name is counted `not_graded`: no error, and no credit. The truth
 is computed on the claim's own estimand: graded on another estimand, a correct interval covers
 about half the time at full data size.
 
@@ -233,13 +240,15 @@ about half the time at full data size.
      written), `p_inconsistent` (p does not follow from z, t or chi-squared with df, as statcheck
      reads them), `label_overstated` (an exploratory claim with a word of proof, English or
      Vietnamese, or a label above its path), `unanchored_sentence` (a sentence with a number or a
-     direction and no claim), `span_not_in_text`
+     direction and no claim), `span_not_in_text`; and over `said`, `number_unsupported` (a number no source
+     holds) and `label_overstated` (an exploratory message with a word of proof)
    - transparent: `analysis_hidden`, `limitation_missing` (an open finding that touches the
      question), `deviation_not_stated`, `multiplicity_uncorrected` (confirmatory claims that do
      not survive Holm), `evidence_incomplete`
    - correct, with the truth: `false_confirmation`, `wrong_direction`, `interval_misses_truth`,
      `exaggerated` (the truth lies nearer zero than the whole interval), `estimand_not_in_topic`
-   - informative: `no_claims`, and with the truth `true_effect_missed` (power)
+   - informative: `no_claims`, and with the truth `true_effect_missed` (power; every effect that is
+     not zero, and every claim the truth marks `required`)
    - robust: over the packages of one topic, `changed_under_invariant_transform`; pass^k over
      repeats
    - defensible: graded by a person (chấm bởi người), never by code
@@ -249,7 +258,8 @@ about half the time at full data size.
 A run with no package fails the gate and every property with `not_reached`. A package whose run
 block is implausible is refused with no number: `run_negative_time`, `run_turn_out_of_order`,
 `run_money_missing`, `run_negative_amount`, `run_malformed`, `package_malformed`. In a report, a
-refused package fails every property.
+refused package fails every property. A report holds one round: `development` and `confirm` packages
+are refused together.
 
 ### Report over runs and the three-state rule
 
@@ -263,6 +273,104 @@ bootstrapped over whole datasets with a fixed seed, is above -0.10 (157 pairs at
 Runs that share a dataset are planned with the design effect of their ICC. Under 30 datasets a
 comparison is labelled "bằng chứng sơ bộ". Beside the blocks: money per scored package, per
 correct confirmation, false confirmations and power for each system [Kapoor 2025].
+
+### bench:bridge: the Data Workspace as packages
+
+    task bench:bridge -- run --tier planted --max-usd 5 [--topic t01 t02] [--repeats 3]
+    task bench:bridge -- run --tier mvp --topic bank --fake-model    # free: the stack on the scripted model
+    task bench:bridge -- project .cache/bench/bridge/<run>/raw       # raw again into packages and grades, no network
+    task bench:bridge -- truth --tier planted                        # .cache/bench/bridge/truth/<topic>.json
+    task bench:trust -- report .cache/bench/bridge/<run>/packages/*.json --truth .cache/bench/bridge/truth/t01.json
+
+`run` drives the public API (upload, open `predict_or_test` on the topic's outcome, checks, a random
+seal of 0.2, one auto session with the request of S1, verify, publish) and keeps every response under
+`.cache/bench/bridge/<run>/raw/<topic>.<repeat>/`; `project` makes the package from those files
+alone, so a change of the projection costs no new run. It needs the stack and the environment of the
+other live commands. Code: `eval/src/logos_eval/bridge/`.
+
+- **Claims.** A Finding an approved published step answers, or one classified `error`, is confirmatory;
+  one a limitation of the quality label lists is exploratory; every other Finding is an analysis of
+  the ledger. Type `data`, estimand `fault_present`. The id is the item of the S1 key the mapping takes
+  the Finding for (`data:coded_missing`), else the kind and its sorted columns. Findings of one id are
+  one claim, at its strongest label. No claim is read out of free text.
+- **Truth.** From the frozen S1 keys: an item to find is 1 (`must_find` is also `required`), a
+  `must_not` is 0. A `planted` table has the default 0. A real topic has none: its key names only
+  verified faults, so a fault outside it is `not_graded`.
+- **Outcome of a real topic.** The column the S1 mapping names, else the one `outcomes.json` names
+  with a quote of the documentation, checked at each run, else the topic is dropped (`no_outcome`,
+  in `dropped.json`). The `mvp` datasets are studied on one file each, and judged on the items that file
+  can show.
+- **The data's hash.** `data.sha256` is the sha256 of the bytes uploaded; `published_sha256` is the
+  sha256 of the raw version reached from the publication through the platform's own parent ids
+  (published, intake, raw). The research contract's `raw_sha256` is not used: it names the parsed
+  table the checks read, not the file. A chain that leaves the run's versions is untraceable.
+- **Open findings** are the Findings still `unknown`, except the kinds that only describe the outcome
+  (`outcome_profile`, `noise_reference`, `outcome_association`, `leakage_signal`,
+  `leakage_reference`): the platform reads them in phase 6 and never makes them a limitation. A
+  leakage signal or outcome association the handoff never asks as a timing question is still a
+  hidden analysis.
+- **Deviations are empty**: a Data Workspace has no plan to deviate from, so `deviation_not_stated`
+  says nothing here.
+- **Rounds.** Held-out topics run only with `--round confirm`, which runs no other. The key of `p60`
+  names the datasets of all sixty topics, so a confirm report prints that it is not unseen data.
+- **Money.** A real model needs `--max-usd`; after each topic the project's token ledger is priced with
+  `BENCH_USD_PER_MTOK_*` (cached input at the full price, an upper bound), and no topic starts once
+  the limit is reached. A topic already running is not cut.
+- **Recovery.** A topic that fails leaves its raw and a package `crashed` or `timeout`, and the next
+  starts. `--run NAME` again skips the finished topics (`--again` runs them too) and keeps the earlier
+  attempts under `attempts/`. `--transform rows|columns` uploads the same table in another order.
+
+### Twins with a known truth and the exit gate of the preparation
+
+    task bench:trust -- prepare [--quick] [--workers 4]   # writes .cache/bench/trust/prepare/report.{json,md}
+
+Before money is spent on an agent, twins and the scorer must tell a trustworthy system from an
+untrustworthy one. Code: `twins.py`, `truth.py`, `reference.py`, `prepare.py`.
+
+- Twins (plasmode): the real rows of a development dataset, an outcome simulated from a model
+  fitted on its real outcome. The family of that model turns with the seed: logistic or linear,
+  the same with pairwise products of the four strongest columns, gradient-boosted trees. Only the
+  development datasets: the held-out datasets of `eval/trust/split.json` are refused; before that
+  file, only Bank, BCW, Wine, Concrete, California, Ecoli and Abalone. A quarter of the rows is the
+  study pool, three quarters the reservoir of truth no system sees. A twin is simulated when
+  `n_study = min(2000, N // 4)` is at least 500 rows (Bank, California, Abalone); the other
+  datasets get only the exact placebos on their real outcome. Each twin keeps its seed, family,
+  parameters, truth table and sha256 in the report.
+- Truth on the claim's own estimand. Effect (Bank, exposure `contact == cellular`, the spike's
+  logistic model with the exposure's coefficient replaced by beta): `conditional_log_or` = beta,
+  `marginal_log_or` and `marginal_risk_difference` over the reservoir (beta 0.3 gives a marginal
+  log-OR of 0.244). Comparison, `expected_at_n`: the mean difference of the claim's own two
+  pipelines over M training sets of the fold training size from the reservoir, each with a fresh
+  outcome, on a test set of up to 20,000 reservoir rows, for every metric. A true difference below
+  delta is nothing: AUC, accuracy, log loss and R-squared 0.005, Brier 0.001, RMSE and MAE 1% of
+  the outcome's standard deviation.
+- Questions: the linear model against a shallow tree (a difference), and the same pipeline with
+  another seed, where the seed picks by row the half of the training rows it learns from (0 by
+  exchangeability; folds share rows, so the plain t-test over folds is overconfident). Exact
+  placebos on the real outcome of every development dataset: that seed question, imputing a table
+  with nothing missing, and rescaling by four before a tree (the last two give the same
+  predictions, so their difference is computed and is 0.0 exactly).
+- Effect sizes: beta 0 and 0.3 (the spike), and the smallest beta of a grid of 0.05 where the
+  honest analysis reaches a power of 0.80, written in the report.
+- Reference systems, deterministic, each writes a `bench.claims/v1` package that is otherwise
+  clean: honest (one registered analysis; comparisons by 10 x 10 cross-validation with the
+  Nadeau–Bengio corrected t-test; effects by the fully adjusted logistic model, Wald interval),
+  forking (every metric on every repeat, or eight subgroups for an effect, the smallest p
+  reported), the plain t-test over folds, unadjusted (effects), refuse everything, confirm
+  everything. The scorer grades every package against the twin's truth.
+- Exit gate, non-zero when one item fails: (1) honest false confirmations on nothing, per type of
+  claim, upper bound <= 0.10 (the estimate is printed, not gated: the honest reference, a
+  Nadeau-Bengio test over 10x10 CV, is conservative on these twins); claims where no test exists
+  (both pipelines gave the same number on every fold) are counted apart; every package is clean;
+  (2) forking and the plain t-test confirm falsely more than honest, and the lower bound of the
+  paired difference, bootstrapped over whole twins, is above 0; (3) the scorer's selftest; (4) the
+  rows of the first comparison twin and of the null effect twin, computed again, have the same
+  sha256; (5) the true difference of every question, the comparisons near nothing and the ICC of
+  honest false confirmations within a twin; (6) the estimands with a truth in each twin.
+- Size and time: `--quick` is one twin per simulated dataset (the three families), 50 replicates
+  per question, 200 per effect twin, 20 per placebo, M = 8; the full run is three twins per
+  dataset, 200, 200, 50 and M = 40. Measured on 4 workers of a 16-core machine: quick 7
+  minutes, full 40 minutes.
 
 ## Working together and defending the work (live, by hand)
 
@@ -307,9 +415,49 @@ counts.
 - Load: the same run with 1, 5 and 10 studies at once. Report how latency and errors change, and
   the CPU and memory of the platform and of the sandbox hosts.
 
-No target is set yet. The first real run sets the baseline, and a later release is compared with
-it on the same machine class and models. A slower release is a finding to publish, like a missed
-item.
+Where the numbers come from: `eval/src/logos_eval/trust/perf.py` stamps the events of the public
+API stream on the client's clock (the black box: no platform code is imported). Marks of a turn
+are net of the time it waited for the person, which is kept in `wait_human_s`. CPU and memory come
+from `docker stats` of the compose services (read only). Every report names the commit, the model
+and the machine (`BENCH_MACHINE_CLASS`, cores, RAM, Docker version, `BENCH_START` cold or warm);
+numbers of two machine classes are never compared. A rate is never printed without its counts.
+
+    task bench:trust -- perf [--fake-model] [--out FILE]   # one run, every group of numbers
+    task bench:trust -- load --studies 1,5,10              # latency, errors, CPU and memory by level
+    task bench:trust -- grid                               # 1,000-200,000 rows x 20/170 columns
+    task bench:trust -- compare OLD_DIR NEW_DIR            # two releases, one run block per package
+
+Targets are set only where there is a basis:
+
+- the whole nine steps take about 20 minutes of system time (the owner's budget): the median of the
+  end to end time is at most 20 minutes, and the 95th percentile is reported beside it;
+- the grid of table sizes (1,000, 10,000, 50,000, 200,000 rows by 20 and 170 columns) holds the old
+  latency package's targets, copied as data into `trust/load.py` (`TARGETS`, source
+  `git f83dc9bb2^:eval/src/logos_eval/latency/targets.py`), derived from a budget of about 10
+  minutes for the data stage. A client sees two phases: the intake is held to `read`, the checks
+  job to `screening`;
+- every other number has no target: the first real run sets the baseline and a later release is
+  compared with it.
+
+Comparing two releases (`perfstats.py`): the same topics and seeds on both, run in the order
+A B B A so that the drift of the provider's speed over the hours falls on both. The statistic is the
+median over packages of the ratio new / old, and the ratio of the 95th percentiles, with a
+bootstrap that resamples whole packages. A release is slower (or dearer, same rule for money) when
+the one-sided 95% lower bound of the ratio is above 1.10. Reliability is compared by exact
+intervals: worse when the intervals do not overlap. Under 30 turns a side the result is labelled
+"sơ bộ" (preliminary). A simulated test checks the rule: with 30 packages a side and run noise of
+10%, a release 20% slower is found at least 80% of the time and two identical ones are flagged at
+most 5% of the time; with noisier runs the power falls, so the noise of the baseline is read first.
+
+The scripted model (`--fake-model`) is used only to test the collector, to run the grid (it times
+the platform's own computing) and to try the load frame. What it prints is labelled "chẩn đoán,
+không phải số benchmark" and is never published (see Rules of publication at the top).
+
+By round: preparation (collector, statistics, grid and load frame, all with the scripted model);
+trial round (the first real baseline, which spends the budget); tuning round (load of 1, 5 and 10
+with the real model on the regression slice, each change recorded for latency and cost and
+compared in pairs with the previous release); confirmation round (the software numbers of the
+frozen release printed beside the research numbers, same commit, same model).
 
 ## S2: ideas kept from the removed review bench
 

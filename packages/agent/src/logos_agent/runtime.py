@@ -4,8 +4,10 @@ The rules live here, in code around each tool, not in a prompt or a Skill:
 
 1. Each tool declares its labels: ``reads_outcome``, ``changes_data`` (with its tier: format,
    value, rows, outcome) and ``decision``.
-2. A ``reads_outcome`` tool is refused while the seal is undecided (``rule.seal_blocked``); when
-   it runs, the look is recorded (``rule.look_recorded``). This holds in every mode.
+2. A ``reads_outcome`` tool runs before the seal as after it: the seal protects the confirmation
+   rows and lowers the claim, it does not forbid a look. Each run is recorded as a look
+   (``rule.look_recorded``); a look before the seal makes a later seal late, so what rests on it
+   is exploratory. This holds in every mode.
 3. A data change or a decision waits for the researcher by its tier and the mode:
    guided asks every tier (and asks for a prediction first), together runs ``format`` alone,
    auto also runs ``value`` when the call carries evidence the Study Record confirms;
@@ -25,8 +27,9 @@ process by ``tracing.local_tracing``: both go into the turn's ``usage`` event, w
 reasoning effort the model settings sent.
 
 The phase of the method the study is in (``phase``, read before each model call) heads the
-instructions and the Skills of that phase head the index. It guides and never blocks: a tool of
-another phase still runs, and its call records the phase it was made in.
+instructions and the Skills of that phase head the index. The phases are done in order: a tool
+that does the work of another phase (``PhaseNow.refused``) is refused while the study is not in
+it, and every call records the phase it was made in.
 
 ``stream`` and ``resume_stream`` yield the events; ``run`` and ``resume`` read the stream to its
 end. The state of a turn that waits (``Outcome.state``) holds the pending approvals: keep it on
@@ -46,6 +49,7 @@ import logging
 import os
 import re
 import time
+import traceback
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -83,17 +87,13 @@ from pydantic import BaseModel
 from . import events as ev
 from .disclosure import is_cell
 from .events import AgentEvent, Change, Role
-from .ports import Disclosure, Record, Refused, SealState, Withheld
+from .ports import Disclosure, Record, Refused, Withheld
 from .sandbox import SUCCEEDED, Sandbox
-from .skills import SkillSource, index_text, skill_tools
+from .skills import PLATFORM, SkillSource, index_text, skill_tools
 from .tracing import local_tracing
 
 logger = logging.getLogger("logos_agent.runtime")
 
-REFUSED_UNSEALED = (
-    "refused: this tool reads the outcome and the seal is not decided yet; "
-    "the seal must be decided before any look at the outcome"
-)
 BUDGET_SPENT = "refused: the budget of this turn is spent; stop and report what you have"
 REJECTED = "rejected: the researcher declined this call; it did not run"
 CANCELLED = "cancelled: the researcher cancelled this turn; the call did not run"
@@ -102,10 +102,10 @@ BLIND_REFUSED = (
     "refused: the blind analysis may not see the assistant's work (a result with source agent "
     "or role assistant); analyse the data yourself"
 )
-#: The five kinds of response to a question: one of its options, free words, a question back
-#: (the agent answers it, then asks again), "the system decides" (the safe default applies), or
-#: "later" (the question stays open and the work that depends on it waits).
-RESPONSES = ("choose", "answer", "clarify", "delegate", "defer")
+#: The four kinds of response to a question: one of its options, free words (Other), a question
+#: back (the agent answers it, then asks again), or "later" (the question stays open and the work
+#: that depends on it waits).
+RESPONSES = ("choose", "answer", "clarify", "defer")
 PLAN = "set_plan"
 PLAN_DESCRIPTION = (
     "Show the researcher your plan before you work: each step is the task, why, whether the "
@@ -115,7 +115,7 @@ GUIDED_PLAN = (
     "The researcher works in guided mode: call set_plan before any other tool, and keep the plan "
     "current."
 )
-SHELL_TITLE = "Chạy code trong sandbox"
+SHELL_TITLE = "Run code in the sandbox"
 #: The SDK's ``max_turns``, set in this one place. It is no limit of the product (how much a turn
 #: may spend is a measured budget, not a count of model calls): only a safety net against a loop
 #: that never ends, so it is far above any turn of real work. Reached, the turn ends
@@ -162,7 +162,7 @@ def option_labels(arguments: Any) -> list[str]:
 def response_of(arguments: Any, given: Any) -> dict[str, Any] | None:
     """The researcher's response to a question as ``{"response", "text"}``, or None when it is
     not one the question takes: ``choose`` names one of its options, ``answer`` and ``clarify``
-    carry words, ``delegate`` and ``defer`` need none. A bare string is an option's label when it
+    carry words, ``defer`` needs none. A bare string is an option's label when it
     is one, else free words."""
     if isinstance(given, str):
         kind = "choose" if given in option_labels(arguments) else "answer"
@@ -212,26 +212,33 @@ class ToolSpec:
     # answer, unless ``waits`` says this one does not (it runs at once and informs)
     asks: Callable[[Mapping[str, Any]], Any] | None = None  # str | None, or awaitable of one
     waits: Callable[[Mapping[str, Any]], bool] | None = None
+    # a reason the call would be refused (None when it would not): such a call changes nothing,
+    # so it runs at once and the tool refuses it, with no approval asked of the researcher
+    refuses: Callable[[Mapping[str, Any]], Any] | None = None  # str | None, or awaitable of one
 
 
 @dataclass(frozen=True)
 class PhaseNow:
     """The phase the study is in, as the agent reads it before a model call: its ``key`` (the
-    Skills of that phase head the index) and the ``text`` that heads the instructions."""
+    Skills of that phase head the index), the ``text`` that heads the instructions and the tools
+    of other phases refused in it (``refused``: name -> why)."""
 
     key: str
     text: str
+    refused: Mapping[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
 class Result:
     """A tool result with the objects it touched: ``data`` goes to ``Disclosure``, ``refs``
     (``{kind, id, version}``) go into the events so the frontend can link them. ``words``: strings
-    this result may hold that are no value of a row, such as the names a catalogue gives."""
+    this result may hold that are no value of a row, such as the names a catalogue gives.
+    ``rows``: how many rows of the data it shows, when the tool knows (the exposure ledger)."""
 
     data: Any
     refs: Sequence[Mapping[str, Any]] = ()
     words: Iterable[str] = ()
+    rows: int | None = None
 
 
 def _tier(changes_data: bool | str | Change) -> Change | None:
@@ -254,17 +261,19 @@ def tool(
     preview: Callable[..., Any] | None = None,
     asks: Callable[[Mapping[str, Any]], Any] | None = None,
     waits: Callable[[Mapping[str, Any]], bool] | None = None,
+    refuses: Callable[[Mapping[str, Any]], Any] | None = None,
 ) -> Callable[[Callable[..., Any]], ToolSpec]:
     """Declare a function as an agent tool with its labels; every label must be stated.
 
     ``changes_data`` is False or the tier of the change (``True`` means ``outcome``). ``words``
     are the strings its results may hold besides its call's arguments, such as column names.
-    ``title`` is the sentence shown for a call, with arguments in braces ("Lọc {dataset}").
+    ``title`` is the sentence shown for a call, with arguments in braces ("Filter {dataset}").
     ``target`` names the argument that holds the id of the object a value change changes; the
     call's ``evidence`` must be Findings based on that object's current version. ``preview``
     takes the call's arguments and returns the expected impact, shown with the approval.
     ``asks`` makes it a question to the researcher (see ``ToolSpec.asks``); the tool reads the
-    answer with ``answer_of``."""
+    answer with ``answer_of``. ``refuses`` gives the reason a call would be refused: it then runs
+    at once, refused, without asking for approval (see ``ToolSpec.refuses``)."""
 
     def wrap(fn: Callable[..., Any]) -> ToolSpec:
         labels = Labels(reads_outcome, _tier(changes_data), decision)
@@ -278,6 +287,7 @@ def tool(
             preview=preview,
             asks=asks,
             waits=waits,
+            refuses=refuses,
         )
 
     return wrap
@@ -336,6 +346,35 @@ class Outcome:
 def digest(obj: Any) -> str:
     text = obj if isinstance(obj, str) else json.dumps(obj, sort_keys=True, default=str)
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _counted(usage: Usage | None) -> dict[str, int] | None:
+    """A ``Usage`` as the numbers a saved state keeps, None for none."""
+    if usage is None:
+        return None
+    return {
+        "requests": usage.requests,
+        "input_tokens": usage.input_tokens,
+        "output_tokens": usage.output_tokens,
+        "total_tokens": usage.total_tokens,
+        "cached_tokens": usage.input_tokens_details.cached_tokens or 0,
+        "reasoning_tokens": usage.output_tokens_details.reasoning_tokens or 0,
+    }
+
+
+def _uncounted(numbers: Mapping[str, int] | None) -> Usage | None:
+    """The ``Usage`` a saved state kept (``_counted``), None for none."""
+    if not numbers:
+        return None
+    usage = Usage(
+        requests=numbers["requests"],
+        input_tokens=numbers["input_tokens"],
+        output_tokens=numbers["output_tokens"],
+        total_tokens=numbers["total_tokens"],
+    )
+    usage.input_tokens_details.cached_tokens = numbers["cached_tokens"]
+    usage.output_tokens_details.reasoning_tokens = numbers["reasoning_tokens"]
+    return usage
 
 
 async def _settled(value: Any) -> Any:
@@ -398,6 +437,55 @@ def _refs(refs: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
 
 
 PROVIDER_UNAVAILABLE = "provider_unavailable"
+
+#: How many tool results each model call sees in full: the older ones are sent as one line that
+#: names the tool and says how to read the result again, so a long turn does not send every result
+#: it ever read at each call. The session keeps every result whole; nothing is hidden, only not
+#: repeated. A result shorter than ``TRIM_ABOVE`` characters is always sent as it is.
+#: How many times one turn may be told to go on after it answered (``settle``).
+SETTLE_NUDGES = 4
+KEPT_RESULTS = 12
+TRIM_ABOVE = 600
+#: Older results are shortened ``TRIM_STEP`` at a time, not one more at each call: what the model
+#: was sent stays the same for that many calls, so the provider's cache of it is used again.
+TRIM_STEP = 8
+#: The results never shortened: what the researcher answered, and a move between phases.
+NEVER_TRIMMED = frozenset({"ask_researcher", "propose_phase_change"})
+
+
+def trimmed(items: list[Any]) -> list[Any]:
+    """``items`` with the oldest tool results (longer than ``TRIM_ABOVE``) replaced by a line
+    naming the tool and its arguments: the model calls the tool again if it needs the result. At
+    least the last ``KEPT_RESULTS`` go whole; the older ones are shortened ``TRIM_STEP`` at a time.
+    Messages, calls and the researcher's answers stay as they are."""
+    names = {
+        i.get("call_id"): (i.get("name"), i.get("arguments"))
+        for i in items
+        if isinstance(i, Mapping) and i.get("type") == "function_call"
+    }
+    results = [
+        n for n, i in enumerate(items)
+        if isinstance(i, Mapping) and i.get("type") == "function_call_output"
+    ]  # fmt: skip
+    over = max(0, len(results) - KEPT_RESULTS)
+    old = set(results[: over // TRIM_STEP * TRIM_STEP])
+    out = []
+    for n, item in enumerate(items):
+        output = item.get("output") if n in old else None
+        name, arguments = names.get(item.get("call_id"), (None, None)) if n in old else (None, None)
+        if (
+            n in old
+            and isinstance(output, str)
+            and len(output) > TRIM_ABOVE
+            and name not in NEVER_TRIMMED
+        ):
+            item = {
+                **item,
+                "output": f"[an earlier result of {name}({arguments or ''}), {len(output)} "
+                "characters, not repeated here: call the tool again if you need it]",
+            }
+        out.append(item)
+    return out
 
 
 def _provider_down(exc: BaseException, model: Any, began: float) -> dict[str, Any] | None:
@@ -584,6 +672,7 @@ class _Turn:
     inflight: set[asyncio.Task[Any]] = field(default_factory=set)
     result: RunResultStreaming | None = None
     carried: Usage | None = None  # the usage of the run before the one that settled the turn
+    nudged: int = 0  # the nudges of the turn, its resumed runs included
     cancelled: bool = False
     error: BaseException | None = None
     outcome: Outcome | None = None
@@ -602,6 +691,9 @@ class _Turn:
     retry_calls: set[str] = field(default_factory=set)
     retry_tool_ms: float = 0.0
     incomplete: bool = False
+    # seconds the turn worked in its runs before this one: a wait for the researcher between
+    # them does not count
+    worked: float = 0.0
     provider: dict[str, Any] | None = None  # the provider did not answer: why the turn stopped
     paused: set[str] = field(default_factory=set)  # calls held for the budget, by call id
     titles: list[str] = field(default_factory=list)
@@ -663,6 +755,8 @@ def _timing(turn: _Turn, spans: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
         "first_event_ms": since(turn.first_event),
         "first_token_ms": since(turn.first_token),
         "total_ms": since(time.monotonic()),
+        # the turn's work over all its runs, without the waits for the researcher between them
+        "worked_ms": round((turn.worked + time.monotonic() - turn.began) * 1000, 3),
         "model_ms": model_ms,
         "tool_ms": spent("function"),
         "tokens_per_s": round(output * 1000 / model_ms, 3) if model_ms > 0 else None,
@@ -692,7 +786,7 @@ class _Ledger(RunHooks[Any]):
             {
                 **self.runtime._base(turn, ev.TOOL_STARTED),
                 **call,
-                "summary": f"Bắt đầu: {SHELL_TITLE}.",
+                "summary": f"Started: {SHELL_TITLE}.",
                 "title": SHELL_TITLE,
                 "why": why,
                 "labels": {"reads_outcome": False, "changes_data": None, "decision": False},
@@ -735,6 +829,7 @@ class _Ledger(RunHooks[Any]):
                 "output_status": output,
                 "duration_ms": duration,
                 "sent_sha256": digest(text),
+                "sent_bytes": len(text.encode("utf-8")),
                 "refs": [],
             }
         )
@@ -784,7 +879,6 @@ class Runtime:
         tools: Sequence[ToolSpec],
         instructions: str,
         record: Record,
-        seal: SealState,
         disclosure: Disclosure,
         mode: Mode = Mode.TOGETHER,
         role: Role = Role.ASSISTANT,
@@ -807,7 +901,6 @@ class Runtime:
         sandboxes: LiveSandboxes | None = None,
     ) -> None:
         self.record = record
-        self.seal = seal
         self.disclosure = disclosure
         self.mode = Mode(mode)
         self.role = Role(role)
@@ -836,6 +929,8 @@ class Runtime:
         if skills is not None and self.role == Role.CRITIC:  # independent of what users wrote
             skills = skills.platform_only()
         self._skills = list(skills.index()) if skills is not None else []
+        self._source = skills
+        self._phase_skills: dict[str, str] = {}  # a phase's key -> the whole text of its Skills
         self._own = instructions
         guidance = index_text(self._skills)
         self.instructions = "\n\n".join(p for p in (instructions, guidance) if p)
@@ -861,7 +956,10 @@ class Runtime:
                 self.phase_now = await _settled(self.phase())
             if self.phase_now is not None:
                 guidance = index_text(self._skills, self.phase_now.key)
-                text = "\n\n".join(p for p in (self._own, self.phase_now.text, guidance) if p)
+                whole = await self._skills_of(self.phase_now.key)
+                text = "\n\n".join(
+                    p for p in (self._own, self.phase_now.text, guidance, whole) if p
+                )
             if self.mode == Mode.GUIDED and self.role != Role.CRITIC:
                 return f"{text}\n\n{GUIDED_PLAN}"
             return text
@@ -912,7 +1010,7 @@ class Runtime:
             await turn.channel.emit(
                 {
                     **self._base(turn, ev.TURN_STARTED),
-                    "summary": f"Bắt đầu lượt mới (chế độ {ev.MODE_NAMES[self.mode]}).",
+                    "summary": f"A new turn started ({ev.MODE_NAMES[self.mode]} mode).",
                     "mode": str(self.mode),
                     "text": text,
                     "input_sha256": digest(text),
@@ -972,6 +1070,9 @@ class Runtime:
             if missing:
                 raise PredictionRequired(missing)
         turn = self._begin(saved["turn_id"])
+        turn.carried = _uncounted(saved.get("carried"))
+        turn.nudged = int(saved.get("nudged") or 0)
+        turn.worked = float(saved.get("worked") or 0.0)
         turn.answers = answers
         now = self.clock()
 
@@ -990,8 +1091,10 @@ class Runtime:
         async for event in self._drive(turn, opening, run_state, max_turns):
             yield event
 
-    async def run(self, text: str, *, max_turns: int | None = None) -> Outcome:
-        async for _ in self.stream(text, max_turns=max_turns):
+    async def run(
+        self, text: str, *, max_turns: int | None = None, turn_id: str | None = None
+    ) -> Outcome:
+        async for _ in self.stream(text, max_turns=max_turns, turn_id=turn_id):
             pass
         assert self.outcome is not None
         return self.outcome
@@ -1133,15 +1236,22 @@ class Runtime:
                     sandbox=sandbox,
                     call_model_input_filter=self._deliver,
                 )
-                for again in (False, True):
-                    if again:
-                        # the answer left a decision without its request: the model is told
-                        # once to ask, in this turn and with what it already knows
+                first = True
+                while True:
+                    if not first:
+                        # the answer left a decision without its request, or stopped before the
+                        # handoff in auto mode: the model is told so, in this turn and with what
+                        # it already knows, at most ``SETTLE_NUDGES`` times in the whole turn
+                        if turn.nudged >= SETTLE_NUDGES:
+                            break
                         nudge = await _settled(self.settle()) if self._answered(turn) else None
                         if not nudge:
                             break
-                        turn.carried = turn.result.context_wrapper.usage
+                        turn.nudged += 1
+                        turn.carried = turn.carried or Usage()
+                        turn.carried.add(turn.result.context_wrapper.usage)
                         start = nudge
+                    first = False
                     turn.result = Runner.run_streamed(
                         self.agent,
                         start,
@@ -1181,10 +1291,12 @@ class Runtime:
 
     async def _deliver(self, data: CallModelData[Any]) -> ModelInputData:
         """Before each model call: the researcher's messages sent while the turn ran join the
-        input, each with its ``user.message.delivered`` event."""
+        input, each with its ``user.message.delivered`` event; tool results older than the last
+        ``KEPT_RESULTS`` are sent as a line that says how to read them again (``trimmed``)."""
         turn, waiting = self._turn, list(self._inbox)
         if not waiting or turn is None:
-            return data.model_data
+            model = data.model_data
+            return ModelInputData(input=trimmed(model.input), instructions=model.instructions)
         self._inbox.clear()
         added: list[Any] = []
         for text in waiting:
@@ -1198,7 +1310,9 @@ class Runtime:
                 }
             )
         model = data.model_data
-        return ModelInputData(input=[*model.input, *added], instructions=model.instructions)
+        return ModelInputData(
+            input=trimmed([*model.input, *added]), instructions=model.instructions
+        )
 
     async def _progress(self, turn: _Turn, name: str) -> None:
         """A tool ran: the first step of the plan still to do that names it is done."""
@@ -1220,6 +1334,23 @@ class Runtime:
         """Whether a tool the hooks see is the sandbox's shell: not a tool of the toolkit and not
         the runtime's own ``set_plan``, which emits its own event and is no run of code."""
         return bool(name) and name not in self.specs and name != PLAN
+
+    async def _skills_of(self, phase: str) -> str:
+        """The whole text of the platform's Skills marked for ``phase``, read once per phase
+        through the source (which records the read): the model needs no call to read them. A
+        project's Skills stay in the index, read on demand."""
+        if self._source is None:
+            return ""
+        if phase not in self._phase_skills:
+            names = [s.name for s in self._skills if s.scope == PLATFORM and phase in s.phases]
+            read = [await self._source.read(n, turn_id=self._turn_id()) for n in names]
+            texts = [f"### {s.name}\n\n{s.text.strip()}" for s in read if s is not None and s.text]
+            self._phase_skills[phase] = (
+                f"## Skills of the current phase ({phase}), already read\n\n" + "\n\n".join(texts)
+                if texts
+                else ""
+            )
+        return self._phase_skills[phase]
 
     def _plan_tool(self) -> FunctionTool:
         step = {
@@ -1288,7 +1419,7 @@ class Runtime:
             await turn.channel.emit(
                 {
                     **self._base(turn, ev.MESSAGE_DONE),
-                    "summary": f"Agent đã trả lời (mức khẳng định: {level}).",
+                    "summary": f"The agent answered (claim: {level}).",
                     "text": ItemHelpers.text_message_output(item.item),
                     "claim": claim,
                 }
@@ -1399,6 +1530,10 @@ class Runtime:
                     "turn_id": turn.id,
                     "asked": turn.asked,
                     "paused": sorted(turn.paused),
+                    # the runs a nudge started before this one: the SDK's state holds only its own
+                    "carried": _counted(turn.carried),
+                    "nudged": turn.nudged,
+                    "worked": turn.worked + time.monotonic() - turn.began,
                 }
             )
         output = result.final_output if status in ("done", "incomplete") else None
@@ -1454,7 +1589,7 @@ class Runtime:
         title = ev.title_of(spec.title if spec else None, pending.tool, pending.arguments)
         event = {
             **self._base(turn, ev.APPROVAL_REQUESTED),
-            "summary": f"Cần bạn duyệt: {title}.",
+            "summary": f"Needs your approval: {title}.",
             "call_id": pending.call_id,
             "tool": pending.tool,
             "title": title,
@@ -1466,7 +1601,7 @@ class Runtime:
         if spec is not None and spec.asks is not None:
             arguments = pending.arguments if isinstance(pending.arguments, dict) else {}
             question = str(arguments.get("question") or "")
-            event["summary"] = f"Agent hỏi bạn: {question}"
+            event["summary"] = f"The agent asks you: {question}"
             event["question"] = question
             event["kind"] = arguments.get("kind")
             event["context"] = arguments.get("context")
@@ -1516,10 +1651,10 @@ class Runtime:
         title = ev.title_of(spec.title if spec else None, item.name or "", _parsed(item.arguments))
         elapsed = None if item.call_id not in asked else max(0.0, now - asked[item.call_id])
         turn.approval_wait_ms += 0 if elapsed is None else round(elapsed * 1000)
-        verb = "duyệt" if decision == "approved" else "từ chối"
+        verb = "approved" if decision == "approved" else "rejected"
         event = {
             **self._base(turn, ev.APPROVAL_DECIDED),
-            "summary": f"Bạn đã {verb}: {title}.",
+            "summary": f"You {verb}: {title}.",
             "call_id": item.call_id,
             "tool": item.name,
             "decision": decision,
@@ -1611,6 +1746,8 @@ class Runtime:
         async def ask_researcher(
             _ctx: RunContextWrapper[Any], params: dict[str, Any], call_id: str
         ) -> bool:
+            if spec.refuses is not None and await _settled(spec.refuses(params or {})) is not None:
+                return False  # it would be refused: it runs at once and changes nothing
             if spec.asks is not None:  # a question fit to ask waits; one that is not runs, refused
                 fit = await _settled(spec.asks(params or {})) is None
                 return fit and (spec.waits is None or spec.waits(params or {}))
@@ -1669,7 +1806,7 @@ class Runtime:
         opening = {
             **base(ev.TOOL_STARTED),
             **call,
-            "summary": f"Bắt đầu: {title}.",
+            "summary": f"Started: {title}.",
             "title": title,
             "why": why,
             "labels": labels.as_dict(),
@@ -1696,11 +1833,15 @@ class Runtime:
                 "status": status,
                 "duration_ms": duration,
                 "sent_sha256": digest(text),
+                "sent_bytes": len(text.encode("utf-8")),
+                "reads_outcome": labels.reads_outcome,
                 "refs": _refs(refs),
                 **(extra or {}),
             }
             if discarded:
                 event["discarded"] = True
+            if status == "refused":  # what the model read, so a refusal is read on the record
+                event["refusal"] = text
             await turn.channel.emit(event)
             return text
 
@@ -1711,11 +1852,10 @@ class Runtime:
         waiting_on = None if self.blocked is None else await _settled(self.blocked(spec.name))
         if waiting_on:
             return await finish("refused", f"refused: {waiting_on}", extra={"reason": "deferred"})
-        if labels.reads_outcome and not await _settled(self.seal.decided()):
-            await turn.channel.emit(
-                {**base(ev.SEAL_BLOCKED), **call, "summary": ev.SEAL_BLOCKED_TEXT}
+        if self.phase_now is not None and spec.name in self.phase_now.refused:
+            return await finish(
+                "refused", self.phase_now.refused[spec.name], extra={"reason": "other_phase"}
             )
-            return await finish("refused", REFUSED_UNSEALED)
         try:
             parsed = schema.params_pydantic_model.model_validate_json(arguments or "{}")
             args, kwargs = schema.to_call_args(parsed)
@@ -1748,15 +1888,22 @@ class Runtime:
         except Refused as refused:
             return await finish("refused", f"refused: {refused.reason}")
         except Exception as exc:
-            # the message of an exception may quote data: only its type reaches the model
-            return await finish("failed", f"the tool failed ({type(exc).__name__})")
+            # the message of an exception may quote data: the model, the record and the log get
+            # its type, the log also where it was raised, so a failing tool can be found
+            error = type(exc).__name__
+            where = traceback.extract_tb(exc.__traceback__)[-1]
+            logger.warning(
+                "tool %s failed: %s at %s:%s", spec.name, error, where.filename, where.lineno
+            )
+            return await finish("failed", f"the tool failed ({error})", extra={"error": error})
         finally:
             _CALLER.reset(caller)
             _ANSWER.reset(token)
         refs: Sequence[Mapping[str, Any]] = ()
         extra: frozenset[str] = frozenset()
+        rows_shown: int | None = None
         if isinstance(raw, Result):
-            raw, refs, extra = raw.data, raw.refs, frozenset(raw.words)
+            raw, refs, extra, rows_shown = raw.data, raw.refs, frozenset(raw.words), raw.rows
         # the model may echo its own validated arguments (a key the tool does not take is
         # dropped by the validation) and the words the tool declares
         allowed = spec.words | extra | _strings(parsed.model_dump(mode="json"))
@@ -1787,5 +1934,9 @@ class Runtime:
             "ran",
             text,
             refs=refs,
-            extra={"result_sha256": result_sha256, "result": {"cells": _cells(shown)}},
+            extra={
+                "result_sha256": result_sha256,
+                "result": {"cells": _cells(shown)},
+                "rows_shown": rows_shown,
+            },
         )

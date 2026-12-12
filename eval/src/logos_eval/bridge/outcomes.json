@@ -1,0 +1,68 @@
+{
+  "bank": {
+    "file": "bank-additional-full.csv",
+    "column": "y",
+    "quote": "y - has the client subscribed a term deposit? (binary: \"yes\",\"no\")"
+  },
+  "bcw": {
+    "file": "breast-cancer-wisconsin.data",
+    "column": "col10",
+    "quote": "11. Class: (2 for benign, 4 for malignant)"
+  },
+  "wine": {
+    "file": "wine.data",
+    "column": "col0",
+    "quote": "NOTE: 1st attribute is class identifier (1-3)"
+  },
+  "concrete": {
+    "file": "Concrete_Data.xls",
+    "column": "Concrete compressive strength(MPa, megapascals)",
+    "quote": "Concrete compressive strength -- quantitative -- MPa -- Output Variable"
+  },
+  "california": {
+    "file": "cal_housing_py3.pkz",
+    "column": "MedHouseVal",
+    "quote": "The target variable is the median house value for California districts"
+  },
+  "imblearn": {
+    "file": "x1data.npz",
+    "column": "target",
+    "quote": "|Ecoli |UCI, target: imU"
+  },
+  "p60_wine_quality": {
+    "column": "quality",
+    "quote": "Output variable (based on sensory data): 12 - quality (score between 0 and 10)"
+  },
+  "p60_mushroom": {
+    "column": "col0",
+    "quote": "7. Attribute Information: (classes: edible=e, poisonous=p) 1. cap-shape:"
+  },
+  "p60_electricity": {
+    "column": "class",
+    "quote": "The class label identifies the change of the price (UP or DOWN) in New South Wales"
+  },
+  "p60_concrete": {
+    "column": "Concrete compressive strength(MPa, megapascals)",
+    "quote": "Concrete compressive strength -- quantitative -- MPa -- Output Variable"
+  },
+  "p60_energy": {
+    "column": "Y1",
+    "quote": "Y1 heating load and Y2 cooling load are the outcomes."
+  },
+  "p60_diabetes": {
+    "column": "target",
+    "quote": ":Target: Column 11 is a quantitative measure of disease progression one year after baseline"
+  },
+  "p60_auto_mpg": {
+    "column": "col0",
+    "quote": "The data concerns city-cycle fuel consumption in miles per gallon, to be predicted in terms of 3 multivalued discrete and 5 continuous attributes."
+  },
+  "p60_yacht": {
+    "column": "col6",
+    "quote": "col6 is the outcome: residuary resistance per unit weight of displacement."
+  },
+  "p60_airfoil": {
+    "column": "col5",
+    "quote": "col5 is the outcome: scaled sound pressure level (dB)."
+  }
+}

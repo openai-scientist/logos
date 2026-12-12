@@ -26,33 +26,31 @@ from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID, uuid4
 
+from logos_question.handoff import HandoffRefused, read_snapshot
+from logos_question.objects import Handed
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.core.errors import APIError
 from management.core.roles import ProjectRole
 from management.notifications.service import notify_project_members
-from management.workspace import objects, runs
+from management.workspace import kinds, objects, products, runs
 from management.workspace.models import StudyRecord, Workspace
 from management.workspace.record import append_record
 
 LINK = runs.LINK
-#: Which kind of Workspace hands on to which, and the kind of object it hands on.
-LINKS = {
-    ("data", "question"): "data.handoff",
-}
 SUBMITTED, CHANGES, APPROVED, REJECTED = "submitted", "changes_requested", "approved", "rejected"
 WITHDRAWN, ACCEPTED, DECLINED = "withdrawn", "accepted", "declined"
 OPEN = (SUBMITTED, CHANGES, APPROVED)
 DECISIONS = {"approve": APPROVED, "request_changes": CHANGES, "reject": REJECTED}
 STATUS_TEXT = {
-    SUBMITTED: "đang chờ duyệt",
-    CHANGES: "được yêu cầu chỉnh sửa",
-    APPROVED: "đã được duyệt",
-    REJECTED: "bị từ chối",
-    WITHDRAWN: "đã rút",
-    ACCEPTED: "đã chấp nhận chạy",
-    DECLINED: "không chạy",
+    SUBMITTED: "waiting for review",
+    CHANGES: "changes requested",
+    APPROVED: "approved",
+    REJECTED: "rejected",
+    WITHDRAWN: "withdrawn",
+    ACCEPTED: "accepted to run",
+    DECLINED: "not run",
 }
 
 
@@ -90,6 +88,47 @@ def item(row: StudyRecord) -> dict[str, Any]:
         "status_text": STATUS_TEXT.get(str(row.status)),
         **(row.payload.get("data") or {}),
     }
+
+
+async def _approved_record(
+    db: AsyncSession,
+    study_id: UUID,
+    data: dict,
+    approved: dict,
+) -> StudyRecord:
+    key = approved["object_id"], approved["version"]
+    row = await objects.creation(db, study_id, *key)
+    if (
+        row is None
+        or row.object_kind != approved["kind"]
+        or str(row.workspace_id) != data["source"]["workspace_id"]
+    ):
+        raise APIError(409, "HANDOFF_UNAVAILABLE", "The approved publication is missing")
+    manifest = products.verified(row)
+    preview = next(i["preview"] for i in data["items"] if (i["object_id"], i["version"]) == key)
+    if (manifest["sha256"] if manifest else None) != preview.get("product_sha256"):
+        raise APIError(409, "PRODUCT_INTEGRITY", "The approved product hash changed")
+    return row
+
+
+async def question_snapshots(db: AsyncSession, study_id: UUID, link: StudyRecord) -> list[Handed]:
+    data = link.payload["data"]
+    previews = {(i["object_id"], i["version"]): i["preview"] for i in data["items"]}
+    snapshots = []
+    for i in data["decision"]["approved_items"]:
+        key = i["object_id"], i["version"]
+        row = await _approved_record(db, study_id, data, i)
+        if row.object_kind != "question.handed":
+            raise APIError(409, "HANDOFF_UNAVAILABLE", "The approved question handoff is missing")
+        snapshot = Handed.model_validate(row.payload["data"])
+        if snapshot.document_sha256 != previews[key].get("document_sha256"):
+            raise APIError(409, "HANDOFF_UNAVAILABLE", "The approved handoff hash changed")
+        try:
+            read_snapshot(snapshot)
+        except HandoffRefused as error:
+            raise APIError(409, "HANDOFF_UNAVAILABLE", str(error)) from error
+        snapshots.append(snapshot)
+    return snapshots
 
 
 async def _items(
@@ -131,8 +170,39 @@ async def _items(
 def preview(row: StudyRecord) -> dict[str, Any]:
     """What a reviewer reads of a handoff before deciding: the dataset version, its quality
     label, the readiness, the outcome, the constraints and limitations it carries, the candidate
-    questions. Facts of the published version, never a row of data."""
+    questions. Facts of the published version, never a row of data. A nomination of an Explore
+    Workspace: its statement, claim level, looks, the state of the confirmation part and each
+    cell's question, summary and correction. A question handoff: the question chosen, or the stop,
+    and the hash of the document handed on."""
     data = (row.payload or {}).get("data") or {}
+    manifest = products.verified(row)
+    identity = {"product_sha256": manifest["sha256"]} if manifest else {}
+    if row.object_kind == "question.handed":
+        document = data.get("document") or {}
+        return {
+            **identity,
+            "summary": (row.payload or {}).get("summary"),
+            "question": data.get("question"),
+            "document_sha256": data.get("document_sha256"),
+            "outcome": document.get("outcome"),
+            "question_text": (document.get("question") or {}).get("text"),
+            "hypothesis_count": len(document.get("hypotheses", [])),
+        }
+    if row.object_kind == "explore.nomination":
+        return {
+            "statement": data.get("statement"),
+            "claim_level": data.get("claim_level"),
+            "looks": data.get("looks"),
+            "confirmation": data.get("confirmation"),
+            "cells": [
+                {
+                    "question": c.get("question"),
+                    "summary": c.get("summary"),
+                    "correction": (c.get("correction") or {}).get("label"),
+                }
+                for c in data.get("cells") or []
+            ],
+        }
     contract = data.get("research_contract") or {}
     label = data.get("quality_label") or {}
     readiness = contract.get("readiness") or {}
@@ -142,6 +212,7 @@ def preview(row: StudyRecord) -> dict[str, Any]:
         "dataset_version_id": data.get("dataset_version_id"),
         "quality_label": label.get("text"),
         "claim_level": label.get("claim_level"),
+        **identity,
         "readiness": readiness.get("level"),
         "outcome": contract.get("outcome"),
         "constraints": [
@@ -206,9 +277,9 @@ async def request_link(
     message: str,
     actor_user_id: UUID,
 ) -> StudyRecord:
-    kind = LINKS.get((source.kind, target.kind))
+    kind = kinds.links().get((source.kind, target.kind))
     if source.project_id != target.project_id or kind is None:
-        allowed = ", ".join(f"{a} → {b}" for a, b in LINKS)
+        allowed = ", ".join(f"{a} → {b}" for a, b in kinds.links())
         raise APIError(422, "INVALID_LINK", f"A link goes between Workspaces as: {allowed}")
     run = await runs.run_of(db, source.id, run_id)
     if run.status != "completed":
@@ -242,7 +313,7 @@ async def request_link(
     link_id = str(uuid4())
     row = await _write(
         db, source, target.id, link_id, 1, SUBMITTED, data, actor_user_id=actor_user_id,
-        summary=f"Yêu cầu liên kết {source.name} Run #{run.number:03d} → {target.name}: "
+        summary=f"Link request {source.name} Run #{run.number:03d} → {target.name}: "
         f"{data['message']}",
     )  # fmt: skip
     await notify_project_members(
@@ -354,10 +425,10 @@ async def decide(
     made = await _write(
         db, source, _target_id(row), link_id, row.version + 1, status, data,
         actor_user_id=actor_user_id,
-        summary=f"Yêu cầu liên kết {data['source']['workspace_name']} → "
-        f"{data['target']['workspace_name']} {STATUS_TEXT[status]}"
+        summary=f"Link request {data['source']['workspace_name']} → "
+        f"{data['target']['workspace_name']}: {STATUS_TEXT[status]}"
         + (f": {data['decision']['reason']}" if data["decision"]["reason"] else ".")
-        + (" Người quản lý tự duyệt yêu cầu của chính mình."
+        + (" The manager approved their own request."
            if data["decision"]["self_approved"] else ""),
     )  # fmt: skip
     await notify_project_members(
@@ -400,7 +471,7 @@ async def revise(
     run = await runs.run_of(db, source.id, run_id or data["source"]["run_id"])
     if run.status != "completed":
         raise APIError(422, "RUN_NOT_COMPLETED", "Only a completed Run hands on")
-    kind = LINKS[(source.kind, target.kind)]
+    kind = kinds.links()[(source.kind, target.kind)]
     data["source"] = {**data["source"], "run_id": run.id, "run_number": run.number,
                       "run_title": run.data.get("title")}  # fmt: skip
     data["items"] = await _items(db, source, run, kind, items)
@@ -411,13 +482,14 @@ async def revise(
     made = await _write(
         db, source, target.id, link_id, row.version + 1, SUBMITTED, data,
         actor_user_id=actor_user_id,
-        summary=f"Gửi lại yêu cầu liên kết (lần {data['submission']}) "
+        summary=f"Link request sent again (submission {data['submission']}) "
         f"{source.name} Run #{run.number:03d} → {target.name}.",
     )  # fmt: skip
     await notify_project_members(
         db, study_id, "link_requested", actor_user_id=actor_user_id,
         roles=[ProjectRole.MANAGER], exclude_user_id=actor_user_id,
-        note=f"{source.name} Run #{run.number:03d} → {target.name} (lần {data['submission']})",
+        note=f"{source.name} Run #{run.number:03d} → {target.name} "
+        f"(submission {data['submission']})",
         workspace_id=source.id, subject_id=link_id,
     )  # fmt: skip
     return made
@@ -448,7 +520,7 @@ async def withdraw(
     return await _write(
         db, await _source_of(db, row), _target_id(row), link_id, row.version + 1, WITHDRAWN,
         data, actor_user_id=actor_user_id,
-        summary="Yêu cầu liên kết đã được rút"
+        summary="The link request was withdrawn"
         + (f": {data['withdrawn']['reason']}" if data["withdrawn"]["reason"] else "."),
     )  # fmt: skip
 
@@ -472,14 +544,16 @@ async def respond(
         raise APIError(409, "NOT_APPROVED", f"This request is {STATUS_TEXT[str(row.status)]}")
     source = await _source_of(db, row)
     target = await db.get(Workspace, _target_id(row))
+    receives_snapshot = source.kind == "question" and target.kind == "design"
     response: dict[str, Any] = {
         "response": "accept" if accept else "decline",
         "note": (note or "").strip() or None,
         "by": str(actor_user_id),
         "at": _now(),
     }
+    summary = "The sender did not run; nothing started in the target Workspace."
     if accept:
-        if await runs.open_run(db, target.id) is not None:
+        if not receives_snapshot and await runs.open_run(db, target.id) is not None:
             raise APIError(
                 409, "TARGET_RUN_OPEN", "A Run of the target Workspace is open: finish it first"
             )
@@ -492,6 +566,27 @@ async def respond(
                     f"{i['kind']} v{i['version']} was replaced since the approval: withdraw this "
                     "request and ask again from the Run that made the newer version",
                 )  # fmt: skip
+        if receives_snapshot:
+            snapshots = await question_snapshots(db, study_id, row)
+            latest = await db.scalar(
+                select(StudyRecord.object_id)
+                .where(StudyRecord.workspace_id == source.id,
+                       StudyRecord.object_kind == "question.handed",
+                       StudyRecord.kind == "object.committed")
+                .order_by(StudyRecord.seq.desc()).limit(1)
+            )  # fmt: skip
+            approved_ids = {i["object_id"] for i in decision["approved_items"]}
+            if latest is not None and approved_ids != {latest}:
+                raise APIError(409, "ITEM_SUPERSEDED", "Ask for approval of the newer publication")
+            check = kinds.kind_of(source.kind).handoff_current
+            for snapshot in snapshots:
+                if check is not None and not await check(db, source, snapshot):
+                    raise APIError(
+                        409, "HANDOFF_STALE", "The study changed. Publish and approve it again."
+                    )
+        else:
+            for i in decision["approved_items"]:
+                await _approved_record(db, study_id, data, i)
         held = {p.object_id: p for p in await objects.active_inputs(db, target.id)}
         pins = []
         for i in decision["approved_items"]:
@@ -506,27 +601,32 @@ async def respond(
                 version=i["version"],
             )  # fmt: skip
             pins.append(str(pin.id))
-        run = await runs.start_run(
-            db, app_state, target, actor_user_id=actor_user_id,
-            title=f"Từ {source.name} Run #{data['source']['run_number']:03d}",
-            purpose=data["message"], trigger="link",
-            lineage={"link": {"id": link_id, "version": row.version + 1,
-                              "source_workspace_id": str(source.id),
-                              "source_run_id": data["source"]["run_id"],
-                              "source_run_number": data["source"]["run_number"],
-                              "approved_by": decision["by"], "decided_on": decision["on_version"]}},
-            conditions=decision["conditions"],
-        )  # fmt: skip
-        response |= {"target_run_id": run.id, "target_run_number": run.number, "pins": pins}
+        response["pins"] = pins
+        if receives_snapshot:
+            summary = f"{target.name} received the approved question handoff."
+        else:
+            run = await runs.start_run(
+                db, app_state, target, actor_user_id=actor_user_id,
+                title=f"From {source.name} Run #{data['source']['run_number']:03d}",
+                purpose=data["message"], trigger="link",
+                lineage={"link": {"id": link_id, "version": row.version + 1,
+                                  "source_workspace_id": str(source.id),
+                                  "source_run_id": data["source"]["run_id"],
+                                  "source_run_number": data["source"]["run_number"],
+                                  "approved_by": decision["by"],
+                                  "decided_on": decision["on_version"]}},
+                conditions=decision["conditions"],
+            )  # fmt: skip
+            response |= {"target_run_id": run.id, "target_run_number": run.number}
+            summary = (f"{target.name} started Run "
+                       f"#{run.number:03d} from {source.name} Run "
+                       f"#{data['source']['run_number']:03d}.")  # fmt: skip
     data["response"] = response
     status = ACCEPTED if accept else DECLINED
     made = await _write(
         db, source, target.id, link_id, row.version + 1, status, data,
         actor_user_id=actor_user_id,
-        summary=(f"Người gửi chấp nhận chạy: {target.name} bắt đầu Run "
-                 f"#{response['target_run_number']:03d} từ {source.name} Run "
-                 f"#{data['source']['run_number']:03d}." if accept
-                 else "Người gửi không chạy; không có gì bắt đầu ở Workspace đích."),
+        summary=summary,
     )  # fmt: skip
     await notify_project_members(
         db, study_id, "link_answered", actor_user_id=actor_user_id,
