@@ -36,6 +36,41 @@ async def test_non_admin_forbidden(harness):
     async with harness.client() as client:
         await login(harness, client, uid="member", email="member@example.com")
         assert (await client.get(MODELS)).status_code == 403
+        assert (await client.get("/api/v1/admin/embedding")).status_code == 403
+
+
+async def test_embedding_preference_is_probed_and_versioned(harness, monkeypatch):
+    from management.papers.client import embedding_preference
+    from management.research.router import admin_models
+
+    async def service(request, provider=None):
+        if provider == "gemini":
+            raise APIError(503, "EMBEDDING_UNAVAILABLE", "No provider key")
+        if provider == "local":
+            return {"latency_ms": 5}
+        return {
+            "default": "local",
+            "models": {"local": "bge-small-en-v1.5", "gemini": "gemini-embedding-001"},
+            "dimensions": 384,
+            "gemini_configured": False,
+        }
+
+    monkeypatch.setattr(admin_models, "_embedding_service", service)
+    url = "/api/v1/admin/embedding"
+    async with harness.client() as client:
+        auth = await admin_session(harness, client)
+        headers = mutation_headers(auth["csrf_token"])
+        assert (await client.get(url)).json()["data"]["version"] == 0
+        body = {"provider": "gemini", "version": 0}
+        assert (await client.put(url, json=body, headers=headers)).status_code == 503
+        body["provider"] = "local"
+        assert (await client.put(url, json=body, headers=headers)).status_code == 200
+        assert (await client.put(url, json=body, headers=headers)).status_code == 409
+        async with harness.factory() as db:
+            assert await embedding_preference(db) == ("local", 1)
+        assert (
+            await client.post(url + "/test", json={"provider": "local"}, headers=headers)
+        ).json()["data"]["latency_ms"] == 5
 
 
 async def test_put_and_get_hides_key_and_secret_not_in_audit(harness):

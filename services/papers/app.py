@@ -7,11 +7,14 @@ import hashlib
 import hmac
 import json
 import logging
+import math
 import os
 import tempfile
+import time
 from contextlib import asynccontextmanager
+from functools import lru_cache
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID, uuid4
 
 import psycopg
@@ -21,10 +24,13 @@ from pydantic import BaseModel, Field
 EMBEDDING_PROVIDER = os.environ.get("PAPERS_EMBEDDING_PROVIDER", "local")
 if EMBEDDING_PROVIDER not in ("local", "gemini"):
     raise RuntimeError("Unsupported PAPERS_EMBEDDING_PROVIDER")
-EMBEDDING_VERSION = {"local": "bge-small-en-v1.5", "gemini": "gemini-embedding-001"}[
-    EMBEDDING_PROVIDER
-]
-PIPELINE_VERSION = f"docling-2.157-ocr0-table-accurate-hybrid512-{EMBEDDING_VERSION}-384-v1"
+Provider = Literal["local", "gemini"]
+MODELS = {"local": "bge-small-en-v1.5", "gemini": "gemini-embedding-001"}
+PIPELINES = {
+    provider: f"docling-2.157-ocr0-table-accurate-hybrid512-{model}-384-v1"
+    for provider, model in MODELS.items()
+}
+PIPELINE_VERSION = PIPELINES[EMBEDDING_PROVIDER]
 logger = logging.getLogger("papers")
 
 DOCUMENT_SUFFIXES = {".pdf", ".docx", ".md", ".txt", ".rst", ".tex", ".json", ".yaml", ".yml"}
@@ -47,19 +53,20 @@ def vector(values) -> str:
     return "[" + ",".join(str(float(value)) for value in values) + "]"
 
 
-_model = None
+@lru_cache(maxsize=2)
+def embedding_model(provider: Provider):
+    if provider == "gemini":
+        return GeminiEmbedding()
+    from fastembed import TextEmbedding
+
+    return TextEmbedding(model_name="BAAI/" + MODELS["local"])
 
 
-def embedding_model():
-    global _model
-    if _model is None:
-        if EMBEDDING_PROVIDER == "gemini":
-            _model = GeminiEmbedding()
-        else:
-            from fastembed import TextEmbedding
-
-            _model = TextEmbedding(model_name="BAAI/bge-small-en-v1.5")
-    return _model
+def model_for_pipeline(pipeline: str):
+    for provider, version in PIPELINES.items():
+        if version == pipeline:
+            return embedding_model(provider)
+    raise HTTPException(409, "Unknown embedding version. Reindex this document.")
 
 
 class GeminiEmbedding:
@@ -145,7 +152,9 @@ def process_one() -> bool:
             )
             if cur.rowcount != 1:
                 return True
-        embeddings = list(embedding_model().embed([node.text for node in nodes], batch_size=32))
+        embeddings = list(
+            model_for_pipeline(pipeline).embed([node.text for node in nodes], batch_size=32)
+        )
         with connect() as conn, conn.cursor() as cur:
             cur.execute(
                 "SELECT 1 FROM papers.jobs WHERE file_id=%s AND generation=%s FOR UPDATE",
@@ -244,13 +253,39 @@ async def lifespan(_app: FastAPI):
 app = FastAPI(lifespan=lifespan, dependencies=[Depends(authorize)])
 
 
+@app.get("/embedding")
+def embedding_settings():
+    return {
+        "default": EMBEDDING_PROVIDER,
+        "models": MODELS,
+        "dimensions": 384,
+        "gemini_configured": bool(os.environ.get("PAPERS_GEMINI_API_KEY", "").strip()),
+    }
+
+
+@app.post("/embedding/{provider}/test")
+def test_embedding(provider: Provider):
+    started = time.monotonic()
+    try:
+        model = embedding_model(provider)
+        for values in (model.embed(["Connection test"]), model.query_embed("Connection test")):
+            sample = next(iter(values))
+            if len(sample) != 384 or not all(map(math.isfinite, sample)) or not any(sample):
+                raise ValueError("Invalid embedding")
+    except Exception as exc:
+        raise HTTPException(502, "Embedding test failed") from exc
+    return {"latency_ms": round((time.monotonic() - started) * 1000)}
+
+
 @app.post("/index", status_code=202)
 async def index(
     project_id: Annotated[UUID, Form()],
     file_id: Annotated[UUID, Form()],
     sha256: Annotated[str, Form()],
     file: Annotated[UploadFile, File()],
+    provider: Annotated[Provider | None, Form()] = None,
 ):
+    pipeline = PIPELINES[provider or EMBEDDING_PROVIDER]
     suffix = Path(file.filename or "").suffix.lower()
     if suffix not in DOCUMENT_SUFFIXES | TABLE_SUFFIXES:
         raise HTTPException(415, "Unsupported file extension")
@@ -281,10 +316,10 @@ async def index(
             raise HTTPException(404, "File not found")
         if (
             existing
-            and existing[1:3] == (sha256, PIPELINE_VERSION)
+            and existing[1:3] == (sha256, pipeline)
             and existing[3] in ("queued", "parsing", "embedding", "searchable")
         ):
-            return {"status": existing[3], "pipeline_version": PIPELINE_VERSION}
+            return {"status": existing[3], "pipeline_version": pipeline}
         cur.execute(
             "DELETE FROM papers.profile_vectors WHERE file_id=%s AND project_id=%s",
             (file_id, project_id),
@@ -302,13 +337,13 @@ async def index(
                 file_id,
                 project_id,
                 sha256,
-                PIPELINE_VERSION,
+                pipeline,
                 file.filename or "source.pdf",
                 content,
                 uuid4(),
             ),
         )
-    return {"status": "queued", "pipeline_version": PIPELINE_VERSION}
+    return {"status": "queued", "pipeline_version": pipeline}
 
 
 @app.get("/index/{file_id}")
@@ -404,14 +439,14 @@ def profile_input(file_id: UUID, project_id: UUID):
 
 @app.post("/profile-embedding/{file_id}", status_code=204)
 def profile_embedding(file_id: UUID, body: ProfileEmbedding):
-    embedding = vector(next(iter(embedding_model().embed(body.summary))))
     with connect() as conn, conn.cursor() as cur:
         cur.execute(
-            "SELECT 1 FROM papers.jobs WHERE file_id=%s AND project_id=%s AND sha256=%s "
+            "SELECT pipeline_version FROM papers.jobs WHERE file_id=%s AND project_id=%s AND sha256=%s "
             "AND status='searchable' FOR UPDATE",
             (file_id, body.project_id, body.sha256),
         )
-        if not cur.fetchone():
+        job = cur.fetchone()
+        if not job:
             raise HTTPException(409, "Paper index changed")
         cur.execute(
             "SELECT p.profile->>'summary' FROM paper_profiles p "
@@ -422,6 +457,7 @@ def profile_embedding(file_id: UUID, body: ProfileEmbedding):
         profile = cur.fetchone()
         if not profile or profile[0] != body.summary:
             raise HTTPException(409, "Paper profile changed")
+        embedding = vector(next(iter(model_for_pipeline(job[0]).embed(body.summary))))
         cur.execute(
             """INSERT INTO papers.profile_vectors (file_id, project_id, sha256, embedding)
             VALUES (%s,%s,%s,%s::vector) ON CONFLICT (file_id) DO UPDATE SET
@@ -432,21 +468,32 @@ def profile_embedding(file_id: UUID, body: ProfileEmbedding):
 
 @app.post("/retrieve")
 def retrieve(body: Retrieval):
-    query_vector = vector(next(iter(embedding_model().query_embed(body.question))))
     with connect() as conn, conn.cursor() as cur:
         cur.execute(
-            "SELECT count(*) FROM papers.jobs WHERE project_id=%s AND file_id=ANY(%s) "
-            "AND status='searchable' AND pipeline_version=%s",
-            (body.project_id, body.file_ids, PIPELINE_VERSION),
+            "SELECT pipeline_version, array_agg(file_id) FROM papers.jobs "
+            "WHERE project_id=%s AND file_id=ANY(%s) AND status='searchable' GROUP BY pipeline_version",
+            (body.project_id, body.file_ids),
         )
-        if cur.fetchone()[0] != len(set(body.file_ids)):
+        groups = cur.fetchall()
+        if sum(len(ids) for _, ids in groups) != len(set(body.file_ids)):
             raise HTTPException(409, "Paper index changed or requires reindexing")
+    items = []
+    for pipeline, ids in groups:
+        items.extend(retrieve_group(body, pipeline, ids))
+    items.sort(key=lambda item: (-item["score"], item["chunk_id"]))
+    return {"items": rerank(items[: body.top_k])}
+
+
+def retrieve_group(body: Retrieval, pipeline: str, ids: list[UUID]):
+    query_vector = vector(next(iter(model_for_pipeline(pipeline).query_embed(body.question))))
+    with connect() as conn, conn.cursor() as cur:
         cur.execute(
             """
             WITH scoped AS (SELECT c.* FROM papers.chunks c JOIN papers.jobs j
                   ON c.file_id=j.file_id AND c.project_id=j.project_id AND c.sha256=j.sha256
                     AND c.pipeline_version=j.pipeline_version
-                  WHERE c.project_id=%s AND c.file_id = ANY(%s) AND j.status='searchable'),
+                  WHERE c.project_id=%s AND c.file_id = ANY(%s) AND j.status='searchable'
+                    AND j.pipeline_version=%s),
             dense AS (SELECT id, row_number() OVER (ORDER BY embedding <=> %s::vector) AS rank,
                              1 - (embedding <=> %s::vector) AS similarity
                       FROM scoped ORDER BY embedding <=> %s::vector LIMIT 90),
@@ -465,7 +512,8 @@ def retrieve(body: Retrieval):
         """,
             (
                 body.project_id,
-                body.file_ids,
+                ids,
+                pipeline,
                 query_vector,
                 query_vector,
                 query_vector,
@@ -474,20 +522,16 @@ def retrieve(body: Retrieval):
             ),
         )
         rows = cur.fetchall()
-    return {
-        "items": rerank(
-            [
-                {
-                    "chunk_id": row[0],
-                    "content": row[1],
-                    **row[2],
-                    "sha256": row[3],
-                    "pipeline_version": row[4],
-                    "score": float(row[5]),
-                    "vector_similarity": float(row[6]) if row[6] is not None else None,
-                    "fts_rank": float(row[7]) if row[7] is not None else None,
-                }
-                for row in rows
-            ]
-        )
-    }
+    return [
+        {
+            "chunk_id": row[0],
+            "content": row[1],
+            **row[2],
+            "sha256": row[3],
+            "pipeline_version": row[4],
+            "score": float(row[5]),
+            "vector_similarity": float(row[6]) if row[6] is not None else None,
+            "fts_rank": float(row[7]) if row[7] is not None else None,
+        }
+        for row in rows
+    ]

@@ -5,6 +5,7 @@ from uuid import UUID
 
 import httpx
 
+from management.configuration import store
 from management.core.errors import APIError
 
 
@@ -24,7 +25,17 @@ def client_for(state: Any) -> httpx.AsyncClient:
     )
 
 
-async def submit(state: Any, project_id: UUID, file_row: Any, content: bytes) -> dict:
+EMBEDDING_SCOPE = ("platform", "document_embedding")
+
+
+async def embedding_preference(db):
+    current = await store.head(db, *EMBEDDING_SCOPE)
+    return (current.values["provider"], current.version) if current else (None, 0)
+
+
+async def submit(
+    state: Any, project_id: UUID, file_row: Any, content: bytes, provider=None
+) -> dict:
     async with client_for(state) as client:
         response = await client.post(
             "/index",
@@ -32,6 +43,7 @@ async def submit(state: Any, project_id: UUID, file_row: Any, content: bytes) ->
                 "project_id": str(project_id),
                 "file_id": str(file_row.id),
                 "sha256": file_row.sha256,
+                **({"provider": provider} if provider else {}),
             },
             files={"file": (file_row.original_filename, content, file_row.content_type)},
         )

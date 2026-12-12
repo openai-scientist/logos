@@ -80,6 +80,18 @@ per service process, and job state and retries are persisted. Scanned PDFs need 
 display equations can be missing, as in the benchmark. A vector extension must be installed before
 the management migration even when the optional service is disabled.
 
+Platform admins can choose the document embedding model in **Models & Providers → Connections → Embedding model**.
+The environment setting applies until an admin saves an override. Saving tests a fixed sample
+for both document and query embeddings and requires a recent sign-in. Both models produce
+384 dimensions. Gemini uses `gemini-embedding-001` and sends document text and search queries
+to Google. Its key stays in the Papers service.
+
+Deploy Papers before Management, then the frontend. A saved choice applies to new indexing
+requests, including explicit reindexing. Each existing index keeps its original pipeline.
+Mixed searches embed the query separately for each pipeline and combine the ranked results.
+Keep the previous model available until its documents have been reindexed. Switching back
+to local still sends queries to Google when searches include Gemini-indexed files.
+
 ## Document classification and confirmation
 
 Documents remain project files. Uploading a PDF, DOCX or supported text file creates a durable

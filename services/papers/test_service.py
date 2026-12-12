@@ -17,7 +17,7 @@ def test_durable_index_scope_retrieval_and_deletion(monkeypatch):
     url = os.environ["PAPERS_TEST_DATABASE_URL"]
     monkeypatch.setenv("PAPERS_DATABASE_URL", url)
     monkeypatch.setenv("PAPERS_SERVICE_TOKEN", "test-only-token")
-    tenant, user, project_a, project_b, file_a, file_b = (uuid4() for _ in range(6))
+    tenant, user, project_a, project_b, file_a, file_b, file_c = (uuid4() for _ in range(7))
     content = b"hello paper source"
     digest = hashlib.sha256(content).hexdigest()
     with psycopg.connect(url) as conn, conn.cursor() as cur:
@@ -29,12 +29,13 @@ def test_durable_index_scope_retrieval_and_deletion(monkeypatch):
             "INSERT INTO users(id,email,email_normalized,tenant_id) VALUES (%s,%s,%s,%s)",
             (user, f"{user}@example.com", f"{user}@example.com", tenant),
         )
-        for project, file_id in ((project_a, file_a), (project_b, file_b)):
+        for project in (project_a, project_b):
             cur.execute(
                 "INSERT INTO projects(id,name,status,owner_user_id,tags,tenant_id) "
                 "VALUES (%s,'test','draft',%s,'[]',%s)",
                 (project, user, tenant),
             )
+        for project, file_id in ((project_a, file_a), (project_b, file_b), (project_a, file_c)):
             cur.execute(
                 """INSERT INTO project_files(id,project_id,kind,original_filename,content_type,
                 storage_key,size_bytes,sha256,created_by_user_id) VALUES
@@ -74,17 +75,22 @@ def test_durable_index_scope_retrieval_and_deletion(monkeypatch):
         return [node], {}
 
     monkeypatch.setattr(parser, "parse_paper", fake_parse)
-    monkeypatch.setattr(app, "embedding_model", lambda: Embeddings())
+    monkeypatch.setattr(app, "embedding_model", lambda provider: Embeddings())
     try:
         # Without entering TestClient's lifespan, calls below claim jobs explicitly.
         http = TestClient(app.app)
         assert http.post("/retrieve", json={}).status_code == 401
         headers = {"X-Papers-Token": "test-only-token"}
-        for project, file_id in ((project_a, file_a), (project_b, file_b)):
+        for project, file_id in ((project_a, file_a), (project_b, file_b), (project_a, file_c)):
             response = http.post(
                 "/index",
                 headers=headers,
-                data={"project_id": str(project), "file_id": str(file_id), "sha256": digest},
+                data={
+                    "project_id": str(project),
+                    "file_id": str(file_id),
+                    "sha256": digest,
+                    "provider": "gemini" if file_id == file_c else "local",
+                },
                 files={"file": ("test.md", content)},
             )
             assert response.status_code == 202, response.text
@@ -94,7 +100,7 @@ def test_durable_index_scope_retrieval_and_deletion(monkeypatch):
                     def embed(self, texts, batch_size=32):
                         raise RuntimeError("simulated HTTP 429")
 
-                monkeypatch.setattr(app, "embedding_model", lambda: QuotaFailure())
+                monkeypatch.setattr(app, "embedding_model", lambda provider: QuotaFailure())
                 assert app.process_one()
                 with psycopg.connect(url) as conn:
                     row = conn.execute(
@@ -106,7 +112,7 @@ def test_durable_index_scope_retrieval_and_deletion(monkeypatch):
                     conn.execute(
                         "UPDATE papers.jobs SET next_run_at=now() WHERE file_id=%s", (file_id,)
                     )
-                monkeypatch.setattr(app, "embedding_model", lambda: Embeddings())
+                monkeypatch.setattr(app, "embedding_model", lambda provider: Embeddings())
             assert app.process_one()
         result = http.post(
             "/retrieve",
@@ -118,6 +124,27 @@ def test_durable_index_scope_retrieval_and_deletion(monkeypatch):
             },
         )
         assert result.status_code == 409  # cross-project IDs never broaden scope
+        queried = []
+
+        def track(provider):
+            queried.append(provider)
+            return Embeddings()
+
+        monkeypatch.setattr(app, "embedding_model", track)
+        mixed = http.post(
+            "/retrieve",
+            headers=headers,
+            json={
+                "project_id": str(project_a),
+                "file_ids": [str(file_a), str(file_c)],
+                "question": "hello",
+            },
+        )
+        assert sorted(queried) == ["gemini", "local"]
+        assert {item["file_id"]: item["pipeline_version"] for item in mixed.json()["items"]} == {
+            str(file_a): app.PIPELINES["local"],
+            str(file_c): app.PIPELINES["gemini"],
+        }
         result = http.post(
             "/retrieve",
             headers=headers,
@@ -140,7 +167,9 @@ def test_durable_index_scope_retrieval_and_deletion(monkeypatch):
             )
     finally:
         with psycopg.connect(url) as conn, conn.cursor() as cur:
-            cur.execute("DELETE FROM project_files WHERE id IN (%s,%s)", (file_a, file_b))
+            cur.execute(
+                "DELETE FROM project_files WHERE id IN (%s,%s,%s)", (file_a, file_b, file_c)
+            )
             cur.execute("DELETE FROM projects WHERE id IN (%s,%s)", (project_a, project_b))
             cur.execute("DELETE FROM users WHERE id=%s", (user,))
             cur.execute("DELETE FROM tenants WHERE id=%s", (tenant,))
@@ -186,6 +215,8 @@ def test_retrieval_scopes_and_returns_locator(monkeypatch):
             return (1,)
 
         def fetchall(self):
+            if "array_agg" in calls[-1][0]:
+                return [(app.PIPELINE_VERSION, [file_id])]
             return [
                 (
                     "chunk",
@@ -214,7 +245,7 @@ def test_retrieval_scopes_and_returns_locator(monkeypatch):
             return iter([[1.0]])
 
     monkeypatch.setattr(app, "connect", Connection)
-    monkeypatch.setattr(app, "embedding_model", Embeddings)
+    monkeypatch.setattr(app, "embedding_model", lambda provider: Embeddings())
     result = app.retrieve(app.Retrieval(project_id=project, file_ids=[file_id], question="age"))
     assert result["items"][0]["locator"] == {"type": "row", "row": 2}
     assert result["items"][0]["page"] is None
@@ -261,10 +292,32 @@ def test_worker_indexes_non_paper_reference_offline(monkeypatch):
             return iter([[1.0] for _ in texts])
 
     monkeypatch.setattr(app, "connect", Connection)
-    monkeypatch.setattr(app, "embedding_model", Embeddings)
+    monkeypatch.setattr(app, "embedding_model", lambda provider: Embeddings())
     assert app.process_one()
     inserts = [params for sql, params in statements if "INSERT INTO papers.chunks" in sql]
     assert len(inserts) == 2
     assert '"row": 2' in inserts[1][6]
     assert inserts[1][1:3] == (project, file_id)
     assert not any("confirmed_type" in sql for sql, _ in statements)
+
+
+def test_embedding_contract(monkeypatch):
+    monkeypatch.setenv("PAPERS_GEMINI_API_KEY", "private-test-value")
+    assert "private-test-value" not in str(app.embedding_settings())
+    monkeypatch.setattr(app, "embedding_model", lambda provider: provider)
+    for provider, version in app.PIPELINES.items():
+        assert app.model_for_pipeline(version) == provider
+    with pytest.raises(app.HTTPException, match="Unknown embedding"):
+        app.model_for_pipeline("old")
+    for size in (384, 768):
+
+        def sample(_text, size=size):
+            return iter([[1.0] * size])
+
+        model = SimpleNamespace(embed=sample, query_embed=sample)
+        monkeypatch.setattr(app, "embedding_model", lambda provider, model=model: model)
+        if size == 384:
+            assert app.test_embedding("local")["latency_ms"] >= 0
+        else:
+            with pytest.raises(app.HTTPException, match="Embedding test failed"):
+                app.test_embedding("local")

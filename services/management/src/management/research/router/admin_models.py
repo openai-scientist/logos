@@ -10,11 +10,13 @@ from sqlalchemy import select
 
 from management.access.service import require_platform_admin
 from management.audit.service import record_audit
+from management.configuration import store
 from management.core.errors import APIError
 from management.core.responses import ok
 from management.core.sessions import Principal, ensure_recent_auth, require_active_csrf
 from management.db.outbox import emit
 from management.db.session import get_db
+from management.papers import client as papers
 from management.research.model_profiles import _config, credential, require_secret_box
 from management.research.models import CredentialVersion, IntegrationSecret, ModelProfile
 
@@ -22,6 +24,91 @@ from management.research.models import CredentialVersion, IntegrationSecret, Mod
 Role = Literal["stage", "review", "explore"]
 
 router = APIRouter(prefix="/admin", tags=["model configuration"])
+
+
+class EmbeddingChoice(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    provider: Literal["local", "gemini"]
+
+
+class EmbeddingUpdate(EmbeddingChoice):
+    version: int = Field(ge=0)
+
+
+async def _embedding_service(request: Request, provider: str | None = None):
+    try:
+        async with papers.client_for(request.app.state) as client:
+            response = (
+                await client.post(f"/embedding/{provider}/test", timeout=60)
+                if provider
+                else await client.get("/embedding")
+            )
+            response.raise_for_status()
+            return response.json()
+    except (httpx.HTTPError, ValueError) as exc:
+        raise APIError(
+            503,
+            "EMBEDDING_UNAVAILABLE",
+            "Check the document service, model files and provider configuration.",
+        ) from exc
+
+
+@router.get("/embedding")
+async def get_embedding(
+    request: Request,
+    principal: Principal = Depends(require_platform_admin),
+    db=Depends(get_db, scope="function"),
+):
+    provider, version = await papers.embedding_preference(db)
+    info = await _embedding_service(request)
+    return ok(
+        {
+            "provider": provider or info["default"],
+            "version": version,
+            "models": info["models"],
+            "dimensions": info["dimensions"],
+            "gemini_configured": info["gemini_configured"],
+        }
+    )
+
+
+@router.post("/embedding/test", dependencies=[Depends(require_active_csrf)])
+async def probe_embedding(
+    request: Request,
+    body: EmbeddingChoice,
+    principal: Principal = Depends(require_platform_admin),
+):
+    return ok(await _embedding_service(request, body.provider))
+
+
+@router.put("/embedding", dependencies=[Depends(require_active_csrf)])
+async def save_embedding(
+    request: Request,
+    body: EmbeddingUpdate,
+    principal: Principal = Depends(require_platform_admin),
+    db=Depends(get_db, scope="function"),
+):
+    ensure_recent_auth(request, principal)
+    result = await _embedding_service(request, body.provider)
+    saved = await store.publish(
+        db,
+        *papers.EMBEDDING_SCOPE,
+        {"provider": body.provider},
+        parent_version=body.version,
+        user_id=principal.user.id,
+    )
+    record_audit(
+        db,
+        actor_user_id=principal.user.id,
+        action="model.updated",
+        resource_type="model_profile",
+        resource_id="embedding",
+        request_id=getattr(request.state, "request_id", None),
+        details={"role": "embedding", "provider": body.provider, "version": saved.version},
+    )
+    return ok(
+        {"provider": body.provider, "version": saved.version, "latency_ms": result["latency_ms"]}
+    )
 
 
 class ModelProfileIn(BaseModel):

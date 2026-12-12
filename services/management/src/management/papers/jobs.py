@@ -54,6 +54,7 @@ async def poll_once(state: Any) -> bool:
         row_id, project_id, file_id, expected_sha = row.id, row.project_id, file.id, row.sha256
         sending = row.status == "queued"
         if sending:
+            provider, _ = await client.embedding_preference(db)
             try:
                 await ensure_no_legal_hold(db, project_id)
             except APIError as exc:
@@ -74,7 +75,7 @@ async def poll_once(state: Any) -> bool:
                 content = b"".join(
                     [chunk async for chunk in state.file_store.open(file.storage_key)]
                 )
-                result = await client.submit(state, project_id, file, content)
+                result = await client.submit(state, project_id, file, content, provider)
             else:
                 result = await client.status(state, project_id, file_id)
         except (httpx.HTTPError, OSError) as exc:
