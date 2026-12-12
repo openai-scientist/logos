@@ -1,12 +1,22 @@
 import asyncio
 import json
 import threading
-from unittest.mock import patch
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from unittest.mock import Mock, patch
 
 from fastapi.testclient import TestClient
 from starlette.requests import ClientDisconnect
 
-from app import AnalyzeRequest, _analyze, _ReportResponse, _run_lock, _stream_analyze, app
+from app import (
+    AnalyzeRequest,
+    _analyze,
+    _ReportResponse,
+    _run_lock,
+    _SafeClient,
+    _stream_analyze,
+    app,
+)
 
 REQUEST = {
     "tables": [{"name": "data", "table": [{"x": "A", "n": 1}]}],
@@ -145,6 +155,122 @@ def test_unknown_chart_template_retains_result_table():
     assert report.return_value.run.call_args.args[1] == []
 
 
+def test_other_chart_errors_do_not_fallback_to_table():
+    result = {
+        "content": {"rows": [{"n": 25}], "virtual": {"row_count": 1}},
+        "refined_goal": {"chart": {"chart_type": "Bar Chart", "encodings": {}}},
+    }
+    with (
+        patch("data_formulator.datalake.workspace.Workspace"),
+        patch("data_formulator.agents.client_utils.Client"),
+        patch("data_formulator.agents.data_agent.DataAgent") as data,
+        patch("data_formulator.agents.agent_report_gen.ReportGenAgent") as report,
+        patch(
+            "data_formulator.workflows.create_vl_plots.assemble_vegailte_chart",
+            side_effect=ValueError("secret"),
+        ),
+        patch("app._release_sandbox_workers"),
+    ):
+        data.return_value.run.return_value = iter(
+            [{"type": "result", "status": "success", "content": {"result": result}}]
+        )
+        response = TestClient(app).post("/analyze", json=REQUEST)
+    events = [json.loads(line) for line in response.text.splitlines()]
+    assert events[-2]["stage"] == "chart"
+    assert events[-1]["code"] == "REPORT_EXECUTION_FAILED"
+    assert "secret" not in response.text
+    report.assert_not_called()
+
+
+def test_report_client_bounds_calls_and_stops_cancelled_stream():
+    provider = Mock()
+    provider.get_completion.return_value = iter([1, 2])
+    cancelled = threading.Event()
+    client = _SafeClient(provider, deadline=time.monotonic() + 10, cancelled=cancelled)
+    stream = client.get_completion(messages=[], stream=True, timeout=2, num_retries=9)
+    assert 0 < provider.get_completion.call_args.kwargs["timeout"] <= 2
+    assert provider.get_completion.call_args.kwargs["stream_timeout"] == 2
+    assert provider.get_completion.call_args.kwargs["num_retries"] == 0
+    assert next(stream) == 1
+    cancelled.set()
+    try:
+        next(stream)
+        assert False, "cancelled stream produced another chunk"
+    except RuntimeError as exc:
+        assert str(exc) == "Model stream failed"
+    assert provider.get_completion.call_count == 1
+
+
+def test_default_safe_client_preserves_call_settings():
+    provider = Mock()
+    _SafeClient(provider).get_completion_with_tools(messages=[], tools=[], timeout=7, num_retries=3)
+    assert provider.get_completion_with_tools.call_args.kwargs["timeout"] == 7
+    assert provider.get_completion_with_tools.call_args.kwargs["num_retries"] == 3
+
+
+def test_report_deadline_prevents_another_provider_call():
+    provider = Mock()
+    client = _SafeClient(provider, deadline=time.monotonic() - 1)
+    try:
+        client.get_completion_with_tools(messages=[], tools=[])
+        assert False, "expired deadline called provider"
+    except RuntimeError:
+        pass
+    provider.get_completion_with_tools.assert_not_called()
+
+
+def test_report_provider_stream_read_is_bounded():
+    from data_formulator.agents.client_utils import Client
+
+    release = threading.Event()
+    received = threading.Event()
+    requests = []
+
+    class StallHandler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            requests.append(1)
+            received.set()
+            self.rfile.read(int(self.headers["Content-Length"]))
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            self.wfile.write(
+                b'data: {"id":"test","choices":[{"index":0,"delta":{"content":"a"}}]}\n\n'
+            )
+            self.wfile.flush()
+            release.wait(10)
+
+        def log_message(self, *_args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), StallHandler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    started = time.monotonic()
+    try:
+        client = _SafeClient(
+            Client("openai", "test", "test-key", f"http://127.0.0.1:{server.server_port}/v1"),
+            deadline=started + 3,
+        )
+        try:
+            stream = client.get_completion(
+                messages=[{"role": "user", "content": "test"}], stream=True
+            )
+            first = next(stream)
+            next(stream)
+            assert False, "stalled stream unexpectedly completed"
+        except RuntimeError:
+            pass
+        assert received.is_set() and first
+        assert len(requests) == 1
+        assert time.monotonic() - started < 7
+    finally:
+        release.set()
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=3)
+
+
 def test_clarification_does_not_generate_report():
     with (
         patch("data_formulator.datalake.workspace.Workspace"),
@@ -243,6 +369,14 @@ def test_report_timeout_returns_terminal_and_defers_cleanup_until_call_finishes(
     # The callback releases the lock after closing the generator.
     assert _run_lock.acquire(timeout=5)
     _run_lock.release()
+
+    def successful_agent(_req, _state):
+        yield '{"type":"final","status":"ok"}\n'
+
+    with patch("app._analyze", successful_agent):
+        retry = TestClient(app).post("/analyze", json=REQUEST)
+    assert json.loads(retry.text)["status"] == "ok"
+    assert not _run_lock.locked()
 
 
 def test_disconnect_during_agent_call_defers_cleanup():

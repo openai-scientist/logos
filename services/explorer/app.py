@@ -145,8 +145,20 @@ class AnalyzeRequest(ExploreRequest):
 class _SafeClient:
     """Keep provider exception text away from agent logs and responses."""
 
-    def __init__(self, client):
+    def __init__(self, client, *, deadline=None, cancelled=None):
         self.client = client
+        self.deadline = deadline
+        self.cancelled = cancelled
+
+    def _remaining(self):
+        if self.cancelled is not None and self.cancelled.is_set():
+            raise RuntimeError("Model request cancelled")
+        if self.deadline is None:
+            return None
+        remaining = self.deadline - time.monotonic()
+        if remaining <= 0:
+            raise RuntimeError("Model request deadline exceeded")
+        return remaining
 
     def __getattr__(self, name):
         attribute = getattr(self.client, name)
@@ -155,17 +167,49 @@ class _SafeClient:
 
         def call(*args, **kwargs):
             try:
+                remaining = self._remaining()
+                if remaining is not None:
+                    requested = kwargs.get("timeout")
+                    kwargs["timeout"] = (
+                        min(remaining, requested)
+                        if isinstance(requested, (int, float)) and requested > 0
+                        else remaining
+                    )
+                    kwargs["num_retries"] = 0
+                    if kwargs.get("stream"):
+                        requested_stream = kwargs.get("stream_timeout")
+                        kwargs["stream_timeout"] = (
+                            min(kwargs["timeout"], requested_stream)
+                            if isinstance(requested_stream, (int, float)) and requested_stream > 0
+                            else kwargs["timeout"]
+                        )
                 result = attribute(*args, **kwargs)
             except Exception:  # noqa: BLE001 - upstream errors may contain credentials
                 raise RuntimeError("Model request failed") from None
             if not kwargs.get("stream"):
+                self._remaining()
                 return result
 
             def stream():
                 try:
-                    yield from result
+                    iterator = iter(result)
+                    while True:
+                        self._remaining()
+                        try:
+                            chunk = next(iterator)
+                        except StopIteration:
+                            break
+                        self._remaining()
+                        yield chunk
                 except Exception:  # noqa: BLE001 - upstream stream may contain credentials
                     raise RuntimeError("Model stream failed") from None
+                finally:
+                    close = getattr(result, "close", None)
+                    if close:
+                        try:
+                            close()
+                        except Exception:  # noqa: BLE001 - close errors may expose provider details
+                            log.warning("model stream close failed")
 
             return stream()
 
@@ -622,7 +666,11 @@ def _analyze(req: AnalyzeRequest, state: dict):
         for item in inputs:
             workspace.write_parquet(_frame(item.table), item.name)
         tables = [{"name": item.name} for item in inputs]
-        client = _SafeClient(Client("openai", req.model, req.lease, req.gateway_base))
+        client = _SafeClient(
+            Client("openai", req.model, req.lease, req.gateway_base),
+            deadline=state.get("deadline", time.monotonic() + TIMEOUT_SECONDS),
+            cancelled=state.get("cancelled"),
+        )
         agent = DataAgent(client=client, workspace=workspace, max_iterations=req.max_steps)
         charts, descriptors, fallback_tables = [], [], []
         stage = "exploration"
@@ -809,6 +857,8 @@ async def _stream_analyze(req: AnalyzeRequest, state: dict):
     iterator = _analyze(req, state)
     pending = None
     deadline = time.monotonic() + TIMEOUT_SECONDS
+    state["deadline"] = deadline
+    state["cancelled"] = threading.Event()
 
     def close_after_call(_future):
         try:
@@ -820,6 +870,7 @@ async def _stream_analyze(req: AnalyzeRequest, state: dict):
         while True:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
+                state["cancelled"].set()
                 yield (
                     json.dumps(
                         {
@@ -842,6 +893,7 @@ async def _stream_analyze(req: AnalyzeRequest, state: dict):
                     asyncio.shield(asyncio.wrap_future(pending)), remaining
                 )
             except TimeoutError:
+                state["cancelled"].set()
                 state["deferred"] = True
                 pending.add_done_callback(close_after_call)
                 pending = None
@@ -867,6 +919,7 @@ async def _stream_analyze(req: AnalyzeRequest, state: dict):
             yield event
     finally:
         if pending is not None:
+            state["cancelled"].set()
             state["deferred"] = True
             pending.add_done_callback(close_after_call)
         elif not state.get("deferred"):
