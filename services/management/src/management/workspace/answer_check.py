@@ -82,10 +82,10 @@ async def check(
     context, checker: Checker, *, question: str, answer: str, seen: str, check_id: str | None = None
 ) -> dict[str, Any] | None:
     """Run the critic on one answer: the contradiction it recorded (``text``, ``evidence``); or,
-    when every report it made was refused, ``refused`` (the reasons) and ``said`` (its last
-    words): it found something it could not back, so the answer was not checked; or None when
-    it reported nothing. With no independent critic the record says the answer was not
-    checked."""
+    when every report it made was refused or its turn did not end ``done``, ``refused`` (the
+    reasons), ``said`` (its last words) and ``status``: the answer was not checked; or None
+    when it ended and reported nothing. With no independent critic the record says the answer
+    was not checked."""
     from management.workspace.turns import (
         OPEN,
         StudyRecordPort,
@@ -163,8 +163,9 @@ async def check(
         f"What the assistant saw: {seen}\n"
         f"The researcher's answer: {answer}"
     )
-    if not found and refused:
-        return {"refused": refused, "said": outcome.output or ""}
+    if not found and (refused or outcome.status != "done"):
+        # it found something it could not back, or it stopped before it said: not checked
+        return {"refused": refused, "said": outcome.output or "", "status": outcome.status}
     return found or None
 
 
@@ -221,10 +222,12 @@ async def start(context, checker: Checker, *, question: str, answer: str, seen: 
             # it found something it could not back: not a contradiction, and not "none found"
             await _note(
                 context, ANSWER_CHECK_FAILED,
-                f"The critic could not back what it found against your answer: {question}. The "
-                "answer stands; it is not independently critiqued.",
+                (f"The critic could not back what it found against your answer: {question}. "
+                 if found["refused"] else
+                 f"The critic stopped before it finished checking your answer: {question}. ")
+                + "The answer stands; it is not independently critiqued.",
                 question=question, check_id=check_id, refusals=found["refused"],
-                said=found["said"], limitation=NOT_INDEPENDENT,
+                said=found["said"], status=found["status"], limitation=NOT_INDEPENDENT,
             )  # fmt: skip
             return
         if found is None:

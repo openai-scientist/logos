@@ -319,6 +319,34 @@ async def test_a_critic_that_cannot_back_its_report_leaves_the_answer_unchecked_
         assert failed["limitation"] == "not independently critiqued"
 
 
+async def test_a_critic_that_stops_before_it_says_leaves_the_answer_unchecked(
+    harness: Harness, monkeypatch
+):
+    question = ask("Is the call's length known before the call?", ["yes", "no"])
+    async with harness.client() as client:
+        w = await ready(harness, client, [
+            [function_call("ask_researcher", question, call_id="q")],
+            [assistant_message("ok")],
+        ])  # fmt: skip
+        # it reads and reads: the safety net of its steps ends its turn ``incomplete``
+        critic = ScriptedModel([
+            [function_call("critic_documents", {"why": "look"}, call_id=f"r{i}")] for i in range(3)
+        ])  # fmt: skip
+        critic.model = "critic-model"
+        assistant = w.s.model
+        harness.app.state.workspace_models = lambda role: (
+            critic if role == Role.CRITIC else assistant
+        )
+        monkeypatch.setattr("logos_agent.runtime.SAFETY_NET_TURNS", 2)
+        await turn(harness, client, w.s, w.ws["id"], w.session["id"])
+        await _decide(client, w, "q", response="choose", answer="yes")
+        await settle(harness)
+        rows = await records(harness, w.ws["id"])
+        assert _payloads(rows, "critic.answer_checked") == []
+        (failed,) = _payloads(rows, "critic.answer_check_failed")
+        assert failed["status"] == "incomplete" and failed["refusals"] == []
+
+
 async def test_without_an_independent_critic_the_answer_is_recorded_unchecked(harness: Harness):
     question = ask("Is the call's length known before the call?", ["yes", "no"])
     async with harness.client() as client:
