@@ -29,12 +29,17 @@ ANSWER_UNCHECKED = "critic.answer_unchecked"
 ANSWER_CHECKING = "critic.answer_checking"
 ANSWER_CHECKED = "critic.answer_checked"
 ANSWER_CHECK_FAILED = "critic.answer_check_failed"
+#: the critic concluded that what it read does not settle the answer
+ANSWER_UNSETTLED = "critic.answer_unsettled"
 
 #: What the critic's check of an answer says of it, by the record of the check.
 CHECKED = {
     ANSWER_CHECKING: "checking",
-    ANSWER_CHECKED: "not_contradicted",  # a critic's silence is not a proof
+    # the critic concluded consistent, with evidence code checked: two models can agree and
+    # both be wrong, so it is not a proof
+    ANSWER_CHECKED: "not_contradicted",
     ANSWER_CONTRADICTION: "contradicted",
+    ANSWER_UNSETTLED: "unchecked",
     ANSWER_CHECK_FAILED: "unchecked",
     ANSWER_UNCHECKED: "unchecked",
 }

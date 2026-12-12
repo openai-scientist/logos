@@ -792,17 +792,21 @@ async def test_an_answer_of_fact_the_documents_contradict_is_checked_and_asked_a
         ws = await workspace(client, s, kind="question", name="Câu hỏi")
         manifest = await context_engine.assemble(harness.app.state, UUID(ws["id"]))
         (doc,) = [i.id for i in manifest.items if i.title == "codebook.txt"]
+        quoted = json.dumps([{"ref": doc, "quote": "Each row is one phone call"}])
         critic = ScriptedModel([
-            [function_call("critic_report_contradiction", {
-                "text": "the codebook says a row is a call",
+            [function_call("critic_conclude", {
+                "verdict": "contradicts", "text": "the codebook says a row is a call",
                 "evidence_json": json.dumps([{"ref": doc, "quote": "one row per customer"}]),
                 "why": "check"}, call_id="bad")],
-            [function_call("critic_report_contradiction", {
+            [function_call("critic_conclude", {
+                "verdict": "contradicts",
                 "text": "the codebook says each row is one phone call, not one customer",
-                "evidence_json": json.dumps([{"ref": doc, "quote": "Each row is one phone call"}]),
-                "why": "check"}, call_id="good")],
+                "evidence_json": quoted, "why": "check"}, call_id="good")],
             [assistant_message("The answer contradicts the codebook.")],
-            [assistant_message("Nothing contradicts the new answer.")],
+            [function_call("critic_conclude", {
+                "verdict": "consistent", "text": "the codebook says each row is one call",
+                "evidence_json": quoted, "why": "check"}, call_id="holds")],
+            [assistant_message("The new answer is consistent with the codebook.")],
         ])  # fmt: skip
         critic.model = "critic-model"
         models = {"assistant": s.model}

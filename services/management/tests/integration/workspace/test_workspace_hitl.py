@@ -13,6 +13,7 @@ from uuid import UUID
 
 import httpx
 import openai
+import pytest
 from agents.testing import ScriptedModel, assistant_message, function_call
 from logos_agent import Role
 from logos_agent.events import PREDICTION_QUESTION
@@ -194,17 +195,24 @@ async def test_an_answer_the_documents_contradict_is_reported_with_evidence_neve
             lambda r: add_document(r, "names.txt", text, "upload"), Actor("user", None, None),
         )  # fmt: skip
         critic = ScriptedModel([
-            [function_call("critic_report_contradiction", {
-                "text": "the documentation says the opposite",
+            [function_call("critic_conclude", {
+                "verdict": "contradicts", "text": "the documentation says the opposite",
                 "evidence_json": json.dumps([{"ref": doc.sha256, "quote": "not in the text"}]),
                 "why": "check"}, call_id="bad")],
-            [function_call("critic_report_contradiction", {
+            [function_call("critic_conclude", {
+                "verdict": "contradicts",
                 "text": "the documentation says the duration is not known before the call",
                 "evidence_json": json.dumps([{"ref": doc.sha256,
                                               "quote": "The duration is not known before"}]),
                 "why": "check"}, call_id="good")],
             [assistant_message("The answer contradicts the documentation.")],
-            [assistant_message("Nothing in the documents contradicts the new answer.")],
+            [function_call("critic_conclude", {
+                "verdict": "consistent",
+                "text": "the documentation says the duration is known only after the call",
+                "evidence_json": json.dumps([{"ref": doc.sha256,
+                                              "quote": "The duration is not known before"}]),
+                "why": "check"}, call_id="holds")],
+            [assistant_message("The new answer is consistent with the documentation.")],
         ])  # fmt: skip
         critic.model = "critic-model"
         script(harness, w, [
@@ -249,7 +257,8 @@ async def test_an_answer_the_documents_contradict_is_reported_with_evidence_neve
         await _decide(client, w, "q2", response="choose", answer="after the call")
         await settle(harness)
         rows = await records(harness, w.ws["id"])
-        assert len(_payloads(rows, "critic.answer_checked")) == 1  # the new answer holds
+        (holds,) = _payloads(rows, "critic.answer_checked")  # the new answer holds, with why
+        assert holds["evidence"][0]["quote"] == "The duration is not known before"
         # asked again: the contradiction is no longer put to the agent
         assert await open_text(harness.app.state, UUID(w.ws["id"])) is None
         # the Evidence Registry shows both answers with what the critic found
@@ -259,7 +268,7 @@ async def test_an_answer_the_documents_contradict_is_reported_with_evidence_neve
                    if e["source"]["kind"] == "researcher"}  # fmt: skip
         assert answers["Is the call's length known before the call?"]["verification"] == (
             "contradicted")  # fmt: skip
-        # the critic found nothing against it: not a proof, so not "verified"
+        # the critic found it consistent: two models can agree and be wrong, so not "verified"
         assert answers[again["question"]]["verification"] == "not_contradicted"
 
 
@@ -298,9 +307,9 @@ async def test_a_critic_that_cannot_back_its_report_leaves_the_answer_unchecked_
             [assistant_message("ok")],
         ])  # fmt: skip
         critic = ScriptedModel([
-            [function_call("critic_report_contradiction", {
-                "text": "the documentation says the opposite", "evidence_json": "[]",
-                "why": "check"}, call_id="bad")],
+            [function_call("critic_conclude", {
+                "verdict": "contradicts", "text": "the documentation says the opposite",
+                "evidence_json": "[]", "why": "check"}, call_id="bad")],
             [assistant_message("The answer contradicts the documentation.")],
         ])  # fmt: skip
         critic.model = "critic-model"
@@ -314,7 +323,7 @@ async def test_a_critic_that_cannot_back_its_report_leaves_the_answer_unchecked_
         rows = await records(harness, w.ws["id"])
         assert _payloads(rows, "critic.answer_checked") == []  # never "no contradiction"
         (failed,) = _payloads(rows, "critic.answer_check_failed")
-        assert failed["refusals"] == ["a contradiction needs evidence"]
+        assert failed["refusals"] == ["contradicts needs evidence"]
         assert failed["said"] == "The answer contradicts the documentation."
         assert failed["limitation"] == "not independently critiqued"
 
@@ -345,6 +354,77 @@ async def test_a_critic_that_stops_before_it_says_leaves_the_answer_unchecked(
         assert _payloads(rows, "critic.answer_checked") == []
         (failed,) = _payloads(rows, "critic.answer_check_failed")
         assert failed["status"] == "incomplete" and failed["refusals"] == []
+
+
+async def _check_with(harness: Harness, client, critic: ScriptedModel) -> list:
+    """One answer of fact checked by ``critic``: the records of the Workspace after it."""
+    question = ask("Is the call's length known before the call?", ["yes", "no"])
+    w = await ready(harness, client, [
+        [function_call("ask_researcher", question, call_id="q")],
+        [assistant_message("ok")],
+    ])  # fmt: skip
+    critic.model = "critic-model"
+    assistant = w.s.model
+    harness.app.state.workspace_models = lambda role: critic if role == Role.CRITIC else assistant
+    await turn(harness, client, w.s, w.ws["id"], w.session["id"])
+    await _decide(client, w, "q", response="choose", answer="yes")
+    await settle(harness)
+    return await records(harness, w.ws["id"])
+
+
+@pytest.mark.parametrize(
+    "steps",
+    [
+        # it says in words that nothing contradicts the answer, and never concludes
+        [[assistant_message("Nothing in the documents contradicts the answer.")]],
+        # it concludes with an argument missing: the call never runs
+        [
+            [
+                function_call(
+                    "critic_conclude", {"verdict": "consistent", "why": "check"}, call_id="c"
+                )
+            ],
+            [assistant_message("Consistent.")],
+        ],
+        # its evidence names nothing the documents hold
+        [
+            [
+                function_call(
+                    "critic_conclude",
+                    {
+                        "verdict": "consistent",
+                        "text": "fine",
+                        "evidence_json": '[{"ref": "nowhere", "quote": "x"}]',
+                        "why": "check",
+                    },
+                    call_id="c",
+                )
+            ],
+            [assistant_message("Consistent.")],
+        ],
+    ],
+    ids=["words_only", "missing_argument", "evidence_that_does_not_hold"],
+)
+async def test_an_answer_is_never_cleared_without_a_conclusion_code_checked(harness, steps):
+    async with harness.client() as client:
+        rows = await _check_with(harness, client, ScriptedModel(steps))
+    assert _payloads(rows, "critic.answer_checked") == []
+    (failed,) = _payloads(rows, "critic.answer_check_failed")
+    assert failed["limitation"] == "not independently critiqued"
+
+
+async def test_a_critic_whose_sources_do_not_settle_the_answer_says_what_is_missing(harness):
+    critic = ScriptedModel([
+        [function_call("critic_conclude", {"verdict": "insufficient", "why": "check",
+                       "text": "no document says when the length is recorded"}, call_id="c")],
+        [assistant_message("The documents do not settle it.")],
+    ])  # fmt: skip
+    async with harness.client() as client:
+        rows = await _check_with(harness, client, critic)
+    assert _payloads(rows, "critic.answer_checked") == []
+    (unsettled,) = _payloads(rows, "critic.answer_unsettled")
+    assert unsettled["text"] == "no document says when the length is recorded"
+    assert await open_text(harness.app.state, rows[0].workspace_id) is None
 
 
 async def test_without_an_independent_critic_the_answer_is_recorded_unchecked(harness: Harness):

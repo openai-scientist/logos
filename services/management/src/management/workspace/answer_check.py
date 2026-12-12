@@ -2,10 +2,14 @@
 
 An answer of fact (``ask``: the kind ``fact``, chosen or in the researcher's own words) goes to the
 critic, on another model than the assistant, in the background: the turn does not wait. The critic
-reads what the kind lets it read (``Checker.tools``) and reports a contradiction only with evidence
-the kind's code finds to hold (``Checker.holds``). The answer itself is never changed: the agent is
-told each contradiction before its next model call (``open_text``) and asks again, showing the
-evidence. With no critic model, or the assistant's own, nothing is checked and the record says so.
+reads what the kind lets it read (``Checker.tools``) and ends with one conclusion
+(``critic_conclude``): the answer is contradicted or consistent, each with evidence the kind's
+code finds to hold (``Checker.holds``), or what it read does not settle it. Only a conclusion
+says how the answer stands: a critic that ends without one, or whose evidence does not hold, or
+whose run fails, leaves the answer not checked, never "no contradiction". The answer itself is
+never changed: the agent is told each contradiction before its next model call (``open_text``)
+and asks again, showing the evidence. With no critic model, or the assistant's own, nothing is
+checked and the record says so.
 """
 
 from __future__ import annotations
@@ -15,7 +19,7 @@ import json
 import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID, uuid4
 
 from logos_agent import (
@@ -39,6 +43,7 @@ from management.workspace.evidence import (
     ANSWER_CHECKING,
     ANSWER_CONTRADICTION,
     ANSWER_UNCHECKED,
+    ANSWER_UNSETTLED,
 )
 from management.workspace.models import StudyRecord
 from management.workspace.record import Actor, append_record, study_reads, study_writes
@@ -46,7 +51,9 @@ from management.workspace.record import Actor, append_record, study_reads, study
 logger = logging.getLogger(__name__)
 
 #: the records that end a check
-ENDS = (ANSWER_CHECKED, ANSWER_CONTRADICTION, ANSWER_CHECK_FAILED)
+ENDS = (ANSWER_CHECKED, ANSWER_CONTRADICTION, ANSWER_UNSETTLED, ANSWER_CHECK_FAILED)
+#: the critic's three conclusions
+Verdict = Literal["contradicts", "consistent", "insufficient"]
 
 
 @dataclass(frozen=True)
@@ -66,10 +73,11 @@ class Checker:
         return (
             "You are the independent critic of a study, on another model than the assistant. The "
             "researcher answered a question of fact. Check the answer against "
-            f"{self.against}. When they contradict it, report it once with "
-            "critic_report_contradiction: what contradicts the answer and the evidence "
-            f"({self.evidence}). When nothing contradicts it, say so in one sentence. You never "
-            "change the answer."
+            f"{self.against}. End with one call of critic_conclude: contradicts (what "
+            "contradicts the answer), consistent (what supports it) or insufficient (what you "
+            f"read does not settle it: say what is missing). Contradicts and consistent cite "
+            f"their evidence ({self.evidence}); code checks each item, so quote word for word. "
+            "You never change the answer."
         )
 
 
@@ -81,11 +89,10 @@ def plain(text: str) -> str:
 async def check(
     context, checker: Checker, *, question: str, answer: str, seen: str, check_id: str | None = None
 ) -> dict[str, Any] | None:
-    """Run the critic on one answer: the contradiction it recorded (``text``, ``evidence``); or,
-    when every report it made was refused or its turn did not end ``done``, ``refused`` (the
-    reasons), ``said`` (its last words) and ``status``: the answer was not checked; or None
-    when it ended and reported nothing. With no independent critic the record says the answer
-    was not checked."""
+    """Run the critic on one answer: its conclusion (``verdict``, ``text``, ``evidence``, the
+    evidence checked by code); or, with none, ``refused`` (why each conclusion it tried was
+    refused), ``said`` (its last words) and ``status`` of its run: the answer was not checked.
+    None with no independent critic: the record says the answer was not checked."""
     from management.workspace.turns import (
         OPEN,
         StudyRecordPort,
@@ -113,43 +120,50 @@ async def check(
         role=str(Role.CRITIC), model=name, scope=context.scope,
     )  # fmt: skip
     actor = Actor("agent", context.user_id, f"critic:{name}")
-    found: dict[str, Any] = {}
+    concluded: dict[str, Any] = {}
     refused: list[str] = []
 
     @tool(
-        reads_outcome=False, changes_data=False, decision=False, words=["recorded"],
-        title="Report a contradicting answer",
+        reads_outcome=False, changes_data=False, decision=False, words=["recorded", "verdict"],
+        title="Conclude the check of an answer",
     )  # fmt: skip
-    async def critic_report_contradiction(text: str, evidence_json: str) -> Result:
-        """Report what contradicts the researcher's answer, with its evidence: a JSON list of
-        the items your instructions name."""
+    async def critic_conclude(verdict: Verdict, text: str, evidence_json: str = "[]") -> Result:
+        """End the check with one conclusion: ``contradicts`` or ``consistent`` with the evidence
+        (a JSON list of the items your instructions name), or ``insufficient`` with what is
+        missing to settle it."""
         try:
-            try:
-                items = json.loads(evidence_json or "[]")
-            except ValueError as error:
-                raise Refused("evidence_json is JSON") from error
-            if not isinstance(items, list) or not items:
-                raise Refused("a contradiction needs evidence")
-            await checker.holds(mine, actor, items)
+            if concluded:
+                raise Refused("the check is already concluded")
+            items: list[Any] = []
+            if verdict != "insufficient":
+                try:
+                    items = json.loads(evidence_json or "[]")
+                except ValueError as error:
+                    raise Refused("evidence_json is JSON") from error
+                if not isinstance(items, list) or not items:
+                    raise Refused(f"{verdict} needs evidence")
+                await checker.holds(mine, actor, items)
         except Refused as refusal:
             refused.append(refusal.reason)
             raise
-        found.update(text=text, evidence=items)
-        async with study_writes(context.app_state, context.workspace_id) as db:
-            await append_record(
-                db, context.workspace_id, kind=ANSWER_CONTRADICTION,
-                payload={"summary": f"Critic: your answer contradicts the documents or the "
-                                    f"data: {text}",
-                         "question": question, "answer": answer, "text": text,
-                         "evidence": items, "check_id": check_id},
-                actor_kind="agent", actor_user_id=context.user_id,
-                actor_label=f"critic:{name}",
-            )  # fmt: skip
-        return Result({"recorded": {"n": 1}})
+        concluded.update(verdict=verdict, text=text, evidence=items)
+        if verdict == "contradicts":
+            # written at once: the agent is told before its next step
+            async with study_writes(context.app_state, context.workspace_id) as db:
+                await append_record(
+                    db, context.workspace_id, kind=ANSWER_CONTRADICTION,
+                    payload={"summary": f"Critic: your answer contradicts the documents or the "
+                                        f"data: {text}",
+                             "question": question, "answer": answer, "text": text,
+                             "evidence": items, "check_id": check_id},
+                    actor_kind="agent", actor_user_id=context.user_id,
+                    actor_label=f"critic:{name}",
+                )  # fmt: skip
+        return Result({"recorded": {"n": 1}, "verdict": verdict})
 
     runtime = Runtime(
         model=model,
-        tools=[*checker.tools(mine, actor), critic_report_contradiction],
+        tools=[*checker.tools(mine, actor), critic_conclude],
         instructions=checker.instructions(),
         record=StudyRecordPort(mine),
         disclosure=OpenDisclosure() if context.scope == OPEN else CellDisclosure(),
@@ -163,10 +177,10 @@ async def check(
         f"What the assistant saw: {seen}\n"
         f"The researcher's answer: {answer}"
     )
-    if not found and (refused or outcome.status != "done"):
-        # it found something it could not back, or it stopped before it said: not checked
-        return {"refused": refused, "said": outcome.output or "", "status": outcome.status}
-    return found or None
+    if concluded:
+        return concluded
+    # no conclusion: what it found it could not back, or it ended or stopped without one
+    return {"refused": refused, "said": outcome.output or "", "status": outcome.status}
 
 
 def checks_of(app_state) -> set[asyncio.Task]:
@@ -189,7 +203,8 @@ async def _note(context, kind: str, summary: str, **data: Any) -> None:
 async def start(context, checker: Checker, *, question: str, answer: str, seen: str) -> str:
     """Check the answer without making the turn wait: ``checking`` once the check is recorded as
     started (``critic.answer_checking``) and runs in the background, which then records its end
-    (``critic.answer_checked``, ``critic.answer_contradiction`` or ``critic.answer_check_failed``);
+    (``critic.answer_checked``, ``critic.answer_contradiction``, ``critic.answer_unsettled`` or
+    ``critic.answer_check_failed``);
     ``unchecked`` when no independent critic can check it (the record says so at once)."""
     from management.workspace.turns import critic_for, model_name
 
@@ -218,23 +233,34 @@ async def start(context, checker: Checker, *, question: str, answer: str, seen: 
                 limitation=NOT_INDEPENDENT,
             )  # fmt: skip
             return
-        if found is not None and "refused" in found:
-            # it found something it could not back: not a contradiction, and not "none found"
+        if found is None:  # no independent critic: the record already says so
+            return
+        if "verdict" not in found:
+            # no conclusion: not a contradiction, and not "none found" either
             await _note(
                 context, ANSWER_CHECK_FAILED,
-                (f"The critic could not back what it found against your answer: {question}. "
+                (f"The critic could not back what it concluded on your answer: {question}. "
                  if found["refused"] else
-                 f"The critic stopped before it finished checking your answer: {question}. ")
+                 f"The critic ended without a conclusion on your answer: {question}. ")
                 + "The answer stands; it is not independently critiqued.",
                 question=question, check_id=check_id, refusals=found["refused"],
                 said=found["said"], status=found["status"], limitation=NOT_INDEPENDENT,
             )  # fmt: skip
-            return
-        if found is None:
+        elif found["verdict"] == "consistent":
             await _note(
                 context, ANSWER_CHECKED,
-                f"The critic checked your answer and found no contradiction: {question}",
-                question=question, check_id=check_id,
+                f"The critic checked your answer and found it consistent with what it read: "
+                f"{question}",
+                question=question, check_id=check_id, text=found["text"],
+                evidence=found["evidence"],
+            )  # fmt: skip
+        elif found["verdict"] == "insufficient":
+            await _note(
+                context, ANSWER_UNSETTLED,
+                f"The critic found nothing that settles your answer: {question}. The answer "
+                f"stands as yours. Missing: {found['text']}",
+                question=question, check_id=check_id, text=found["text"],
+                limitation=NOT_INDEPENDENT,
             )  # fmt: skip
 
     task = asyncio.create_task(work())
