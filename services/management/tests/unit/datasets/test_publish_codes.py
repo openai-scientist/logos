@@ -30,6 +30,10 @@ def test_a_documented_code_left_among_the_values_is_a_limitation():
 
 def test_an_approved_step_on_the_column_answers_it():
     items = [_code("signal")]
-    step = {"state": "approved", "kind": "to_missing", "columns": ["pdays"], "findings": []}
+    step = {
+        "state": "approved", "kind": "to_missing", "step_class": "value", "columns": ["pdays"],
+        "params": {"values": [999]}, "findings": [],
+        "reason": "999 marks no earlier contact", "proposed_by": "agent",
+    }  # fmt: skip
     found = _limitations(items, [step], sealing(items), _parent(), None)
     assert not [x for x in found if x["code"] == "codes_among_values"]
