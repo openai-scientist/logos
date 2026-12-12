@@ -144,14 +144,14 @@ def _resolve(question: str, tables: list[DataTable], constraints: dict[str, Any]
                     },
                 )
         return
-    if len(tables) > 1 and re.search(
-        r"side.by.side|separately|each (?:file|source|table)|từng (?:file|bảng|nguồn)|riêng từng",
-        text,
-    ):
+    if len(tables) > 1:
         compare = re.fullmatch(
-            r"(?:compare (?:the )?(?:mean|average)\s+([\w]+) for each "
-            r"(?:file|source|table) separately"
-            r"|so sánh trung bình\s+([\w]+) của từng (?:file|bảng|nguồn) riêng)",
+            r"(?:compare (?:the )?(?:mean|average)\s+([\w]+) "
+            r"(?:for each (?:file|source|table|dataset) separately|"
+            r"by (?:file|source|table|dataset)|per (?:file|source|table|dataset))"
+            r"|so sánh trung bình\s+([\w]+) "
+            r"(?:của từng (?:file|bảng|nguồn|bộ dữ liệu)(?: riêng)?|"
+            r"theo (?:từng )?(?:file|bảng|nguồn|bộ dữ liệu)))",
             text,
         )
         if compare:
@@ -159,9 +159,11 @@ def _resolve(question: str, tables: list[DataTable], constraints: dict[str, Any]
             constraints.setdefault("operation", "mean")
             constraints.setdefault("comparison_column", compare.group(1) or compare.group(2))
             constraints.setdefault("required_sources", [table.source_id for table in tables])
-        return
+            return
     if len(tables) != 1:
         return
+    if re.match(r"^(?:compare|so sánh)\s+", text) and re.search(r"(?:\bby|theo)\s+[\w]+$", text):
+        text = re.sub(r"^(?:compare|so sánh)\s+", "", text)
     # Matching the whole question prevents silently dropping an unknown filter or condition.
     pattern = (
         r"^(?:(?:what is|what's|calculate|show|find|give me|how many|"

@@ -362,3 +362,48 @@ def test_explicit_raw_inner_join_count_allows_multiplicity(question, reverse):
     )
     assert preflight("Sum amount after join on id.", data, None).status == "blocked"
     assert preflight("Count rows in the join on id.", data, None).status == "blocked"
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "Compare mean value_usd by file",
+        "Compare average value_usd per dataset",
+        "So sánh trung bình value_usd theo từng bộ dữ liệu",
+        "So sánh trung bình value_usd theo bảng",
+    ],
+)
+@pytest.mark.parametrize("reverse", [False, True])
+def test_explicit_comparison_phrases_require_complete_correct_source_values(question, reverse):
+    first = table("a", value_usd=[10, 40])
+    second = table("b", value_usd=[30, 50])
+    missing = table("c", radius=[3])
+    data = [second, first] if reverse else [first, second]
+    checked = preflight(question, data, None)
+    assert checked.constraints["source_mode"] == "compare"
+    assert preflight(question, [first, missing], None).status == "blocked"
+    assert preflight(question, [missing, first], None).status == "blocked"
+    partial = DataResult(pd.DataFrame({"mean": [25]}), ["a", "b"])
+    assert codes(verify(question, data, partial, checked.constraints))["output"] == "blocked"
+    correct = DataResult(pd.DataFrame({"source": ["b", "a"], "mean": [40, 25]}), ["a", "b"])
+    assert codes(verify(question, data, correct, checked.constraints))["output"] == "pass"
+    wrong = DataResult(pd.DataFrame({"source": ["b", "a"], "mean": [25, 40]}), ["a", "b"])
+    assert codes(verify(question, data, wrong, checked.constraints))["output"] == "blocked"
+
+
+def test_single_source_group_by_file_remains_column_grouping():
+    data = [table("a", file=["a", "a", "b"], value_usd=[10, 20, 40])]
+    for question in ("Compare mean value_usd by file", "So sánh trung bình value_usd theo file"):
+        checked = preflight(question, data, None)
+        assert checked.constraints["group_by"] == ["file"]
+        assert checked.constraints.get("source_mode") != "compare"
+        result = DataResult(pd.DataFrame({"file": ["a", "b"], "mean": [15, 40]}), ["a"])
+        assert codes(verify(question, data, result, checked.constraints))["output"] == "pass"
+
+
+def test_unrelated_and_filtered_comparison_is_not_silently_interpreted():
+    data = [table("a", value_usd=[10]), table("b", value_usd=[20])]
+    for question in ("Compare mean value_usd by file where region is west", "Describe file sizes"):
+        checked = preflight(question, data, None)
+        assert "comparison_column" not in checked.constraints
+        assert checked.status == "unverified"
