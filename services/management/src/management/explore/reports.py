@@ -190,7 +190,12 @@ async def run(state, step_id, request, frames, constraints, question):
                     tables = copy.deepcopy(step.tables or [])
                     request_identity = {
                         key: tables[0].get("_explore", {}).get(key)
-                        for key in ("request_id", "request_fingerprint")
+                        for key in (
+                            "request_id",
+                            "request_fingerprint",
+                            "reference_documents",
+                            "reference_provenance",
+                        )
                         if tables[0].get("_explore", {}).get(key) is not None
                     }
                     guard.store(

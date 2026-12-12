@@ -33,6 +33,7 @@ from management.infra.file_store import (
     safe_filename,
 )
 from management.papers.models import PaperEvidence, PaperIndex, PaperProfile
+from management.papers.service import index_supported
 from management.projects import classification
 from management.projects.legal_holds import ensure_no_legal_hold
 from management.projects.models import DocumentClassification, ProjectFile
@@ -102,6 +103,7 @@ class ProjectFileItem(BaseModel):
     created_by_user_id: str
     created_at: datetime
     classification: dict | None = None
+    index_supported: bool = False
     duplicate: bool = False
 
 
@@ -127,6 +129,7 @@ def _item(
         created_by_user_id=str(row.created_by_user_id),
         created_at=row.created_at,
         duplicate=duplicate,
+        index_supported=index_supported(row),
         classification=(
             classification.item(classified, row, legacy_indexed)
             if row.kind in classification.SUPPORTED
@@ -290,8 +293,7 @@ async def list_project_files(
             _item(
                 row,
                 classified.get(row.id),
-                row.id in indexed
-                and (row.id not in classified or classified[row.id].confirmed_type != "paper"),
+                row.id in indexed and row.id not in classified,
                 row.id in duplicate_ids,
             )
             for row in rows
@@ -372,7 +374,7 @@ async def upload_project_file(
                 _item(
                     existing,
                     classified,
-                    indexed and (not classified or classified.confirmed_type != "paper"),
+                    indexed and not classified,
                     has_other_copy,
                 ),
                 "File already exists",
@@ -397,6 +399,8 @@ async def upload_project_file(
         # The queued index references the new file; persist the parent first.
         await db.flush()
         classified = classification.queue(db, row) if kind in classification.SUPPORTED else None
+        if index_supported(row):
+            request.app.state.queue_paper_file(db, row, principal.user.id)
         record_audit(
             db,
             actor_user_id=principal.user.id,
@@ -450,9 +454,7 @@ async def get_classification(
 ):
     await require_project_access(db, principal, project_id)
     file, row, indexed = await _classification(db, project_id, file_id)
-    return ok(
-        classification.item(row, file, indexed and (not row or row.confirmed_type != "paper"))
-    )
+    return ok(classification.item(row, file, indexed and not row))
 
 
 @router.post("/{file_id}/classification/suggest", status_code=202, response_model=ApiResponse[dict])
@@ -472,7 +474,7 @@ async def suggest_classification(
         row.suggestion, row.rationale, row.model, row.prompt_version = None, None, None, None
         row.lease_id = None
     await db.flush()
-    return ok(classification.item(row, file, indexed and row.confirmed_type != "paper"))
+    return ok(classification.item(row, file, False))
 
 
 @router.put("/{file_id}/classification", response_model=ApiResponse[dict])
@@ -499,7 +501,7 @@ async def confirm_classification(
         )
     previous_type = row.confirmed_type
     if previous_type == body.type:
-        return ok(classification.item(row, file, indexed and body.type != "paper"))
+        return ok(classification.item(row, file, False))
     row.confirmed_type, row.confirmed_by, row.confirmed_at = (
         body.type,
         principal.user.id,
@@ -510,24 +512,24 @@ async def confirm_classification(
         select(PaperIndex).where(PaperIndex.project_file_id == file_id).with_for_update()
     )
     if body.type == "other" and paper:
-        paper.lease_id = None
-    if body.type == "paper" and paper is None:
-        request.app.state.queue_paper_file(db, file, principal.user.id)
-    if body.type == "other" and paper and db.bind.dialect.name == "postgresql":
-        await db.execute(
-            text(
-                "UPDATE papers.jobs SET status='paused', generation=:generation "
-                "WHERE project_id=:project_id AND file_id=:file_id"
-            ),
-            {"generation": uuid4(), "project_id": project_id, "file_id": file_id},
-        )
-    if (
-        body.type == "paper"
-        and paper
-        and (previous_type == "other" or paper.status in ("queued", "parsing", "embedding"))
-    ):
-        paper.status, paper.lease_id, paper.next_run_at = "queued", None, None
-        paper.attempts, paper.error = 0, None
+        if paper.status in ("profiling", "ready"):
+            paper.status = "searchable"
+        paper.profile_error = None
+        profile = await db.get(PaperProfile, file_id)
+        if profile is not None and profile.edited_by is None:
+            await db.delete(profile)
+        if db.bind.dialect.name == "postgresql":
+            await db.execute(
+                text(
+                    "DELETE FROM papers.profile_vectors "
+                    "WHERE project_id=:project_id AND file_id=:file_id"
+                ),
+                {"project_id": project_id, "file_id": file_id},
+            )
+    if body.type == "paper" and paper is None and index_supported(file):
+        paper = request.app.state.queue_paper_file(db, file, principal.user.id)
+    if body.type == "paper" and paper and paper.name_suggestion is None:
+        paper.name_suggestion = {"status": "pending", "attempts": 0}
     record_audit(
         db,
         actor_user_id=principal.user.id,
@@ -538,7 +540,7 @@ async def confirm_classification(
         details={"confirmed_type": body.type},
     )
     await db.flush()
-    return ok(classification.item(row, file, indexed and body.type != "paper"))
+    return ok(classification.item(row, file, False))
 
 
 @router.get(

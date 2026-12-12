@@ -187,17 +187,14 @@ async def test_paper_names_use_scoped_excerpts_and_keep_originals_and_edited_tit
         )
         assert uploaded.status_code == 201, uploaded.text
         file_id = UUID(uploaded.json()["data"]["id"])
+        confirmed = await http.put(
+            f"{base}/files/{file_id}/classification", json={"type": "paper"}, headers=headers
+        )
+        assert confirmed.status_code == 200, confirmed.text
         async with harness.factory() as db:
-            file = await db.get(ProjectFile, file_id)
-            db.add(
-                PaperIndex(
-                    project_file_id=file_id,
-                    project_id=file.project_id,
-                    sha256=file.sha256,
-                    status="searchable",
-                    created_by_user_id=file.created_by_user_id,
-                )
-            )
+            row = await db.scalar(select(PaperIndex).where(PaperIndex.project_file_id == file_id))
+            assert row.status == "queued"
+            row.status = "searchable"
             await db.commit()
 
         async def fake_http(request):

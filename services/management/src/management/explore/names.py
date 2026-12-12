@@ -290,7 +290,7 @@ async def paper_name(
         .execution_options(populate_existing=True)
     )
     decision = await db.get(DocumentClassification, file.id)
-    if decision and decision.confirmed_type == "other":
+    if decision is None or decision.confirmed_type != "paper":
         raise APIError(409, "DOCUMENT_NOT_PAPER", "This document is not confirmed as a paper")
     if row.status not in ("searchable", "profiling", "ready") or row.sha256 != file.sha256:
         raise APIError(409, "NAME_SOURCE_NOT_READY", "Wait until the paper is searchable")
@@ -306,7 +306,7 @@ async def paper_name(
     ensure_writable_project(project)
     await db.refresh(file)
     decision = await db.get(DocumentClassification, file.id, populate_existing=True)
-    if decision and decision.confirmed_type == "other":
+    if decision is None or decision.confirmed_type != "paper":
         raise APIError(409, "DOCUMENT_NOT_PAPER", "This document is not confirmed as a paper")
     if row.status not in ("searchable", "profiling", "ready") or file.sha256 != expected_sha:
         raise APIError(409, "NAME_SOURCE_NOT_READY", "Wait until the paper is searchable")

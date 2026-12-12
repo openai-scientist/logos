@@ -27,9 +27,7 @@ async def poll_once(state: Any) -> bool:
         query = (
             select(PaperIndex, ProjectFile)
             .join(ProjectFile, ProjectFile.id == PaperIndex.project_file_id)
-            .join(DocumentClassification, DocumentClassification.project_file_id == ProjectFile.id)
             .where(
-                DocumentClassification.confirmed_type == "paper",
                 PaperIndex.status.in_(("queued", "parsing", "embedding")),
                 or_(PaperIndex.next_run_at.is_(None), PaperIndex.next_run_at <= now),
             )
@@ -43,12 +41,7 @@ async def poll_once(state: Any) -> bool:
         await get_project(db, row.project_id, lock=True)
         row = await db.scalar(
             select(PaperIndex)
-            .join(
-                DocumentClassification,
-                DocumentClassification.project_file_id == PaperIndex.project_file_id,
-            )
             .where(
-                DocumentClassification.confirmed_type == "paper",
                 PaperIndex.id == row.id,
                 PaperIndex.status.in_(("queued", "parsing", "embedding")),
                 or_(PaperIndex.next_run_at.is_(None), PaperIndex.next_run_at <= now),
@@ -98,9 +91,20 @@ async def poll_once(state: Any) -> bool:
                 and row.status in ("parsing", "embedding")
             ):
                 missing = isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code == 404
-                if sending or missing:
+                terminal = isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code in (
+                    413,
+                    415,
+                )
+                if terminal:
+                    row.status = "failed"
+                elif sending or missing:
                     row.status = "queued" if row.attempts < 3 else "failed"
-                row.error = f"Paper service request failed ({type(exc).__name__})"
+                row.error = (
+                    f"Indexing rejected the file (HTTP {exc.response.status_code}); "
+                    "check format and size"
+                    if terminal
+                    else f"Paper service request failed ({type(exc).__name__})"
+                )
                 row.next_run_at = now + timedelta(seconds=30 * 2 ** min(row.attempts, 5))
                 row.lease_id = None
                 await db.commit()
@@ -117,7 +121,12 @@ async def poll_once(state: Any) -> bool:
             and row.sha256 == expected_sha
             and row.status in ("parsing", "embedding")
         ):
-            row.status = "parsing" if result["status"] == "queued" else result["status"]
+            # Older releases paused service jobs on reclassification. Resubmit them through
+            # the normal queue instead of persisting an unsupported management status.
+            status = result["status"]
+            row.status = (
+                "queued" if status == "paused" else "parsing" if status == "queued" else status
+            )
             row.pipeline_version = result.get("pipeline_version")
             row.chunk_count = result.get("chunk_count", row.chunk_count)
             row.error = result.get("error")
@@ -213,8 +222,11 @@ async def profile_once(state: Any) -> bool:
             logger.warning("Paper profile failed: %s", type(exc).__name__)
             row = await db.get(PaperIndex, row_id)
             current_profile = await db.get(PaperProfile, file_id)
+            decision = await db.get(DocumentClassification, file_id)
             if (
                 row
+                and decision is not None
+                and decision.confirmed_type == "paper"
                 and row.sha256 == sha
                 and row.status in ("profiling", "ready")
                 and (current_profile is None or current_profile.edited_by is None)

@@ -191,7 +191,7 @@ async def test_verification_progress_is_emitted_once_only_when_claims_are_checke
 async def test_ambiguous_followup_requests_clarification_without_retrieval(monkeypatch):
     file_id = uuid4()
     row = SimpleNamespace(status="ready", sha256="hash", pipeline_version="v1")
-    file = SimpleNamespace(id=file_id, original_filename="paper.pdf")
+    file = SimpleNamespace(id=file_id, original_filename="paper.pdf", sha256="hash")
 
     async def sources(*_args):
         return [(row, file)]

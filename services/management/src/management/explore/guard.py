@@ -160,6 +160,7 @@ def report_fingerprint(body, session):
         else None,
         "dataset_version_ids": session.dataset_version_ids,
         "dataset_resources": session.dataset_resources or {},
+        "reference_document_ids": [str(value) for value in body.reference_document_ids],
     }
     return hashlib.sha256(
         json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()

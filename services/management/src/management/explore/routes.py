@@ -35,6 +35,7 @@ from management.explore import (
     guard,
     intent,
     paper_answers,
+    reference_documents,
     reports,
     service,
     titles,
@@ -77,6 +78,7 @@ class SessionAsk(BaseModel):
     request_id: UUID | None = None
     scope: Literal["auto", "data", "papers"] = "auto"
     clarification_confirmation: ClarificationConfirmation | None = None
+    reference_document_ids: list[UUID] = Field(default_factory=list, max_length=24)
 
 
 class SessionAnalyze(BaseModel):
@@ -85,6 +87,7 @@ class SessionAnalyze(BaseModel):
     max_steps: int = Field(default=6, ge=1, le=8)
     request_id: UUID | None = None
     clarification_confirmation: ClarificationConfirmation | None = None
+    reference_document_ids: list[UUID] = Field(default_factory=list, max_length=24)
 
 
 class InsightBody(BaseModel):
@@ -448,6 +451,8 @@ async def ask_in_session(
         await db.commit()
         return ok(service.step_item(step))
     if scope == "papers":
+        if body.reference_document_ids:
+            raise APIError(422, "VALIDATION_ERROR", "Reference documents require data scope")
         key = (session_id, body.request_id) if body.request_id is not None else None
         task = asyncio.current_task()
         if key is not None and key in _running:
@@ -505,6 +510,10 @@ async def ask_in_session(
     if key is not None and task is not None:
         _running[key] = task
     try:
+        references, reference_context, reference_provenance = await reference_documents.retrieve(
+            request.app.state, db, project_id, body.reference_document_ids, body.question
+        )
+        reference_documents.check_parent(parent, references)
         model = await formulator.model(db, request.app.state)
         selected_versions = versions
         versions, names, reads = await service.read_all(
@@ -533,6 +542,8 @@ async def ask_in_session(
         if preflight.status == "blocked":
             outcome = "clarification" if preflight.clarification else "insufficient_evidence"
             guard.store(tables, guard.metadata(preflight, tables, outcome=outcome))
+            tables[0]["_explore"]["reference_documents"] = references
+            tables[0]["_explore"]["reference_provenance"] = reference_provenance
             step = service.keep(
                 session,
                 {
@@ -551,7 +562,9 @@ async def ask_in_session(
             await db.commit()
             return ok(service.step_item(step))
         before = None if parent is None or constraints else (parent.dialog, parent.rows or [])
-        engine_question = guard.engine_question(question, preflight.constraints, tables)
+        engine_question = reference_documents.apply(
+            guard.engine_question(question, preflight.constraints, tables), reference_context
+        )
         ask_progress.emit("synthesize", "Running data analysis")
         answer = await formulator.ask(
             request.app.state,
@@ -585,6 +598,8 @@ async def ask_in_session(
             tables,
             guard.metadata(checked, tables, outcome=outcome, df_version=answer.get("df_version")),
         )
+        tables[0]["_explore"]["reference_documents"] = references
+        tables[0]["_explore"]["reference_provenance"] = reference_provenance
         step = service.keep(session, answer, question, parent, tables, principal.user.id)
         step.started_at = started_at
         step.duration_ms = int((time.monotonic() - clock) * 1000)
@@ -727,6 +742,14 @@ async def confirm_paper_citation(
     source = payload.get("snapshot", {}).get("sources", {}).get(str(file_id), {})
     if not file or file.project_id != project_id or file.sha256 != source.get("sha256"):
         raise APIError(409, "PAPER_SOURCE_CHANGED", "The cited file is no longer available")
+    chosen = await paper_answers.sources(db, project_id, [file_id])
+    row = chosen[0][0]
+    if (
+        row.status not in ("searchable", "profiling", "ready")
+        or row.sha256 != file.sha256
+        or row.pipeline_version != source.get("pipeline_version")
+    ):
+        raise APIError(409, "PAPER_SOURCE_CHANGED", "The cited index is no longer available")
     existing = await db.scalar(
         select(PaperEvidence).where(
             PaperEvidence.step_id == step_id, PaperEvidence.number == number
@@ -787,6 +810,9 @@ async def _analyze_session(project_id, session_id, body, request, principal, db)
     if session is None:
         raise APIError(404, "NOT_FOUND", "Session was not found")
     guard.require_rollout(request.app.state.settings, project_id)
+    references, reference_context, reference_provenance = await reference_documents.retrieve(
+        request.app.state, db, project_id, body.reference_document_ids, body.question
+    )
     fingerprint = guard.report_fingerprint(body, session) if body.request_id else None
     if body.request_id:
         previous = await db.scalars(
@@ -803,6 +829,7 @@ async def _analyze_session(project_id, session_id, body, request, principal, db)
                         "REPORT_REQUEST_CONFLICT",
                         "This request ID belongs to a different report.",
                     )
+                reference_documents.check_parent(existing, references)
                 return ok(service.step_item(existing))
     if await db.scalar(
         select(ProjectExploreStep.id).where(
@@ -815,6 +842,7 @@ async def _analyze_session(project_id, session_id, body, request, principal, db)
     parent = (
         await service.parent_of(db, session, body.parent_step_id) if body.parent_step_id else None
     )
+    reference_documents.check_parent(parent, references)
     if not session.dataset_version_ids:
         raise APIError(
             409, "SESSION_HAS_NO_DATA", "Load a dataset version into this session before asking."
@@ -850,6 +878,8 @@ async def _analyze_session(project_id, session_id, body, request, principal, db)
             preflight, tables, outcome=outcome if preflight.status == "blocked" else "running"
         ),
     )
+    tables[0]["_explore"]["reference_documents"] = references
+    tables[0]["_explore"]["reference_provenance"] = reference_provenance
     if body.request_id:
         tables[0]["_explore"].update(
             request_id=str(body.request_id), request_fingerprint=fingerprint
@@ -884,7 +914,10 @@ async def _analyze_session(project_id, session_id, body, request, principal, db)
                 model,
                 names,
                 reads,
-                guard.engine_question(question, preflight.constraints, tables),
+                reference_documents.apply(
+                    guard.engine_question(question, preflight.constraints, tables),
+                    reference_context,
+                ),
                 body.max_steps,
             ),
             frames,

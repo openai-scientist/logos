@@ -95,6 +95,62 @@ async def _session(client, s, versions=(), title=None):
     return made.json()["data"]
 
 
+async def test_data_reference_selection_is_passed_to_formulator_and_revalidated(
+    harness, monkeypatch
+):
+    from management.explore import reference_documents
+
+    document_id = uuid4()
+    snapshot = [{"project_file_id": str(document_id), "sha256": "hash", "pipeline_version": "v1"}]
+    seen = []
+
+    async def retrieve(_state, _db, _project, ids, _question):
+        seen.append(ids)
+        return (snapshot, '[{"content":"age means years"}]', []) if ids else ([], "", [])
+
+    monkeypatch.setattr(reference_documents, "retrieve", retrieve)
+    harness.app.state.settings.explorer_url = "http://explorer.test"
+    requests = []
+
+    async def explorer(request):
+        if request.url.path == "/explore":
+            requests.append(json.loads(request.content))
+            return httpx.Response(200, json=REPLY)
+        return httpx.Response(500)
+
+    harness.app.state.explorer_transport = httpx.MockTransport(explorer)
+    async with harness.client() as client:
+        s = await study(harness, client)
+        version = await _upload(client, s)
+        session = await _session(client, s, [version])
+        path = _url(s, f"/sessions/{session['id']}/ask")
+        response = await client.post(
+            path,
+            headers=s.headers,
+            json={
+                "question": "Show job counts",
+                "scope": "data",
+                "reference_document_ids": [str(document_id)],
+            },
+        )
+        assert response.status_code == 201, response.text
+        item = response.json()["data"]
+        assert item["reference_documents"] == snapshot
+        assert "age means years" in requests[0]["question"]
+        followup = await client.post(
+            path,
+            headers=s.headers,
+            json={
+                "question": "Show another summary",
+                "scope": "data",
+                "parent_step_id": item["id"],
+            },
+        )
+        assert followup.status_code == 409
+        assert followup.json()["error"]["code"] == "SOURCE_CHANGED"
+        assert seen == [[document_id], []]
+
+
 async def test_detailed_explanation_background_and_rewrite(harness):
     from management.explore import explanations
 

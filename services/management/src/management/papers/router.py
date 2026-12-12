@@ -10,6 +10,7 @@ from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.access.service import ensure_writable_project, require_project_access
+from management.core.errors import APIError
 from management.core.responses import ApiResponse, ErrorResponse, ok
 from management.core.sessions import Principal, require_active_csrf, require_active_principal
 from management.db.session import get_db
@@ -18,6 +19,7 @@ from management.papers import profiles, service
 from management.papers.client import papers_enabled
 from management.papers.models import PaperIndex, PaperProfile
 from management.papers.service import PaperItem, PapersListResponse
+from management.projects.models import DocumentClassification
 
 router = APIRouter(prefix="/projects/{project_id}/papers", tags=["project papers"])
 
@@ -68,7 +70,7 @@ async def list_project_papers(
     status_code=202,
     response_model=ApiResponse[PaperItem],
     summary="Index a project file as a searchable paper",
-    description="Project Manager or Researcher only. Only pdf, docx, and text files are accepted.",
+    description="Project Manager or Researcher only. CSV, TSV and XLSX are limited to 5 MiB.",
     responses=PAPER_ERRORS,
 )
 async def index_project_paper(
@@ -79,7 +81,7 @@ async def index_project_paper(
     db: AsyncSession = Depends(get_db, scope="function"),
     store: FileStore = Depends(get_file_store),
 ) -> ApiResponse[PaperItem]:
-    project, _ = await require_project_access(db, principal, project_id, contribute=True)
+    project, _ = await require_project_access(db, principal, project_id, contribute=True, lock=True)
     ensure_writable_project(project)
     item = await service.index_paper(
         request.app.state,
@@ -111,7 +113,7 @@ async def reindex_project_paper(
     db: AsyncSession = Depends(get_db, scope="function"),
     store: FileStore = Depends(get_file_store),
 ) -> ApiResponse[PaperItem]:
-    project, _ = await require_project_access(db, principal, project_id, contribute=True)
+    project, _ = await require_project_access(db, principal, project_id, contribute=True, lock=True)
     ensure_writable_project(project)
     item = await service.reindex_paper(
         request.app.state,
@@ -161,10 +163,11 @@ async def get_profile(
 ):
     await require_project_access(db, principal, project_id)
     _, file = await service.find_paper(db, project_id, paper_id)
+    decision = await db.get(DocumentClassification, file.id)
+    if decision is None or decision.confirmed_type != "paper":
+        raise APIError(404, "NOT_FOUND", "Paper profile was not found")
     profile = await db.get(PaperProfile, file.id)
     if profile is None:
-        from management.core.errors import APIError
-
         raise APIError(404, "NOT_FOUND", "Paper profile was not found")
     return ok(profiles.item(profile))
 
@@ -181,19 +184,18 @@ async def update_profile(
     project, _ = await require_project_access(db, principal, project_id, contribute=True, lock=True)
     ensure_writable_project(project)
     _, file = await service.find_paper(db, project_id, paper_id)
+    decision = await db.get(DocumentClassification, file.id)
+    if decision is None or decision.confirmed_type != "paper":
+        raise APIError(404, "NOT_FOUND", "Paper profile was not found")
     index = await db.scalar(
         select(PaperIndex).where(PaperIndex.project_file_id == file.id).with_for_update()
     )
     profile = await db.get(PaperProfile, file.id)
     if profile is None:
-        from management.core.errors import APIError
-
         raise APIError(404, "NOT_FOUND", "Paper profile was not found")
     try:
         profile.profile = profiles.apply_patch(profile.profile, body).model_dump()
     except ValidationError as exc:
-        from management.core.errors import APIError
-
         raise APIError(422, "VALIDATION_ERROR", "Invalid paper profile") from exc
     profile.edited_by = principal.user.id
     if index is not None:

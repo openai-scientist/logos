@@ -8,7 +8,7 @@ from pydantic import SecretStr
 from sqlalchemy import select
 
 from management.papers import jobs as paper_jobs
-from management.papers.models import PaperIndex
+from management.papers.models import PaperIndex, PaperProfile
 from management.projects import classification
 from management.projects.models import DocumentClassification
 from tests.helpers.identity import login, mutation_headers
@@ -36,7 +36,8 @@ async def test_suggestion_confirmation_and_reclassification_preserve_file_and_in
         file_id = item["id"]
         assert item["classification"]["status"] == "queued"
         async with harness.factory() as db:
-            assert await db.scalar(select(PaperIndex.id)) is None
+            index = await db.scalar(select(PaperIndex))
+            assert index is not None and index.name_suggestion is None
         assert await classification.poll_once(harness.app.state)
         result = (await http.get(f"{base}/files/{file_id}/classification")).json()["data"]
         assert result["status"] == "suggested" and result["suggestion"] == "paper"
@@ -51,6 +52,7 @@ async def test_suggestion_confirmation_and_reclassification_preserve_file_and_in
                 select(PaperIndex).where(PaperIndex.project_file_id == UUID(file_id))
             )
             assert paper.status == "queued"
+            assert paper.name_suggestion == {"status": "pending", "attempts": 0}
         assert not await paper_jobs.poll_once(harness.app.state)
         harness.settings.papers_service_url = "http://papers.test"
         harness.settings.papers_service_token = SecretStr("test-token")
@@ -60,23 +62,44 @@ async def test_suggestion_confirmation_and_reclassification_preserve_file_and_in
             )
         )
         assert await paper_jobs.poll_once(harness.app.state)
+        async with harness.factory() as db:
+            paper = await db.scalar(
+                select(PaperIndex).where(PaperIndex.project_file_id == UUID(file_id))
+            )
+            db.add(
+                PaperProfile(
+                    project_file_id=paper.project_file_id,
+                    sha256=paper.sha256,
+                    edited_by=paper.created_by_user_id,
+                    profile={"title": "My edited title"},
+                    model="test",
+                    prompt_version="1",
+                )
+            )
+            await db.commit()
         other = await http.put(
             f"{base}/files/{file_id}/classification", json={"type": "other"}, headers=headers
         )
         assert other.status_code == 200 and other.json()["data"]["confirmed_type"] == "other"
-        assert (await http.get(f"{base}/papers")).json()["data"]["items"] == []
+        assert (await http.get(f"{base}/papers")).json()["data"]["items"][0][
+            "document_type"
+        ] == "document"
         selection = await http.post(
             f"{base}/explore/sessions", json={"paper_file_ids": [file_id]}, headers=headers
         )
-        assert selection.status_code == 409
-        assert selection.json()["error"]["code"] == "DOCUMENT_NOT_PAPER"
+        assert selection.status_code == 201
         forbidden = await http.post(
             f"{base}/papers", json={"project_file_id": file_id}, headers=headers
         )
-        assert (
-            forbidden.status_code == 409
-            and forbidden.json()["error"]["code"] == "PAPER_CONFIRMATION_REQUIRED"
+        assert forbidden.status_code == 202
+        assert (await http.get(f"{base}/papers/{file_id}/profile")).status_code == 404
+        restored = await http.put(
+            f"{base}/files/{file_id}/classification", json={"type": "paper"}, headers=headers
         )
+        assert restored.status_code == 200
+        assert (await http.get(f"{base}/papers")).json()["data"]["items"][0][
+            "display_name"
+        ] == "My edited title"
         async with harness.factory() as db:
             assert await db.scalar(
                 select(PaperIndex.id).where(PaperIndex.project_file_id == UUID(file_id))
@@ -168,23 +191,10 @@ async def test_legacy_index_is_not_relabelled_or_processed_before_confirmation(h
         async with harness.factory() as db:
             decision = await db.get(DocumentClassification, UUID(file_id))
             await db.delete(decision)
-            db.add(
-                PaperIndex(
-                    project_id=UUID(project["id"]),
-                    project_file_id=UUID(file_id),
-                    sha256=uploaded.json()["data"]["sha256"],
-                    status="queued",
-                    progress=0,
-                    chunk_count=0,
-                    attempts=0,
-                    created_by_user_id=UUID(auth["user"]["id"]),
-                )
-            )
             await db.commit()
         state = (await http.get(f"{base}/files/{file_id}/classification")).json()["data"]
         assert state["status"] == "not_requested" and state["legacy_indexed"] is True
         assert state["confirmed_type"] is None
-        assert not await paper_jobs.poll_once(harness.app.state)
         assert not await paper_jobs.profile_once(harness.app.state)
         confirmed = await http.put(
             f"{base}/files/{file_id}/classification", json={"type": "other"}, headers=headers

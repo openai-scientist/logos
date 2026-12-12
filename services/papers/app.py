@@ -414,8 +414,9 @@ def profile_embedding(file_id: UUID, body: ProfileEmbedding):
         if not cur.fetchone():
             raise HTTPException(409, "Paper index changed")
         cur.execute(
-            "SELECT profile->>'summary' FROM paper_profiles "
-            "WHERE project_file_id=%s AND sha256=%s FOR UPDATE",
+            "SELECT p.profile->>'summary' FROM paper_profiles p "
+            "JOIN document_classifications c USING (project_file_id) "
+            "WHERE p.project_file_id=%s AND p.sha256=%s AND c.confirmed_type='paper' FOR UPDATE",
             (file_id, body.sha256),
         )
         profile = cur.fetchone()
