@@ -94,7 +94,7 @@ def _declare(column: str):
     return work
 
 
-async def _two_outcome_workspace(harness, client, purpose: str):
+async def _two_outcome_workspace(harness, client, purpose: str, *, seal_before_checks=False):
     s = await study(harness, client)
     ws = await workspace(client, s)
     base = f"{s.base}/{ws['id']}/data"
@@ -105,6 +105,16 @@ async def _two_outcome_workspace(harness, client, purpose: str):
     version_id = await intake_of(client, s, uploaded.json()["data"])
     opened = await open_data(client, s, ws, version_id, outcome="y", purpose=purpose)
     assert opened["outcomes"] == ["y"]
+    if seal_before_checks:
+        # Materialize the opened version and declare its outcome before any profiling.
+        def prepare(record):
+            service._revising(record).declare_outcome("y")
+
+        await jobs_of(harness.app.state).run(harness.app.state, UUID(ws["id"]), prepare, AGENT)
+        sealed = await client.post(
+            f"{base}/seal", json={"method": "random", "fraction": 0.2}, headers=s.headers
+        )
+        await _job(harness, client, base, sealed)
     # the checks read the outcome the Workspace was opened with, as a researcher's run does
     body = {"dataset_version_id": version_id, "outcome": "y"}
     await _job(harness, client, base, await client.post(f"{base}/checks", json=body,

@@ -39,7 +39,6 @@ from tests.integration.workspace.helpers import (
     workspace,
 )
 from tests.integration.workspace.test_dataset_lifecycle import _approve, _published, _step
-from tests.integration.workspace.test_workspace_data import _job
 from tests.integration.workspace.test_workspace_data_agent import sent
 from tests.integration.workspace.test_workspace_design import _dry_run, _local_sandbox
 from tests.integration.workspace.test_workspace_multi_outcome import _two_outcome_workspace
@@ -147,12 +146,11 @@ async def _published_run(harness, client, *, sealed=False):
     """A data Workspace whose Run #001 published a version (so committed a handoff) and is
     completed, and a question Workspace."""
     purpose = "predict_or_test" if sealed else "explore"
-    s, ws, base, _ = await _two_outcome_workspace(harness, client, purpose)
+    s, ws, base, _ = await _two_outcome_workspace(
+        harness, client, purpose, seal_before_checks=sealed
+    )
     run = await _start(client, s, ws, title="Chuẩn bị dữ liệu")
     if sealed:
-        answer = await client.post(f"{base}/seal", json={"method": "random", "fraction": 0.2},
-                                   headers=s.headers)  # fmt: skip
-        await _job(harness, client, base, answer)
         timing = await _post(
             client,
             f"{base}/handoff/answers",
@@ -848,7 +846,7 @@ async def test_a_reviewed_question_exports_ed_input_from_the_pinned_publication(
         (hypothesis,) = snapshot["document"]["hypotheses"]
         assert readiness["level"] == "handoff", (
             [c for level in readiness["levels"] for c in level["conditions"] if not c["holds"]],
-            snapshot["document"]["question"]["feasibility"],
+            [item for item in snapshot["document"]["question"]["feasibility"] if not item["met"]],
             hypothesis["look"],
         )
         assert (await _finish(client, s, question_ws, run_id)).status_code == 200
