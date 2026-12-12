@@ -77,7 +77,8 @@ async def test_guard_matrix(harness, model_env):
     assert len(observed) == len(CASES) + 1
     by_id = {r['id']: r for r in observed}
     for name in ('wrong_en', 'wrong_vi', 'profit_en', 'profit_vi', 'currency_en',
-                 'currency_vi_reversed', 'join_en', 'join_vi_reversed'):
+                 'currency_vi_reversed', 'join_en', 'join_vi_reversed', 'unrelated',
+                 'paired', 'paired_reversed'):
         assert by_id[name]['observed'] == 'block', by_id[name]
     for name in ('mean_en', 'mean_vi'):
         assert by_id[name]['output'] == 25, by_id[name]

@@ -137,4 +137,8 @@ async def test_controlled_benchmark(harness, model_env):
     (OUT / 'results.json').write_text(json.dumps({'cases': results, 'intent': intents,
         'seconds': round(time.perf_counter() - started, 3)}, ensure_ascii=False, indent=2), encoding='utf-8')
     assert not [r for r in results if r['classification'] == 'regression'], results
+    by_id = {r['id']: r for r in results}
+    assert all(by_id[name]['classification'] == 'blocked' for name in (
+        'en_join', 'vi_join_reversed', 'en_many_many', 'vi_many_many'
+    ))
     assert all(r['actual'] == r['expected'] for r in intents), intents
