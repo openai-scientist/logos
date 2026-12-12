@@ -121,12 +121,6 @@ SHELL_TITLE = "Run code in the sandbox"
 #: that never ends, so it is far above any turn of real work. Reached, the turn ends
 #: ``incomplete`` with a summary; it does not raise.
 SAFETY_NET_TURNS = 1000
-#: told to the model once a turn worked longer than expected: it decides, nothing is cut
-OVER_TIME = (
-    "Time: this turn has worked {worked} minutes; a turn is expected to take about {expected}. "
-    "Go on with the work that changes your answer. If what is left would not, end the turn with "
-    "what you have, what is left and what comes next."
-)
 
 _ANSWER: contextvars.ContextVar[dict[str, Any] | None] = contextvars.ContextVar(
     "answer", default=None
@@ -905,12 +899,8 @@ class Runtime:
         model_settings: ModelSettings | None = None,
         phase: Callable[[], Any] | None = None,
         sandboxes: LiveSandboxes | None = None,
-        turn_seconds: float | None = None,
     ) -> None:
         self.record = record
-        # how long a turn is expected to work: past it the model is told, at each call, and
-        # decides whether to go on; nothing is cut
-        self.turn_seconds = turn_seconds
         self.disclosure = disclosure
         self.mode = Mode(mode)
         self.role = Role(role)
@@ -970,8 +960,6 @@ class Runtime:
                 text = "\n\n".join(
                     p for p in (self._own, self.phase_now.text, guidance, whole) if p
                 )
-            if (late := self._over_time()) is not None:
-                text = f"{text}\n\n{late}"
             if self.mode == Mode.GUIDED and self.role != Role.CRITIC:
                 return f"{text}\n\n{GUIDED_PLAN}"
             return text
@@ -1487,16 +1475,6 @@ class Runtime:
             return RunErrorHandlerResult(final_output=text)
 
         return handle
-
-    def _over_time(self) -> str | None:
-        """What the model is told once the turn worked longer than expected, or None."""
-        turn = self._turn
-        if turn is None or self.turn_seconds is None:
-            return None
-        worked = turn.worked + time.monotonic() - turn.began
-        if worked < self.turn_seconds:
-            return None
-        return OVER_TIME.format(worked=round(worked / 60), expected=round(self.turn_seconds / 60))
 
     async def _close(self, turn: _Turn) -> None:
         result = turn.result

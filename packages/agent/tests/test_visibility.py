@@ -318,18 +318,16 @@ def _slow(group: str, call_id: str) -> dict:
     return {"output": [call]}
 
 
-async def test_a_turn_past_its_expected_time_is_told_so_and_is_never_cut():
+async def test_a_turn_is_measured_by_its_work_and_never_cut_or_told_of_time():
     slow_runs.clear()
     model = ScriptedModel(
         [_slow("a", "c1"), _slow("b", "c2"), {"output": [assistant_message("both counted")]}]
     )
-    rt = make(model, tools=(count_slowly,), turn_seconds=0.1)
+    rt = make(model, tools=(count_slowly,))
     events = await collect(rt.stream("count a and b"))
-    assert slow_runs == ["a", "b"]  # every call the model made ran
-    assert events[-1]["status"] == "done" and rt.outcome.output == "both counted"
+    assert slow_runs == ["a", "b"] and rt.outcome.output == "both counted"
     first, *later = model.calls
-    assert "Time: this turn has worked" not in first.system_instructions
-    assert all("a turn is expected to take about" in c.system_instructions for c in later)
+    assert all(c.system_instructions == first.system_instructions for c in later)
     (used,) = of(events, "usage")
     assert used["timing"]["worked_ms"] >= 600
 
@@ -343,12 +341,11 @@ def choose_group(group: str) -> Result:
 async def test_a_wait_for_the_researcher_does_not_count_as_the_turns_work():
     choose = function_call("choose_group", {"group": "a", "why": "Choose."}, call_id="d1")
     steps = [{"output": [choose]}, {"output": [assistant_message("chosen")]}]
-    waiting = await make(ScriptedModel(steps), tools=(choose_group,), turn_seconds=0.3).run("go")
+    waiting = await make(ScriptedModel(steps), tools=(choose_group,)).run("go")
     assert waiting.status == "waiting_approval"
-    await asyncio.sleep(0.4)  # the researcher takes longer than a turn is expected to work
-    model = ScriptedModel(steps[1:])
-    done = await make(model, tools=(choose_group,), turn_seconds=0.3).resume(
-        waiting.state, approve=["d1"]
-    )
-    assert done.status == "done"
-    assert "Time: this turn has worked" not in model.calls[0].system_instructions
+    await asyncio.sleep(0.4)  # the researcher takes a while
+    later = make(ScriptedModel(steps[1:]), tools=(choose_group,))
+    events = await collect(later.resume_stream(waiting.state, approve=["d1"]))
+    assert later.outcome.status == "done"
+    (used,) = of(events, "usage")
+    assert used["timing"]["worked_ms"] < 400
