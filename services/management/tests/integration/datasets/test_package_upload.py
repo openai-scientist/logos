@@ -308,6 +308,7 @@ async def test_patch_package_and_preview(harness):
         package = response.json()["data"]
         version_id = package["id"]
         assert (package["layout"], package["resource_count"]) == ("package", 2)
+        assert package["name_suggestion"]["status"] == "pending"
         detail = (await client.get(base.rsplit("/versions", 1)[0])).json()["data"]
         assert (detail["latest_version"]["layout"], detail["latest_version"]["resource_count"]) == (
             "package",

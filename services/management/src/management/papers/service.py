@@ -51,11 +51,21 @@ def paper_display_name(
 ) -> str:
     if profile is not None and profile.edited_by is not None:
         return profile.profile.get("title") or file_row.original_filename
+    if row.title:
+        return row.title
+    if profile is not None and profile.sha256 == file_row.sha256:
+        title = profile.profile.get("title")
+        if title:
+            return title
     suggestion = row.name_suggestion
     suggested = (
-        suggestion.get("name") if suggestion and suggestion.get("status") == "suggested" else None
+        suggestion.get("name")
+        if suggestion
+        and suggestion.get("status") == "suggested"
+        and suggestion.get("sha256") == file_row.sha256
+        else None
     )
-    return row.title or suggested or file_row.original_filename
+    return suggested or file_row.original_filename
 
 
 def paper_item(
@@ -149,6 +159,7 @@ def queue_file(db: AsyncSession, file: ProjectFile, user_id: UUID) -> PaperIndex
         progress=0,
         chunk_count=0,
         attempts=0,
+        name_suggestion={"status": "pending", "attempts": 0},
     )
     db.add(row)
     return row

@@ -6,21 +6,30 @@ remain unchanged by name generation. No migration or deployment is implied by th
 the backend requires Alembic revision `20261212_0138`.
 
 The added dataset and collection-resource `/profile` endpoints have been removed.
-Dataset previews continue through the established preview endpoints and privacy policy;
-no new dataset-processing job or pipeline is introduced.
+Dataset previews continue through the established preview endpoints and privacy policy.
 
 ## Automatic semantic display names
 
-Call these POST endpoints automatically when their source is ready. They require an active
-session, CSRF header and a contributing project role. No JSON body is needed.
+A management worker processes newly uploaded platform raw datasets (including packages)
+and newly queued papers after they become searchable. Eligibility is stored at creation;
+legacy records are never scanned or automatically backfilled. The worker checks the uploader's
+current contributor and dataset-read access, project state, dataset seals and outcomes, and paper
+classification and hash before generation and again before saving. It stores at most three
+attempts for transient or unexpected failures, isolates each item, and recovers expired leases.
+Paper indexing that is still running remains pending without consuming an attempt. A skipped item
+settles as unavailable; use an explicit retry if its access or source condition later changes.
+
+The following POST endpoints require an active session, CSRF header and contributing project role.
+No JSON body is needed; `?refresh=true` is the explicit retry for existing or unavailable records.
 
 - `/api/v1/projects/{project_id}/datasets/{dataset_id}/versions/{version_id}/name-suggestion`
 - `/api/v1/projects/{project_id}/papers/{paper_id}/name-suggestion`
 
-`paper_id` may be the paper index ID or its project file ID. Wait until paper status is
-`searchable`, `profiling` or `ready`. Dataset sources must be active raw versions stored on
-the platform. A repeated call uses the persisted result; `?refresh=true` explicitly retries
-generation, including a prior unavailable result. Never poll this endpoint in a loop.
+`paper_id` may be the paper index ID or its project file ID. For an explicit retry, wait until
+paper status is `searchable`, `profiling` or `ready`. Dataset sources must be active raw versions
+stored on the platform. A repeated call uses the persisted result; never poll this endpoint in a
+loop. List responses may expose `name_suggestion.status` as `pending` or `running` while the
+worker processes a new source; these states are not generated suggestions.
 
 The API envelope's `data` has:
 
@@ -52,6 +61,9 @@ Generation failure is HTTP 200 with the original effective label and `name=null`
 - `unavailable / model_error`: model request failed.
 - `unavailable / invalid_model_output`: malformed or invalid output.
 - `unavailable / paper_service_unavailable`: paper excerpt service failed.
+- `unavailable / worker_error`: the background worker exhausted its attempts.
+- `unavailable / access_revoked`, `project_archived`, `source_unavailable`,
+  `classification_changed` or `seal_restricted`: background eligibility changed.
 
 Authorization errors keep the existing 403/404 behavior. Source readiness errors are
 `409 NAME_SOURCE_NOT_READY` for papers, `409 NAME_SOURCE_UNAVAILABLE` for unsupported
@@ -73,8 +85,8 @@ the generated candidate even when an edit takes precedence. The naming POST incl
 metadata is needed, the existing paper profile GET exposes `edited_by` and `profile.title`;
 an empty edited title is intentional. Do not infer edit status by comparing label strings.
 
-After an automatic call, render `display_name` and retain the original filename/name for
-provenance and downloads. Refresh the library list to persist the display across reloads.
+Render `display_name` and retain the original filename/name for provenance and downloads.
+Refresh the library list to see a completed background suggestion.
 Do not automatically PATCH a canonical name with the suggestion. On failure retain the
 original display; an explicit retry may use `refresh=true`.
 
@@ -83,7 +95,8 @@ manually typed the upload label; the default false allows automatic semantic dis
 An explicit existing `PATCH /datasets/{dataset_id}` with `name` marks that label as edited,
 even when it equals its current value. Later generation never replaces it. The migration
 also protects historical renames recorded in dataset audit events. Explicit indexed paper
-titles and user-edited research-profile titles take precedence over suggestions. An edited
+titles and user-edited research-profile titles take precedence over suggestions. An unedited
+profile title is used when its source hash matches the current file, before a suggestion. An edited
 profile title overrides the indexed title; intentionally clearing it falls back to the
 original filename, without reviving an indexed title or suggestion. List, indexing,
 reindexing and name-suggestion responses use this same precedence. In-flight suggestions

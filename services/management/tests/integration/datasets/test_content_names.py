@@ -1,5 +1,6 @@
 """Names are optional, content-grounded display labels, never source mutations."""
 
+import asyncio
 import json
 from types import SimpleNamespace
 from uuid import UUID
@@ -12,7 +13,7 @@ from sqlalchemy import select
 from management.core.errors import APIError
 from management.explore import names, service
 from management.papers.models import PaperIndex, PaperProfile
-from management.projects.models import ProjectFile
+from management.projects.models import ProjectFile, ProjectMembership
 from tests.helpers.datasets import upload_dataset
 from tests.helpers.identity import login, mutation_headers
 from tests.helpers.projects import PROJECTS, create_project
@@ -269,3 +270,168 @@ async def test_paper_names_use_scoped_excerpts_and_keep_originals_and_edited_tit
             assert response.status_code == 202, response.text
             assert response.json()["data"]["display_name"] == expected
             assert response.json()["data"]["title"] == "Indexed title"
+
+
+async def test_background_names_only_new_uploads_and_explore_uses_raw_label(harness, monkeypatch):
+    prompts = model_output(monkeypatch)
+    async with harness.client() as http:
+        owner = await login(harness, http, uid="background-names", email="background@example.com")
+        project = await create_project(http, owner)
+        dataset = (
+            await upload_dataset(
+                http,
+                owner,
+                project["id"],
+                name="background",
+                content=b"exam_score\n70\n",
+            )
+        ).json()["data"]
+        version_id = UUID(dataset["latest_version"]["id"])
+        await names.poll_names_once(harness.app.state)
+        await names.poll_names_once(harness.app.state)
+        assert len(prompts) == 1
+        async with harness.factory() as db:
+            version = await db.get(names.DatasetVersion, version_id)
+            assert version.name_suggestion["status"] == "suggested"
+            sources = await service.sources(db, harness.app.state.file_store, UUID(project["id"]))
+            assert sources and all(
+                item["dataset_name"] == "School attendance and exam performance" for item in sources
+            )
+
+
+def test_paper_display_prefers_matching_profile_and_preserves_cleared_edit():
+    file = SimpleNamespace(original_filename="upload.pdf", sha256="current")
+    row = SimpleNamespace(
+        title=None,
+        name_suggestion={"status": "suggested", "name": "Suggestion", "sha256": "current"},
+    )
+    profile = SimpleNamespace(
+        edited_by=None, sha256="current", profile={"title": "Extracted title"}
+    )
+    assert names.papers.paper_display_name(row, file, profile) == "Extracted title"
+    profile.sha256 = "stale"
+    assert names.papers.paper_display_name(row, file, profile) == "Suggestion"
+    profile.edited_by = "user"
+    profile.profile = {"title": ""}
+    assert names.papers.paper_display_name(row, file, profile) == "upload.pdf"
+
+
+async def test_worker_bounds_errors_per_item_and_cancellation(harness, monkeypatch):
+    prompts = model_output(monkeypatch)
+    async with harness.client() as http:
+        owner = await login(harness, http, uid="worker-retry", email="worker-retry@example.com")
+        project = await create_project(http, owner)
+        first = (
+            await upload_dataset(http, owner, project["id"], name="one", content=b"exam_score\n1\n")
+        ).json()["data"]
+        second = (
+            await upload_dataset(http, owner, project["id"], name="two", content=b"exam_score\n2\n")
+        ).json()["data"]
+        first_id, second_id = (UUID(item["latest_version"]["id"]) for item in (first, second))
+        original = names.generate
+
+        async def fail_one(state, db, source_id, *args):
+            if source_id == first_id:
+                raise RuntimeError("unexpected")
+            return await original(state, db, source_id, *args)
+
+        monkeypatch.setattr(names, "generate", fail_one)
+        for _ in range(3):
+            await names.poll_names_once(harness.app.state)
+        async with harness.factory() as db:
+            failed = await db.get(names.DatasetVersion, first_id)
+            succeeded = await db.get(names.DatasetVersion, second_id)
+            assert failed.name_suggestion["reason"] == "worker_error"
+            assert succeeded.name_suggestion["status"] == "suggested"
+        assert len(prompts) == 1
+        async with harness.factory() as db:
+            failed = await db.get(names.DatasetVersion, first_id)
+            failed.name_suggestion = {"status": "pending", "attempts": 0}
+            await db.commit()
+
+        async def cancel(*args):
+            raise asyncio.CancelledError()
+
+        monkeypatch.setattr(names, "generate", cancel)
+        with pytest.raises(asyncio.CancelledError):
+            await names.poll_names_once(harness.app.state)
+        async with harness.factory() as db:
+            failed = await db.get(names.DatasetVersion, first_id)
+            assert failed.name_suggestion == {"status": "pending", "attempts": 1}
+
+
+async def test_worker_rechecks_eligibility_before_persisting(harness, monkeypatch):
+    model_output(monkeypatch)
+    async with harness.client() as http:
+        owner = await login(harness, http, uid="worker-race", email="worker-race@example.com")
+        project = await create_project(http, owner)
+        dataset = (
+            await upload_dataset(
+                http, owner, project["id"], name="race", content=b"exam_score\n1\n"
+            )
+        ).json()["data"]
+        version_id = UUID(dataset["latest_version"]["id"])
+        original = names.current_eligibility
+        calls = 0
+
+        async def policy_changes(db, row, kind):
+            nonlocal calls
+            calls += 1
+            result = await original(db, row, kind)
+            return ("seal_restricted", result[1], result[2]) if calls == 2 else result
+
+        monkeypatch.setattr(names, "current_eligibility", policy_changes)
+        await names.poll_names_once(harness.app.state)
+        async with harness.factory() as db:
+            version = await db.get(names.DatasetVersion, version_id)
+            assert version.name_suggestion["reason"] == "seal_restricted"
+            assert version.name_suggestion["name"] is None
+
+
+async def test_worker_settles_revoked_uploader_without_model_call(harness, monkeypatch):
+    prompts = model_output(monkeypatch)
+    async with harness.client() as http:
+        owner = await login(harness, http, uid="worker-access", email="worker-access@example.com")
+        project = await create_project(http, owner)
+        dataset = (await upload_dataset(http, owner, project["id"], name="revoked")).json()["data"]
+        version_id = UUID(dataset["latest_version"]["id"])
+        async with harness.factory() as db:
+            membership = await db.scalar(
+                select(ProjectMembership).where(ProjectMembership.project_id == UUID(project["id"]))
+            )
+            membership.status = "revoked"
+            await db.commit()
+        await names.poll_names_once(harness.app.state)
+        async with harness.factory() as db:
+            version = await db.get(names.DatasetVersion, version_id)
+            assert version.name_suggestion["reason"] == "access_revoked"
+        assert not prompts
+
+
+async def test_explicit_retry_rechecks_seal_before_save(harness, monkeypatch):
+    model_output(monkeypatch)
+    async with harness.client() as http:
+        owner = await login(harness, http, uid="retry-race", email="retry-race@example.com")
+        project = await create_project(http, owner)
+        dataset = (
+            await upload_dataset(
+                http, owner, project["id"], name="race-retry", content=b"exam_score\n1\n"
+            )
+        ).json()["data"]
+        version = dataset["latest_version"]["id"]
+        calls = 0
+
+        async def changing_holdings(*args):
+            nonlocal calls
+            calls += 1
+            return {} if calls == 1 else {version: names.Holding(outcomes={"exam_score"})}
+
+        monkeypatch.setattr(names, "holdings", changing_holdings)
+        base = f"{PROJECTS}/{project['id']}/datasets/{dataset['id']}"
+        url = f"{base}/versions/{version}/name-suggestion"
+        result = await http.post(url, headers=mutation_headers(owner["csrf_token"]))
+        assert result.status_code == 409
+        assert result.json()["error"]["code"] == "NAME_SEAL_RESTRICTED"
+        async with harness.factory() as db:
+            row = await db.get(names.DatasetVersion, UUID(version))
+            assert row.name_suggestion["status"] == "pending"

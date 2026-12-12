@@ -320,9 +320,13 @@ def create_app(
         audit_checkpoints = asyncio.create_task(checkpoint_forever(app.state))
         paper_poller = asyncio.create_task(poll_papers_forever(app.state))
         document_classifier = asyncio.create_task(poll_document_classifications(app.state))
+        from management.explore.names import poll_names_forever
+
+        name_poller = asyncio.create_task(poll_names_forever(app.state))
         try:
             yield
         finally:
+            name_poller.cancel()
             paper_poller.cancel()
             document_classifier.cancel()
             audit_checkpoints.cancel()

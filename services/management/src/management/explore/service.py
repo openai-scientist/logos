@@ -35,6 +35,7 @@ from management.datasets.holdings import Holding as Holding
 from management.datasets.holdings import holdings as holdings
 from management.datasets.models import Dataset, DatasetVersion
 from management.datasets.package import package_resources
+from management.datasets.service import _latest_versions, dataset_display_name
 from management.explore.models import (
     ProjectExploreSession,
     ProjectExploreStep,
@@ -82,6 +83,7 @@ async def sources(db: AsyncSession, store: FileStore, project_id: UUID) -> list[
             .order_by(func.lower(Dataset.name), Dataset.id)
         )
     ).all()
+    raw_versions = await _latest_versions(db, [dataset.id for dataset in datasets])
     held = await holdings(db, project_id)
     out: list[dict[str, Any]] = []
     for dataset in datasets:
@@ -100,7 +102,7 @@ async def sources(db: AsyncSession, store: FileStore, project_id: UUID) -> list[
             reason = await unreadable(db, store, v)
             item = {
                 "dataset_id": dataset.id,
-                "dataset_name": dataset.name,
+                "dataset_name": dataset_display_name(dataset, raw_versions.get(dataset.id)),
                 "version_id": v.id,
                 "version_label": f"{v.kind} v{v.version_number}",
                 "rows": v.row_count,
@@ -349,7 +351,8 @@ async def dataset_names(db: AsyncSession, session: ProjectExploreSession) -> lis
         version = await db.get(DatasetVersion, UUID(version_id))
         dataset = await db.get(Dataset, version.dataset_id) if version else None
         if dataset:
-            names.append(dataset.name)
+            raw = (await _latest_versions(db, [dataset.id])).get(dataset.id)
+            names.append(dataset_display_name(dataset, raw))
     return names
 
 
@@ -364,7 +367,8 @@ async def create_session(
 ) -> ProjectExploreSession:
     versions = await versions_of(db, project_id, ids, minimum=0)
     title = (title or "").strip()
-    names = [dataset.name for _, dataset in versions]
+    raw_versions = await _latest_versions(db, [dataset.id for _, dataset in versions])
+    names = [dataset_display_name(dataset, raw_versions.get(dataset.id)) for _, dataset in versions]
     session = ProjectExploreSession(
         project_id=project_id,
         title=title or data_title(names),

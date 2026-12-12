@@ -120,6 +120,8 @@ async def test_paper_answer_evidence_and_source_scope(harness, monkeypatch):
                 f"{base}/files/{file_id}/classification", json={"type": "paper"}, headers=headers
             )
         ).status_code == 200
+        queued = (await http.get(f"{base}/papers")).json()["data"]["items"][0]
+        assert queued["name_suggestion"]["status"] == "pending"
         assert await poll_once(harness.app.state)
         async with harness.factory() as db:
             from sqlalchemy import select

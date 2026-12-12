@@ -142,18 +142,26 @@ def _approval(dataset: Dataset, names: dict[UUID, str]) -> DatasetApproval:
     )
 
 
+def dataset_display_name(dataset: Dataset, raw: DatasetVersion | None) -> str:
+    suggestion = raw.name_suggestion if raw else None
+    suggested = (
+        suggestion.get("name")
+        if suggestion
+        and suggestion.get("status") == "suggested"
+        and suggestion.get("sha256") == raw.sha256
+        else None
+    )
+    return dataset.name if dataset.name_edited else (suggested or dataset.name)
+
+
 def _dataset_item(
     dataset: Dataset, latest: DatasetVersion | None, names: dict[UUID, str]
 ) -> DatasetItem:
-    suggestion = latest.name_suggestion if latest else None
-    suggested = (
-        suggestion.get("name") if suggestion and suggestion.get("status") == "suggested" else None
-    )
     return DatasetItem(
         id=str(dataset.id),
         project_id=str(dataset.project_id),
         name=dataset.name,
-        display_name=dataset.name if dataset.name_edited else (suggested or dataset.name),
+        display_name=dataset_display_name(dataset, latest),
         name_edited=bool(dataset.name_edited),
         description=dataset.description,
         created_by_user_id=str(dataset.created_by_user_id),
