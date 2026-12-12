@@ -253,17 +253,12 @@ async def paper_name(
         await db.commit()
     profile = await db.get(PaperProfile, file.id, populate_existing=True)
     edited = profile is not None and profile.edited_by is not None
-    display = (
-        (profile.profile.get("title") or row.title or file.original_filename)
-        if edited
-        else (row.title or row.name_suggestion.get("name") or file.original_filename)
-    )
     response.headers.update(NO_STORE)
     return ok(
         {
             **row.name_suggestion,
             "original_name": file.original_filename,
             "name_edited": edited or bool(row.title),
-            "display_name": display,
+            "display_name": papers.paper_display_name(row, file, profile),
         }
     )

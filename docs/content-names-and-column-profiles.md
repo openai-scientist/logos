@@ -1,37 +1,13 @@
-# Content names and column profiles
+# Content name suggestions
 
 This contract supplements the library endpoints. Original dataset `name`, version
 `original_filename`, package resource names/paths, project file `filename`, IDs and hashes
 remain unchanged by name generation. No migration or deployment is implied by this document;
 the backend requires Alembic revision `20261212_0138`.
 
-## Column profiles with masking
-
-Existing GET endpoints:
-
-- `/api/v1/projects/{project_id}/datasets/{dataset_id}/versions/{version_id}/profile`
-- `/api/v1/projects/{project_id}/datasets/{dataset_id}/versions/{version_id}/resources/{name}/profile`
-
-Both return the existing API envelope and bounded CSV/TSV prefix profile. The response has
-`masking_applied` and `classification_stored`. Each column adds:
-
-| Field | Available column | Personal column while masking is enabled |
-|---|---|---|
-| `availability` | `available` | `masked` |
-| `reason` | `null` | `personal_data` |
-| `null_count`, `valid_count`, `distinct_count` | Actual sampled counts | `null` |
-| `kind` | Existing inferred kind | `unknown` |
-| `numeric` | Existing numeric summary or `null` | `null` |
-| `categories` | Existing category summary | `[]` |
-
-Display unavailable statistics as unavailable, never as zero. A column is suppressed in full
-if its header is personal, an explicit personal decision applies, or any sampled cell would
-be masked by the preview detector. Explicit non-personal decisions follow the same policy
-as previews. No masking setting is disabled. Responses are private and non-cacheable.
-The existing project/reviewer permission checks, raw-version restriction, package resource
-selection and seal/declared-outcome restriction remain in force; the latter returns
-`409 PROFILE_SEAL_RESTRICTED`. Sampling is still labeled by `method`, `sampled`,
-`sample_rows`, `total_rows`; `integrity_verified` remains false.
+The added dataset and collection-resource `/profile` endpoints have been removed.
+Dataset previews continue through the established preview endpoints and privacy policy;
+no new dataset-processing job or pipeline is introduced.
 
 ## Automatic semantic display names
 
@@ -91,6 +67,12 @@ Suggestions are stored separately on `DatasetVersion.name_suggestion` and
 its original `filename` and explicit `title`. A Documents view can join `PaperItem` to
 its file by `project_file_id`.
 
+For papers, render `display_name` directly. `name_suggestion.status` and `.name` describe
+the generated candidate even when an edit takes precedence. The naming POST includes
+`name_edited`; `PaperItem` list/index/reindex responses do not include that flag. When edit
+metadata is needed, the existing paper profile GET exposes `edited_by` and `profile.title`;
+an empty edited title is intentional. Do not infer edit status by comparing label strings.
+
 After an automatic call, render `display_name` and retain the original filename/name for
 provenance and downloads. Refresh the library list to persist the display across reloads.
 Do not automatically PATCH a canonical name with the suggestion. On failure retain the
@@ -101,9 +83,11 @@ manually typed the upload label; the default false allows automatic semantic dis
 An explicit existing `PATCH /datasets/{dataset_id}` with `name` marks that label as edited,
 even when it equals its current value. Later generation never replaces it. The migration
 also protects historical renames recorded in dataset audit events. Explicit indexed paper
-titles and user-edited research-profile titles take precedence over suggestions, including
-an intentionally cleared profile title. In-flight suggestions write only their own JSON
-field and do not assign canonical labels or profiles.
+titles and user-edited research-profile titles take precedence over suggestions. An edited
+profile title overrides the indexed title; intentionally clearing it falls back to the
+original filename, without reviving an indexed title or suggestion. List, indexing,
+reindexing and name-suggestion responses use this same precedence. In-flight suggestions
+write only their own JSON field and do not assign canonical labels or profiles.
 
 Backend verification uses scripted model outputs and actual uploaded fixtures to check
 source scoping, persistence, privacy, seals, evidence validation, fallback and edit precedence.

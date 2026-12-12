@@ -46,14 +46,24 @@ class PapersListResponse(BaseModel):
     items: list[PaperItem]
 
 
-def paper_item(row: PaperIndex, file_row: ProjectFile) -> PaperItem:
+def paper_display_name(
+    row: PaperIndex, file_row: ProjectFile, profile: PaperProfile | None = None
+) -> str:
+    if profile is not None and profile.edited_by is not None:
+        return profile.profile.get("title") or file_row.original_filename
     suggestion = row.name_suggestion
     suggested = (
         suggestion.get("name") if suggestion and suggestion.get("status") == "suggested" else None
     )
+    return row.title or suggested or file_row.original_filename
+
+
+def paper_item(
+    row: PaperIndex, file_row: ProjectFile, profile: PaperProfile | None = None
+) -> PaperItem:
     return PaperItem(
-        display_name=row.title or suggested or file_row.original_filename,
-        name_suggestion=suggestion,
+        display_name=paper_display_name(row, file_row, profile),
+        name_suggestion=row.name_suggestion,
         id=str(row.id),
         project_id=str(row.project_id),
         project_file_id=str(row.project_file_id),
@@ -102,12 +112,9 @@ async def list_papers(db: AsyncSession, project_id: UUID) -> list[PaperItem]:
     }
     items = []
     for paper, file in rows:
-        result = paper_item(paper, file)
-        if profile := profiles.get(file.id):
-            if profile.edited_by is not None:
-                result.display_name = (
-                    profile.profile.get("title") or paper.title or file.original_filename
-                )
+        profile = profiles.get(file.id)
+        result = paper_item(paper, file, profile)
+        if profile is not None:
             result.profile_preview = {
                 key: profile.profile.get(key)
                 for key in ("field", "topics", "paper_type", "summary")
@@ -179,7 +186,7 @@ async def index_paper(
         row = queue_file(db, file, user_id)
         row.title, row.doi = title, doi
         await db.flush()
-    return paper_item(row, file)
+    return paper_item(row, file, await db.get(PaperProfile, file.id))
 
 
 async def reindex_paper(
@@ -214,7 +221,7 @@ async def reindex_paper(
     row.profile_error = None
     row.sha256, row.next_run_at, row.updated_at = file.sha256, None, datetime.now(UTC)
     await db.flush()
-    return paper_item(row, file)
+    return paper_item(row, file, await db.get(PaperProfile, file.id))
 
 
 async def remove_paper(

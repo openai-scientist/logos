@@ -1891,6 +1891,33 @@
         "title": "ApiResponse[MonitoringAlertOut]",
         "type": "object"
       },
+      "ApiResponse_NameSuggestion_": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/NameSuggestion"
+          },
+          "message": {
+            "default": "OK",
+            "title": "Message",
+            "type": "string"
+          },
+          "meta": {
+            "$ref": "#/components/schemas/ResponseMeta"
+          },
+          "success": {
+            "const": true,
+            "default": true,
+            "title": "Success",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "ApiResponse[NameSuggestion]",
+        "type": "object"
+      },
       "ApiResponse_NoneType_": {
         "properties": {
           "data": {
@@ -5510,6 +5537,11 @@
             "minLength": 2,
             "title": "Name",
             "type": "string"
+          },
+          "name_edited": {
+            "default": false,
+            "title": "Name Edited",
+            "type": "boolean"
           }
         },
         "required": [
@@ -5543,6 +5575,11 @@
           "name": {
             "title": "Name",
             "type": "string"
+          },
+          "name_edited": {
+            "default": false,
+            "title": "Name Edited",
+            "type": "boolean"
           },
           "progress_id": {
             "anyOf": [
@@ -9239,6 +9276,17 @@
             ],
             "title": "Description"
           },
+          "display_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Display Name"
+          },
           "id": {
             "title": "Id",
             "type": "string"
@@ -9256,6 +9304,11 @@
           "name": {
             "title": "Name",
             "type": "string"
+          },
+          "name_edited": {
+            "default": false,
+            "title": "Name Edited",
+            "type": "boolean"
           },
           "project_id": {
             "title": "Project Id",
@@ -9526,6 +9579,18 @@
             ],
             "title": "Layout",
             "type": "string"
+          },
+          "name_suggestion": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name Suggestion"
           },
           "original_filename": {
             "title": "Original Filename",
@@ -11487,6 +11552,29 @@
           "reason_codes"
         ],
         "title": "EventPreference",
+        "type": "object"
+      },
+      "Evidence": {
+        "additionalProperties": false,
+        "properties": {
+          "quote": {
+            "maxLength": 240,
+            "minLength": 1,
+            "title": "Quote",
+            "type": "string"
+          },
+          "source_id": {
+            "maxLength": 255,
+            "minLength": 1,
+            "title": "Source Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "source_id",
+          "quote"
+        ],
+        "title": "Evidence",
         "type": "object"
       },
       "EvidencePoint": {
@@ -16713,6 +16801,112 @@
         "title": "MysqlConfig",
         "type": "object"
       },
+      "NameSuggestion": {
+        "properties": {
+          "display_name": {
+            "title": "Display Name",
+            "type": "string"
+          },
+          "evidence": {
+            "items": {
+              "$ref": "#/components/schemas/Evidence"
+            },
+            "title": "Evidence",
+            "type": "array"
+          },
+          "generated_at": {
+            "title": "Generated At",
+            "type": "string"
+          },
+          "input_scope": {
+            "enum": [
+              "schema_only_no_rows",
+              "parsed_paper_excerpts"
+            ],
+            "title": "Input Scope",
+            "type": "string"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "name_edited": {
+            "title": "Name Edited",
+            "type": "boolean"
+          },
+          "original_name": {
+            "title": "Original Name",
+            "type": "string"
+          },
+          "prompt_version": {
+            "title": "Prompt Version",
+            "type": "string"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "sha256": {
+            "title": "Sha256",
+            "type": "string"
+          },
+          "source_id": {
+            "title": "Source Id",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "suggested",
+              "uncertain",
+              "unavailable"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status",
+          "name",
+          "reason",
+          "source_id",
+          "sha256",
+          "input_scope",
+          "evidence",
+          "model",
+          "prompt_version",
+          "generated_at",
+          "original_name",
+          "display_name",
+          "name_edited"
+        ],
+        "title": "NameSuggestion",
+        "type": "object"
+      },
       "NegativeControl": {
         "properties": {
           "k": {
@@ -17575,6 +17769,17 @@
             "title": "Created At",
             "type": "string"
           },
+          "display_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Display Name"
+          },
           "doi": {
             "anyOf": [
               {
@@ -17620,6 +17825,18 @@
           "kind": {
             "title": "Kind",
             "type": "string"
+          },
+          "name_suggestion": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name Suggestion"
           },
           "pipeline_version": {
             "anyOf": [
@@ -40476,6 +40693,79 @@
         ]
       }
     },
+    "/api/v1/projects/{project_id}/datasets/{dataset_id}/versions/{version_id}/name-suggestion": {
+      "post": {
+        "operationId": "dataset_name_api_v1_projects__project_id__datasets__dataset_id__versions__version_id__name_suggestion_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "dataset_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Dataset Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "version_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Version Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "refresh",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Refresh",
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_NameSuggestion_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Dataset Name",
+        "tags": [
+          "content names"
+        ]
+      }
+    },
     "/api/v1/projects/{project_id}/datasets/{dataset_id}/versions/{version_id}/package": {
       "patch": {
         "operationId": "patch_dataset_package_api_v1_projects__project_id__datasets__dataset_id__versions__version_id__package_patch",
@@ -40657,69 +40947,6 @@
         ]
       }
     },
-    "/api/v1/projects/{project_id}/datasets/{dataset_id}/versions/{version_id}/profile": {
-      "get": {
-        "operationId": "profile_dataset_version_api_v1_projects__project_id__datasets__dataset_id__versions__version_id__profile_get",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "project_id",
-            "required": true,
-            "schema": {
-              "format": "uuid",
-              "title": "Project Id",
-              "type": "string"
-            }
-          },
-          {
-            "in": "path",
-            "name": "dataset_id",
-            "required": true,
-            "schema": {
-              "format": "uuid",
-              "title": "Dataset Id",
-              "type": "string"
-            }
-          },
-          {
-            "in": "path",
-            "name": "version_id",
-            "required": true,
-            "schema": {
-              "format": "uuid",
-              "title": "Version Id",
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiResponse_dict_"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Request validation failed"
-          }
-        },
-        "summary": "Profile Dataset Version",
-        "tags": [
-          "datasets"
-        ]
-      }
-    },
     "/api/v1/projects/{project_id}/datasets/{dataset_id}/versions/{version_id}/relations/suggest": {
       "get": {
         "operationId": "suggest_dataset_relations_api_v1_projects__project_id__datasets__dataset_id__versions__version_id__relations_suggest_get",
@@ -40868,78 +41095,6 @@
           }
         },
         "summary": "Preview Package Resource",
-        "tags": [
-          "datasets"
-        ]
-      }
-    },
-    "/api/v1/projects/{project_id}/datasets/{dataset_id}/versions/{version_id}/resources/{name}/profile": {
-      "get": {
-        "operationId": "profile_dataset_resource_api_v1_projects__project_id__datasets__dataset_id__versions__version_id__resources__name__profile_get",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "project_id",
-            "required": true,
-            "schema": {
-              "format": "uuid",
-              "title": "Project Id",
-              "type": "string"
-            }
-          },
-          {
-            "in": "path",
-            "name": "dataset_id",
-            "required": true,
-            "schema": {
-              "format": "uuid",
-              "title": "Dataset Id",
-              "type": "string"
-            }
-          },
-          {
-            "in": "path",
-            "name": "version_id",
-            "required": true,
-            "schema": {
-              "format": "uuid",
-              "title": "Version Id",
-              "type": "string"
-            }
-          },
-          {
-            "in": "path",
-            "name": "name",
-            "required": true,
-            "schema": {
-              "title": "Name",
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiResponse_dict_"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Request validation failed"
-          }
-        },
-        "summary": "Profile Dataset Resource",
         "tags": [
           "datasets"
         ]
@@ -44457,6 +44612,69 @@
         "summary": "Remove a paper from the index (keeps the project file)",
         "tags": [
           "project papers"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/papers/{paper_id}/name-suggestion": {
+      "post": {
+        "operationId": "paper_name_api_v1_projects__project_id__papers__paper_id__name_suggestion_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "paper_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Paper Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "refresh",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Refresh",
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_NameSuggestion_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Paper Name",
+        "tags": [
+          "content names"
         ]
       }
     },

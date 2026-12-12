@@ -148,6 +148,7 @@ async def test_package_view_uses_stored_combine_without_touching_file_store():
         descriptor={"resources": [{"name": "main"}]},
         package_sha256="c" * 64,
         original_filename="datapackage.json",
+        name_suggestion=None,
         size_bytes=50,
         sha256="c" * 64,
         row_count=10,

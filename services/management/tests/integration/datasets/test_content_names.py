@@ -18,44 +18,6 @@ from tests.helpers.identity import login, mutation_headers
 from tests.helpers.projects import PROJECTS, create_project
 
 
-async def test_masked_profiles_share_preview_decisions_and_hide_all_personal_statistics(harness):
-    async with harness.client() as http:
-        owner = await login(harness, http, uid="profile-policy", email="profile-policy@example.com")
-        headers = mutation_headers(owner["csrf_token"])
-        project = await create_project(http, owner)
-        dataset = (
-            await upload_dataset(
-                http,
-                owner,
-                project["id"],
-                content=b"age,contact,score\n20,a@example.com,7\n30,ordinary,9\n",
-            )
-        ).json()["data"]
-        base = f"{PROJECTS}/{project['id']}/datasets/{dataset['id']}"
-        saved = await http.put(
-            base + "/personal-columns",
-            headers=headers,
-            json={"columns": [{"column": "age", "personal": True}]},
-        )
-        assert saved.status_code == 200
-        url = base + f"/versions/{dataset['latest_version']['id']}/profile"
-        response = await http.get(url)
-        assert response.status_code == 200, response.text
-        result = response.json()["data"]
-        assert result["masking_applied"] and result["classification_stored"]
-        age, contact, score = result["columns"]
-        for column in (age, contact):
-            assert column["availability"] == "masked" and column["reason"] == "personal_data"
-            assert all(
-                column[key] is None
-                for key in ("null_count", "valid_count", "distinct_count", "numeric")
-            )
-            assert column["categories"] == []
-        assert score["availability"] == "available" and score["numeric"]["mean"] == 8
-        assert "a@example.com" not in response.text and "ordinary" not in response.text
-        assert "no-store" in response.headers["cache-control"]
-
-
 def model_output(monkeypatch, name="School attendance and exam performance", evidence=None):
     prompts = []
 
@@ -196,8 +158,9 @@ async def test_unsupported_names_keep_original_without_fake_evidence(harness, mo
         assert data["evidence"] == [] and "secret must never leave" not in result.text
 
 
+@pytest.mark.parametrize("edited_title", ["User title", "", None])
 async def test_paper_names_use_scoped_excerpts_and_keep_originals_and_edited_title(
-    harness, monkeypatch
+    harness, monkeypatch, edited_title
 ):
     prompts = model_output(
         monkeypatch,
@@ -260,25 +223,49 @@ async def test_paper_names_use_scoped_excerpts_and_keep_originals_and_edited_tit
         assert "x392" not in json.dumps(prompts)
         async with harness.factory() as db:
             file = await db.get(ProjectFile, file_id)
+            row = await db.scalar(select(PaperIndex).where(PaperIndex.project_file_id == file_id))
+            row.title = "Indexed title"
             db.add(
                 PaperProfile(
                     project_file_id=file_id,
                     sha256=file.sha256,
-                    profile={"title": "User title"},
+                    profile={"title": "Generated profile title"},
                     model="old",
                     prompt_version="v1",
-                    edited_by=file.created_by_user_id,
                 )
             )
             await db.commit()
+        changed = await http.patch(
+            f"{base}/papers/{file_id}/profile",
+            headers=headers,
+            json={"title": edited_title},
+        )
+        assert changed.status_code == 200, changed.text
+        assert changed.json()["data"]["profile"]["title"] == (edited_title or "")
+        expected = edited_title or "x392.txt"
         result = await http.post(url + "?refresh=true", headers=headers)
-        assert result.json()["data"]["display_name"] == "User title"
+        assert result.json()["data"]["display_name"] == expected
+        assert result.json()["data"]["name_edited"] is True
+        assert (await http.post(url, headers=headers)).json()["data"]["display_name"] == expected
         listed = (await http.get(f"{base}/papers")).json()["data"]["items"][0]
-        assert listed["display_name"] == "User title" and listed["filename"] == "x392.txt"
+        assert listed["display_name"] == expected and listed["filename"] == "x392.txt"
+        assert listed["title"] == "Indexed title"
         async with harness.factory() as db:
             file = await db.get(ProjectFile, file_id)
             row = await db.scalar(select(PaperIndex).where(PaperIndex.project_file_id == file_id))
-            assert file.original_filename == "x392.txt" and row.title is None
+            assert file.original_filename == "x392.txt" and row.title == "Indexed title"
             row.status = "parsing"
             await db.commit()
         assert (await http.post(url, headers=headers)).status_code == 409
+        confirmed = await http.put(
+            f"{base}/files/{file_id}/classification", json={"type": "paper"}, headers=headers
+        )
+        assert confirmed.status_code == 200, confirmed.text
+        indexed = await http.post(
+            f"{base}/papers", json={"project_file_id": str(file_id)}, headers=headers
+        )
+        reindexed = await http.post(f"{base}/papers/{file_id}/reindex", headers=headers)
+        for response in (indexed, reindexed):
+            assert response.status_code == 202, response.text
+            assert response.json()["data"]["display_name"] == expected
+            assert response.json()["data"]["title"] == "Indexed title"
