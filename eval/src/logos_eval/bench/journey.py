@@ -246,7 +246,13 @@ async def _arm(leg: Leg, arm: str, dsw_raw: Json, case: Json, key: Json | None) 
     documents = [{"name": carried["name"], "sha256": made["sha256"]}]
     documents += await _papers(live, case, key)
     await live.question_workspace()
-    said = {**case, "say": case["say"] + NOTE.format(name=carried["name"]), "papers": []}
+    # no data Workspace here: the question names no column of a table it cannot see
+    said = {
+        **case,
+        "say": case["say"] + NOTE.format(name=carried["name"]),
+        "papers": [],
+        "outcome": None,
+    }
     await _intake(live, said, documents)
     leg.keep("facts", {"documents": documents, "pinned_version": None})
     return await _question(leg, said, key, leg.fake)

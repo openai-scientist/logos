@@ -58,6 +58,7 @@ FILES = (
     "setup",
     "citations",  # what the registries answered for the papers the agent found itself
     "usage",
+    "refusals",  # why completing the Run was refused
     "arm",  # of a system with no platform: its time and its tokens
     "run",
 )

@@ -54,6 +54,7 @@ class Client(drive.Recorded):
         self.setup: list[str] = []
         self.preparing = True
         self.question = ""  # the path of the question Workspace
+        self.refusals: list[str] = []  # why completing the Run was refused, in order
 
     def _wrote(self, path: str) -> None:
         before = len(self.writes)
@@ -200,6 +201,12 @@ async def _scripted_question(live: Client, case: Json) -> None:
     live.scripted = True
     try:
         body = {"text": case["topic"], "kind": "describe", "family": "describe"}
+        # on data a described question names its target (``logos_question.families``)
+        target = case.get("outcome") or (
+            OUTCOME if case.get("dataset") and not case.get("words_only") else None
+        )
+        if target:
+            body["targets"] = {"target": [target]}
         await live.call("POST", f"{live.question}/question/questions", json=body)
     finally:
         live.scripted = False
@@ -247,6 +254,8 @@ async def work(live: Client, case: Json, fake: bool) -> Json | None:
                 await _turn(live, session, dataset, s2.NEXT.format(question=first["text"]))
                 turns += 1
         reason = await complete(live)
+        if reason is not None:
+            live.refusals.append(reason)
         if reason is None:  # what was published is what the design stage reads
             return await live.call("GET", f"{path}/handoff")
         if turns >= limit:
@@ -277,6 +286,7 @@ async def _leave(live: Client, folder: drive.Folder) -> None:
     """What the platform holds at the end, after a failure too: each read stands alone."""
     folder.keep("calls", live.writes)
     folder.keep("setup", live.setup)
+    folder.keep("refusals", live.refusals)
     reads: dict[str, Callable[[], Any]] = {}
     if live.question:
         reads["records"] = lambda: live.records(live.question)

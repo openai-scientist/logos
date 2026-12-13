@@ -323,7 +323,7 @@ def test_a_run_through_the_runner_reports_ten_items(tmp_path, monkeypatch):
         return "package"
 
     monkeypatch.setattr(journey, "one", one)
-    monkeypatch.setattr(e2e, "data_of", lambda *a: None)
+    monkeypatch.setattr(e2e, "data_of", lambda *a: SimpleNamespace(outcome=("y", "1")))
     monkeypatch.setenv("BENCH_PLATFORM_URL", "http://platform.test")
     monkeypatch.setenv("BENCH_PLATFORM_TOKEN", "t")
     monkeypatch.setattr(runner, "git", lambda *a: "")

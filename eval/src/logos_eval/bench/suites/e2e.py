@@ -406,8 +406,9 @@ class Journey:
             raise BenchRefused(f"fetch the papers first, task bench -- fetch: {problems[0]}")
         data = data_of(scenario, context.folder.parents[1], context.fake)
         where = journey.Platform(url.rstrip("/"), token, context.fake)
+        given = {**hws_case(scenario, key), "outcome": data.outcome[0]}
         ended = asyncio.run(journey.one(
-            context.folder, data, hws_case(scenario, key), key, where,
+            context.folder, data, given, key, where,
             newer=scenario.get("after_accept") == "newer_version",
             reuse=reusable(context.folder),
         ))  # fmt: skip
