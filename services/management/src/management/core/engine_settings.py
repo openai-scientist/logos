@@ -2,6 +2,8 @@ from typing import Any
 
 from pydantic import BaseModel, Field, SecretStr
 
+from management.core.errors import APIError
+
 
 class EngineSettings(BaseModel):
     base_url: str
@@ -41,3 +43,12 @@ def validate_pipelines(
             if any(target not in seen for target in stage.loop_back_to):
                 raise ValueError(f"pipeline {name} loop_back_to must point to an earlier stage")
             seen.add(stage.stage_key)
+
+
+def stage_index(pipeline: list[PipelineStage], stage_key: str) -> int:
+    """Where ``stage_key`` stands in ``pipeline``. A stage no pipeline names any more (a retired
+    stage of an older run) is refused, not a crash."""
+    for index, config in enumerate(pipeline):
+        if config.stage_key == stage_key:
+            return index
+    raise APIError(409, "STAGE_RETIRED", f"The {stage_key} stage is no longer in this pipeline")

@@ -1,6 +1,6 @@
-"""Does the configured model (LOGOS_AGENT_MODEL) return its thoughts? One call through the runtime
-reports whether a ``ResponseReasoningItem`` came back. Spends quota: marker ``live``, run by hand;
-skipped without the settings."""
+"""Does the configured model (LOGOS_AGENT_MODEL) return its thoughts? A short turn through the
+runtime reports whether a ``ResponseReasoningItem`` came back. Spends quota: marker ``live``, run
+by hand; skipped without the settings."""
 
 from __future__ import annotations
 
@@ -33,7 +33,8 @@ async def test_the_model_returns_its_thoughts_or_says_it_does_not():
         record=record,
         disclosure=CellDisclosure(),
     )
-    out = await rt.run("What is 17 * 23?", max_turns=1)
+    # the runtime gives every working agent its plan tool, so the model may call it first
+    out = await rt.run("What is 17 * 23?", max_turns=3)
     assert out.status == "done"
     thoughts = record.of_type("agent.reasoning")
     (used,) = record.of_type("usage")

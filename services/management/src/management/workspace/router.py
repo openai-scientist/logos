@@ -477,6 +477,8 @@ async def open_session(
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[SessionItem]:
     await _writable(db, principal, project_id)
+    if body.role == Role.TUTOR:
+        raise APIError(409, "USE_WORKSPACE_ASK", "Ask the tutor through the Workspace's ask")
     workspace = await _workspace(db, project_id, workspace_id)
     row = AgentSession(
         workspace_id=workspace.id,

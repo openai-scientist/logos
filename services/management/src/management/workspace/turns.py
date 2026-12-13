@@ -936,7 +936,9 @@ def _tutor_runtime(
         role=Role.TUTOR,
         skills=skills,
         claim=claim_of(context),
-        budget=budget_of(context),
+        # no budget pause: a paused call would leave a card and the tutor waiting on it; the
+        # budget is checked before each question (``ensure_turn_allowed``)
+        budget=None,
         session=memory_of(app_state, session.id),
         model_settings=model_settings
         if model_settings is not None

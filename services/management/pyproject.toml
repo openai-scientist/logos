@@ -30,7 +30,7 @@ dependencies = [
     # Shipped as source in a research package: the second computation a reader runs outside LOGOS.
     "logos-recompute",
     # The data agent's sandbox: SandboxAgent on Docker (the SDK's docker extra).
-    "openai-agents[docker]==0.26.2",
+    "openai-agents[docker]==0.27.0",
     # Search and metadata of public datasets for the data agent (OpenML, UCI).
     "openml==0.15.1",
     "ucimlrepo==0.0.7",

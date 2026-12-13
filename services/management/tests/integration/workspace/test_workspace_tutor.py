@@ -239,3 +239,50 @@ async def test_the_tutor_sees_only_the_calls_not_decided_yet(harness: Harness):
 
     asked = str(s.model.calls[-1].input)
     assert "income<0" in asked and "age<0" not in asked
+
+
+async def test_a_tutor_session_is_made_only_through_ask(harness: Harness):
+    async with harness.client() as client:
+        s = await study(harness, client)
+        ws = await workspace(client, s)
+        made = await client.post(
+            f"{s.base}/{ws['id']}/sessions", json={"role": "tutor"}, headers=s.headers
+        )
+        assert made.status_code == 409
+        assert made.json()["error"]["code"] == "USE_WORKSPACE_ASK"
+
+
+async def test_a_waiting_tutor_neither_holds_the_run_nor_counts_in_its_metrics(harness: Harness):
+    from sqlalchemy import select
+
+    from management.workspace import runs
+    from management.workspace.models import AgentSession, Workspace
+
+    async with harness.client() as client:
+        s = await study(harness, client, steps=[[assistant_message("Because.")]])
+        ws = await workspace(client, s)
+        started = await client.post(
+            f"{s.base}/{ws['id']}/runs", json={"title": "Clean"}, headers=s.headers
+        )
+        assert started.status_code in (200, 201), started.text
+        assert (await ask(client, s, ws["id"])).status_code == 202
+        await settle(harness)
+    async with study_writes(harness.app.state, UUID(ws["id"])) as db:
+        held = await db.get(Workspace, UUID(ws["id"]))
+        (tutor,) = (
+            await db.scalars(
+                select(AgentSession).where(
+                    AgentSession.workspace_id == held.id, AgentSession.role == "tutor"
+                )
+            )
+        ).all()
+        await db.execute(
+            AgentSession.__table__.update()
+            .where(AgentSession.id == tutor.id)
+            .values(status="waiting_approval")
+        )
+        rows = await records(harness, ws["id"])
+        metrics = await runs.metrics_of(db, rows, rows[0].created_at, None)
+        assert metrics["turns"] == 0
+        run = await runs.open_run(db, held.id)
+        await runs.ensure_finishable(db, held, run)  # a tutor waiting holds nothing
