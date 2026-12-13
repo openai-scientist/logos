@@ -134,6 +134,16 @@ def render(
             f"- Validation: {p.validation.scheme}; test: {p.analysis.test}; "
             f"multiplicity: {p.analysis.multiplicity}",
             f"- Rule: {p.analysis.rule.said()}",
+            *(
+                [
+                    "- Confirmation: the models fitted on the development rows score the sealed "
+                    "rows once; the result is one difference there, with a paired bootstrap "
+                    "interval. "
+                    "The summary above is the development rows' lead."
+                ]
+                if p.ceiling.basis == "sealed_part"
+                else []
+            ),
             f"- Design: `{design}`",
             "",
         ]
@@ -183,8 +193,12 @@ def render(
     if sensed:
         out += [
             "What each design could have seen if the true difference were the smallest that "
-            "matters (Gelman & Carlin 2014), before any adjustment: a low power and a large "
-            "exaggeration say that a significant estimate of this design overstates the effect.",
+            "matters (Gelman & Carlin 2014), from the spread of its own estimate and before any "
+            "adjustment: the power to tell a difference of the margin from zero, how often a "
+            "significant estimate would have the wrong sign, and how much it would overstate the "
+            "difference. A low power and a large exaggeration say a significant estimate of this "
+            "design overstates the effect. It is read after the run; the diagnosis before it, on "
+            "folds with the outcome shuffled, is in the protocol.",
             "",
             _table(
                 ["Hypothesis", "Result", "Rows", "Margin", "Power", "Wrong sign", "Exaggeration"],

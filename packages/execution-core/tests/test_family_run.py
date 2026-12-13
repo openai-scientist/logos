@@ -259,7 +259,8 @@ def test_a_warning_locked_with_the_plan_stays_with_its_result(family_run):
         "dry_run": None if dry is None else dry.model_copy(update={"leakage": [LeakItem(
             code="L1.4", text="No row of the scoring fold is a copy of a training row.",
             status="warn", detail="12 scoring rows repeat a training row.")]}),
-        "diagnosis": Diagnosis(method="twin_folds", power_at_sesoi=0.04, adequate=False, note="weak"),
+        "diagnosis": Diagnosis(method="twin_folds", power_at_sesoi=0.04, adequate=False,
+                               note="weak"),
         "forks": [Fork(id="no_tuning", name="no tuning", change="Library defaults.",
                        why="Another way.", source="standard")],
         "deviations": [Locked(field="validation.tuning", standard_value="small_random_search",
