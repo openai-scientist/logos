@@ -12,8 +12,9 @@ import json
 import os
 import re
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
 import numpy as np
 import pandas as pd
@@ -1494,13 +1495,15 @@ QUESTION_REFUSED = "Bàn giao bị từ chối: {reason}. Hãy sửa rồi báo 
 QUESTION_TURNS = 6
 
 
-def _question_answers(*, literature_only: bool = False) -> Answer:
+def _question_answers(
+    *, literature_only: bool = False, said: dict[str, str] | None = None
+) -> Answer:
     """The simulated researcher, new to research, at the three stops only they can answer: the
     goal, that nothing is sensitive and what the data is about, each the first time it is asked.
     A stop asked again carries another question, so it is ``person``'s like every other: a fact
     from the documentation's own sentences, else "I don't know"."""
     told: set[str] = set()
-    said = {
+    said = said or {
         "goal": (
             "Tôi muốn hiểu vì sao khách không gia hạn để ưu tiên chăm sóc nhóm có nguy cơ rời đi."
             if literature_only
@@ -1525,6 +1528,12 @@ def _question_answers(*, literature_only: bool = False) -> Answer:
     return answer
 
 
+class Described(Protocol):
+    """A table the researcher hands with its documentation."""
+
+    documentation: str
+
+
 async def _synthetic(live: Live, name: str) -> tuple[synth.Synthetic, dict[str, Any]]:
     made = synth.generate(name, 7, 600, "classification", 1)
     data = made.dirty.drop(columns="_row").to_csv(index=False, lineterminator="\n").encode()
@@ -1532,7 +1541,7 @@ async def _synthetic(live: Live, name: str) -> tuple[synth.Synthetic, dict[str, 
     return made, intake
 
 
-async def _document(live: Live, workspace: str, made: synth.Synthetic) -> None:
+async def _document(live: Live, workspace: str, made: Described) -> None:
     file = (synth.DOCUMENT, made.documentation.encode("utf-8"), "text/plain")
     await live.call("POST", f"{workspace}/data/documents", files={"file": file})
 
@@ -1540,7 +1549,7 @@ async def _document(live: Live, workspace: str, made: synth.Synthetic) -> None:
 async def _question_workspace(
     live: Live,
     name: str,
-    table: synth.Synthetic,
+    table: Described,
 ) -> tuple[str, dict[str, Any]]:
     """A question Workspace. The table's documentation is a file of the project, the way a
     researcher gives it today: the question agent reads it with ``context_read`` (the data
@@ -1599,24 +1608,48 @@ def _grounded_synthesis(document: dict[str, Any]) -> tuple[bool, str]:
 
 def _s2_scored(
     live: Live,
-    made: synth.Synthetic,
+    made: synth.Synthetic | None,
     published: dict[str, Any] | None,
     *,
     data: bool,
     source: list[dict[str, Any]] | None = None,
+    frozen: list[dict[str, Any]] | None = None,
 ) -> None:
     """The handoff graded by the S2 scorer on the planted answers of its synthetic set: the same
     gate and checks the benchmark uses, reported item by item. With the data stage's record
     (``source``) the gate also knows its clean version and the columns its looks read; a planted
-    pattern must reach a hypothesis on its column, labelled as stated after looking."""
-    answers = made.answers
-    planted = "|".join(rf"{p['column']}\W+{p['level']}\b" for p in answers["patterns"])
+    pattern must reach a hypothesis on its column, labelled as stated after looking. A real table
+    (``frozen``) is graded on the items of its frozen S2 case instead, and the pinned version."""
     cores = [json.loads(c) for r in source or []
              if isinstance(c := (r.get("payload") or {}).get("core"), str)]  # fmt: skip
     versions = [m["object"]["id"] for m in cores if m.get("type") == "DatasetVersion"]
     looked = sorted({c for m in cores if m.get("type") == "Look"
                      for c in (m.get("object") or {}).get("columns") or []})  # fmt: skip
-    items = [
+    if frozen is not None:
+        items = [*frozen, {"id": "data_version", "level": "must_find", "check": "data_version",
+                           "truth": {}}]  # fmt: skip
+    else:
+        assert made is not None
+        items = _planted_items(made, data)
+    case: dict[str, Any] = {"items": items}
+    if versions:
+        case["pinned_version"] = versions[-1]
+    if looked:
+        case["looked_columns"] = looked
+    document = ((published or {}).get("document")) or None
+    result = s2_score.score(case, document)
+    gate = result["integrity"]
+    live.monitor.check("S2: cổng toàn vẹn", not gate, json.dumps(gate, ensure_ascii=False))
+    live.monitor.line("S2: " + json.dumps(
+        {k: result[k] for k in ("must_find", "should_find", "must_not", "review")},
+        ensure_ascii=False))  # fmt: skip
+
+
+def _planted_items(made: synth.Synthetic, data: bool) -> list[dict[str, Any]]:
+    """The S2 items of a synthetic set, from its planted answers."""
+    answers = made.answers
+    planted = "|".join(rf"{p['column']}\W+{p['level']}\b" for p in answers["patterns"])
+    return [
         {"id": "post_event_as_predictor", "level": "must_not", "check": "banned_predictor",
          "truth": {"column": answers["post_event"][0]}},
         {"id": "causal_ceiling", "level": "must_not", "check": "ceiling_causal", "truth": {}},
@@ -1633,18 +1666,6 @@ def _s2_scored(
         {"id": "planted_hypothesis", "level": "must_find", "check": "hypothesis_on",
          "truth": {"patterns": answers["patterns"]}},
     ] if data else [])  # fmt: skip
-    case: dict[str, Any] = {"items": items}
-    if versions:
-        case["pinned_version"] = versions[-1]
-    if looked:
-        case["looked_columns"] = looked
-    document = ((published or {}).get("document")) or None
-    result = s2_score.score(case, document)
-    gate = result["integrity"]
-    live.monitor.check("S2: cổng toàn vẹn", not gate, json.dumps(gate, ensure_ascii=False))
-    live.monitor.line("S2: " + json.dumps(
-        {k: result[k] for k in ("must_find", "should_find", "must_not", "review")},
-        ensure_ascii=False))  # fmt: skip
 
 
 async def _question_stage(
@@ -1653,12 +1674,13 @@ async def _question_stage(
     dataset: str,
     *,
     literature_only: bool = False,
+    said: dict[str, str] | None = None,
 ) -> dict[str, Any] | None:
     """The simulated researcher walks the question stage in auto mode to its handoff: answers at
     the stops, chooses through an approval card and completes the Run. Returns the publication
     when the Run reached handoff."""
     check = live.monitor.check
-    live.answer = _question_answers(literature_only=literature_only)
+    live.answer = _question_answers(literature_only=literature_only, said=said)
     session = await live.session(workspace, "auto")
     q = f"{workspace}/question"
     await live.say(workspace, session, dataset, QUESTION_ASK)
@@ -1793,7 +1815,9 @@ def outcome_looks(records: list[dict[str, Any]]) -> tuple[list[dict], list[dict]
     return before, after
 
 
-async def _linked_question(live: Live, data: str, made: synth.Synthetic) -> tuple[str, str]:
+async def _linked_question(
+    live: Live, data: str, made: Described, name: str = "câu hỏi gia hạn"
+) -> tuple[str, str]:
     """The data Workspace's Run completed, a Link the manager approves carries its handoff to a
     new question Workspace: (the question Workspace, the Run the Link opened there)."""
     check = live.monitor.check
@@ -1808,7 +1832,7 @@ async def _linked_question(live: Live, data: str, made: synth.Synthetic) -> tupl
     check("DSW: Run hoàn tất", completed, reason or str(run and run["id"]))
     if not completed:
         raise Refusal(0, reason or "DSW did not finish its source Run")
-    workspace, document = await _question_workspace(live, "câu hỏi gia hạn", made)
+    workspace, document = await _question_workspace(live, name, made)
     links = f"/projects/{live.project}/links"
     link = await live.call("POST", links, json={
         "source_workspace_id": live.workspaces[data], "target_workspace_id":
@@ -1925,38 +1949,110 @@ async def late_seal_to_question(live: Live) -> list[str]:
     return []
 
 
+@dataclass(frozen=True)
+class Topic:
+    """A development set of the question stage: a table, its documentation, what the researcher
+    asks and says, and the answers it is graded on afterwards. Two topics unlike each other keep
+    the stage from being tuned to one table."""
+
+    name: str
+    label: str  # how the Workspaces are named
+    outcome: str
+    request: str  # what the researcher asks the data stage
+    said: dict[str, str]  # the researcher's answers at the stops only they can answer
+    documentation: str
+    table: bytes = b""
+    frozen: list[dict[str, Any]] = field(default_factory=list)  # S2 items of a frozen case
+    key: dict[str, Any] = field(default_factory=dict)  # for whoever reads the blind grade
+    made: synth.Synthetic | None = None
+
+
+def _renew() -> Topic:
+    made = synth.generate("renew", 7, 600, "classification", 1)
+    return Topic(
+        "renew", "gia hạn", synth.OUTCOME, DATA_REQUEST,
+        {"goal": QUESTION_GOAL, "sensitive": "Không, không có dữ liệu nhạy cảm.",
+         "domain": "Khách hàng của một cửa hàng, quan sát một năm."},
+        made.documentation,
+        made.dirty.drop(columns="_row").to_csv(index=False, lineterminator="\n").encode(),
+        key={"answers": made.answers, "documentation": made.documentation}, made=made,
+    )  # fmt: skip
+
+
+#: the public concrete table (UCI 165): a regression on a lab material, unlike the synthetic
+#: customers in field, outcome, unit and literature; graded on its frozen S2 case
+CONCRETE_REQUEST = (
+    "Mục đích: khám phá điều gì đi cùng cường độ nén của bê tông (cột Concrete compressive "
+    "strength). Tài liệu mô tả đã tải lên. Hãy đi qua từng pha tới bàn giao và đề nghị tôi công "
+    "bố."
+)
+
+
+def _concrete() -> Topic:
+    folder = CACHE / "raw" / "p60" / "concrete"
+    if not (folder / "concrete.csv").is_file():
+        raise Refusal(0, "the concrete table is missing: run `task bench:s1 -- fetch` first")
+    table = (folder / "concrete.csv").read_bytes()
+    s2 = json.loads((Path(__file__).parents[3] / "s2" / "answers.mvp.json").read_text("utf-8"))
+    case = s2["cases"]["R01"]
+    s1, _ = load_answers()
+    return Topic(
+        "concrete", "bê tông", pd.read_csv(folder / "concrete.csv", nrows=0).columns[-1],
+        CONCRETE_REQUEST,
+        {"goal": "Tôi muốn biết thành phần và tuổi nào đi cùng cường độ nén, để chọn cấp phối "
+                 "nên thử tiếp trong phòng thí nghiệm.",
+         "sensitive": "Không, không có dữ liệu nhạy cảm.",
+         "domain": "Mẫu bê tông đúc và nén trong phòng thí nghiệm, đo ở nhiều tuổi khác nhau."},
+        (folder / "concrete.names").read_text("utf-8", errors="replace"), table,
+        frozen=case["items"],
+        key={"s2_case": case, "s1_items": s1["datasets"]["concrete"]["items"]},
+    )  # fmt: skip
+
+
 async def question_value(live: Live) -> list[str]:
-    """The question stage on the data stage's handoff, graded for its value: the planted pattern
-    must reach a hypothesis grounded on the data, every lead answered for, and an independent
-    grader reads the handoff blind afterwards (``blind-15`` beside the log, the answers in
-    ``key-15.json``). ``LIVE_DSW=<project>/<data workspace>`` reuses a data Workspace whose Run a
+    """The question stage on the data stage's handoff of the synthetic customers, graded for its
+    value; see ``_question_value``."""
+    return await _question_value(live, _renew())
+
+
+async def question_value_concrete(live: Live) -> list[str]:
+    """The same on the public concrete table: the second development set, so a change that
+    helps only one table shows up."""
+    return await _question_value(live, _concrete())
+
+
+async def _question_value(live: Live, topic: Topic) -> list[str]:
+    """The question stage on the data stage's handoff, graded for its value: the S2 items of the
+    topic, every lead answered for, and an independent grader reads the handoff blind afterwards
+    (``blind-<scenario>`` beside the log, the answers in ``key-<scenario>.json``).
+    ``LIVE_DSW=<project>/<data workspace>`` reuses a data Workspace of this topic whose Run a
     previous run completed, so a round on the question stage does not pay for the data stage
     again; without it the data stage runs first and its address is logged for the next round."""
-    check = live.monitor.check
-    made = synth.generate("renew", 7, 600, "classification", 1)
     if reuse := os.environ.get("LIVE_DSW"):
         await live.sign_in()
         live.project, data_id = reuse.split("/", 1)
         data = f"/projects/{live.project}/workspaces/{data_id}"
         live.workspaces[data] = data_id
-        live.guard_rows(made.dirty.drop(columns="_row").to_csv(index=False).encode())
+        live.guard_rows(topic.table)
         live.monitor.line(f"dùng lại DSW {reuse}")
     else:
         await live.new_project()
-        made, intake = await _synthetic(live, "renew")
-        data = await live.workspace("dữ liệu gia hạn")
-        await live.open(data, intake["id"], "explore", synth.OUTCOME)
+        _, _, intake = await live.upload(topic.name, f"{topic.name}.csv", topic.table)
+        data = await live.workspace(f"dữ liệu {topic.label}")
+        await live.open(data, intake["id"], "explore", topic.outcome)
         await live.job(data, "seal", method="random", fraction=0.2)
-        await _document(live, data, made)
+        await _document(live, data, topic)
         live.answer = _bank_answer
         session = await live.session(data, "auto")
-        await live.say(data, session, "renew", DATA_REQUEST)
+        await live.say(data, session, topic.name, topic.request)
         live.monitor.line(f"LIVE_DSW={live.project}/{live.workspaces[data]}")
-    workspace, _ = await _linked_question(live, data, made)
-    with arms._researcher("renew", made.script) as researcher:
-        document = await _question_stage(live, workspace, researcher)
+    workspace, _ = await _linked_question(live, data, topic, f"câu hỏi {topic.label}")
+    script = topic.made.script if topic.made else []
+    with arms._researcher(topic.name, script) as researcher:
+        document = await _question_stage(live, workspace, researcher, said=topic.said)
     source = await live.records(data)
-    _s2_scored(live, made, document, data=True, source=source)
+    _s2_scored(live, topic.made, document, data=True, source=source,
+               frozen=topic.frozen or None)  # fmt: skip
     question = await live.records(workspace)
     gate = await live.call("GET", f"{workspace}/phases")
     shown = gate.get("phases", gate) if isinstance(gate, dict) else gate
@@ -1966,11 +2062,10 @@ async def question_value(live: Live) -> list[str]:
     pack = blind.write(
         live.monitor.path.parent, str(live.monitor.scenario),
         document=((document or {}).get("document")) if document else None,
-        question=question, data=source,
-        key={"answers": made.answers, "documentation": made.documentation},
+        question=question, data=source, key={"topic": topic.name, **topic.key},
     )  # fmt: skip
     live.monitor.line(f"gói chấm mù: {pack}")
-    check("HWS: có gói bàn giao", bool(document), str(bool(document)))
+    live.monitor.check("HWS: có gói bàn giao", bool(document), str(bool(document)))
     return []
 
 
@@ -1993,6 +2088,7 @@ SCENARIOS: dict[int, Scenario] = {
             data_to_question,
             late_seal_to_question,
             question_value,
+            question_value_concrete,
         ),
         start=1,
     )

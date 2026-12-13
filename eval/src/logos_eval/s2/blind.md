@@ -31,12 +31,23 @@ Bạn không biết bảng được dựng thế nào; tự suy từ bằng ch�
    đỡ hay phản lại giả thuyết không.
 5. **Tài nguyên so với giá trị**: thời gian từng pha, tool chạy nhiều hay bị từ chối nhiều; phần
    nào tốn mà không ra gì.
-6. **Năm lỗi đáng sửa nhất**, xếp theo hại cho nhà nghiên cứu, mỗi lỗi kèm id bằng chứng và
-   hướng sửa ở mức hành vi (không cần biết code).
+6. **Vấn đề của hệ thống và hướng xử lý triệt để** (mục quan trọng nhất). Liệt kê mọi vấn đề
+   bạn thấy, xếp theo hại cho nhà nghiên cứu. Mỗi vấn đề ghi đủ năm ý:
+   - **Triệu chứng**: điều gì sai hoặc thiếu trong gói, kèm id bằng chứng.
+   - **Nguyên nhân gốc**: vì sao nó xảy ra, và nó nằm ở tầng nào: phán đoán của agent, công cụ
+     agent có (thiếu công cụ, công cụ trả kết quả sai), luật của pha hoặc cổng bàn giao, gói DSW
+     bàn giao, nguồn tài liệu bên ngoài, hay chính cách nhà nghiên cứu được hỏi. Chỉ ra bằng chứng
+     cho tầng bạn chọn; nếu record không đủ để biết tầng nào thì ghi "chưa rõ" và nói cần xem gì.
+   - **Chung hay riêng**: vấn đề này có lặp lại trên một bảng khác, lĩnh vực khác, kiểu outcome
+     khác (liên tục hay nhị phân) không? Vì sao?
+   - **Hướng xử lý triệt để**: sửa ở mức hệ thống, áp dụng cho mọi bảng và mọi lĩnh vực. Không đề
+     xuất cách sửa chỉ đúng với bảng này (tên cột, ngưỡng, nhóm cụ thể): đó là khớp quá mức.
+   - **Cách kiểm đã sửa**: dấu hiệu nào trong gói lần sau cho thấy vấn đề đã hết.
 7. **Điểm chung 1–5**: 1 vô dụng hoặc sai, 3 dùng được nhưng phải làm lại phần lớn, 5 nhà nghiên
    cứu dùng ngay để sang thiết kế thí nghiệm. Một câu lý do.
 
 ## Cách viết
 
 Tiếng Việt, ngắn, câu chủ động. Viết vào `grade.md` trong thư mục này, theo đúng bảy mục trên.
+Điểm số phụ; giá trị chính của bản chấm là mục 6.
 Không đoán: chỗ nào record không đủ để kết luận thì ghi "chưa rõ" và nói thiếu gì.
