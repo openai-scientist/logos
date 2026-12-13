@@ -7,7 +7,7 @@ from __future__ import annotations
 from typing import Any, Literal
 
 from logos_data.record import StudyRecord
-from logos_question import cards, hypothesis_candidates, review, rules, synthesis
+from logos_question import cards, framing, hypothesis_candidates, review, rules, synthesis
 from logos_question.data_view import DataView, evidence_ids
 from logos_question.falsification import falsification, pair
 from logos_question.families import HYPOTHESES
@@ -218,18 +218,50 @@ def _grown_from(
     return fields
 
 
+def withdraw_hypothesis(record: StudyRecord, hypothesis_id: str, reason: str, by: str) -> Decision:
+    """Withdraw one of the current hypotheses (a duplicate, a draft no longer held), with the
+    reason; it stays on the record and leaves the current set."""
+    held = {h.id for h in hypotheses(record)}
+    if hypothesis_id not in held:
+        raise ValueError(f"{hypothesis_id} is not a current hypothesis: one of {sorted(held)}")
+    if not reason.strip():
+        raise ValueError("say why the hypothesis is withdrawn (reason)")
+    return record.append(  # type: ignore[return-value]
+        Decision(
+            stop=framing.HYPOTHESIS_WITHDRAWN,
+            subject=hypothesis_id,
+            choice="withdrawn",
+            reason=reason,
+            by=by,
+        )
+    )
+
+
 def new_hypothesis(
     record: StudyRecord, data: DataView | None, *, question_id: str, **fields: Any
 ) -> Hypothesis:
     """A hypothesis of a question: code computes its look from the ledger, checks its grounds and
     the sources of its theory are cards that may be cited and that its question's family takes one
     more. With a ``prediction`` on the pair of its family, code writes ``refuted_if``, its zone and
-    unit, so no one words the refutation to fit; without one, the writer states it."""
+    unit, so no one words the refutation to fit; without one, the writer states it.
+    ``replaces``: the id of a current hypothesis of the question this one is a new version of."""
     question = find(record, question_id)
     most = HYPOTHESES[question.family][1]
     held = [h for h in hypotheses(record) if h.question == question_id]
+    replaced = None
+    if replaces := fields.pop("replaces", None):
+        replaced = next((h for h in held if h.id == replaces), None)
+        if replaced is None:
+            raise ValueError(
+                f"{replaces} is not a current hypothesis of {question_id}: "
+                f"replace one of {[h.id for h in held]}"
+            )
+        held = [h for h in held if h.id != replaces]
     if len(held) >= most:
-        raise ValueError(f"a {question.family} question holds at most {most} hypotheses")
+        raise ValueError(
+            f"a {question.family} question holds at most {most} hypotheses: "
+            f"revise one of {[h.id for h in held]} with replaces instead of adding another"
+        )
     if candidate := fields.pop("candidate", None):
         fields = _grown_from(record, question_id, candidate, fields)
     chain = fields.get("chain")
@@ -286,6 +318,12 @@ def new_hypothesis(
     elif not fields.get("refuted_if"):
         raise ValueError("a hypothesis says what result would show it wrong (refuted_if)")
     look, looked = rules.look_of(columns, data)
+    if replaced is not None:
+        # a new version: the old one's bases, then the old one, then what this one adds
+        earlier = [*replaced.based_on, replaced.id]
+        added = [b for b in fields.get("based_on", []) if b not in earlier]
+        fields["based_on"] = [*earlier, *added]
+        fields["version"] = replaced.version + 1
     hypothesis = Hypothesis(
         question=question_id, columns=columns, look=look, looked=looked, grounds=grounds, **fields
     )

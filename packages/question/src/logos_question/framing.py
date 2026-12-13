@@ -20,6 +20,9 @@ from logos_question.objects import CausalSketch, Decision, Edge, Purpose, Questi
 SAME_ACTION = "answer A and answer B lead to the same action: the question carries no information"
 HYPOTHESIS_DEFERRED = "hypothesis_deferred"
 HYPOTHESIS_REOPENED_CHOICE = "reopened"
+#: The stop where the assistant withdraws one of its hypotheses (a duplicate, a draft it no
+#: longer holds), with the reason; the hypothesis stays on the record.
+HYPOTHESIS_WITHDRAWN = "hypothesis_withdrawn"
 
 
 def hypothesis_deferral(record: StudyRecord, question_id: str) -> Decision | None:

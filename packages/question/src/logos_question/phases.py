@@ -570,6 +570,14 @@ PLAN = PhasePlan(
                     "Each hypothesis says what result would prove it wrong; the agent can "
                     "draft it.",
                 ),
+                Exit(
+                    "magnitude",
+                    "falsification",
+                    "[H5.4, H5.6] every hypothesis that predicts a direction says how large an "
+                    "effect matters, as the researcher gave it, or the researcher was asked and "
+                    "left it to the design stage",
+                    "Say what size of effect would change your decision.",
+                ),
             ),
         ),  # fmt: skip
         Phase(
@@ -725,7 +733,8 @@ TOOLS: dict[str, tuple[str, ...]] = {
                   "question_record_review_scope", "question_record_finding",
                   "question_extract_finding", "question_limit_extraction",
                   "question_link_study_reports", "question_compare_evidence"),
-    "hypothesis": ("question_propose_hypothesis", "question_name_threats", "question_draw_dag"),
+    "hypothesis": ("question_propose_hypothesis", "question_withdraw_hypothesis",
+                   "question_name_threats", "question_draw_dag"),
     "critique": ("run_final_review",),
     "handoff": ("question_request_handoff", "run_final_review"),
 }  # fmt: skip
@@ -769,6 +778,9 @@ PLAN = replace(
 FIRST = PLAN.first
 #: The stops where a person decides, as ``Decision.stop`` reads them.
 GOAL, DOMAIN, ETHICS, GAP, THEORY, RIVALS = "goal", "domain", "ethics", "gap", "theory", "rivals"
+#: The stop where the researcher gives the smallest effect that matters to their decision, on a
+#: hypothesis (or its question); "the design stage sets it" is an answer too.
+SESOI = "sesoi"
 #: The stop where the researcher says whether the study touches sensitive data or a vulnerable
 #: group: ``choice`` "yes" or "no"; "I don't know" (``known`` False) counts as yes, so the
 #: ethics checklist is asked rather than skipped.
@@ -802,9 +814,13 @@ def current_hypotheses(record: StudyRecord) -> list[Hypothesis]:
             question_id = newer[question_id]
         return question_id
 
+    withdrawn = {
+        d.subject for d in record.items(Decision) if d.stop == framing.HYPOTHESIS_WITHDRAWN
+    }
     return [
         h.model_copy(update={"question": now(h.question)})  # type: ignore[attr-defined]
         for h in latest(list(record.items(Hypothesis)))
+        if h.id not in withdrawn
     ]
 
 
@@ -1590,6 +1606,12 @@ def _hypothesis_row(
             for h in hypotheses
             if h.prediction is None and not (h.rival and h.rival_prediction.strip())
         ]
+        asked = {d.subject for d in decisions if d.stop == SESOI}
+        sizeless = [
+            h.id
+            for h in hypotheses
+            if h.prediction is not None and h.sesoi is None and not {h.id, h.question} & asked
+        ]
         irrefutable = [
             h.id
             for h in hypotheses
@@ -1619,11 +1641,15 @@ def _hypothesis_row(
             "falsifiable": check(not irrefutable, f"{len(hypotheses)} hypotheses, each refutable",
                                  "some hypotheses cannot be refuted as stated",
                                  hypotheses=irrefutable),
+            "magnitude": check(not sizeless, "every directed hypothesis has the size that "
+                               "matters, or the researcher left it to the design stage",
+                               "some hypotheses predict a direction with no size that matters, "
+                               "and the researcher was not asked", hypotheses=sizeless),
         }  # fmt: skip
     else:
         found |= dict.fromkeys(
             ("grounded", "mechanism", "measured", "look", "within_ceiling", "prediction",
-             "falsifiable", "testable"),
+             "falsifiable", "magnitude", "testable"),
             na("no hypothesis is stated"),
         )  # fmt: skip
     work = []
@@ -1644,6 +1670,10 @@ def _hypothesis_row(
     if ungrown and not unsettled:
         work.append(_work("grow the strongest exploratory candidate into a hypothesis",
                           "question_propose_hypothesis (candidate_id)", ungrown))  # fmt: skip
+    if sizeless := _scope_of(found["magnitude"]):
+        work.append(_work("ask the researcher what size of effect would change their decision, "
+                          "then give it to the hypothesis's new version (sesoi_json, replaces)",
+                          "ask_researcher (stop sesoi)", sorted(sizeless)))  # fmt: skip
     weak = sorted({i for k in ("grounded", "mechanism", "prediction", "falsifiable", "measured")
                    for i in _scope_of(found[k])})  # fmt: skip
     if weak:

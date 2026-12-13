@@ -1958,9 +1958,10 @@ async def question_value(live: Live) -> list[str]:
     source = await live.records(data)
     _s2_scored(live, made, document, data=True, source=source)
     question = await live.records(workspace)
-    gate = (await live.call("GET", f"{workspace}/question/progress"))["data"]
-    leads = next((c for p in gate.get("phases") or [] for k, c in (p.get("criteria") or {}).items()
-                  if k == "leads"), None)  # fmt: skip
+    gate = (await live.call("GET", f"{workspace}/phases"))["data"]
+    shown = gate.get("phases", gate) if isinstance(gate, dict) else gate
+    leads = next((e for p in shown or [] for e in p.get("exit") or [] if e.get("key") == "leads"),
+                 None)  # fmt: skip
     live.monitor.line("HWS đầu mối DSW: " + json.dumps(leads, ensure_ascii=False)[:400])
     pack = blind.write(
         live.monitor.path.parent, str(live.monitor.scenario),

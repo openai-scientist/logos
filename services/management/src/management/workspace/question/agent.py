@@ -75,6 +75,7 @@ STOPS = frozenset(
         phases.GAP,
         phases.THEORY,
         phases.RIVALS,
+        phases.SESOI,
         ethics.ETHICS_REVIEW,
         ATTRIBUTE,
         ROW_ORDER,
@@ -83,6 +84,9 @@ STOPS = frozenset(
 
 
 #: Where the question agent looks before it asks what it could find itself.
+#: The stops whose decision is about one named item (a checklist item, a column, a hypothesis),
+#: never the study as a whole.
+NAMED = frozenset({phases.ETHICS, ATTRIBUTE, phases.SESOI})
 #: What the agent does with the researcher's own words at a stop.
 RECORD_ANSWER = (
     "the researcher answered in their own words: record it with question_record_answer, known "
@@ -1642,6 +1646,7 @@ def question_toolkit(context) -> list[ToolSpec]:
         grounds: list[str] | None = None,
         rival: bool = False,
         rival_prediction: str = "",
+        replaces: str = "",
     ) -> Result:
         """Propose a hypothesis for a question whose family takes them (describe takes none), as
         the last link of a chain. ``form``: effect (a factor changes the outcome), performance
@@ -1661,7 +1666,10 @@ def question_toolkit(context) -> list[ToolSpec]:
         What you leave out (statement, mechanism, columns, what would refute it) is taken from
         the candidate, and what it cannot give, a general theory or a predicted direction, is
         carried in the hypothesis's limits: develop the strongest candidate this way rather than
-        defer, and sharpen it later with a new version."""
+        defer, and sharpen it later with a new version.
+        ``replaces``: to revise a hypothesis (new grounds, a sharper prediction, a source that
+        left the review), the id of the current one: the new one is its next version, and the
+        question still holds the same hypotheses. Without it, a new hypothesis is added."""
         columns = _json(columns_json, "columns_json")
         sesoi = _json(sesoi_json, "sesoi_json") if sesoi_json else None
         chain = {
@@ -1691,6 +1699,7 @@ def question_toolkit(context) -> list[ToolSpec]:
                 grounds=list(grounds or []),
                 proposed_by=by,
                 candidate=candidate_id or None,
+                replaces=replaces or None,
                 **optional,
             )
 
@@ -1704,6 +1713,16 @@ def question_toolkit(context) -> list[ToolSpec]:
             },
             refs=refs,
         )
+
+    @tool(reads_outcome=False, changes_data=False, decision=False, title="Withdraw a hypothesis")
+    async def question_withdraw_hypothesis(hypothesis_id: str, reason: str) -> Result:
+        """Withdraw one of your current hypotheses: a duplicate, or a draft you no longer hold
+        (to change one you still hold, propose its new version with ``replaces``). ``reason``:
+        why, in one sentence. It stays on the record, out of the current set."""
+        made, refs = await run(
+            lambda r, d: proposals.withdraw_hypothesis(r, hypothesis_id, reason, by)
+        )
+        return Result({"withdrawn": hypothesis_id, "decision": made.id}, refs=refs)
 
     @tool(reads_outcome=False, changes_data=False, decision=False, title="Name threats and rivals")
     async def question_name_threats(
@@ -1722,6 +1741,14 @@ def question_toolkit(context) -> list[ToolSpec]:
             refs=refs,
         )
 
+    def _subject(stop: str, subject: str) -> str:
+        """What a decision at ``stop`` is about: the subject named, or, for a stop on the study
+        as a whole (goal, sensitive, domain, gap, theory), the stop itself."""
+        subject = subject.strip()
+        if not subject and stop in NAMED:
+            raise Refused(f"a question at {stop} names its subject (the item or the column)")
+        return subject or stop
+
     async def _decided(asked: Asked, made: Answered) -> None:
         """An answer at a stop is a decision of the question core: a method the agent chose or
         the researcher's choice. Their own words (Other) wait for the agent to read them
@@ -1734,7 +1761,7 @@ def question_toolkit(context) -> list[ToolSpec]:
             return
         decision = Decision(
             stop=asked.extra["stop"],
-            subject=asked.extra["subject"],
+            subject=_subject(asked.extra["stop"], asked.extra["subject"]),
             choice=made.text,
             reason=asked.question,
             known=True,
@@ -1762,6 +1789,7 @@ def question_toolkit(context) -> list[ToolSpec]:
         if given is None:
             raise Refused("the researcher has not answered this question in their own words")
         words, arguments = given
+        subject = _subject(stop, subject or str(arguments.get("subject") or ""))
         choice = words if known else ask_flow.recommended_of(arguments)
         if not choice:
             raise Refused("the question had no recommended option to apply")
@@ -1956,6 +1984,7 @@ def question_toolkit(context) -> list[ToolSpec]:
             raise Refused(refusal)
         if stop not in STOPS:
             raise Refused(f"stop is one of {sorted(STOPS)}")
+        subject = _subject(stop, subject)
         asked = Asked(
             question, kind, context, options, explanation, list(scope or []), list(blocks or []),
             detail, follows_check, extra={"stop": stop, "subject": subject},
@@ -2004,4 +2033,5 @@ def question_toolkit(context) -> list[ToolSpec]:
         question_propose,
         question_propose_hypothesis_candidates,
         question_propose_hypothesis,
+        question_withdraw_hypothesis,
     ]

@@ -73,8 +73,8 @@ def _found(run_id: str, output: Mapping[str, Any]) -> dict[str, str]:
 def leads(record: StudyRecord) -> dict[str, str]:
     """What the data handoff found, each item a lead the question stage answers for (id ->
     what it is): every pattern the data stage wrote, every finding whose test passed its own
-    level, and every subgroup or rule its mining runs kept. The thresholds are the engines'
-    own; none is set here."""
+    level (or that gives no level, in a package older than the level), and every subgroup or
+    rule its mining runs kept. The thresholds are the engines' own; none is set here."""
     facts = getattr(record, "facts", None)
     if facts is None:
         facts = facts_of(record)
@@ -84,8 +84,14 @@ def leads(record: StudyRecord) -> dict[str, str]:
     for f in facts.get("findings") or []:
         p_value = (f.get("statistics") or {}).get("p_value")
         level = (f.get("params") or {}).get("level")
-        if f.get("reads_outcome") and None not in (p_value, level) and p_value <= level:
-            out[f["id"]] = f"{f.get('kind')} on {', '.join(f.get('columns') or [])}: p {p_value}"
+        if not f.get("reads_outcome") or p_value is None:
+            continue
+        # a package written before findings carried their level still hands each one over
+        if level is None or p_value <= level:
+            at = "" if level is not None else " (the package gives no test level)"
+            out[f["id"]] = (
+                f"{f.get('kind')} on {', '.join(f.get('columns') or [])}: p {p_value}{at}"
+            )
     for a in facts.get("analyses") or []:
         out |= _found(a["id"], a.get("output") or {})
     return out
@@ -113,6 +119,34 @@ def evidence_ids(record: StudyRecord) -> dict[str, str]:
             if k not in found
         }
     return found
+
+
+def evidence_of(record: StudyRecord, ids: list[str]) -> dict[str, Any]:
+    """The items of the data handoff named by ``ids``, whole, so a reader checks a claim on
+    them: a pattern, a finding with its numbers, an analysis with its command and output, a
+    subgroup or rule of a mining run by its line. An id the handoff does not hold is left out."""
+    facts = getattr(record, "facts", None)
+    if facts is None:
+        facts = facts_of(record)
+    items = {
+        item["id"]: item
+        for topic in EVIDENCE
+        for item in facts.get(topic) or []
+        if isinstance(item, Mapping) and item.get("id")
+    }
+    for run in record.items(Run):
+        items.setdefault(
+            run.id,
+            {"id": run.id, "command": run.command, "output": run.output},  # type: ignore[attr-defined]
+        )
+    found = leads(record)
+    for run in record.items(Run):
+        found |= _found(run.id, run.output or {})  # type: ignore[attr-defined]
+    return {
+        ref: items[ref] if ref in items else found[ref]
+        for ref in dict.fromkeys(ids)
+        if ref in items or ref in found
+    }
 
 
 def _source(candidate: Mapping[str, Any]) -> str:

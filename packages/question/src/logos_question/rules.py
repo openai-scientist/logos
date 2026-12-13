@@ -158,7 +158,11 @@ def set_problems(question: Question, hypotheses: list[Hypothesis]) -> list[str]:
             + where
         )
     if mine and sum(not h.rival for h in mine) != 1:
-        problems.append("one hypothesis is the main one; the others are rivals")
+        problems.append(
+            "one hypothesis is the main one; the others are rivals: "
+            f"{[(h.id, 'rival' if h.rival else 'main') for h in mine]}; revise one with replaces "
+            "(rival true or false), or withdraw a duplicate with question_withdraw_hypothesis"
+        )
     return problems
 
 

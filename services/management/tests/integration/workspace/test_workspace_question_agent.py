@@ -728,7 +728,8 @@ async def test_the_agent_asks_the_domain_and_the_answer_is_a_decision(harness: H
         ],
         "explanation": "only you know what the data is about",
     }
-    record = {"question": asked["question"], "stop": "domain", "subject": "data", "known": True}
+    # the subject left blank, as a model may: the question's own subject stands
+    record = {"question": asked["question"], "stop": "domain", "subject": "", "known": True}
     steps = [
         [function_call("ask_researcher", asked, call_id="q")],
         [function_call("question_record_answer", record, call_id="r")],
@@ -757,7 +758,8 @@ async def test_the_agent_asks_the_domain_and_the_answer_is_a_decision(harness: H
     ]
     decisions = [r.payload["data"] for r in rows if r.object_kind == "question.decision"]
     assert decisions == [
-        {**decisions[0], "stop": "domain", "choice": "a bank's phone campaign", "known": True}
+        {**decisions[0], "stop": "domain", "subject": "data", "choice": "a bank's phone campaign",
+         "known": True}
     ]
 
 

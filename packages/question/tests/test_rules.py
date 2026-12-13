@@ -241,9 +241,9 @@ def test_hypotheses_are_counted_by_family_with_one_main():
     assert problem.startswith("a effect question holds 1 to 3 hypotheses, not 0")
     assert question.id in problem  # the agent is told which question needs them
     two_main = [_hypothesis(question), _hypothesis(question).model_copy(update={"id": "x"})]
-    assert rules.set_problems(question, two_main) == [
-        "one hypothesis is the main one; the others are rivals"
-    ]
+    (problem,) = rules.set_problems(question, two_main)
+    assert problem.startswith("one hypothesis is the main one; the others are rivals")
+    assert "x" in problem and "replaces" in problem  # which ones, and how to settle it
     describe = _question("describe", {"target": ["gpa"]}, "describe")
     assert rules.set_problems(describe, [_hypothesis(describe)]) == [
         "a describe question holds 0 to 0 hypotheses, not 1"

@@ -26,7 +26,7 @@ from collections.abc import Iterable
 from logos_data.record import StudyRecord
 from logos_question import review, rules
 from logos_question.cards import current as current_cards
-from logos_question.data_view import DataView
+from logos_question.data_view import DataView, evidence_ids
 from logos_question.objects import (
     Agreement,
     BlindReview,
@@ -151,9 +151,11 @@ def counted(record: StudyRecord, blind: BlindReview, on: list[str]) -> list[Obje
 
 def _known(record: StudyRecord, blind: BlindReview | None, data: DataView | None) -> set[str]:
     """Every id a finding may cite: the record's items, the blind analysis and what it names,
-    the found papers, and the data's columns as ``column:<name>``."""
+    the found papers, the items and leads of the data handoff, and the data's columns as
+    ``column:<name>``."""
     ids = {item.id for item in record.items()}  # type: ignore[attr-defined]
     ids |= set(review.found(record))
+    ids |= set(evidence_ids(record))
     if blind is not None:
         ids |= {blind.id, *(e.paper.id for e in blind.expected), *(s.paper for s in blind.screened)}
     if data is not None:

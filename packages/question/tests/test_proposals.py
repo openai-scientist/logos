@@ -100,6 +100,39 @@ def test_a_hypothesis_gets_its_look_from_the_ledger_and_its_family_limit():
         proposals.new_hypothesis(record, data, question_id=effect.id, proposed_by=BY, **fields)
 
 
+def test_a_hypothesis_is_revised_in_place_or_withdrawn_never_left_as_a_duplicate():
+    from logos_question import rules
+
+    record = _record()
+    data = data_view.read(record)
+    effect = _effect(record, data)
+    fields = dict(form="effect", statement="More hours, lower GPA.", refuted_if="No drop.")
+    first = proposals.new_hypothesis(record, data, question_id=effect.id, proposed_by=BY, **fields)
+    twin = proposals.new_hypothesis(
+        record, data, question_id=effect.id, proposed_by=BY,
+        **{**fields, "statement": "More hours, a lower GPA."},
+    )  # fmt: skip
+    held = proposals.hypotheses(record)
+    assert "question_withdraw_hypothesis" in rules.set_problems(effect, held)[0]
+    sharper = proposals.new_hypothesis(
+        record, data, question_id=effect.id, proposed_by=BY, replaces=first.id,
+        **{**fields, "refuted_if": "GPA drops by less than 0.1."},
+    )  # fmt: skip
+    assert sharper.version == 2 and sharper.based_on == [first.id]
+    assert {h.id for h in proposals.hypotheses(record)} == {sharper.id, twin.id}
+    with pytest.raises(ValueError, match="not a current hypothesis"):
+        proposals.new_hypothesis(
+            record, data, question_id=effect.id, proposed_by=BY, replaces=first.id, **fields
+        )
+    with pytest.raises(ValueError, match="reason"):
+        proposals.withdraw_hypothesis(record, twin.id, " ", BY)
+    proposals.withdraw_hypothesis(record, twin.id, "A duplicate of the main one.", BY)
+    assert [h.id for h in proposals.hypotheses(record)] == [sharper.id]
+    assert rules.set_problems(effect, proposals.hypotheses(record)) == []
+    with pytest.raises(ValueError, match="not a current hypothesis"):
+        proposals.withdraw_hypothesis(record, twin.id, "again", BY)
+
+
 def test_a_hypothesis_follows_its_question_to_a_new_version():
     record = _record()
     data = data_view.read(record)
@@ -268,3 +301,47 @@ def test_every_lead_of_the_data_handoff_is_answered_for_by_a_candidate_or_a_note
     record.append(Decision(stop=data_view.LEAD, subject=year, choice="not_pursued", reason=why,
                            by=BY))  # fmt: skip
     assert open_leads()[0] == "pass"
+    # a reader of the work gets each lead it names whole, the run by its command and output
+    shown = data_view.evidence_of(record, [hours, mined.id, "nowhere"])
+    assert list(shown) == [hours, mined.id] and "80 rows" in shown[hours]
+    assert shown[mined.id]["command"] == "mining.subgroups(...)"
+
+
+def test_an_outcome_finding_of_a_package_without_its_level_is_still_a_lead():
+    from types import SimpleNamespace
+
+    finding = {"id": "finding-v", "kind": "outcome_association", "columns": ["visits", "y"],
+               "reads_outcome": True, "statistics": {"p_value": 2e-16}}  # fmt: skip
+    old = SimpleNamespace(facts={"findings": [finding]})
+    assert "no test level" in data_view.leads(old)["finding-v"]
+    weak = {**finding, "params": {"level": 0.05}, "statistics": {"p_value": 0.2}}
+    assert data_view.leads(SimpleNamespace(facts={"findings": [weak]})) == {}
+
+
+def test_a_directed_hypothesis_asks_the_researcher_how_large_an_effect_matters():
+    from logos_question import phases
+
+    record = _record()
+    data = data_view.read(record)
+    effect = _effect(record, data)
+    made = proposals.new_hypothesis(
+        record, data, question_id=effect.id, form="effect", statement="More hours, lower GPA.",
+        prediction="< 0", columns={"exposure": ["work_hours"], "outcome": ["gpa"]},
+        chain={"theory": "Time is finite", "mechanism": "Hours displace study"}, proposed_by=BY,
+    )  # fmt: skip
+
+    def magnitude():
+        return phases.rows(record, data_view.read(record))["hypothesis"].criteria["magnitude"]
+
+    assert magnitude().state == "fail" and made.id in magnitude().evidence["hypotheses"]
+    record.append(Decision(stop=phases.SESOI, subject=made.id, choice="the design stage sets it",
+                           by=BY))  # fmt: skip
+    assert magnitude().state == "pass"
+    sized = proposals.new_hypothesis(
+        record, data, question_id=effect.id, form="effect", statement="More hours, lower GPA.",
+        prediction="< 0", columns={"exposure": ["work_hours"], "outcome": ["gpa"]},
+        chain={"theory": "Time is finite", "mechanism": "Hours displace study"}, proposed_by=BY,
+        sesoi={"value": 0.1, "metric": "GPA points", "source": "the researcher"},
+        replaces=made.id,
+    )  # fmt: skip
+    assert sized.sesoi is not None and magnitude().state == "pass"
