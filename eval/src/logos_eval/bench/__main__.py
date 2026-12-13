@@ -12,7 +12,10 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
+from collections.abc import Iterator
+from contextlib import contextmanager, nullcontext
 from datetime import datetime
 from importlib import import_module
 from pathlib import Path
@@ -91,6 +94,20 @@ def _publish(folder: Path, *compared: Path | None) -> None:
     print(f"{made['summary']['decision']['verdict']}\n{folder / 'report.html'}")
 
 
+@contextmanager
+def _scripted() -> Iterator[None]:
+    """The scripted model on this machine, as ``bench:bridge`` serves it: refused unless the
+    stack's model is that one, so a run meant to be free reaches no model that costs money."""
+    from logos_eval.live import __main__ as live
+    from logos_eval.live import fake_model
+    from logos_eval.s1 import meter
+
+    os.environ.update({name: "0" for name in meter.PRICES.values()})
+    live.require_fake_stack()
+    with fake_model.serving(1):
+        yield
+
+
 def _do(args: argparse.Namespace) -> int:
     if args.command == "run":
         name = args.run or f"{args.suite}-{args.tier}-{datetime.now():%Y%m%d-%H%M%S}"
@@ -103,7 +120,9 @@ def _do(args: argparse.Namespace) -> int:
             args.jobs,
             tuple(args.case),
         )
-        complete = runner.run(suite(args.suite), options, freeze.check)
+        chosen = suite(args.suite)
+        with _scripted() if args.fake_model else nullcontext():
+            complete = runner.run(chosen, options, freeze.check)
         _publish(options.run)
         return 0 if complete else 1
     if args.command == "estimate":

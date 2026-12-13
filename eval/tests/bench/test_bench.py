@@ -2,6 +2,7 @@
 after a stop, and the report. No model, no network, no platform."""
 
 import ast
+import contextlib
 import copy
 import json
 from pathlib import Path
@@ -345,6 +346,7 @@ def test_two_runs_compare_only_when_scored_alike(tmp_path):
 def test_the_command_runs_a_suite_and_says_why_it_refuses(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(runner, "CACHE", tmp_path)
     monkeypatch.setattr(cli, "suite", lambda name: Toy([case("a")]))
+    monkeypatch.setattr(cli, "_scripted", contextlib.nullcontext)  # no stack, no model here
     ask = ["run", "--suite", "toy", "--tier", "small", "--run", "r"]
     assert cli.main([*ask, "--fake-model"]) == 0
     assert (tmp_path / "r" / "report.html").is_file()
