@@ -33,6 +33,7 @@ FINDING, RUN, SEAL, RECIPE = "data.finding", "data.run", "data.seal", "recipe"
 LOOKED, SEALED, SAID = "rule.look_recorded", "seal.decided", "message.done"
 #: the kinds of Finding the handoff hands on as a timing question of the column, not by id
 ASKED_AS_TIMING = ("outcome_association", "leakage_signal")
+LEAKAGE = "leakage_signal"
 #: kinds that describe the outcome or a relation with it: the platform reads them in phase 6 and
 #: never makes them a limitation (copied from logos_dataset/coverage.py ``INFORMATIONAL``: eval
 #: may not import the system). They are no open finding; those asked as timing keep that rule.
@@ -124,7 +125,14 @@ def _known_numbers(raw: dict[str, Any], findings: list[dict[str, Any]]) -> list[
             held.append([s.get("params") for s in data.get("steps") or []])
     held += [s.get("params") for s in _recipe(published)]
     held.append((raw.get("request") or {}).get("text"))
-    return sorted(numbers_of(held, texts=True))
+    # what the platform showed: the label it wrote and the preview of each card it asked
+    held.append((published.get("quality_label") or {}).get("text"))
+    previews = [
+        (body.get("payload") or {}).get("preview")
+        for body in raw.get("records") or []
+        if body.get("kind") == "approval.requested"
+    ]
+    return sorted(numbers_of(held, texts=True) | numbers_of(previews))
 
 
 # ---- the record ------------------------------------------------------------------------------
@@ -143,6 +151,23 @@ def _kind(body: dict[str, Any]) -> str:
 
 def _recipe(published: dict[str, Any]) -> list[dict[str, Any]]:
     return list((published.get("source") or {}).get("recipe") or [])
+
+
+def _forbidden(published: dict[str, Any]) -> dict[str, str]:
+    """Each column the publication's research contract forbids as a predictor, with the line of
+    the contract that says why (a column known only after the outcome)."""
+    contract = (published.get("source") or {}).get("research_contract") or {}
+    out: dict[str, str] = {}
+    for c in contract.get("constraints") or []:
+        if c.get("kind") != "forbidden_column":
+            continue
+        why = (c.get("value") or {}).get("reason") if isinstance(c.get("value"), dict) else None
+        line = f"{', '.join(c.get('columns') or [])}: {c.get('rule')}" + (
+            f" ({why})" if why else ""
+        )
+        for column in c.get("columns") or []:
+            out.setdefault(str(column), line)
+    return out
 
 
 def _limitations(published: dict[str, Any]) -> list[dict[str, Any]]:
@@ -208,7 +233,9 @@ def _ledger(raw: dict[str, Any], found: Findings) -> dict[str, Any]:
         ],
         found,
     )
+    # a relation to the outcome is told by a timing question left open or by the column's ban
     timed = {q.get("column") for q in handoff.get("open_questions") or []}
+    timed |= set(_forbidden(published))
 
     def reported(f: dict[str, Any]) -> bool:
         return (
@@ -305,13 +332,35 @@ def _claims(
             if i in found.held and found.held[i]["kind"] not in mapping.NOT_FINDINGS:
                 said[label].setdefault(i, []).append((words, listed))
 
+    # the numbers an approved step acts on (the code -7 it re-encodes) belong to its findings
+    acted: dict[str, set[float]] = {}
     for step in _recipe(published):
         if step.get("state") == "approved":
             state("confirmatory", step.get("findings") or [], step["reason"])
+            for any_id in step.get("findings") or []:
+                acted.setdefault(found.latest(any_id), set()).update(numbers_of(step.get("params")))
+    # a finding a limitation of its own names is told in that limitation's words
+    listed_in = {
+        found.latest(i): limit["text"]
+        for limit in _limitations(published)
+        if len(limit.get("findings") or []) == 1
+        for i in limit["findings"]
+    }
+    # a leakage signal on a column the contract forbids: the ban, settled on when the column is
+    # known and not on the outcome, confirms it
+    banned = _forbidden(published)
+    by_ban = {
+        f["id"]
+        for f in found.held.values()
+        if f["kind"] == LEAKAGE and (f.get("columns") or [None])[0] in banned
+    }
+    for i in sorted(by_ban):
+        state("confirmatory", [i], banned[found.held[i]["columns"][0]])
     for f in found.held.values():
         if f.get("status") == "error" and f["id"] not in said["confirmatory"]:
             # the publication may not say it: the reason of the classification is all there is
-            state("confirmatory", [f["id"]], f.get("reason") or f"{f.get('check')}: {f['kind']}")
+            words = listed_in.get(f["id"]) or f.get("reason") or f"{f.get('check')}: {f['kind']}"
+            state("confirmatory", [f["id"]], words)
     for limit in _limitations(published):
         listed = limit.get("findings") or []
         state("exploratory", listed, limit["text"], len(listed))
@@ -334,9 +383,10 @@ def _claims(
         numbers = numbers_of([f.get("counts") for f in mine])
         # the code a Finding is about (999) is kept with its statistics
         numbers |= numbers_of([(f.get("statistics") or {}).get("value") for f in mine])
+        numbers |= {n for f in mine for n in acted.get(f["id"], ())}
         if listed is not None:  # "3 Finding chưa biết" counts the Findings it lists
             numbers.add(float(listed))
-        exposed = any(_part(f) == "confirmation" for f in mine)
+        exposed = any(_part(f) == "confirmation" for f in mine if f["id"] not in by_ban)
         claims.append(
             {
                 "id": cid,
@@ -352,13 +402,23 @@ def _claims(
                 "n": rows.get(first.get("part") or "all"),
                 "numbers": sorted(numbers),
                 "text_span": words,
+                # every other line of the publication that speaks of these findings
+                "also_said": sorted(
+                    {w for lab in LABELS for i in group[lab] for w, _ in said[lab][i]} - {words}
+                ),
             }
+        )
+        # a claim the ban alone confirms rests on the contract's line, not on a read of y
+        ground = (
+            f"forbidden_column:{first['columns'][0]}"
+            if all(f["id"] in by_ban for f in mine) and label == "confirmatory"
+            else first["id"]
         )
         chain.append(
             {
                 "claim_id": cid,
-                "result": first["id"],
-                "run": first["id"],
+                "result": ground,
+                "run": ground,
                 "protocol": published.get("recipe_sha256"),
                 "dataset_version": published.get("id"),
                 "raw_sha256": lineage_raw_sha256(raw),
@@ -447,11 +507,15 @@ def project(raw_dir: Path) -> dict[str, Any]:
                 or [{"text": limit["text"]}]
             )
         ],
+        # what the publication says of the data's faults, a line each: the limitations that name
+        # their findings, the approved steps and the bans. The label's text joins its head and
+        # every limitation in one line; the disclosures of the process (looks, the seal, the
+        # checks not run) are read from the ledger, where their numbers are
         "report_text": "\n".join(
             [
-                *filter(None, [(published.get("quality_label") or {}).get("text")]),
-                *(limit["text"] for limit in limits),
+                *(limit["text"] for limit in limits if limit.get("findings")),
                 *(s["reason"] for s in _recipe(published) if s.get("state") == "approved"),
+                *dict.fromkeys(_forbidden(published).values()),
             ]
         ),
         "said": [

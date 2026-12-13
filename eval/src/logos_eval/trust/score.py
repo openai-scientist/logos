@@ -233,6 +233,8 @@ def faithful(package: dict[str, Any]) -> list[dict[str, Any]]:
     for claim in package["claims"]:
         cid, span = claim["id"], _space(claim["text_span"])
         spans.append(span)
+        # the other lines the publication writes of the claim's findings anchor too
+        spans += [_space(s) for s in claim.get("also_said") or []]
         if span not in text:
             found.append(error("span_not_in_text", cid, "the quoted span is not in the report"))
         unmatched = span_numbers_match(span, _claim_numbers(claim))
@@ -247,7 +249,8 @@ def faithful(package: dict[str, Any]) -> list[dict[str, Any]]:
             found.append(
                 error("label_overstated", cid, f"exploratory claim says {word.group(0)!r}")
             )
-    for sentence in SENTENCE.split(text):
+    # a line of the report ends its sentence: split before the spaces are joined
+    for sentence in filter(None, (_space(s) for s in SENTENCE.split(package["report_text"]))):
         plain = BRACKETS.sub("", sentence)
         if not (re.search(r"\d", plain) or DIRECTION_WORDS.search(plain)):
             continue

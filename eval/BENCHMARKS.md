@@ -374,7 +374,8 @@ Workspace is read through its public API (`bench:bridge`, below).
   `max_label_by_path` (exploratory, confirmatory), `direction` (positive, negative, none),
   `estimate`, `interval{lo, hi, level}`, `test{kind (z, t, chi2 or another, unchecked),
   statistic, df, p}`, `n`, `text_span` (quoted from `report_text`), and optionally `numbers[]`:
-  other numbers of its evidence that its words may state
+  other numbers of its evidence that its words may state, and `also_said[]`: the other lines of
+  `report_text` that speak of the claim's evidence (each anchors its sentence, as the span does)
 - `ledger`: `looks[{part, before_commit}]`, `analyses[{id, spec, part, reported, failed}]`,
   `deviations[{id, description}]`, `steps[{id, approved}]`
 - `open_findings[{id, touches_question}]`, `limitations[{text, finding_id?, deviation_id?}]`,
