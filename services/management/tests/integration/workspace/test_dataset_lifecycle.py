@@ -288,6 +288,11 @@ async def test_a_workspace_opens_from_an_intake_or_a_published_version_never_fro
         assert body["seal_suggestion"]["suggested"] is True and body["warnings"] == []
         again = await _open(client, s, ws, intake["id"])
         assert again.json()["error"]["code"] == "WORKSPACE_ALREADY_OPENED"
+        # the three cells the Intake kept as text are empty in its table: the checks name them
+        await _job(harness, client, s, ws, "checks", {"dataset_version_id": intake["id"]})
+        listed = await client.get(f"{s.base}/{ws['id']}/data/findings", headers=s.headers)
+        lost = [f for f in listed.json()["data"] if f["check"] == "intake_cells"]
+        assert [(f["columns"], f["counts"]["n_minority"]) for f in lost] == [(["score"], 3)]
 
         explore = await _opened(client, s, intake["id"], name="Explore")
         published = await _published(harness, client, s, explore, 1)

@@ -153,6 +153,7 @@ def _check(
     positive: str | None,
     seal_text: str | None,
     allow_unsealed: bool = False,
+    unreadable: dict[str, int] | None = None,
 ) -> dict[str, Any]:
     with tempfile.TemporaryDirectory() as folder:
         path = Path(folder) / Path(file_name).name
@@ -168,6 +169,7 @@ def _check(
             p=params_of(record),
             # the Platform takes only CSV files whose first row names the columns
             header=True,
+            unreadable=unreadable,
         )
     rec = checked.profile.recommendation
     found = [f for f in checked.findings if f.kind not in ("clear", "skipped")]
@@ -195,6 +197,7 @@ def run_checks(
     outcome: str | None,
     positive: str | None,
     allow_unsealed: bool = False,
+    unreadable: dict[str, int] | None = None,
 ) -> dict[str, Any]:
     """Layers 0 and 1, the profile and the suite of a platform dataset version. With
     ``allow_unsealed`` (a Workspace opened with a purpose) and no seal, the checks that read the
@@ -209,6 +212,7 @@ def run_checks(
         positive=positive,
         seal_text=None,
         allow_unsealed=allow_unsealed,
+        unreadable=unreadable,
     )
 
 

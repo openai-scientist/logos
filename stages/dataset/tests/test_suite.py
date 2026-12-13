@@ -186,3 +186,18 @@ def test_a_label_written_several_ways_counts_its_other_spellings(tmp_path):
     assert not [
         f for f in checked.findings if f.kind == "label_variant" and f.columns != ["region"]
     ]
+
+
+def test_cells_an_intake_left_empty_are_reported_by_their_column(tmp_path):
+    frame = _planted()
+    frame.loc[50:64, "income"] = None  # the Intake could not read these 15 cells ("1.2*")
+    path = tmp_path / "table.csv"
+    frame.to_csv(path, index=False)
+    checked = check(path, MemoryRecord(), unreadable={"income": 15, "gone": 2})
+    (lost,) = [f for f in checked.findings if f.check == "intake_cells"]
+    assert (lost.kind, lost.columns) == ("mixed_types", ["income"])
+    assert lost.counts == {"n_rows": len(frame), "n_minority": 15}
+    # the version keeps the cells, so a later run of the suite on it reports them again
+    assert checked.profile and lost.based_on
+    plain = check(path, MemoryRecord())
+    assert not [f for f in plain.findings if f.check == "intake_cells"]

@@ -35,6 +35,7 @@ CHECKS: dict[str, str] = {
     "exact_duplicates": "1",
     "scale_spread": "1",
     "label_variants": "1",
+    "intake_cells": "1",
     "sorted_by_outcome": "1",
     "structured_text": "1",
     # after the seal, reading the outcome

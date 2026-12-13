@@ -40,7 +40,7 @@ CATALOGUE: dict[str, tuple[str, tuple[str, ...]]] = {
     "temporal_drift": ("Drift over time", ("drift", "change_points")),
     "sorted_by_outcome": ("File sorted by the outcome", ("sorted_by_outcome",)),
     "inconsistency": ("Contradictions between columns", ("cross_rules",)),
-    "mixed_types": ("Mixed types in one column", ("mixed_types",)),
+    "mixed_types": ("Mixed types in one column", ("mixed_types", "intake_cells")),
     "structured_text": ("Structured text", ("structured_text",)),
     "rounding": ("Heaping on round numbers, floors and ceilings", ("rounding", "floor_ceiling")),
     "zero_inflation": ("Zeros that carry meaning", ("zero_inflation",)),

@@ -353,6 +353,35 @@ def _label_variants(view: View, p: Params, based_on: list[str]) -> list[Finding]
     return found
 
 
+def _intake_cells(
+    view: View, version: DatasetVersion, p: Params, based_on: list[str]
+) -> list[Finding]:
+    """Each column with cells an earlier read (the platform's Intake) could not take as values:
+    they are empty in this table, so no check of the cells sees them; they are numbers and words
+    in one column as the file was written."""
+    unreadable = version.reader_options.get("unreadable_by_column") or {}
+    found = []
+    for column, lost in sorted(unreadable.items()):
+        if column not in view.raw.columns or not lost:
+            continue
+        rows = len(view.raw)
+        found.append(
+            make(
+                "intake_cells",
+                "mixed_types",
+                [column],
+                counts={"n_rows": rows, "n_minority": int(lost)},
+                statistics={
+                    "name": "minority_share",
+                    "value": shown_share(int(lost), rows, p.min_cell),
+                    "kept_as": "empty: the Intake's ledger holds the text",
+                },  # fmt: skip
+                based_on=based_on,
+            )
+        )
+    return found
+
+
 def _scale_spread(view: View, p: Params, based_on: list[str]) -> list[Finding]:
     """The largest and the smallest range of the numeric measured columns; a finding when the
     largest is at least ``scale_ratio_min`` times the smallest."""
@@ -1174,6 +1203,7 @@ def _table_checks(profile: Profile, version: DatasetVersion, p: Params) -> list[
     found += _guarded("exact_duplicates", lambda: _exact_duplicates(view, based_on))
     found += _guarded("scale_spread", lambda: _scale_spread(view, p, based_on))
     found += _guarded("label_variants", lambda: _label_variants(view, p, based_on))
+    found += _guarded("intake_cells", lambda: _intake_cells(view, version, p, based_on))
     found += _guarded(
         "structured_text",
         lambda: structured_text.candidates(view.raw, _texts(view), p, based_on),
