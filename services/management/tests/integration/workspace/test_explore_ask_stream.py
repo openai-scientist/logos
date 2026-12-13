@@ -118,3 +118,5 @@ async def test_stream_delivers_known_errors_after_headers(harness, monkeypatch):
         frames = [frame async for frame in response.body_iterator]
     assert len(frames) == 2 and "event: error" in frames[-1]
     assert json.loads(frames[-1].split("data: ")[1])["code"] == "PAPER_NOT_SEARCHABLE"
+    # A compressing proxy (Next.js's rewrite) holds back every event until the end otherwise.
+    assert "no-transform" in response.headers["cache-control"]
