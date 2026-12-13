@@ -229,6 +229,13 @@ def test_rows_recorded_in_another_unit_are_measured_and_a_conversion_clears_them
     (moved,) = [f for f in checked.findings if f.check == "unit_scale"]
     assert moved.columns == ["weight"] and moved.counts["n_scaled"] == 24
     assert moved.statistics["power"] == 1_000_000 and moved.statistics["side"] == "above"
+    # brought back, they sit in the middle half of the rest; no row lies in the gap
+    last, first = moved.statistics["edges"]
+    rest = frame["weight"].drop(range(300, 324))
+    assert last == pytest.approx(rest.max()) and first > last * 100_000
+    assert not ((frame["weight"] > last) & (frame["weight"] < first)).any()
+    q1, q3 = moved.statistics["quartiles"]
+    assert q1 <= moved.statistics["back_median"] <= q3
     fixed = frame.copy()
     past = fixed["weight"] > moved.statistics["bound"]
     fixed.loc[past, "weight"] /= moved.statistics["power"]

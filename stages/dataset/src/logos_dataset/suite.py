@@ -245,7 +245,9 @@ def _unit_scale(view: View, p: Params, based_on: list[str]) -> list[Finding]:
             "unit_scale",
             [item["column"]],
             counts={"n_rows": item["n_filled"], "n_scaled": item["n_rows"]},
-            statistics={k: item[k] for k in ("side", "power", "bound")},
+            statistics={
+                k: item[k] for k in ("side", "power", "bound", "edges", "back_median", "quartiles")
+            },
             params=params,
             based_on=based_on,
         )

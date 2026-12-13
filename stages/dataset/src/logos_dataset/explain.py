@@ -284,10 +284,18 @@ def _label_variant(f: Finding) -> tuple[str, str]:
 def _unit_scale(f: Finding) -> tuple[str, str]:
     s = f.statistics
     side = "above" if s.get("side") == "above" else "below"
+    measured = ""
+    if s.get("edges") and s.get("quartiles"):
+        (last, first), (q1, q3) = s["edges"], s["quartiles"]
+        measured = (
+            f" Brought back, their median is {s.get('back_median'):g}, between the quartiles of "
+            f"the rest ({q1:g} and {q3:g}); no row lies between {last:g}, the last of the rest, "
+            f"and {first:g}, the first of them: a tail of real values seldom leaves such a gap."
+        )
     return (
         f"{_of_rows(f, 'n_scaled')} of {f.columns[0]} sit {s.get('power'):g} times {side} the "
         f"rest, and divided by {s.get('power'):g} they sit among the others: the mark of "
-        f"another unit. The values {side} {s.get('bound'):g} are those rows.",
+        f"another unit. The values {side} {s.get('bound'):g} are those rows.{measured}",
         f"Read as they are, those rows are {s.get('power'):g} times what they would be in the "
         "column's unit.",
     )

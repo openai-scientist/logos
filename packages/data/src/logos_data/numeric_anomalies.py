@@ -386,7 +386,9 @@ def scaled_rows(
     within ``scale_tolerance`` of a power of ten, and once divided by it their median falls in
     the middle half of the rest (between its quartiles): grams among kilograms, thousands among
     units. ``bound`` lies between the two groups, for a conversion of the values past it;
-    ``power`` is the factor."""
+    ``power`` is the factor; ``edges``: the last value of the rest and the first of the moved rows,
+    with no row between; ``back_median``: the moved rows' median brought back by ``power``,
+    within ``quartiles``, those of the rest."""
     p = p or Params()
     found: list[dict[str, Any]] = []
     for column in list(numeric)[:max_columns]:
@@ -415,10 +417,11 @@ def scaled_rows(
             q1, q3 = (float(q) for q in rest.quantile([0.25, 0.75]))
             if not q1 <= back <= q3:
                 continue
-            bound = (
-                math.sqrt(float(rest.max() * moved.min()))
+            # the last value of the rest and the first of the moved rows: no row lies between
+            edges = (
+                (float(rest.max()), float(moved.min()))
                 if side == "above"
-                else math.sqrt(float(rest.min() * moved.max()))
+                else (float(rest.min()), float(moved.max()))
             )
             found.append(
                 {
@@ -427,7 +430,10 @@ def scaled_rows(
                     "n_rows": int(len(moved)),
                     "n_filled": int(len(numbers)),
                     "power": power,
-                    "bound": float(f"{bound:.6g}"),
+                    "bound": float(f"{math.sqrt(edges[0] * edges[1]):.6g}"),
+                    "edges": [float(f"{e:.6g}") for e in edges],
+                    "back_median": float(f"{back:.6g}"),
+                    "quartiles": [float(f"{q1:.6g}"), float(f"{q3:.6g}")],
                 }
             )
     return found
