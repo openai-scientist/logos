@@ -14,7 +14,7 @@ from typing import Any
 
 from logos_data.facts import FACTS_VERSION
 from logos_data.facts import facts as facts_of
-from logos_data.objects import Look
+from logos_data.objects import Look, Run
 from logos_data.record import StudyRecord
 from logos_question.objects import Decision
 
@@ -33,18 +33,29 @@ READS = (1, FACTS_VERSION)
 EVIDENCE = ("analyses", "findings", "patterns")
 
 
+def _looks(record: StudyRecord, facts: Mapping[str, Any]) -> tuple[Look, ...]:
+    """The look ledger the question stands on: the data stage's looks in its handoff, and the
+    looks this stage took itself on the exploration rows of the pinned version."""
+    ledger = {x["id"]: Look.model_validate(x) for x in facts.get("looks", [])}
+    for look in record.items(Look):
+        ledger.setdefault(look.id, look)  # type: ignore[arg-type]
+    return tuple(ledger.values())
+
+
 def evidence_ids(record: StudyRecord) -> dict[str, str]:
     """The items of the data handoff a claim may rest on (id -> topic): what the data stage
     computed (``analyses``), found and wrote up, read from the pinned package."""
     facts = getattr(record, "facts", None)
     if facts is None:
         facts = facts_of(record)
-    return {
+    found = {
         item["id"]: topic
         for topic in EVIDENCE
         for item in facts.get(topic) or []
         if isinstance(item, Mapping) and item.get("id")
     }
+    # what this stage computed itself on the pinned version (question_analyse_data)
+    return found | {run.id: "analyses" for run in record.items(Run) if run.id not in found}
 
 
 def _source(candidate: Mapping[str, Any]) -> str:
@@ -173,7 +184,7 @@ def read(
         domain=domain,
         certainty=context.get("certainty"),
         domain_by_person=by_person,
-        looks=tuple(Look.model_validate(x) for x in facts.get("looks", [])),
+        looks=_looks(record, facts),
         candidates=tuple(
             CandidateQuestion(c["text"], _source(c), tuple(c["columns"]), c["looks"])
             for c in facts.get("candidates", [])

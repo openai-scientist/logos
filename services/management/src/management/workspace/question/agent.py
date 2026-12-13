@@ -574,6 +574,62 @@ def question_toolkit(context) -> list[ToolSpec]:
 
         return await apply_card("question_reopen_hypothesis", work)
 
+    @tool(
+        reads_outcome=True,
+        changes_data=False,
+        decision=False,
+        title="Analyse the pinned data: {method} on {columns}",
+    )
+    async def question_analyse_data(
+        method: Literal["subgroups", "clusters", "components", "rules"], columns: list[str]
+    ) -> Result:
+        """Compute on the exploration rows of the data version this study pinned, with the data
+        stage's own methods, to check or extend what its handoff says: subgroups (groups of rows
+        where the outcome differs from the rest, each tested, Benjamini-Hochberg over all),
+        clusters, components or rules (the outcome never read). The rows held out for
+        confirmation are never read. Every look at the outcome is recorded in this study's look
+        ledger, so a hypothesis on these columns is labelled as stated after looking and can be
+        confirmed only on unseen rows. Nothing is written to the data Workspace. The run's id can
+        ground a candidate or a hypothesis. Refused when no handoff is pinned or the data stage
+        has moved past the pinned version."""
+        from logos_data.objects import Look, Run
+
+        from management.workspace.data import service as data_service
+        from management.workspace.data.jobs import KNOWN, jobs_of
+        from management.workspace.record import parse
+
+        async with study_reads(context.app_state, context.workspace_id) as db:
+            workspace = await db.get(Workspace, context.workspace_id)
+            held = await store.load(db, workspace)
+        source, version = held.data_workspace, (held.facts or {}).get("version")
+        if source is None or not held.pinned or version is None:
+            raise Refused("No data handoff is pinned: there are no rows to analyse.")
+
+        def compute(r):
+            def made():
+                start = len(r.lines)
+                now = data_service.cleaning(r).version.id
+                if now != version:
+                    raise data_service.CleaningError(
+                        f"the data stage now stands at {now}, not the pinned {version}: "
+                        "analyse through the pinned handoff, or ask the researcher to pin anew"
+                    )
+                return data_service.mine(r, method, columns), list(r.lines[start:])
+
+            return r.read(made)
+
+        try:
+            found, lines = await jobs_of(context.app_state).run(
+                context.app_state, source.id, compute, actor
+            )
+        except KNOWN as error:
+            raise Refused(str(error)) from error
+        kept = [item for item in map(parse, lines) if isinstance(item, Run | Look)]
+        run_ids = [item.id for item in kept if isinstance(item, Run)]
+        _, refs = await run(lambda record, _data: [record.append(item) for item in kept])
+        out = {"run": run_ids[-1] if run_ids else None, **found}
+        return Result(out, refs=refs, words=_strings(out))
+
     @tool(reads_outcome=False, changes_data=False, decision=False, title="Read the settled data")
     async def question_read_data() -> Result:
         """What the data stage settled: the data version, its columns and their confirmed roles,
@@ -1880,6 +1936,7 @@ def question_toolkit(context) -> list[ToolSpec]:
         question_preview_handoff,
         question_request_handoff,
         question_read_data,
+        question_analyse_data,
         question_record_data_need,
         question_search_literature,
         question_approve_sources,
