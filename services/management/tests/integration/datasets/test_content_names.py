@@ -432,3 +432,57 @@ async def test_explicit_retry_rechecks_seal_before_save(harness, monkeypatch):
         async with harness.factory() as db:
             row = await db.get(names.DatasetVersion, UUID(version))
             assert row.name_suggestion["status"] == "pending"
+
+
+async def test_a_named_paper_file_is_renamed_once_and_keeps_its_uploaded_name(harness, monkeypatch):
+    model_output(
+        monkeypatch,
+        name="Attention: Transformers / Translation?",
+        evidence=[{"source_id": "chunk-1", "quote": "Attention is all you need"}],
+    )
+    harness.settings.papers_service_url = "http://papers.test"
+    harness.settings.papers_service_token = SecretStr("test-token")
+    harness.app.state.papers_transport = httpx.MockTransport(
+        lambda request: httpx.Response(
+            200, json={"items": [{"chunk_id": "chunk-1", "text": "Attention is all you need"}]}
+        )
+    )
+    async with harness.client() as http:
+        owner = await login(harness, http, uid="rename", email="rename@example.com")
+        headers = mutation_headers(owner["csrf_token"])
+        project = await create_project(http, owner)
+        base = f"{PROJECTS}/{project['id']}"
+        ids = {}
+        for upload, title in (("1706.03762v7.pdf", None), ("titled.pdf", "Kept title")):
+            uploaded = await http.post(
+                f"{base}/files",
+                headers=headers,
+                files={"file": (upload, b"%PDF-1.4 " + upload.encode())},
+            )
+            assert uploaded.status_code == 201, uploaded.text
+            file_id = UUID(uploaded.json()["data"]["id"])
+            ids[upload] = file_id
+            confirmed = await http.put(
+                f"{base}/files/{file_id}/classification", json={"type": "paper"}, headers=headers
+            )
+            assert confirmed.status_code == 200, confirmed.text
+            async with harness.factory() as db:
+                row = await db.scalar(
+                    select(PaperIndex).where(PaperIndex.project_file_id == file_id)
+                )
+                row.status, row.title = "searchable", title
+                row.name_suggestion = {"status": "pending", "attempts": 0}
+                await db.commit()
+        await names.poll_names_once(harness.app.state)
+        await names.poll_names_once(harness.app.state)
+
+        async with harness.factory() as db:
+            renamed = await db.get(ProjectFile, ids["1706.03762v7.pdf"])
+            kept = await db.get(ProjectFile, ids["titled.pdf"])
+        assert renamed.original_filename == "Attention Transformers Translation.pdf"
+        assert renamed.uploaded_filename == "1706.03762v7.pdf"
+        assert (kept.original_filename, kept.uploaded_filename) == ("titled.pdf", None)
+        listed = (await http.get(f"{base}/files", params={"q": "1706"})).json()["data"]
+        assert [(f["filename"], f["uploaded_filename"]) for f in listed] == [
+            ("Attention Transformers Translation.pdf", "1706.03762v7.pdf")
+        ]

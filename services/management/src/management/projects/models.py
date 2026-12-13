@@ -237,6 +237,8 @@ class ProjectFile(Base):
     )
     kind: Mapped[str] = mapped_column(String(16), nullable=False)
     original_filename: Mapped[str] = mapped_column(String(255), nullable=False)
+    #: The name the file was uploaded under, kept once a content name renamed the file.
+    uploaded_filename: Mapped[str | None] = mapped_column(String(255))
     content_type: Mapped[str] = mapped_column(String(100), nullable=False)
     storage_key: Mapped[str] = mapped_column(String(400), unique=True, nullable=False)
     size_bytes: Mapped[int] = mapped_column(BigInteger, nullable=False)

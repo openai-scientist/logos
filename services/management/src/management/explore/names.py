@@ -482,6 +482,9 @@ async def _process_name(state, model, row_id, kind):
                     reason = "source_unavailable"
                 if reason is None:
                     row.name_suggestion = result
+                    if kind == "paper":
+                        profile = await db.get(PaperProfile, source.id)
+                        papers.rename_to_content_name(row, source, profile)
                     if result.get("reason") in ("model_error", "paper_service_unavailable"):
                         raise RuntimeError("transient naming error")
             if reason == "wait":

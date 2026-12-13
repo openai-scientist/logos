@@ -96,6 +96,9 @@ class ProjectFileItem(BaseModel):
     id: str
     project_id: str
     filename: str
+    uploaded_filename: str | None = Field(
+        default=None, description="The name it was uploaded under, once a content name renamed it."
+    )
     kind: FileKind
     content_type: str
     size_bytes: int
@@ -122,6 +125,7 @@ def _item(
         id=str(row.id),
         project_id=str(row.project_id),
         filename=row.original_filename,
+        uploaded_filename=row.uploaded_filename,
         kind=row.kind,
         content_type=row.content_type,
         size_bytes=row.size_bytes,
@@ -249,7 +253,14 @@ async def list_project_files(
             .scalar_subquery()
         )
         filters.append(
-            matches(q, ProjectFile.original_filename, paper, profile_title, suggested_name)
+            matches(
+                q,
+                ProjectFile.original_filename,
+                ProjectFile.uploaded_filename,
+                paper,
+                profile_title,
+                suggested_name,
+            )
         )
     total = int(await db.scalar(select(func.count()).select_from(ProjectFile).where(*filters)) or 0)
     rows = (

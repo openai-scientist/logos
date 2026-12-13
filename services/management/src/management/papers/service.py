@@ -1,5 +1,6 @@
 """Project paper index lifecycle."""
 
+import re
 from datetime import UTC, datetime
 from pathlib import PurePosixPath
 from typing import Any, Literal
@@ -59,6 +60,36 @@ class PaperItem(BaseModel):
 class PapersListResponse(BaseModel):
     enabled: bool
     items: list[PaperItem]
+
+
+_UNSAFE_NAME = re.compile(r'[\\/:*?"<>|\x00-\x1f]+')
+
+
+def content_filename(name: str, original: str) -> str | None:
+    """``name`` as a file name with ``original``'s extension, or None when nothing is left."""
+    stem = " ".join(_UNSAFE_NAME.sub(" ", name).split()).strip(" .")[:200].rstrip(" .")
+    return stem + PurePosixPath(original).suffix.lower() if stem else None
+
+
+def rename_to_content_name(
+    row: PaperIndex, file_row: ProjectFile, profile: PaperProfile | None = None
+) -> bool:
+    """Rename a paper's file to its suggested content name, once, keeping the uploaded name in
+    ``uploaded_filename``. A file renamed before, or whose title a person set, keeps its name."""
+    suggestion = row.name_suggestion or {}
+    if (
+        file_row.uploaded_filename is not None
+        or row.title
+        or (profile is not None and profile.edited_by is not None)
+        or suggestion.get("status") != "suggested"
+        or suggestion.get("sha256") != file_row.sha256
+    ):
+        return False
+    name = content_filename(str(suggestion.get("name") or ""), file_row.original_filename)
+    if not name or name == file_row.original_filename:
+        return False
+    file_row.uploaded_filename, file_row.original_filename = file_row.original_filename, name
+    return True
 
 
 def paper_display_name(
