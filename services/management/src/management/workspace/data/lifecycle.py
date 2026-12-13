@@ -501,13 +501,15 @@ def _limitations(
         for x in current([i for i in items if isinstance(i, Limitation)])
         if x.kind != PHASE_EXIT and read & set(x.based_on)  # type: ignore[attr-defined]
     ]
-    if recorded:
+    # each on its own line, with the findings it is about: a reader follows one to its finding
+    for x in recorded:
+        about = [f for f in x.based_on if f.startswith("finding-")]
         found.append(
             {
-                "code": "recorded_limitations",
-                "text": f"{len(recorded)} limitations recorded: "
-                + "; ".join(x.text for x in recorded),  # type: ignore[attr-defined]
-                "limitations": [x.id for x in recorded],
+                "code": "recorded_limitation",
+                "text": x.text,  # type: ignore[attr-defined]
+                "limitations": [x.id],
+                **({"findings": about} if about else {}),
             }
         )
     ran = suite_checks() if any(f.source == "library" for f in findings) else set()
