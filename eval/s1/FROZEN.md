@@ -1,6 +1,6 @@
 # Đáp án S1 bậc MVP: đóng băng
 
-- Ngày: 2026-12-07. File: `answers.mvp.json`, sha256 `f1cf78db53dfd11aa6b605212dd2409aae87ec02c1ce9efb0c9a9d566cd2bc7a`.
+- Ngày: 2026-12-07. File: `answers.mvp.json`, sha256 `74e67d5df2035835b1f34f0a7ca733419def90dbef8f8e38c75794811f3fe8c3`.
 - Dữ liệu tải ngày 2026-12-07T14:29:04Z từ UCI (archive 15, 17, 109, 165, 222), sklearn (California Housing) và imblearn (zenodo: Ecoli, Abalone). Hash từng file nằm trong đáp án.
 - Lập bằng `scripts/build_key.py`. Mọi `truth` đều do code tính từ file; mọi `source` trích tài liệu đi kèm dữ liệu.
 - Không sửa đáp án sau khi đã chạy bất kỳ kiến trúc nào. Mọi thay đổi phải ghi bên dưới, kèm lý do.
@@ -9,4 +9,4 @@
 
 ## Thay đổi sau khi đóng băng
 
-(chưa có)
+- 2026-12-14: `bcw/orig_missing_code` từ `must_find` xuống `should_find`, người dùng duyệt. Sửa **sau** khi đã chạy (lượt `s1-medium-pilot-5b` bị tính bỏ sót mục này). Lý do: Intake đã đổi 16 ô `?` thành ô trống trước khi agent làm việc, nên agent không còn lỗi nào để xác nhận; hai người chấm mù độc lập đều coi cách xử lý là đúng. `truth` giữ nguyên. Đáp án trước đó: sha256 f1cf78db53df.

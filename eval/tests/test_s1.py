@@ -118,7 +118,7 @@ def test_an_adapter_gets_the_connection_and_the_spread_over_runs_is_reported(tmp
 
 def test_the_committed_key_is_the_frozen_one():
     _, found = key.load_answers()
-    assert found == "f1cf78db53dfd11aa6b605212dd2409aae87ec02c1ce9efb0c9a9d566cd2bc7a"
+    assert found == "74e67d5df2035835b1f34f0a7ca733419def90dbef8f8e38c75794811f3fe8c3"
 
 
 def test_one_changed_byte_of_the_key_stops_the_bench(tmp_path):
