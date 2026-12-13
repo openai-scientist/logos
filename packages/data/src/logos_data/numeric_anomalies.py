@@ -417,6 +417,15 @@ def scaled_rows(
             q1, q3 = (float(q) for q in rest.quantile([0.25, 0.75]))
             if not q1 <= back <= q3:
                 continue
+            # another unit leaves a gap; a tail of real values goes on: the gap between the two
+            # groups is the widest of the column, or they are one tail
+            ordered = np.sort(logs.to_numpy())
+            steps = np.diff(ordered)
+            # the step from the last of the rest to the first of the moved rows, read in place
+            edge = float(np.log10(rest.max() if side == "above" else moved.max()))
+            at = int(np.searchsorted(ordered, edge, side="right")) - 1
+            if steps[at] < steps.max():
+                continue
             # the last value of the rest and the first of the moved rows: no row lies between
             edges = (
                 (float(rest.max()), float(moved.min()))
