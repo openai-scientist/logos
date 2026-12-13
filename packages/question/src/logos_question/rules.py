@@ -171,3 +171,18 @@ def change_problems(old: Question, new: Question, decisions: list[Decision]) -> 
     if changed and not approved:
         return [f"the chosen question changed {changed}: a person approves it first"]
     return []
+
+
+def same_meaning_now(questions: list[Question], question_id: str) -> str:
+    """The id a question goes by now: its later versions are followed while they ask the same
+    (``MEANING``), so a revision that only adds threats or a choice keeps the caller's id."""
+    by_id = {q.id: q for q in questions}
+    newer = {
+        prior: q.id for q in questions for prior in q.based_on if prior in by_id
+        and all(getattr(q, field) == getattr(by_id[prior], field) for field in MEANING)
+    }  # fmt: skip
+    seen = set()
+    while question_id in newer and question_id not in seen:
+        seen.add(question_id)
+        question_id = newer[question_id]
+    return question_id

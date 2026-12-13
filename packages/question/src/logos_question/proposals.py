@@ -26,10 +26,16 @@ def hypotheses(record: StudyRecord) -> list[Hypothesis]:
 
 
 def find(record: StudyRecord, question_id: str) -> Question:
-    for item in questions(record):
-        if item.id == question_id:
+    """The current question of that id, or of a later version that asks the same."""
+    now = rules.same_meaning_now(list(record.items(Question)), question_id)  # type: ignore[arg-type]
+    current = questions(record)
+    for item in current:
+        if item.id == now:
             return item
-    raise ValueError(f"no question {question_id}: name the latest version of a question")
+    ids = ", ".join(item.id for item in current) or "none yet"
+    raise ValueError(
+        f"no question {question_id}: name the latest version of a question (current: {ids})"
+    )
 
 
 def find_for_deferral(record: StudyRecord, question_id: str) -> Question:

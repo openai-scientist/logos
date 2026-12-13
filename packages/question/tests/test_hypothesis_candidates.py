@@ -70,10 +70,13 @@ def test_only_unchanged_meaning_carries_candidates_to_current_question():
     assert candidates.view(record, updated.id)[0]["question"] == updated.id
     assert candidates.view(record, updated.id)[0]["original_question"] == question.id
     assert candidates.propose(record, None, updated.id, [_input()], by="agent:test") == [first]
-    with pytest.raises(ValueError, match="current question"):
-        candidates.propose(record, None, question.id, [_input("New idea")], by="agent:test")
+    # an earlier version that asks the same lands on the current one
+    later = candidates.propose(record, None, question.id, [_input("New idea")], by="agent:test")
+    assert later[0].question == updated.id
     changed = proposals.revise_question(record, None, updated.id, text="Why do students leave?")
     assert candidates.view(record, changed.id) == []
+    with pytest.raises(ValueError, match=f"current question.*current: {changed.id}"):
+        candidates.propose(record, None, updated.id, [_input("Other")], by="agent:test")
     history = candidates.view(record)
     assert history[0]["question"] == question.id and not history[0]["current"]
 

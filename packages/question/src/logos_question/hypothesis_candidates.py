@@ -104,9 +104,13 @@ def propose(
 ) -> list[HypothesisCandidate]:
     """Save exploratory candidates for a current question; retries reuse existing statements."""
     questions = _questions(record)
-    question = _current(questions).get(question_id)
+    current = _current(questions)
+    question = current.get(rules.same_meaning_now(list(questions.values()), question_id))
     if question is None:
-        raise ValueError("Name a current question before proposing exploratory candidates.")
+        ids = ", ".join(current) or "none yet"
+        raise ValueError(
+            f"Name a current question before proposing exploratory candidates (current: {ids})."
+        )
     if not candidates:
         raise ValueError("Propose at least one exploratory candidate.")
     if not by.strip():

@@ -768,22 +768,9 @@ def latest[T](items: list[T]) -> list[T]:
 
 def current_hypotheses(record: StudyRecord) -> list[Hypothesis]:
     """The latest hypotheses, following question revisions that preserve research meaning."""
-    questions = list(record.items(Question))
-    by_id = {q.id: q for q in questions}
-    newer = {
-        prior: q.id for q in questions for prior in q.based_on if prior in by_id
-        and all(getattr(q, field) == getattr(by_id[prior], field) for field in rules.MEANING)
-    }  # fmt: skip
-
-    def now(question_id: str) -> str:
-        seen = set()
-        while question_id in newer and question_id not in seen:
-            seen.add(question_id)
-            question_id = newer[question_id]
-        return question_id
-
+    questions: list[Question] = list(record.items(Question))  # type: ignore[arg-type]
     return [
-        h.model_copy(update={"question": now(h.question)})  # type: ignore[attr-defined]
+        h.model_copy(update={"question": rules.same_meaning_now(questions, h.question)})  # type: ignore[attr-defined]
         for h in latest(list(record.items(Hypothesis)))
     ]
 

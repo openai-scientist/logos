@@ -62,14 +62,23 @@ def sealing(items: list[Stored]) -> Sealing:
     return Sealing(seal, looks, before)
 
 
+#: typographic dashes, minus and quote marks read as the ones on a keyboard: a source that
+#: prints "non\u2010OA" is quoted word for word by "non-OA"
+_TYPED = str.maketrans(
+    {**dict.fromkeys("\u2010\u2011\u2012\u2013\u2014\u2015\u2212", "-"),
+     **dict.fromkeys("\u2018\u2019\u201a\u201b\u2032", "'"),
+     **dict.fromkeys("\u201c\u201d\u201e\u201f\u2033", '"')}
+)  # fmt: skip
+
+
 def normal(text: str) -> str:
-    return " ".join(unicodedata.normalize("NFC", text).casefold().split())
+    return " ".join(unicodedata.normalize("NFC", text).translate(_TYPED).casefold().split())
 
 
 def quoted(quote: str | None, document: str) -> bool:
-    """Whether a quote is in a document: after Unicode NFC, case folding and collapsing
-    whitespace, the quote must be a part of the document's text, word for word. Nothing looser:
-    a paraphrase is no quote."""
+    """Whether a quote is in a document: after Unicode NFC, typographic dashes and quote marks
+    read as typed ones, case folding and collapsing whitespace, the quote must be a part of the
+    document's text, word for word. Nothing looser: a paraphrase is no quote."""
     found = normal(quote or "")
     return bool(found) and found in normal(document)
 

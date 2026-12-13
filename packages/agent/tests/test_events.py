@@ -411,3 +411,41 @@ async def test_a_failed_tool_leaves_its_error_type_and_where_it_was_raised_never
     (logged,) = [r.getMessage() for r in caplog.records if "read_paper" in r.getMessage()]
     assert "ValueError" in logged and "test_events.py:" in logged
     assert "secret" not in logged
+
+
+def _card_preview(subject: str) -> Result:
+    if subject == "stale":
+        raise Refused("no question stale: name the latest version (current: q2)")
+    return Result({"proposed": subject}, words=["proposed"])
+
+
+@tool(reads_outcome=False, changes_data=False, decision=True, preview=_card_preview,
+      title="Choose {subject}")  # fmt: skip
+def choose_card(subject: str) -> Result:
+    """Ask the researcher to choose a subject."""
+    raise Refused("This decision needs a researcher approval of its preview.")
+
+
+@pytest.mark.parametrize("subject", ["stale", "q2"])
+async def test_a_card_whose_preview_refuses_is_never_asked_and_says_why(subject):
+    record = MemoryRecord()
+    model = ScriptedModel(
+        [
+            [function_call("choose_card", {"subject": subject, "why": "w"}, call_id="c1")],
+            [assistant_message("ok")],
+        ]
+    )
+    events = await collect(make(model, [choose_card], record=record).stream("choose"))
+    if subject == "stale":
+        assert not record.of_type("approval.requested")
+        (finished,) = record.of_type("tool.finished")
+        assert finished["status"] == "refused" and finished["reason"] == "preview"
+        assert (
+            finished["refusal"]
+            == "refused: no question stale: name the latest version (current: q2)"
+        )
+        assert events[-1]["status"] == "done"
+    else:  # a preview that holds is put to the researcher, as before
+        (asked,) = record.of_type("approval.requested")
+        assert asked["preview"] == {"proposed": "q2"}
+        assert events[-1]["status"] == "waiting_approval"

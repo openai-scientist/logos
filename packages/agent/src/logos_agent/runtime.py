@@ -696,6 +696,8 @@ class _Turn:
     worked: float = 0.0
     provider: dict[str, Any] | None = None  # the provider did not answer: why the turn stopped
     paused: set[str] = field(default_factory=set)  # calls held for the budget, by call id
+    # calls whose preview refused them, with the reason: no card is asked, the call is refused
+    unpreviewable: dict[str, str] = field(default_factory=dict)
     titles: list[str] = field(default_factory=list)
     thoughts: list[Any] = field(default_factory=list)  # reasoning items of the call under way
 
@@ -1637,6 +1639,20 @@ class Runtime:
         except Exception:
             return None
 
+    async def _preview_refusal(self, spec: ToolSpec, arguments: Mapping[str, Any]) -> str | None:
+        """Why the preview of a call refuses it, else None: other failures still ask."""
+        assert spec.preview is not None
+        try:
+            schema = function_schema(spec.preview, name_override=spec.name)
+            parsed = schema.params_pydantic_model.model_validate(dict(arguments))
+            args, kwargs = schema.to_call_args(parsed)
+            await _settled(spec.preview(*args, **kwargs))
+        except Refused as refused:
+            return refused.reason
+        except Exception:
+            return None
+        return None
+
     async def _decided(
         self,
         turn: _Turn,
@@ -1758,7 +1774,13 @@ class Runtime:
                 evidence = await self._evidenced(spec, params or {})
             if evidence is not None and self._turn is not None:
                 self._turn.evidence[call_id] = evidence
-            return needs_approval(labels, self.mode, evidenced=evidence is not None)
+            asks = needs_approval(labels, self.mode, evidenced=evidence is not None)
+            if asks and spec.preview is not None and self._turn is not None:
+                reason = await self._preview_refusal(spec, ev.split_why(params or {})[0])
+                if reason is not None:  # a card with nothing to show is never put to anyone
+                    self._turn.unpreviewable[call_id] = reason
+                    return False
+            return asks
 
         async def invoke(ctx: ToolContext[Any], arguments: str) -> str:
             turn = self._turn
@@ -1852,6 +1874,9 @@ class Runtime:
         waiting_on = None if self.blocked is None else await _settled(self.blocked(spec.name))
         if waiting_on:
             return await finish("refused", f"refused: {waiting_on}", extra={"reason": "deferred"})
+        if call_id in turn.unpreviewable:
+            reason = turn.unpreviewable.pop(call_id)
+            return await finish("refused", f"refused: {reason}", extra={"reason": "preview"})
         if self.phase_now is not None and spec.name in self.phase_now.refused:
             return await finish(
                 "refused", self.phase_now.refused[spec.name], extra={"reason": "other_phase"}

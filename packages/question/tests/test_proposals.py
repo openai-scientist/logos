@@ -50,8 +50,18 @@ def test_a_change_of_meaning_loses_the_choice_and_a_new_version_is_based_on_the_
     assert worded.chosen_by == BY and worded.based_on == [first.id] and worded.version == 2
     changed = proposals.revise_question(record, data, worded.id, text="Do hours lower grades?")
     assert changed.chosen_by is None and not changed.main
-    with pytest.raises(ValueError, match="latest version"):
+    with pytest.raises(ValueError, match=f"latest version.*current: {changed.id}"):
         proposals.revise_question(record, data, first.id, text="old")
+
+
+def test_an_earlier_id_of_a_question_that_asks_the_same_finds_its_current_version():
+    record = _record()
+    data = data_view.read(record)
+    effect = _effect(record, data)
+    named = proposals.name_threats(record, data, effect.id, ["year of study"], ["ability"])
+    assert named.id != effect.id
+    # naming threats keeps the meaning: the id the agent still holds is the same question
+    assert proposals.find(record, effect.id) == named
 
 
 def test_threats_are_named_only_where_another_explanation_can_stand():
