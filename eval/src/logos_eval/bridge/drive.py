@@ -249,10 +249,13 @@ async def _study(
     await live.new_project()
     keep("settings", await live.call("GET", f"/projects/{live.project}/settings"))
     name = tables.table_name(topic.file)
-    dataset, raw, intake = await live.upload(topic.id, name, data)
+    # named as a person would name them, after the file: the id of the case would tell the
+    # agent what the bench put in it (a "faulty" or a "clean" table)
+    shown = Path(topic.file).stem
+    dataset, raw, intake = await live.upload(shown, name, data)
     keep("raw_version", raw)
     keep("intake", intake)
-    workspace = await live.workspace(topic.id)
+    workspace = await live.workspace(shown)
     await live.open(workspace, intake["id"], PURPOSE, column)
     named = {"outcome": column, **({"positive": positive} if positive else {})}
     await live.job(workspace, "checks", dataset_version_id=intake["id"], **named)
