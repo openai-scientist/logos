@@ -323,3 +323,9 @@ def test_a_segment_raised_as_structured_text_states_no_planted_fault():
     found = {"kind": "structured_text_candidate", "columns": ["seg_b"], "numbers": {},
              "file": "t01.csv"}  # fmt: skip
     assert mapping.map_findings([found], ["t01.csv"])[0]["kind"] == "structured_text_candidate"
+
+
+def test_the_documented_code_of_a_clean_companion_is_found_there_too():
+    found = {"kind": "end_code", "columns": ["days_since_contact"], "numbers": {},
+             "file": "t02.csv"}  # fmt: skip
+    assert mapping.map_findings([found], ["t02.csv"])[0]["kind"] == "documented_code"

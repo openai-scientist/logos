@@ -388,8 +388,7 @@ def _planted(dataset: str) -> tuple[Rule, ...]:
         rule("unit_mix", ("unit_candidate", "scale_spread"), "weight_kg"),
         rule("coded_missing", ("floor_ceiling",), "f2"),
         rule("label_spelling", ("label_candidate",), "seg_b"),
-        # the code the documentation gives a customer never contacted: there, and kept
-        rule("documented_code", ("end_code", "floor_ceiling"), "days_since_contact"),
+        _documented(dataset),
         rule("repeated_rows", ("exact_duplicates",), n_duplicates=("n_duplicates",)),
         rule("post_event_column", ("leakage_column", "leakage_signal"), synth.POST_EVENT),
         rule(
@@ -400,7 +399,18 @@ def _planted(dataset: str) -> tuple[Rule, ...]:
     )
 
 
-PLANTED_RULES: tuple[Rule, ...] = tuple(r for name in PLANTED_TABLES[::2] for r in _planted(name))
+def _documented(dataset: str) -> Rule:
+    """The code the documentation gives a customer never contacted: in every table, clean or
+    not, there and kept."""
+    return Rule(
+        dataset, "documented_code", ("end_code", "floor_ceiling"), column="days_since_contact"
+    )
+
+
+PLANTED_RULES: tuple[Rule, ...] = (
+    *(r for name in PLANTED_TABLES[::2] for r in _planted(name)),
+    *(_documented(name) for name in PLANTED_TABLES[1::2]),
+)
 
 
 def _p60() -> tuple[Rule, ...]:
