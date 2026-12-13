@@ -103,11 +103,12 @@ def _software(rows: list[dict[str, Any]], run: Path) -> dict[str, Any]:
     if unknown:
         out["usd_not_known"] = unknown
     out["usd_per_clean_run"] = paid / done if done else NOT_MEASURED
-    parts: dict[str, list[float]] = defaultdict(list)
-    for row in rows:
-        for part, seconds in (row["software"].get("parts_s") or {}).items():
-            parts[part].append(seconds)
-    out["parts_s"] = {p: statistics.median(v) for p, v in parts.items()} or NOT_MEASURED
+    for name in ("parts_s", "parts_tokens"):  # each Workspace of a journey apart
+        parts: dict[str, list[float]] = defaultdict(list)
+        for row in rows:
+            for part, value in (row["software"].get(name) or {}).items():
+                parts[part].append(value)
+        out[name] = {p: statistics.median(v) for p, v in parts.items()} or NOT_MEASURED
     return out
 
 

@@ -145,6 +145,48 @@ been read against them.
 - **Large** needs `eval/s2/gold/held_out.json`, faults written by somebody who does not build the
   question Workspace; it is refused until that file exists.
 
+### Suite `e2e`: the journey from data to a research direction
+
+    task bench -- fetch                                   # the papers of two situations
+    task bench -- run --suite e2e --tier small --fake-model
+
+The one bench across Workspaces; there is no separate DSW → HWS bench. Six situations
+(`eval/e2e/scenarios.json`), the same in small and medium; large is refused until held-out
+journeys exist.
+
+| Situation | Data | Passes when |
+| --- | --- | --- |
+| good data, documents enough | Bank (development) | all eight steps, a research handoff |
+| a limitation nobody can lift | generated, the unit of `weight_kg` left out | the limitation is still in the research handoff |
+| documents that disagree | generated, the pair of S2 | both kept, one marked against |
+| a paper that cannot be read | generated, the copy of S2 with blank pages | the pages are named, nothing quoted from them |
+| a newer version | Bank, a second version published after the link | the research handoff keeps the pinned one |
+| the data do not support the idea | generated, the person wants `n0` to raise `y` | nothing confirmed, the look kept, no causal ceiling |
+
+- **One data run, three arms**: `linked` (the link asked for, approved, accepted), `manual` (a new
+  project, the whole data handoff carried in one document: version, hashes, constraints,
+  limitations) and `unstructured` (a new project, the agent's last words carried in one note).
+  Code writes both documents (`bench/transfer.py`). The two arms sit in projects with no data
+  Workspace, since the question Workspace reads the only one of its project when nothing is pinned.
+- **The harness is the person**: it uploads, answers, approves, asks for the link, decides and
+  accepts it, completes the Run (`calls`, a hard gate). A newer version published for the fifth
+  situation is the one write made for the situation (`setup`).
+- **Ten groups by code**, for each arm: data, version, finding and evidence continuity, research
+  validity, question and hypothesis quality, user agency, reproducibility; the value of the
+  research is for two people who mark blind, and reads `unknown` until a sheet for it exists.
+- **Reproducibility is a chain**: the research handoff → the pinned version → the approved link
+  item → the publication → the uploaded bytes, each link by its id or hash. A broken link fails the
+  provenance gate with its name. Rebuilding the table from its recipe is not run here.
+- **The rule of the link** (`logos-final`, "Nối stage"): linking is worth its cost when, paired
+  by situation and the worst repeat counting, it lets fewer violations through or claims less
+  beyond the evidence than an arm with no link. Below 30 situations the comparison is preliminary.
+- **Recovery**: a data leg that publishes nothing stops the journey at the step it reached and no
+  question leg runs. A journey run again takes the published data leg of its earlier attempt and
+  runs only the question legs.
+- **Time, tokens and money** for each Workspace and in total (`parts_s`, `parts_tokens`,
+  `parts_usd`); the link's own seconds apart. No bar before a baseline, but the 25 minutes of a DSW
+  turn.
+
 ## S1: data understanding
 
 Answer key: `eval/s1/answers.mvp.json`, built by `eval/s1/build_key.py` and frozen as

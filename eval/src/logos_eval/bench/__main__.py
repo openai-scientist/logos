@@ -28,6 +28,7 @@ SUITES = {
     "s2": ("logos_eval.bench.suites.s2", "hws"),
     "s2-plain": ("logos_eval.bench.suites.s2", "plain"),
     "s2-sheet": ("logos_eval.bench.suites.s2", "sheet"),
+    "e2e": ("logos_eval.bench.suites.e2e", "e2e"),
 }
 
 

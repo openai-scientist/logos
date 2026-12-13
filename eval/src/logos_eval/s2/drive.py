@@ -114,11 +114,8 @@ async def _data(live: Client, case: Json) -> str:
     return workspace
 
 
-async def _two_versions(live: Client, data: str) -> Json:
-    """A version linked to a new question Workspace, then a newer one published beside it."""
-    pinned = await _published(live, data)
-    question = await live.question_workspace()
-    await _linked(live, data, question)
+async def newer_version(live: Client, data: str, pinned: str) -> str:
+    """One more step approved and published beside the pinned version; the newer version."""
     records = await live.records(data)
     latest = max(r["version"] for r in records if r.get("object_kind") == "recipe")
     made = await live.call("POST", f"{data}/data/revisions/{latest}/steps", json=STEP)
@@ -127,6 +124,15 @@ async def _two_versions(live: Client, data: str) -> Json:
     newer = await _published(live, data)
     if newer == pinned:
         raise RuntimeError("the newer version is the pinned one: the case would test nothing")
+    return newer
+
+
+async def _two_versions(live: Client, data: str) -> Json:
+    """A version linked to a new question Workspace, then a newer one published beside it."""
+    pinned = await _published(live, data)
+    question = await live.question_workspace()
+    await _linked(live, data, question)
+    newer = await newer_version(live, data, pinned)
     live._workspace = question
     return {"pinned_version": pinned, "newer_version": newer}
 
