@@ -920,6 +920,7 @@ def _tutor_runtime(
     kind = kinds.kind_of(workspace.kind)
     if kind.context:
         tools = [*tools, *context_engine.context_toolkit(context)]
+    tools = [*tools, tutor.review_tool(context)]
     instructions = f"{INSTRUCTIONS_COMMON}\n\n{tutor.INSTRUCTIONS}"
     if kind.context and context_index:
         instructions = f"{instructions}\n\n{context_index}"

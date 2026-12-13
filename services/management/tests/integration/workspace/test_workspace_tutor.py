@@ -81,7 +81,7 @@ async def test_the_tutor_reads_with_its_own_tools_and_writes_nothing_of_the_work
     call = s.model.calls[0]
     names = {t.name for t in call.tools}
     # its readers and the Skills it may read; no writer, no plan, no question card
-    assert names == {"read_input", "data_eda", "list_skills", "read_skill"}
+    assert names == {"read_input", "data_eda", "read_review", "list_skills", "read_skill"}
     assert "researcher's tutor" in call.system_instructions
     asked = str(call.input)
     assert asked.index("Why keep the unknown rows?") < asked.index("<screen>")
@@ -157,3 +157,85 @@ async def test_an_unfinished_turn_goes_on_only_in_its_own_session(harness: Harne
     tutor_input, work_input = (str(c.input) for c in s.model.calls)
     assert "The turn before" not in tutor_input  # the agent at work's turn is not the tutor's
     assert "clean it" in work_input and "explain" not in work_input
+
+
+async def test_the_tutor_sees_the_call_the_agent_at_work_waits_on(harness: Harness):
+    async with harness.client() as client:
+        s = await study(
+            harness,
+            client,
+            steps=[
+                [function_call("drop_rows", {"dataset": "d1", "rule": "age<0"}, call_id="c1")],
+                [assistant_message("It asks to drop the 3 rows with a negative age.")],
+            ],
+        )
+        ws = await workspace(client, s)
+        sess = await agent_session(client, s, ws["id"])
+        await turn(harness, client, s, ws["id"], sess["id"])
+        made = await ask(client, s, ws["id"], text="What does it want me to approve?")
+        assert made.status_code == 202, made.text
+        await settle(harness)
+
+    asked = str(s.model.calls[-1].input)
+    assert "waits for the researcher on" in asked and "age<0" in asked
+    assert s.ran == []  # asking the tutor approves nothing
+
+
+async def test_a_question_while_the_tutor_answers_is_refused(harness: Harness):
+    async with harness.client() as client:
+        s = await study(
+            harness, client, steps=[[function_call("data_eda", {"group": "a"}, call_id="c1")]]
+        )
+        harness.app.state.workspace_toolkits["data"] = _with_slow(
+            harness.app.state.workspace_toolkits["data"]
+        )
+        ws = await workspace(client, s)
+        first = await ask(client, s, ws["id"])
+        assert first.status_code == 202, first.text
+        await s.gate["started"].wait()
+        busy = await ask(client, s, ws["id"], text="And now?")
+        assert busy.status_code == 409
+        assert busy.json()["error"]["code"] == "SESSION_BUSY"
+        s.model.extend([[assistant_message("done")]])
+        s.gate["release"].set()
+        await settle(harness)
+
+
+def _with_slow(kit):
+    """The test toolkit, its slow count named as a tool a tutor may use."""
+
+    def renamed(ctx):
+        from dataclasses import replace
+
+        return [replace(t, name="data_eda") if t.name == "slow" else t for t in kit(ctx)]
+
+    return renamed
+
+
+async def test_the_tutor_sees_only_the_calls_not_decided_yet(harness: Harness):
+    async with harness.client() as client:
+        s = await study(
+            harness,
+            client,
+            steps=[
+                [function_call("drop_rows", {"dataset": "d1", "rule": "age<0"}, call_id="c1")],
+                [function_call("drop_rows", {"dataset": "d1", "rule": "income<0"}, call_id="c2")],
+                [assistant_message("Asked.")],
+            ],
+        )
+        ws = await workspace(client, s)
+        sess = await agent_session(client, s, ws["id"])
+        await turn(harness, client, s, ws["id"], sess["id"])
+        decided = await client.post(
+            f"{s.base}/{ws['id']}/sessions/{sess['id']}/approvals",
+            json={"decisions": [{"call_id": "c1", "approve": True}]},
+            headers=s.headers,
+        )
+        assert decided.status_code == 202, decided.text
+        await settle(harness)
+        made = await ask(client, s, ws["id"], text="What is it waiting for?")
+        assert made.status_code == 202, made.text
+        await settle(harness)
+
+    asked = str(s.model.calls[-1].input)
+    assert "income<0" in asked and "age<0" not in asked

@@ -11,17 +11,19 @@
 
 from __future__ import annotations
 
+import json
 from typing import Any
 from uuid import UUID
 
-from logos_agent import Mode, Role
+from logos_agent import Mode, Result, Role, ToolSpec, tool
+from logos_agent.events import APPROVAL_DECIDED, APPROVAL_REQUESTED
 from sqlalchemy import select
 
 from management.core.errors import APIError
-from management.workspace import kinds
+from management.workspace import final_review, kinds
 from management.workspace import phases as phase_service
 from management.workspace.ask import open_questions
-from management.workspace.models import AgentSession, Workspace
+from management.workspace.models import AgentSession, StudyRecord, Workspace
 from management.workspace.record import Actor, study_reads, study_writes
 from management.workspace.screen import READ_AS_CONTEXT, Screen, block, researcher_lines, short
 
@@ -112,19 +114,30 @@ async def screen_text(app_state, workspace: Workspace, user_id: UUID, screen: Sc
     async with study_reads(app_state, workspace.id) as db:
         working = (
             await db.scalars(
-                select(AgentSession.status).where(
+                select(AgentSession).where(
                     AgentSession.workspace_id == workspace.id,
                     AgentSession.design_id.is_(None),
-                    AgentSession.role != Role.TUTOR.value,
+                    AgentSession.role.not_in((Role.TUTOR.value, Role.CRITIC.value)),
                     AgentSession.status != "idle",
                 )
             )
         ).all()
+        waiting = await _waiting_calls(db, workspace.id, working)
         mode = await _working_mode(db, workspace.id, user_id)
-    if "running" in working:
+        review = await final_review.review_report(db, workspace)
+    if any(w.status == "running" for w in working):
         lines.append("The agent at work is running a turn now: the record may change as you read.")
-    if "waiting_approval" in working:
-        lines.append("The agent at work waits for the researcher's decision on a call.")
+    for call in waiting:
+        lines.append(
+            "The agent at work waits for the researcher on: "
+            + short(f"{call.get('title') or call.get('tool')} ({call.get('why') or ''}) ", 200)
+            + short(json.dumps(call.get("arguments") or {}, ensure_ascii=False), 1500)
+        )
+    if review is not None and review.get("findings"):
+        lines.append(
+            f"The independent review ({review['state']}) has {len(review['findings'])} "
+            "findings: read them with read_review."
+        )
     left = await open_questions(app_state, workspace.id)
     if left:
         lines.append(
@@ -134,6 +147,52 @@ async def screen_text(app_state, workspace: Workspace, user_id: UUID, screen: Sc
     lines.append(DEPTH[mode])
     lines.append(READ_AS_CONTEXT + " Read the record with your tools for anything more.")
     return block(lines)
+
+
+async def _waiting_calls(db, workspace_id: UUID, working) -> list[dict[str, Any]]:
+    """The calls the agent at work still waits on the researcher for (its question cards, the
+    changes it asks to approve): asked and not decided yet, in the latest turn that waits. A turn
+    keeps its id across its resumes, so the calls decided before are left out; an older session
+    left waiting is not what the researcher is deciding now."""
+    turns = [w.turn_id for w in working if w.status == "waiting_approval" and w.turn_id]
+    if not turns:
+        return []
+    rows = (
+        await db.scalars(
+            select(StudyRecord)
+            .where(
+                StudyRecord.workspace_id == workspace_id,
+                StudyRecord.kind.in_((APPROVAL_REQUESTED, APPROVAL_DECIDED)),
+                StudyRecord.payload["turn_id"].as_string().in_(turns),
+            )
+            .order_by(StudyRecord.seq.asc())
+        )
+    ).all()
+    decided = {r.payload.get("call_id") for r in rows if r.kind == APPROVAL_DECIDED}
+    open_calls = [
+        r.payload
+        for r in rows
+        if r.kind == APPROVAL_REQUESTED and r.payload.get("call_id") not in decided
+    ]
+    latest = open_calls[-1].get("turn_id") if open_calls else None
+    return [call for call in open_calls if call.get("turn_id") == latest]
+
+
+def review_tool(context) -> ToolSpec:
+    """The independent review, read without waiting for one that runs."""
+
+    @tool(
+        reads_outcome=False, changes_data=False, decision=False, title="Read the independent review"
+    )
+    async def read_review() -> Result:
+        """The latest independent review of this Workspace: its state and each finding (for a
+        question Workspace, with the answer given to it); null before any review. It does not
+        wait for a review that is running."""
+        async with study_reads(context.app_state, context.workspace_id) as db:
+            workspace = await db.get(Workspace, context.workspace_id)
+            return Result(await final_review.review_report(db, workspace))
+
+    return read_review
 
 
 async def start(app_state, workspace: Workspace, session: AgentSession, user_id: UUID, text: str):

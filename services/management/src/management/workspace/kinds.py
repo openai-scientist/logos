@@ -116,6 +116,7 @@ def registry() -> dict[str, WorkspaceKind]:
                     "data_read_document",
                     "data_search_document",
                     "data_treatment_options",
+                    "read_review",
                 }
             ),
         ),
@@ -138,6 +139,7 @@ def registry() -> dict[str, WorkspaceKind]:
                     "context_index",
                     "context_read",
                     "context_search",
+                    "read_review",
                 }
             ),
         ),
