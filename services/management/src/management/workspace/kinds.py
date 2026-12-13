@@ -56,6 +56,9 @@ class WorkspaceKind:
     entered: Callable[..., Any] | None = None
     instructions: str = ""
     runtime_model: Callable[..., Any] | None = None
+    #: the tools the researcher's tutor may use (``tutor``): only tools that write nothing; any
+    #: other tool of the kind is withheld from it. Empty: the kind offers no tutor
+    tutor_tools: frozenset[str] = frozenset()
 
 
 async def _data_completion(*args):
@@ -101,6 +104,20 @@ def registry() -> dict[str, WorkspaceKind]:
             readiness=data_readiness,
             entered=data_entered,
             prepare_completion=_data_completion,
+            tutor_tools=frozenset(
+                {
+                    "read_input",
+                    "study_record",
+                    "data_findings",
+                    "data_coverage",
+                    "data_columns",
+                    "data_eda",
+                    "data_documents",
+                    "data_read_document",
+                    "data_search_document",
+                    "data_treatment_options",
+                }
+            ),
         ),
         WorkspaceKind(
             "question",
@@ -113,6 +130,16 @@ def registry() -> dict[str, WorkspaceKind]:
             entered=question_entered,
             prepare_completion=_question_completion,
             review_gates_completion=True,
+            tutor_tools=frozenset(
+                {
+                    "read_input",
+                    "question_read_papers",
+                    "question_review_work",
+                    "context_index",
+                    "context_read",
+                    "context_search",
+                }
+            ),
         ),
         WorkspaceKind(
             "design",
