@@ -64,7 +64,8 @@ class Result(_M):
 
 
 def _models(protocol: Protocol) -> dict[str, str]:
-    return {c.id: c.model for c in protocol.matrix}
+    """Each configuration's name: its model, and its arm when the arms are what is compared."""
+    return {c.id: f"{c.model} with {c.arm}" if c.arm else c.model for c in protocol.matrix}
 
 
 def _ratio(facts: dict[str, Any]) -> float:

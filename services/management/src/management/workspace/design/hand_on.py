@@ -63,7 +63,8 @@ async def _locked(db: AsyncSession, project_id: UUID, design: service.Design) ->
             "run again and lock the design again",
         )  # fmt: skip
     hypothesis = protocol.question.hypothesis or {}
-    member = hypothesis.get("id") or protocol.question.object_id
+    # a question designed as itself, with no input around it, is the family's one member
+    member = hypothesis.get("id") or "Q1"
     fam = protocol.family
     me = next((m for m in fam.members if m.id == member), None) if fam else None
     return {

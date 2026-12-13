@@ -459,18 +459,25 @@ async def test_a_comparison_of_methods_on_a_bench_table_runs_confirms_and_packs(
         url = f"{_base(s, design_ws)}/{made.json()['data']['id']}"
         view = (await client.get(url)).json()["data"]
         decisions = {
-            **view["decisions"],
             "level": "confirmation",
             "outcome": outcome,
             "primary_metric": "average_precision",
             "sesoi": 0.02,
             "arms": ["imbalance:none", "imbalance:class_weight"],
-            "deviations": FAST,
+            "known_before": "Only the public description of the dataset; no result on it.",
+            "sesoi_basis": "practical",
+            "sesoi_source": "A gain under 0.02 average precision changes no screening decision.",
         }
         put = await client.put(f"{url}/decisions",
                                json={"decisions": decisions, "base_seq": view["base_seq"]},
                                headers=s.headers)  # fmt: skip
         assert put.status_code == 200, put.text
+        seq = put.json()["data"]["base_seq"]
+        dev = await client.put(
+            f"{url}/deviations",
+            json={"deviations": FAST, "base_seq": seq}, headers=s.headers,
+        )  # fmt: skip
+        assert dev.status_code == 200, dev.text
         started = await client.post(f"{url}/dry-run", headers=s.headers)
         assert started.status_code == 202, started.text
         await design_jobs(harness.app.state).settle()
@@ -521,9 +528,6 @@ async def test_a_comparison_of_methods_on_a_bench_table_runs_confirms_and_packs(
         readings = read.json()["data"]["readings"]
         sealed = [r for r in readings if r["part"] == "sealed"]
         assert sealed and all(r["level"] == "confirmation" for r in sealed), sealed
-        assert all(r["item"]["evidence"]["method"] == "paired_bootstrap" for r in sealed)
-        developed = [r for r in readings if r["part"] == "development"]
-        assert developed[0]["item"]["evidence"]["method"] == "corrected_resampled_t"
         await client.post(
             f"{base}/conclusions",
             json={"member": readings[0]["member"],
@@ -534,16 +538,23 @@ async def test_a_comparison_of_methods_on_a_bench_table_runs_confirms_and_packs(
                                    headers=s.headers)  # fmt: skip
         assert packed.status_code == 201, packed.text
         got = await client.get(f"{base}/package.zip")
+        OUT.mkdir(parents=True, exist_ok=True)
+        (OUT / f"execution-{name}.zip").write_bytes(got.content)
         archive = zipfile.ZipFile(io.BytesIO(got.content))
         names = archive.namelist()
         assert not any(n.endswith((".csv", ".parquet")) for n in names)
+        methods = {
+            n.rsplit("-", 1)[1][:-5]: {i["evidence"]["method"]
+                                       for i in json.loads(archive.read(n))["items"]}
+            for n in names if "results/" in n
+        }  # fmt: skip
+        assert methods == {"sealed": {"paired_bootstrap"},
+                           "development": {"corrected_resampled_t"}}, methods  # fmt: skip
         # no row of the table left in the package: an id or a full row of the uploaded file
         body = b"".join(archive.read(n) for n in names)
         content, _, _ = TABLES[name]()
         for line in content.splitlines()[1:200:37]:
             assert line not in body
-        OUT.mkdir(parents=True, exist_ok=True)
-        (OUT / f"execution-{name}.zip").write_bytes(got.content)
         events = [r.kind for r in await records(harness, exec_ws["id"])]
         (OUT / f"execution-{name}.json").write_text(
             json.dumps({"state": state, "readings": readings, "events": events}, indent=2),
