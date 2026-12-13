@@ -408,3 +408,21 @@ def test_a_refused_hugging_face_call_names_the_reason(monkeypatch):
     monkeypatch.setattr(app, "embedding_model", lambda m=None, k=None: model)
     with pytest.raises(app.HTTPException, match="Inference Providers"):
         app.test_embedding()
+
+
+def test_hugging_face_out_of_credits_is_explained_with_its_own_message(monkeypatch):
+    import io
+    import urllib.error
+
+    body = b'{"error": "You have exceeded your monthly included credits for Inference Providers."}'
+
+    def urlopen(request, timeout):
+        raise urllib.error.HTTPError(
+            request.full_url, 402, "Payment Required", {}, io.BytesIO(body)
+        )
+
+    monkeypatch.setattr(app.urllib.request, "urlopen", urlopen)
+    with pytest.raises(app.HTTPException) as refused:
+        list(app.HuggingFaceEmbedding("org/m", "hf-token").query_embed("q"))
+    assert "no Inference Providers credits" in refused.value.detail
+    assert "exceeded your monthly included credits" in refused.value.detail

@@ -99,8 +99,22 @@ def hf_reason(status: int) -> str:
         403: 'the token may not call Inference Providers; give it the "Make calls to '
         'Inference Providers" permission',
         404: "the model was not found or does not serve feature extraction",
+        402: "the account has no Inference Providers credits left; add billing or a PRO plan "
+        "on huggingface.co, or wait for the monthly credits",
         429: "the token is over its rate limit; try again later",
     }.get(status, f"HTTP {status}")
+
+
+def hf_error(exc: urllib.error.HTTPError) -> str:
+    """The reason for a refused call, with Hugging Face's own message when it gives one."""
+    reason = hf_reason(exc.code)
+    try:
+        said = json.loads(exc.read() or b"{}").get("error")
+    except (ValueError, AttributeError, OSError):
+        said = None
+    if isinstance(said, str) and said.strip():
+        reason = f"{reason} ({' '.join(said.split())[:200]})"
+    return f"Hugging Face: {reason}"
 
 
 class HuggingFaceEmbedding:
@@ -125,7 +139,7 @@ class HuggingFaceEmbedding:
             with urllib.request.urlopen(request, timeout=120) as response:  # noqa: S310 - fixed host
                 values = json.loads(response.read())
         except urllib.error.HTTPError as exc:
-            raise HTTPException(502, f"Hugging Face: {hf_reason(exc.code)}") from exc
+            raise HTTPException(502, hf_error(exc)) from exc
         if not isinstance(values, list) or len(values) != len(texts):
             raise ValueError("Unexpected feature-extraction answer")
         return [self._pool(item) for item in values]
