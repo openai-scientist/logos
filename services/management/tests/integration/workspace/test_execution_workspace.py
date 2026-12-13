@@ -29,7 +29,7 @@ from management.workspace.data.sandbox import client_and_options
 from management.workspace.design.run import design_jobs
 from management.workspace.design.service import KIND
 from management.workspace.execution import service as execution
-from management.workspace.execution.toolkit import execution_toolkit
+from management.workspace.execution.tools import execution_toolkit
 from management.workspace.models import Workspace
 from management.workspace.record import append_record, study_writes
 from tests.helpers.harness import Harness

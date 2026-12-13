@@ -36,12 +36,12 @@ from logos_design import check
 from logos_design.lifecycle import lock_hash
 from logos_design.model import Protocol
 from logos_design.standard import load
-from logos_execution_core import package, report
-from logos_execution_core.family import Member, read_family
-from logos_execution_core.label import Deviation, label
-from logos_execution_core.phases import Progress
-from logos_execution_core.plan import Part, run_plan
-from logos_execution_core.results import Result, read
+from logos_execution import package, report
+from logos_execution.family import Member, read_family
+from logos_execution.label import Deviation, label
+from logos_execution.phases import Progress
+from logos_execution.plan import Part, run_plan
+from logos_execution.results import Result, read
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -779,7 +779,7 @@ async def assemble(app_state, workspace: Workspace, title: str, *, user_id: UUID
         if f is None or state.reading is None:
             raise APIError(409, "NOT_READ", "Read the results before assembling the package")
         products = await _products(db, held, state)
-        from logos_execution_core.family import Reading
+        from logos_execution.family import Reading
 
         readings = [Reading.model_validate(r) for r in state.reading["readings"]]
         limitations = [x for r in readings for x in r.reasons if r.level != "confirmation"]

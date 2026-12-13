@@ -1,22 +1,18 @@
 [project]
 name = "logos-execution"
 version = "0.1.0"
-description = "Execution engine: runs a sealed analysis spec through the runner and judges each result by code"
+description = "The Execution Workspace's core: runs a locked family of designs as planned, applies each rule with the family's correction, labels every claim, and packs the four Workspaces into one research package"
 requires-python = ">=3.12"
 dependencies = [
+    "logos-data",
+    "logos-design",
     "pydantic>=2.6",
-    "pandas>=2.2",
-    "numpy>=2",
-    "scipy>=1.18.1",
-    "logos-analysis",
-    "logos-contract",
-    "logos-engine",
-    "logos-recompute",
-    "logos-tables",
+    "scipy>=1.11",
 ]
 
-[project.scripts]
-execution-api = "logos_execution.main:main"
+[tool.uv.sources]
+logos-data = { workspace = true }
+logos-design = { workspace = true }
 
 [build-system]
 requires = ["hatchling"]
@@ -28,10 +24,13 @@ packages = ["src/logos_execution"]
 [dependency-groups]
 dev = [
     "pytest>=8",
-    "pytest-asyncio>=0.24,<2",
     "ruff>=0.5",
-    # tests only: the recovery bench runs the registry; src never imports the runner
-    "logos-runner",
+    # the end-to-end test runs the platform's harness and scorer as the sandbox runs them
+    "numpy>=2",
+    "pandas>=2.2",
+    "pyarrow>=17",
+    "scikit-learn>=1.5",
+    "statsmodels>=0.14",
 ]
 
 [tool.ruff]
@@ -46,20 +45,9 @@ known-first-party = ["logos_execution"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "-ra -m 'not live'"
+addopts = "-ra"
 pythonpath = ["."]
 markers = [
-    "slow: runs the whole engine; run before a merge, not on every edit",
-    "live: calls a real service; opt-in",
-    "bench: the full recovery bench; run with task bench:recovery",
+    "slow: runs the platform's harness and scorer on a whole table; before a merge, not every edit",
 ]
-asyncio_mode = "auto"
 xfail_strict = true
-
-[tool.uv.sources]
-logos-analysis = { workspace = true }
-logos-contract = { workspace = true }
-logos-engine = { workspace = true }
-logos-recompute = { workspace = true }
-logos-tables = { workspace = true }
-logos-runner = { workspace = true }

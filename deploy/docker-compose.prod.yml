@@ -75,7 +75,7 @@ x-platform-environment: &platform-environment
   INVITE_RESEND_COOLDOWN_SECONDS: ${INVITE_RESEND_COOLDOWN_SECONDS:-60}
   # Engines and the AI PI, as JSON. Their addresses are the service names below; the service
   # keys must equal the *_SERVICE_KEY values given to each service. Unset: the full stack.
-  ENGINES: ${ENGINES:-{"hypothesis":{"base_url":"http://hypothesis:8000","service_key":"${HYPOTHESIS_SERVICE_KEY:?Set HYPOTHESIS_SERVICE_KEY}","timeout_seconds":30},"execution":{"base_url":"http://execution:8000","service_key":"${EXECUTION_SERVICE_KEY:?Set EXECUTION_SERVICE_KEY}","timeout_seconds":30},"writing":{"base_url":"http://writing:8000","service_key":"${WRITING_SERVICE_KEY:?Set WRITING_SERVICE_KEY}","timeout_seconds":30}}}
+  ENGINES: ${ENGINES:-{"hypothesis":{"base_url":"http://hypothesis:8000","service_key":"${HYPOTHESIS_SERVICE_KEY:?Set HYPOTHESIS_SERVICE_KEY}","timeout_seconds":30},"writing":{"base_url":"http://writing:8000","service_key":"${WRITING_SERVICE_KEY:?Set WRITING_SERVICE_KEY}","timeout_seconds":30}}}
   PIPELINES: ${PIPELINES:-{"default":[{"stage_key":"hypothesis","engine":"hypothesis"}],"dataset_first":[{"stage_key":"hypothesis","engine":"hypothesis"}],"research":[{"stage_key":"hypothesis","engine":"hypothesis"}],"manuscript":[{"stage_key":"writing","engine":"writing"}]}}
   DEFAULT_PIPELINE: ${DEFAULT_PIPELINE:-dataset_first}
   DATASET_PIPELINE: ${DATASET_PIPELINE:-dataset_first}
@@ -218,19 +218,6 @@ services:
       - hypothesis_runs:/app/project/runs
     healthcheck: *engine-health
 
-  execution:
-    <<: *service
-    image: ${DOCKER_USERNAME:?Set DOCKER_USERNAME}/capstone-execution:${IMAGE_TAG:-latest}
-    stop_grace_period: 60s
-    mem_limit: ${EXECUTION_MEMORY_LIMIT:-512m}
-    environment:
-      EXECUTION_SERVICE_KEY: ${EXECUTION_SERVICE_KEY:?Set EXECUTION_SERVICE_KEY}
-      EXECUTION_PORT: "8000"
-      EXECUTION_RUNS_ROOT: /app/project/runs
-    volumes:
-      - execution_runs:/app/project/runs
-    healthcheck: *engine-health
-
   writing:
     <<: *service
     image: ${DOCKER_USERNAME:?Set DOCKER_USERNAME}/capstone-writing:${IMAGE_TAG:-latest}
@@ -272,6 +259,5 @@ volumes:
   platform_storage:
   backup_work:
   hypothesis_runs:
-  execution_runs:
   writing_runs:
   oversight_runs:

@@ -13,7 +13,6 @@ name: logos-dev
 
 x-keys: &keys
   HYPOTHESIS_SERVICE_KEY: ${HYPOTHESIS_SERVICE_KEY:-local-only-hypothesis-service-key-0123456789}
-  EXECUTION_SERVICE_KEY: ${EXECUTION_SERVICE_KEY:-local-only-execution-service-key-0123456789012}
   WRITING_SERVICE_KEY: ${WRITING_SERVICE_KEY:-local-only-writing-service-key-0123456789012}
   RUNNER_SERVICE_KEY: ${RUNNER_SERVICE_KEY:-local-only-runner-service-key-012345678901234}
   OVERSIGHT_SERVICE_KEY: ${OVERSIGHT_SERVICE_KEY:-local-only-oversight-service-key-01234567890}
@@ -81,7 +80,6 @@ services:
       REAUTH_WINDOW_SECONDS: ${REAUTH_WINDOW_SECONDS:-300}
       ENGINES: >-
         {"hypothesis":{"base_url":"http://hypothesis:8000","service_key":"${HYPOTHESIS_SERVICE_KEY:-local-only-hypothesis-service-key-0123456789}","timeout_seconds":30},
-         "execution":{"base_url":"http://execution:8000","service_key":"${EXECUTION_SERVICE_KEY:-local-only-execution-service-key-0123456789012}","timeout_seconds":30},
          "writing":{"base_url":"http://writing:8000","service_key":"${WRITING_SERVICE_KEY:-local-only-writing-service-key-0123456789012}","timeout_seconds":30}}
       PIPELINES: >-
         {"default":[{"stage_key":"hypothesis","engine":"hypothesis"}],
@@ -141,25 +139,6 @@ services:
     volumes:
       # Engine run stores survive a rebuild; a lost run otherwise stays RUNNING on the Platform.
       - logos_hypothesis_runs:/app/project/runs
-    healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=2)"]
-      interval: 10s
-      timeout: 3s
-      retries: 20
-
-  execution:
-    restart: unless-stopped
-    build:
-      context: ..
-      dockerfile: stages/execution/Dockerfile
-    environment:
-      <<: *keys
-      EXECUTION_PORT: "8000"
-    ports:
-      - "127.0.0.1:${EXECUTION_PORT:-8005}:8000"
-    volumes:
-      # Engine run stores survive a rebuild; a lost run otherwise stays RUNNING on the Platform.
-      - logos_execution_runs:/app/project/runs
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=2)"]
       interval: 10s
@@ -317,5 +296,4 @@ volumes:
   logos_db_data:
   logos_storage:
   logos_hypothesis_runs:
-  logos_execution_runs:
   logos_writing_runs:

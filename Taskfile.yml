@@ -16,7 +16,6 @@ vars:
   DIR_logos-data: packages/data
   DIR_logos-question: packages/question
   DIR_logos-runner: services/runner
-  DIR_logos-execution: stages/execution
   DIR_logos-discovery: packages/discovery
   DIR_logos-analysis: packages/analysis
   DIR_logos-connectors: packages/connectors
@@ -115,11 +114,6 @@ tasks:
         msg: set PLATFORM_POSTGRES_TEST_URL (postgresql+asyncpg://...), else the tests are skipped
     cmds:
       - uv run --package management pytest services/management/tests -q -k "concurrency or heavy_work" -p no:cacheprovider -p no:xdist {{.CLI_ARGS}}
-
-  bench:recovery:
-    desc: "Full recovery bench of the registry and the judge rules (about 10 minutes on 4 worker processes); report in .cache/bench/recovery.json"
-    cmds:
-      - uv run --package logos-execution pytest stages/execution/tests/bench -m bench -q -s
 
   bench:s1:
     desc: "S1 bench (data understanding) on the frozen answer key, run by hand, in no test tier (logos and plain_agent call real models and cost money): task bench:s1 -- fetch | run --system fake|library|logos|plain_agent | report; see eval/BENCHMARKS.md"

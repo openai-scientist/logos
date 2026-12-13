@@ -30,7 +30,6 @@ members = [
     "logos-eval",
     "logos-exec",
     "logos-execution",
-    "logos-execution-core",
     "logos-hypothesis",
     "logos-oversight",
     "logos-question",
@@ -1947,51 +1946,6 @@ name = "logos-execution"
 version = "0.1.0"
 source = { editable = "stages/execution" }
 dependencies = [
-    { name = "logos-analysis" },
-    { name = "logos-contract" },
-    { name = "logos-engine" },
-    { name = "logos-recompute" },
-    { name = "logos-tables" },
-    { name = "numpy" },
-    { name = "pandas" },
-    { name = "pydantic" },
-    { name = "scipy" },
-]
-
-[package.dev-dependencies]
-dev = [
-    { name = "logos-runner" },
-    { name = "pytest" },
-    { name = "pytest-asyncio" },
-    { name = "ruff" },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "logos-analysis", editable = "packages/analysis" },
-    { name = "logos-contract", editable = "packages/contract" },
-    { name = "logos-engine", editable = "packages/engine" },
-    { name = "logos-recompute", editable = "packages/recompute" },
-    { name = "logos-tables", editable = "packages/tables" },
-    { name = "numpy", specifier = ">=2" },
-    { name = "pandas", specifier = ">=2.2" },
-    { name = "pydantic", specifier = ">=2.6" },
-    { name = "scipy", specifier = ">=1.18.1" },
-]
-
-[package.metadata.requires-dev]
-dev = [
-    { name = "logos-runner", editable = "services/runner" },
-    { name = "pytest", specifier = ">=8" },
-    { name = "pytest-asyncio", specifier = ">=0.24,<2" },
-    { name = "ruff", specifier = ">=0.5" },
-]
-
-[[package]]
-name = "logos-execution-core"
-version = "0.1.0"
-source = { editable = "packages/execution-core" }
-dependencies = [
     { name = "logos-data" },
     { name = "logos-design" },
     { name = "pydantic" },
@@ -2356,7 +2310,7 @@ dependencies = [
     { name = "logos-data" },
     { name = "logos-dataset" },
     { name = "logos-design" },
-    { name = "logos-execution-core" },
+    { name = "logos-execution" },
     { name = "logos-question" },
     { name = "logos-recompute" },
     { name = "logos-tables" },
@@ -2403,7 +2357,7 @@ requires-dist = [
     { name = "logos-data", editable = "packages/data" },
     { name = "logos-dataset", editable = "stages/dataset" },
     { name = "logos-design", editable = "packages/design" },
-    { name = "logos-execution-core", editable = "packages/execution-core" },
+    { name = "logos-execution", editable = "stages/execution" },
     { name = "logos-question", editable = "packages/question" },
     { name = "logos-recompute", editable = "packages/recompute" },
     { name = "logos-tables", editable = "packages/tables" },

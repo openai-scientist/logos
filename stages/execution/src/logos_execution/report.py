@@ -1,0 +1,299 @@
+"""The report of the package, in the order of a Registered Report (Chambers & Tzavella 2022): the
+question and the plan as they stood before any result, then the results read by the rules written
+before them, then every deviation beside the plan it departs from, the limitations, the
+researcher's own conclusions, and how to check each number.
+
+It is written from what the Workspaces recorded; nothing in it is new: a sentence is either a
+recorded product, a computed result, or the researcher's own words, marked as such."""
+
+from __future__ import annotations
+
+from collections.abc import Iterable
+
+from logos_design.model import Protocol
+
+from logos_execution.family import Reading
+from logos_execution.label import Deviation
+from logos_execution.package import Product
+
+#: The reporting guideline a reader checks the report against, by kind of question.
+GUIDELINES: dict[str, list[str]] = {
+    "predict": [
+        "TRIPOD+AI (Collins et al. 2024): a prediction model, developed and validated",
+        "REFORMS (Kapoor et al. 2024): a study that uses machine learning",
+    ],
+    "forecast": ["REFORMS (Kapoor et al. 2024): a study that uses machine learning"],
+    "compare_methods": ["REFORMS (Kapoor et al. 2024): a study that uses machine learning"],
+    "ablation": ["REFORMS (Kapoor et al. 2024): a study that uses machine learning"],
+    "cluster": ["REFORMS (Kapoor et al. 2024): a study that uses machine learning"],
+    "compare_groups": ["STROBE (von Elm et al. 2007): an observational study"],
+    "describe": ["STROBE (von Elm et al. 2007): an observational study"],
+    "explore": ["STROBE (von Elm et al. 2007): an observational study, its analyses exploratory"],
+}
+
+LEVEL_TEXT = {
+    "confirmation": "confirmation",
+    "exploration": "exploration (a lead)",
+    "not_usable": "not usable",
+}
+
+
+def _number(x: float) -> str:
+    return f"{x:.4g}"
+
+
+def _table(head: list[str], rows: Iterable[list[str]]) -> str:
+    def cell(text: str) -> str:
+        return text.replace("|", "\\|").replace("\n", " ")
+
+    lines = ["| " + " | ".join(head) + " |", "|" + "---|" * len(head)]
+    lines += ["| " + " | ".join(cell(c) for c in row) + " |" for row in rows]
+    return "\n".join(lines)
+
+
+def carried(protocol: Protocol) -> list[str]:
+    """What the locked plan already said limits its result: its limits, the data's limits, every
+    warning of the dry run's leakage checklist, a diagnosis that found the design too weak for
+    its margin, and each other analysis it planned beside the main one, which Execution does not
+    run yet. A warning recorded before the result stays with the result."""
+    out = list(protocol.limits)
+    data = [
+        *protocol.data.limitations,
+        *(protocol.strategy.limitations if protocol.strategy else []),
+    ]
+    out += list(dict.fromkeys(x.text for x in data))
+    if protocol.dry_run is not None:
+        out += [
+            f"The dry run warned: {x.text} {x.detail}"
+            for x in protocol.dry_run.leakage
+            if x.status == "warn"
+        ]
+    d = protocol.diagnosis
+    if d is not None and d.adequate is False:
+        power = "" if d.power_at_sesoi is None else f" (power at the margin {d.power_at_sesoi:.0%})"
+        out.append(
+            f"Before the run, the diagnosis found the design too weak for its margin{power}: "
+            "a confirmation from it rests on few rows."
+        )
+    out += [
+        f"Planned beside the main analysis and not run here: {f.name} ({f.change})"
+        for f in protocol.forks
+        if f.kept
+    ]
+    return out
+
+
+def render(
+    *,
+    title: str,
+    products: list[Product],
+    protocols: dict[str, Protocol],
+    readings: list[Reading],
+    deviations: list[Deviation],
+    conclusions: dict[str, str],
+    limitations: list[str],
+    not_computed: list[str],
+) -> str:
+    """The report as Markdown. ``protocols``: each design's locked Protocol by design id;
+    ``conclusions``: the researcher's own conclusion by hypothesis id."""
+    out = [f"# {title}", ""]
+    member_of = {r.design: r.member for r in readings}
+    stale = [p for p in products if p.stale]
+    if stale:
+        out += [
+            "> **Stale.** "
+            + "; ".join(f"{p.title} ({p.stage}) changed since it was handed on" for p in stale)
+            + ". The results below read the versions named by their hashes.",
+            "",
+        ]
+    out += ["## 1. What each stage handed on", ""]
+    out.append(
+        _table(
+            ["Stage", "Product", "Kind", "sha256"],
+            ([p.stage, p.title, p.kind, f"`{p.sha256[:16]}…`"] for p in products),
+        )
+    )
+    out += ["", "## 2. The plan, locked before any result", ""]
+    for design, p in protocols.items():
+        out += [f"### {member_of.get(design, design)}: {p.question.text}", ""]
+        if p.estimand is not None:
+            e = p.estimand
+            out += [
+                f"- Population: {e.population}",
+                f"- Compared: {e.contrast}",
+                f"- Summary: {e.summary}",
+            ]
+            if e.prediction:
+                out.append(f"- Prediction: {e.prediction}")
+            if e.falsification:
+                out.append(f"- Refuted if: {e.falsification}")
+            if e.answered_when:
+                out.append(f"- Answered when: {e.answered_when}")
+        out += [
+            f"- Level locked: {p.level}; rows of the confirmation: {p.ceiling.basis or 'none'}",
+            f"- Validation: {p.validation.scheme}; test: {p.analysis.test}; "
+            f"multiplicity: {p.analysis.multiplicity}",
+            f"- Rule: {p.analysis.rule.said()}",
+            *(
+                [
+                    "- Confirmation: the models fitted on the development rows score the sealed "
+                    "rows once; the result is one difference there, with a paired bootstrap "
+                    "interval. "
+                    "The summary above is the development rows' lead."
+                ]
+                if p.ceiling.basis == "sealed_part"
+                else []
+            ),
+            f"- Design: `{design}`",
+            "",
+        ]
+    out += ["## 3. Results, read by the rules", ""]
+    out.append(
+        _table(
+            [
+                "Hypothesis",
+                "Result",
+                "Rows",
+                "Level",
+                "Estimate",
+                "95% interval",
+                "Conclusion",
+                "Adjusted",
+            ],
+            (
+                [
+                    r.member,
+                    r.item,
+                    r.part,
+                    LEVEL_TEXT.get(r.level, r.level),
+                    _number(r.decision.estimate) if r.decision else "—",
+                    f"[{_number(r.decision.interval[0])}, {_number(r.decision.interval[1])}]"
+                    if r.decision
+                    else "—",
+                    (r.decision.text if r.decision else (r.why_no_conclusion or "—")),
+                    (
+                        f"{r.decision.adjusted_by} with {len(r.decision.read_with)} other(s)"
+                        if r.decision and r.decision.adjusted_by != "none"
+                        else "none"
+                    ),
+                ]
+                for r in readings
+            ),
+        )  # fmt: skip
+    )
+    out += [
+        "",
+        "A confirmation is a claim the plan allowed; an exploration is a lead for a later "
+        "study. The interval is the 95% interval before the family's adjustment (a t interval "
+        "over the folds on the development rows, a paired bootstrap on the sealed rows); the "
+        "conclusion follows the tests after it.",
+        "",
+    ]
+    sensed = [r for r in readings if r.sensitivity is not None]
+    if sensed:
+        out += [
+            "What each design could have seen if the true difference were the smallest that "
+            "matters (Gelman & Carlin 2014), from the spread of its own estimate and before any "
+            "adjustment: the power to tell a difference of the margin from zero, how often a "
+            "significant estimate would have the wrong sign, and how much it would overstate the "
+            "difference. A low power and a large exaggeration say a significant estimate of this "
+            "design overstates the effect. It is read after the run; the diagnosis before it, on "
+            "folds with the outcome shuffled, is in the protocol.",
+            "",
+            _table(
+                ["Hypothesis", "Result", "Rows", "Margin", "Power", "Wrong sign", "Exaggeration"],
+                (
+                    [
+                        r.member,
+                        r.item,
+                        r.part,
+                        _number(r.sensitivity.true_difference),
+                        f"{r.sensitivity.power:.0%}",
+                        f"{r.sensitivity.type_s:.1%}",
+                        "—"
+                        if r.sensitivity.exaggeration is None
+                        else f"×{r.sensitivity.exaggeration:.2f}",
+                    ]
+                    for r in sensed
+                    if r.sensitivity is not None
+                ),
+            ),  # fmt: skip
+            "",
+        ]
+    if not_computed:
+        out += ["What could not be computed:", ""] + [f"- {m}" for m in not_computed] + [""]
+    out += ["## 4. Deviations from the plan", ""]
+    locked = [(design, d) for design, p in protocols.items() for d in p.deviations]
+    if locked:
+        out += [
+            "Departures from the standard, locked with the plan before any result:",
+            "",
+            _table(
+                ["Hypothesis", "What", "The standard", "The plan", "Why"],
+                (
+                    [
+                        member_of.get(design, design),
+                        d.field,
+                        str(d.standard_value),
+                        str(d.value),
+                        d.reason,
+                    ]
+                    for design, d in locked
+                ),
+            ),  # fmt: skip
+            "",
+            "Changes made while running:",
+            "",
+        ]
+    if deviations:
+        out.append(
+            _table(
+                ["Design", "What changed", "Why", "After a result", "Changes a test", "By", "When"],
+                (
+                    [
+                        d.design,
+                        d.what,
+                        d.why,
+                        "yes" if d.after_results else "no",
+                        "yes" if d.changes_test else "no",
+                        d.by,
+                        d.at,
+                    ]
+                    for d in deviations
+                ),
+            )  # fmt: skip
+        )
+    else:
+        out.append("None: every design ran as it was locked.")
+    out += ["", "## 5. Limitations", ""]
+    planned = [
+        f"{member_of.get(design, design)}: {x}"
+        for design, p in protocols.items()
+        for x in carried(p)
+    ]
+    out += [f"- {x}" for x in dict.fromkeys([*limitations, *planned])] or ["- None recorded."]
+    out += ["", "## 6. The researcher's conclusions", ""]
+    if conclusions:
+        for member, text in conclusions.items():
+            out += [f"**{member}** (the researcher's own words): {text}", ""]
+    else:
+        out += ["Not written yet.", ""]
+    kinds = sorted({p.question_type for p in protocols.values()})
+    out += ["## 7. Reporting guidelines to check this report against", ""]
+    out += [f"- {g}" for k in kinds for g in GUIDELINES.get(k, [])]
+    out += [
+        "",
+        "## 8. How to check it",
+        "",
+        "Every file of this folder is listed with its sha256 in `SHA256SUMS` "
+        "(`sha256sum -c SHA256SUMS`) and in `ro-crate-metadata.json`, with each run's inputs, "
+        "code and outputs. The data are named by their hash, not included. `code/` holds each "
+        "design's run function and, under `code/platform/`, the harness and scorer every run "
+        "used; `seal.json` is the one opening of the sealed rows, with its reason.",
+        "",
+        "`python verify.py` checks the package without LOGOS (Python with SciPy): the hashes, "
+        "then each tested result's p-values from its frozen evidence under its locked rule, "
+        "their adjustment within the set it was read with, and its conclusion.",
+        "",
+    ]
+    return "\n".join(out)

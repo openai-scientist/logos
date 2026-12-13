@@ -18,7 +18,7 @@ from management.core.responses import ApiResponse, ok
 from management.core.sessions import Principal, require_active_csrf, require_active_principal
 from management.db.session import get_db
 from management.workspace.execution import service
-from management.workspace.execution.phase_access import data_readable
+from management.workspace.execution.agent import data_readable
 from management.workspace.models import Workspace
 from management.workspace.record import study_reads
 
