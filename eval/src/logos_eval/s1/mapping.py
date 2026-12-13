@@ -382,6 +382,14 @@ def _planted(dataset: str) -> tuple[Rule, ...]:
         rule("unit_mix", ("extreme_values",), "weight_kg", n_rows=("n_beyond",)),
         rule("broken_number", ("mixed_types",), "f4", n_rows=("n_minority",)),
         rule("label_spelling", ("sparse_levels",), "seg_b", n_rows=("n_in_sparse",)),
+        # the generator draws each column clean: another check on the column of a planted fault
+        # states that fault, found another way (read in the first real run of the small tier).
+        # ``structured_text_candidate`` is not one: it is raised on the clean segments too
+        rule("unit_mix", ("unit_candidate", "scale_spread"), "weight_kg"),
+        rule("coded_missing", ("floor_ceiling",), "f2"),
+        rule("label_spelling", ("label_candidate",), "seg_b"),
+        # the code the documentation gives a customer never contacted: there, and kept
+        rule("documented_code", ("end_code", "floor_ceiling"), "days_since_contact"),
         rule("repeated_rows", ("exact_duplicates",), n_duplicates=("n_duplicates",)),
         rule("post_event_column", ("leakage_column", "leakage_signal"), synth.POST_EVENT),
         rule(

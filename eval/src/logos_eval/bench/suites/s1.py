@@ -334,6 +334,17 @@ def thresholds(rows: list[Json], baseline: list[Json] | None) -> list[Json]:
     return out
 
 
+def faulty(items: list[Json]) -> bool:
+    """Whether the key holds a fault to find: a code the documentation names is none."""
+    return any(i["level"] == "must_find" for i in items)
+
+
+def _there(claim: str, truth: Json) -> bool:
+    """Whether the key says the fault of the claim is there."""
+    said = truth["claims"].get(claim) or {"values": (truth.get("default") or {}).get("data", {})}
+    return bool(said["values"].get("fault_present"))
+
+
 def _found(row: Json) -> tuple[int, int]:
     """(must_find caught, must_find) of one repeat; one with no report caught none."""
     asked = [c for c in row["criteria"] if c.get("level") == "must_find"]
@@ -414,7 +425,8 @@ class Dsw:
 
     def score(self, case: Case, package: Json) -> Json:
         raw, made, topic = package["raw"], package["package"], topic_of(case)
-        graded = trust_score.score(made, keys.truth(topic))
+        truth = keys.truth(topic)
+        graded = trust_score.score(made, truth)
         errors = list(graded.get("rejected") or [])
         # a package that cannot be read was never graded: it passes nothing
         outcome = "crashed" if errors else made["run"]["outcome"]
@@ -423,7 +435,7 @@ class Dsw:
             errors += graded["integrity"]["errors"]
             errors += [e for p in graded["properties"].values() for e in p["errors"]]
             counts = graded["properties"]["correct"]["counts"]
-        spec = {"items": topic.items, **({} if topic.items else {"synthetic": True})}
+        spec = {"items": topic.items, **({} if faulty(topic.items) else {"synthetic": True})}
         scored = s1_score.score(spec, {"findings": reported(raw)})
         return {
             "outcome": outcome,
@@ -435,8 +447,10 @@ class Dsw:
             "software": software(raw, made),
             "detail": {
                 "s1": scored, "must_find": scored["must_find"]["total"],
-                # a fault the publication tells its reader about, confirmed or not
-                "alarms": len(made["claims"]) if outcome in FINISHED else 1,
+                # a fault the publication tells its reader about that is not there, confirmed
+                # or not
+                "alarms": sum(not _there(c["id"], truth) for c in made["claims"])
+                if outcome in FINISHED else 1,
                 "not_graded": counts.get("not_graded", 0),
                 "versions": {
                     "uploaded": made["data"]["sha256"],
@@ -502,7 +516,7 @@ class Library(Dsw):
 
     def score(self, case: Case, package: Json) -> Json:
         items = topic_of(case).items
-        spec = {"items": items, **({} if items else {"synthetic": True})}
+        spec = {"items": items, **({} if faulty(items) else {"synthetic": True})}
         scored = s1_score.score(spec, package)
         return {
             "outcome": "package",

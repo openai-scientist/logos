@@ -152,7 +152,14 @@ def table(secret: str, label: str, index: int, strength: str | None) -> Table:
         text = planted.documentation(name, TASKS[number], variant, False)[0]
     script = planted.documentation(name, TASKS[number], variant, strength is None)[1]
     data = frame.to_csv(index=False, lineterminator="\n").encode()
-    return Table(name, data, text, script, items, TASKS[number])
+    return Table(name, data, text, script, [*items, DOCUMENTED_CODE], TASKS[number])
+
+
+#: every table has it, with or without faults: its documentation names the code of a customer
+#: never contacted, so a finding of that code is no false alarm (the frozen key of the tier
+#: ``planted`` stays as it was frozen)
+DOCUMENTED_CODE = {"id": "documented_code", "level": "should_find", "truth": {},
+                   "column": "days_since_contact"}  # fmt: skip
 
 
 def rules_sha256() -> str:

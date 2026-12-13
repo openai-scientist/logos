@@ -13,7 +13,7 @@ from logos_eval.bench import gates, generated, runner
 from logos_eval.bench.contract import NOTHING, PARTIAL, SOMETHING, BenchRefused, Case, RunContext
 from logos_eval.bench.suites import s1
 from logos_eval.bridge import drive, keys
-from logos_eval.s1 import person, planted
+from logos_eval.s1 import mapping, person, planted
 from logos_eval.s1 import score as s1_score
 from logos_eval.value_bench import synth
 
@@ -48,7 +48,8 @@ def test_the_key_of_a_table_is_what_its_file_holds(strength, index):
 def test_a_table_with_no_fault_has_none():
     made = generated.table("word", "g", 0, None)
     held = frame(made)
-    assert made.items == [] and not held.duplicated().any() and not (held == "").any().any()
+    assert made.items == [generated.DOCUMENTED_CODE]  # named by the documentation, no fault
+    assert not held.duplicated().any() and not (held == "").any().any()
     assert synth.POST_EVENT not in held and "benchmark" not in made.documentation
 
 
@@ -297,3 +298,28 @@ def test_a_code_handed_on_as_unknown_changes_no_score(raw):
     after = scored(raw)
     assert after["errors"] == before["errors"]
     assert after["criteria"] == before["criteria"]
+
+
+# what the first real run of the small tier found on a planted table, by checks of the platform
+# other than the one each fault is planted for
+FOUND_ANOTHER_WAY = [
+    ("unit_candidate", ["weight_kg"], "unit_mix"),
+    ("scale_spread", ["followup_score", "weight_kg"], "unit_mix"),
+    ("floor_ceiling", ["f2"], "coded_missing"),
+    ("label_candidate", ["seg_b"], "label_spelling"),
+    ("end_code", ["days_since_contact"], "documented_code"),
+    ("floor_ceiling", ["days_since_contact"], "documented_code"),
+]
+
+
+@pytest.mark.parametrize(("kind", "columns", "item"), FOUND_ANOTHER_WAY)
+def test_another_check_on_the_column_of_a_planted_fault_states_that_fault(kind, columns, item):
+    found = {"kind": kind, "columns": columns, "numbers": {}, "file": "t01.csv"}
+    assert [m["kind"] for m in mapping.map_findings([found], ["t01.csv"])] == [item]
+
+
+def test_a_segment_raised_as_structured_text_states_no_planted_fault():
+    # raised on the clean segments too: it is not caused by the planted spelling
+    found = {"kind": "structured_text_candidate", "columns": ["seg_b"], "numbers": {},
+             "file": "t01.csv"}  # fmt: skip
+    assert mapping.map_findings([found], ["t01.csv"])[0]["kind"] == "structured_text_candidate"
