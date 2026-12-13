@@ -455,6 +455,18 @@ def _number(value: float) -> str:
     return f"{value:g}" if value != int(value) else str(int(value))
 
 
+def _value_step(values: pd.Series) -> float | None:
+    """The common step of whole-number values when a bar per step fits in the most bins a
+    histogram gets; None for other values, which are cut into bins."""
+    if not (values == values.round()).all():
+        return None
+    low = int(values.min())
+    step = math.gcd(*(int(v) - low for v in values.unique()))
+    if step == 0:
+        return 1.0
+    return float(step) if (int(values.max()) - low) // step + 1 <= HISTOGRAM_BINS[1] else None
+
+
 def _is_histogram(chart: dict[str, Any]) -> bool:
     return bool(re.search(r"histogram", str(chart.get("chart_type") or ""), re.I))
 
@@ -476,14 +488,23 @@ def _bin_histogram(frame: pd.DataFrame, chart: dict[str, Any]) -> dict[str, Any]
     if values.empty:
         return None
     low, high = float(values.min()), float(values.max())
-    auto = len(np.histogram_bin_edges(values, bins="auto")) - 1
-    bins = min(max(auto, HISTOGRAM_BINS[0]), HISTOGRAM_BINS[1])
-    width = _nice_width(high - low, bins) if high > low else 1.0
-    start = math.floor(low / width) * width
-    count = max(1, math.floor((high - start) / width) + 1)
-    edges = [start + i * width for i in range(count + 1)]
-    index = np.minimum(((values - start) // width).astype(int), count - 1)
-    labels = [f"{_number(edges[i])}–{_number(edges[i + 1])}" for i in range(count)]
+    step = _value_step(values)
+    if step is not None:
+        # Whole numbers on a common step (scores of 10, 20, … 100): a bar per value, so no
+        # bin is empty only because it falls between two values.
+        width, start = step, low
+        count = int(round((high - low) / step)) + 1
+        index = ((values - start) / width).round().astype(int)
+        labels = [_number(start + i * width) for i in range(count)]
+    else:
+        auto = len(np.histogram_bin_edges(values, bins="auto")) - 1
+        bins = min(max(auto, HISTOGRAM_BINS[0]), HISTOGRAM_BINS[1])
+        width = _nice_width(high - low, bins) if high > low else 1.0
+        start = math.floor(low / width) * width
+        count = max(1, math.floor((high - start) / width) + 1)
+        edges = [start + i * width for i in range(count + 1)]
+        index = np.minimum(((values - start) // width).astype(int), count - 1)
+        labels = [f"{_number(edges[i])}–{_number(edges[i + 1])}" for i in range(count)]
     measure = "count" if x != "count" else "rows"
     groups = frame.loc[kept, color].astype(str) if color else pd.Series("", index=values.index)
     counted = pd.DataFrame({"bin": index, "group": groups}).value_counts().to_dict()

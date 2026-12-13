@@ -39,4 +39,13 @@ def test_a_histogram_by_colour_counts_each_group_and_other_charts_are_left_alone
     one = app._bin_histogram(
         pd.DataFrame({"v": [3, 3]}), {"chart_type": "Histogram", "encodings": {"x": "v"}}
     )
-    assert one["rows"] == [{"v": "3–4", "count": 2}]
+    assert one["rows"] == [{"v": "3", "count": 2}]
+
+
+def test_whole_numbers_on_a_step_get_a_bar_per_value():
+    scores = pd.DataFrame({"s": [10, 40, 90, 90, 100, 100, 100, None]})
+    binned = app._bin_histogram(scores, {"chart_type": "Histogram", "encodings": {"x": "s"}})
+    counts = {row["s"]: row["count"] for row in binned["rows"]}
+    assert list(counts) == ["10", "20", "30", "40", "50", "60", "70", "80", "90", "100"]
+    assert counts["90"] == 2 and counts["100"] == 3 and counts["20"] == 0
+    assert binned["binned"] == {"field": "s", "width": 10.0, "start": 10.0, "bins": 10, "rows": 7}
