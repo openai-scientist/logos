@@ -354,7 +354,7 @@ async def remove_paper(
     )
 
 
-async def reindex_for_model(db: AsyncSession, model: str) -> int:
+async def reindex_for_model(db: AsyncSession, provider: str, model: str) -> int:
     """Queue every indexed document that another embedding model indexed (or that failed) for
     reindexing with ``model``. Documents still waiting to be sent use it already. Returns how
     many were queued; the caller commits."""
@@ -367,7 +367,9 @@ async def reindex_for_model(db: AsyncSession, model: str) -> int:
     ).all()
     queued = 0
     for row in rows:
-        if row.status != "failed" and client.pipeline_matches(row.pipeline_version, model):
+        if row.status != "failed" and client.pipeline_matches(
+            row.pipeline_version, provider, model
+        ):
             continue
         file = await db.get(ProjectFile, row.project_file_id)
         if file is None or not index_supported(file):

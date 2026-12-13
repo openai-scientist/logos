@@ -76,7 +76,7 @@ def test_durable_index_scope_retrieval_and_deletion(monkeypatch):
         return [node], {}
 
     monkeypatch.setattr(parser, "parse_paper", fake_parse)
-    monkeypatch.setattr(app, "embedding_model", lambda model=None, api_key=None: Embeddings())
+    monkeypatch.setattr(app, "embedding_model", lambda *args, **kwargs: Embeddings())
     try:
         # Without entering TestClient's lifespan, calls below claim jobs explicitly.
         http = TestClient(app.app)
@@ -90,7 +90,8 @@ def test_durable_index_scope_retrieval_and_deletion(monkeypatch):
                     "project_id": str(project),
                     "file_id": str(file_id),
                     "sha256": digest,
-                    "model": "org/model-c" if file_id == file_c else "org/model-a",
+                    "provider": "openai" if file_id == file_c else "huggingface",
+                    "model": "text-embedding-3-small" if file_id == file_c else "org/model-a",
                 },
                 files={"file": ("test.md", content)},
             )
@@ -101,9 +102,7 @@ def test_durable_index_scope_retrieval_and_deletion(monkeypatch):
                     def embed(self, texts, batch_size=32):
                         raise RuntimeError("simulated HTTP 429")
 
-                monkeypatch.setattr(
-                    app, "embedding_model", lambda model=None, api_key=None: QuotaFailure()
-                )
+                monkeypatch.setattr(app, "embedding_model", lambda *args, **kwargs: QuotaFailure())
                 assert app.process_one()
                 with psycopg.connect(url) as conn:
                     row = conn.execute(
@@ -115,9 +114,7 @@ def test_durable_index_scope_retrieval_and_deletion(monkeypatch):
                     conn.execute(
                         "UPDATE papers.jobs SET next_run_at=now() WHERE file_id=%s", (file_id,)
                     )
-                monkeypatch.setattr(
-                    app, "embedding_model", lambda model=None, api_key=None: Embeddings()
-                )
+                monkeypatch.setattr(app, "embedding_model", lambda *args, **kwargs: Embeddings())
             assert app.process_one()
         result = http.post(
             "/retrieve",
@@ -131,8 +128,8 @@ def test_durable_index_scope_retrieval_and_deletion(monkeypatch):
         assert result.status_code == 409  # cross-project IDs never broaden scope
         queried = []
 
-        def track(model=None, api_key=None):
-            queried.append(model)
+        def track(provider=None, model=None, *args):
+            queried.append((provider, model))
             return Embeddings()
 
         monkeypatch.setattr(app, "embedding_model", track)
@@ -145,10 +142,13 @@ def test_durable_index_scope_retrieval_and_deletion(monkeypatch):
                 "question": "hello",
             },
         )
-        assert sorted(queried) == ["org/model-a", "org/model-c"]
+        assert sorted(queried) == [
+            ("huggingface", "org/model-a"),
+            ("openai", "text-embedding-3-small"),
+        ]
         assert {item["file_id"]: item["pipeline_version"] for item in mixed.json()["items"]} == {
-            str(file_a): app.pipeline_for("org/model-a"),
-            str(file_c): app.pipeline_for("org/model-c"),
+            str(file_a): app.pipeline_for("huggingface", "org/model-a"),
+            str(file_c): app.pipeline_for("openai", "text-embedding-3-small"),
         }
         result = http.post(
             "/retrieve",
@@ -221,14 +221,14 @@ def test_retrieval_scopes_and_returns_locator(monkeypatch):
 
         def fetchall(self):
             if "array_agg" in calls[-1][0]:
-                return [(app.pipeline_for(app.DEFAULT_MODEL), [file_id])]
+                return [(app.pipeline_for(app.DEFAULT_PROVIDER, app.DEFAULT_MODEL), [file_id])]
             return [
                 (
                     "chunk",
                     "age | Age",
                     {"file_id": str(file_id), "page": None, "locator": {"type": "row", "row": 2}},
                     "hash",
-                    app.pipeline_for(app.DEFAULT_MODEL),
+                    app.pipeline_for(app.DEFAULT_PROVIDER, app.DEFAULT_MODEL),
                     0.1,
                     0.9,
                     None,
@@ -250,7 +250,7 @@ def test_retrieval_scopes_and_returns_locator(monkeypatch):
             return iter([[1.0]])
 
     monkeypatch.setattr(app, "connect", Connection)
-    monkeypatch.setattr(app, "embedding_model", lambda model=None, api_key=None: Embeddings())
+    monkeypatch.setattr(app, "embedding_model", lambda *args, **kwargs: Embeddings())
     result = app.retrieve(app.Retrieval(project_id=project, file_ids=[file_id], question="age"))
     assert result["items"][0]["locator"] == {"type": "row", "row": 2}
     assert result["items"][0]["page"] is None
@@ -283,7 +283,7 @@ def test_worker_indexes_non_paper_reference_offline(monkeypatch):
                     file_id,
                     project,
                     sha,
-                    app.pipeline_for(app.DEFAULT_MODEL),
+                    app.pipeline_for(app.DEFAULT_PROVIDER, app.DEFAULT_MODEL),
                     "dictionary.csv",
                     content,
                 )
@@ -304,7 +304,7 @@ def test_worker_indexes_non_paper_reference_offline(monkeypatch):
             return iter([[1.0] for _ in texts])
 
     monkeypatch.setattr(app, "connect", Connection)
-    monkeypatch.setattr(app, "embedding_model", lambda model=None, api_key=None: Embeddings())
+    monkeypatch.setattr(app, "embedding_model", lambda *args, **kwargs: Embeddings())
     assert app.process_one()
     inserts = [params for sql, params in statements if "INSERT INTO papers.chunks" in sql]
     assert len(inserts) == 2
@@ -314,16 +314,29 @@ def test_worker_indexes_non_paper_reference_offline(monkeypatch):
 
 
 def test_embedding_contract(monkeypatch):
-    monkeypatch.setattr(app, "_settings_cache", (1e18, {"api_key": "hf-token", "model": "org/m"}))
-    assert "hf-token" not in str(app.embedding_settings())
-    assert app.embedding_settings() == {
-        "model": "org/m",
+    config = {"provider": "openai", "model": "text-embedding-3-small", "base_url": None,
+              "keys": {"openai": "sk-secret", "huggingface": "hf-token"}}  # fmt: skip
+    monkeypatch.setattr(app, "_settings_cache", (1e18, config))
+    settings = app.embedding_settings()
+    assert "sk-secret" not in str(settings) and "hf-token" not in str(settings)
+    assert settings == {
+        "provider": "openai",
+        "model": "text-embedding-3-small",
         "dimensions": 384,
-        "token_configured": True,
+        "keys_configured": ["huggingface", "openai"],
     }
-    monkeypatch.setattr(app, "embedding_model", lambda model=None, api_key=None: model)
-    assert app.model_for_pipeline(app.pipeline_for("BAAI/bge-small-en-v1.5")) == (
-        "BAAI/bge-small-en-v1.5"
+    for provider, model in (
+        ("huggingface", "BAAI/bge-small-en-v1.5"),
+        ("openai", "text-embedding-3-small"),
+        ("gemini", "gemini-embedding-001"),
+        ("jina", "jina-embeddings-v3"),
+        ("openai_compatible", "nomic-embed-text:latest"),
+    ):
+        assert app.parse_pipeline(app.pipeline_for(provider, model)) == (provider, model)
+    monkeypatch.setattr(app, "embedding_model", lambda *args: args)
+    assert app.model_for_pipeline(app.pipeline_for("gemini", "gemini-embedding-001")) == (
+        "gemini",
+        "gemini-embedding-001",
     )
     for old in ("old", "docling-2.157-ocr0-table-accurate-hybrid512-bge-small-en-v1.5-384-v1"):
         with pytest.raises(app.HTTPException, match="Unknown embedding"):
@@ -333,10 +346,10 @@ def test_embedding_contract(monkeypatch):
         def sample(_text, size=size):
             return iter([[1.0] * size])
 
-        model = SimpleNamespace(embed=sample, query_embed=sample, model="org/m")
-        monkeypatch.setattr(app, "embedding_model", lambda m=None, k=None, model=model: model)
+        model = SimpleNamespace(embed=sample, query_embed=sample, model="m", provider="openai")
+        monkeypatch.setattr(app, "embedding_model", lambda *args, model=model: model)
         if size == 384:
-            assert app.test_embedding()["latency_ms"] >= 0
+            assert app.test_embedding()["provider"] == "openai"
         else:
             with pytest.raises(app.HTTPException, match="768 dimensions"):
                 app.test_embedding()
@@ -356,73 +369,102 @@ class Answer:
         return self.body
 
 
-def test_settings_come_from_management_and_vectors_from_hugging_face(monkeypatch):
+def test_settings_come_from_management_and_each_provider_is_called_its_way(monkeypatch):
     calls = []
+    answers = {
+        "internal/papers/embedding": {
+            "provider": "openai",
+            "model": "text-embedding-3-small",
+            "base_url": "http://ollama:11434/v1",
+            "keys": {
+                "openai": "sk-key",
+                "huggingface": "hf-key",
+                "gemini": "g-key",
+                "jina": "j-key",
+            },
+        },
+        "feature-extraction": [[3.0, 4.0], [[1.0, 0.0], [3.0, 0.0]]],
+        "/embeddings": {
+            "data": [{"index": 1, "embedding": [0.0, 2.0]}, {"index": 0, "embedding": [2.0, 0.0]}]
+        },
+        ":batchEmbedContents": {"embeddings": [{"values": [0.0, 5.0]}, {"values": [5.0, 0.0]}]},
+    }
 
     def urlopen(request, timeout):
         calls.append(request)
-        if "internal/papers/embedding" in request.full_url:
-            return Answer(b'{"api_key": "hf-token", "model": "org/sentence"}')
-        texts = json.loads(request.data)["inputs"]
-        # One sentence vector for the first text, token vectors (to mean) for the rest.
-        return Answer(
-            json.dumps([[3.0, 4.0]] + [[[1.0, 0.0], [3.0, 0.0]]] * (len(texts) - 1)).encode()
-        )
+        key = next(k for k in answers if k in request.full_url)
+        return Answer(json.dumps(answers[key]).encode())
 
     monkeypatch.setattr(app.urllib.request, "urlopen", urlopen)
     monkeypatch.setattr(app, "_settings_cache", None)
     monkeypatch.setenv("PAPERS_SERVICE_TOKEN", "service-token")
     monkeypatch.delenv("PAPERS_MANAGEMENT_URL", raising=False)
-    assert app.embedding_config() == {"api_key": None, "model": app.DEFAULT_MODEL}
-    with pytest.raises(app.HTTPException, match="Hugging Face token"):
+    assert app.embedding_config()["keys"] == {}
+    with pytest.raises(app.HTTPException, match="Save a Hugging Face key"):
         app.embedding_model()
 
     monkeypatch.setenv("PAPERS_MANAGEMENT_URL", "http://management:8080/api/v1/")
-    assert app.embedding_config() == {"api_key": "hf-token", "model": "org/sentence"}
-    assert app.embedding_config()["model"] == "org/sentence"  # read once, then reused
+    assert app.embedding_config()["provider"] == "openai"
+    app.embedding_config()  # read once, then reused
     (read,) = calls
     assert read.full_url == "http://management:8080/api/v1/internal/papers/embedding"
     assert read.headers["X-papers-token"] == "service-token"
 
-    vectors = list(app.embedding_model().embed(["a", "b"]))
-    assert vectors == [[0.6, 0.8], [1.0, 0.0]]
+    assert list(app.embedding_model().embed(["a", "b"])) == [[1.0, 0.0], [0.0, 1.0]]
     sent = calls[-1]
-    assert sent.full_url == f"{app.HF_URL}/org/sentence/pipeline/feature-extraction"
-    assert sent.headers["Authorization"] == "Bearer hf-token"
-    assert app.embedding_model("org/other", "candidate").api_key == "candidate"
-    with pytest.raises(app.HTTPException, match="model id"):
-        app.embedding_model("not a model")
+    assert sent.full_url == "https://api.openai.com/v1/embeddings"
+    assert sent.headers["Authorization"] == "Bearer sk-key"
+    assert json.loads(sent.data) == {
+        "model": "text-embedding-3-small",
+        "input": ["a", "b"],
+        "dimensions": 384,
+    }
+
+    hf = app.embedding_model("huggingface", "org/sentence")
+    assert list(hf.embed(["a", "b"])) == [[0.6, 0.8], [1.0, 0.0]]
+    assert calls[-1].full_url == f"{app.HF_URL}/org/sentence/pipeline/feature-extraction"
+
+    gemini = app.embedding_model("gemini", "gemini-embedding-001")
+    assert list(gemini.embed(["a", "b"])) == [[0.0, 1.0], [1.0, 0.0]]
+    body = json.loads(calls[-1].data)
+    assert calls[-1].headers["X-goog-api-key"] == "g-key"
+    assert calls[-1].full_url.endswith("/models/gemini-embedding-001:batchEmbedContents")
+    assert body["requests"][0]["taskType"] == "RETRIEVAL_DOCUMENT"
+    assert body["requests"][0]["outputDimensionality"] == 384
+
+    custom = app.embedding_model("openai_compatible", "nomic-embed-text")
+    list(custom.embed(["a", "b"]))
+    assert calls[-1].full_url == "http://ollama:11434/v1/embeddings"
+    assert "Authorization" not in calls[-1].headers
+    assert (
+        app.embedding_model("openai", "text-embedding-3-large", "candidate").api_key == "candidate"
+    )
+    with pytest.raises(app.HTTPException, match="Hugging Face model id"):
+        app.embedding_model("huggingface", "not a model")
 
 
-def test_a_refused_hugging_face_call_names_the_reason(monkeypatch):
-    import urllib.error
-
-    def urlopen(request, timeout):
-        raise urllib.error.HTTPError(request.full_url, 403, "Forbidden", {}, None)
-
-    monkeypatch.setattr(app.urllib.request, "urlopen", urlopen)
-    model = app.HuggingFaceEmbedding("org/m", "hf-token")
-    with pytest.raises(app.HTTPException, match="Inference Providers") as refused:
-        list(model.query_embed("q"))
-    assert refused.value.status_code == 502
-    monkeypatch.setattr(app, "embedding_model", lambda m=None, k=None: model)
-    with pytest.raises(app.HTTPException, match="Inference Providers"):
-        app.test_embedding()
-
-
-def test_hugging_face_out_of_credits_is_explained_with_its_own_message(monkeypatch):
+def test_a_refused_provider_call_names_the_reason(monkeypatch):
     import io
     import urllib.error
 
-    body = b'{"error": "You have exceeded your monthly included credits for Inference Providers."}'
+    bodies = {
+        "huggingface": b'{"error": "You have exceeded your monthly included credits."}',
+        "openai": b'{"error": {"message": "Incorrect API key provided."}}',
+    }
 
     def urlopen(request, timeout):
+        provider = "huggingface" if "huggingface" in request.full_url else "openai"
+        status = 402 if provider == "huggingface" else 401
         raise urllib.error.HTTPError(
-            request.full_url, 402, "Payment Required", {}, io.BytesIO(body)
+            request.full_url, status, "No", {}, io.BytesIO(bodies[provider])
         )
 
     monkeypatch.setattr(app.urllib.request, "urlopen", urlopen)
     with pytest.raises(app.HTTPException) as refused:
         list(app.HuggingFaceEmbedding("org/m", "hf-token").query_embed("q"))
-    assert "no Inference Providers credits" in refused.value.detail
+    assert refused.value.status_code == 502
+    assert "Hugging Face: the account has no Inference Providers credits" in refused.value.detail
     assert "exceeded your monthly included credits" in refused.value.detail
+    with pytest.raises(app.HTTPException) as refused:
+        list(app.OpenAIEmbedding("text-embedding-3-small", "sk").embed(["x"]))
+    assert refused.value.detail == "OpenAI: the key was refused (Incorrect API key provided.)"

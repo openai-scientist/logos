@@ -23,9 +23,14 @@ router = APIRouter(
 
 @router.get("/embedding")
 async def embedding(request: Request, db=Depends(get_db, scope="function")):
-    """The Hugging Face key and the embedding model the admin chose (null: none saved)."""
-    model, _ = await client.embedding_preference(db)
+    """The embedding provider, model and base URL the admin chose, and every provider's saved
+    key (a document indexed earlier may use another provider)."""
+    chosen, _ = await client.embedding_preference(db)
+    box = request.app.state.secret_box
+    keys = {name: await client.provider_key(db, box, name) for name in client.PROVIDERS}
     return {
-        "api_key": await client.hf_token(db, request.app.state.secret_box),
-        "model": model or client.DEFAULT_MODEL,
+        "provider": chosen["provider"],
+        "model": chosen["model"] or client.DEFAULT_MODEL,
+        "base_url": chosen["base_url"],
+        "keys": {name: key for name, key in keys.items() if key},
     }

@@ -80,24 +80,26 @@ and job state and retries are persisted. Scanned PDFs need OCR, which is off; di
 can be missing, as in the benchmark. A vector extension must be installed before the management
 migration even when the optional service is disabled.
 
-Documents are embedded on the **Hugging Face Inference API** (feature extraction); nothing runs a
-model on the server and there is no other provider. Platform admins set it in **Models & Providers
-→ Connections → Embedding model**: a Hugging Face model id and the Hugging Face key. The key is the
-platform's `huggingface` integration key (the same one research runs use), so saving one there or
-in this dialog replaces it.
+Documents are embedded on a remote provider; nothing runs a model on the server. Platform admins
+choose it in **Models & Providers → Connections → Embedding model**: a provider, a model and that
+provider's key. Providers: Hugging Face (Inference API; its key is the platform's `huggingface`
+integration key, which research runs use too), OpenAI, Google Gemini, Jina AI, and any
+OpenAI-compatible `/embeddings` endpoint (base URL, key optional: Ollama, vLLM, …). The other
+providers' keys are kept as `embedding_<provider>` integration secrets that only Papers reads; they
+are not listed with the integrations nor given to research runs.
 
 | Route | Notes |
 | --- | --- |
-| `GET /api/v1/admin/embedding` | `{provider: "huggingface", model, default_model, suggested_models, version, dimensions: 384, token_configured, token_updated_at}`; `model: null` until an admin saves one (Papers then uses `default_model`). |
-| `POST /api/v1/admin/embedding/test` | Body `{model?, api_key?}`; embeds a sample with that model and key (the saved ones otherwise). 503 `EMBEDDING_UNAVAILABLE` names the reason: refused key, unknown model, or a model that does not give 384 dimensions. |
-| `PUT /api/v1/admin/embedding` | Body `{model, version, api_key?}`; recent sign-in. Tests first, then saves the key (when sent) and the model, and answers `{model, version, latency_ms, reindexing}`. 409 when `version` is stale. |
+| `GET /api/v1/admin/embedding` | `{provider, model, base_url, default_provider, default_model, version, dimensions: 384, providers: [{id, label, models, needs_key, needs_base_url, key_link, shared_key, key_configured, key_updated_at}]}`; `model: null` until an admin saves one (Papers then uses the defaults). |
+| `POST /api/v1/admin/embedding/test` | Body `{provider?, model?, base_url?, api_key?}`; embeds a sample (the saved values otherwise). 503 `EMBEDDING_UNAVAILABLE` names the reason: refused key, no credits, unknown model, or a model that does not give 384 dimensions. |
+| `PUT /api/v1/admin/embedding` | Body `{provider, model, version, base_url?, api_key?}`; recent sign-in. Tests first, then saves the key (when sent) as that provider's, and the choice; answers `{provider, model, version, latency_ms, reindexing}`. 409 when `version` is stale. |
 
-The store keeps 384 dimensions, so only 384-dimension models fit (for example
-`BAAI/bge-small-en-v1.5`, `sentence-transformers/all-MiniLM-L6-v2`,
-`intfloat/multilingual-e5-small`). Saving queues for reindexing every document indexed with another
-model, and every failed one; until it is reindexed, a document indexed with the earlier local or
-Gemini model cannot be searched (409, reindex). Each document's pipeline version names its model,
-so a search embeds the question with the model that indexed each document.
+The store keeps 384 dimensions. OpenAI, Gemini and Jina are asked for 384-dimension vectors;
+Hugging Face and OpenAI-compatible models must give 384 themselves. Saving queues for reindexing
+every document indexed with another embedding, and every failed one; until it is reindexed, a
+document indexed with the earlier local model cannot be searched (409 `PAPERS_REINDEX_REQUIRED`).
+Each document's pipeline version names its provider and model, so a search embeds the question
+with the embedding that indexed each document, using that provider's saved key.
 
 ## Document classification and confirmation
 

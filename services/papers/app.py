@@ -16,7 +16,7 @@ import urllib.error
 import urllib.request
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Any
 from uuid import UUID, uuid4
 
 import psycopg
@@ -45,35 +45,69 @@ def vector(values) -> str:
     return "[" + ",".join(str(float(value)) for value in values) + "]"
 
 
-#: Every document is embedded through the Hugging Face Inference API with the admin's token and
-#: model, both read from management. The store keeps 384 dimensions, so only such models fit.
+#: Documents are embedded on the provider an admin chose in management, with that provider's key.
+#: The store keeps 384 dimensions: providers that can shorten vectors are asked for 384, and a
+#: model that answers another size is refused.
 DIMENSIONS = 384
+DEFAULT_PROVIDER = "huggingface"
 DEFAULT_MODEL = "BAAI/bge-small-en-v1.5"
 HF_URL = os.environ.get(
     "PAPERS_HF_INFERENCE_URL", "https://router.huggingface.co/hf-inference/models"
 ).rstrip("/")
-PIPELINE_PREFIX = "docling-2.157-ocr0-table-accurate-hybrid512-hf:"
+OPENAI_URL = "https://api.openai.com/v1"
+GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta"
+JINA_URL = "https://api.jina.ai/v1"
+#: Each provider's tag in a pipeline version, and its name for people.
+PROVIDERS = {
+    "huggingface": ("hf", "Hugging Face"),
+    "openai": ("openai", "OpenAI"),
+    "gemini": ("gemini", "Google Gemini"),
+    "jina": ("jina", "Jina AI"),
+    "openai_compatible": ("custom", "OpenAI-compatible endpoint"),
+}
+PIPELINE_PREFIX = "docling-2.157-ocr0-table-accurate-hybrid512-"
 PIPELINE_SUFFIX = f"-{DIMENSIONS}-v2"
-MODEL_ID = re.compile(r"^[A-Za-z0-9][\w.-]{0,95}/[\w.-]{1,96}$")
-#: How long the token and model read from management are reused before they are read again.
+HF_MODEL_ID = re.compile(r"^[A-Za-z0-9][\w.-]{0,95}/[\w.-]{1,96}$")
+MODEL_ID = re.compile(r"^[A-Za-z0-9][\w.:/-]{0,127}$")
+#: How long the settings read from management are reused before they are read again.
 SETTINGS_TTL_SECONDS = 60
 _settings_cache: tuple[float, dict] | None = None
+_DEFAULT_CONFIG = {
+    "provider": DEFAULT_PROVIDER,
+    "model": DEFAULT_MODEL,
+    "base_url": None,
+    "keys": {},
+}
 
 
-def pipeline_for(model: str) -> str:
-    return f"{PIPELINE_PREFIX}{model}{PIPELINE_SUFFIX}"
+def valid_model(provider: str, model: str) -> bool:
+    pattern = HF_MODEL_ID if provider == "huggingface" else MODEL_ID
+    return provider in PROVIDERS and bool(pattern.match(model))
+
+
+def pipeline_for(provider: str, model: str) -> str:
+    return f"{PIPELINE_PREFIX}{PROVIDERS[provider][0]}:{model}{PIPELINE_SUFFIX}"
+
+
+def parse_pipeline(pipeline: str) -> tuple[str, str] | None:
+    """(provider, model) of a pipeline version this service writes, or None."""
+    if not (pipeline.startswith(PIPELINE_PREFIX) and pipeline.endswith(PIPELINE_SUFFIX)):
+        return None
+    tag, _, model = pipeline[len(PIPELINE_PREFIX) : -len(PIPELINE_SUFFIX)].partition(":")
+    provider = next((name for name, (each, _) in PROVIDERS.items() if each == tag), None)
+    return (provider, model) if provider and model else None
 
 
 def embedding_config() -> dict:
-    """{"api_key", "model"} as the admin saved them in management (PAPERS_MANAGEMENT_URL). A
-    failed read keeps the last answer it had."""
+    """{"provider", "model", "base_url", "keys": {provider: key}} as the admin saved them in
+    management (PAPERS_MANAGEMENT_URL). A failed read keeps the last answer it had."""
     global _settings_cache
     now = time.monotonic()
     if _settings_cache and now - _settings_cache[0] < SETTINGS_TTL_SECONDS:
         return _settings_cache[1]
     base = os.environ.get("PAPERS_MANAGEMENT_URL", "").strip().rstrip("/")
     if not base:
-        return {"api_key": None, "model": DEFAULT_MODEL}
+        return dict(_DEFAULT_CONFIG)
     request = urllib.request.Request(
         f"{base}/internal/papers/embedding",
         headers={"X-Papers-Token": os.environ.get("PAPERS_SERVICE_TOKEN", "")},
@@ -83,64 +117,115 @@ def embedding_config() -> dict:
             answer = json.loads(response.read())
     except (OSError, ValueError):
         logger.warning("Could not read the embedding settings from management")
-        return _settings_cache[1] if _settings_cache else {"api_key": None, "model": DEFAULT_MODEL}
+        return _settings_cache[1] if _settings_cache else dict(_DEFAULT_CONFIG)
+    provider = answer.get("provider") if answer.get("provider") in PROVIDERS else DEFAULT_PROVIDER
+    keys = answer.get("keys") if isinstance(answer.get("keys"), dict) else {}
     config = {
-        "api_key": answer.get("api_key") or None,
+        "provider": provider,
         "model": answer.get("model") or DEFAULT_MODEL,
+        "base_url": answer.get("base_url") or None,
+        "keys": {name: key for name, key in keys.items() if name in PROVIDERS and key},
     }
     _settings_cache = (now, config)
     return config
 
 
-def hf_reason(status: int) -> str:
-    """What a Hugging Face Inference API status means for the admin."""
+def provider_reason(provider: str, status: int) -> str:
+    """What a provider's refusal means for the admin."""
+    if provider == "huggingface" and status == 403:
+        return (
+            'the token may not call Inference Providers; give it the "Make calls to '
+            'Inference Providers" permission'
+        )
+    if provider == "huggingface" and status == 402:
+        return (
+            "the account has no Inference Providers credits left; add billing or a PRO plan "
+            "on huggingface.co, or wait for the monthly credits"
+        )
     return {
-        401: "the token was refused",
-        403: 'the token may not call Inference Providers; give it the "Make calls to '
-        'Inference Providers" permission',
-        404: "the model was not found or does not serve feature extraction",
-        402: "the account has no Inference Providers credits left; add billing or a PRO plan "
-        "on huggingface.co, or wait for the monthly credits",
-        429: "the token is over its rate limit; try again later",
+        400: "the request was refused; check the model and the endpoint",
+        401: "the key was refused",
+        402: "the account has no credits left; add billing with the provider",
+        403: "the key may not use this model or API",
+        404: "the model or endpoint was not found",
+        429: "the key is over its rate limit or quota; try again later",
     }.get(status, f"HTTP {status}")
 
 
-def hf_error(exc: urllib.error.HTTPError) -> str:
-    """The reason for a refused call, with Hugging Face's own message when it gives one."""
-    reason = hf_reason(exc.code)
+def provider_error(provider: str, exc: urllib.error.HTTPError) -> str:
+    """The reason for a refused call, with the provider's own message when it gives one."""
+    reason = provider_reason(provider, exc.code)
     try:
-        said = json.loads(exc.read() or b"{}").get("error")
+        said = json.loads(exc.read() or b"{}")
     except (ValueError, AttributeError, OSError):
-        said = None
+        said = {}
+    said = said.get("error") or said.get("detail") if isinstance(said, dict) else None
+    if isinstance(said, dict):
+        said = said.get("message")
     if isinstance(said, str) and said.strip():
         reason = f"{reason} ({' '.join(said.split())[:200]})"
-    return f"Hugging Face: {reason}"
+    return f"{PROVIDERS[provider][1]}: {reason}"
 
 
-class HuggingFaceEmbedding:
-    """Feature extraction on the Hugging Face Inference API, pooled and normalized to unit length."""
+def _unit(values: list[float]) -> list[float]:
+    norm = math.sqrt(sum(value * value for value in values)) or 1.0
+    return [value / norm for value in values]
 
-    def __init__(self, model: str, api_key: str):
-        if not MODEL_ID.match(model):
-            raise HTTPException(422, "Enter a Hugging Face model id such as BAAI/bge-small-en-v1.5")
-        self.model, self.api_key = model, api_key
 
-    def _call(self, texts: list[str]) -> list[list[float]]:
+class RemoteEmbedding:
+    """One provider's embedding API; vectors come back normalized to unit length."""
+
+    provider = ""
+
+    def __init__(self, model: str, api_key: str, base_url: str | None = None):
+        if not valid_model(self.provider, model):
+            raise HTTPException(422, f"{model!r} is not a {PROVIDERS[self.provider][1]} model id")
+        self.model, self.api_key, self.base_url = model, api_key, base_url
+
+    def _post(self, url: str, body: dict, headers: dict[str, str]) -> Any:
         request = urllib.request.Request(
-            f"{HF_URL}/{self.model}/pipeline/feature-extraction",
-            data=json.dumps({"inputs": texts}).encode(),
-            headers={
-                "Authorization": f"Bearer {self.api_key}",
-                "Content-Type": "application/json",
-            },
+            url,
+            data=json.dumps(body).encode(),
+            headers={"Content-Type": "application/json", **headers},
             method="POST",
         )
         try:
-            with urllib.request.urlopen(request, timeout=120) as response:  # noqa: S310 - fixed host
-                values = json.loads(response.read())
+            with urllib.request.urlopen(request, timeout=120) as response:  # noqa: S310
+                return json.loads(response.read())
         except urllib.error.HTTPError as exc:
-            raise HTTPException(502, hf_error(exc)) from exc
-        if not isinstance(values, list) or len(values) != len(texts):
+            raise HTTPException(502, provider_error(self.provider, exc)) from exc
+
+    def _call(self, texts: list[str], query: bool) -> list[list[float]]:
+        raise NotImplementedError
+
+    def embed(self, texts, batch_size=32):
+        if isinstance(texts, str):
+            texts = [texts]
+        for offset in range(0, len(texts), batch_size):
+            yield from self._checked(list(texts[offset : offset + batch_size]), False)
+
+    def query_embed(self, text):
+        yield from self._checked([text], True)
+
+    def _checked(self, texts: list[str], query: bool) -> list[list[float]]:
+        vectors = self._call(texts, query)
+        if not isinstance(vectors, list) or len(vectors) != len(texts):
+            raise ValueError("Unexpected embedding answer")
+        return [_unit([float(value) for value in vector]) for vector in vectors]
+
+
+class HuggingFaceEmbedding(RemoteEmbedding):
+    """Feature extraction on the Hugging Face Inference API; token vectors are mean-pooled."""
+
+    provider = "huggingface"
+
+    def _call(self, texts, query):
+        values = self._post(
+            f"{HF_URL}/{self.model}/pipeline/feature-extraction",
+            {"inputs": texts},
+            {"Authorization": f"Bearer {self.api_key}"},
+        )
+        if not isinstance(values, list):
             raise ValueError("Unexpected feature-extraction answer")
         return [self._pool(item) for item in values]
 
@@ -149,31 +234,118 @@ class HuggingFaceEmbedding:
         # A sentence model answers one vector; a token model answers one per token: mean them.
         if item and isinstance(item[0], list):
             item = [sum(column) / len(item) for column in zip(*item, strict=True)]
-        norm = math.sqrt(sum(value * value for value in item)) or 1.0
-        return [value / norm for value in item]
-
-    def embed(self, texts, batch_size=32):
-        if isinstance(texts, str):
-            texts = [texts]
-        for offset in range(0, len(texts), batch_size):
-            yield from self._call(list(texts[offset : offset + batch_size]))
-
-    def query_embed(self, text):
-        yield from self._call([text])
+        return item
 
 
-def embedding_model(model: str | None = None, api_key: str | None = None):
+class OpenAIEmbedding(RemoteEmbedding):
+    """The OpenAI embeddings API, asked for 384 dimensions."""
+
+    provider = "openai"
+
+    def _url(self) -> str:
+        return OPENAI_URL
+
+    def _call(self, texts, query):
+        answer = self._post(
+            f"{self._url().rstrip('/')}/embeddings",
+            {"model": self.model, "input": texts, "dimensions": DIMENSIONS},
+            {"Authorization": f"Bearer {self.api_key}"} if self.api_key else {},
+        )
+        data = sorted(answer.get("data") or [], key=lambda item: item.get("index", 0))
+        return [item.get("embedding") for item in data]
+
+
+class CompatibleEmbedding(OpenAIEmbedding):
+    """An OpenAI-compatible /embeddings endpoint at the admin's base URL (Ollama, vLLM, …)."""
+
+    provider = "openai_compatible"
+
+    def _url(self) -> str:
+        if not self.base_url:
+            raise HTTPException(422, "Enter the endpoint's base URL")
+        return self.base_url
+
+
+class GeminiEmbedding(RemoteEmbedding):
+    """The Gemini API's batch embeddings, asked for 384 dimensions."""
+
+    provider = "gemini"
+
+    def _call(self, texts, query):
+        task = "RETRIEVAL_QUERY" if query else "RETRIEVAL_DOCUMENT"
+        name = self.model if self.model.startswith("models/") else f"models/{self.model}"
+        answer = self._post(
+            f"{GEMINI_URL}/{name}:batchEmbedContents",
+            {
+                "requests": [
+                    {
+                        "model": name,
+                        "content": {"parts": [{"text": text}]},
+                        "taskType": task,
+                        "outputDimensionality": DIMENSIONS,
+                    }
+                    for text in texts
+                ]
+            },
+            {"x-goog-api-key": self.api_key},
+        )
+        return [item.get("values") for item in answer.get("embeddings") or []]
+
+
+class JinaEmbedding(RemoteEmbedding):
+    """The Jina AI embeddings API, asked for 384 dimensions."""
+
+    provider = "jina"
+
+    def _call(self, texts, query):
+        answer = self._post(
+            f"{JINA_URL}/embeddings",
+            {
+                "model": self.model,
+                "input": texts,
+                "dimensions": DIMENSIONS,
+                "task": "retrieval.query" if query else "retrieval.passage",
+            },
+            {"Authorization": f"Bearer {self.api_key}"},
+        )
+        data = sorted(answer.get("data") or [], key=lambda item: item.get("index", 0))
+        return [item.get("embedding") for item in data]
+
+
+EMBEDDINGS: dict[str, type[RemoteEmbedding]] = {
+    "huggingface": HuggingFaceEmbedding,
+    "openai": OpenAIEmbedding,
+    "gemini": GeminiEmbedding,
+    "jina": JinaEmbedding,
+    "openai_compatible": CompatibleEmbedding,
+}
+
+
+def embedding_model(
+    provider: str | None = None,
+    model: str | None = None,
+    api_key: str | None = None,
+    base_url: str | None = None,
+):
+    """The embedding for a provider and model, with the key given or the admin's saved one.
+    Without arguments, the provider and model the admin chose."""
     config = embedding_config()
-    key = api_key or config["api_key"]
-    if not key:
-        raise HTTPException(409, "Save a Hugging Face token to index documents")
-    return HuggingFaceEmbedding(model or config["model"], key)
+    provider = provider or config["provider"]
+    if provider not in EMBEDDINGS:
+        raise HTTPException(422, f"Unknown embedding provider {provider!r}")
+    if model is None:
+        model = config["model"] if provider == config["provider"] else DEFAULT_MODEL
+    key = api_key or config["keys"].get(provider)
+    if not key and provider != "openai_compatible":
+        raise HTTPException(409, f"Save a {PROVIDERS[provider][1]} key to index documents")
+    return EMBEDDINGS[provider](model, key or "", base_url or config["base_url"])
 
 
 def model_for_pipeline(pipeline: str):
-    if pipeline.startswith(PIPELINE_PREFIX) and pipeline.endswith(PIPELINE_SUFFIX):
-        return embedding_model(pipeline[len(PIPELINE_PREFIX) : -len(PIPELINE_SUFFIX)])
-    raise HTTPException(409, "Unknown embedding version. Reindex this document.")
+    parsed = parse_pipeline(pipeline)
+    if parsed is None:
+        raise HTTPException(409, "Unknown embedding version. Reindex this document.")
+    return embedding_model(*parsed)
 
 
 def process_one() -> bool:
@@ -330,16 +502,24 @@ app = FastAPI(lifespan=lifespan, dependencies=[Depends(authorize)])
 def embedding_settings():
     config = embedding_config()
     return {
+        "provider": config["provider"],
         "model": config["model"],
         "dimensions": DIMENSIONS,
-        "token_configured": bool(config["api_key"]),
+        "keys_configured": sorted(config["keys"]),
     }
 
 
 class EmbeddingTest(BaseModel):
-    #: The model and token to test before they are saved; the configured ones otherwise.
+    #: The provider, model, key and base URL to test before they are saved; the saved ones
+    #: otherwise.
+    provider: str | None = None
     model: str | None = None
     api_key: str | None = None
+    base_url: str | None = None
+
+
+def _blank(value: str | None) -> str | None:
+    return (value or "").strip() or None
 
 
 @app.post("/embedding/test")
@@ -347,7 +527,7 @@ def test_embedding(body: EmbeddingTest | None = None):
     body = body or EmbeddingTest()
     started = time.monotonic()
     model = embedding_model(
-        (body.model or "").strip() or None, (body.api_key or "").strip() or None
+        _blank(body.provider), _blank(body.model), _blank(body.api_key), _blank(body.base_url)
     )
     try:
         for values in (model.embed(["Connection test"]), model.query_embed("Connection test")):
@@ -357,13 +537,18 @@ def test_embedding(body: EmbeddingTest | None = None):
             if len(sample) != DIMENSIONS:
                 raise HTTPException(
                     422,
-                    f"{model.model} gives {len(sample)} dimensions; choose a {DIMENSIONS}-dimension model",
+                    f"{model.model} gives {len(sample)} dimensions; "
+                    f"choose a model that gives {DIMENSIONS}",
                 )
     except HTTPException:
         raise
     except Exception as exc:
         raise HTTPException(502, "Embedding test failed") from exc
-    return {"latency_ms": round((time.monotonic() - started) * 1000), "model": model.model}
+    return {
+        "latency_ms": round((time.monotonic() - started) * 1000),
+        "provider": model.provider,
+        "model": model.model,
+    }
 
 
 @app.post("/index", status_code=202)
@@ -372,12 +557,15 @@ async def index(
     file_id: Annotated[UUID, Form()],
     sha256: Annotated[str, Form()],
     file: Annotated[UploadFile, File()],
+    provider: Annotated[str | None, Form()] = None,
     model: Annotated[str | None, Form()] = None,
 ):
-    model = model or embedding_config()["model"]
-    if not MODEL_ID.match(model):
+    if provider is None or model is None:
+        config = embedding_config()
+        provider, model = provider or config["provider"], model or config["model"]
+    if not valid_model(provider, model):
         raise HTTPException(422, "Unsupported embedding model")
-    pipeline = pipeline_for(model)
+    pipeline = pipeline_for(provider, model)
     suffix = Path(file.filename or "").suffix.lower()
     if suffix not in DOCUMENT_SUFFIXES | TABLE_SUFFIXES:
         raise HTTPException(415, "Unsupported file extension")

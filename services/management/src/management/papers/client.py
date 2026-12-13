@@ -1,5 +1,6 @@
 """Internal paper service client; project authorization stays in management."""
 
+from dataclasses import dataclass
 from typing import Any
 from uuid import UUID
 
@@ -29,36 +30,112 @@ def client_for(state: Any) -> httpx.AsyncClient:
 
 
 EMBEDDING_SCOPE = ("platform", "document_embedding")
-#: Documents are embedded on the Hugging Face Inference API with the platform's Hugging Face key
-#: (the "huggingface" integration secret) and the model the admin chose here.
-HF_SECRET = "huggingface"
 DIMENSIONS = 384
+DEFAULT_PROVIDER = "huggingface"
 DEFAULT_MODEL = "BAAI/bge-small-en-v1.5"
-#: Models known to give 384 dimensions, offered as suggestions; any other 384-dimension
-#: feature-extraction model on Hugging Face works too.
-SUGGESTED_MODELS = (
-    "BAAI/bge-small-en-v1.5",
-    "sentence-transformers/all-MiniLM-L6-v2",
-    "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2",
-    "intfloat/multilingual-e5-small",
-)
 
 
-async def embedding_preference(db):
-    """The chosen model and the setting's version; (None, 0) before an admin chose one. An
-    earlier "local"/"gemini" choice is no model."""
+@dataclass(frozen=True)
+class EmbeddingProvider:
+    id: str
+    label: str
+    #: Its tag in a Papers pipeline version.
+    tag: str
+    #: Where its key is kept among the integration secrets.
+    secret: str
+    #: Models known to give 384 dimensions, offered first; others are tested before saving.
+    models: tuple[str, ...]
+    needs_key: bool = True
+    needs_base_url: bool = False
+    #: Shown next to the key: where to get one, and whether others use it.
+    key_link: str | None = None
+    shared_key: bool = False
+
+
+#: The providers documents can be embedded on. Hugging Face's key is the platform's Hugging Face
+#: integration key (research runs use it too); the others are kept for embeddings only.
+PROVIDERS: dict[str, EmbeddingProvider] = {
+    p.id: p
+    for p in (
+        EmbeddingProvider(
+            "huggingface",
+            "Hugging Face",
+            "hf",
+            "huggingface",
+            (
+                "BAAI/bge-small-en-v1.5",
+                "sentence-transformers/all-MiniLM-L6-v2",
+                "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2",
+                "intfloat/multilingual-e5-small",
+            ),
+            key_link="https://huggingface.co/settings/tokens",
+            shared_key=True,
+        ),
+        EmbeddingProvider(
+            "openai",
+            "OpenAI",
+            "openai",
+            "embedding_openai",
+            ("text-embedding-3-small", "text-embedding-3-large"),
+            key_link="https://platform.openai.com/api-keys",
+        ),
+        EmbeddingProvider(
+            "gemini",
+            "Google Gemini",
+            "gemini",
+            "embedding_gemini",
+            ("gemini-embedding-001",),
+            key_link="https://aistudio.google.com/apikey",
+        ),
+        EmbeddingProvider(
+            "jina",
+            "Jina AI",
+            "jina",
+            "embedding_jina",
+            ("jina-embeddings-v3",),
+            key_link="https://jina.ai/api-dashboard/key-manager",
+        ),
+        EmbeddingProvider(
+            "openai_compatible",
+            "OpenAI-compatible endpoint",
+            "custom",
+            "embedding_openai_compatible",
+            (),
+            needs_key=False,
+            needs_base_url=True,
+        ),
+    )
+}
+#: Integration secrets that only the Papers service reads, never research runs.
+EMBEDDING_ONLY_SECRETS = frozenset(p.secret for p in PROVIDERS.values() if not p.shared_key)
+
+
+async def embedding_preference(db) -> tuple[dict, int]:
+    """The saved {"provider", "model", "base_url"} and the setting's version; the default
+    provider and model before an admin chose one (or after an earlier "local"/"gemini" choice
+    that named no model)."""
     current = await store.head(db, *EMBEDDING_SCOPE)
-    return (current.values.get("model"), current.version) if current else (None, 0)
+    values = dict(current.values) if current else {}
+    provider = values.get("provider")
+    if provider not in PROVIDERS or not values.get("model"):
+        return {"provider": DEFAULT_PROVIDER, "model": None, "base_url": None}, (
+            current.version if current else 0
+        )
+    return (
+        {"provider": provider, "model": values["model"], "base_url": values.get("base_url")},
+        current.version,
+    )
 
 
-def pipeline_matches(pipeline: str | None, model: str) -> bool:
-    """Whether a document's pipeline version (from the Papers service) used ``model``."""
-    return bool(pipeline) and f"-hf:{model}-{DIMENSIONS}-" in pipeline
+def pipeline_matches(pipeline: str | None, provider: str, model: str) -> bool:
+    """Whether a document's pipeline version (from the Papers service) used this embedding."""
+    tag = PROVIDERS[provider].tag
+    return bool(pipeline) and f"-{tag}:{model}-{DIMENSIONS}-" in pipeline
 
 
-async def hf_token(db, box) -> str | None:
-    """The platform's Hugging Face key, or None when none is saved or it cannot be opened."""
-    row = await db.get(IntegrationSecret, HF_SECRET, populate_existing=True)
+async def provider_key(db, box, provider: str) -> str | None:
+    """A provider's saved key, or None when none is saved or it cannot be opened."""
+    row = await db.get(IntegrationSecret, PROVIDERS[provider].secret, populate_existing=True)
     if row is None or box is None:
         return None
     try:
@@ -72,7 +149,10 @@ def papers_token_matches(settings: Any, candidate: str | None) -> bool:
     return service_key_matches(token.get_secret_value() if token else None, candidate)
 
 
-async def submit(state: Any, project_id: UUID, file_row: Any, content: bytes, model=None) -> dict:
+async def submit(
+    state: Any, project_id: UUID, file_row: Any, content: bytes, embedding=None
+) -> dict:
+    embedding = embedding or {}
     async with client_for(state) as client:
         response = await client.post(
             "/index",
@@ -80,7 +160,8 @@ async def submit(state: Any, project_id: UUID, file_row: Any, content: bytes, mo
                 "project_id": str(project_id),
                 "file_id": str(file_row.id),
                 "sha256": file_row.sha256,
-                **({"model": model} if model else {}),
+                **({"provider": embedding["provider"]} if embedding.get("model") else {}),
+                **({"model": embedding["model"]} if embedding.get("model") else {}),
             },
             files={"file": (file_row.original_filename, content, file_row.content_type)},
         )
@@ -109,18 +190,17 @@ def retrieval_error(exc: Exception, message: str) -> APIError:
             detail = str(exc.response.json().get("detail") or "")
         except ValueError:
             detail = ""
-        if "token" in detail.lower():
+        if detail.lower().startswith("save a"):
             return APIError(
                 409,
                 "EMBEDDING_NOT_CONFIGURED",
-                "Document search needs a Hugging Face key with access to Inference Providers; "
-                "an admin sets it in Models & Providers → Embedding model.",
+                "Document search needs a key for the embedding provider; an admin sets it in "
+                "Models & Providers → Embedding model.",
             )
         return APIError(
             409,
             "PAPERS_REINDEX_REQUIRED",
             "These documents were indexed with an embedding model that is no longer used. "
-            "An admin saves the Hugging Face embedding model in Models & Providers "
-            "to reindex them.",
+            "An admin saves the embedding model in Models & Providers to reindex them.",
         )
     return APIError(502, "PAPERS_UNAVAILABLE", message)

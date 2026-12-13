@@ -27,29 +27,48 @@ Role = Literal["stage", "review", "explore"]
 router = APIRouter(prefix="/admin", tags=["model configuration"])
 
 
-#: A Hugging Face model id, "organisation/name".
-HF_MODEL_ID = r"^[A-Za-z0-9][\w.-]{0,95}/[\w.-]{1,96}$"
+Provider = Literal["huggingface", "openai", "gemini", "jina", "openai_compatible"]
+#: A model id: Hugging Face's "organisation/name", or a provider's own name.
+MODEL_ID = r"^[A-Za-z0-9][\w.:/-]{0,127}$"
 
 
 class EmbeddingProbe(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    model: str | None = Field(default=None, pattern=HF_MODEL_ID)
-    #: A Hugging Face key to use instead of the saved one; saved with the model on PUT.
+    provider: Provider | None = None
+    model: str | None = Field(default=None, pattern=MODEL_ID)
+    #: The endpoint of an OpenAI-compatible provider.
+    base_url: str | None = Field(default=None, max_length=500)
+    #: A key to use instead of the provider's saved one; saved with the model on PUT.
     api_key: SecretStr | None = None
 
 
 class EmbeddingUpdate(EmbeddingProbe):
-    model: str = Field(pattern=HF_MODEL_ID)
+    provider: Provider
+    model: str = Field(pattern=MODEL_ID)
     version: int = Field(ge=0)
 
 
-async def _embedding_test(request: Request, model: str | None, api_key: str | None) -> dict:
-    """Embed a sample on the Papers service with this model and key; it refuses a model that
-    does not give 384 dimensions. 503 EMBEDDING_UNAVAILABLE with the reason otherwise."""
-    body = {"model": model, "api_key": api_key}
+def _base_url(body: EmbeddingProbe) -> str | None:
+    url = (body.base_url or "").strip().rstrip("/") or None
+    if url and urlparse(url).scheme not in ("http", "https"):
+        raise APIError(422, "VALIDATION_ERROR", "The base URL must start with http:// or https://")
+    if body.provider == "openai_compatible" and not url:
+        raise APIError(422, "VALIDATION_ERROR", "Enter the endpoint's base URL")
+    return url if body.provider == "openai_compatible" else None
+
+
+async def _embedding_test(request: Request, body: EmbeddingProbe) -> dict:
+    """Embed a sample on the Papers service with this provider, model and key; it refuses a
+    model that does not give 384 dimensions. 503 EMBEDDING_UNAVAILABLE with the reason."""
+    payload = {
+        "provider": body.provider,
+        "model": body.model,
+        "base_url": _base_url(body),
+        "api_key": _key(body),
+    }
     try:
         async with papers.client_for(request.app.state) as client:
-            response = await client.post("/embedding/test", json=body, timeout=60)
+            response = await client.post("/embedding/test", json=payload, timeout=60)
     except httpx.HTTPError as exc:
         raise APIError(
             503, "EMBEDDING_UNAVAILABLE", "The document service did not answer; check Papers."
@@ -72,18 +91,36 @@ async def get_embedding(
     principal: Principal = Depends(require_platform_admin),
     db=Depends(get_db, scope="function"),
 ):
-    model, version = await papers.embedding_preference(db)
-    token = await db.get(IntegrationSecret, papers.HF_SECRET)
+    chosen, version = await papers.embedding_preference(db)
+    saved = {
+        row.name: row
+        for row in await db.scalars(
+            select(IntegrationSecret).where(
+                IntegrationSecret.name.in_([p.secret for p in papers.PROVIDERS.values()])
+            )
+        )
+    }
     return ok(
         {
-            "provider": "huggingface",
-            "model": model,
+            **chosen,
+            "default_provider": papers.DEFAULT_PROVIDER,
             "default_model": papers.DEFAULT_MODEL,
-            "suggested_models": list(papers.SUGGESTED_MODELS),
             "version": version,
             "dimensions": papers.DIMENSIONS,
-            "token_configured": token is not None,
-            "token_updated_at": token.updated_at if token else None,
+            "providers": [
+                {
+                    "id": p.id,
+                    "label": p.label,
+                    "models": list(p.models),
+                    "needs_key": p.needs_key,
+                    "needs_base_url": p.needs_base_url,
+                    "key_link": p.key_link,
+                    "shared_key": p.shared_key,
+                    "key_configured": p.secret in saved,
+                    "key_updated_at": saved[p.secret].updated_at if p.secret in saved else None,
+                }
+                for p in papers.PROVIDERS.values()
+            ],
         }
     )
 
@@ -94,7 +131,7 @@ async def probe_embedding(
     body: EmbeddingProbe,
     principal: Principal = Depends(require_platform_admin),
 ):
-    return ok(await _embedding_test(request, body.model, _key(body)))
+    return ok(await _embedding_test(request, body))
 
 
 @router.put("/embedding", dependencies=[Depends(require_active_csrf)])
@@ -104,16 +141,17 @@ async def save_embedding(
     principal: Principal = Depends(require_platform_admin),
     db=Depends(get_db, scope="function"),
 ):
-    """Test the model (with the new key, if one is sent), keep the key as the platform's Hugging
-    Face key, publish the model and queue every document indexed with another model."""
+    """Test the provider and model (with the new key, if one is sent), keep the key as that
+    provider's, publish the choice and queue every document indexed with another embedding."""
     ensure_recent_auth(request, principal)
     key = _key(body)
     box = require_secret_box(request.app.state.secret_box) if key else None
-    result = await _embedding_test(request, body.model, key)
+    result = await _embedding_test(request, body)
+    provider = papers.PROVIDERS[body.provider]
     if key:
-        row = await db.get(IntegrationSecret, papers.HF_SECRET)
+        row = await db.get(IntegrationSecret, provider.secret)
         if row is None:
-            row = IntegrationSecret(name=papers.HF_SECRET)
+            row = IntegrationSecret(name=provider.secret)
             db.add(row)
         row.value_encrypted = box.seal({"value": key})
         row.updated_by_user_id = principal.user.id
@@ -122,17 +160,17 @@ async def save_embedding(
             actor_user_id=principal.user.id,
             action="integration.updated",
             resource_type="integration",
-            resource_id=papers.HF_SECRET,
+            resource_id=provider.secret,
             request_id=getattr(request.state, "request_id", None),
         )
     saved = await store.publish(
         db,
         *papers.EMBEDDING_SCOPE,
-        {"provider": "huggingface", "model": body.model},
+        {"provider": body.provider, "model": body.model, "base_url": _base_url(body)},
         parent_version=body.version,
         user_id=principal.user.id,
     )
-    reindexing = await reindex_for_model(db, body.model)
+    reindexing = await reindex_for_model(db, body.provider, body.model)
     record_audit(
         db,
         actor_user_id=principal.user.id,
@@ -142,7 +180,7 @@ async def save_embedding(
         request_id=getattr(request.state, "request_id", None),
         details={
             "role": "embedding",
-            "provider": "huggingface",
+            "provider": body.provider,
             "model": body.model,
             "version": saved.version,
             "reindexing": reindexing,
@@ -150,6 +188,7 @@ async def save_embedding(
     )
     return ok(
         {
+            "provider": body.provider,
             "model": body.model,
             "version": saved.version,
             "latency_ms": result["latency_ms"],
@@ -461,7 +500,11 @@ async def test_model(
 async def get_integrations(
     principal: Principal = Depends(require_platform_admin), db=Depends(get_db, scope="function")
 ):
-    rows = await db.scalars(select(IntegrationSecret).order_by(IntegrationSecret.name))
+    rows = await db.scalars(
+        select(IntegrationSecret)
+        .where(~IntegrationSecret.name.in_(papers.EMBEDDING_ONLY_SECRETS))
+        .order_by(IntegrationSecret.name)
+    )
     return ok(
         [{"name": row.name, "configured": True, "updated_at": row.updated_at} for row in rows]
     )
@@ -475,6 +518,8 @@ async def put_integration(
     principal: Principal = Depends(require_platform_admin),
     db=Depends(get_db, scope="function"),
 ):
+    if name in papers.EMBEDDING_ONLY_SECRETS:
+        raise APIError(404, "NOT_FOUND", "Set this key in the embedding settings")
     box = require_secret_box(request.app.state.secret_box)
     row = await db.get(IntegrationSecret, name)
     if row is None:
@@ -501,6 +546,8 @@ async def delete_integration(
     principal: Principal = Depends(require_platform_admin),
     db=Depends(get_db, scope="function"),
 ):
+    if name in papers.EMBEDDING_ONLY_SECRETS:
+        raise APIError(404, "NOT_FOUND", "Set this key in the embedding settings")
     require_secret_box(request.app.state.secret_box)
     row = await db.get(IntegrationSecret, name)
     if row is not None:
