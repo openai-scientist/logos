@@ -31,15 +31,29 @@ class EmbeddingChoice(BaseModel):
     provider: Literal["local", "gemini"]
 
 
+class EmbeddingProbe(EmbeddingChoice):
+    #: A Gemini key to test instead of the configured one, before it is saved.
+    api_key: SecretStr | None = None
+
+
 class EmbeddingUpdate(EmbeddingChoice):
     version: int = Field(ge=0)
 
 
-async def _embedding_service(request: Request, provider: str | None = None):
+class GeminiKeyIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    api_key: SecretStr = Field(min_length=1)
+
+
+async def _embedding_service(request: Request, provider: str | None = None, api_key=None):
     try:
         async with papers.client_for(request.app.state) as client:
             response = (
-                await client.post(f"/embedding/{provider}/test", timeout=60)
+                await client.post(
+                    f"/embedding/{provider}/test",
+                    json={"api_key": api_key} if api_key else None,
+                    timeout=60,
+                )
                 if provider
                 else await client.get("/embedding")
             )
@@ -61,6 +75,7 @@ async def get_embedding(
 ):
     provider, version = await papers.embedding_preference(db)
     info = await _embedding_service(request)
+    saved = await db.get(IntegrationSecret, papers.GEMINI_SECRET)
     return ok(
         {
             "provider": provider or info["default"],
@@ -68,6 +83,9 @@ async def get_embedding(
             "models": info["models"],
             "dimensions": info["dimensions"],
             "gemini_configured": info["gemini_configured"],
+            # "admin": the key saved here; "env": PAPERS_GEMINI_API_KEY on the Papers service.
+            "gemini_key_source": info.get("gemini_key_source"),
+            "gemini_key_updated_at": saved.updated_at if saved else None,
         }
     )
 
@@ -75,10 +93,67 @@ async def get_embedding(
 @router.post("/embedding/test", dependencies=[Depends(require_active_csrf)])
 async def probe_embedding(
     request: Request,
-    body: EmbeddingChoice,
+    body: EmbeddingProbe,
     principal: Principal = Depends(require_platform_admin),
 ):
-    return ok(await _embedding_service(request, body.provider))
+    key = body.api_key.get_secret_value().strip() if body.api_key else None
+    return ok(await _embedding_service(request, body.provider, key))
+
+
+@router.put("/embedding/gemini-key", dependencies=[Depends(require_active_csrf)])
+async def save_gemini_key(
+    request: Request,
+    body: GeminiKeyIn,
+    principal: Principal = Depends(require_platform_admin),
+    db=Depends(get_db, scope="function"),
+):
+    """Test the Gemini key on the Papers service, then keep it sealed. 503 EMBEDDING_UNAVAILABLE
+    when the key does not embed."""
+    ensure_recent_auth(request, principal)
+    box = require_secret_box(request.app.state.secret_box)
+    key = body.api_key.get_secret_value().strip()
+    if not key:
+        raise APIError(422, "VALIDATION_ERROR", "Enter the Gemini API key")
+    result = await _embedding_service(request, "gemini", key)
+    row = await db.get(IntegrationSecret, papers.GEMINI_SECRET)
+    if row is None:
+        row = IntegrationSecret(name=papers.GEMINI_SECRET)
+        db.add(row)
+    row.value_encrypted = box.seal({"value": key})
+    row.updated_by_user_id = principal.user.id
+    record_audit(
+        db,
+        actor_user_id=principal.user.id,
+        action="integration.updated",
+        resource_type="integration",
+        resource_id=papers.GEMINI_SECRET,
+        request_id=getattr(request.state, "request_id", None),
+    )
+    await db.flush()
+    return ok(
+        {"configured": True, "updated_at": row.updated_at, "latency_ms": result["latency_ms"]}
+    )
+
+
+@router.delete("/embedding/gemini-key", dependencies=[Depends(require_active_csrf)])
+async def delete_gemini_key(
+    request: Request,
+    principal: Principal = Depends(require_platform_admin),
+    db=Depends(get_db, scope="function"),
+):
+    ensure_recent_auth(request, principal)
+    row = await db.get(IntegrationSecret, papers.GEMINI_SECRET)
+    if row is not None:
+        await db.delete(row)
+    record_audit(
+        db,
+        actor_user_id=principal.user.id,
+        action="integration.deleted",
+        resource_type="integration",
+        resource_id=papers.GEMINI_SECRET,
+        request_id=getattr(request.state, "request_id", None),
+    )
+    return ok({"configured": False})
 
 
 @router.put("/embedding", dependencies=[Depends(require_active_csrf)])
@@ -414,7 +489,11 @@ async def test_model(
 async def get_integrations(
     principal: Principal = Depends(require_platform_admin), db=Depends(get_db, scope="function")
 ):
-    rows = await db.scalars(select(IntegrationSecret).order_by(IntegrationSecret.name))
+    rows = await db.scalars(
+        select(IntegrationSecret)
+        .where(IntegrationSecret.name != papers.GEMINI_SECRET)
+        .order_by(IntegrationSecret.name)
+    )
     return ok(
         [{"name": row.name, "configured": True, "updated_at": row.updated_at} for row in rows]
     )
@@ -428,6 +507,8 @@ async def put_integration(
     principal: Principal = Depends(require_platform_admin),
     db=Depends(get_db, scope="function"),
 ):
+    if name == papers.GEMINI_SECRET:
+        raise APIError(404, "NOT_FOUND", "Use the embedding settings for this key")
     box = require_secret_box(request.app.state.secret_box)
     row = await db.get(IntegrationSecret, name)
     if row is None:
@@ -454,6 +535,8 @@ async def delete_integration(
     principal: Principal = Depends(require_platform_admin),
     db=Depends(get_db, scope="function"),
 ):
+    if name == papers.GEMINI_SECRET:
+        raise APIError(404, "NOT_FOUND", "Use the embedding settings for this key")
     require_secret_box(request.app.state.secret_box)
     row = await db.get(IntegrationSecret, name)
     if row is not None:

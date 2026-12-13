@@ -83,6 +83,7 @@ from management.notifications.preferences_router import router as notification_p
 from management.notifications.router import router as notifications_router
 from management.notifications.search import router as search_router
 from management.papers.client import papers_enabled
+from management.papers.internal import router as internal_papers_router
 from management.papers.jobs import poll_forever as poll_papers_forever
 from management.papers.router import router as papers_router
 from management.papers.service import queue_file as queue_paper_file
@@ -206,6 +207,7 @@ v1_router.include_router(engine_callback_router)
 v1_router.include_router(dataset_import_router)
 v1_router.include_router(runner_jobs_router)
 v1_router.include_router(internal_pi_router)
+v1_router.include_router(internal_papers_router)
 v1_router.include_router(run_pi_router)
 v1_router.include_router(run_case_router)
 v1_router.include_router(run_document_router)
@@ -423,6 +425,7 @@ def create_app(
             (
                 f"{settings.api_prefix}/internal/engines/",
                 f"{settings.api_prefix}/internal/pi/",
+                f"{settings.api_prefix}/internal/papers/",
                 f"{settings.api_prefix}/internal/runner/",
             )
         )

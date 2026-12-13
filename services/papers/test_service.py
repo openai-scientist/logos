@@ -315,9 +315,58 @@ def test_embedding_contract(monkeypatch):
             return iter([[1.0] * size])
 
         model = SimpleNamespace(embed=sample, query_embed=sample)
-        monkeypatch.setattr(app, "embedding_model", lambda provider, model=model: model)
+        monkeypatch.setattr(app, "embedding_model", lambda provider, key=None, model=model: model)
         if size == 384:
             assert app.test_embedding("local")["latency_ms"] >= 0
         else:
             with pytest.raises(app.HTTPException, match="Embedding test failed"):
                 app.test_embedding("local")
+
+
+def test_gemini_key_comes_from_env_before_the_admins(monkeypatch):
+    served = []
+
+    class Answer:
+        def __init__(self, body):
+            self.body = body
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            return False
+
+        def read(self):
+            return self.body
+
+    def urlopen(request, timeout):
+        served.append((request.full_url, request.headers["X-papers-token"]))
+        return Answer(b'{"api_key": "admin-key"}')
+
+    monkeypatch.setattr(app.urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(app, "_gemini_key_cache", None)
+    monkeypatch.setenv("PAPERS_SERVICE_TOKEN", "service-token")
+    monkeypatch.delenv("PAPERS_GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("PAPERS_MANAGEMENT_URL", raising=False)
+    assert app.gemini_key() == (None, None)
+    with pytest.raises(app.HTTPException, match="No Gemini key"):
+        app.embedding_model("gemini")
+
+    monkeypatch.setenv("PAPERS_MANAGEMENT_URL", "http://management:8080/api/v1/")
+    assert app.gemini_key() == ("admin-key", "admin")
+    assert app.gemini_key() == ("admin-key", "admin")  # read once, then reused
+    assert served == [("http://management:8080/api/v1/internal/papers/gemini-key", "service-token")]
+    settings = app.embedding_settings()
+    assert settings["gemini_configured"] and settings["gemini_key_source"] == "admin"
+    assert "admin-key" not in str(settings)
+
+    monkeypatch.setenv("PAPERS_GEMINI_API_KEY", "env-key")
+    assert app.gemini_key() == ("env-key", "env")
+
+    tested = []
+    monkeypatch.setattr(
+        app, "embedding_model", lambda provider, key=None: tested.append(key) or 1 / 0
+    )
+    with pytest.raises(app.HTTPException, match="Embedding test failed"):
+        app.test_embedding("gemini", app.EmbeddingTest(api_key=" candidate "))
+    assert tested == ["candidate"]

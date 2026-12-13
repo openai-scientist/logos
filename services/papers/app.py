@@ -11,6 +11,7 @@ import math
 import os
 import tempfile
 import time
+import urllib.request
 from contextlib import asynccontextmanager
 from functools import lru_cache
 from pathlib import Path
@@ -53,13 +54,64 @@ def vector(values) -> str:
     return "[" + ",".join(str(float(value)) for value in values) + "]"
 
 
-@lru_cache(maxsize=2)
-def embedding_model(provider: Provider):
-    if provider == "gemini":
-        return GeminiEmbedding()
+#: How long a Gemini key read from management is reused before it is read again.
+GEMINI_KEY_TTL_SECONDS = 60
+_gemini_key_cache: tuple[float, str | None] | None = None
+
+
+def _admin_gemini_key() -> str | None:
+    """The key the admin saved in management (PAPERS_MANAGEMENT_URL), read with this service's
+    token. A failed read keeps the last key it had."""
+    global _gemini_key_cache
+    now = time.monotonic()
+    if _gemini_key_cache and now - _gemini_key_cache[0] < GEMINI_KEY_TTL_SECONDS:
+        return _gemini_key_cache[1]
+    base = os.environ.get("PAPERS_MANAGEMENT_URL", "").strip().rstrip("/")
+    if not base:
+        return None
+    request = urllib.request.Request(
+        f"{base}/internal/papers/gemini-key",
+        headers={"X-Papers-Token": os.environ.get("PAPERS_SERVICE_TOKEN", "")},
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=5) as response:
+            key = json.loads(response.read()).get("api_key") or None
+    except (OSError, ValueError):
+        logger.warning("Could not read the Gemini key from management")
+        return _gemini_key_cache[1] if _gemini_key_cache else None
+    _gemini_key_cache = (now, key)
+    return key
+
+
+def gemini_key() -> tuple[str | None, str | None]:
+    """The Gemini key and where it comes from: PAPERS_GEMINI_API_KEY ("env") wins over the key
+    the admin saved ("admin")."""
+    env = os.environ.get("PAPERS_GEMINI_API_KEY", "").strip()
+    if env:
+        return env, "env"
+    admin = _admin_gemini_key()
+    return (admin, "admin") if admin else (None, None)
+
+
+@lru_cache(maxsize=4)
+def _gemini(api_key: str):
+    return GeminiEmbedding(api_key)
+
+
+@lru_cache(maxsize=1)
+def _local():
     from fastembed import TextEmbedding
 
     return TextEmbedding(model_name="BAAI/" + MODELS["local"])
+
+
+def embedding_model(provider: Provider, api_key: str | None = None):
+    if provider == "gemini":
+        key = api_key or gemini_key()[0]
+        if not key:
+            raise HTTPException(409, "No Gemini key is configured")
+        return _gemini(key)
+    return _local()
 
 
 def model_for_pipeline(pipeline: str):
@@ -72,10 +124,10 @@ def model_for_pipeline(pipeline: str):
 class GeminiEmbedding:
     """Gemini uses the same 384 dimensions as the local store."""
 
-    def __init__(self):
+    def __init__(self, api_key: str):
         from google import genai
 
-        self.client = genai.Client(api_key=os.environ["PAPERS_GEMINI_API_KEY"])
+        self.client = genai.Client(api_key=api_key)
 
     def embed(self, texts, batch_size=32):
         from google.genai import types
@@ -255,19 +307,26 @@ app = FastAPI(lifespan=lifespan, dependencies=[Depends(authorize)])
 
 @app.get("/embedding")
 def embedding_settings():
+    _, source = gemini_key()
     return {
         "default": EMBEDDING_PROVIDER,
         "models": MODELS,
         "dimensions": 384,
-        "gemini_configured": bool(os.environ.get("PAPERS_GEMINI_API_KEY", "").strip()),
+        "gemini_configured": source is not None,
+        "gemini_key_source": source,
     }
 
 
+class EmbeddingTest(BaseModel):
+    #: A Gemini key to test before it is saved; the configured one otherwise.
+    api_key: str | None = None
+
+
 @app.post("/embedding/{provider}/test")
-def test_embedding(provider: Provider):
+def test_embedding(provider: Provider, body: EmbeddingTest | None = None):
     started = time.monotonic()
     try:
-        model = embedding_model(provider)
+        model = embedding_model(provider, (body.api_key or "").strip() or None if body else None)
         for values in (model.embed(["Connection test"]), model.query_embed("Connection test")):
             sample = next(iter(values))
             if len(sample) != 384 or not all(map(math.isfinite, sample)) or not any(sample):

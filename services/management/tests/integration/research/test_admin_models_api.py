@@ -3,6 +3,7 @@ import json
 import httpx
 import pytest
 from cryptography.fernet import Fernet
+from pydantic import SecretStr
 from sqlalchemy import select
 
 from management.audit.models import AuditEvent
@@ -43,7 +44,7 @@ async def test_embedding_preference_is_probed_and_versioned(harness, monkeypatch
     from management.papers.client import embedding_preference
     from management.research.router import admin_models
 
-    async def service(request, provider=None):
+    async def service(request, provider=None, api_key=None):
         if provider == "gemini":
             raise APIError(503, "EMBEDDING_UNAVAILABLE", "No provider key")
         if provider == "local":
@@ -200,3 +201,73 @@ async def test_the_explore_role_is_set_tested_and_read_apart_from_the_research_m
         with pytest.raises(APIError) as caught:
             await load_models(db, harness.app.state.secret_box)
     assert caught.value.code == "MODELS_NOT_CONFIGURED"
+
+
+async def test_the_gemini_key_is_tested_sealed_and_given_only_to_the_papers_service(
+    harness, monkeypatch
+):
+    from management.research.model_profiles import load_integrations
+    from management.research.router import admin_models
+
+    tested = []
+
+    async def service(request, provider=None, api_key=None):
+        if provider:
+            tested.append((provider, api_key))
+            if api_key == "bad-key":
+                raise APIError(503, "EMBEDDING_UNAVAILABLE", "Embedding test failed")
+            return {"latency_ms": 7}
+        return {
+            "default": "local",
+            "models": {"local": "bge-small-en-v1.5", "gemini": "gemini-embedding-001"},
+            "dimensions": 384,
+            "gemini_configured": True,
+            "gemini_key_source": "admin",
+        }
+
+    monkeypatch.setattr(admin_models, "_embedding_service", service)
+    harness.settings.papers_service_token = SecretStr("papers-token")
+    url = "/api/v1/admin/embedding"
+    internal = "/api/v1/internal/papers/gemini-key"
+    async with harness.client() as client:
+        auth = await admin_session(harness, client)
+        headers = mutation_headers(auth["csrf_token"])
+        key_url = url + "/gemini-key"
+        refused = await client.put(key_url, json={"api_key": "bad-key"}, headers=headers)
+        assert refused.status_code == 503
+        assert (await client.get(internal, headers={"X-Papers-Token": "papers-token"})).json() == {
+            "api_key": None
+        }
+        saved = await client.put(key_url, json={"api_key": " gemini-key "}, headers=headers)
+        assert saved.status_code == 200, saved.text
+        assert "gemini-key" not in saved.text
+        assert tested == [("gemini", "bad-key"), ("gemini", "gemini-key")]
+        probe = await client.post(
+            url + "/test", json={"provider": "gemini", "api_key": "other"}, headers=headers
+        )
+        assert probe.status_code == 200 and tested[-1] == ("gemini", "other")
+        info = (await client.get(url)).json()["data"]
+        assert info["gemini_key_source"] == "admin" and info["gemini_key_updated_at"]
+        assert "gemini-key" not in json.dumps(info)
+        listed = (await client.get("/api/v1/admin/integrations")).json()["data"]
+        assert listed == []
+        generic = await client.put(
+            "/api/v1/admin/integrations/papers_gemini_api_key",
+            json={"value": "x"},
+            headers=headers,
+        )
+        assert generic.status_code == 404
+
+        for token in ({}, {"X-Papers-Token": "wrong"}):
+            assert (await client.get(internal, headers=token)).status_code == 401
+        served = await client.get(internal, headers={"X-Papers-Token": "papers-token"})
+        assert served.json() == {"api_key": "gemini-key"}
+        async with harness.factory() as db:
+            assert "papers_gemini_api_key" not in await load_integrations(
+                db, harness.app.state.secret_box
+            )
+
+        removed = await client.delete(key_url, headers=headers)
+        assert removed.json()["data"] == {"configured": False}
+        served = await client.get(internal, headers={"X-Papers-Token": "papers-token"})
+        assert served.json() == {"api_key": None}
