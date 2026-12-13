@@ -176,11 +176,14 @@ def adjudicate(
     for finding in findings:
         why = ""
         unknown = [e for e in finding.evidence if e not in known]
+        # a reference code cannot find (an absence named "gap:none", a column of data the study
+        # does not hold) is set aside, not the finding: what it cites on the record still stands
+        evidence = [e for e in finding.evidence if e in known]
         if not finding.evidence:
             why = "it cites no evidence on the record"
-        elif unknown:
+        elif not evidence:
             why = f"it cites what is neither on the record nor in the blind analysis: {unknown}"
-        elif finding.check == "support" and not set(finding.evidence) & cards:
+        elif finding.check == "support" and not set(evidence) & cards:
             why = "a support finding cites the card whose passage does not hold the claim"
         code = finding.code
         if finding.check == "claim" and finding.subject in questions:
@@ -190,9 +193,11 @@ def adjudicate(
                 if problems
                 else "the ceiling rules find no claim above what the design allows"
             )
+        if unknown and evidence:
+            code = "; ".join(filter(None, [code, f"set aside as not on the record: {unknown}"]))
         blocking = finding.blocking and bool(finding.clear_when.strip()) and not why
         out.append(finding.model_copy(update={
             "status": "rejected" if why else "open", "rejected_why": why, "code": code,
-            "blocking": blocking,
+            "blocking": blocking, "evidence": evidence or list(finding.evidence),
         }))  # fmt: skip
     return out

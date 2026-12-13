@@ -1579,6 +1579,14 @@ def _hypothesis_row(
     if threatened and not reviewed:
         work.append(_work("ask the researcher to review the rivals and the graph",
                           "ask_researcher (stop rivals)"))  # fmt: skip
+    # a question that may hold hypotheses but holds none yet: its strongest exploratory candidate
+    # is grown into one, labelled for what it lacks, rather than the phase passing empty-handed
+    ungrown = [q.id for q in questions if HYPOTHESES[q.family][1] > 0
+               and not any(h.question == q.id for h in hypotheses)
+               and hypothesis_candidates.view(record, q.id)]  # fmt: skip
+    if ungrown and not unsettled:
+        work.append(_work("grow the strongest exploratory candidate into a hypothesis",
+                          "question_propose_hypothesis (candidate_id)", ungrown))  # fmt: skip
     weak = sorted({i for k in ("grounded", "mechanism", "prediction", "falsifiable", "measured")
                    for i in _scope_of(found[k])})  # fmt: skip
     if weak:

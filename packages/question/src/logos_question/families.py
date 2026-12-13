@@ -50,7 +50,7 @@ HYPOTHESES: dict[str, tuple[int, int]] = {
     "describe": (0, 0),
     "monitor": (0, 0),
     "measure": (0, 0),
-    "explore": (0, 0),
+    "explore": (0, 3),
     "structure": (0, 0),
     "compare": (1, 3),
     "associate": (0, 3),

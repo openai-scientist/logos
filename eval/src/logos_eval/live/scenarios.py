@@ -1645,12 +1645,10 @@ async def _question_stage(
     full = stages.get("full_text") or {}
     read = full.get("pass", 0) + full.get("exclude", 0)
     unavailable = full.get("unavailable", 0)
-    # the phase's responsibility, not its trace: the reports owed a full text are read, a copy
-    # that cannot be had is the exception, not the rule
-    check(
-        "literature: đọc được toàn văn nhiều hơn số không lấy được",
-        read > 0 and read >= unavailable,
-        f"{read} đọc, {unavailable} không lấy được, {full.get('not_started', 0)} chưa làm",
+    # measured for the blind evaluator, not judged here
+    live.monitor.line(
+        f"literature: toàn văn {read} đọc, {unavailable} không lấy được, "
+        f"{full.get('not_started', 0)} chưa làm"
     )
     check(
         "literature: có truy vấn tìm bằng chứng trái chiều",
@@ -1680,9 +1678,7 @@ async def _question_stage(
     handed = (document.get("document") or {}).get("hypotheses") or []
     evidenced = [h for h in handed
                  if h.get("grounds") or ((h.get("chain") or {}).get("theory_grounds"))]  # fmt: skip
-    check("hypothesis: có giả thuyết, mỗi giả thuyết có bằng chứng truy được",
-          bool(handed) and len(evidenced) == len(handed),
-          f"{len(handed)} giả thuyết, {len(evidenced)} có bằng chứng")  # fmt: skip
+    live.monitor.line(f"hypothesis: {len(handed)} giả thuyết, {len(evidenced)} có bằng chứng")
     leaked = synth.POST_EVENT in json.dumps(
         [(document.get("document") or {}).get("question"),
          (document.get("document") or {}).get("hypotheses")], ensure_ascii=False)  # fmt: skip

@@ -136,3 +136,15 @@ def test_only_open_findings_block_the_handoff():
         ],
     ))  # fmt: skip
     assert [b["text"] for b in phases.open_blockers(record)] == ["open"]
+
+
+def test_a_reference_code_cannot_find_is_set_aside_not_the_finding():
+    record, _, question = _review()
+    blind = _blind(record, expected=[])
+    (judged,) = independent.adjudicate(record, [
+        Objection(subject=question.id, check="claim", text="one study and no gap",
+                  evidence=[question.id, "gap:none"]),
+    ], blind=blind, data=None)  # fmt: skip
+    assert judged.status == "open"
+    assert judged.evidence == [question.id]
+    assert "gap:none" in judged.code

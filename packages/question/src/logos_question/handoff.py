@@ -351,10 +351,23 @@ def _unsound(
 def _left_open(record: StudyRecord) -> list[str]:
     """The blocking objections of the review still open at the handoff, each a limitation in the
     reviewer's words: the review finds limits, the researcher decides to hand on with them."""
-    return [
-        f"Open after the independent review (#{item['index']}): {item['text']}"
-        for item in open_blockers(record, include_stale=True)
+    blockers = open_blockers(record, include_stale=True)
+    out = [
+        f"Open after the independent review (#{item['index']}): {item['text']}" for item in blockers
     ]
+    # a finding that does not block still counts: one confirmed, or never answered, is a limit
+    # the study hands on with (a missed study, a screening the reviewer reads otherwise)
+    review_ = critique_of(record)
+    if review_ is not None and review_.state == "done":
+        answered = resolutions(record, review_)
+        held = {item["index"] for item in blockers}
+        out += [
+            f"Noted by the independent review (#{index}): {objection.text}"
+            for index, objection in enumerate(review_.objections)
+            if index not in held and objection.status == "open"
+            and (index not in answered or answered[index].outcome == "confirmed")
+        ]  # fmt: skip
+    return out
 
 
 def _condition(name: str, holds: bool, yes: str, no: str) -> dict[str, Any]:
