@@ -15,6 +15,7 @@ import io
 import json
 import os
 import zipfile
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from uuid import UUID
@@ -218,18 +219,27 @@ async def test_a_family_runs_confirms_once_is_read_together_and_packed(
         too_early = await client.post(f"{base}/read", headers=s.headers)
         assert too_early.status_code == 409 and too_early.json()["error"]["code"] == "RUNS_OPEN"
 
-        # a run the platform started before a restart: no task holds it, it can run again
+        # a run another worker holds is running until its deadline; past it, it is interrupted
+        # and can run again (a restart, a worker that stopped)
         first = views[0]["id"]
-        async with study_writes(harness.app.state, UUID(exec_ws["id"])) as db:
-            await append_record(
-                db, UUID(exec_ws["id"]), kind=execution.STARTED, actor_kind="system",
-                actor_user_id=None,
-                payload={"family": {k: state["family"][k] for k in ("object_id", "version")},
-                         "design": first,
-                         "part": "development", "job_id": "before-the-restart"},
-            )  # fmt: skip
-        state = (await client.get(base)).json()["data"]
-        assert [r["status"] for r in state["runs"]] == ["interrupted"]
+        family_ref = {k: state["family"][k] for k in ("object_id", "version")}
+
+        async def other_worker(job_id: str, deadline: datetime) -> list[str]:
+            async with study_writes(harness.app.state, UUID(exec_ws["id"])) as db:
+                await append_record(
+                    db, UUID(exec_ws["id"]), kind=execution.STARTED, actor_kind="system",
+                    actor_user_id=None,
+                    payload={"family": family_ref, "design": first, "part": "development",
+                             "job_id": job_id, "worker": "another-worker",
+                             "deadline": deadline.isoformat()},
+                )  # fmt: skip
+            return [r["status"] for r in (await client.get(base)).json()["data"]["runs"]]
+
+        now = datetime.now(UTC)
+        assert await other_worker("elsewhere", now + timedelta(hours=1)) == ["running"]
+        assert await other_worker("before-the-restart", now - timedelta(seconds=1)) == [
+            "interrupted"
+        ]
         started = await client.post(f"{base}/runs", json={"part": "development"},
                                     headers=s.headers)  # fmt: skip
         assert started.status_code == 202, started.text

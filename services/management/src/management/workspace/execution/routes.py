@@ -85,6 +85,8 @@ def _view(state: service.State, readable: bool | None) -> dict[str, Any]:
                 "seconds": body.get("seconds"),
                 "at": body.get("at"),
             }
+        elif status == "running":  # past it, a run no process finished shows as interrupted
+            out["deadline"] = body.get("deadline")
         return out
 
     runs = [run(k, v, "done") for k, v in state.done.items()]

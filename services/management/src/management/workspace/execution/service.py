@@ -5,8 +5,9 @@ Its state is the Study Record, folded (nothing else holds it):
 - the family is the ``design.handed`` object an accepted link pinned (``family_of``);
 - ``execution.run_started`` / ``execution.run_done``: each run of one design on one part of the
   rows, the second holding the frozen result with its hash, the code check, the environment and
-  the hashes of every file the sandbox ran. A run started with no end and no task alive in this
-  process was interrupted (a restart): it may be started again, and nothing it began is kept;
+  the hashes of every file the sandbox ran. A run started with no end is interrupted once its
+  task is gone from the process that started it, or, seen from another process, once its
+  deadline passed (``_lost``): it may be started again, and nothing it began is kept;
 - ``execution.seal_opened``: the sealed rows opened once for the family, with the reason, also
   read by every other Workspace of the project (a seal opened here is spent for a later design);
 - ``execution.deviation``: a change from a locked Protocol, with what, why and when;
@@ -26,7 +27,7 @@ import io
 import json
 import logging
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -61,6 +62,10 @@ CONCLUSION = "execution.conclusion"
 PACKAGE = "execution.package"
 #: the sandbox slots the runs of every Workspace share in one process
 SLOTS = 4
+#: past a run's time budget, what a run may still take to write its end (reading, scoring, writing)
+GRACE_SECONDS = 300
+#: this process: a run it started and no longer runs was cut short by a crash
+WORKER = uuid4().hex
 _tasks: dict[str, asyncio.Task] = {}
 
 
@@ -209,11 +214,23 @@ async def state_of(db: AsyncSession, workspace: Workspace) -> State:
             state.reading = {**body, "seq": row.seq}
         elif row.kind == CONCLUSION:
             state.conclusions[body["member"]] = {**body, "seq": row.seq}
+    now = datetime.now(UTC)
     for key, started in list(state.running.items()):
-        task = _tasks.get(started["job_id"])
-        if task is None or task.done():
+        if _lost(started, now):
             state.interrupted[key] = state.running.pop(key)
     return state
+
+
+def _lost(started: dict[str, Any], now: datetime) -> bool:
+    """Whether a run with no end in the record will never write one. A run of this process is
+    lost once its task is gone; a run of another process (another worker, or this server before
+    a restart) once its deadline passed: its time budget for each wave of runs ahead of it in its
+    process's slots, and the grace to write its end."""
+    if started.get("worker") == WORKER:
+        task = _tasks.get(started["job_id"])
+        return task is None or task.done()
+    deadline = started.get("deadline")
+    return deadline is None or now > datetime.fromisoformat(deadline)
 
 
 def progress(state: State, *, data_readable: bool | None = None) -> Progress:
@@ -447,6 +464,7 @@ async def start_runs(
                 )
         await runs.ensure_open(db, app_state, held, actor_user_id=user_id, title="Execution")
         started = []
+        now = datetime.now(UTC)
         for design in wanted:
             family.member(design)
             key = (design, part)
@@ -454,6 +472,9 @@ async def start_runs(
             if key in state.running or (done is not None and "failure" not in done):
                 continue
             job_id = str(uuid4())
+            budget = float(load(family.protocols[design].standard).execution["budget_minutes"]) * 60
+            waves = (len(_tasks) + len(started)) // SLOTS + 1
+            deadline = now + timedelta(seconds=waves * budget + GRACE_SECONDS)
             await append_record(
                 db,
                 workspace.id,
@@ -465,6 +486,8 @@ async def start_runs(
                     "design": design,
                     "part": part,
                     "job_id": job_id,
+                    "worker": WORKER,
+                    "deadline": deadline.isoformat(),
                     "summary": f"Started {design} on the {part} rows.",
                 },
             )
