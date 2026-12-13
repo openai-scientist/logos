@@ -247,7 +247,8 @@ PLAN = PhasePlan(
                 Exit(
                     "early_hypotheses",
                     "early_hypotheses",
-                    "the working question has at least four distinct exploratory hypotheses",
+                    "the working question holds its leading answer and at least one rival, each "
+                    "saying what observation would tell them apart",
                     "Give each candidate a mechanism, expected observation and distinguishing "
                     "check. State which evidence is available and which remains to be gathered.",
                 ),
@@ -1287,8 +1288,10 @@ def _question_row(record: StudyRecord, data: DataView | None, questions: list[Qu
     )  # fmt: skip
     exploratory = hypothesis_candidates.view(record, working.id) if working else []
     early = (
-        check(len(exploratory) >= 4, f"{len(exploratory)} exploratory hypotheses",
-              "the working question still needs distinct hypotheses", current=len(exploratory))
+        # a rival is what makes an answer testable against something: one answer alone is not
+        check(len(exploratory) >= 2, f"{len(exploratory)} exploratory answers, each saying what "
+              "tells it apart", "the working question holds no rival to its leading answer",
+              current=len(exploratory))
         if working and getattr(record, "question_intake", None)
         else na("exploratory hypotheses follow a working question")
     )  # fmt: skip
@@ -1316,7 +1319,8 @@ def _question_row(record: StudyRecord, data: DataView | None, questions: list[Qu
         work.append(_work("offer a working question with its scope and alternatives",
                           "question_request_choose", [q.id for q in questions]))  # fmt: skip
     if early.state == "fail" and working:
-        work.append(_work("draft at least four plausible answers and distinguish their predictions",
+        work.append(_work("draft the leading answer and its rivals, each with the observation "
+                          "that tells them apart",
                           "question_propose_hypothesis_candidates", [working.id]))  # fmt: skip
     if aimless:
         work.append(_work("say why each question matters (why_it_matters), or write the purpose",

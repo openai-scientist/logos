@@ -33,6 +33,7 @@ from logos_data.record import StudyRecord
 from logos_question import ethics, framing, hypothesis_candidates, review, synthesis
 from logos_question.cards import current as current_cards
 from logos_question.data_view import DataView, evidence_ids, evidence_of, leads
+from logos_question.falsification import PAIRS
 from logos_question.feasibility import (
     TIME_ORDERED,
     confirm_on,
@@ -253,6 +254,17 @@ def _fields(model: type[BaseModel], item: Any, **given: Any) -> dict[str, Any]:
 _SHOWN = ("kind", "description", "columns", "counts", "statistics", "size", "part", "command")
 
 
+def testable(h: Any, question: Question) -> bool:
+    """A hypothesis design can test as handed: code wrote its refutation from a prediction on its
+    question's pair, or it is a rival that says how its prediction differs, or its question's
+    family has no pair a prediction reads (its refutation is then stated in words)."""
+    return (
+        h.prediction is not None
+        or (h.rival and bool(h.rival_prediction.strip()))
+        or question.family not in PAIRS
+    )
+
+
 def _standing(
     record: StudyRecord, h: Any, where: str, data: DataView | None = None
 ) -> dict[str, Any]:
@@ -269,11 +281,17 @@ def _standing(
         if ref in found:
             item = found[ref]
             if isinstance(item, str):
-                support.append({"id": ref, "from": "data", "what": item})
+                support.append({"id": ref, "from": "data", "role": "suggested_it", "what": item})
                 unknown.append(f"{ref}: {item}")
                 continue
             shown = {k: item[k] for k in _SHOWN if k in item}
-            support.append({"id": ref, "from": "data", **shown})
+            # a result on the part the hypothesis was stated after is what it grew from, not a test
+            role = (
+                "suggested_it"
+                if h.look == "after" or item.get("part") != "confirmation"
+                else "tested_it"
+            )
+            support.append({"id": ref, "from": "data", "role": role, **shown})
             stats = item.get("statistics") or {}
             if (p := stats.get("p_value")) is not None:
                 rows = (item.get("counts") or {}).get("n_rows")
@@ -281,7 +299,9 @@ def _standing(
                 unknown.append(f"{ref}: p {p} on {rows} rows of the {item.get('part')} part{label}")
         elif ref in cards:
             card = cards[ref]
-            support.append({"id": ref, "from": "literature", "title": card.title,
+            # a study cited for the mechanism says why, not whether, this table shows it
+            role = "mechanism" if ref in theory else "related_study"
+            support.append({"id": ref, "from": "literature", "role": role, "title": card.title,
                             "quote": card.quote})  # fmt: skip
     if not support:
         unknown.append("it rests on no data item and no kept study yet")
@@ -472,6 +492,11 @@ def readiness(
     gaps = synthesis.gaps(record)
     found = critique_of(record)
     state = critique_state(record)
+    untestable = [
+        f"{h.id} has no prediction on its question's pair, so its refutation is only words"
+        for h in mine
+        if not testable(h, main[0])
+    ]
     repaired = bool(repair_note and found and found.state == "done" and found.basis_sha256)
     sensitive = sensitive_of(record)
     levels = [
@@ -501,8 +526,10 @@ def readiness(
                        "the main question's hypotheses are missing or lack their chain"),
         ]},
         {"level": "handoff", "conditions": [
-            _condition("testable_hypothesis", stop is not None or bool(mine),
-                       "the result names a hypothesis or stops", "no hypothesis ready for design"),
+            _condition("testable_hypothesis", stop is not None or (bool(mine) and not untestable),
+                       "the result names a hypothesis whose refutation code can apply, or stops",
+                       "no hypothesis ready for design: "
+                       + (", ".join(untestable) or "none is stated")),
             _condition("critique", state == "done" or repaired,
                         "review and repairs recorded" if repaired else "this version was reviewed",
                        "no independent critique of the current version"),

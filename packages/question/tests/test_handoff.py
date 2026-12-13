@@ -93,7 +93,7 @@ def test_the_main_question_its_hypotheses_and_the_whole_denominator_are_handed()
     # a hypothesis is handed as a proposal, with what it rests on and what is not known
     first = document["hypotheses"][0]
     assert first["status"] == "proposed, not tested"
-    assert first["support"] == [{"id": "sourcecard-1", "from": "literature",
+    assert first["support"] == [{"id": "sourcecard-1", "from": "literature", "role": "mechanism",
                                  "title": "Work and grades", "quote": "Work hours"}]  # fmt: skip
     assert first["uncertainty"] == []  # stated before looking, no direction claimed
 
@@ -126,6 +126,8 @@ def test_a_hypothesis_grown_after_a_look_is_handed_with_its_numbers_and_what_is_
     assert any(u.startswith("finding-s: the data handoff also relates spend, y") for u in
                standing["uncertainty"])  # fmt: skip
     assert standing["support"][0]["statistics"]["p_value"] == 2e-16
+    # a result it was stated after is what it grew from, never handed as a test of it
+    assert standing["support"][0]["role"] == "suggested_it"
     unknown = " | ".join(standing["uncertainty"])
     assert "p 2e-16 on 490 rows of the exploration part" in unknown
     assert "confirmed only on unseen rows" in unknown and "only its sign" in unknown
@@ -219,7 +221,9 @@ def test_reopening_a_hypothesis_restores_handoff_requirements_and_keeps_decision
         for condition in level["conditions"]
     }
     assert ready["hypotheses"] is True
-    assert ready["testable_hypothesis"] is True
+    # refutations stated only in words on a question with a pair: design cannot apply them as is
+    assert ready["testable_hypothesis"] is False
+    assert any("refutation is only words" in r for r in document["not_ready"])
     assert deferred.reason not in document["limitations"]
     assert framing.hypothesis_deferral(record, question.id) is None
     assert framing.hypothesis_deferral(record, other.id) == other_deferred

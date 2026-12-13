@@ -1603,8 +1603,9 @@ def question_toolkit(context) -> list[ToolSpec]:
     ) -> Result:
         """Give the researcher plausible answers to a working question early in the study.
 
-        In a full student journey, aim for at least four distinct explanations. Give each a
-        mechanism, a predicted observation, what would distinguish it, and a feasible check.
+        Give the leading answer and the rival explanations the evidence leaves open, as many
+        as it leaves, not a set number. Give each a mechanism, a predicted observation, what
+        would distinguish it, and a feasible check.
         With a data handoff, build them first on what the data stage computed: refs may be the
         ids of its analyses, findings and patterns (read_input topics), and code labels them as
         stated after looking. Otherwise refs are checked source card IDs or evidence finding

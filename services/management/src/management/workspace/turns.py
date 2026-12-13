@@ -815,9 +815,10 @@ def build_runtime(
             "research result and end the turn. For a request to complete the study, keep working "
             "through the research phases and ask for decisions at the relevant stops. End the "
             "turn after the researcher approves the handoff and the package is published. "
-            "In a full student journey, after the working question, draft at least four "
-            "distinct hypotheses to explore. Give each an observable prediction and a way to "
-            "distinguish it. Use literature and evidence to revise the candidates as you learn."
+            "In a full student journey, after the working question, draft the leading answer "
+            "and the rival explanations the evidence leaves open, as many as it leaves. Give each "
+            "an observable prediction and a way to distinguish it. Use literature and evidence "
+            "to revise the candidates as you learn."
         )
     if in_run and role != Role.CRITIC and kind.review_gates_completion:
         from management.workspace import final_review
