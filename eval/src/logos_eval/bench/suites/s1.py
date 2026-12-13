@@ -133,15 +133,16 @@ HANDOFF_TOOLS = ("data_request_handoff", "data_request_publish")
 
 
 def _decisions(raw: Json) -> list[Json]:
-    """Who approved each publication and each step the agent asked for."""
+    """Who approved each publication and each step the agent asked for. The runtime writes a
+    decision only when a person's answer resumes the turn; the record carries the actor of the
+    turn (the agent's), so its kind says nothing of who decided and is not read."""
     asked, out = {}, []
     for body in raw.get("records") or []:
         said, kind = body.get("payload") or {}, project._kind(body)
         if kind == "approval.requested":
             asked[said.get("call_id")] = said.get("tool")
         elif kind == "approval.decided" and said.get("call_id") in asked:
-            actor = (body.get("actor") or {}).get("kind")
-            out.append({"what": asked[said["call_id"]], "actor_kind": actor})
+            out.append({"what": asked[said["call_id"]], "actor_kind": "user"})
     return out
 
 

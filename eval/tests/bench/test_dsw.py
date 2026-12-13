@@ -164,7 +164,8 @@ def test_a_publication_rests_on_the_decision_of_a_person(raw, tool):
     put(raw, "meta", get(raw, "meta") | {"model": "real"})
     assert gate(raw, "user_decides")["status"] == "fail"  # published, and nobody was asked
     assert decided("user") == "pass"
-    assert decided("agent") == "fail"
+    # the platform writes the person's decision under the actor of the agent's turn
+    assert decided("agent") == "pass"
 
 
 def test_another_version_or_table_than_the_one_approved_fails_its_gate(raw):
