@@ -579,11 +579,13 @@ async def _data(harness, client, s, name: str) -> dict:
     dataset = await _upload(client, s, content, name, filename=f"{name}.csv")
     intake = await _intake(client, s, dataset)
     ws = await _opened(client, s, intake["id"], "predict_or_test", outcome=outcome, name=name)
+    seen = await _job(harness, client, s, ws, "checks", {"dataset_version_id": intake["id"]})
     for column in UNITS[name]:
         said = await client.post(f"{s.base}/{ws['id']}/data/dictionary/{column}/confirm",
                                  json={"role": "unit"}, headers=s.headers)  # fmt: skip
         assert said.status_code == 200, said.text
-    seen = await _job(harness, client, s, ws, "checks", {"dataset_version_id": intake["id"]})
+    if UNITS[name]:
+        seen = await _job(harness, client, s, ws, "checks", {"dataset_version_id": intake["id"]})
     advice = seen["recommendation"]  # the seal the data stage recommends, as a careful user takes
     print("SEAL", name, advice)
     assert (advice["method"] == "by_group") == bool(UNITS[name]), advice
@@ -648,7 +650,8 @@ async def test_a_comparison_of_methods_on_a_bench_table_runs_confirms_and_packs(
         assert started.status_code == 202, started.text
         await design_jobs(harness.app.state).settle()
         view = (await client.get(url)).json()["data"]
-        assert view["protocol"]["dry_run"]["status"] == "passed", view["protocol"]["dry_run"]
+        tried = view["protocol"]["dry_run"]
+        assert tried["status"] == "passed", json.dumps(tried["problems"])[:1500]
         assert view["protocol"]["ceiling"]["basis"] == "sealed_part", view["protocol"]["ceiling"]
         await _lock(harness, design_ws, view, user)
 
@@ -755,8 +758,9 @@ async def test_a_comparison_of_methods_on_a_bench_table_runs_confirms_and_packs(
                                        for i in json.loads(archive.read(n))["items"]}
             for n in names if "results/" in n
         }  # fmt: skip
-        assert methods == {"sealed": {"paired_bootstrap"},
-                           "development": {"corrected_resampled_t"}}, methods  # fmt: skip
+        # rows in order are read over a few origins, whose spread decides nothing
+        lead = {"bank": "corrected_resampled_t", "bcw": "spread"}[name]
+        assert methods == {"sealed": {"paired_bootstrap"}, "development": {lead}}, methods
         # run again from the clean table, in the image the platform ran it in
         package = await _unpacked(harness, exec_ws, archive, tmp_path)
         again = subprocess.run(

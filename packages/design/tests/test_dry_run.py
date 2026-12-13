@@ -96,6 +96,19 @@ def test_the_platforms_run_function_passes_the_dry_run(tmp_path):
     assert all(f[0]["average_precision"] is not None for f in scores["configs"].values())
 
 
+def test_rows_in_order_with_no_column_that_names_it_are_split_in_their_order(tmp_path):
+    """The data stage keeps the last rows aside when columns drift along the file: the split of
+    the development rows follows the same order, and no column holds it."""
+    protocol = _bank_protocol()
+    unnamed = protocol.validation.model_copy(update={"time_by": []})
+    protocol = protocol.model_copy(update={"validation": unnamed})
+    assert protocol.validation.scheme == "rolling_origin"
+    dry, _ = _run(tmp_path, protocol, _bank_table(), source(protocol))
+    assert dry.status == "passed", [p.message for p in dry.problems]
+    facts = json.loads((tmp_path / "facts.json").read_text())
+    assert facts["splits"] and all(x["train_before_test"] for x in facts["splits"])
+
+
 def test_a_run_function_that_does_not_do_what_the_protocol_says_is_a_mismatch(tmp_path):
     protocol = _bank_protocol()
     text = source(protocol)
