@@ -9,7 +9,7 @@ from typing import Any, Literal
 from logos_data.record import StudyRecord
 from logos_question import cards, framing, hypothesis_candidates, review, rules, synthesis
 from logos_question.data_view import DataView, evidence_ids
-from logos_question.falsification import falsification, pair
+from logos_question.falsification import PAIRS, falsification, pair
 from logos_question.families import HYPOTHESES
 from logos_question.objects import Decision, EvidenceFinding, Hypothesis, Question
 from logos_question.phases import THREATENED, current_hypotheses, latest
@@ -296,7 +296,8 @@ def new_hypothesis(
         elif chain is not None:
             fields["chain"] = chain.model_copy(update={"theory_grounds": theory})
         fields["based_on"] = list(dict.fromkeys([*fields.get("based_on", []), *supported]))
-    columns = dict(fields.pop("columns", None) or {})
+    # a hypothesis that names no columns of its own reads its question's, by the same roles
+    columns = dict(fields.pop("columns", None) or {}) or dict(question.targets)
     if data is not None and data.version is not None:
         named = {c for cs in columns.values() for c in cs}
         if unknown := sorted(named - data.columns):
@@ -304,10 +305,18 @@ def new_hypothesis(
     prediction = fields.get("prediction")
     if prediction is not None:
         sides = pair(question.family, columns)
+        if sides is None and question.family in PAIRS:
+            roles = PAIRS[question.family]
+            raise ValueError(
+                f"a {question.family} question's prediction reads the columns named {roles[0]!r} "
+                f"and {roles[1]!r}; this hypothesis names {sorted(columns)}, the question "
+                f"{dict(question.targets)}: name its columns by those two roles (or leave "
+                "columns out to take the question's), then give the prediction again"
+            )
         if sides is None:
             raise ValueError(
-                f"a prediction needs the two columns of a {question.family} question's pair; "
-                "without a pair, state refuted_if in words"
+                f"a {question.family} question has no pair a prediction reads: leave prediction "
+                "out and state refuted_if in words"
             )
         if fields.get("refuted_if"):
             raise ValueError("code writes refuted_if from the prediction: leave it out")

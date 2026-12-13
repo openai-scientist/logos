@@ -199,7 +199,7 @@ def test_code_writes_the_refutation_from_the_prediction_and_the_smallest_effect(
             record, data, question_id=effect.id, form="effect", statement="x", chain=chain,
             prediction="< 0", columns=pair, refuted_if="mine", proposed_by=BY,
         )  # fmt: skip
-    with pytest.raises(ValueError, match="pair"):
+    with pytest.raises(ValueError, match="name its columns by those two roles"):
         proposals.new_hypothesis(
             record, data, question_id=effect.id, form="effect", statement="x", chain=chain,
             prediction="< 0", columns={"exposure": ["work_hours"]}, proposed_by=BY,
@@ -345,3 +345,19 @@ def test_a_directed_hypothesis_asks_the_researcher_how_large_an_effect_matters()
         replaces=made.id,
     )  # fmt: skip
     assert sized.sesoi is not None and magnitude().state == "pass"
+
+
+def test_a_prediction_reads_the_pair_by_its_roles_and_says_which_when_misnamed():
+    record = _record()
+    data = data_view.read(record)
+    effect = _effect(record, data)
+    fields = dict(form="effect", statement="More hours, lower GPA.", prediction="< 0")
+    # named under other roles: refused with the two roles and the question's own map
+    with pytest.raises(ValueError, match="'exposure' and 'outcome'.*name its columns by"):
+        proposals.new_hypothesis(
+            record, data, question_id=effect.id, columns={"group": ["work_hours"],
+            "measure": ["gpa"]}, proposed_by=BY, **fields,
+        )  # fmt: skip
+    # named none: it reads the question's, and code writes what refutes it
+    made = proposals.new_hypothesis(record, data, question_id=effect.id, proposed_by=BY, **fields)
+    assert made.columns == effect.targets and made.prediction == "< 0" and made.refuted_if

@@ -152,6 +152,14 @@ def facts(record: StudyRecord) -> dict[str, Any]:
         "seal": None
         if seal is None
         else {
+            # how the part set aside was drawn, so the next stage names one test set by its rule
+            "id": seal.id,
+            "method": seal.method,  # type: ignore[attr-defined]
+            "fraction": seal.fraction,  # type: ignore[attr-defined]
+            "columns": list(seal.columns),  # type: ignore[attr-defined]
+            "strata": seal.strata,  # type: ignore[attr-defined]
+            "label": seal.label,  # type: ignore[attr-defined]
+            "exploration_rows": seal.exploration_rows,  # type: ignore[attr-defined]
             "rows": seal.rows,  # type: ignore[attr-defined]
             "confirmation_rows": seal.confirmation_rows  # type: ignore[attr-defined]
             if seal.label == "confirmatory"  # type: ignore[attr-defined]
