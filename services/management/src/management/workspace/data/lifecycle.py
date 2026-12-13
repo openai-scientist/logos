@@ -751,6 +751,13 @@ def _part_bytes(part) -> bytes:
     return buffer.getvalue()
 
 
+#: The rows kept aside cannot be told among the published ones: a reader must not think they can.
+SEAL_NOT_FOLLOWED = {
+    "code": "seal_not_followed",
+    "text": "the rows kept aside cannot be told in this version, so nothing can be confirmed on it",
+}
+
+
 async def _sealed_part(
     db: AsyncSession,
     store: FileStore,
@@ -767,9 +774,8 @@ async def _sealed_part(
     seal = sealing(await core_items(db, workspace.id)).seal
     if seal is None or assessment.table is None or assessment.child is None:
         return None
-    if any(step.get("kind") == CODE for step in recipe):
-        # a step written as code runs only in the sandbox: its rows are not followed here
-        return None
+    # a step written as code keeps the row key, so its rows are followed too: its result is the one
+    # the assessment just had from the sandbox (``steps.run_code`` keeps it)
     parent = await run_in_threadpool(table_from_bytes, assessment.table)
     try:
         found = await run_in_threadpool(
@@ -835,6 +841,8 @@ async def publish(
     try:
         recipe = recipe_of(revision.steps)
         sealed = await _sealed_part(db, store, workspace, assessment, recipe, key)
+        if sealed is None and sealing(await core_items(db, workspace.id)).held_out:
+            assessment.limitations.append(SEAL_NOT_FOLLOWED)
         env = environment()
         version = DatasetVersion(
             id=version_id,
