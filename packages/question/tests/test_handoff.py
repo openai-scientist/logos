@@ -117,7 +117,7 @@ def test_a_hypothesis_grown_after_a_look_is_handed_with_its_numbers_and_what_is_
                         prediction="< 0", sesoi=None,
                         columns={"x": ["visits"], "y": ["y"]})  # fmt: skip
     view = SimpleNamespace(roles={"y": "outcome"}, known_before={"followup": False},
-                           constraints=({"kind": "forbidden_column", "columns": ["leak"]},))
+                           constraints=({"kind": "forbidden_column", "columns": ["leak", "y"]},))
     standing = _standing(record, h, "unseen rows", view)
     # a column known only after the outcome, one barred, or the outcome alone is no rival
     assert not any(u.startswith(("finding-l", "finding-b", "finding-y"))

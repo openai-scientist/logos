@@ -1988,11 +1988,18 @@ CONCRETE_REQUEST = (
 )
 
 
+#: the outcome as the platform names it (it strips the trailing space of the file's header)
+CONCRETE_OUTCOME = "Concrete compressive strength(MPa, megapascals)"
+
+
 def _concrete() -> Topic:
     folder = CACHE / "raw" / "p60" / "concrete"
     if not (folder / "concrete.csv").is_file():
         raise Refusal(0, "the concrete table is missing: run `task bench:s1 -- fetch` first")
     table = (folder / "concrete.csv").read_bytes()
+    header = [c.strip() for c in pd.read_csv(folder / "concrete.csv", nrows=0).columns]
+    if header.count(CONCRETE_OUTCOME) != 1:
+        raise Refusal(0, f"the concrete table has no single column {CONCRETE_OUTCOME!r}")
     s2 = json.loads((Path(__file__).parents[3] / "s2" / "answers.mvp.json").read_text("utf-8"))
     case = s2["cases"]["R01"]
     s1, _ = load_answers()
@@ -2001,7 +2008,7 @@ def _concrete() -> Topic:
     frozen = [{**i, "truth": {"columns": [c.strip() for c in i["truth"]["columns"]]}}
               if i["check"] == "unknown_columns" else i for i in case["items"]]  # fmt: skip
     return Topic(
-        "concrete", "bê tông", pd.read_csv(folder / "concrete.csv", nrows=0).columns[-1].strip(),
+        "concrete", "bê tông", CONCRETE_OUTCOME,
         CONCRETE_REQUEST,
         {"goal": "Tôi muốn biết thành phần và tuổi nào đi cùng cường độ nén, để chọn cấp phối "
                  "nên thử tiếp trong phòng thí nghiệm.",

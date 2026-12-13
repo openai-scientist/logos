@@ -303,7 +303,7 @@ def _standing(
         others = evidence_of(record, [k for k in leads(record) if k not in refs])
         for ref, item in others.items():
             columns = set(item.get("columns") or []) if isinstance(item, dict) else set()
-            if not outcome & columns or not columns - outcome or columns & barred:
+            if not outcome & columns or not columns - outcome or (columns - outcome) & barred:
                 continue
             p = (item.get("statistics") or {}).get("p_value")
             unknown.append(

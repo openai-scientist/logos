@@ -17,7 +17,8 @@ def test_a_spent_daily_quota_stops_the_source_at_once_and_says_when_it_resets():
 
     def answer(request: httpx.Request) -> httpx.Response:
         asked.append(request.url)
-        return httpx.Response(429, headers={"X-RateLimit-Reset": "44966"})
+        # a short Retry-After beside a quota that resets hours later: the reset wins
+        return httpx.Response(429, headers={"Retry-After": "1", "X-RateLimit-Reset": "44966"})
 
     async def go() -> None:
         breaker = CircuitBreaker("openalex")
