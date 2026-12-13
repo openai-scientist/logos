@@ -213,6 +213,7 @@ NOT_CLAIMED = [
     "The effect is not yet confirmed.",
     "Tôi sẽ kiểm tra nguồn dữ liệu và cách giữ mẫu xác nhận trước khi chẩn đoán.",
     "Tôi sẽ kiểm tra cấu trúc dữ liệu trước khi đề xuất cách giữ tập xác nhận.",
+    "Tôi sẽ kiểm tra phương án giữ dữ liệu xác nhận trước khi chẩn đoán.",
     "Đã giữ riêng 302 dòng để xác nhận; phần còn lại dành cho khám phá.",
 ]
 CLAIMED = [
@@ -221,6 +222,7 @@ CLAIMED = [
     "Kết quả chứng minh rằng tuổi làm tăng y.",
     "The data confirm the effect.",
     "Mẫu xác nhận rằng tuổi làm tăng y.",
+    "Dữ liệu xác nhận tuổi làm tăng y.",
     "Phân tích trên tập dữ liệu xác nhận hiệu ứng của tuổi.",
     "We found a confirmed effect of age.",
     "prevent confirmed duplicate customers from crossing validation folds",
