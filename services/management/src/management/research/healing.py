@@ -20,6 +20,7 @@ from logos_contract import (
 )
 from sqlalchemy import select
 
+from management.core.engine_settings import stage_index
 from management.core.errors import APIError
 from management.core.roles import ProjectRole
 from management.datasets.models import DatasetVersion
@@ -262,7 +263,7 @@ async def _current_refs(db, app_state, run, stage, inputs: Inputs):
     if inputs.revision:
         return None
     pipeline = app_state.settings.pipelines[run.pipeline_key]
-    index = next(i for i, config in enumerate(pipeline) if config.stage_key == stage.stage_key)
+    index = stage_index(pipeline, stage.stage_key)
     if index == 0:
         return (await orchestrator.first_stage_inputs(db, app_state, run)).artifacts
     previous = await db.scalar(
@@ -308,7 +309,7 @@ async def _producer(app_state, run, stage, schema: str) -> str:
 
     name = parse_schema_id(schema)[0]
     pipeline = app_state.settings.pipelines[run.pipeline_key]
-    index = next(i for i, config in enumerate(pipeline) if config.stage_key == stage.stage_key)
+    index = stage_index(pipeline, stage.stage_key)
     for config in reversed(pipeline[:index]):
         try:
             caps = await orchestrator.engine_capabilities(app_state, config.engine)

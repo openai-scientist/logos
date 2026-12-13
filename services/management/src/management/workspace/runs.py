@@ -593,7 +593,9 @@ async def metrics_of(
 ) -> dict[str, Any]:
     """What a Run cost: its turns and how they ended, the tokens and credits the cost ledger
     booked for them by role, the model and tool time the turns reported, the tool calls and the
-    ones that failed or were refused, and the wall time."""
+    ones that failed or were refused, and the wall time. The tutor's answers are not work of the
+    Run and are left out."""
+    rows = [r for r in rows if (r.payload or {}).get("role") != "tutor"]
     turns = [str(r.payload.get("turn_id")) for r in rows if r.kind == "turn.started"]
     ends = Counter(str(r.payload.get("status")) for r in rows if r.kind == "turn.finished")
     tools = Counter(str(r.payload.get("status")) for r in rows if r.kind == "tool.finished")
@@ -643,7 +645,9 @@ async def ensure_finishable(db: AsyncSession, workspace: Workspace, run: Run) ->
         raise APIError(409, "RUN_FINISHED", "This Run is finished; a correction is a new Run")
     busy = await db.scalar(
         select(func.count(AgentSession.id)).where(
-            AgentSession.workspace_id == workspace.id, AgentSession.status.in_(BUSY)
+            AgentSession.workspace_id == workspace.id,
+            AgentSession.status.in_(BUSY),
+            AgentSession.role != "tutor",  # a question to the tutor is not work of the Run
         )
     )
     if busy:

@@ -8,6 +8,7 @@ codes; no route returns a row of data."""
 from __future__ import annotations
 
 import json
+import sys
 from uuid import UUID
 
 import pytest
@@ -118,7 +119,18 @@ def _base(s, ws) -> str:
 
 def _local_sandbox(harness: Harness) -> None:
     """The SDK's local sandbox stands in for Docker: the same harness, scorer and run function,
-    run as the sandbox runs them, in a folder of its own."""
+    run as the sandbox runs them, in a folder of its own. The SDK has no local sandbox on
+    Windows: there the Docker sandbox the platform uses runs them, or the test is skipped."""
+    if sys.platform == "win32":
+        from types import SimpleNamespace
+
+        from management.workspace.data.sandbox import client_and_options
+
+        found = client_and_options(SimpleNamespace())
+        if found is None:
+            pytest.skip("no local sandbox on Windows and no Docker sandbox image")
+        harness.app.state.workspace_sandbox = lambda: found
+        return
     from agents.sandbox.sandboxes.unix_local import (
         UnixLocalSandboxClient,
         UnixLocalSandboxClientOptions,

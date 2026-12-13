@@ -60,6 +60,7 @@ from management.access.service import ensure_writable_project, lock_project_scop
 from management.audit.service import record_audit
 from management.authority.service import digest_of, lock_needs_review
 from management.authority.service import record_decision as record_authority
+from management.core.engine_settings import stage_index
 from management.core.errors import APIError
 from management.core.roles import ProjectRole
 from management.datasets.approval_state import ensure_dataset_approved
@@ -1456,7 +1457,7 @@ async def accept_stage(
         raise APIError(409, "STAGE_STATE_CONFLICT", "Stage is not completed")
     run = await db.get(ResearchRun, stage_run.research_run_id)
     pipeline = app_state.settings.pipelines[run.pipeline_key]
-    index = next(i for i, config in enumerate(pipeline) if config.stage_key == stage_run.stage_key)
+    index = stage_index(pipeline, stage_run.stage_key)
     next_config = pipeline[index + 1] if index + 1 < len(pipeline) else None
     primary_id = stage_run.config_snapshot.get("published_artifact_id")
     artifact = await db.get(RunArtifact, UUID(primary_id)) if primary_id else None
@@ -2177,7 +2178,7 @@ async def missing_next_input(db, app_state, run, stage_run) -> MissingInput | No
     ``accept_stage`` makes. None when nothing is missing, and when the check cannot be made (the
     engine is down, say): the usual path then handles the stage."""
     pipeline = app_state.settings.pipelines[run.pipeline_key]
-    index = next(i for i, config in enumerate(pipeline) if config.stage_key == stage_run.stage_key)
+    index = stage_index(pipeline, stage_run.stage_key)
     next_config = pipeline[index + 1] if index + 1 < len(pipeline) else None
     primary_id = stage_run.config_snapshot.get("published_artifact_id")
     artifact = await db.get(RunArtifact, UUID(primary_id)) if primary_id else None
@@ -2377,7 +2378,7 @@ async def _extra_input_refs(
     take(await _latest_by_schema(db, stage_run.id, skip_id=primary.id))
     take(await _explored_tree(db, run))
     pipeline = app_state.settings.pipelines[run.pipeline_key]
-    index = next(i for i, config in enumerate(pipeline) if config.stage_key == stage_run.stage_key)
+    index = stage_index(pipeline, stage_run.stage_key)
     for config in reversed(pipeline[:index]):
         # The newest accepted run of the stage; a send-back supersedes the runs it replaces.
         earlier = await db.scalar(
@@ -2618,7 +2619,7 @@ async def answer_stage_gate(
 
 def _pipeline_config(app_state, run, stage_key):
     pipeline = app_state.settings.pipelines[run.pipeline_key]
-    index = next(i for i, config in enumerate(pipeline) if config.stage_key == stage_key)
+    index = stage_index(pipeline, stage_key)
     return pipeline[index], index, pipeline
 
 

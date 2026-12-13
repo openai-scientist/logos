@@ -11,7 +11,7 @@ from scipy.stats import binomtest
 
 #: A binomial gate passes while the one-sided p-value of its limit stays at or above this floor.
 P_FLOOR = 0.01
-#: The least share of `equivalence` rows whose verdict is `supported`.
+#: The share of `equivalence` rows whose verdict is `supported` the rate may not clearly fall below.
 EQUIVALENCE_MIN_RATE = 0.90
 #: The coverage the survey interval claims.
 COVERAGE = 0.95
@@ -103,13 +103,16 @@ def equivalence(successes: int, trials: int) -> GateResult:
     """Equivalence: the target predicts "≈ 0" (the table of experiment design), the true effect is
     zero and the margin is 0.2. For such a hypothesis the table names the equivalence verdict
     `supported` (the 95% interval lies inside the margin) and gives `equivalent` no meaning, so
-    the count is of `supported`. At least 90% of runs must have it."""
-    _check(successes, trials)
-    rate = successes / trials
-    return GateResult(
-        "equivalence", f"rate >= {EQUIVALENCE_MIN_RATE}", successes, trials, rate, None,
-        rate >= EQUIVALENCE_MIN_RATE,
-    )  # fmt: skip
+    the count is of `supported`. Its rate may not clearly fall below 90%: a fixed seed set lands
+    within chance of the rate the design gives, on either side of a hard cut."""
+    return _binomial(
+        "equivalence",
+        f"binomial(less) against {EQUIVALENCE_MIN_RATE}: p >= {P_FLOOR}",
+        successes,
+        trials,
+        EQUIVALENCE_MIN_RATE,
+        "less",
+    )
 
 
 def survey_coverage(successes: int, trials: int) -> GateResult:

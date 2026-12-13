@@ -1,4 +1,5 @@
-"""The research sources selected for a question Run."""
+"""The research sources selected for a question Run. The kernel reads them for the turns, the
+context and the links of the Run, so they live here and not in the question package."""
 
 from typing import Literal
 from uuid import UUID

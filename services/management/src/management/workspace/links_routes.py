@@ -17,8 +17,8 @@ from management.core.responses import ApiResponse, ok
 from management.core.sessions import Principal, require_active_csrf, require_active_principal
 from management.db.session import get_db
 from management.workspace import links
+from management.workspace.intake import QuestionIntake
 from management.workspace.models import Workspace
-from management.workspace.question.intake import QuestionIntake
 from management.workspace.record import hub_of, study_writes
 
 router = APIRouter(tags=["workspace links"])
