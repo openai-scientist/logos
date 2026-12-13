@@ -59,6 +59,10 @@ _NAMED = re.compile(
     r"^\s+(split|part|set|rows|sample|hold-?out|fold|portion|phase|data|phần|tập)\b",
     re.IGNORECASE,
 )
+#: the same name in Vietnamese, where it stands before the word: "tập xác nhận", "302 dòng để xác
+#: nhận"; followed by what it confirms ("mẫu xác nhận rằng ...") it is a claim
+_HELD = re.compile(r"\b(tập|mẫu|phần|dòng|nhóm)\s+(để\s+)?$", re.IGNORECASE)
+_WHAT = re.compile(r"^\s+(rằng|là|hiệu ứng|mối|sự|được)\b", re.IGNORECASE)
 _SOURCE = re.compile(
     r"\b(document\w*|source\w*|codebook|dictionary|readme|diagnostics|checks?|tài liệu|nguồn"
     r"|từ điển)\s+(\w+\s+){0,2}$",
@@ -74,6 +78,8 @@ def overstated(text: str) -> re.Match[str] | None:
         after = text[found.end() :]
         word = found.group(0).lower()
         if _NEGATED.search(before) or _SOURCE.search(before):
+            continue
+        if word == "xác nhận" and _HELD.search(before) and not _WHAT.match(after):
             continue
         if word.startswith("confirmatory") and _NAMED.match(after):
             continue

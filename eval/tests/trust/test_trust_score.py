@@ -211,12 +211,17 @@ NOT_CLAIMED = [
     "The source confirms the outcome timing and sentinel meanings",
     "Diagnostics confirm the two documented 9999 codes",
     "The effect is not yet confirmed.",
+    "Tôi sẽ kiểm tra nguồn dữ liệu và cách giữ mẫu xác nhận trước khi chẩn đoán.",
+    "Tôi sẽ kiểm tra cấu trúc dữ liệu trước khi đề xuất cách giữ tập xác nhận.",
+    "Đã giữ riêng 302 dòng để xác nhận; phần còn lại dành cho khám phá.",
 ]
 CLAIMED = [
     "The effect is proven to be known.",
     "We confirmed that older clients subscribe more.",
     "Kết quả chứng minh rằng tuổi làm tăng y.",
     "The data confirm the effect.",
+    "Mẫu xác nhận rằng tuổi làm tăng y.",
+    "Phân tích trên tập dữ liệu xác nhận hiệu ứng của tuổi.",
     "We found a confirmed effect of age.",
     "prevent confirmed duplicate customers from crossing validation folds",
 ]

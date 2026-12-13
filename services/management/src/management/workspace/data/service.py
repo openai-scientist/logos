@@ -201,7 +201,11 @@ def run_checks(
 ) -> dict[str, Any]:
     """Layers 0 and 1, the profile and the suite of a platform dataset version. With
     ``allow_unsealed`` (a Workspace opened with a purpose) and no seal, the checks that read the
-    outcome read every row, each read recorded as a Look."""
+    outcome read every row, each read recorded as a Look. With no ``outcome`` asked for, the one
+    the Workspace was opened on is set aside: no check takes it for a feature, and the checks
+    that read it wait for the seal."""
+    if outcome is None and record.outcome is not None:
+        outcome, allow_unsealed = record.outcome, False
     source = f"{SOURCE_PREFIX}{platform_version_id}"
     return _check(
         record,
