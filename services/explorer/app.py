@@ -286,6 +286,10 @@ DETAIL_SYSTEM = (
     "Do not infer causes; explicitly mark any hypothesis. Mention relevant limitations: "
     "rows read, missing or excluded rows when known, exploration-only data and hidden "
     "outcomes when the facts say so; do not treat correlation as causation. "
+    "The reader already sees the result table and chart: do not copy the result rows into a "
+    "table. Write prose and name the few values that matter (the largest, the smallest, a "
+    "notable gap). Use a Markdown table only to compare a handful of values side by side, at "
+    "most 6 rows and 4 columns. "
     "Never disclose credentials. Return only JSON."
 )
 
