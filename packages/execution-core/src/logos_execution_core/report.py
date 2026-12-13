@@ -51,6 +51,38 @@ def _table(head: list[str], rows: Iterable[list[str]]) -> str:
     return "\n".join(lines)
 
 
+def carried(protocol: Protocol) -> list[str]:
+    """What the locked plan already said limits its result: its limits, the data's limits, every
+    warning of the dry run's leakage checklist, a diagnosis that found the design too weak for
+    its margin, and each other analysis it planned beside the main one, which Execution does not
+    run yet. A warning recorded before the result stays with the result."""
+    out = list(protocol.limits)
+    data = [
+        *protocol.data.limitations,
+        *(protocol.strategy.limitations if protocol.strategy else []),
+    ]
+    out += list(dict.fromkeys(x.text for x in data))
+    if protocol.dry_run is not None:
+        out += [
+            f"The dry run warned: {x.text} {x.detail}"
+            for x in protocol.dry_run.leakage
+            if x.status == "warn"
+        ]
+    d = protocol.diagnosis
+    if d is not None and d.adequate is False:
+        power = "" if d.power_at_sesoi is None else f" (power at the margin {d.power_at_sesoi:.0%})"
+        out.append(
+            f"Before the run, the diagnosis found the design too weak for its margin{power}: "
+            "a confirmation from it rests on few rows."
+        )
+    out += [
+        f"Planned beside the main analysis and not run here: {f.name} ({f.change})"
+        for f in protocol.forks
+        if f.kept
+    ]
+    return out
+
+
 def render(
     *,
     title: str,
@@ -65,6 +97,7 @@ def render(
     """The report as Markdown. ``protocols``: each design's locked Protocol by design id;
     ``conclusions``: the researcher's own conclusion by hypothesis id."""
     out = [f"# {title}", ""]
+    member_of = {r.design: r.member for r in readings}
     stale = [p for p in products if p.stale]
     if stale:
         out += [
@@ -82,8 +115,7 @@ def render(
     )
     out += ["", "## 2. The plan, locked before any result", ""]
     for design, p in protocols.items():
-        member = (p.question.hypothesis or {}).get("id") or p.question.object_id
-        out += [f"### {member}: {p.question.text}", ""]
+        out += [f"### {member_of.get(design, design)}: {p.question.text}", ""]
         if p.estimand is not None:
             e = p.estimand
             out += [
@@ -142,7 +174,9 @@ def render(
     out += [
         "",
         "A confirmation is a claim the plan allowed; an exploration is a lead for a later "
-        "study. The interval is shown; the conclusion follows the adjusted tests.",
+        "study. The interval is the 95% interval before the family's adjustment (a t interval "
+        "over the folds on the development rows, a paired bootstrap on the sealed rows); the "
+        "conclusion follows the tests after it.",
         "",
     ]
     sensed = [r for r in readings if r.sensitivity is not None]
@@ -175,6 +209,28 @@ def render(
     if not_computed:
         out += ["What could not be computed:", ""] + [f"- {m}" for m in not_computed] + [""]
     out += ["## 4. Deviations from the plan", ""]
+    locked = [(design, d) for design, p in protocols.items() for d in p.deviations]
+    if locked:
+        out += [
+            "Departures from the standard, locked with the plan before any result:",
+            "",
+            _table(
+                ["Hypothesis", "What", "The standard", "The plan", "Why"],
+                (
+                    [
+                        member_of.get(design, design),
+                        d.field,
+                        str(d.standard_value),
+                        str(d.value),
+                        d.reason,
+                    ]
+                    for design, d in locked
+                ),
+            ),  # fmt: skip
+            "",
+            "Changes made while running:",
+            "",
+        ]
     if deviations:
         out.append(
             _table(
@@ -196,7 +252,12 @@ def render(
     else:
         out.append("None: every design ran as it was locked.")
     out += ["", "## 5. Limitations", ""]
-    out += [f"- {x}" for x in dict.fromkeys(limitations)] or ["- None recorded."]
+    planned = [
+        f"{member_of.get(design, design)}: {x}"
+        for design, p in protocols.items()
+        for x in carried(p)
+    ]
+    out += [f"- {x}" for x in dict.fromkeys([*limitations, *planned])] or ["- None recorded."]
     out += ["", "## 6. The researcher's conclusions", ""]
     if conclusions:
         for member, text in conclusions.items():
@@ -212,7 +273,9 @@ def render(
         "",
         "Every file of this folder is listed with its sha256 in `SHA256SUMS` "
         "(`sha256sum -c SHA256SUMS`) and in `ro-crate-metadata.json`, with each run's inputs, "
-        "code and outputs. The data are named by their hash, not included.",
+        "code and outputs. The data are named by their hash, not included. `code/` holds each "
+        "design's run function and, under `code/platform/`, the harness and scorer every run "
+        "used; `seal.json` is the one opening of the sealed rows, with its reason.",
         "",
         "`python verify.py` checks the package without LOGOS (Python with SciPy): the hashes, "
         "then each tested result's p-values from its frozen evidence under its locked rule, "

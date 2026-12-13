@@ -244,3 +244,36 @@ def test_the_package_checks_itself_without_logos(family_run, tmp_path):
     assert not ok
     assert any(line.startswith("MISMATCH") and "readings.json" in line for line in lines)
     assert any(line.startswith("MISMATCH") and "conclusion" in line for line in lines)
+
+
+def test_a_warning_locked_with_the_plan_stays_with_its_result(family_run):
+    """What the plan already said limits a result (a dry run's warning, a design too weak for its
+    margin, an analysis planned and not run, a departure from the standard) is printed with it."""
+    from logos_design.model import Deviation as Locked
+    from logos_design.model import Diagnosis, Fork, LeakItem
+
+    protocols, members = family_run
+    design, protocol = next(iter(protocols.items()))
+    dry = protocol.dry_run
+    warned = protocol.model_copy(update={
+        "dry_run": None if dry is None else dry.model_copy(update={"leakage": [LeakItem(
+            code="L1.4", text="No row of the scoring fold is a copy of a training row.",
+            status="warn", detail="12 scoring rows repeat a training row.")]}),
+        "diagnosis": Diagnosis(method="twin_folds", power_at_sesoi=0.04, adequate=False, note="weak"),
+        "forks": [Fork(id="no_tuning", name="no tuning", change="Library defaults.",
+                       why="Another way.", source="standard")],
+        "deviations": [Locked(field="validation.tuning", standard_value="small_random_search",
+                                 value="none", reason="A short test of the flow, on purpose.")],
+    })  # fmt: skip
+    said = report.carried(warned)
+    assert any("power at the margin 4%" in x for x in said)
+    assert any("not run here: no tuning" in x for x in said)
+    if dry is not None:
+        assert any("12 scoring rows repeat" in x for x in said)
+    readings = read_family(members)
+    text = report.render(
+        title="t", products=[], protocols={design: warned}, readings=readings, deviations=[],
+        conclusions={}, limitations=[], not_computed=[],
+    )  # fmt: skip
+    assert "locked with the plan before any result" in text and "small_random_search" in text
+    assert "power at the margin 4%" in text

@@ -202,7 +202,7 @@ async def state_of(db: AsyncSession, workspace: Workspace) -> State:
                 state.running.pop(key, None)
             state.done[key] = {**body, "seq": row.seq, "at": row.created_at.isoformat()}
         elif row.kind == SEAL:
-            state.seal = {**body, "seq": row.seq}
+            state.seal = {**body, "seq": row.seq, "at": row.created_at.isoformat()}
         elif row.kind == DEVIATION:
             state.deviations.append(Deviation.model_validate(body["deviation"]))
         elif row.kind == READ:
@@ -800,6 +800,12 @@ async def assemble(app_state, workspace: Workspace, title: str, *, user_id: UUID
                 [d.model_dump(mode="json") for d in state.deviations], indent=2
             ).encode("utf-8"),
         }
+        if state.seal is not None:  # the one opening of the sealed rows, as the record holds it
+            files["seal.json"] = json.dumps(
+                {k: state.seal.get(k) for k in
+                 ("seal_id", "designs", "reason", "opened_before", "seq", "at")},
+                indent=2,
+            ).encode("utf-8")  # fmt: skip
         actions = []
         for (design, part), done in sorted(state.done.items()):
             if "result" not in done:
@@ -822,6 +828,11 @@ async def assemble(app_state, workspace: Workspace, title: str, *, user_id: UUID
                 m["protocol"], indent=2, sort_keys=True
             ).encode("utf-8")
             files[f"code/{m['design_id']}.py"] = m["run_source"].encode("utf-8")
+        # the platform's harness and scorer, when they are still the bytes every run used
+        used = [done.get("code") or {} for done in state.done.values() if "result" in done]
+        for name, body in check.sandbox_files().items():
+            if used and all(u.get(name) == check.sha256(body) for u in used):
+                files[f"code/platform/{name}"] = body
         assembled = package.assemble(
             title=title,
             description="The research package of one family: four Workspaces, by hash.",

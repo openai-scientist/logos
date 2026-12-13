@@ -543,6 +543,8 @@ async def test_a_comparison_of_methods_on_a_bench_table_runs_confirms_and_packs(
         archive = zipfile.ZipFile(io.BytesIO(got.content))
         names = archive.namelist()
         assert not any(n.endswith((".csv", ".parquet")) for n in names)
+        assert any(n.endswith("seal.json") for n in names)
+        assert any(n.endswith("code/platform/harness.py") for n in names)
         methods = {
             n.rsplit("-", 1)[1][:-5]: {i["evidence"]["method"]
                                        for i in json.loads(archive.read(n))["items"]}
