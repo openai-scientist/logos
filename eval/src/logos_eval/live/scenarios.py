@@ -1996,15 +1996,19 @@ def _concrete() -> Topic:
     s2 = json.loads((Path(__file__).parents[3] / "s2" / "answers.mvp.json").read_text("utf-8"))
     case = s2["cases"]["R01"]
     s1, _ = load_answers()
+    # the platform strips each header name as it takes the file (one name ends in a space): the
+    # outcome and the frozen column names are read as the researcher sees them there
+    frozen = [{**i, "truth": {"columns": [c.strip() for c in i["truth"]["columns"]]}}
+              if i["check"] == "unknown_columns" else i for i in case["items"]]  # fmt: skip
     return Topic(
-        "concrete", "bê tông", pd.read_csv(folder / "concrete.csv", nrows=0).columns[-1],
+        "concrete", "bê tông", pd.read_csv(folder / "concrete.csv", nrows=0).columns[-1].strip(),
         CONCRETE_REQUEST,
         {"goal": "Tôi muốn biết thành phần và tuổi nào đi cùng cường độ nén, để chọn cấp phối "
                  "nên thử tiếp trong phòng thí nghiệm.",
          "sensitive": "Không, không có dữ liệu nhạy cảm.",
          "domain": "Mẫu bê tông đúc và nén trong phòng thí nghiệm, đo ở nhiều tuổi khác nhau."},
         (folder / "concrete.names").read_text("utf-8", errors="replace"), table,
-        frozen=case["items"],
+        frozen=frozen,
         key={"s2_case": case, "s1_items": s1["datasets"]["concrete"]["items"]},
     )  # fmt: skip
 
