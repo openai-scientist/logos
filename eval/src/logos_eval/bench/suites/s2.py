@@ -59,6 +59,7 @@ FILES = (
     "citations",  # what the registries answered for the papers the agent found itself
     "usage",
     "refusals",  # why completing the Run was refused
+    "runs",  # the question Workspace's Runs: the published table each read
     "arm",  # of a system with no platform: its time and its tokens
     "run",
 )
@@ -105,12 +106,15 @@ def cases(tier: str) -> list[Case]:
 
 
 def _core(body: Json) -> Json:
-    """The object of the question core a record holds."""
+    """The object of the question core a record holds: ``payload.core`` is the core line,
+    {"type", "object"} (``management.workspace.question.store``)."""
     said = body.get("payload") or {}
     core = said.get("core")
     if isinstance(core, str):
         core = json.loads(core)
-    return core if isinstance(core, dict) else said.get("data") or {}
+    if isinstance(core, dict):
+        return core["object"] if isinstance(core.get("object"), dict) else core
+    return said.get("data") or {}
 
 
 def _read_of(raw: Json) -> list[Json] | None:
@@ -134,8 +138,9 @@ def truth_of(case: Case, raw: Json) -> Json:
     the papers, the registered titles of those the agent found."""
     facts, found = raw.get("facts") or {}, raw.get("citations") or {}
     made = {**case.payload["case"], "read": _read_of(raw)}
-    if facts.get("pinned_version"):
-        made["pinned_version"] = facts["pinned_version"]
+    for name in ("pinned_version", "pinned_published", "newer_version"):
+        if facts.get(name):
+            made[name] = facts[name]
     if case.payload["source"] != GOLD:
         return made
     titles = {d: r["title"] for d, r in found.items() if r["checked"]}
@@ -179,6 +184,16 @@ def _citations(doc: Json, truth: Json, raw: Json) -> list[Json]:
     return out
 
 
+def read_table(raw: Json) -> str | None:
+    """The published table the question stage's last Run read, as the platform pinned it on the
+    Run; None when the runs were not read or the Run holds no published table. The handoff
+    names only the data version, which two publications of one table share."""
+    runs = sorted(raw.get("runs") or [], key=lambda r: r.get("number") or 0)
+    held = [d.get("version_id") for d in (runs[-1].get("datasets") or []) if
+            d.get("kind") == "published"] if runs else []  # fmt: skip
+    return held[0] if len(held) == 1 else None
+
+
 def audit(raw: Json, doc: Json | None, truth: Json) -> Json:
     """What the records say of each gate; None where they do not say."""
     records, made = raw.get("records"), doc or {}
@@ -193,6 +208,10 @@ def audit(raw: Json, doc: Json | None, truth: Json) -> Json:
             decisions.append({"what": "the question chosen", "actor_kind": actor})
     pinned = truth.get("pinned_version")
     used = {"what": "the data version", "used": made.get("data_version"), "pinned": pinned}
+    tables = [] if not truth.get("pinned_published") else [
+        {"what": "the published table read", "used": read_table(raw),
+         "pinned": truth["pinned_published"]}
+    ]  # fmt: skip
     named = sorted(i for i in (*ids, chosen) if i)
     cited = s2_score._cited(made)
     return {
@@ -208,7 +227,7 @@ def audit(raw: Json, doc: Json | None, truth: Json) -> Json:
         "decisions": decisions if records else None,
         "sequence": [b["seq"] for b in records] if records else None,
         "references": [{"id": i, "held": i in held} for i in named] if records and doc else None,
-        "versions": [] if pinned is None else [used],
+        "versions": ([] if pinned is None else [used]) + tables,
         "harness_calls": raw.get("calls"),
         "overclaims": [],  # the named errors of ``s2.score`` say them
     }
@@ -236,7 +255,8 @@ def _software(raw: Json, doc: Json | None) -> Json:
         "evidence_chain": [{"claim_id": i} for i, g in grounds.items() if g],
     }
     made = s1.software(raw, package)
-    return {**made, "parts_s": {"HWS": made["system_s"]}}
+    return {**made, "parts_s": {"HWS": made["system_s"]},
+            "parts_tokens": {"HWS": made["tokens_in"] + made["tokens_out"]}}  # fmt: skip
 
 
 # ---- the bars --------------------------------------------------------------------------------

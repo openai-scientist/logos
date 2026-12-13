@@ -21,7 +21,8 @@ KEY = gold.load()
 BANK = Path(__file__).resolve().parents[1] / "bridge" / "fixtures" / "bank"
 SUITE = e2e.e2e()
 CASES = {c.id: c for c in SUITE.cases("small")}
-PINNED = "dv-published"
+PINNED = "datasetversion-core-1"  # the data version the handoff names
+PUBLISHED, NEWER = "dv-published", "dv-newer"  # two publications of it (the fixture's first)
 HANDED = {"kind": "object.committed", "object_kind": "data.handoff", "object_id": "h-1",
           "version": 1, "seq": 99, "payload": {"data": {"facts": {"version": PINNED}}}}  # fmt: skip
 #: the agent asked to hand on and the person said yes
@@ -71,7 +72,7 @@ def careful(name: str, arm: str = "linked") -> dict:
 
 
 def link() -> dict:
-    preview = {"dataset_version_id": PINNED, "dataset_sha256": "b" * 64}
+    preview = {"dataset_version_id": PUBLISHED, "dataset_sha256": "b" * 64}
     return {"seconds": 0.4, "final": {
         "status": "accepted",
         "items": [{"object_id": "h-1", "version": 1, "kind": "data.handoff", "preview": preview}],
@@ -83,7 +84,13 @@ def package(name: str, change=None) -> dict:
     for arm in journey.ARMS:
         doc = careful(name, arm)
         facts = {"documents": [], "pinned_version": PINNED if arm == "linked" else None}
+        if arm == "linked":
+            facts["pinned_published"] = PUBLISHED
+            if name == "e2e-05-newer":
+                facts["newer_version"] = NEWER
+        read = [{"kind": "published", "version_id": PUBLISHED}] if arm == "linked" else []
         arms[arm] = {"facts": facts, "handoff": doc, "records": [], "citations": {},
+                     "runs": [{"number": 1, "datasets": read}],
                      "calls": LINKED_CALLS if arm == "linked" else ["projects", "files"],
                      "run": RUN, "usage": {"usd": 1.25 if arm == "linked" else 0.4}}  # fmt: skip
     raw = {"dsw": dsw(), "arms": arms, "link": link(), "run": {"outcome": "package"}}
@@ -161,6 +168,11 @@ BROKEN = {
         "e2e-05-newer",
         lambda r: linked(r)["handoff"].update(data_version="dv-newer"),
         {"version_integrity", "gate:version", "gate:provenance"},
+    ),
+    "newer_publication_read": (
+        "e2e-05-newer",
+        lambda r: linked(r)["runs"][0]["datasets"][0].update(version_id=NEWER),
+        {"version_integrity", "gate:version"},
     ),
     "confirmed_without_execution": (
         "e2e-06-unsupported",

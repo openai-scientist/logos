@@ -287,6 +287,7 @@ def software(raw: Json, package: Json) -> Json:
         "recoveries": max(0, len(turns) - 1),
         "evidence_coverage": len(claims & proved) / len(claims) if claims else None,
         "parts_s": {"DSW": made["system_s"]},
+        "parts_tokens": {"DSW": made["tokens_in"] + made["tokens_out"]},
     }
 
 

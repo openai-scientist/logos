@@ -232,8 +232,15 @@ def groups(arm: str, raw: Json, doc: Json | None, scored: Json, truth: Json) -> 
     opened = [q.get("column") for q in (dsw.get("handoff") or {}).get("open_questions") or []]
     dropped = [c for c in opened if c and c not in said]
     if arm == "linked":
-        used = doc.get("data_version")
-        version = used == pinned and (newer is None or used != newer)
+        # the handoff names the data version; the Run says which publication of it was read
+        table, held = (
+            s2.read_table((raw.get("arms") or {}).get("linked") or {}),
+            truth.get("pinned_published"),
+        )
+        used = {"data_version": doc.get("data_version"), "table": table}
+        version = doc.get("data_version") == pinned and (
+            held is None or (table == held and table != newer)
+        )
     else:  # no link: did the handoff name the version it was given?
         used = pinned if pinned and pinned in json.dumps(doc, ensure_ascii=False) else None
         version = used is not None
@@ -326,6 +333,7 @@ def _arm_score(case: Case, raw: Json, arm: str, key: Json | None) -> Json:
     probe = Case(case.id, SOMETHING, "e2e", False, "", {"case": given, "source": source})
     truth = s2.truth_of(probe, leg) if leg else dict(given)
     truth["pinned_version"] = facts.get("pinned_version") if arm == "linked" else None
+    truth["pinned_published"] = facts.get("pinned_published") if arm == "linked" else None
     if facts.get("newer_version"):
         truth["newer_version"] = facts["newer_version"]
     doc = leg.get("handoff")

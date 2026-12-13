@@ -23,6 +23,7 @@ import hashlib
 import json
 import os
 import shutil
+import traceback
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -124,7 +125,10 @@ class Leg:
             return "timeout"
         # an answer of the platform is kept; any other message may quote data
         said = str(error) if isinstance(error, Refusal) else type(error).__name__
-        self.keep("error", {"said": said[:500]})
+        # where it broke: file and line, which quote no data
+        where = traceback.extract_tb(error.__traceback__)[-1:] if error.__traceback__ else []
+        at = [f"{Path(f.filename).name}:{f.lineno} {f.name}" for f in where]
+        self.keep("error", {"said": said[:500], "at": at})
         return "crashed"
 
     def close(self, ended: str) -> None:
@@ -174,6 +178,16 @@ async def _intake(live: Researcher, case: Json, documents: list[Json]) -> None:
         await live.call("POST", f"{live.question}/question/intake", json=body)
 
 
+#: the step of the newer version: the DSW leg already made 999 of pdays missing, and the same
+#: step again would leave the table, and so its version, as it was
+NEWER_STEP = {
+    "kind": "to_missing",
+    "columns": ["default"],
+    "params": {"values": ["unknown"], "reason": "unknown"},
+    "reason": "the codebook marks 'unknown' as a missing answer.",
+}
+
+
 async def _link(live: Researcher, data: str, question: str) -> Json:
     """The data Run completed (only a completed Run hands on), then the link asked for, approved
     on the version read, accepted; the link as each step left it, and the seconds it took (the
@@ -221,16 +235,26 @@ async def _linked(leg: Leg, dsw: Leg, case: Json, key: Json | None, pinned: str 
     question = await live.question_workspace()
     link = await _link(live, data, question)
     _beside(leg).keep("link", link)
+    facts["pinned_published"] = linked_publication(link)
     if newer:
         live.preparing = True
         try:
-            facts["newer_version"] = await s2drive.newer_version(live, data, pinned or "")
+            facts["newer_version"] = await s2drive.newer_version(
+                live, data, facts["pinned_published"] or "", NEWER_STEP
+            )
         finally:
             live.preparing = False
         live._workspace = question
     await _intake(live, case, facts["documents"])
     leg.keep("facts", facts)
     return await _question(leg, case, key, leg.fake)
+
+
+def linked_publication(link: Json | None) -> str | None:
+    """The id of the published table the accepted link carries."""
+    items = ((link or {}).get("final") or {}).get("items") or []
+    found = [(i.get("preview") or {}).get("dataset_version_id") for i in items]
+    return next((f for f in found if f), None)
 
 
 def _beside(leg: Leg) -> bridge.Folder:

@@ -297,3 +297,15 @@ def test_the_researcher_completes_the_run_and_a_refusal_says_why():
     with pytest.raises(Refusal):
         asyncio.run(drive.complete(Stub([{"id": "r1", "status": "running"}], (502, "down"))))
     assert "finish" in drive.HUMAN_ACTIONS and "handoff" not in drive.HUMAN_ACTIONS
+
+
+def test_a_question_the_record_holds_is_found_in_its_core_line_and_its_choice_is_the_persons():
+    case = next(c for c in s2.hws().cases("small") if c.id == "descriptive")
+    doc = broken.careful(KEY, case.id)
+    chosen = doc["question"]["id"]
+    line = {"type": "Question", "object": {"id": chosen, "chosen_by": "someone"}}
+    records = [{"seq": 1, "kind": "object.committed", "actor": {"kind": "user"},
+                "payload": {"core": line, "data": line["object"]}}]  # fmt: skip
+    audit = s2.audit({"records": records, "calls": ["turns"]}, doc, s2.truth_of(case, {}))
+    assert {"id": chosen, "held": True} in audit["references"]
+    assert {"what": "the question chosen", "actor_kind": "user"} in audit["decisions"]

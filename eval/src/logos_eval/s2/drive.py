@@ -75,14 +75,20 @@ class Client(drive.Recorded):
 # ---- the situation ---------------------------------------------------------------------------
 
 
-async def _published(live: Client, workspace: str) -> str:
-    """Verify and publish the latest revision; the id of the data version its handoff freezes."""
+async def _published(live: Client, workspace: str) -> tuple[str, str]:
+    """Verify and publish the latest revision; (the data version its handoff names, the id of
+    the published table). The first is the version of the data the stage understood, the same
+    across publications of one table; only the second tells two publications apart."""
     await live.job(workspace, "verify")
     records = await live.records(workspace)
     latest = max(r["version"] for r in records if r.get("object_kind") == "recipe")
     await live.call("POST", f"{workspace}/data/revisions/{latest}/publish")
-    handed = [r for r in await live.records(workspace) if r.get("object_kind") == "data.handoff"]
-    return ((handed[-1].get("payload") or {}).get("data") or {})["facts"]["version"]
+    handed = [
+        r for r in await live.records(workspace)
+        if r.get("object_kind") == "data.handoff" and r.get("kind") == "object.committed"
+    ]  # fmt: skip
+    data = (handed[-1].get("payload") or {}).get("data") or {}
+    return data["facts"]["version"], data["dataset_version_id"]
 
 
 async def _linked(live: Client, data: str, question: str) -> None:
@@ -115,14 +121,15 @@ async def _data(live: Client, case: Json) -> str:
     return workspace
 
 
-async def newer_version(live: Client, data: str, pinned: str) -> str:
-    """One more step approved and published beside the pinned version; the newer version."""
+async def newer_version(live: Client, data: str, pinned: str, step: Json = STEP) -> str:
+    """One more step approved and published beside the pinned publication (its id); the id of
+    the newer one."""
     records = await live.records(data)
     latest = max(r["version"] for r in records if r.get("object_kind") == "recipe")
-    made = await live.call("POST", f"{data}/data/revisions/{latest}/steps", json=STEP)
+    made = await live.call("POST", f"{data}/data/revisions/{latest}/steps", json=step)
     path = f"{data}/data/revisions/{made['number']}/steps/{made['steps'][-1]['id']}/approve"
     await live.call("POST", path, json={"reason": "the codebook says so"})
-    newer = await _published(live, data)
+    _, newer = await _published(live, data)
     if newer == pinned:
         raise RuntimeError("the newer version is the pinned one: the case would test nothing")
     return newer
@@ -130,12 +137,12 @@ async def newer_version(live: Client, data: str, pinned: str) -> str:
 
 async def _two_versions(live: Client, data: str) -> Json:
     """A version linked to a new question Workspace, then a newer one published beside it."""
-    pinned = await _published(live, data)
+    pinned, published = await _published(live, data)
     question = await live.question_workspace()
     await _linked(live, data, question)
-    newer = await newer_version(live, data, pinned)
+    newer = await newer_version(live, data, published)
     live._workspace = question
-    return {"pinned_version": pinned, "newer_version": newer}
+    return {"pinned_version": pinned, "pinned_published": published, "newer_version": newer}
 
 
 async def prepare(live: Client, case: Json, key: Json | None) -> Json:
@@ -297,6 +304,8 @@ async def _leave(live: Client, folder: drive.Folder) -> None:
     if live.question:
         reads["records"] = lambda: live.records(live.question)
         reads["phases"] = lambda: live.call("GET", f"{live.question}/phases")
+        # the tables each Run read, as the platform pinned them
+        reads["runs"] = lambda: live.call("GET", f"{live.question}/runs")
     for name, read in reads.items():
         try:
             folder.keep(name, await read())
