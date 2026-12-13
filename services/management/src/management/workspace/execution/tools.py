@@ -240,7 +240,8 @@ def execution_toolkit(context) -> list[ToolSpec]:
             )  # fmt: skip
         except APIError as error:
             raise Refused(error.message) from error
-        return _result({k: done[k] for k in ("seq", "result", "failure", "reproduced", "level")})
+        keys = ("seq", "result", "failure", "reproduced", "level", "columns", "plan_keys")
+        return _result({k: done[k] for k in keys})
 
     @tool(
         reads_outcome=False, changes_data=False, decision=False,

@@ -187,6 +187,9 @@ async def analyse(
         "data": read,
         "result": result,
         "failure": failure,
+        # what the code could read, by name: so a failed analysis can be written again
+        "columns": list(read.get("columns") or []),
+        "plan_keys": sorted(plan),
         "reproduced": reproduced,
         "level": "exploration",
         "summary": f"An analysis of {member['member']} on the {part} rows: {purpose[:80]}",

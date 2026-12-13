@@ -370,6 +370,8 @@ async def test_a_family_runs_confirms_once_is_read_together_and_packed(
         assert forks["robust_standard_errors"]["by"] == "assistant"
         assert outputs["an"]["failure"] is None and outputs["an"]["reproduced"] is True
         assert outputs["an"]["level"] == "exploration"
+        # a failed analysis says what the code could read, so it can be written again
+        assert outputs["small"]["columns"] and "outcome" in outputs["small"]["plan_keys"]
         # an item over too few rows never leaves the sandbox
         assert outputs["small"]["result"] is None and "fewer than" in outputs["small"]["failure"]
         assert {r["member"] for r in outputs["rd"]["readings"]} == {"H1", "H2"}
