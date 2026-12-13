@@ -1,7 +1,6 @@
 """Checks of a causal diagram and of an adjustment set, by code (step 2).
 
-Ported unchanged from the run's experiment design stage (``logos_experiment_design.science.dag``):
-import rules keep the design core apart from that stage, so the same checks live here too.
+Ported unchanged from the retired experiment design stage of the research run pipeline.
 
 A diagram is ``{"nodes": [{"name": str, "measured": bool}], "edges": [[from, to]]}``. The
 adjustment set must name measured nodes, hold no descendant of the exposure, and block every

@@ -30,7 +30,6 @@ members = [
     "logos-eval",
     "logos-exec",
     "logos-execution",
-    "logos-experiment-design",
     "logos-hypothesis",
     "logos-oversight",
     "logos-question",
@@ -1960,7 +1959,6 @@ dependencies = [
 
 [package.dev-dependencies]
 dev = [
-    { name = "logos-experiment-design" },
     { name = "logos-runner" },
     { name = "pytest" },
     { name = "pytest-asyncio" },
@@ -1982,56 +1980,6 @@ requires-dist = [
 
 [package.metadata.requires-dev]
 dev = [
-    { name = "logos-experiment-design", editable = "stages/experiment-design" },
-    { name = "logos-runner", editable = "services/runner" },
-    { name = "pytest", specifier = ">=8" },
-    { name = "pytest-asyncio", specifier = ">=0.24,<2" },
-    { name = "ruff", specifier = ">=0.5" },
-]
-
-[[package]]
-name = "logos-experiment-design"
-version = "0.1.0"
-source = { editable = "stages/experiment-design" }
-dependencies = [
-    { name = "logos-analysis" },
-    { name = "logos-contract" },
-    { name = "logos-engine" },
-    { name = "logos-recompute" },
-    { name = "logos-tables" },
-    { name = "numpy" },
-    { name = "pandas" },
-    { name = "pydantic" },
-    { name = "scipy" },
-]
-
-[package.dev-dependencies]
-dev = [
-    { name = "jsonschema" },
-    { name = "logos-hypothesis" },
-    { name = "logos-runner" },
-    { name = "pytest" },
-    { name = "pytest-asyncio" },
-    { name = "ruff" },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "logos-analysis", editable = "packages/analysis" },
-    { name = "logos-contract", editable = "packages/contract" },
-    { name = "logos-engine", editable = "packages/engine" },
-    { name = "logos-recompute", editable = "packages/recompute" },
-    { name = "logos-tables", editable = "packages/tables" },
-    { name = "numpy", specifier = ">=2" },
-    { name = "pandas", specifier = ">=2.2" },
-    { name = "pydantic", specifier = ">=2.6" },
-    { name = "scipy", specifier = ">=1.18.1" },
-]
-
-[package.metadata.requires-dev]
-dev = [
-    { name = "jsonschema", specifier = ">=4" },
-    { name = "logos-hypothesis", editable = "stages/hypothesis" },
     { name = "logos-runner", editable = "services/runner" },
     { name = "pytest", specifier = ">=8" },
     { name = "pytest-asyncio", specifier = ">=0.24,<2" },
@@ -2365,8 +2313,8 @@ dependencies = [
     { name = "logos-contract" },
     { name = "logos-data" },
     { name = "logos-dataset" },
-    { name = "logos-question" },
     { name = "logos-design" },
+    { name = "logos-question" },
     { name = "logos-recompute" },
     { name = "logos-tables" },
     { name = "openai-agents", extra = ["docker"] },
@@ -2411,8 +2359,8 @@ requires-dist = [
     { name = "logos-contract", editable = "packages/contract" },
     { name = "logos-data", editable = "packages/data" },
     { name = "logos-dataset", editable = "stages/dataset" },
-    { name = "logos-question", editable = "packages/question" },
     { name = "logos-design", editable = "packages/design" },
+    { name = "logos-question", editable = "packages/question" },
     { name = "logos-recompute", editable = "packages/recompute" },
     { name = "logos-tables", editable = "packages/tables" },
     { name = "openai-agents", extras = ["docker"], specifier = "==0.26.2" },

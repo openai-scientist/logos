@@ -13,13 +13,13 @@ from typing import Any
 from logos_analysis.registry import Analysis, NotComputedError, estimate
 from logos_contract.artifacts import AnalysisFamily, claim_key
 from logos_contract.handoff import AnalysisPlan
-from logos_experiment_design.families import metric_of
-from logos_experiment_design.report.interpretation import interpretation
 
 from logos_execution.report.judge import judge
 from tests.bench import gates
+from tests.bench.metrics import metric_of
 from tests.bench.report import build_report
 from tests.bench.scenarios import ALPHA, SIGNED, Case, generate, scenarios, seed_for
+from tests.support.interpretation import interpretation
 
 DEFAULT_NULL_SEEDS = 1000
 DEFAULT_SEEDS = 200
