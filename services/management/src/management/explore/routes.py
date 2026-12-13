@@ -626,6 +626,34 @@ async def ask_in_session(
             _running.pop(key, None)
 
 
+async def _with_explanation(request: Request, item: dict[str, Any], queue: asyncio.Queue) -> dict:
+    """The answered step once its detailed explanation is written: the explanation is part of
+    the streamed ask, its text sent as ``explanation`` events while the model writes it."""
+    try:
+        step_id = UUID(str(item.get("id")))
+    except ValueError:
+        return item
+    writing = explanations.live.get(step_id)
+    if writing is None:
+        return item
+    queue.put_nowait(
+        (
+            "progress",
+            {
+                "at": datetime.now(UTC).isoformat(),
+                "type": "summary",
+                "label": "Writing the detailed explanation",
+            },
+        )
+    )
+    async for change in writing.follow():
+        if change is not None:
+            queue.put_nowait(("explanation", change))
+    async with request.app.state.session_factory() as db:
+        step = await db.get(ProjectExploreStep, step_id)
+        return service.step_item(step) if step is not None else item
+
+
 @router.post("/sessions/{session_id}/ask/stream")
 async def stream_ask(
     project_id: UUID,
@@ -664,7 +692,7 @@ async def stream_ask(
                     principal,
                     worker_db,
                 )
-                queue.put_nowait(("result", result.data))
+            queue.put_nowait(("result", await _with_explanation(request, result.data, queue)))
         except asyncio.CancelledError:
             queue.put_nowait(("error", {"code": "ASK_CANCELLED", "message": "Ask was cancelled"}))
         except APIError as exc:

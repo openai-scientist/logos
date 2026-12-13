@@ -176,3 +176,49 @@ async def test_paper_model_text_reaches_the_draft_piece_by_piece():
     seen: list[str] = []
     assert await paper_answers._stream_text(Response(), seen.append) == "Eight heads."
     assert seen == ["Eight ", "heads."]
+
+
+async def test_the_streamed_ask_includes_the_detailed_explanation(harness, monkeypatch):
+    from management.explore import explanations
+
+    step_id = uuid4()
+
+    async def allowed(*_args):
+        pass
+
+    async def answered(*_args):
+        writing = explanations.live[step_id] = explanations.Live()
+
+        async def write():
+            await asyncio.sleep(0)
+            writing.add('{"result": ')
+            writing.add('"GBL leads."}')
+            writing.finish()
+
+        asyncio.get_running_loop().create_task(write())
+        return SimpleNamespace(data={"id": str(step_id), "explanation_status": "pending"})
+
+    monkeypatch.setattr(routes, "_writer", allowed)
+    monkeypatch.setattr(routes.service, "session_of", allowed)
+    monkeypatch.setattr(routes, "ask_in_session", answered)
+    async with harness.factory() as db:
+        response = await routes.stream_ask(
+            uuid4(),
+            uuid4(),
+            routes.SessionAsk(question="which group?"),
+            SimpleNamespace(app=harness.app),
+            None,
+            db,
+        )
+        frames = [frame async for frame in response.body_iterator]
+    explanations.live.pop(step_id, None)
+    names = [frame.split("\n")[0].removeprefix("event: ") for frame in frames]
+    assert names[:2] == ["start", "progress"]
+    assert "Writing the detailed explanation" in frames[1]
+    text = "".join(
+        json.loads(f.split("data: ")[1]).get("text", "")
+        for f in frames
+        if f.startswith("event: explanation")
+    )
+    assert text == '{"result": "GBL leads."}'
+    assert names[-1] == "result"
