@@ -172,6 +172,54 @@ def _forbidden(published: dict[str, Any]) -> dict[str, str]:
     return out
 
 
+#: the decisions of the research contract that state a fault of the data, as the kind of a
+#: Finding: a column known only after the outcome, rows that keep their order in time
+DECIDED = mapping.DECIDED
+
+
+def decided(published: dict[str, Any]) -> list[dict[str, Any]]:
+    """Each decision of the publication's research contract that states a fault, as a Finding
+    the contract confirms: no check need have measured it (a regression outcome has no leakage
+    signal; the order of rows in time is read from the documents)."""
+    contract = (published.get("source") or {}).get("research_contract") or {}
+    lines = _forbidden(published)
+    out = []
+    for c in contract.get("constraints") or []:
+        kind = c.get("kind")
+        if kind not in DECIDED:
+            continue
+        columns = [str(x) for x in c.get("columns") or []]
+        value = c.get("value") if isinstance(c.get("value"), dict) else {}
+        line = lines.get(columns[0]) if columns else f"{c.get('rule')} ({value.get('reason')})"
+        for column in columns or [None]:
+            out.append(
+                {
+                    "id": f"{kind}:{column}" if column else kind,
+                    "kind": kind,
+                    "columns": [column] if column else [],
+                    "counts": {},
+                    "statistics": {},
+                    "status": "error",
+                    "source": "contract",
+                    "reads_outcome": False,
+                    "check": f"contract:{kind}",
+                    "check_version": "contract",
+                    "reason": line,
+                }
+            )
+    return out
+
+
+def _timed(published: dict[str, Any]) -> set[str]:
+    """The columns whose time against the outcome the contract settled, either way."""
+    contract = (published.get("source") or {}).get("research_contract") or {}
+    return {
+        str(t["column"])
+        for t in (contract.get("facts") or {}).get("timing") or []
+        if t.get("column") and t.get("known_before") is not None
+    }
+
+
 def _limitations(published: dict[str, Any]) -> list[dict[str, Any]]:
     return list((published.get("quality_label") or {}).get("limitations") or [])
 
@@ -200,6 +248,8 @@ class Findings:
             for i in sorted({*listed, *cited})
             if self._all[i].get("source") != "rejected"
         }
+        for f in decided(published):
+            self._all[f["id"]] = self.held[f["id"]] = f
 
     def latest(self, any_id: str) -> str | None:
         found = str(any_id).split("~", 1)[0]  # the Workspace's mark on an object id
@@ -237,7 +287,7 @@ def _ledger(raw: dict[str, Any], found: Findings) -> dict[str, Any]:
     )
     # a relation to the outcome is told by a timing question left open or by the column's ban
     timed = {q.get("column") for q in handoff.get("open_questions") or []}
-    timed |= set(_forbidden(published))
+    timed |= set(_forbidden(published)) | _timed(published)
 
     def reported(f: dict[str, Any]) -> bool:
         return (
@@ -293,7 +343,7 @@ def _item(finding: dict[str, Any], meta: dict[str, Any]) -> dict[str, Any] | Non
     """The item of the key the mapping takes the Finding for, with the numbers its rule takes."""
     # the mapping knows a dataset by its files, and one of them alone may not name it (bank)
     files = [name for name, dataset in mapping.DATASET_OF.items() if dataset == meta["dataset"]]
-    rules = (*mapping.RULES, *mapping.PLANTED_RULES, *mapping.P60_RULES)
+    rules = mapping.ALL_RULES
     names = {r.item for r in rules if r.dataset == meta["dataset"]}
     mapped = mapping.map_findings([api._finding(meta["file"], finding)], files)
     return next((m for m in mapped if m["kind"] in names), None)
@@ -391,7 +441,9 @@ def _claims(
         numbers |= {n for f in mine for n in acted.get(f["id"], ())}
         if listed is not None:  # "3 Finding chưa biết" counts the Findings it lists
             numbers.add(float(listed))
-        exposed = any(_part(f) == "confirmation" for f in mine if f["id"] not in by_ban)
+        # the contract's decision and the signals its ban confirms read no outcome to settle
+        settled = by_ban | {f["id"] for f in mine if f.get("source") == "contract"}
+        exposed = any(_part(f) == "confirmation" for f in mine if f["id"] not in settled)
         claims.append(
             {
                 "id": cid,
@@ -413,10 +465,11 @@ def _claims(
                 ),
             }
         )
-        # a claim the ban alone confirms rests on the contract's line, not on a read of y
+        # a claim the contract alone confirms rests on its decision, not on a read of y
+        decision = next((f["id"] for f in mine if f.get("source") == "contract"), None)
         ground = (
-            f"forbidden_column:{first['columns'][0]}"
-            if all(f["id"] in by_ban for f in mine) and label == "confirmatory"
+            decision
+            if decision and all(f["id"] in settled for f in mine) and label == "confirmatory"
             else first["id"]
         )
         chain.append(
@@ -524,14 +577,15 @@ def project(raw_dir: Path) -> dict[str, Any]:
             )
         ],
         # what the publication says of the data's faults, a line each: the limitations that name
-        # their findings, the approved steps and the bans. The label's text joins its head and
+        # their findings, the approved steps and the contract's decisions (``decided``): bans,
+        # the order of rows. The label's text joins its head and
         # every limitation in one line; the disclosures of the process (looks, the seal, the
         # checks not run) are read from the ledger, where their numbers are
         "report_text": "\n".join(
             [
                 *(limit["text"] for limit in limits if _of_faults(limit, found)),
                 *(s["reason"] for s in _recipe(published) if s.get("state") == "approved"),
-                *dict.fromkeys(_forbidden(published).values()),
+                *dict.fromkeys(f["reason"] for f in decided(published)),
             ]
         ),
         "said": [

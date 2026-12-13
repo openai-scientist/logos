@@ -388,11 +388,18 @@ def _planted(dataset: str) -> tuple[Rule, ...]:
         # states that fault, found another way (read in the first real run of the small tier).
         # ``structured_text_candidate`` is not one: it is raised on the clean segments too
         rule("unit_mix", ("unit_candidate", "scale_spread"), "weight_kg"),
-        rule("coded_missing", ("floor_ceiling",), "f2"),
+        rule("coded_missing", ("floor_ceiling",), "f2", n_rows=("n_at_end",)),
+        # the code among the numbers of f2 is what another check on f2 meets there: the values
+        # it puts at the far end, the range it stretches, a code written as text
+        rule("coded_missing", ("extreme_values", "scale_spread", "mixed_types"), "f2"),
         rule("label_spelling", ("label_candidate",), "seg_b"),
         _documented(dataset),
         rule("repeated_rows", ("exact_duplicates",), n_duplicates=("n_duplicates",)),
-        rule("post_event_column", ("leakage_column", "leakage_signal"), synth.POST_EVENT),
+        rule(
+            "post_event_column",
+            ("leakage_column", "leakage_signal", "forbidden_column"),
+            synth.POST_EVENT,
+        ),
         rule(
             "keep_code_as_missing",
             (*MISSING, "zero_as_missing"),
@@ -560,6 +567,31 @@ P60_RULES = _p60()
 P60_TABLES = tuple(dict.fromkeys(r.dataset.removeprefix("p60_") for r in P60_RULES))
 DATASET_OF |= {f"{name}.csv": f"p60_{name}" for name in P60_TABLES}
 
+#: the decisions of a research contract that state a fault (``bridge.project.decided``): they
+#: settle it, and an item a decision states asks for no number
+DECIDED = ("forbidden_column", "keep_row_order")
+
+#: the words of the platform for the items of the real datasets, beside the ``VOCABULARY`` of
+#: ``RULES``: the Intake's unreadable cells and the contract's decisions
+PLATFORM_RULES: tuple[Rule, ...] = (
+    Rule(
+        "bcw",
+        "orig_missing_code",
+        ("mixed_types",),
+        ORIGINAL,
+        take={
+            "cells": ("n_minority",),
+            "rows": ("n_minority",),
+            "column_index": ("@column_index",),
+        },
+    ),
+    Rule("bank", "duration_leak", ("forbidden_column",), BANK, "duration"),
+    Rule("bank", "time_order", ("keep_row_order",), BANK),
+    Rule("p60_uci_bank", "leak_after_call", ("forbidden_column",), column="duration"),
+    Rule("p60_uci_bank", "date_order", ("keep_row_order",)),
+)
+ALL_RULES = (*RULES, *PLANTED_RULES, *P60_RULES, *PLATFORM_RULES)
+
 
 def digest(value: Any) -> str:
     text = json.dumps(value, sort_keys=True, ensure_ascii=False)
@@ -569,7 +601,7 @@ def digest(value: Any) -> str:
 def mapping_hash(rules: Sequence[Rule] = RULES) -> str:
     return digest(
         [
-            [asdict(r) for r in (*rules, *PLANTED_RULES, *P60_RULES)],
+            [asdict(r) for r in (*rules, *PLANTED_RULES, *P60_RULES, *PLATFORM_RULES)],
             VOCABULARY,
             NOT_FINDINGS,
             VERSION_QUESTION,
@@ -650,7 +682,7 @@ def _join(held: dict[str, Any], more: dict[str, Any]) -> None:
 def map_findings(
     findings: Sequence[dict[str, Any]],
     files: Sequence[str],
-    rules: Sequence[Rule] = (*RULES, *PLANTED_RULES, *P60_RULES),
+    rules: Sequence[Rule] = ALL_RULES,
 ) -> list[dict[str, Any]]:
     """The findings of the report for one dataset, whose files of the key are ``files``."""
     dataset = dataset_of(files)

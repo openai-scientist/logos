@@ -202,6 +202,7 @@ def reported(raw: Json) -> list[Json]:
     meta = raw["meta"]
     files = [name for name, dataset in mapping.DATASET_OF.items() if dataset == meta["dataset"]]
     held = [f for f in raw.get("findings") or [] if f.get("source") != "rejected"]
+    held += project.decided(raw.get("published") or {})
     return mapping.map_findings([api._finding(meta["file"], f) for f in held], files)
 
 

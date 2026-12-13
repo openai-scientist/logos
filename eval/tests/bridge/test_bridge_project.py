@@ -287,6 +287,32 @@ def test_a_leakage_signal_on_a_column_the_contract_bans_is_confirmed_by_the_ban(
     assert score(made, None)["properties"]["faithful"]["errors"] == []
 
 
+def test_a_decision_of_the_contract_states_its_fault_with_no_check_behind_it(raw):
+    def decide(published):
+        published["source"]["research_contract"]["constraints"] = [
+            {"kind": "forbidden_column", "columns": ["duration"],
+             "rule": "never use as a predictor: known only after the outcome",
+             "value": {"reason": "duration is known after the call ends"}},
+            {"kind": "keep_row_order", "columns": [],
+             "rule": "do not shuffle the rows: validate on later rows only",
+             "value": {"reason": "the file is ordered by date"}},
+        ]  # fmt: skip
+        published["source"]["research_contract"]["facts"] = {
+            "timing": [{"column": "pdays", "known_before": True, "reason": "a past campaign"}]
+        }
+
+    raw("published", decide)
+    made = project(raw.folder)
+    claims = {c["id"]: c for c in made["claims"]}
+    # no check measures the order of rows: the contract's decision is its finding
+    assert claims["data:duration_leak"]["label"] == "confirmatory"
+    assert claims["data:time_order"]["label"] == "confirmatory"
+    chain = {e["claim_id"]: e["run"] for e in made["evidence_chain"]}
+    assert chain["data:time_order"] == "keep_row_order"
+    assert chain["data:duration_leak"] == "forbidden_column:duration"
+    assert "the file is ordered by date" in made["report_text"]
+
+
 def test_a_step_s_own_numbers_and_a_card_s_preview_are_numbers_the_agent_read(raw):
     def recode(published):
         published["source"]["recipe"][0]["params"] = {"words": ["unknown"], "values": [-7]}

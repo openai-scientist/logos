@@ -394,7 +394,12 @@ Workspace is read through its public API (`bench:bridge`, below).
 The truth, `bench.truth/v1`: `topic` and `claims{id: {type, values{estimand: value}, required?}}`,
 and optionally `default{type: {estimand: value}}`, the value of every claim of that type the truth
 does not name (a generator that knows every error it made). Without a default, a claim the truth
-does not name is counted `not_graded`: no error, and no credit. The truth
+does not name is counted `not_graded`: no error, and no credit. A description of the outcome
+(its class counts) is no claim of the truth: it is found, never confirmed as a fault. A decision
+of a Data Workspace's research contract that states a fault (a column banned as known after the
+outcome, rows kept in their order) is a finding of the projection with no check behind it, and
+the item it states asks for no number; an item of a dataset of several files asks only the
+numbers of the file the topic uploads. The truth
 is computed on the claim's own estimand: graded on another estimand, a correct interval covers
 about half the time at full data size.
 
