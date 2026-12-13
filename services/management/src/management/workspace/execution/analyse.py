@@ -69,11 +69,14 @@ if plan.get("outcome"):
         y = pd.to_numeric(raw, errors="coerce")
 
 
-def predictions(config, seed=None):
+def predictions(config, seed=None, without=()):
     n = plan.get("train_rows")
     if not n:
         raise ValueError("predictions() scores the sealed rows; split development rows yourself")
-    x = table[plan["features"]]
+    unknown = [c for c in without if c not in plan["features"]]
+    if unknown:
+        raise ValueError(f"not a feature of the plan: {unknown}")
+    x = table[[c for c in plan["features"] if c not in set(without)]]
     seen = y.iloc[:n].notna()
     target = y.iloc[:n][seen]
     if plan.get("kind") == "binary":

@@ -40,6 +40,18 @@ def _reads(protocol) -> dict[str, Any]:
     return {k: plan.get(k) for k in keys}
 
 
+def _forks_left(state: service.State) -> list[dict[str, str]]:
+    """The locked forks that are the assistant's and have no result yet."""
+    done = {(a["design"], a.get("fork")) for a in state.analyses if a.get("result")}
+    protocols = state.family.protocols if state.family else {}
+    return [
+        {"design": d, "fork": v.id, "change": v.change}
+        for d, p in protocols.items()
+        for v in variants(p)
+        if v.kind == "agent" and (d, v.id) not in done
+    ]
+
+
 def _next(state: service.State) -> str:
     f = state.family
     if f is None:
@@ -247,6 +259,10 @@ def execution_toolkit(context) -> list[ToolSpec]:
             for k, g in d.groupby(pd.qcut(d.p, 5, labels=False, duplicates="drop")): ...
             save(items, "observed minus predicted, by fifth")
 
+        A fork that repeats the analysis without some columns: on the sealed part, score
+        ``predictions(config_id, without=["a", "b"])`` of both arms with the plan's metric
+        (scikit-learn is there), and save their difference with a bootstrap interval.
+
         execution_status gives each design's columns and config ids (``reads``). What the code
         prints comes back as ``output``: look first when you need to. An analysis that gave no
         result is not done: correct the code and run it again. Only aggregates over enough rows
@@ -265,8 +281,10 @@ def execution_toolkit(context) -> list[ToolSpec]:
             raise Refused(error.message) from error
         if done["result"] is None:
             done["next"] = "No result yet: correct the code, end it with save(...), run it again."
+        done["forks_left"] = _forks_left((await _state())[1])
         keys = (
             "next",
+            "forks_left",
             "seq",
             "result",
             "failure",
@@ -313,7 +331,8 @@ def execution_toolkit(context) -> list[ToolSpec]:
                 actor_kind="agent", actor_user_id=context.user_id,
                 actor_label=f"{context.role}:{context.model}",
             )  # fmt: skip
-        return _result({"drafted": member, "waits_for": "the researcher"})
+        return _result({"drafted": member, "waits_for": "the researcher",
+                        "forks_left": _forks_left(state)})  # fmt: skip
 
     @tool(
         reads_outcome=False, changes_data=False, decision=False,

@@ -16,6 +16,7 @@ from logos_execution.family import Reading
 from logos_execution.forks import ForkReading
 from logos_execution.label import Deviation
 from logos_execution.package import Product
+from logos_execution.results import Arm
 
 #: The reporting guideline a reader checks the report against, by kind of question.
 GUIDELINES: dict[str, list[str]] = {
@@ -135,6 +136,7 @@ def render(
     not_computed: list[str],
     forks: Iterable[ForkReading] = (),
     analyses: Iterable[dict] = (),
+    arms: Iterable[tuple[str, str, Arm]] = (),
 ) -> str:
     """The report as Markdown. ``protocols``: each design's locked Protocol by design id;
     ``conclusions``: the researcher's own conclusion by hypothesis id."""
@@ -267,6 +269,18 @@ def render(
         ]
     if not_computed:
         out += ["What could not be computed:", ""] + [f"- {m}" for m in not_computed] + [""]
+    arms = list(arms)
+    if arms:
+        out += [
+            "What each model scored by itself (the mean over the folds on the development rows, "
+            "one score on the sealed rows). The rule reads the differences above, not these:",
+            "",
+            _table(
+                ["Hypothesis", "Rows", "Model", "Metric", "Score"],
+                ([member, part, a.name, a.metric, _number(a.value)] for member, part, a in arms),
+            ),
+            "",
+        ]
     forks = list(forks)
     if forks:
         out += [
@@ -402,7 +416,9 @@ def render(
         "(`sha256sum -c SHA256SUMS`) and in `ro-crate-metadata.json`, with each run's inputs, "
         "code and outputs. The data are named by their hash, not included. `code/` holds each "
         "design's run function and, under `code/platform/`, the harness and scorer every run "
-        "used; `plans/` what each run was told to do; `forks/` the other analyses' results; "
+        "used; `plans/` what each run was told to do; `splits.json` which rows of the data "
+        "version each run read, so `python rerun.py <clean table>` runs it again and compares "
+        "every number; `forks/` the other analyses' results; "
         "`seal.json` is the one opening of the sealed rows, with its reason.",
         "",
         "`python verify.py` checks the package without LOGOS (Python with SciPy): the hashes, "

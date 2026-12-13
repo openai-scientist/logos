@@ -23,6 +23,7 @@ conclusion depends on the order the runs finished in."""
 from __future__ import annotations
 
 import asyncio
+import base64
 import io
 import json
 import logging
@@ -31,6 +32,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID, uuid4
 
+import numpy as np
 import pandas as pd
 from fastapi.concurrency import run_in_threadpool
 from logos_design import check
@@ -43,7 +45,7 @@ from logos_execution.forks import ForkReading, plan_of, read_forks, source_of, v
 from logos_execution.label import Deviation, label
 from logos_execution.phases import Progress
 from logos_execution.plan import Part, run_plan
-from logos_execution.results import Result, read
+from logos_execution.results import Arm, Result, read
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -411,6 +413,15 @@ async def _write(
         )
 
 
+def _split(whole: pd.DataFrame, development: pd.DataFrame) -> dict[str, Any]:
+    """Which rows of the version are sealed, by position: one bit a row, never a value."""
+    sealed = ~whole.index.isin(development.index)
+    return {
+        "rows": int(len(whole)),
+        "sealed": base64.b64encode(np.packbits(sealed).tobytes()).decode("ascii"),
+    }
+
+
 async def _execute(
     app_state,
     workspace_id: UUID,
@@ -442,6 +453,7 @@ async def _execute(
             table, train_rows, read_facts = await run_in_threadpool(
                 _table, protocol, part, whole, development
             )
+            split = _split(whole, development)
             s = load(protocol.standard)
             plan = run_plan(protocol, part, train_rows=train_rows, standard=s)
             if variant is not None:
@@ -503,6 +515,7 @@ async def _execute(
         "plan_sha256": check.sha256(json.dumps(plan, sort_keys=True)),
         # what the sandbox was told to do, so the run can be done again from the data
         "plan": plan,
+        "split": split,
         "data": read_facts,
         "seconds": round((datetime.now(UTC) - started).total_seconds(), 2),
     }
@@ -973,7 +986,39 @@ def render(state: State, products: list[package.Product], title: str) -> str:
         not_computed=state.reading["not_computed"],
         forks=_carried_out(state),
         analyses=state.analyses,
+        arms=[
+            (str(done["result"]["member"]), part, Arm.model_validate(a))
+            for (_, part), done in sorted(state.done.items())
+            for a in (done.get("result") or {}).get("arms") or []
+        ],
     )
+
+
+def _splits(state: State) -> dict[str, Any] | None:
+    """``splits.json``: the rows each run read, for ``rerun.py``; None for runs made before the
+    split was kept."""
+    f = state.family
+    runs = {k: d for k, d in state.done.items() if "result" in d}
+    if f is None or not runs or any("split" not in d for d in runs.values()):
+        return None
+    first = next(iter(runs.values()))["split"]
+    if any(d["split"] != first for d in runs.values()):
+        return None
+    return {
+        "clean_version_id": f.data["clean_version_id"],
+        "clean_sha256": f.data["clean_sha256"],
+        **first,
+        "runs": {
+            f"{design}-{part}": {
+                "design": design,
+                "part": part,
+                "columns": d["data"]["columns"],
+                # a registered method reads the sealed rows alone, a model the development ones too
+                "sealed_only": "train_rows" not in d["plan"],
+            }
+            for (design, part), d in runs.items()
+        },
+    }
 
 
 async def assemble(app_state, workspace: Workspace, title: str, *, user_id: UUID):
@@ -1009,6 +1054,9 @@ async def assemble(app_state, workspace: Workspace, title: str, *, user_id: UUID
         for (design, part), done in state.done.items():
             if "plan" in done:
                 files[f"plans/{design}-{part}.json"] = json.dumps(done["plan"], indent=2).encode()
+        splits = _splits(state)
+        if splits is not None:
+            files["splits.json"] = json.dumps(splits, indent=2).encode("utf-8")
         if state.analyses:  # the names every analysis starts with
             from management.workspace.execution.analyse import PRELUDE
 

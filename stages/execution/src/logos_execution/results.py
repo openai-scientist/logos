@@ -43,6 +43,17 @@ class Item(_M):
     label: str
 
 
+class Arm(_M):
+    """What one configuration scored by itself, beside the differences the rule reads."""
+
+    config: str
+    name: str
+    metric: str
+    #: the mean over the folds, or the one score on the sealed rows
+    value: float
+    folds: int
+
+
 class Result(_M):
     """What one run of one design found: frozen once written."""
 
@@ -51,6 +62,7 @@ class Result(_M):
     part: Part
     question_type: str
     items: list[Item]
+    arms: list[Arm] = []
     #: what could not be computed, in words (never a row or a cell)
     not_computed: list[str] = []
     rows: int
@@ -85,6 +97,20 @@ def _differences(folds: dict[str, Any], compared: str, reference: str, metric: s
         for f in folds.get(compared) or []
         if f.get(metric) is not None and (f["repeat"], f["fold"]) in base
     ]
+
+
+def _arms(scores: dict[str, Any], metric: str | None, names: dict[str, str]) -> list[Arm]:
+    out = []
+    for config, folds in (scores.get("configs") or {}).items():
+        got = [float(f[metric]) for f in folds or [] if metric and f.get(metric) is not None]
+        if got and metric:
+            out.append(
+                Arm(
+                    config=config, name=names.get(config, config), metric=metric,
+                    value=sum(got) / len(got), folds=len(got),
+                )
+            )  # fmt: skip
+    return out
 
 
 def read(
@@ -175,6 +201,7 @@ def read(
         part=part,
         question_type=qtype,
         items=items,
+        arms=_arms(scores, metric, names),
         not_computed=missing,
         rows=int(facts.get("rows") or 0),
         environment=(scores.get("environment") or {}).get("id"),
