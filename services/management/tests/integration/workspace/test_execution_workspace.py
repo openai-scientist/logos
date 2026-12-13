@@ -31,6 +31,7 @@ from management.workspace.data.sandbox import client_and_options
 from management.workspace.design.run import design_jobs
 from management.workspace.design.service import KIND
 from management.workspace.execution import service as execution
+from management.workspace.execution.analyse import analyse
 from management.workspace.execution.tools import execution_toolkit
 from management.workspace.models import Workspace
 from management.workspace.record import append_record, study_writes
@@ -491,6 +492,31 @@ def _bcw() -> tuple[bytes, str, str]:
 
 TABLES = {"bank": _bank, "bcw": _bcw}
 
+#: the assistant's analysis in a live run: the class-weighted arm fitted on the development rows,
+#: its predicted risk against the observed share on the sealed rows, by fifth of predicted risk
+CALIBRATION = """
+import json, runfn
+import numpy as np, pandas as pd
+plan = json.load(open("plan.json")); t = pd.read_parquet("table.parquet")
+y = (t[plan["outcome"]].astype(str) == str(plan["positive_class"])).astype(int)
+X = t[plan["features"]] if plan.get("features") else t.drop(columns=[plan["outcome"]])
+n = plan["train_rows"]
+arm = next(c["id"] for c in plan["configs"] if "class_weight" in str(c["arm"]))
+model = runfn.build(arm, plan["seed_base"])
+model.fit(X.iloc[:n], y.iloc[:n])
+p = model.predict_proba(X.iloc[n:])[:, 1]; obs = y.iloc[n:].to_numpy()
+bins = pd.qcut(p, 5, labels=False, duplicates="drop")
+items = []
+for b in sorted(set(bins)):
+    k = bins == b
+    items.append({"label": f"fifth {b + 1}: observed share", "estimate": float(obs[k].mean()),
+                  "n": int(k.sum())})
+    items.append({"label": f"fifth {b + 1}: mean predicted", "estimate": float(p[k].mean()),
+                  "n": int(k.sum())})
+json.dump({"items": items, "notes": "class weighting shifts predicted risk"},
+          open("result.json", "w"))
+"""
+
 
 @pytest.fixture
 def docker_sandbox(harness: Harness):
@@ -611,6 +637,35 @@ async def test_a_comparison_of_methods_on_a_bench_table_runs_confirms_and_packs(
         readings = read.json()["data"]["readings"]
         sealed = [r for r in readings if r["part"] == "sealed"]
         assert sealed and all(r["level"] == "confirmation" for r in sealed), sealed
+        forks = read.json()["data"]["forks"]
+        recheck = [f for f in forks if f["fork"] == "unseen_seeds_recheck"]
+        assert recheck and all(f["decision"] for f in recheck), forks
+        # the assistant's own analysis of the sealed rows, in the same Docker sandbox
+        async with study_writes(harness.app.state, UUID(exec_ws["id"])) as db:
+            held = await db.get(Workspace, UUID(exec_ws["id"]))
+        analysed = await analyse(
+            harness.app.state, held, design=view["id"], part="sealed",
+            purpose="Calibration of the class-weighted arm by decile", code=CALIBRATION,
+            fork=None, user_id=UUID(user), actor_label="assistant:live",
+        )  # fmt: skip
+        assert analysed["failure"] is None and analysed["reproduced"] is True, analysed
+        agent = None
+        if os.environ.get("LOGOS_AGENT_MODEL"):
+            # the assistant on its real model: it analyses beside the plan and drafts the
+            # conclusion; the researcher's conclusion below is still their own
+            harness.app.state.workspace_toolkits = {"execution": execution_toolkit}
+            # the models of the environment, not the harness's scripted one
+            harness.app.state.workspace_models = None
+            sess = await agent_session(client, s, exec_ws["id"])
+            ask = (
+                "The family is read. Carry out the forks of the plan that are yours, look at the "
+                "sealed predictions as a careful analyst would (calibration, errors by group) "
+                "with execution_analyse, then draft the conclusion."
+            )
+            await turn(harness, client, s, exec_ws["id"], sess["id"], ask)
+            agent = (await client.get(base)).json()["data"]
+            assert agent["analyses"], "the assistant ran no analysis"
+            assert agent["drafts"], "the assistant drafted no conclusion"
         await client.post(
             f"{base}/conclusions",
             json={"member": readings[0]["member"],
@@ -642,7 +697,8 @@ async def test_a_comparison_of_methods_on_a_bench_table_runs_confirms_and_packs(
             assert line not in body
         events = [r.kind for r in await records(harness, exec_ws["id"])]
         (OUT / f"execution-{name}.json").write_text(
-            json.dumps({"state": state, "readings": readings, "events": events}, indent=2),
+            json.dumps({"state": state, "readings": readings, "events": events,
+                        "agent": agent}, indent=2),  # fmt: skip
             encoding="utf-8",
         )
         assert UUID(exec_ws["id"])

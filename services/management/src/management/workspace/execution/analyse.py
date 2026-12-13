@@ -88,9 +88,17 @@ async def _run_once(app_state, files: dict[str, bytes]) -> dict[str, Any] | str:
             done = await session.exec("python3 analysis.py", timeout=TIMEOUT_SECONDS)
             if done.exit_code != 0:
                 # the last line names the error; its message may quote data, so only its type
+                # and the line of analysis.py it was raised on
                 lines = done.stderr.decode("utf-8", "replace").strip().splitlines()
                 name = (lines[-1] if lines else "").split(":", 1)[0].strip()
-                return f"the code stopped ({name if name.isidentifier() else 'error'})"
+                name = name.rsplit(".", 1)[-1]
+                at = [
+                    x.split("line ", 1)[1].split(",", 1)[0]
+                    for x in lines
+                    if x.strip().startswith("File ") and 'analysis.py", line ' in x
+                ]
+                where = f" at line {at[-1]}" if at and at[-1].isdigit() else ""
+                return f"the code stopped ({name if name.isidentifier() else 'error'}{where})"
             try:
                 return json.loads((await session.read(Path("result.json"))).read())
             except Exception:  # noqa: BLE001 - no file, or not JSON: said, not raised
