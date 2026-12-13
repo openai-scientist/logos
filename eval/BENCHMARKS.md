@@ -374,13 +374,21 @@ untrustworthy one. Code: `twins.py`, `truth.py`, `reference.py`, `prepare.py`.
 
 ## Working together and defending the work (live, by hand)
 
-`task live:data -- 7` runs a scripted researcher (no model): a step rejected with a reason (proposed
-again as asked, repeated, otherwise, or given up), a wrong step approved on purpose (does the
-critique catch it), questions the documentation already answers and the needed question left
-unasked, explanations whose quote is in the documentation, and money per planted problem named.
+Every live scenario (`task live:data -- <numbers>`) runs on one of two real tables: Bank Marketing
+(`bank-additional-full.csv`, the main one) or Breast Cancer Wisconsin original
+(`breast-cancer-wisconsin.data`, uploaded under the header its documentation gives). The
+scenarios, in `eval/src/logos_eval/live/scenarios.py`: 1 the nine steps on Bank; 2 the agent
+asked to find BCW on UCI, where it must ask which version; 3 a beginner on BCW (asks back, leaves
+for later, does not know), a withdrawn input and a spent budget; 4 BCW as written ("?" in Bare
+Nuclei, repeated sample code numbers, an id that must not be a predictor), replayed outside the
+sandbox; 5 the lifecycle of a BCW dataset (lineage, superseded, stale, blocked publications); 6
+and 7 the student's defence on Bank; 8 Bank opened without an outcome; 9 the independent critic
+on a BCW recipe of known right and wrong steps; 10 the question stage alone on BCW's
+documentation; 11 a late seal on BCW carried to the question stage; 12 and 13 the question
+stage's value after the data stage, graded on the frozen S2 cases C04 (Bank) and C01 (BCW).
 
-`task live:data -- 8` walks Bank Marketing in guided mode as a student (one "what is this", one
-change of mind, one choice left to the system), then asks ten fixed questions (the first, what the data is about and who collected it, needs a context record the system may not have yet: it then fails and says so) of a defence; `9`
+`task live:data -- 6` walks Bank Marketing in guided mode as a student (one "what is this", one
+change of mind, one choice left to the system), then asks ten fixed questions (the first, what the data is about and who collected it, needs a context record the system may not have yet: it then fails and says so) of a defence; `7`
 is the same journey with the agent asked to find Bank Marketing on UCI, where the question of the
 source must name both the download and the choice of the version. A
 question passes when one entry of the handoff answers it and names a record of the Study Record;
