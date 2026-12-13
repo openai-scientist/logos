@@ -167,3 +167,26 @@ def test_the_agent_reads_the_phase_who_does_what_the_work_left_and_the_guide():
     other = PLAN.now_text(PLAN.progress(_rows(work=work), "a"))
     assert "do y" not in other
 
+
+def test_a_plan_that_allows_it_leaves_a_minimum_open_with_a_reason_never_an_integrity_one():
+    from dataclasses import replace
+
+    lenient = replace(PLAN, open_with_reasons=True)
+    two = PLAN.phases[0]
+    lenient = replace(lenient, phases=(
+        replace(two, exits=(*two.exits, Exit("v", "oa", "v holds", "make v", integrity=True,
+                                              minimum=True))),
+        *PLAN.phases[1:],
+    ))  # fmt: skip
+    rows = _rows()
+    rows["a"] = Row({"x": NO, "v": passed("ok")}, True)
+    out = lenient.progress(rows, "a")
+    with pytest.raises(ValueError, match="reason for each condition.*x"):
+        lenient.change(out, "b")
+    with pytest.raises(ValueError, match="minimum is open"):
+        PLAN.change(PLAN.progress(_rows(), "a"), "b", {"x": "tried"})  # not in a strict plan
+    moved = lenient.change(out, "b", {"x": "the source is closed"})
+    assert moved["carried"] == ["First: x holds (left open: the source is closed)"]
+    rows["a"] = Row({"x": NO, "v": NO}, True)
+    with pytest.raises(ValueError, match="integrity condition cannot be left open: v"):
+        lenient.change(lenient.progress(rows, "a"), "b", {"x": "a", "v": "b"})

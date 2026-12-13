@@ -119,7 +119,7 @@ def test_a_question_owes_its_type_when_it_is_answered_and_a_claim_within_its_cei
     record.append(_question("describe", {}, "describe"))
     assert _exit(record, "question") == {
         "candidates": True, "framed": True, "typed": True, "done_when": False,
-        "within_ceiling": True, "working": True, "early_hypotheses": True,
+        "within_ceiling": True, "working": True, "early_hypotheses": True, "leads": True,
     }  # fmt: skip
     record.append(_question("describe", {}, "causal", done_when="the share is known"))
     met = _exit(record, "question")
@@ -147,7 +147,8 @@ def test_the_agent_reads_its_phase_minimum_and_can_explore_across_phases():
     assert "Why it matters: Know what problem the study serves" in text
     assert "- Problem Statement (open)" in text
     assert "search and screen studies" not in text  # the work of later phases is not shown
-    assert "keep drafts across phases" in text
+    assert "Read, look and compute freely in any phase" in text
+    assert "with your reason for it (open_reasons)" in text
 
 
 def test_research_access_is_open_while_formal_hypotheses_and_publication_are_gated():

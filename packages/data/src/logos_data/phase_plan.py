@@ -249,6 +249,10 @@ class PhasePlan:
     start: Callable[[Any], str] | None = None
     cross_phase_tools: frozenset[str] = frozenset()
     guidance: str = GUIDE
+    #: a minimum condition that cannot be met may be left open on the move forward, with a
+    #: reason for each, which the researcher approves on the card and the handoff carries; an
+    #: integrity condition never. False: the minimum holds before any move forward.
+    open_with_reasons: bool = False
 
     def current(self, record: Any) -> str:
         """The phase of the last ``PhaseEntered`` of this plan; before any, ``start``."""
@@ -275,6 +279,7 @@ class PhasePlan:
         by: str,
         summary: str,
         reason: str | None = None,
+        reasons: Mapping[str, str] | None = None,
     ) -> tuple[PhaseSummary, PhaseEntered]:
         """Move to ``to``: a ``PhaseSummary`` of the phase left (the words of who moved, with the
         counts and the open conditions code adds), then a ``PhaseEntered``. Going back needs a
@@ -282,7 +287,7 @@ class PhasePlan:
         condition past the minimum not met is carried to the handoff as a limitation."""
         if not summary.strip():
             raise ValueError("a change of phase needs a summary of what was done")
-        plan = self.change(progress, to)
+        plan = self.change(progress, to, reasons)
         reason = (reason or "").strip() or None
         if plan["back"] and reason is None:
             raise ValueError("going back to an earlier phase needs a reason")
@@ -403,7 +408,12 @@ class PhasePlan:
             )
         return out
 
-    def change(self, progress: Sequence[Mapping[str, Any]], to: str) -> dict[str, Any]:
+    def change(
+        self,
+        progress: Sequence[Mapping[str, Any]],
+        to: str,
+        reasons: Mapping[str, str] | None = None,
+    ) -> dict[str, Any]:
         """What moving to ``to`` would record, written nowhere: the phase left, the direction,
         its counts and the exit conditions not met. Going forward goes to the next phase that
         applies, once every minimum condition of the phase left holds: else ``ValueError``
@@ -423,19 +433,43 @@ class PhasePlan:
                     f"the phases are done in order: {now['name']} goes on to {skipped[0]} next"
                 )
             if not now["ready"]:
-                raise ValueError(
-                    f"{now['name']} is not done: its minimum is open: "
-                    + "; ".join(_open(now, minimum=True))
-                )
+                self._left_open(now, reasons or {})
         unmet = _open(now)
+        carried = [] if back else _open(now, minimum=False)
+        if not back and not now["ready"]:
+            carried = [
+                f"{now['name']}: {c['text']} (left open: {(reasons or {})[c['key']].strip()})"
+                for c in now["exit"]
+                if c["minimum"] and not c["met"]
+            ] + carried
         return {
             "from": now["key"],
             "to": to,
             "back": back,
             "counts": {k: v for k, v in now.items() if k not in _NOT_COUNTS},
             "open": unmet,
-            "carried": [] if back else _open(now, minimum=False),
+            "carried": carried,
         }
+
+    def _left_open(self, now: Mapping[str, Any], reasons: Mapping[str, str]) -> None:
+        """Whether the minimum of ``now`` may be left open: never in a plan that does not allow
+        it, never an integrity condition, and only with a reason for each condition open."""
+        opened = [c for c in now["exit"] if c["minimum"] and not c["met"]]
+        listed = "; ".join(_open(now, minimum=True))
+        if not self.open_with_reasons:
+            raise ValueError(f"{now['name']} is not done: its minimum is open: {listed}")
+        if held := [c["key"] for c in opened if c["integrity"]]:
+            raise ValueError(
+                f"{now['name']} is not done: an integrity condition cannot be left open: "
+                + ", ".join(held)
+            )
+        if missing := [c for c in opened if not str(reasons.get(c["key"], "")).strip()]:
+            raise ValueError(
+                f"{now['name']} is not done: its minimum is open: {listed}. Do the work, or give "
+                "a reason for each condition you cannot meet (open_reasons, by key: "
+                + ", ".join(c["key"] for c in missing)
+                + "): what was tried and what is missing; the researcher decides on the card"
+            )
 
     def now_text(
         self, progress: Sequence[Mapping[str, Any]], open_before: Sequence[str] = ()
@@ -459,6 +493,11 @@ class PhasePlan:
                 "minimum met: you may propose the next phase"
                 if now["ready"]
                 else "minimum open: finish it before the next phase"
+                + (
+                    ", or propose the move with a reason for each condition you cannot meet"
+                    if self.open_with_reasons
+                    else ""
+                )
             ),
             f"Why it matters: {now['value']}",
             f"Who does what: code {roles['code']}; you {roles['agent']}; the researcher "

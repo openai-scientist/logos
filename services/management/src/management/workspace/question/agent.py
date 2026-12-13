@@ -261,6 +261,13 @@ def phase_access(app_state, workspace: Workspace, actor: Actor) -> PhaseAccess:
     return PhaseAccess(run, note=note)
 
 
+class LeadNote(BaseModel):
+    """Why a lead of the data handoff is not pursued (``question_note_leads``)."""
+
+    lead: str
+    why: str
+
+
 def question_toolkit(context) -> list[ToolSpec]:
     actor = Actor("agent", context.user_id, f"{context.role}:{context.model}")
     by = f"agent:{context.role}"
@@ -630,6 +637,41 @@ def question_toolkit(context) -> list[ToolSpec]:
         out = {"run": run_ids[-1] if run_ids else None, **found}
         return Result(out, refs=refs, words=_strings(out))
 
+    @tool(
+        reads_outcome=False,
+        changes_data=False,
+        decision=False,
+        title="Note the leads not pursued",
+    )
+    async def question_note_leads(notes: list[LeadNote]) -> Result:
+        """Say, for each lead of the data handoff you do not build a candidate on, why it is not
+        pursued: the same pattern as another lead, too small to matter, an artefact of how the
+        data was collected, outside the purpose. ``lead``: its id as question_read_data or the
+        phase text lists it (a pattern or finding id, or ``<run>#<condition>`` for a subgroup or
+        rule a mining run kept). A lead a candidate rests on needs no note."""
+
+        def work(record, _data):
+            known = data_view.leads(record)
+            if bad := sorted({n.lead for n in notes} - known.keys()):
+                raise ValueError(f"not a lead of the data handoff: {bad}")
+            if empty := [n.lead for n in notes if not n.why.strip()]:
+                raise ValueError(f"say why each lead is not pursued: {empty}")
+            return [
+                record.append(
+                    Decision(
+                        stop=data_view.LEAD,
+                        subject=n.lead,
+                        choice="not_pursued",
+                        reason=n.why.strip(),
+                        by=by,
+                    )
+                )  # fmt: skip
+                for n in notes
+            ]
+
+        made, refs = await run(work)
+        return Result({"noted": len(made)}, refs=refs)
+
     @tool(reads_outcome=False, changes_data=False, decision=False, title="Read the settled data")
     async def question_read_data() -> Result:
         """What the data stage settled: the data version, its columns and their confirmed roles,
@@ -667,6 +709,7 @@ def question_toolkit(context) -> list[ToolSpec]:
                     k: len((record.facts or {}).get(k) or [])
                     for k in ("analyses", "findings", "patterns")
                 },
+                "leads": data_view.leads(record),
                 "issues": [
                     {"kind": i.kind, "columns": list(i.columns), "counts": i.counts}
                     for i in data.issues
@@ -1937,6 +1980,7 @@ def question_toolkit(context) -> list[ToolSpec]:
         question_request_handoff,
         question_read_data,
         question_analyse_data,
+        question_note_leads,
         question_record_data_need,
         question_search_literature,
         question_approve_sources,

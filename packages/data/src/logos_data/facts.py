@@ -168,6 +168,7 @@ def facts(record: StudyRecord) -> dict[str, Any]:
                 "columns": list(f.columns),  # type: ignore[attr-defined]
                 "counts": dict(f.counts),
                 "statistics": dict(f.statistics),
+                "params": dict(f.params),
                 "part": f.part,
                 "reads_outcome": f.reads_outcome,
                 "status": f.status,

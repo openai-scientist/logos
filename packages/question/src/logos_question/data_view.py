@@ -42,6 +42,55 @@ def _looks(record: StudyRecord, facts: Mapping[str, Any]) -> tuple[Look, ...]:
     return tuple(ledger.values())
 
 
+#: The stop where the agent notes why a lead of the data handoff is not pursued.
+LEAD = "lead"
+
+
+def _where(where: Mapping[str, Any]) -> str:
+    return " & ".join(f"{column}={value}" for column, value in where.items())
+
+
+def _found(run_id: str, output: Mapping[str, Any]) -> dict[str, str]:
+    """What a mining run found that its own test kept (``subgroups``, ``rules``), each as
+    ``<run>#<condition>`` with its numbers."""
+    out = {}
+    for g in output.get("subgroups") or []:
+        if isinstance(g, Mapping) and isinstance(g.get("where"), Mapping):
+            rate = g.get("rate", g.get("mean"))
+            out[f"{run_id}#{_where(g['where'])}"] = (
+                f"subgroup {_where(g['where'])}: {g.get('rows')} rows, outcome {rate}, "
+                f"p adjusted {g.get('p_adjusted')}"
+            )
+    for r in output.get("rules") or []:
+        if isinstance(r, Mapping) and isinstance(r.get("if"), Mapping):
+            rule = f"{_where(r['if'])} -> {_where(r.get('then') or {})}"
+            out[f"{run_id}#{rule}"] = (
+                f"rule {rule}: lift {r.get('lift')}, p adjusted {r.get('p_adjusted')}"
+            )
+    return out
+
+
+def leads(record: StudyRecord) -> dict[str, str]:
+    """What the data handoff found, each item a lead the question stage answers for (id ->
+    what it is): every pattern the data stage wrote, every finding whose test passed its own
+    level, and every subgroup or rule its mining runs kept. The thresholds are the engines'
+    own; none is set here."""
+    facts = getattr(record, "facts", None)
+    if facts is None:
+        facts = facts_of(record)
+    out: dict[str, str] = {}
+    for p in facts.get("patterns") or []:
+        out[p["id"]] = f"pattern on {', '.join(p.get('columns') or [])}: {p.get('description')}"
+    for f in facts.get("findings") or []:
+        p_value = (f.get("statistics") or {}).get("p_value")
+        level = (f.get("params") or {}).get("level")
+        if f.get("reads_outcome") and None not in (p_value, level) and p_value <= level:
+            out[f["id"]] = f"{f.get('kind')} on {', '.join(f.get('columns') or [])}: p {p_value}"
+    for a in facts.get("analyses") or []:
+        out |= _found(a["id"], a.get("output") or {})
+    return out
+
+
 def evidence_ids(record: StudyRecord) -> dict[str, str]:
     """The items of the data handoff a claim may rest on (id -> topic): what the data stage
     computed (``analyses``), found and wrote up, read from the pinned package."""
@@ -54,8 +103,16 @@ def evidence_ids(record: StudyRecord) -> dict[str, str]:
         for item in facts.get(topic) or []
         if isinstance(item, Mapping) and item.get("id")
     }
+    found |= {lead: "leads" for lead in leads(record) if lead not in found}
     # what this stage computed itself on the pinned version (question_analyse_data)
-    return found | {run.id: "analyses" for run in record.items(Run) if run.id not in found}
+    for run in record.items(Run):
+        found.setdefault(run.id, "analyses")
+        found |= {
+            k: "leads"
+            for k in _found(run.id, run.output or {})  # type: ignore[attr-defined]
+            if k not in found
+        }
+    return found
 
 
 def _source(candidate: Mapping[str, Any]) -> str:

@@ -32,6 +32,7 @@ from typing import Any
 
 from logos_data.objects import PhaseSummary
 from logos_data.phase_plan import (
+    GUIDE,
     Criterion,
     Exit,
     Output,
@@ -51,7 +52,7 @@ from logos_data.review import ReviewFinding
 from logos_data.review import open_blockers as unmet_findings
 from logos_question import ethics, framing, hypothesis_candidates, review, rules, synthesis
 from logos_question.cards import current as current_cards
-from logos_question.data_view import DataView, evidence_ids
+from logos_question.data_view import LEAD, DataView, evidence_ids, leads
 from logos_question.families import FORMS, HYPOTHESES
 from logos_question.feasibility import feasibility, feasible, issues_for
 from logos_question.objects import (
@@ -226,6 +227,16 @@ PLAN = PhasePlan(
                     "a written purpose",
                     "Let the agent propose a few candidate questions, or add your own; say why "
                     "each matters.",
+                ),
+                Exit(
+                    "leads",
+                    "early_hypotheses",
+                    "[C1.3, Q2.1] every lead the data handoff holds (a pattern, a finding its "
+                    "test kept, a subgroup or rule its mining kept) has an exploratory candidate "
+                    "resting on it, or a note why it is not pursued",
+                    "Read the data handoff by topic (analyses, findings, patterns); build "
+                    "candidates on the leads with their ids as refs, and note the others with "
+                    "question_note_leads.",
                 ),
                 Exit(
                     "working",
@@ -692,7 +703,7 @@ PLAN = PhasePlan(
 #: The exit conditions each phase cannot be left forward without (``Exit.minimum``).
 MINIMUM: dict[str, tuple[str, ...]] = {
     "context": ("goal", "domain", "sensitive", "ethics"),
-    "question": ("candidates", "working", "typed", "done_when", "within_ceiling"),
+    "question": ("candidates", "leads", "working", "typed", "done_when", "within_ceiling"),
     "literature": ("protocol", "screened", "assessment", "quotes"),
     "synthesis": ("evidence", "gaps", "grounded", "gap_chosen"),
     "hypothesis": ("standing", "measured", "look", "within_ceiling", "falsifiable"),
@@ -704,7 +715,8 @@ MINIMUM: dict[str, tuple[str, ...]] = {
 #: Tools displayed with each phase's work. Research drafts can be written across phases.
 TOOLS: dict[str, tuple[str, ...]] = {
     "context": ("question_write_purpose",),
-    "question": ("question_propose", "question_propose_hypothesis_candidates"),
+    "question": ("question_propose", "question_propose_hypothesis_candidates",
+                 "question_note_leads"),
     "literature": ("question_screen", "question_screen_round", "question_write_protocol",
                    "question_appraise_source", "question_record_review_scope",
                    "question_record_finding", "question_extract_finding",
@@ -731,11 +743,19 @@ PLAN = replace(
             "run_final_review",
         }
     ),
+    open_with_reasons=True,
     guidance=(
-        "Use the phases to explain progress. Read, search, analyze and keep drafts across phases "
-        "whenever this helps the research. Start from the available sources and the work already "
-        "recorded. Propose phase changes and show the minimum left open. Ask for approval on "
-        "formal selection, changes to the approved purpose, and publication."
+        GUIDE
+        + " Each exit condition names, in brackets, the criteria of the question-stage standard "
+        "it checks (C1 context, Q2 question, L3 literature, S4 synthesis, H5 hypothesis, CR6 "
+        "critique): work to them, with evidence on the record. With a data handoff, its "
+        "analyses, findings and patterns are the first evidence: every lead it holds is answered "
+        "for before the literature, and the literature then explains, contradicts or bounds "
+        "them. In this Workspace a minimum condition you truly cannot meet may be left open on "
+        "the move card with your reason for it (open_reasons): say what was tried and what is "
+        "missing; the researcher decides, the handoff carries it, and an integrity condition "
+        "is never left open. Ask for approval on formal selection, changes to the approved "
+        "purpose, and publication."
     ),
     phases=tuple(
         replace(
@@ -1189,18 +1209,43 @@ def _context_row(
     )  # fmt: skip
 
 
+def _leads(record: StudyRecord) -> tuple[dict[str, str], list[str]]:
+    """The leads of the data handoff and those nothing answers for yet: no current candidate or
+    hypothesis rests on it, and no note says why it is not pursued."""
+    found = leads(record)
+    used = {r for c in hypothesis_candidates.view(record) if c["current"] for r in c["refs"]}
+    used |= {r for h in current_hypotheses(record) for r in h.grounds}
+    noted = {d.subject for d in record.items(Decision) if d.stop == LEAD and d.reason.strip()}  # type: ignore[attr-defined]
+    return found, [k for k in found if k not in used | noted]
+
+
+def _leads_criterion(record: StudyRecord) -> tuple[Criterion, list[str]]:
+    found, unanswered = _leads(record)
+    if not found:
+        return na("the data handoff holds no lead (no data, or nothing its tests kept)"), []
+    return check(not unanswered, f"{len(found)} leads of the data handoff, each answered for",
+                 f"{len(unanswered)} of {len(found)} leads of the data handoff have no candidate "
+                 "and no note", leads=unanswered), unanswered  # fmt: skip
+
+
 def _question_row(record: StudyRecord, data: DataView | None, questions: list[Question]) -> Row:
     from logos_question import proposals
 
+    lead_state, unanswered = _leads_criterion(record)
+    lead_work = (
+        [_work("answer for each lead of the data handoff: a candidate resting on it (its id in "
+               "refs), or a note why it is not pursued", "question_note_leads", unanswered)]
+        if unanswered else []
+    )  # fmt: skip
     if not questions:
         none_yet = unknown("no question is proposed yet")
         return Row(
             {"candidates": failed("no question is proposed yet"), "framed": none_yet,
-             "early_hypotheses": none_yet,
+             "leads": lead_state, "early_hypotheses": none_yet,
              "working": none_yet,
              "typed": none_yet, "done_when": none_yet, "within_ceiling": none_yet},
             False, {"questions": 0},
-            work=[_work("propose a few candidate questions", "question_propose")],
+            work=[_work("propose a few candidate questions", "question_propose"), *lead_work],
         )  # fmt: skip
     purpose = framing.purpose(record)
     aimless = [] if purpose else [q.id for q in questions if not q.why_it_matters.strip()]
@@ -1230,6 +1275,7 @@ def _question_row(record: StudyRecord, data: DataView | None, questions: list[Qu
                             "some questions say neither why they matter nor under which purpose",
                             questions=aimless),
         "working": selected,
+        "leads": lead_state,
         "early_hypotheses": early,
         "framed": check(not unframed, "every comparative question names its population",
                         "some comparative questions name no population", questions=unframed)
@@ -1264,7 +1310,7 @@ def _question_row(record: StudyRecord, data: DataView | None, questions: list[Qu
                           open_ended))  # fmt: skip
     if above:
         work.append(_work("lower the claim or change the question", None, above))
-    return Row(criteria, True, {"questions": len(questions)}, work=work)
+    return Row(criteria, True, {"questions": len(questions)}, work=[*lead_work, *work])
 
 
 def _literature_row(record: StudyRecord) -> Row:
@@ -1409,7 +1455,7 @@ def _synthesis_row(
         if state == "pending"
         else passed(f"{coverage['claims']} claims linked to evidence")
         if state == "grounded"
-        else na("the assessed scope is recorded without a synthesis")
+        else failed("no finding of a kept study is linked to evidence yet")
     )
     if every_gap:
         scopeless = [g.id for g in every_gap if not g.scope.strip()]
@@ -1422,14 +1468,14 @@ def _synthesis_row(
         }  # fmt: skip
     else:
         no_gap = na("no gap is named yet")
-        found |= {"gaps": na("the review states its scope without claiming a gap")
+        # a scope note says why no gap is claimed: it is the reason to leave this open on the
+        # move card, for the researcher to accept, not a pass
+        found |= {"gaps": failed("no gap is named yet; the review recorded its scope instead")
                   if scoped else failed("no gap is named yet"), "grounded": no_gap,
                   "novelty": no_gap}  # fmt: skip
     found |= {
-        "gap_chosen": (
-            na("the research proceeds without a gap") if not every_gap and scoped else
-            check(_stopped(decisions, GAP), "the researcher chose the gap", "no gap is chosen yet")
-        ),
+        "gap_chosen": check(_stopped(decisions, GAP), "the researcher chose the gap",
+                            "no gap is chosen yet"),
         "theory": check(theory, "the researcher chose a theory", "no theory is chosen yet")
         if applies else na("no question needs a hypothesis"),
         "related": check(not unsketched, "every effect question has its causal graph",

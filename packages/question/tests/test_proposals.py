@@ -230,3 +230,41 @@ def test_what_the_data_stage_computed_grounds_a_candidate_and_the_hypothesis_gro
             record, data, question_id=effect.id, form="effect", statement="Other.",
             refuted_if="No drop.", grounds=["run-unknown"], proposed_by=BY,
         )  # fmt: skip
+
+
+def test_every_lead_of_the_data_handoff_is_answered_for_by_a_candidate_or_a_note():
+    from logos_data.objects import Run
+    from logos_question import phases
+
+    record = _record(looked=[("work_hours", "gpa")])
+    version = next(iter(record.items(DatasetVersion))).id
+    mined = record.append(Run(
+        command="mining.subgroups(...)", image="logos_dataset", execution_status="succeeded",
+        output_status="shown", reads_outcome=True, sequence=0, based_on=[version],
+        output={"subgroups": [
+            {"where": {"work_hours": "(20, 40]"}, "rows": 80, "rate": 0.6, "p_adjusted": 0.001},
+            {"where": {"year": "4"}, "rows": 90, "rate": 0.5, "p_adjusted": 0.02},
+        ]},
+    ))  # fmt: skip
+    found = data_view.leads(record)
+    hours, year = f"{mined.id}#work_hours=(20, 40]", f"{mined.id}#year=4"
+    assert set(found) == {hours, year} and "80 rows" in found[hours]
+
+    def open_leads():
+        state = phases.rows(record, data_view.read(record))["question"].criteria["leads"]
+        return state.state, set(state.evidence.get("leads", []))
+
+    assert open_leads() == ("fail", {hours, year})
+    data = data_view.read(record)
+    effect = _effect(record, data)
+    hypothesis_candidates.propose(record, data, effect.id, [
+        hypothesis_candidates.CandidateInput(
+            statement="Long hours go with a lower GPA", mechanism="Study time is taken",
+            expected_observation="Lower GPA in the subgroup", distinguishes="Holds by year",
+            check="Unseen rows", refs=[hours],
+        )], by=BY)  # fmt: skip
+    assert open_leads() == ("fail", {year})
+    why = "The final year is when most students already left."
+    record.append(Decision(stop=data_view.LEAD, subject=year, choice="not_pursued", reason=why,
+                           by=BY))  # fmt: skip
+    assert open_leads()[0] == "pass"
