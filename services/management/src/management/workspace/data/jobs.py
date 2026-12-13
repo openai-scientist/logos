@@ -252,6 +252,36 @@ def jobs_of(app_state) -> DataJobs:
     return jobs
 
 
+async def mine_at(
+    app_state, workspace_id, version: str, method: str, columns, actor: Actor
+) -> tuple[dict, list[str]]:
+    """Mine the exploration rows of data version ``version`` of this Workspace with its own
+    methods, for a Workspace downstream: what it found and the lines the run and its looks wrote,
+    which the caller keeps in its own record. Nothing is written here. Refused when the
+    Workspace now stands at another version."""
+    from logos_agent import Refused
+
+    from management.workspace.data import service
+
+    def compute(r):
+        def made():
+            start = len(r.lines)
+            now = service.cleaning(r).version.id
+            if now != version:
+                raise CleaningError(
+                    f"the data stage now stands at {now}, not the pinned {version}: "
+                    "analyse through the pinned handoff, or ask the researcher to pin anew"
+                )
+            return service.mine(r, method, columns), list(r.lines[start:])
+
+        return r.read(made)
+
+    try:
+        return await jobs_of(app_state).run(app_state, workspace_id, compute, actor)
+    except KNOWN as error:
+        raise Refused(str(error)) from error
+
+
 async def readiness_level(app_state, workspace, actor: Actor) -> str | None:
     """The level the Workspace's clean version reaches, as its handoff says; None while it has
     no data version or its handoff cannot be made yet: what a Workspace downstream reads."""

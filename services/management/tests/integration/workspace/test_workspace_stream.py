@@ -143,8 +143,13 @@ async def test_the_stream_ends_when_the_member_is_removed(harness: Harness, monk
 def test_the_migration_creates_the_tables_the_models_use_and_goes_back():
     versions = Path(__file__).resolve().parents[3] / "alembic" / "versions"
     loaded = []
-    # the tables' own migration, then the one that adds the event columns to the record
-    for name in ("20261208_0107_workspaces_study_record", "20261210_0133_study_record_events"):
+    # the tables' own migration, the one that adds the event columns to the record, and the one
+    # that binds a design assistant session to its design
+    for name in (
+        "20261208_0107_workspaces_study_record",
+        "20261210_0133_study_record_events",
+        "20261212_0134_design_agent_sessions",
+    ):
         spec = importlib.util.spec_from_file_location(name, versions / f"{name}.py")
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)

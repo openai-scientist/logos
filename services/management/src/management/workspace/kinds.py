@@ -45,6 +45,13 @@ class WorkspaceKind:
     facts: Callable[..., Any] | None = None
     #: the level of readiness of what it hands on: ``readiness(app_state, workspace, actor)``
     readiness: Callable[..., Any] | None = None
+    #: how its agent reads the data handoff it pinned (``read_input``): ``read_pinned(db,
+    #: workspace, object_id, version, topic, query, cursor)`` gives the facts on ``topic``, or
+    #: None to read the publication as any object
+    read_pinned: Callable[..., Any] | None = None
+    #: a Workspace downstream analyses this one's pinned rows with its methods: ``mine(app_state,
+    #: workspace_id, version, method, columns, actor)`` gives what it found and the lines to keep
+    mine: Callable[..., Any] | None = None
     handoff_current: Callable[..., Any] | None = None
     prepare_completion: Callable[..., Any] | None = None
     #: a completed Run hands on only through the kind's completion, after its independent review
@@ -80,6 +87,7 @@ def registry() -> dict[str, WorkspaceKind]:
     from logos_question.phases import PLAN as QUESTION_PLAN
 
     from management.workspace.data.agent import phase_access as data_phases
+    from management.workspace.data.jobs import mine_at as data_mine
     from management.workspace.data.jobs import readiness_level as data_readiness
     from management.workspace.data.phase_hooks import entered as data_entered
     from management.workspace.data.store import facts_of as data_facts
@@ -91,6 +99,7 @@ def registry() -> dict[str, WorkspaceKind]:
     from management.workspace.question.agent import question_toolkit
     from management.workspace.question.phase_hooks import entered as question_entered
     from management.workspace.question.store import handoff_current as question_handoff_current
+    from management.workspace.question.store import read_pinned as question_read_pinned
 
     kinds = [
         WorkspaceKind(
@@ -102,6 +111,7 @@ def registry() -> dict[str, WorkspaceKind]:
             phases=data_phases,
             facts=data_facts,
             readiness=data_readiness,
+            mine=data_mine,
             entered=data_entered,
             prepare_completion=_data_completion,
             tutor_tools=frozenset(
@@ -128,6 +138,7 @@ def registry() -> dict[str, WorkspaceKind]:
             phases=question_phases,
             plan=QUESTION_PLAN,
             handoff_current=question_handoff_current,
+            read_pinned=question_read_pinned,
             entered=question_entered,
             prepare_completion=_question_completion,
             review_gates_completion=True,

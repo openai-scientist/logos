@@ -34,9 +34,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from management.core.errors import APIError
 from management.core.roles import ProjectRole
 from management.notifications.service import notify_project_members
-from management.workspace import kinds, objects, products, runs
+from management.workspace import intake, kinds, objects, products, runs
 from management.workspace.models import StudyRecord, Workspace
-from management.workspace.question import intake
 from management.workspace.record import append_record
 
 LINK = runs.LINK

@@ -24,13 +24,13 @@ from management.core.sessions import Principal, require_active_csrf, require_act
 from management.datasets.models import Dataset, DatasetVersion
 from management.db.session import get_db
 from management.workspace import final_review, kinds, runs
+from management.workspace import intake as question_intake
 from management.workspace.data import lifecycle
 from management.workspace.data.lifecycle_routes import open_version
 from management.workspace.data.routes import submit_checks
 from management.workspace.data.tables import ParentUnreadable, label_of, measure_line
+from management.workspace.intake import QuestionIntake
 from management.workspace.models import AgentSession, StudyRecord, Workspace
-from management.workspace.question import intake as question_intake
-from management.workspace.question.intake import QuestionIntake
 from management.workspace.record import study_writes
 from management.workspace.turns import ensure_turn_allowed, make_runtime, set_running, turns_of
 

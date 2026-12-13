@@ -54,13 +54,13 @@ from logos_question.objects import (
 )
 from pydantic import BaseModel
 
-from management.workspace import answer_check, objects, runs
+from management.workspace import answer_check, intake, objects, runs
 from management.workspace import ask as ask_flow
 from management.workspace import context as context_engine
 from management.workspace.ask import Answered, Asked, AskPlan
 from management.workspace.models import Workspace
 from management.workspace.phases import PhaseAccess
-from management.workspace.question import intake, store
+from management.workspace.question import store
 from management.workspace.record import Actor, RecordMoved, study_reads, study_writes
 
 #: the stances a card may take
@@ -594,8 +594,7 @@ def question_toolkit(context) -> list[ToolSpec]:
         has moved past the pinned version."""
         from logos_data.objects import Look, Run
 
-        from management.workspace.data import service as data_service
-        from management.workspace.data.jobs import KNOWN, jobs_of
+        from management.workspace import kinds
         from management.workspace.record import parse
 
         async with study_reads(context.app_state, context.workspace_id) as db:
@@ -605,25 +604,10 @@ def question_toolkit(context) -> list[ToolSpec]:
         if source is None or not held.pinned or version is None:
             raise Refused("No data handoff is pinned: there are no rows to analyse.")
 
-        def compute(r):
-            def made():
-                start = len(r.lines)
-                now = data_service.cleaning(r).version.id
-                if now != version:
-                    raise data_service.CleaningError(
-                        f"the data stage now stands at {now}, not the pinned {version}: "
-                        "analyse through the pinned handoff, or ask the researcher to pin anew"
-                    )
-                return data_service.mine(r, method, columns), list(r.lines[start:])
-
-            return r.read(made)
-
-        try:
-            found, lines = await jobs_of(context.app_state).run(
-                context.app_state, source.id, compute, actor
-            )
-        except KNOWN as error:
-            raise Refused(str(error)) from error
+        mine = kinds.kind_of(source.kind).mine
+        if mine is None:
+            raise Refused(f"A {source.kind} Workspace has no rows to analyse.")
+        found, lines = await mine(context.app_state, source.id, version, method, columns, actor)
         kept = [item for item in map(parse, lines) if isinstance(item, Run | Look)]
         run_ids = [item.id for item in kept if isinstance(item, Run)]
         _, refs = await run(lambda record, _data: [record.append(item) for item in kept])

@@ -51,7 +51,7 @@ from management.core.errors import APIError
 from management.core.telemetry import emit
 from management.projects.settings_service import effective_section
 from management.workspace import context as context_engine
-from management.workspace import evidence, kinds, objects, products, tutor
+from management.workspace import evidence, intake, kinds, objects, products, tutor
 from management.workspace import phases as phase_service
 from management.workspace.ask import blocked_of, with_asked_back
 from management.workspace.data.agent import STUDY_RECORD, agent_toolkit, hanging_of
@@ -60,8 +60,6 @@ from management.workspace.data.sandbox import OPEN_INSTRUCTIONS as OPEN_SANDBOX_
 from management.workspace.data.sandbox import DataSandbox, data_sandbox
 from management.workspace.exposure import EXPOSURE, OPEN, STRICT, TOOL_FINISHED, exposure, scope_of
 from management.workspace.models import AgentSession, StudyRecord, Workspace
-from management.workspace.question import intake
-from management.workspace.question import store as question_store
 from management.workspace.record import (
     CAUSATION,
     CORRELATION,
@@ -490,15 +488,12 @@ def read_input_tool(context: WorkspaceContext) -> ToolSpec:
         data = row.payload.get("data", {})
         try:
             manifest = products.verified(row)
-            if context.kind == "question" and row.object_kind == "data.handoff":
+            read_pinned = kinds.kind_of(context.kind).read_pinned
+            if read_pinned is not None and row.object_kind == "data.handoff":
                 workspace = await db.get(Workspace, context.workspace_id)
-                study = await question_store.load(db, workspace, capture_data_handoff=True)
-                binding = study.data_handoff
-                if binding is None or (binding.object_id, binding.version) != (object_id, version):
-                    raise Refused(study.pin_reason or "this data handoff is outside the Run's pin")
-                if topic != "publication":
-                    data = question_store.read_facts(study, topic or "overview", query, cursor)
-                    return data, objects.ref(row.object_kind, object_id, version)
+                facts = await read_pinned(db, workspace, object_id, version, topic, query, cursor)
+                if facts is not None:
+                    return facts, objects.ref(row.object_kind, object_id, version)
                 topic = None
         except APIError as error:
             raise Refused(str(error)) from error
