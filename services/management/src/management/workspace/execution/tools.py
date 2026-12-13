@@ -237,7 +237,9 @@ def execution_toolkit(context) -> list[ToolSpec]:
         ``runfn.build(config_id, seed)`` returns an unfitted estimator; fit only on the
         training rows, never on the rows you score: on the sealed part those are the first
         ``plan["train_rows"]`` rows). execution_status gives each design's columns, outcome and
-        config ids (``reads``): the code imports and loads everything itself. It writes
+        config ids (``reads``): the code imports and loads everything itself. What it prints
+        comes back as ``output``: look first when you need to, then write the analysis; a run
+        that failed is yours to correct and run again. It writes
         result.json, whose estimates are plain numbers and n the rows behind each:
         {"items": [{"label", "estimate", "low", "high", "n"}], "notes"}. Only aggregates over
         enough rows leave. It runs twice in fresh sandboxes; the record says whether the numbers
@@ -253,7 +255,7 @@ def execution_toolkit(context) -> list[ToolSpec]:
             )  # fmt: skip
         except APIError as error:
             raise Refused(error.message) from error
-        keys = ("seq", "result", "failure", "reproduced", "level", "columns", "plan_keys")
+        keys = ("seq", "result", "failure", "reproduced", "level", "output", "columns", "plan_keys")
         return _result({k: done[k] for k in keys})
 
     @tool(

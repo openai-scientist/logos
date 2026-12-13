@@ -15,12 +15,20 @@ Only aggregates leave: a number per item, each over at least ``Params.min_cell``
 run twice, each time in a fresh sandbox: the record says whether the second run gave the same
 numbers (an independent re-run, as the platform's matrix asks). Every analysis is recorded with
 its code, the hashes of what it read and its result, and is labelled exploration: it never
-changes a conclusion of the locked rule."""
+changes a conclusion of the locked rule.
+
+What the code prints comes back to the assistant, so it can look before it analyses and correct
+its own error: as printed when the data Workspace's data may reach the model
+(``exposure.scope_of`` of that Workspace, not of this one, which holds no dataset of its own),
+else only the last JSON line, through the rules the data stage's sandbox uses. In that case a
+label holds only words of the code or the columns, so it cannot carry a value. The output stays
+in the record; the package never holds it."""
 
 from __future__ import annotations
 
 import json
 import math
+import re
 from pathlib import Path
 from typing import Any
 from uuid import UUID
@@ -31,16 +39,38 @@ from logos_design import check
 from logos_execution.plan import run_plan
 
 from management.core.errors import APIError
+from management.workspace.data.sandbox import disclosure
 from management.workspace.execution import service
+from management.workspace.exposure import OPEN, STRICT, scope_of
 from management.workspace.models import Workspace
 from management.workspace.record import Actor, append_record, study_reads, study_writes
 
 MAX_ITEMS = 50
+OUTPUT_CHARS = 6000
+NO_RESULT = "the code wrote no result.json: it only looked"
 TIMEOUT_SECONDS = 600
 
 
-def _checked(raw: Any, min_cell: int) -> dict[str, Any]:
-    """The result the code wrote, if it is aggregates only; else why not."""
+def _printed(stdout: str, stderr: str, scope: str, columns: list[str]) -> Any:
+    """What the code printed, as far as the model may see it."""
+    if scope == OPEN:
+        return (stdout + stderr)[-OUTPUT_CHARS:]
+    lines = stdout.strip().splitlines()
+    try:
+        payload = json.loads(lines[-1]) if lines else None
+    except ValueError:
+        payload = None
+    if payload is None:
+        return "withheld: print one JSON object of counts and summary statistics on the last line"
+    shown, codes = disclosure().sift(payload, allowed=frozenset(columns))
+    return shown if shown is not None else f"withheld: {', '.join(dict.fromkeys(codes))}"
+
+
+def _checked(
+    raw: Any, min_cell: int, *, code: str = "", words: frozenset[str] | None = None
+) -> dict[str, Any]:
+    """The result the code wrote, if it is aggregates only; else why not. ``words``: what a
+    label may say when the data may not reach the model. Notes are the code's own words."""
     if not isinstance(raw, dict) or not isinstance(raw.get("items"), list):
         raise ValueError("result.json must hold {'items': [...], 'notes': '...'}")
     items = raw["items"]
@@ -54,6 +84,8 @@ def _checked(raw: Any, min_cell: int) -> dict[str, Any]:
         n = item.get("n")
         if not label or not isinstance(n, int) or isinstance(n, bool):
             raise ValueError("each item has a label and n, the rows it is computed over")
+        if words is not None and not set(re.findall(r"\w+", label)) <= words:
+            raise ValueError("a label holds only words of the code and the column names")
         if n < min_cell:
             raise ValueError(f"an item over fewer than {min_cell} rows does not leave the sandbox")
         numbers = {}
@@ -67,10 +99,14 @@ def _checked(raw: Any, min_cell: int) -> dict[str, Any]:
                 raise ValueError(f"{key} is finite")
             numbers[key] = float(value)
         out.append({"label": label, "n": n, **numbers})
-    return {"items": out, "notes": str(raw.get("notes") or "")[:2000]}
+    notes = str(raw.get("notes") or "")[:2000]
+    return {"items": out, "notes": notes if notes in code else ""}
 
 
-async def _run_once(app_state, files: dict[str, bytes]) -> dict[str, Any] | str:
+async def _run_once(
+    app_state, files: dict[str, bytes], scope: str = STRICT, columns: list[str] | None = None
+) -> tuple[Any, Any]:
+    """What the code wrote to result.json, or in words why there is none; and what it printed."""
     from agents.sandbox import Manifest
     from agents.sandbox.entries import File
 
@@ -78,7 +114,7 @@ async def _run_once(app_state, files: dict[str, bytes]) -> dict[str, Any] | str:
 
     found = client_and_options(app_state)
     if found is None:
-        return "no sandbox is available: start Docker with the data stage's image"
+        return "no sandbox is available: start Docker with the data stage's image", None
     client, options = found
     session = await client.create(
         manifest=Manifest(entries={k: File(content=v) for k, v in files.items()}), options=options
@@ -86,6 +122,10 @@ async def _run_once(app_state, files: dict[str, bytes]) -> dict[str, Any] | str:
     try:
         async with session:
             done = await session.exec("python3 analysis.py", timeout=TIMEOUT_SECONDS)
+            printed = _printed(
+                done.stdout.decode("utf-8", "replace"), done.stderr.decode("utf-8", "replace"),
+                scope, columns or [],
+            )  # fmt: skip
             if done.exit_code != 0:
                 # the last line names the error; its message may quote data, so only its type
                 # and the line of analysis.py it was raised on
@@ -98,11 +138,14 @@ async def _run_once(app_state, files: dict[str, bytes]) -> dict[str, Any] | str:
                     if x.strip().startswith("File ") and 'analysis.py", line ' in x
                 ]
                 where = f" at line {at[-1]}" if at and at[-1].isdigit() else ""
-                return f"the code stopped ({name if name.isidentifier() else 'error'}{where})"
+                name = name if name.isidentifier() else "error"
+                return f"the code stopped ({name}{where})", printed
             try:
-                return json.loads((await session.read(Path("result.json"))).read())
-            except Exception:  # noqa: BLE001 - no file, or not JSON: said, not raised
-                return "the code wrote no result.json the platform can read"
+                return json.loads((await session.read(Path("result.json"))).read()), printed
+            except ValueError:
+                return "the result.json the code wrote is not JSON", printed
+            except Exception:  # noqa: BLE001 - no file: said, not raised
+                return NO_RESULT, printed
     finally:
         try:
             await client.delete(session)
@@ -155,8 +198,16 @@ async def analyse(
         "plan.json": json.dumps(plan).encode("utf-8"),
         "runfn.py": member["run_source"].encode("utf-8"),
     }
-    first = await _run_once(app_state, files)
-    second = await _run_once(app_state, files) if isinstance(first, dict) else None
+    async with study_reads(app_state, UUID(member["data_workspace_id"])) as db:
+        source = await db.get(Workspace, UUID(member["data_workspace_id"]))
+        scope = STRICT if source is None else await scope_of(db, source)
+    columns = [str(c) for c in read.get("columns") or []]
+    first, printed = await _run_once(app_state, files, scope, columns)
+    second = (await _run_once(app_state, files))[0] if isinstance(first, dict) else None
+    words = None
+    if scope != OPEN:
+        # a single digit numbers a group; a longer number could be a value
+        words = frozenset(re.findall(r"\w+", " ".join([code, *columns, *"0123456789"])))
     min_cell = Params().min_cell
     failure = None
     result = None
@@ -164,13 +215,15 @@ async def analyse(
         failure = first
     else:
         try:
-            result = _checked(first, min_cell)
+            result = _checked(first, min_cell, code=code, words=words)
         except ValueError as error:
             failure = str(error)
     reproduced = None
     if result is not None:
         try:
-            reproduced = isinstance(second, dict) and _checked(second, min_cell) == result
+            reproduced = isinstance(second, dict) and (
+                _checked(second, min_cell, code=code, words=words) == result
+            )
         except ValueError:
             reproduced = False
     body = {
@@ -188,7 +241,8 @@ async def analyse(
         "result": result,
         "failure": failure,
         # what the code could read, by name: so a failed analysis can be written again
-        "columns": list(read.get("columns") or []),
+        "columns": columns,
+        "output": printed,
         "plan_keys": sorted(plan),
         "reproduced": reproduced,
         "level": "exploration",

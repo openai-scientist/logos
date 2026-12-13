@@ -452,6 +452,10 @@ async def test_a_family_runs_confirms_once_is_read_together_and_packed(
         assert "### The other analyses locked beside the main one" in report
         assert "robust standard errors" in report and "Carried out by the assistant" in report
         assert "### Analyses beside the plan (exploration)" in report
+        # what was tried and failed, and a locked fork nobody ran, are said
+        assert "Analyses the assistant tried that gave no result:" in report
+        assert "one row: an item over fewer than" in report
+        assert "**Not carried out**" in report
         assert "Asked of the data Workspace and not part of this result" in report
         assert "An independent reviewer (independent-execution-reviewer) noted, on H1" in report
         assert "research-package/analyses/" in "".join(archive.namelist())
@@ -679,12 +683,20 @@ async def test_a_comparison_of_methods_on_a_bench_table_runs_confirms_and_packs(
             agent = (await client.get(base)).json()["data"]
             # its own, not the one this test ran before it
             own = [a for a in agent["analyses"] if a["seq"] > analysed["seq"]]
+            OUT.mkdir(parents=True, exist_ok=True)
+            written = [r.payload for r in await records(harness, exec_ws["id"])
+                       if r.kind == "execution.analysis"]  # fmt: skip
+            (OUT / f"agent-{name}.json").write_text(json.dumps(written, indent=2), "utf-8")
             assert any(a["result"] for a in own), own
             assert agent["drafts"], "the assistant drafted no conclusion"
         await client.post(
             f"{base}/conclusions",
             json={"member": readings[0]["member"],
-                  "text": "Read from the sealed rows: see the interval beside the conclusion."},
+                  "text": " ".join(
+                      f"{r['item']}: {r['decision']['text']}, {r['decision']['estimate']:.4f} "
+                      f"[{r['decision']['interval'][0]:.4f}, {r['decision']['interval'][1]:.4f}]; "
+                      "no gain of 0.02 was shown on this table."
+                      for r in sealed)},
             headers=s.headers,
         )  # fmt: skip
         packed = await client.post(f"{base}/package", json={"title": f"{name}: class weighting"},

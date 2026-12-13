@@ -74,8 +74,14 @@ def carried(protocol: Protocol) -> list[str]:
         power = "" if d.power_at_sesoi is None else f" (power at the margin {d.power_at_sesoi:.0%})"
         out.append(
             f"Before the run, the diagnosis found the design too weak for its margin{power}: "
-            "a confirmation from it rests on few rows."
+            "a confirmation from it rests on few rows. That figure comes from the widest spread "
+            "over folds whose outcome was shuffled, before any result; the power in section 3 "
+            "comes from the spread each estimate showed after the run. They answer different "
+            "questions: the second does not withdraw the first."
         )
+    size = protocol.sample_size
+    if size is not None and not size.enough:
+        out.append(f"Before the run, the sample-size criteria were not met: {size.text}")
     return out
 
 
@@ -152,7 +158,7 @@ def render(
             *(
                 [
                     "- Confirmation: the models fitted on the development rows score the sealed "
-                    "rows once; the result is one difference there, with a paired bootstrap "
+                    "rows once; each comparison is one difference there, with a paired bootstrap "
                     "interval. "
                     "The summary above is the development rows' lead."
                 ]
@@ -260,7 +266,9 @@ def render(
             ),  # fmt: skip
             "",
         ]
+    analyses = list(analyses)
     done = [a for a in analyses if a.get("result")]
+    failed = [a for a in analyses if not a.get("result")]
     if done:
         rows = []
         for a in done:
@@ -294,6 +302,14 @@ def render(
             ),  # fmt: skip
             "",
         ]
+    if failed:
+        out += ["Analyses the assistant tried that gave no result:", ""]
+        out += [
+            f"- #{a['seq']} ({member_of.get(a['design'], a['design'])}, {a['part']} rows): "
+            f"{a.get('purpose') or ''}: {a.get('failure') or 'no result'}"
+            for a in failed
+        ]
+        out.append("")
     out += ["## 4. Deviations from the plan", ""]
     locked = [(design, d) for design, p in protocols.items() for d in p.deviations]
     if locked:

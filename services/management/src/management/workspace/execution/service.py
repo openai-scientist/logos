@@ -821,6 +821,16 @@ def _carried_out(state: State) -> list[ForkReading]:
         if f.kind == "agent" and seq is not None:
             f = f.model_copy(update={"why": f"Carried out by the assistant: analysis #{seq}, "
                                             "an exploration (see below)."})  # fmt: skip
+        elif f.kind == "agent":
+            tried = [
+                f"#{a['seq']}"
+                for a in state.analyses
+                if a["design"] == f.design and a.get("fork") == f.fork
+            ]
+            why = f"**Not carried out**: {', '.join(tried)} gave no result." if tried else (
+                "**Not carried out**: locked beside the main analysis and never run."
+            )  # fmt: skip
+            f = f.model_copy(update={"why": why})
         out.append(f)
     return out
 
