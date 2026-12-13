@@ -164,6 +164,15 @@ def _graded(cleaning, evidence: list[dict[str, Any]]) -> str:
     return "sourced" if sourced else "measured"
 
 
+def _looked(evidence: list[dict[str, Any]]) -> bool:
+    """Whether the evidence holds something looked at beyond the findings themselves: a run of
+    the agent's, a quote of a source or the researcher's answer."""
+    return any(
+        str(item.get("ref", "")).startswith(("run-", "answer:")) or item.get("quote")
+        for item in evidence
+    )
+
+
 class MeaningItem(BaseModel):
     """One column of ``data_propose_meaning``: its meaning, role and unit, and the document
     (its sha256) with the words that say so."""
@@ -566,8 +575,10 @@ def agent_toolkit(context) -> list[ToolSpec]:
         """Classify findings of the checks yourself, many in one call, each from its evidence:
         error (the data is wrong here, or right but in a form an analysis would misread, such as
         a code among numbers: a step must answer it), signal (it is real and usable as it is),
-        unknown (the evidence leaves it open: it stays, goes into the multiverse and the
-        limitations). Evidence as for data_confirm_role: a finding id, column:<name>, a
+        unknown (what you looked at leaves it open: it stays, goes into the multiverse and the
+        limitations; so an unknown cites a run of yours on the rows or a quote of the source
+        that leaves it open, not the finding alone: look before you call it open). Evidence as
+        for data_confirm_role: a finding id, column:<name>, a
         document's sha256 with a word-for-word quote, a run id of yours, answer:<call_id> of
         the researcher, or "message" with a "quote" of what the researcher wrote, word for word.
         An item without evidence or reason is refused alone. Findings that one
@@ -583,6 +594,12 @@ def agent_toolkit(context) -> list[ToolSpec]:
                 if not item.reason.strip():
                     raise Refused("a classification needs its reason")
                 evidence: list[dict[str, Any]] | str = await evidenced(item.evidence_json)
+                if item.status == "unknown" and not _looked(evidence):
+                    raise Refused(
+                        "an unknown cites what you looked at that leaves it open: a run of "
+                        "yours on these rows or a quote of the source; the finding alone is not "
+                        "that"
+                    )
             except Refused as refused:
                 evidence = refused.reason
             for finding_id in dict.fromkeys([item.finding_id, *item.also]):
