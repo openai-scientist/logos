@@ -33,7 +33,7 @@ CATALOGUE: dict[str, tuple[str, tuple[str, ...]]] = {
         ("key_candidates", "unit_candidates", "repeated_configuration"),
     ),
     "outliers": ("Outliers", ("extreme_values", "mcd", "isolation_forest")),
-    "unit_errors": ("Unit errors", ()),
+    "unit_errors": ("Unit errors", ("unit_scale",)),
     "label_errors": ("Label errors", ("label_issues",)),
     "careless_responding": ("Careless survey responding", ("careless",)),
     "leakage": ("Leakage", ("leakage",)),

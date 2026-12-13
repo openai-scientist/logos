@@ -90,8 +90,8 @@ def test_the_coverage_card_gives_every_kind_of_error_one_of_three_states(tmp_pat
     assert set(states.values()) <= {"checked", "not_applicable", "unchecked"}
     assert states["disguised_missing"] == "checked"
     assert states["careless_responding"] == "not_applicable"  # no block of questions
-    assert states["unit_errors"] == "unchecked"  # no check covers it: shown, not dropped
-    assert states["label_errors"] == "unchecked"  # not run yet
+    assert states["unit_errors"] == "checked"  # unit_scale reads every measure
+    assert states["label_errors"] == "unchecked"  # not run yet: shown, not dropped
     checked = next(e for e in card.entries if e["kind"] == "disguised_missing")
     assert checked["checks"] == ["missing_words", "end_codes"]
     reasons = next(e for e in card.entries if e["kind"] == "careless_responding")["reasons"]

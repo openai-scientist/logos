@@ -71,6 +71,14 @@ def _label_variant(frame: pd.DataFrame, finding: Finding) -> int:
     return label_variants(frame[finding.columns[0]])[0]
 
 
+def _unit_scale(frame: pd.DataFrame, finding: Finding) -> int:
+    """The rows still past the bound between the two units."""
+    numbers = pd.to_numeric(frame[finding.columns[0]], errors="coerce")
+    bound = float(finding.statistics["bound"])
+    past = numbers > bound if finding.statistics.get("side") == "above" else numbers < bound
+    return int(past.sum())
+
+
 #: the kinds whose condition is a count, by kind; the count is -1 when the finding does not say
 #: what it counted (it cannot be checked again)
 COUNTS: dict[str, Callable[[pd.DataFrame, Finding], int]] = {
@@ -79,6 +87,7 @@ COUNTS: dict[str, Callable[[pd.DataFrame, Finding], int]] = {
     "missing_word": _missing_word,
     "exact_duplicates": _exact_duplicates,
     "label_variant": _label_variant,
+    "unit_scale": _unit_scale,
 }
 
 

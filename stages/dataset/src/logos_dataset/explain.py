@@ -275,6 +275,18 @@ def _label_variant(f: Finding) -> tuple[str, str]:
     )
 
 
+def _unit_scale(f: Finding) -> tuple[str, str]:
+    s = f.statistics
+    side = "above" if s.get("side") == "above" else "below"
+    return (
+        f"{_of_rows(f, 'n_scaled')} of {f.columns[0]} sit {s.get('power'):g} times {side} the "
+        f"rest, and divided by {s.get('power'):g} they sit among the others: the mark of "
+        f"another unit. The values {side} {s.get('bound'):g} are those rows.",
+        f"Read as they are, those rows are {s.get('power'):g} times what they would be in the "
+        "column's unit.",
+    )
+
+
 def _scale_spread(f: Finding) -> tuple[str, str]:
     s = f.statistics
     return (
@@ -432,6 +444,7 @@ SENTENCES: dict[str, Sentence] = {
     "exact_duplicates": _exact_duplicates,
     "scale_spread": _scale_spread,
     "label_variant": _label_variant,
+    "unit_scale": _unit_scale,
     "sorted_by_outcome": _sorted_by_outcome,
     "outcome_profile": _outcome_profile,
     "outcome_association": _outcome_association,
@@ -508,6 +521,7 @@ READINGS: dict[str, tuple[str, ...]] = {
     "rare_event": ("The event is rare in the population.", "The rows were selected that way."),
     "sparse_levels": ("The answers are rare but real.", "Some are other spellings of one answer."),
     "label_variant": ("The spellings are one answer.", "They are different answers."),
+    "unit_scale": ("Those rows are in another unit.", "They are real values that far away."),
     "mixed_types": ("The words are codes for a missing value.", "The column holds two measures."),
     "drift": (
         "What was measured or who answered changed over the collection.",

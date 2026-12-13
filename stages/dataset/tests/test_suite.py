@@ -214,3 +214,26 @@ def test_digits_written_with_leading_zeros_are_a_code_not_a_measure(tmp_path):
     assert "zip" not in checked.profile.view.numeric
     flagged = [f for f in checked.findings if f.check in ("mcd", "isolation_forest")]
     assert all("zip" not in f.columns for f in flagged)
+
+
+def test_rows_recorded_in_another_unit_are_measured_and_a_conversion_clears_them(tmp_path):
+    from logos_dataset.recheck import recheck
+
+    frame = _planted()
+    rng = np.random.default_rng(5)
+    frame["weight"] = rng.normal(70, 8, len(frame)).round(1)
+    frame.loc[300:323, "weight"] *= 1_000_000  # 24 rows in milligrams among kilograms
+    path = tmp_path / "table.csv"
+    frame.to_csv(path, index=False)
+    checked = check(path, MemoryRecord())
+    (moved,) = [f for f in checked.findings if f.check == "unit_scale"]
+    assert moved.columns == ["weight"] and moved.counts["n_scaled"] == 24
+    assert moved.statistics["power"] == 1_000_000 and moved.statistics["side"] == "above"
+    fixed = frame.copy()
+    past = fixed["weight"] > moved.statistics["bound"]
+    fixed.loc[past, "weight"] /= moved.statistics["power"]
+    assert recheck(fixed, moved) == 0
+    # a code repeated on many rows is no unit, and a plain column has nothing to report
+    frame.loc[300:323, "weight"] = 9_999_999.0
+    frame.to_csv(path, index=False)
+    assert not [f for f in check(path, MemoryRecord()).findings if f.check == "unit_scale"]

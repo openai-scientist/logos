@@ -42,7 +42,7 @@ from logos_data import leads
 from logos_data.cross_rules import cross_rule_candidates
 from logos_data.fdr import benjamini_hochberg
 from logos_data.masks import MISSING_WORDS, date_format
-from logos_data.numeric_anomalies import NINES, extreme_values, suspect_codes
+from logos_data.numeric_anomalies import NINES, extreme_values, scaled_rows, suspect_codes
 from logos_data.objects import DatasetVersion, Finding
 from logos_data.params import SUITE_VERSION, Params, screening_args, screening_table
 from logos_data.screening import cells, completeness, distribution, structure
@@ -219,6 +219,33 @@ def _extremes(view: View, p: Params, based_on: list[str]) -> list[Finding]:
             [item["column"]],
             counts={"n_beyond": item["n_beyond"]},
             statistics={k: item[k] for k in ("skew", "negative", "lopsided")},
+            params=params,
+            based_on=based_on,
+        )
+        for item in found
+    ]
+
+
+def _unit_scale(view: View, p: Params, based_on: list[str]) -> list[Finding]:
+    """Rows of a measure recorded in another unit (``scaled_rows``): how many, by which power of
+    ten, and the bound past which a conversion (``convert_units``) changes them."""
+    params = {"outlier_distance": p.outlier_distance, "scale_tolerance": p.scale_tolerance}
+    found = scaled_rows(
+        view.typed,
+        _measured_numbers(view),
+        view.declared,
+        p.outlier_distance,
+        p.min_cell,
+        p.max_columns,
+        p=p,
+    )
+    return [
+        make(
+            "unit_scale",
+            "unit_scale",
+            [item["column"]],
+            counts={"n_rows": item["n_filled"], "n_scaled": item["n_rows"]},
+            statistics={k: item[k] for k in ("side", "power", "bound")},
             params=params,
             based_on=based_on,
         )
@@ -1198,6 +1225,7 @@ def _table_checks(profile: Profile, version: DatasetVersion, p: Params) -> list[
     found: list[Finding] = _moved(view, list(profile.units), p, based_on)
     found += _guarded("end_codes", lambda: _end_codes(view, p, based_on))
     found += _guarded("extreme_values", lambda: _extremes(view, p, based_on))
+    found += _guarded("unit_scale", lambda: _unit_scale(view, p, based_on))
     found += _guarded("cross_rules", lambda: _cross_rules(view, p, based_on))
     found += _guarded("missing_words", lambda: _missing_words(view, based_on))
     found += _guarded("exact_duplicates", lambda: _exact_duplicates(view, based_on))

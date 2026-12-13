@@ -380,6 +380,7 @@ def _planted(dataset: str) -> tuple[Rule, ...]:
             for code in synth.OFFICIAL_CHOICES["missing_code"]
         ),
         rule("unit_mix", ("extreme_values",), "weight_kg", n_rows=("n_beyond",)),
+        rule("unit_mix", ("unit_scale",), "weight_kg", n_rows=("n_scaled",)),
         rule("broken_number", ("mixed_types",), "f4", n_rows=("n_minority",)),
         rule("label_spelling", ("sparse_levels",), "seg_b", n_rows=("n_in_sparse",)),
         rule("label_spelling", ("label_variant",), "seg_b", n_rows=("n_in_variants",)),
