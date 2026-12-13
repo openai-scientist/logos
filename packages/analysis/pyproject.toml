@@ -1,7 +1,7 @@
 [project]
 name = "logos-analysis"
 version = "0.1.0"
-description = "The registry of analysis families and the preparation of an analysis frame from a table and its data card, shared by the runner and the experiment-design engine"
+description = "The registry of analysis families and the preparation of an analysis frame from a table and its data card, shared by the runner and the execution stage"
 requires-python = ">=3.12"
 dependencies = [
     "pandas>=2.2",

@@ -31,8 +31,6 @@ jobs:
             dockerfile: services/management/Dockerfile
           - image: capstone-hypothesis
             dockerfile: stages/hypothesis/Dockerfile
-          - image: capstone-experiment-design
-            dockerfile: stages/experiment-design/Dockerfile
           - image: capstone-oversight
             dockerfile: services/oversight/Dockerfile
           - image: capstone-execution

@@ -1,4 +1,4 @@
-"""Exercise a configured Platform and both engines through the public API."""
+"""Exercise a configured Platform and the hypothesis engine through the public API."""
 
 import argparse
 import asyncio
@@ -59,55 +59,51 @@ async def smoke(client, project, csrf_token, *, timeout=600, poll_interval=1, pr
             await asyncio.sleep(poll_interval)
         raise SmokeError(f"Timed out waiting for {label}; run {run['id']}")
 
-    for key in ("hypothesis", "experiment_design"):
+    key = "hypothesis"
 
-        def review_ready(current):
-            stage = current.get("current_stage") or {}
-            gate = stage.get("open_gate") or {}
-            return stage.get("stage_key") == key and gate.get("kind") == "artifact_review"
+    def review_ready(current):
+        stage = current.get("current_stage") or {}
+        gate = stage.get("open_gate") or {}
+        return stage.get("stage_key") == key and gate.get("kind") == "artifact_review"
 
-        current = await wait(f"{key} review gate", review_ready)
-        stage = current["current_stage"]
-        stage_url = f"{run_url}/stages/{stage['stage_run_id']}"
-        data(
-            await client.post(
-                f"{stage_url}/gates/{stage['open_gate']['gate_id']}",
-                json={"action": "approve"},
-                headers=headers,
-            )
+    current = await wait(f"{key} review gate", review_ready)
+    stage = current["current_stage"]
+    stage_url = f"{run_url}/stages/{stage['stage_run_id']}"
+    data(
+        await client.post(
+            f"{stage_url}/gates/{stage['open_gate']['gate_id']}",
+            json={"action": "approve"},
+            headers=headers,
         )
-        await wait(
-            f"{key} COMPLETED",
-            lambda item: (
-                item["current_stage"]["stage_run_id"] == stage["stage_run_id"]
-                and item["current_stage"]["status"] == "COMPLETED"
-            ),
+    )
+    await wait(
+        f"{key} COMPLETED",
+        lambda item: (
+            item["current_stage"]["stage_run_id"] == stage["stage_run_id"]
+            and item["current_stage"]["status"] == "COMPLETED"
+        ),
+    )
+    artifacts = data(
+        await client.get(
+            f"{run_url}/artifacts",
+            params={
+                "stage_run_id": stage["stage_run_id"],
+                "schema": "hypothesis.hypotheses/v2",
+            },
         )
-        selection = {}
-        if key == "hypothesis":
-            artifacts = data(
-                await client.get(
-                    f"{run_url}/artifacts",
-                    params={
-                        "stage_run_id": stage["stage_run_id"],
-                        "schema": "hypothesis.hypotheses/v2",
-                    },
-                )
-            )
-            published = [item for item in artifacts if item["primary"]]
-            if not published:
-                raise SmokeError("No published hypothesis artifact")
-            artifact = max(published, key=lambda item: item["version"])
-            response = await client.get(f"{run_url}/artifacts/{artifact['id']}/download")
-            if response.is_error:
-                raise SmokeError("Cannot download the hypothesis artifact")
-            ids = [item["id"] for item in response.json()["hypotheses"][:2]]
-            if len(ids) != 2:
-                raise SmokeError("Smoke requires at least two hypotheses")
-            selection = {"hypothesis_ids": ids}
-        data(
-            await client.post(f"{stage_url}/accept", json={"selection": selection}, headers=headers)
-        )
+    )
+    published = [item for item in artifacts if item["primary"]]
+    if not published:
+        raise SmokeError("No published hypothesis artifact")
+    artifact = max(published, key=lambda item: item["version"])
+    response = await client.get(f"{run_url}/artifacts/{artifact['id']}/download")
+    if response.is_error:
+        raise SmokeError("Cannot download the hypothesis artifact")
+    ids = [item["id"] for item in response.json()["hypotheses"][:2]]
+    if len(ids) != 2:
+        raise SmokeError("Smoke requires at least two hypotheses")
+    selection = {"hypothesis_ids": ids}
+    data(await client.post(f"{stage_url}/accept", json={"selection": selection}, headers=headers))
     return await wait("completed run", lambda item: item["status"] == "completed")
 
 

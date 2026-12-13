@@ -4,7 +4,6 @@
 root_packages =
     management
     logos_hypothesis
-    logos_experiment_design
     logos_dataset
     logos_writing
     logos_oversight
@@ -27,7 +26,6 @@ type = independence
 modules =
     management
     logos_hypothesis
-    logos_experiment_design
     logos_writing
     logos_oversight
 
@@ -40,7 +38,6 @@ source_modules =
 forbidden_modules =
     management
     logos_hypothesis
-    logos_experiment_design
     logos_dataset
     logos_writing
     logos_oversight
@@ -55,7 +52,6 @@ source_modules =
 forbidden_modules =
     management
     logos_hypothesis
-    logos_experiment_design
     logos_writing
     logos_oversight
     logos_engine
@@ -70,7 +66,6 @@ source_modules =
 forbidden_modules =
     management
     logos_hypothesis
-    logos_experiment_design
     logos_dataset
     logos_writing
     logos_oversight
@@ -83,7 +78,6 @@ source_modules =
 forbidden_modules =
     management
     logos_hypothesis
-    logos_experiment_design
     logos_dataset
     logos_writing
     logos_oversight
@@ -96,7 +90,6 @@ source_modules =
 forbidden_modules =
     management
     logos_hypothesis
-    logos_experiment_design
     logos_dataset
     logos_oversight
     logos_engine
@@ -111,7 +104,6 @@ source_modules =
 forbidden_modules =
     management
     logos_hypothesis
-    logos_experiment_design
     logos_dataset
     logos_writing
     logos_oversight
@@ -124,7 +116,6 @@ source_modules =
 forbidden_modules =
     management
     logos_hypothesis
-    logos_experiment_design
     logos_dataset
     logos_writing
     logos_oversight
@@ -138,7 +129,6 @@ source_modules =
 forbidden_modules =
     management
     logos_hypothesis
-    logos_experiment_design
     logos_dataset
     logos_oversight
     logos_engine
@@ -151,7 +141,6 @@ source_modules =
 forbidden_modules =
     management
     logos_hypothesis
-    logos_experiment_design
     logos_dataset
     logos_writing
     logos_oversight
@@ -170,7 +159,6 @@ source_modules =
 forbidden_modules =
     management
     logos_hypothesis
-    logos_experiment_design
     logos_dataset
     logos_writing
     logos_oversight
@@ -189,7 +177,6 @@ source_modules =
 forbidden_modules =
     management
     logos_hypothesis
-    logos_experiment_design
     logos_dataset
     logos_writing
     logos_oversight
@@ -213,7 +200,6 @@ forbidden_modules =
     management
     logos_dataset
     logos_hypothesis
-    logos_experiment_design
     logos_writing
 
 ; A kind of Workspace never reaches into another kind's package. The question
@@ -237,7 +223,6 @@ source_modules =
 forbidden_modules =
     management
     logos_hypothesis
-    logos_experiment_design
     logos_dataset
     logos_writing
     logos_oversight

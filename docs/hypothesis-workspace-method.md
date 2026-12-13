@@ -136,4 +136,4 @@ Phạm vi phương pháp phiên bản đầu gồm PDF, DOCX và tài liệu h�
 | Vòng đời phê duyệt và tiếp nhận | Chưa kiểm đường thực tế từ snapshot đã duyệt đến ED. Cần quyết định hợp đồng đọc snapshot hoặc lớp chuyển đổi, rồi chạy test tích hợp cho câu hỏi mở, thay đổi sau phê duyệt và kết quả dừng. |
 | Chất lượng thực hiện phương pháp | Chưa benchmark R0–R6 hoặc chạy live theo đặc tả này. |
 
-[Test handoff của HWS](../packages/question/tests/test_handoff.py) · [Prelude đọc đầu vào của ED](../stages/experiment-design/src/logos_experiment_design/prelude.py).
+[Test handoff của HWS](../packages/question/tests/test_handoff.py) · [ED Workspace đọc bàn giao của HWS](../services/management/src/management/workspace/design/intake.py).

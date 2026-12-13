@@ -1,4 +1,5 @@
-"""The interpretation table: what each outcome of the test means, fixed before the data."""
+"""The interpretation table of an analysis plan: what each outcome of the test means, fixed before
+the data. The plans the execution stage reads carry it; the tests build theirs with it."""
 
 import re
 from typing import Any
