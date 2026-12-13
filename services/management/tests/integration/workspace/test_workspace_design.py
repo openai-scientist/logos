@@ -2021,3 +2021,39 @@ async def test_the_dry_run_runs_the_program_execution_will_run(harness: Harness)
             "sealed_rows_untouched": 60,
             "outcome_shuffled": True,
         }
+
+
+async def test_a_question_without_a_hypothesis_is_designed_on_what_answers_it(harness: Harness):
+    """A question handed on with no hypothesis is designed as itself: it predicts nothing, and
+    what answers it stands where a prediction would; a prediction on a question is refused."""
+    async with harness.client() as client:
+        s = await study(harness, client)
+        data_ws = await _published_data(harness, client, s)
+        design_ws = await workspace(client, s, kind="design", name="Design")
+        first = (await _design(client, s, design_ws, data_ws)).json()["data"]
+        stored = next(
+            r for r in await records(harness, design_ws["id"]) if r.object_id == first["id"]
+        )
+        data = stored.payload["data"]["data"]
+        doc = _design_input(data_ws["id"], data["clean_version_id"], data["clean_sha256"], id="Q1")
+        question = doc["hypotheses"][0]
+        question.pop("prediction")
+        question.pop("falsification")
+        question |= {
+            "kind": "question",
+            "statement": "How much more often do older clients say yes?",
+            "answered_when": "The difference in the share of yes is known within ten points.",
+        }
+        made = await client.post(
+            f"{_base(s, design_ws)}/from-input",
+            json={"title": "Question", "hypothesis_id": "Q1", "input": doc}, headers=s.headers,
+        )  # fmt: skip
+        assert made.status_code == 201, made.text
+        estimand = made.json()["data"]["protocol"]["estimand"]
+        assert estimand["answered_when"].startswith("The difference in the share")
+        question["prediction"] = "Older clients say yes more often."
+        refused = await client.post(
+            f"{_base(s, design_ws)}/from-input",
+            json={"title": "Question", "hypothesis_id": "Q1", "input": doc}, headers=s.headers,
+        )  # fmt: skip
+        assert refused.status_code == 422, refused.text

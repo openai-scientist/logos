@@ -30,6 +30,7 @@ from management.workspace import exposure, objects, runs, skill_context, tutor
 from management.workspace.data.lifecycle_routes import router as lifecycle_router
 from management.workspace.data.routes import router as data_router
 from management.workspace.design.routes import router as design_router
+from management.workspace.execution.routes import router as execution_router
 from management.workspace.explore.routes import router as explore_router
 from management.workspace.kinds import Kind
 from management.workspace.links_routes import router as links_router
@@ -61,6 +62,7 @@ router.include_router(lifecycle_router)
 router.include_router(runs_router)
 router.include_router(phases_router)
 router.include_router(links_router)
+router.include_router(execution_router)
 router.include_router(explore_router)
 router.include_router(question_router)
 router.include_router(design_router)

@@ -30,6 +30,7 @@ members = [
     "logos-eval",
     "logos-exec",
     "logos-execution",
+    "logos-execution-core",
     "logos-hypothesis",
     "logos-oversight",
     "logos-question",
@@ -1987,6 +1988,47 @@ dev = [
 ]
 
 [[package]]
+name = "logos-execution-core"
+version = "0.1.0"
+source = { editable = "packages/execution-core" }
+dependencies = [
+    { name = "logos-data" },
+    { name = "logos-design" },
+    { name = "pydantic" },
+    { name = "scipy" },
+]
+
+[package.dev-dependencies]
+dev = [
+    { name = "numpy" },
+    { name = "pandas" },
+    { name = "pyarrow" },
+    { name = "pytest" },
+    { name = "ruff" },
+    { name = "scikit-learn" },
+    { name = "statsmodels" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "logos-data", editable = "packages/data" },
+    { name = "logos-design", editable = "packages/design" },
+    { name = "pydantic", specifier = ">=2.6" },
+    { name = "scipy", specifier = ">=1.11" },
+]
+
+[package.metadata.requires-dev]
+dev = [
+    { name = "numpy", specifier = ">=2" },
+    { name = "pandas", specifier = ">=2.2" },
+    { name = "pyarrow", specifier = ">=17" },
+    { name = "pytest", specifier = ">=8" },
+    { name = "ruff", specifier = ">=0.5" },
+    { name = "scikit-learn", specifier = ">=1.5" },
+    { name = "statsmodels", specifier = ">=0.14" },
+]
+
+[[package]]
 name = "logos-hypothesis"
 version = "0.1.0"
 source = { editable = "stages/hypothesis" }
@@ -2314,6 +2356,7 @@ dependencies = [
     { name = "logos-data" },
     { name = "logos-dataset" },
     { name = "logos-design" },
+    { name = "logos-execution-core" },
     { name = "logos-question" },
     { name = "logos-recompute" },
     { name = "logos-tables" },
@@ -2360,6 +2403,7 @@ requires-dist = [
     { name = "logos-data", editable = "packages/data" },
     { name = "logos-dataset", editable = "stages/dataset" },
     { name = "logos-design", editable = "packages/design" },
+    { name = "logos-execution-core", editable = "packages/execution-core" },
     { name = "logos-question", editable = "packages/question" },
     { name = "logos-recompute", editable = "packages/recompute" },
     { name = "logos-tables", editable = "packages/tables" },

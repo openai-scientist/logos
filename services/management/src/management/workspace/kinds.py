@@ -84,6 +84,7 @@ async def _question_completion(*args):
 def registry() -> dict[str, WorkspaceKind]:
     """Every kind, by name. The adapters are read here, once, so the kernel imports no kind."""
     from logos_dataset.phases import PLAN as DATA_PLAN
+    from logos_execution_core.phases import PLAN as EXECUTION_PLAN
     from logos_question.phases import PLAN as QUESTION_PLAN
 
     from management.workspace.data.agent import phase_access as data_phases
@@ -95,6 +96,8 @@ def registry() -> dict[str, WorkspaceKind]:
     from management.workspace.design.assistant import phase_reader as design_phase
     from management.workspace.design.models import runtime_model as design_model
     from management.workspace.design.toolkit import DESIGN_INSTRUCTIONS, design_toolkit
+    from management.workspace.execution.phase_access import phase_access as execution_phases
+    from management.workspace.execution.toolkit import EXECUTION_INSTRUCTIONS, execution_toolkit
     from management.workspace.question.agent import phase_access as question_phases
     from management.workspace.question.agent import question_toolkit
     from management.workspace.question.phase_hooks import entered as question_entered
@@ -157,11 +160,18 @@ def registry() -> dict[str, WorkspaceKind]:
         WorkspaceKind(
             "design",
             design_toolkit,
+            {"execution": "design.handed"},
             session_phase=design_phase,
             instructions=DESIGN_INSTRUCTIONS,
             runtime_model=design_model,
         ),
-        WorkspaceKind("execution"),
+        WorkspaceKind(
+            "execution",
+            execution_toolkit,
+            plan=EXECUTION_PLAN,
+            phases=execution_phases,
+            instructions=EXECUTION_INSTRUCTIONS,
+        ),
         WorkspaceKind("explore", hands_to={"question": "explore.nomination"}),
     ]
     assert [k.name for k in kinds] == list(NAMES)

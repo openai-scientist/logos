@@ -25,6 +25,8 @@ dependencies = [
     "logos-question",
     # The experiment design core: the Protocol, the ED standard and its fill.
     "logos-design",
+    # The Execution core: runs a locked family as planned, reads it by its rules, packs it.
+    "logos-execution-core",
     # The same split and table reading as the pipeline, so an exploration reads only its rows.
     "logos-tables",
     # Shipped as source in a research package: the second computation a reader runs outside LOGOS.
@@ -58,6 +60,7 @@ logos-data = { workspace = true }
 logos-dataset = { workspace = true }
 logos-question = { workspace = true }
 logos-design = { workspace = true }
+logos-execution-core = { workspace = true }
 logos-tables = { workspace = true }
 logos-recompute = { workspace = true }
 

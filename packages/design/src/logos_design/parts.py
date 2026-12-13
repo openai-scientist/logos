@@ -154,6 +154,7 @@ def estimand(
         direction=h.get("direction"),
         prediction=h.get("prediction"),
         falsification=h.get("falsification"),
+        answered_when=h.get("answered_when"),
         claim=CLAIMS[qtype],  # type: ignore[arg-type]
         population=population,
         unit=unit,

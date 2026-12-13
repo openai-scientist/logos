@@ -76,7 +76,54 @@ def test_builds_the_ed_input_using_approved_statements_and_explicit_design_field
         design_input.build(snapshot, invalid, at=now)
 
 
-def test_a_question_without_hypotheses_cannot_create_a_design_input():
+def test_a_question_without_hypotheses_hands_on_the_question_itself():
+    record = MemoryRecord()
+    question = record.append(
+        _question("How many students work?", "describe", main=True, chosen_by="person:dat",
+                  done_when="The share of students who work is estimated with its interval.")
+    )  # fmt: skip
+    snapshot = publish(record, by="person:dat")
+    now = datetime(2026, 12, 10, tzinfo=UTC)
+    with pytest.raises(design_input.InputRefused, match="no hypothesis"):
+        design_input.build(snapshot, {}, at=now)
+    target = {
+        "question_type": "describe",
+        "claim": "descriptive",
+        "population": {"text": "Undergraduate students"},
+        "direction": "none",
+        "contrast": {"kind": "none", "text": "No comparison"},
+        "origin": {"kind": "theory"},
+    }
+    fields = {
+        "data": {
+            "workspace_id": "data-1",
+            "clean_version_id": "clean-1",
+            "sha256": "a" * 64,
+            "rows": 400,
+            "source": "Licensed study dataset",
+            "unit": "one student",
+            "dictionary": [
+                {"name": "works", "meaning": "Works for pay", "kind": "binary",
+                 "role": "outcome", "measured": "at_outcome"}
+            ],
+        },
+        "hypotheses": [target],
+        "researcher": {"prior_knowledge": "The published column descriptions."},
+    }  # fmt: skip
+    output = design_input.build(snapshot, fields, at=now)
+    made = output["hypotheses"][0]
+    assert made["kind"] == "question" and made["id"] == question.id
+    assert made["statement"] == question.text
+    assert made["answered_when"] == question.done_when
+    assert "prediction" not in made and "falsification" not in made
+    with pytest.raises(design_input.InputRefused, match="makes no prediction"):
+        invented = {**target, "prediction": "Most students work"}
+        design_input.build(snapshot, {**fields, "hypotheses": [invented]}, at=now)
+    with pytest.raises(design_input.InputRefused, match="once"):
+        design_input.build(snapshot, {**fields, "hypotheses": [target, target]}, at=now)
+
+
+def test_a_question_that_never_said_when_it_is_answered_takes_the_researchers_words():
     record = MemoryRecord()
     question = record.append(_question("How many students work?", "describe", main=True,
                                        chosen_by="person:dat"))  # fmt: skip
@@ -85,5 +132,7 @@ def test_a_question_without_hypotheses_cannot_create_a_design_input():
     record.append(Decision(stop=framing.HYPOTHESIS_DEFERRED, subject=question.id,
                            choice="deferred", reason="Counts first.", by="person:dat"))  # fmt: skip
     snapshot = publish(record, by="person:dat")
-    with pytest.raises(design_input.InputRefused, match="requires at least one"):
-        design_input.build(snapshot, {}, at=datetime(2026, 12, 10, tzinfo=UTC))
+    now = datetime(2026, 12, 10, tzinfo=UTC)
+    with pytest.raises(design_input.InputRefused, match="answered_when") as refused:
+        design_input.build(snapshot, {"hypotheses": [{"question_type": "describe"}]}, at=now)
+    assert refused.value.code == "INPUT_INCOMPLETE"

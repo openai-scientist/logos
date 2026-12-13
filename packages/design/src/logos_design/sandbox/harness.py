@@ -194,6 +194,11 @@ def splits(y):
                 train = np.flatnonzero(units.isin(before).to_numpy())
                 test = np.flatnonzero(units.isin(now).to_numpy())
                 out.append((0, f - 1, base, train, test))
+    elif scheme == "sealed_part":
+        # Execution's confirmation: the models learn on every development row (the first
+        # ``train_rows`` of the table) and are scored once on the sealed rows after them
+        cut = int(PLAN["train_rows"])
+        out.append((0, 0, base, np.arange(cut), np.arange(cut, n)))
     elif scheme == "bootstrap_stability":
         rng = np.random.default_rng(base)
         for r in range(int(PLAN.get("resamples") or 1)):
@@ -380,6 +385,10 @@ def main():
     y = outcome_values()
     if y is not None:  # written before the run function is loaded; the scorer reads it
         pd.DataFrame({"row": np.arange(len(y)), "y": y}).to_parquet("truth.parquet")
+    units = unit_key()
+    if units is not None and PLAN.get("paired"):  # the scorer's bootstrap draws whole units
+        hashed = pd.util.hash_pandas_object(units, index=False).to_numpy()
+        pd.DataFrame({"row": np.arange(len(units)), "unit": hashed}).to_parquet("units.parquet")
     if PLAN["returns"] == "platform_method":
         platform_method(y, out)
     else:

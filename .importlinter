@@ -19,6 +19,7 @@ root_packages =
     logos_data
     logos_question
     logos_design
+    logos_execution_core
 
 [importlinter:contract:projects-independent]
 name = Services and stages never import each other (they talk over HTTP)
@@ -236,3 +237,21 @@ forbidden_modules =
     logos_agent
     logos_exec
     logos_data
+
+; The Execution core is pure like the design core it reads: it runs nothing and reads no
+; database, so a result is computed the same way from the same frozen files.
+[importlinter:contract:execution-core-is-a-leaf]
+name = The Execution core imports no service, stage or the old pipeline's packages
+type = forbidden
+source_modules =
+    logos_execution_core
+forbidden_modules =
+    management
+    logos_hypothesis
+    logos_dataset
+    logos_writing
+    logos_oversight
+    logos_engine
+    logos_contract
+    logos_tables
+    logos_question
