@@ -200,7 +200,7 @@ async def _turn(live: Client, session: str, dataset: str, text: str) -> None:
     if seen == "TimeoutError":
         await live.cancel(session)  # nobody reads this turn any more: it stops spending
         raise TimeoutError
-    raise RuntimeError(f"the turn broke: {seen}")
+    raise drive.TurnBroke(f"the turn broke: {seen}")
 
 
 async def _scripted_question(live: Client, case: Json) -> None:
@@ -366,7 +366,8 @@ async def one(
             ended = "timeout"
         except Exception as error:
             # an answer of the platform is kept; any other message may quote data
-            said = str(error) if isinstance(error, Refusal) else type(error).__name__
+            known = (Refusal, drive.TurnBroke)
+            said = str(error) if isinstance(error, known) else type(error).__name__
             folder.keep("error", {"said": said[:500], "preparing": live.preparing})
             ended = "crashed"
         block = live.block(started, ended, price=meter.prices(), diagnostic=fake)

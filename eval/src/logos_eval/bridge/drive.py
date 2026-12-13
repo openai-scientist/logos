@@ -79,6 +79,12 @@ class Recorded(PerfLive):
         return await super().post(path, **body)
 
 
+class TurnBroke(RuntimeError):
+    """A turn the platform stopped, with the reason it named (``provider_unavailable``, a code
+    and the tries): a reason of the platform, which quotes no data, so a report keeps it and a
+    failure of the infrastructure reads apart from one of the agent."""
+
+
 class FakePerf(FakeLive, Recorded):
     """The client of a run on the scripted model. The script cannot know the id of a step nor the
     number of a revision, so what it would do with them is done for it here: these writes are the
@@ -333,7 +339,7 @@ async def one(
             ended = "timeout"
         except Exception as error:
             # an answer of the platform is kept; any other message may quote data
-            said = str(error) if isinstance(error, Refusal) else type(error).__name__
+            said = str(error) if isinstance(error, (Refusal, TurnBroke)) else type(error).__name__
             monitor.line(f"{folder.name}: {said[:200]}")
             ended = "crashed"
         block = live.block(started, ended, price=meter.prices(), diagnostic=options.fake)

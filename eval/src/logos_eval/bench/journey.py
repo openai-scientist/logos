@@ -124,7 +124,8 @@ class Leg:
         if isinstance(error, TimeoutError):
             return "timeout"
         # an answer of the platform is kept; any other message may quote data
-        said = str(error) if isinstance(error, Refusal) else type(error).__name__
+        known = (Refusal, bridge.TurnBroke)
+        said = str(error) if isinstance(error, known) else type(error).__name__
         # where it broke: file and line, which quote no data
         where = traceback.extract_tb(error.__traceback__)[-1:] if error.__traceback__ else []
         at = [f"{Path(f.filename).name}:{f.lineno} {f.name}" for f in where]
