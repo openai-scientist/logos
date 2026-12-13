@@ -85,6 +85,27 @@ def carried(protocol: Protocol) -> list[str]:
     return out
 
 
+#: The question each test of a rule answers, in the report's words.
+TESTS = {
+    "better": "better than zero",
+    "worse": "worse than zero",
+    "beyond_margin": "beyond the margin",
+    "within_margin": "within the margin",
+}
+
+
+def _tests(r: Reading) -> str:
+    """Each test's p-value, and after the family's adjustment when there is one."""
+    d = r.decision
+    if d is None or not d.p:
+        return "—"
+    return "; ".join(
+        f"{TESTS.get(k, k.replace('_', ' '))}: {p:.2g}"
+        + (f" ({d.p_adjusted[k]:.2g})" if k in d.p_adjusted else "")
+        for k, p in d.p.items()
+    )
+
+
 def _fork_row(f: ForkReading) -> list[str]:
     if f.posterior is not None:
         p = f.posterior
@@ -179,6 +200,7 @@ def render(
                 "Estimate",
                 "95% interval",
                 "Conclusion",
+                "p (adjusted)",
                 "Adjusted",
             ],
             (
@@ -192,6 +214,7 @@ def render(
                     if r.decision
                     else "—",
                     (r.decision.text if r.decision else (r.why_no_conclusion or "—")),
+                    _tests(r),
                     (
                         f"{r.decision.adjusted_by} with {len(r.decision.read_with)} other(s)"
                         if r.decision and r.decision.adjusted_by != "none"
@@ -206,7 +229,8 @@ def render(
         "",
         "A confirmation is a claim the plan allowed; an exploration is a lead for a later "
         "study. The interval is the 95% interval before the family's adjustment (a t interval "
-        "over the folds on the development rows, a paired bootstrap on the sealed rows); the "
+        "over the folds, corrected for their overlapping training sets (Nadeau & Bengio 2003), "
+        "on the development rows, a paired bootstrap on the sealed rows); the "
         "conclusion follows the tests after it.",
         "",
     ]

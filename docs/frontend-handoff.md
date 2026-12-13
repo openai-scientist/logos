@@ -323,14 +323,14 @@ confirms), `read`, `package`.
 
 | Route | Returns |
 |---|---|
-| `GET /workspaces/{w}/execution` | `{family, data_readable, runs[], seal, deviations[], reading, conclusions, package}`. `family`: `object_id`, `version`, `key`, `combine`, `data`, `members[]`, `confirms[]` (design ids that confirm on the sealed rows), `parts` (per design: `development`, and `sealed` for a confirmation). Before a link: `{family: null, note}`. |
+| `GET /workspaces/{w}/execution` | `{family, data_readable, runs[], seal, deviations[], reading, conclusions, drafts, analyses[], requests[], review, package}`. A run with `fork` is an analysis locked beside the main one. `drafts`: the assistant's draft per hypothesis, never the researcher's conclusion. `analyses[]`: the assistant's own, always `exploration`, with `result` or `failure` and `reproduced`. `requests[]`: what it asked of the design or data Workspace. `review`: the independent reviewer's `{state, model, points[]}`, run when the package is assembled. `family`: `object_id`, `version`, `key`, `combine`, `data`, `members[]`, `confirms[]` (design ids that confirm on the sealed rows), `parts` (per design: `development`, and `sealed` for a confirmation). Before a link: `{family: null, note}`. |
 | `POST /workspaces/{w}/execution/runs` `{part, designs?}` | 202 `{started[]}`. `part` is `development` (default) or `sealed`; empty `designs` means every design that runs this part. The designs run in parallel; a frozen result is never run again (an empty `started`). A `running` run carries its `deadline`: past it with no end, it shows `interrupted` and may be started again. |
 | `POST /workspaces/{w}/execution/seal` `{reason}` | The opening `{seal_id, designs, reason, opened_before}`; then every confirmation runs on the sealed rows. Once per family. |
 | `POST /workspaces/{w}/execution/deviations` `{design, what, why, changes_test}` | 201 the deviation, with `after_results` read from the record (not asked). |
-| `POST /workspaces/{w}/execution/read` | The reading, frozen: `{readings[], not_computed[], results}`. |
+| `POST /workspaces/{w}/execution/read` | The reading, frozen: `{readings[], forks[], not_computed[], results}`, once every run and fork run is in. `forks[]` says whether the main conclusion `holds`. |
 | `POST /workspaces/{w}/execution/conclusions` `{member, text}` | 201 the researcher's conclusion for one hypothesis. |
-| `POST /workspaces/{w}/execution/package` `{title}` | 201 `{object_id, version, stale[], sha256, files[]}`. |
-| `GET /workspaces/{w}/execution/package.zip` | The research package: `report.md`, `readings.json`, `deviations.json`, `results/`, `protocols/`, `code/`, `products.json`, `ro-crate-metadata.json`, `SHA256SUMS`, `verify.py` (rechecks the package without LOGOS). No row of data: the data are named by hash. |
+| `POST /workspaces/{w}/execution/package` `{title}` | 201 `{object_id, version, stale[], sha256, files[]}`. The reviewer reads the work first, so it can take minutes. |
+| `GET /workspaces/{w}/execution/package.zip` | The research package: `report.md`, `readings.json`, `deviations.json`, `results/`, `plans/`, `forks/`, `analyses/`, `protocols/`, `code/`, `products.json`, `ro-crate-metadata.json`, `SHA256SUMS`, `verify.py` (rechecks the package without LOGOS). No row of data: the data are named by hash. |
 
 - A run in `runs[]`: `{design, part, status, job_id}`; `status` is `running`, `done` or
   `interrupted` (started before a restart: start it again). A done run holds `failure` (a sentence

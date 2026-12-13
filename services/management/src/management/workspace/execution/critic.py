@@ -4,9 +4,11 @@ A reviewer on the critic's own model reads what the package would say (the repor
 written, the readings, the forks, the assistant's analyses with their code, the drafts and the
 deviations) and records each point on what it concerns, citing what it rests on. It changes
 nothing: each point is a limitation of the package, in the reviewer's words, until the work
-changes and the review runs again. With no critic model, or the assistant's own, the review is
-recorded as not independent, and that is a limitation too. A review reads the work as it is
-(``State.basis``): the package is assembled only on a review of the current work."""
+changes and the review runs again. A review that failed, or that never read the work, is not
+one: the package says so, and the next package asks again. With no critic model, or the
+assistant's own, the review is recorded as not independent, and that is a limitation too. A
+review reads the work as it is (``State.basis``): the package is assembled only on a review of
+the current work."""
 
 from __future__ import annotations
 
@@ -86,10 +88,12 @@ async def review(app_state, workspace: Workspace, *, user_id: UUID) -> dict[str,
         "deviations": [d.model_dump(mode="json") for d in state.deviations],
     }
     points: list[dict[str, Any]] = []
+    read: list[bool] = []
 
     @tool(reads_outcome=False, changes_data=False, decision=False, title="Read the work")
     async def review_read() -> Result:
         """The report as it would be written and everything it rests on."""
+        read.append(True)
         return Result(work)
 
     @tool(reads_outcome=False, changes_data=False, decision=False, title="Record a point")
@@ -125,6 +129,8 @@ async def review(app_state, workspace: Workspace, *, user_id: UUID) -> dict[str,
         skills=await skill_source(app_state, workspace, actor, platform_only=True),
     )
     status, output = await _ran(runtime, "Review the results before they are packaged.")
+    if status == "done" and not read:
+        status = "no reading of the work"
     if status != "done":
         return await _save(app_state, workspace, actor, {
             "state": "failed", "model": name, "reason": f"the review ended with {status}",

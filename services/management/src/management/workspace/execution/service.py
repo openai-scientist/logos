@@ -956,6 +956,10 @@ def render(state: State, products: list[package.Product], title: str) -> str:
             f"An independent reviewer ({review['model']}) noted, on {p['on']}: {p['text']}"
             for p in review["points"]
         ]
+        if not review["points"]:
+            limitations.append(
+                f"An independent reviewer ({review['model']}) read the work and noted no point."
+            )
     elif review is not None:
         limitations.append(f"Not independently reviewed: {review['reason']}")
     return report.render(
@@ -980,7 +984,9 @@ async def assemble(app_state, workspace: Workspace, title: str, *, user_id: UUID
     async with study_reads(app_state, workspace.id) as db:
         state = await state_of(db, workspace)
     if state.reading is not None and (
-        state.critique is None or state.critique["basis"] != state.basis()
+        state.critique is None
+        or state.critique["basis"] != state.basis()
+        or state.critique["state"] == "failed"
     ):
         await critic.review(app_state, workspace, user_id=user_id)
     async with study_writes(app_state, workspace.id) as db:

@@ -413,6 +413,8 @@ async def test_a_family_runs_confirms_once_is_read_together_and_packed(
             assert wrote.status_code == 201, wrote.text
         # an independent reviewer reads the work once before the package; its point is a limit
         reviewer = ScriptedModel([
+            # it answers without reading: not a review, so the next package asks again
+            [assistant_message("All good.")],
             [function_call("review_read", {}, call_id="rv")],
             [function_call("review_point", {"on": "H1", "text": "The draft leans on one fork.",
                                             "evidence": ["forks"]}, call_id="pt")],
@@ -422,12 +424,19 @@ async def test_a_family_runs_confirms_once_is_read_together_and_packed(
         harness.app.state.workspace_models = lambda role: (
             reviewer if role == Role.CRITIC else s.model
         )
+        unread = await client.post(f"{base}/package", json={"title": "Campaign family"},
+                                   headers=s.headers)  # fmt: skip
+        assert unread.status_code == 201, unread.text
+        unread = zipfile.ZipFile(io.BytesIO((await client.get(f"{base}/package.zip")).content))
+        assert "Not independently reviewed: the review ended with no reading" in (
+            unread.read("research-package/report.md").decode()
+        )
         packed = await client.post(f"{base}/package", json={"title": "Campaign family"},
                                    headers=s.headers)  # fmt: skip
         assert packed.status_code == 201, packed.text
         reviews = [r for r in await records(harness, exec_ws["id"])
                    if r.kind == "execution.critique"]  # fmt: skip
-        assert [r.payload["state"] for r in reviews] == ["done"]
+        assert [r.payload["state"] for r in reviews] == ["failed", "done"]
         files = set(packed.json()["data"]["files"])
         assert {"report.md", "ro-crate-metadata.json", "SHA256SUMS", "products.json"} <= files
         assert {f"protocols/{v['id']}.json" for v in views} <= files
