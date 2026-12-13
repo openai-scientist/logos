@@ -39,6 +39,7 @@ from logos_design.model import Protocol
 from logos_design.standard import load
 from logos_execution import package, report
 from logos_execution.family import Member, read_family
+from logos_execution.forks import ForkReading, plan_of, read_forks, source_of, variants
 from logos_execution.label import Deviation, label
 from logos_execution.phases import Progress
 from logos_execution.plan import Part, run_plan
@@ -155,6 +156,8 @@ class State:
     done: dict[tuple[str, str], dict[str, Any]] = field(default_factory=dict)
     running: dict[tuple[str, str], dict[str, Any]] = field(default_factory=dict)
     interrupted: dict[tuple[str, str], dict[str, Any]] = field(default_factory=dict)
+    #: the runs of the forks the code carries out, by (design, part, fork)
+    forks: dict[tuple[str, str, str], dict[str, Any]] = field(default_factory=dict)
     seal: dict[str, Any] | None = None
     deviations: list[Deviation] = field(default_factory=list)
     reading: dict[str, Any] | None = None
@@ -170,6 +173,19 @@ class State:
     def needed(self) -> list[tuple[str, str]]:
         f = self.family
         return [] if f is None else [(d, p) for d in f.protocols for p in f.parts(d)]
+
+    def forks_needed(self) -> list[tuple[str, str, str]]:
+        """The fork runs code carries out: on the design's last part (the sealed rows of a
+        confirmation, else the development rows), beside its main run."""
+        f = self.family
+        if f is None:
+            return []
+        return [
+            (d, f.parts(d)[-1], v.id)
+            for d, p in f.protocols.items()
+            for v in variants(p)
+            if v.kind == "run"
+        ]
 
 
 def _mine(payload: dict[str, Any], family: Family) -> bool:
@@ -198,6 +214,13 @@ async def state_of(db: AsyncSession, workspace: Workspace) -> State:
             continue
         if not _mine(body, family):
             continue
+        if body.get("fork"):
+            fork_key = (body.get("design"), body.get("part"), body["fork"])
+            if row.kind == STARTED:
+                state.forks[fork_key] = {**body, "status": "running"}
+            elif row.kind == DONE:
+                state.forks[fork_key] = {**body, "status": "done", "at": row.created_at.isoformat()}
+            continue
         key = (body.get("design"), body.get("part"))
         if row.kind == STARTED:
             state.running[key] = {**body, "seq": row.seq}
@@ -218,6 +241,9 @@ async def state_of(db: AsyncSession, workspace: Workspace) -> State:
     for key, started in list(state.running.items()):
         if _lost(started, now):
             state.interrupted[key] = state.running.pop(key)
+    for key, body in state.forks.items():
+        if body["status"] == "running" and _lost(body, now):
+            body["status"] = "interrupted"
     return state
 
 
@@ -359,12 +385,19 @@ async def _execute(
     part: Part,
     job_id: str,
     user_id: UUID,
+    fork: str | None = None,
 ) -> None:
     from management.workspace.design.run import UNAVAILABLE, _sandbox
 
     member = family.member(design)
     protocol = family.protocols[design]
     base = {"family": family.ref, "design": design, "part": part, "job_id": job_id}
+    variant = None
+    run_source = member["run_source"]
+    if fork is not None:
+        variant = next(v for v in variants(protocol) if v.id == fork)
+        base["fork"] = fork
+        run_source = source_of(protocol, variant) or run_source
     started = datetime.now(UTC)
     try:
         async with _semaphore(app_state):
@@ -377,10 +410,12 @@ async def _execute(
             )
             s = load(protocol.standard)
             plan = run_plan(protocol, part, train_rows=train_rows, standard=s)
+            if variant is not None:
+                plan = plan_of(protocol, variant, plan)
             sent = check.sandbox_files()
             files = {
                 **sent,
-                "runfn.py": member["run_source"].encode("utf-8"),
+                "runfn.py": run_source.encode("utf-8"),
                 "plan.json": json.dumps(plan).encode("utf-8"),
                 "table.parquet": table,
             }
@@ -416,9 +451,7 @@ async def _execute(
     result = read(
         protocol, design=design, member=member["member"], part=part, facts=facts, scores=scores
     )
-    checked = check.report(
-        protocol, facts, scores, run_source=member["run_source"], sent=sent, attempt=1
-    )
+    checked = check.report(protocol, facts, scores, run_source=run_source, sent=sent, attempt=1)
     payload = {
         **base,
         "summary": f"{design} ran on the {part} rows: {len(result.items)} result(s) frozen.",
@@ -434,6 +467,8 @@ async def _execute(
             name: check.sha256(body) for name, body in files.items() if name != "table.parquet"
         },
         "plan_sha256": check.sha256(json.dumps(plan, sort_keys=True)),
+        # what the sandbox was told to do, so the run can be done again from the data
+        "plan": plan,
         "data": read_facts,
         "seconds": round((datetime.now(UTC) - started).total_seconds(), 2),
     }
@@ -465,16 +500,23 @@ async def start_runs(
         await runs.ensure_open(db, app_state, held, actor_user_id=user_id, title="Execution")
         started = []
         now = datetime.now(UTC)
+        jobs: list[tuple[str, str | None]] = []
         for design in wanted:
             family.member(design)
-            key = (design, part)
-            done = state.done.get(key)
-            if key in state.running or (done is not None and "failure" not in done):
-                continue
+            done = state.done.get((design, part))
+            if (design, part) not in state.running and (done is None or "failure" in done):
+                jobs.append((design, None))
+        for design, at, fork in state.forks_needed():
+            if design in wanted and at == part:
+                had = state.forks.get((design, part, fork))
+                if had is None or had["status"] == "interrupted" or "failure" in had:
+                    jobs.append((design, fork))
+        for design, fork in jobs:
             job_id = str(uuid4())
             budget = float(load(family.protocols[design].standard).execution["budget_minutes"]) * 60
             waves = (len(_tasks) + len(started)) // SLOTS + 1
             deadline = now + timedelta(seconds=waves * budget + GRACE_SECONDS)
+            what = f"{design} on the {part} rows" + (f" ({fork})" if fork else "")
             await append_record(
                 db,
                 workspace.id,
@@ -488,16 +530,18 @@ async def start_runs(
                     "job_id": job_id,
                     "worker": WORKER,
                     "deadline": deadline.isoformat(),
-                    "summary": f"Started {design} on the {part} rows.",
+                    **({"fork": fork} if fork else {}),
+                    "summary": f"Started {what}.",
                 },
             )
-            started.append({"design": design, "part": part, "job_id": job_id})
+            started.append({"design": design, "part": part, "job_id": job_id, "fork": fork})
     for job in started:
         task = asyncio.create_task(
             _execute(
-                app_state, workspace.id, family, job["design"], job["part"], job["job_id"], user_id
+                app_state, workspace.id, family, job["design"], job["part"], job["job_id"],
+                user_id, job["fork"],
             )
-        )
+        )  # fmt: skip
         _tasks[job["job_id"]] = task
         task.add_done_callback(lambda t, j=job["job_id"]: _tasks.pop(j, None))
     return started
@@ -665,6 +709,11 @@ async def read_results(app_state, workspace: Workspace, *, user_id: UUID) -> dic
         if state.reading is not None:
             return state.reading
         open_ = [f"{d} ({p})" for d, p in state.needed() if (d, p) not in state.done]
+        open_ += [
+            f"{d} ({p}, {k})"
+            for d, p, k in state.forks_needed()
+            if (state.forks.get((d, p, k)) or {}).get("status") != "done"
+        ]
         if open_:
             raise APIError(
                 409,
@@ -673,9 +722,11 @@ async def read_results(app_state, workspace: Workspace, *, user_id: UUID) -> dic
             )
         members, missing = members_of(state)
         readings = read_family(members)
+        forks = _fork_readings(state, members, readings)
         body = {
             "family": state.family.ref,
             "readings": [r.model_dump(mode="json") for r in readings],
+            "forks": [f.model_dump(mode="json") for f in forks],
             "not_computed": missing,
             "results": {
                 f"{m.design}/{m.result.part}": state.done[(m.design, m.result.part)][
@@ -689,6 +740,37 @@ async def read_results(app_state, workspace: Workspace, *, user_id: UUID) -> dic
             db, workspace.id, kind=READ, payload=body, actor_kind="user", actor_user_id=user_id
         )
         return body
+
+
+def _fork_readings(state: State, members: list[Member], readings) -> list:
+    """Every fork of each design on each part it runs, beside the main conclusion."""
+    from logos_execution.family import _alpha
+
+    out = []
+    for m in members:
+        main = {
+            r.key.rsplit("/", 1)[1]: (r.decision.conclusion if r.decision else None)
+            for r in readings
+            if r.design == m.design and r.part == m.result.part
+        }
+        runs = {
+            k: Result.model_validate(body["result"])
+            for (d, part, k), body in state.forks.items()
+            if d == m.design and part == m.result.part and "result" in body
+        }
+        found = read_forks(
+            m.protocol, design=m.design, member=m.result.member, part=m.result.part,
+            main=m.result, main_conclusions=main, runs=runs, alpha=_alpha(m.protocol),
+        )  # fmt: skip
+        # a run fork runs on the design's last part, the Bayesian t reads the development
+        # folds, and a fork code does not run is listed once, on the last part
+        last = state.family.parts(m.design)[-1]
+        out += [
+            f for f in found
+            if (f.kind == "computed" and m.result.part == "development")
+            or (f.kind != "computed" and m.result.part == last)
+        ]  # fmt: skip
+    return out
 
 
 async def conclude(
@@ -815,6 +897,7 @@ async def assemble(app_state, workspace: Workspace, title: str, *, user_id: UUID
             conclusions={k: v["text"] for k, v in state.conclusions.items()},
             limitations=limitations,
             not_computed=state.reading["not_computed"],
+            forks=[ForkReading.model_validate(x) for x in state.reading.get("forks") or []],
         )
         files: dict[str, bytes] = {
             "report.md": text.encode("utf-8"),
@@ -823,6 +906,15 @@ async def assemble(app_state, workspace: Workspace, title: str, *, user_id: UUID
                 [d.model_dump(mode="json") for d in state.deviations], indent=2
             ).encode("utf-8"),
         }
+        for (design, part), done in state.done.items():
+            if "plan" in done:
+                files[f"plans/{design}-{part}.json"] = json.dumps(done["plan"], indent=2).encode()
+        for (design, part, fork), done in state.forks.items():
+            if "result" in done:
+                fork_name = fork.replace(":", "-")
+                files[f"forks/{design}-{part}-{fork_name}.json"] = json.dumps(
+                    {"result": done["result"], "plan": done.get("plan")}, indent=2
+                ).encode("utf-8")
         if state.seal is not None:  # the one opening of the sealed rows, as the record holds it
             files["seal.json"] = json.dumps(
                 {k: state.seal.get(k) for k in

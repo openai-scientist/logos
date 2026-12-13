@@ -13,6 +13,7 @@ from collections.abc import Iterable
 from logos_design.model import Protocol
 
 from logos_execution.family import Reading
+from logos_execution.forks import ForkReading
 from logos_execution.label import Deviation
 from logos_execution.package import Product
 
@@ -54,8 +55,8 @@ def _table(head: list[str], rows: Iterable[list[str]]) -> str:
 def carried(protocol: Protocol) -> list[str]:
     """What the locked plan already said limits its result: its limits, the data's limits, every
     warning of the dry run's leakage checklist, a diagnosis that found the design too weak for
-    its margin, and each other analysis it planned beside the main one, which Execution does not
-    run yet. A warning recorded before the result stays with the result."""
+    its margin. The analyses it planned beside the main one have their own section. A warning
+    recorded before the result stays with the result."""
     out = list(protocol.limits)
     data = [
         *protocol.data.limitations,
@@ -75,12 +76,24 @@ def carried(protocol: Protocol) -> list[str]:
             f"Before the run, the diagnosis found the design too weak for its margin{power}: "
             "a confirmation from it rests on few rows."
         )
-    out += [
-        f"Planned beside the main analysis and not run here: {f.name} ({f.change})"
-        for f in protocol.forks
-        if f.kept
-    ]
     return out
+
+
+def _fork_row(f: ForkReading) -> list[str]:
+    if f.posterior is not None:
+        p = f.posterior
+        said = (
+            f"P(worse) {p['worse']:.1%}, P(equivalent) {p['equivalent']:.1%}, "
+            f"P(better) {p['better']:.1%}"
+        )
+        return [f.member, f.name, f.part, f.item or "", said, f.main or "—", "—"]
+    if f.decision is not None:
+        d = f.decision
+        low, high = d.interval
+        result = f"{f.item}: {_number(d.estimate)} [{_number(low)}, {_number(high)}]"
+        holds = "—" if f.holds is None else ("yes" if f.holds else "**no**")
+        return [f.member, f.name, f.part, result, d.text, f.main or "—", holds]
+    return [f.member, f.name, f.part, f.why or "", "—", "—", "—"]
 
 
 def render(
@@ -93,6 +106,7 @@ def render(
     conclusions: dict[str, str],
     limitations: list[str],
     not_computed: list[str],
+    forks: Iterable[ForkReading] = (),
 ) -> str:
     """The report as Markdown. ``protocols``: each design's locked Protocol by design id;
     ``conclusions``: the researcher's own conclusion by hypothesis id."""
@@ -222,6 +236,29 @@ def render(
         ]
     if not_computed:
         out += ["What could not be computed:", ""] + [f"- {m}" for m in not_computed] + [""]
+    forks = list(forks)
+    if forks:
+        out += [
+            "### The other analyses locked beside the main one",
+            "",
+            "Each is read by the same locked rule with no adjustment: it says whether the main "
+            "conclusion holds when one reasonable choice changes, never a second chance at a "
+            "conclusion.",
+            "",
+            _table(
+                [
+                    "Hypothesis",
+                    "Analysis",
+                    "Rows",
+                    "Result",
+                    "Conclusion",
+                    "Main conclusion",
+                    "Holds",
+                ],
+                (_fork_row(f) for f in forks),
+            ),  # fmt: skip
+            "",
+        ]
     out += ["## 4. Deviations from the plan", ""]
     locked = [(design, d) for design, p in protocols.items() for d in p.deviations]
     if locked:
@@ -289,7 +326,8 @@ def render(
         "(`sha256sum -c SHA256SUMS`) and in `ro-crate-metadata.json`, with each run's inputs, "
         "code and outputs. The data are named by their hash, not included. `code/` holds each "
         "design's run function and, under `code/platform/`, the harness and scorer every run "
-        "used; `seal.json` is the one opening of the sealed rows, with its reason.",
+        "used; `plans/` what each run was told to do; `forks/` the other analyses' results; "
+        "`seal.json` is the one opening of the sealed rows, with its reason.",
         "",
         "`python verify.py` checks the package without LOGOS (Python with SciPy): the hashes, "
         "then each tested result's p-values from its frozen evidence under its locked rule, "

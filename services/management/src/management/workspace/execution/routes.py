@@ -92,6 +92,8 @@ def _view(state: service.State, readable: bool | None) -> dict[str, Any]:
     runs = [run(k, v, "done") for k, v in state.done.items()]
     runs += [run(k, v, "running") for k, v in state.running.items()]
     runs += [run(k, v, "interrupted") for k, v in state.interrupted.items()]
+    for (design, part, fork), body in state.forks.items():
+        runs.append({**run((design, part), body, body["status"]), "fork": fork})
     return {
         "family": {
             **f.ref,

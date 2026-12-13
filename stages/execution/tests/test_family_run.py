@@ -268,7 +268,6 @@ def test_a_warning_locked_with_the_plan_stays_with_its_result(family_run):
     })  # fmt: skip
     said = report.carried(warned)
     assert any("power at the margin 4%" in x for x in said)
-    assert any("not run here: no tuning" in x for x in said)
     if dry is not None:
         assert any("12 scoring rows repeat" in x for x in said)
     readings = read_family(members)
@@ -278,3 +277,49 @@ def test_a_warning_locked_with_the_plan_stays_with_its_result(family_run):
     )  # fmt: skip
     assert "locked with the plan before any result" in text and "small_random_search" in text
     assert "power at the margin 4%" in text
+
+
+def test_the_forks_a_design_locked_run_beside_it_and_say_whether_the_conclusion_holds(
+    family_run, tmp_path
+):
+    """The recheck on unseen seeds runs through the same harness with seeds development never
+    used; the Bayesian correlated t is read from the main folds; no tuning is the main analysis
+    when nothing is tuned. Each is read by the locked rule, unadjusted, beside the main one."""
+    from logos_execution.forks import SEED_SHIFT, plan_of, read_forks, variants
+
+    protocols, members = family_run
+    p = protocols["D-H1"]
+    kinds = {v.id: v.kind for v in variants(p)}
+    assert kinds["unseen_seeds_recheck"] == "run" and kinds["no_tuning"] == "same"
+    readings = read_family(members)
+    main = {r.key.rsplit("/", 1)[1]: r.decision.conclusion for r in readings
+            if r.design == "D-H1" and r.part == "sealed"}  # fmt: skip
+    recheck = next(v for v in variants(p) if v.id == "unseen_seeds_recheck")
+    plan = plan_of(p, recheck, run_plan(p, "sealed", train_rows=DEV))
+    assert plan["seed_base"] == run_plan(p, "sealed", train_rows=DEV)["seed_base"] + SEED_SHIFT
+    table = _table()
+    facts, scores = _run(tmp_path / "recheck", plan, table, source(p))
+    got = read(p, design="D-H1", member="H1", part="sealed", facts=facts, scores=scores)
+    sealed = next(m for m in members if m.design == "D-H1" and m.result.part == "sealed")
+    runs = {"unseen_seeds_recheck": got}
+    found = read_forks(p, design="D-H1", member="H1", part="sealed", main=sealed.result,
+                       main_conclusions=main, runs=runs, alpha=0.05)  # fmt: skip
+    rechecked = [f for f in found if f.fork == "unseen_seeds_recheck" and f.key]
+    assert len(rechecked) == 2 and all(f.holds is not None for f in rechecked)
+    assert all(f.decision.adjusted_by == "none" for f in rechecked)
+    # the forest's gain is large: it holds on seeds never used
+    forest = [f for f in rechecked if "forest" in f.item]
+    assert forest and all(f.holds for f in forest), [(f.item, f.main) for f in rechecked]
+    dev = next(m for m in members if m.design == "D-H1" and m.result.part == "development")
+    # a predict design plans no Bayesian t; one that does reads it from the main folds
+    from logos_design.model import Fork
+
+    with_bayes = p.model_copy(update={"forks": [*p.forks, Fork(
+        id="bayesian_correlated_t", name="bayesian correlated t", change="Benavoli et al.",
+        why="Beside the main analysis.", source="standard")]})  # fmt: skip
+    bayes = read_forks(with_bayes, design="D-H1", member="H1", part="development",
+                       main=dev.result, main_conclusions={}, runs={}, alpha=0.05)  # fmt: skip
+    posterior = next(f for f in bayes if f.fork == "bayesian_correlated_t" and f.key)
+    assert abs(sum(posterior.posterior.values()) - 1) < 1e-9
+    same = next(f for f in bayes if f.fork == "no_tuning")
+    assert same.kind == "same" and same.why

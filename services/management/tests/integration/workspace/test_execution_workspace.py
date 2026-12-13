@@ -359,6 +359,9 @@ async def test_a_family_runs_confirms_once_is_read_together_and_packed(
         files = set(packed.json()["data"]["files"])
         assert {"report.md", "ro-crate-metadata.json", "SHA256SUMS", "products.json"} <= files
         assert {f"protocols/{v['id']}.json" for v in views} <= files
+        # each run's plan, so it can be done again from the data
+        assert {f"plans/{v['id']}-{part}.json" for v in views for part in ("development",
+                "sealed")} <= files  # fmt: skip
 
         got = await client.get(f"{base}/package.zip")
         assert got.status_code == 200
@@ -368,6 +371,9 @@ async def test_a_family_runs_confirms_once_is_read_together_and_packed(
         assert "(the researcher's own words)" in report
         assert "| H1 on the sealed rows |" in report and "H1: H1:" not in report
         assert "Read the bootstrap seed from the standard" in report
+        # the analyses a comparison of groups plans beside the main one are the assistant's
+        assert "### The other analyses locked beside the main one" in report
+        assert "robust standard errors" in report and "the assistant carries it out" in report
         products = json.loads(archive.read("research-package/products.json"))
         assert {p["stage"] for p in products} >= {"data", "design", "execution"}
         crate = json.loads(archive.read("research-package/ro-crate-metadata.json"))
