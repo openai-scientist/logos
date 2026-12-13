@@ -1417,14 +1417,23 @@ def _literature_row(record: StudyRecord) -> Row:
         else:
             work.append(_work("search for studies that found the opposite, and give each kept card "
                               "its stance", "question_search_literature"))  # fmt: skip
+    # every record found is accounted for (PRISMA): screened, or left by a recorded scope
+    left = review.prisma(record)["not_screened"]
+    scoped = review.scoped(record)
+    if cards and left and not scoped:
+        work.append(_work(f"screen the {left} found papers not screened yet, or record the scope "
+                          "that leaves them and why", "question_screen_round"))  # fmt: skip
     return Row(
         {"focal": focal,
          "scope": scope, "protocol": strategy,
          "screened": na("the review records its assessed scope and limitations")
-         if not cards and review.scoped(record) else check(bool(cards),
-                           f"{len(cards)} studies screened, each with its line and "
-                           f"reason; {review.prisma(record)['not_screened']} found papers left "
-                           "unscreened, carried as a limitation", "no study is screened yet"),
+         if not cards and scoped else check(
+             bool(cards) and (not left or scoped is not None),
+             f"{len(cards)} studies screened, each with its line and reason"
+             + (f"; {left} found papers left by the recorded scope" if left else
+                "; every found paper is accounted for"),
+             "no study is screened yet" if not cards else
+             f"{left} found papers are not screened and no recorded scope leaves them"),
          "assessment": assessment, "quotes": quotes},
         bool(cards) or protocol is not None,
         {"screened": len(cards), "kept": len(kept), "prisma": review.prisma(record),

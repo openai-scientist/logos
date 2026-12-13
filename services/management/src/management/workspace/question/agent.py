@@ -54,6 +54,7 @@ from logos_question.objects import (
 )
 from pydantic import BaseModel
 
+from management.core.config import get_settings
 from management.workspace import answer_check, objects, runs
 from management.workspace import ask as ask_flow
 from management.workspace import context as context_engine
@@ -128,7 +129,15 @@ def literature_of(app_state) -> LiteraturePort:
     """``app.state.question_literature`` when set (tests), else the open sources."""
     port = getattr(app_state, "question_literature", None)
     if port is None:
-        port = app_state.question_literature = build_literature(SearchSettings())
+        settings = get_settings()
+        keys = {
+            "openalex": settings.logos_openalex_api_key,
+            "semantic_scholar": settings.logos_semantic_scholar_api_key,
+        }
+        port = app_state.question_literature = build_literature(
+            SearchSettings(),
+            api_keys={name: key.get_secret_value() for name, key in keys.items() if key},
+        )
     return port
 
 

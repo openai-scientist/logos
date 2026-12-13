@@ -65,6 +65,10 @@ services:
       LOGOS_AGENT_REASONING_EFFORT: ${LOGOS_AGENT_REASONING_EFFORT:-}
       LOGOS_CRITIC_REASONING_EFFORT: ${LOGOS_CRITIC_REASONING_EFFORT:-medium}
       LOGOS_AGENT_API: ${LOGOS_AGENT_API:-}
+      # Keys of the literature sources that need one; unset, OpenAlex shares a small keyless
+      # budget and Semantic Scholar is not asked.
+      LOGOS_OPENALEX_API_KEY: ${LOGOS_OPENALEX_API_KEY:-}
+      LOGOS_SEMANTIC_SCHOLAR_API_KEY: ${LOGOS_SEMANTIC_SCHOLAR_API_KEY:-}
       PUBLIC_BASE_URL: http://management:8080
       APP_URL: http://localhost:3000
       DEFAULT_ADMIN_EMAIL: ${DEFAULT_ADMIN_EMAIL:-admin@example.com}
