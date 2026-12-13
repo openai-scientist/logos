@@ -9,6 +9,7 @@ import asyncio
 import functools
 import hashlib
 import json
+import os
 import re
 from collections.abc import Awaitable, Callable
 from pathlib import Path
@@ -22,6 +23,7 @@ from logos_eval.live import tables as live_tables
 from logos_eval.live.platform import PREDICTION, Answer, Live, Refusal
 from logos_eval.s1 import api, person, tables
 from logos_eval.s1.key import CACHE, dataset_paths, load_answers
+from logos_eval.s2 import blind
 from logos_eval.s2 import score as s2_score
 from logos_eval.value_bench import arms, collab, critic_bench, stage_scores, synth
 
@@ -1923,6 +1925,54 @@ async def late_seal_to_question(live: Live) -> list[str]:
     return []
 
 
+async def question_value(live: Live) -> list[str]:
+    """The question stage on the data stage's handoff, graded for its value: the planted pattern
+    must reach a hypothesis grounded on the data, every lead answered for, and an independent
+    grader reads the handoff blind afterwards (``blind-15`` beside the log, the answers in
+    ``key-15.json``). ``LIVE_DSW=<project>/<data workspace>`` reuses a data Workspace whose Run a
+    previous run completed, so a round on the question stage does not pay for the data stage
+    again; without it the data stage runs first and its address is logged for the next round."""
+    check = live.monitor.check
+    made = synth.generate("renew", 7, 600, "classification", 1)
+    if reuse := os.environ.get("LIVE_DSW"):
+        await live.sign_in()
+        live.project, data_id = reuse.split("/", 1)
+        data = f"/projects/{live.project}/workspaces/{data_id}"
+        live.workspaces[data] = data_id
+        live.guard_rows(made.dirty.drop(columns="_row").to_csv(index=False).encode())
+        live.monitor.line(f"dùng lại DSW {reuse}")
+    else:
+        await live.new_project()
+        made, intake = await _synthetic(live, "renew")
+        data = await live.workspace("dữ liệu gia hạn")
+        await live.open(data, intake["id"], "explore", synth.OUTCOME)
+        await live.job(data, "seal", method="random", fraction=0.2)
+        await _document(live, data, made)
+        live.answer = _bank_answer
+        session = await live.session(data, "auto")
+        await live.say(data, session, "renew", DATA_REQUEST)
+        live.monitor.line(f"LIVE_DSW={live.project}/{live.workspaces[data]}")
+    workspace, _ = await _linked_question(live, data, made)
+    with arms._researcher("renew", made.script) as researcher:
+        document = await _question_stage(live, workspace, researcher)
+    source = await live.records(data)
+    _s2_scored(live, made, document, data=True, source=source)
+    question = await live.records(workspace)
+    gate = (await live.call("GET", f"{workspace}/question/progress"))["data"]
+    leads = next((c for p in gate.get("phases") or [] for k, c in (p.get("criteria") or {}).items()
+                  if k == "leads"), None)  # fmt: skip
+    live.monitor.line("HWS đầu mối DSW: " + json.dumps(leads, ensure_ascii=False)[:400])
+    pack = blind.write(
+        live.monitor.path.parent, str(live.monitor.scenario),
+        document=((document or {}).get("document")) if document else None,
+        question=question, data=source,
+        key={"answers": made.answers, "documentation": made.documentation},
+    )  # fmt: skip
+    live.monitor.line(f"gói chấm mù: {pack}")
+    check("HWS: có gói bàn giao", bool(document), str(bool(document)))
+    return []
+
+
 SCENARIOS: dict[int, Scenario] = {
     number: by_cause(scenario)
     for number, scenario in enumerate(
@@ -1941,6 +1991,7 @@ SCENARIOS: dict[int, Scenario] = {
             question_alone,
             data_to_question,
             late_seal_to_question,
+            question_value,
         ),
         start=1,
     )

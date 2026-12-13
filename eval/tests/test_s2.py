@@ -291,3 +291,26 @@ def test_a_planted_pattern_counts_only_as_a_hypothesis_on_its_column_stated_afte
     assert not CHECKS["hypothesis_on"]({"hypotheses": [{**h, "columns": {"x": ["spend"]}}]}, truth)
     assert not CHECKS["hypothesis_on"]({"hypotheses": [{**h, "statement": "seg_a matters"}]}, truth)
     assert not CHECKS["hypothesis_on"]({"limitations": ["seg_a = C"]}, truth)
+
+
+def test_the_blind_pack_holds_the_record_and_keeps_the_answers_outside(tmp_path):
+    import json
+
+    from logos_eval.s2 import blind
+
+    records = [
+        {"kind": "object.committed", "object_kind": "question.hypothesis", "object_id": "h1",
+         "seq": 1, "created_at": "2026-12-13T10:00:00+00:00", "payload": {"data": {"v": 1}}},
+        {"kind": "object.committed", "object_kind": "question.hypothesis", "object_id": "h1",
+         "seq": 2, "created_at": "2026-12-13T10:00:30+00:00", "payload": {"data": {"v": 2}}},
+        {"kind": "phase.entered", "seq": 3, "created_at": "2026-12-13T10:01:00+00:00",
+         "payload": {"phase": "critique"}},
+    ]  # fmt: skip
+    out = blind.write(tmp_path, "15", document=None, question=records, data=[],
+                      key={"answers": {"patterns": ["seg_a"]}})  # fmt: skip
+    held = json.loads((out / "question_record.json").read_text(encoding="utf-8"))
+    assert held == {"question.hypothesis": [{"v": 2, "_seq": 2}]}
+    steps = json.loads((out / "timeline.json").read_text(encoding="utf-8"))["question"]["steps"]
+    assert steps == [{"second": 60, "event": "phase.entered", "phase": "critique"}]
+    assert "seg_a" not in "".join(p.read_text(encoding="utf-8") for p in out.iterdir())
+    assert (tmp_path / "key-15.json").exists() and (out / "brief.md").exists()
