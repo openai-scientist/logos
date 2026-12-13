@@ -3,7 +3,8 @@ sets the ceiling and the look, and refuses what the data and the cards cannot ca
 
 import pytest
 
-from logos_question import data_view, proposals, synthesis
+from logos_data.objects import DatasetVersion
+from logos_question import data_view, hypothesis_candidates, proposals, synthesis
 from logos_question.objects import Decision
 from tests.test_rules import _record
 
@@ -195,3 +196,37 @@ def test_a_hypothesis_without_a_chain_or_a_rival_without_its_own_prediction_does
     assert proposals.rules.chain_problems(rival) == [
         "a rival says how its prediction differs from the main hypothesis"
     ]
+
+
+def test_what_the_data_stage_computed_grounds_a_candidate_and_the_hypothesis_grown_from_it():
+    from logos_data.objects import Run
+
+    record = _record(looked=[("work_hours", "gpa")])
+    version = next(iter(record.items(DatasetVersion))).id
+    mined = record.append(Run(
+        command="mining.subgroups(...)", image="logos_dataset", execution_status="succeeded",
+        output_status="shown", output={"subgroups": [{"where": {"work_hours": "(20, 40]"}}]},
+        reads_outcome=True, sequence=0, based_on=[version],
+    ))  # fmt: skip
+    data = data_view.read(record)
+    effect = _effect(record, data)
+    (candidate,) = hypothesis_candidates.propose(record, data, effect.id, [
+        hypothesis_candidates.CandidateInput(
+            statement="Students working over 20 hours have a lower GPA",
+            mechanism="Hours of paid work take hours of study",
+            expected_observation="A lower GPA in the subgroup the data stage mined",
+            distinguishes="Unlike selection, it holds within one year",
+            check="Compare the GPA on the unseen rows", refs=[mined.id],
+        )], by=BY)  # fmt: skip
+    assert mined.id in candidate.based_on and candidate.look == "after"
+    made = proposals.new_hypothesis(
+        record, data, question_id=effect.id, form="effect", candidate=candidate.id,
+        proposed_by=BY,
+    )  # fmt: skip
+    assert made.grounds == [mined.id] and made.look == "after"
+    assert not any("no data evidence" in limit for limit in made.limits)
+    with pytest.raises(ValueError, match="data handoff"):
+        proposals.new_hypothesis(
+            record, data, question_id=effect.id, form="effect", statement="Other.",
+            refuted_if="No drop.", grounds=["run-unknown"], proposed_by=BY,
+        )  # fmt: skip

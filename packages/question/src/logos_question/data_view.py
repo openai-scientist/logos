@@ -29,6 +29,24 @@ ROW_ORDER = "row_order"
 READS = (1, FACTS_VERSION)
 
 
+#: The topics of the data handoff whose items a candidate or a hypothesis may rest on.
+EVIDENCE = ("analyses", "findings", "patterns")
+
+
+def evidence_ids(record: StudyRecord) -> dict[str, str]:
+    """The items of the data handoff a claim may rest on (id -> topic): what the data stage
+    computed (``analyses``), found and wrote up, read from the pinned package."""
+    facts = getattr(record, "facts", None)
+    if facts is None:
+        facts = facts_of(record)
+    return {
+        item["id"]: topic
+        for topic in EVIDENCE
+        for item in facts.get(topic) or []
+        if isinstance(item, Mapping) and item.get("id")
+    }
+
+
 def _source(candidate: Mapping[str, Any]) -> str:
     """The pattern or look a candidate question came from, in any version of the facts."""
     return candidate.get("source") or candidate.get("pattern") or candidate["look"]

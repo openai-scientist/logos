@@ -1509,9 +1509,11 @@ def question_toolkit(context) -> list[ToolSpec]:
 
         In a full student journey, aim for at least four distinct explanations. Give each a
         mechanism, a predicted observation, what would distinguish it, and a feasible check.
-        Use refs only for checked source card IDs or evidence finding IDs. Use an empty list
-        while selected documents have only been read for context. Refine candidates when checked
-        evidence arrives.
+        With a data handoff, build them first on what the data stage computed: refs may be the
+        ids of its analyses, findings and patterns (read_input topics), and code labels them as
+        stated after looking. Otherwise refs are checked source card IDs or evidence finding
+        IDs; an empty list while selected documents have only been read for context. Refine
+        candidates when checked evidence arrives.
         These drafts carry an exploratory assurance level.
         """
         made, refs = await run(lambda record, data: hypothesis_candidates.propose(
@@ -1553,8 +1555,9 @@ def question_toolkit(context) -> list[ToolSpec]:
         without a pair, state ``refuted_if`` in words. ``sesoi_json``: {"value", "metric",
         "source"} only when the researcher gave the smallest effect that matters to the decision;
         never invent one. ``rival``: a rival explanation, with ``rival_prediction`` saying how
-        its prediction differs. Code computes whether it is stated before or after its columns
-        were looked at.
+        its prediction differs. ``grounds``: kept cards with a checked quote, or the ids of the
+        data handoff's analyses, findings and patterns it rests on. Code computes whether it is
+        stated before or after its columns were looked at.
         ``candidate_id``: grow the hypothesis from one of the question's exploratory candidates.
         What you leave out (statement, mechanism, columns, what would refute it) is taken from
         the candidate, and what it cannot give, a general theory or a predicted direction, is

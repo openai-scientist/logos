@@ -8,7 +8,7 @@ from typing import Any, Literal
 
 from logos_data.record import StudyRecord
 from logos_question import cards, hypothesis_candidates, review, rules, synthesis
-from logos_question.data_view import DataView
+from logos_question.data_view import DataView, evidence_ids
 from logos_question.falsification import falsification, pair
 from logos_question.families import HYPOTHESES
 from logos_question.objects import Decision, EvidenceFinding, Hypothesis, Question
@@ -200,9 +200,12 @@ def _grown_from(
         )
     fields["chain"] = chain
     if not fields.get("grounds"):
-        fields["grounds"] = [r for r in found.get("refs") or [] if not cards.uncited(record, [r])]
+        data = evidence_ids(record)
+        fields["grounds"] = [
+            r for r in found.get("refs") or [] if r in data or not cards.uncited(record, [r])
+        ]
     if not fields["grounds"] and not chain.get("theory_grounds"):
-        limits.append("no kept study with a checked quote grounds it yet")
+        limits.append("no kept study with a checked quote and no data evidence grounds it yet")
     if not fields.get("columns") and found.get("columns"):
         fields["columns"] = found["columns"]
     if not fields.get("prediction") and not fields.get("refuted_if"):
@@ -246,8 +249,13 @@ def new_hypothesis(
         for item in record.items(EvidenceFinding)
         if item.id in set(grounds + theory)
     }
-    if bad := cards.uncited(record, [supported.get(ref, ref) for ref in grounds + theory]):
-        raise ValueError(f"grounds are not kept cards with a checked quote: {bad}")
+    data_items = evidence_ids(record)
+    claimed = [supported.get(ref, ref) for ref in grounds if ref not in data_items]
+    if bad := cards.uncited(record, claimed + [supported.get(ref, ref) for ref in theory]):
+        raise ValueError(
+            "grounds are not kept cards with a checked quote, nor analyses, findings or patterns "
+            f"of the data handoff (a theory rests on cards only): {bad}"
+        )
     if supported:
         grounds = list(dict.fromkeys(supported.get(ref, ref) for ref in grounds))
         theory = list(dict.fromkeys(supported.get(ref, ref) for ref in theory))

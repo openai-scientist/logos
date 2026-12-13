@@ -9,7 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 from logos_data.record import StudyRecord
 from logos_question import cards, rules
-from logos_question.data_view import DataView
+from logos_question.data_view import DataView, evidence_ids
 from logos_question.objects import EvidenceFinding, HypothesisCandidate, Question
 
 Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=4000)]
@@ -72,6 +72,7 @@ def _lineage(question: Question, questions: dict[str, Question]) -> set[str]:
 def _references(record: StudyRecord) -> dict[str, list[str]]:
     sources = {item.id: item for item in cards.citable(record)}
     refs = {key: [key] for key in sources}
+    refs |= {key: [key] for key in evidence_ids(record)}
     for item in record.items(EvidenceFinding):
         if isinstance(item, EvidenceFinding) and item.card in sources:
             refs[item.id] = list(dict.fromkeys([item.id, item.card, *item.based_on]))
@@ -147,7 +148,10 @@ def propose(
             if predecessor.id in superseded:
                 raise ValueError("Revise a current candidate, not a superseded version.")
         if bad := sorted(set(candidate.refs) - refs.keys()):
-            raise ValueError(f"References must be currently citable cards or findings: {bad}")
+            raise ValueError(
+                "References must be currently citable cards, evidence findings, or analyses, "
+                f"findings and patterns of the data handoff: {bad}"
+            )
         if data is not None and data.version is not None:
             named = {column for values in columns.values() for column in values}
             if unknown := sorted(named - data.columns):

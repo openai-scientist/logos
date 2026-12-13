@@ -32,7 +32,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from logos_data.record import StudyRecord
 from logos_question import ethics, framing, hypothesis_candidates, review, synthesis
 from logos_question.cards import current as current_cards
-from logos_question.data_view import DataView
+from logos_question.data_view import DataView, evidence_ids
 from logos_question.feasibility import (
     TIME_ORDERED,
     confirm_on,
@@ -334,7 +334,7 @@ def _unsound(
     problems = [f"{r}: cited, but its quote was not found in its source" for r in unchecked]
     problems += [
         f"{r}: cited, but the source is no longer eligible"
-        for r in sorted(set(used) - cards.keys())
+        for r in sorted(set(used) - cards.keys() - evidence_ids(record).keys())
     ]
     if data is not None:
         for role in TIME_ORDERED.get(chosen.family, ()):

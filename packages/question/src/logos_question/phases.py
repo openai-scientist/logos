@@ -51,7 +51,7 @@ from logos_data.review import ReviewFinding
 from logos_data.review import open_blockers as unmet_findings
 from logos_question import ethics, framing, hypothesis_candidates, review, rules, synthesis
 from logos_question.cards import current as current_cards
-from logos_question.data_view import DataView
+from logos_question.data_view import DataView, evidence_ids
 from logos_question.families import FORMS, HYPOTHESES
 from logos_question.feasibility import feasibility, feasible, issues_for
 from logos_question.objects import (
@@ -1505,10 +1505,16 @@ def _hypothesis_row(
     reviewed = _stopped(decisions, RIVALS)
     known = {q.id for q in questions}
     orphan = [h.id for h in hypotheses if h.question not in known]
+    # a question whose type takes hypotheses holds one, or the researcher agreed on a card to
+    # carry it forward without (the row then does not apply): none is not a pass by default
+    empty = [q.id for q in questions if HYPOTHESES[q.family][1] > 0
+             and not any(h.question == q.id for h in hypotheses)]  # fmt: skip
     found: dict[str, Criterion] = {
-        "standing": check(not unsettled and not orphan, "every question holds what its type allows",
-                          "some questions do not hold the hypotheses their type needs",
-                          questions=unsettled, hypotheses=orphan)
+        "standing": check(not unsettled and not orphan and not empty,
+                          "every question holds what its type allows",
+                          "some questions hold no hypothesis: grow the strongest candidate, or "
+                          "ask the researcher to carry the question on without one",
+                          questions=unsettled + empty, hypotheses=orphan)
         if questions else unknown("no question is proposed yet"),
         "threats": check(not unthreatened, "every question at risk names its threats",
                          "some questions name no threat", questions=unthreatened)
@@ -1522,8 +1528,12 @@ def _hypothesis_row(
         measurement_planned = scope.get("mode") == "literature_only" and (
             data is None or data.version is None
         )
+        data_items = evidence_ids(record)
         groundless = [
-            h.id for h in hypotheses if h.chain is None or not set(h.chain.theory_grounds) & citable
+            h.id
+            for h in hypotheses
+            if not set(h.chain.theory_grounds if h.chain else []) & citable
+            and not set(h.grounds) & (citable | data_items.keys())
         ]
         chainless = [h.id for h in hypotheses if h.chain is None]
         unmeasured = [h.id for h in hypotheses if not h.columns]
@@ -1542,9 +1552,10 @@ def _hypothesis_row(
             or (h.form == "equivalence" and h.sesoi is None)
         ]
         found |= {
-            "grounded": check(not groundless, "every hypothesis rests on a kept, checked study",
-                              "some hypotheses cite no kept, checked study",
-                              hypotheses=groundless),
+            "grounded": check(not groundless, "every hypothesis rests on a kept, checked study "
+                              "or on what the data stage computed",
+                              "some hypotheses rest on no kept, checked study and no data "
+                              "evidence", hypotheses=groundless),
             "mechanism": check(not chainless, "every hypothesis states its mechanism",
                                "some hypotheses state no mechanism", hypotheses=chainless),
             "measured": check(not unmeasured, "every hypothesis names its columns",
