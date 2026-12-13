@@ -97,6 +97,26 @@ def test_a_turn_that_never_finished_is_a_timeout_and_a_failed_one_failed():
     assert retried["status"] == "retried"
 
 
+def test_the_work_of_a_turn_is_what_the_platform_measured_last_and_its_budget_is_counted():
+    def turn(*worked_ms):
+        events = [(float(i), {"type": "usage", "timing": {"worked_ms": w}})
+                  for i, w in enumerate(worked_ms)]  # fmt: skip
+        return perf.turn_block(
+            "t", 0.0, [*events, (9.0, {"type": "turn.finished", "status": "done"})]
+        )
+
+    # a resumed turn's usage holds its earlier runs too: the last one is the whole turn
+    first, long = turn(60_000, 90_000), turn(1_600_000)
+    assert first["worked_s"] == 90.0 and long["worked_s"] == 1600.0
+    assert perf.turn_block("t", 0.0, stream())["worked_s"] is None
+    run = {"started": "2026-01-01T00:00:00", "finished": "2026-01-01T01:00:00",
+           "outcome": "package", "turns": [first, long]}  # fmt: skip
+    made = score.software(run)
+    assert (made["worked_s"], made["turns_over_budget"]) == (1690.0, 1)
+    made = score.software(run | {"turns": [perf.turn_block("t", 0.0, stream())]})
+    assert (made["worked_s"], made["turns_over_budget"]) == (None, None)
+
+
 def test_the_run_block_passes_the_scorers_check_of_its_plausibility():
     turns = [perf.turn_block("t1", 10.0, stream())]
     block = perf.run_block(

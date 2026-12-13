@@ -353,6 +353,11 @@ def informative(
 # ---- the three blocks ------------------------------------------------------------------------
 
 
+#: The product's budget of one turn of work (``live.platform.BUDGET_SECONDS``): measured, never
+#: enforced by cutting the turn.
+TURN_BUDGET_S = 25 * 60
+
+
 def software(run: dict[str, Any]) -> dict[str, Any]:
     wall = (
         datetime.fromisoformat(run["finished"]) - datetime.fromisoformat(run["started"])
@@ -360,6 +365,7 @@ def software(run: dict[str, Any]) -> dict[str, Any]:
     turns = run["turns"]
     waited = sum(turn.get("wait_human_s", 0) for turn in turns)
     statuses = {s: sum(turn["status"] == s for turn in turns) for s in fmt.TURN_STATUSES}
+    worked = [turn["worked_s"] for turn in turns if turn.get("worked_s") is not None]
     return {
         "outcome": run["outcome"],
         "commit": run.get("commit"),
@@ -368,6 +374,10 @@ def software(run: dict[str, Any]) -> dict[str, Any]:
         "wall_s": wall,
         "wait_human_s": waited,
         "system_s": wall - waited,
+        # what the platform measured, against the product's budget of one turn; None when no
+        # turn said it (an older platform, the library arm)
+        "worked_s": math.fsum(worked) if worked else None,
+        "turns_over_budget": sum(w > TURN_BUDGET_S for w in worked) if worked else None,
         "turns": len(turns),
         "turn_status": statuses,
         "tokens_in": sum(turn["tokens_in"] for turn in turns),

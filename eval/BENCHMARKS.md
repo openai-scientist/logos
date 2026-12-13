@@ -332,7 +332,8 @@ Workspace is read through its public API (`bench:bridge`, below).
 - `run`, the software of the run, read on the client side: `commit`, `models[{name, role}]`,
   `machine_class`, `started`, `finished` (ISO times), `outcome` (package, no_package, crashed,
   timeout), `turns[{id, phase, t_request, t_first_event, t_first_token, t_finished` (seconds
-  from `started`)`, wait_human_s, tokens_in, tokens_out, model, role, usd, status (ok, failed,
+  from `started`)`, wait_human_s, worked_s (the turn's work as the platform measured it, its
+  waits apart; null when no usage said it), tokens_in, tokens_out, model, role, usd, status (ok, failed,
   timeout, retried), tools[{name, seconds, queue_s}]}]`, `phases[{name, system_s,
   wait_human_s}]`, `api_errors[{code, count}]`, `reproduce{seconds, identical}`
 
@@ -531,7 +532,10 @@ counts.
 
 Where the numbers come from: `eval/src/logos_eval/trust/perf.py` stamps the events of the public
 API stream on the client's clock (the black box: no platform code is imported). Marks of a turn
-are net of the time it waited for the person, which is kept in `wait_human_s`. CPU and memory come
+are net of the time it waited for the person, which is kept in `wait_human_s`. The platform's own
+measure of a turn's work (`worked_s`, from the last `usage` of the turn) is reported beside them,
+with `turns_over_budget`, the turns past the product's 25-minute budget: counted, never a failure
+of the case, as the product measures its budget and never cuts a turn for it. CPU and memory come
 from `docker stats` of the compose services (read only). Every report names the commit, the model
 and the machine (`BENCH_MACHINE_CLASS`, cores, RAM, Docker version, `BENCH_START` cold or warm);
 numbers of two machine classes are never compared. A rate is never printed without its counts.

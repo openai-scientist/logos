@@ -39,6 +39,8 @@ COUNTED = (
     "time_to_first_token_s",
     "system_s",
     "wall_s",
+    "worked_s",
+    "turns_over_budget",
     "tokens_in",
     "tokens_out",
     "usd",
