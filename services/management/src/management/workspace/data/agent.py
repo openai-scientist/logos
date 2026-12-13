@@ -318,8 +318,11 @@ def agent_toolkit(context) -> list[ToolSpec]:
     async def data_add_finding(items: list[FindingItem]) -> Result:
         """Add findings of yours, many in one call, each backed by evidence on this data version:
         run ids of your code (that ended ok) or ids of findings of the library. Write only numbers
-        they give. An item that is refused is refused alone, with why; put every finding you have
-        ready in one call."""
+        they give. A finding is what no finding of the library reports: rows or values a check
+        already reports (your run counts them again, on fewer columns or under another name) are
+        that finding's, classified with data_classify_finding citing your run, never a second
+        line of the label. An item that is refused is refused alone, with why; put every finding
+        you have ready in one call."""
         added: list[Any] = []
         refused: list[str] = []
         for item in items:
