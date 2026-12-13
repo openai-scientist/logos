@@ -295,9 +295,15 @@ def _standing(
     named = {c for cs in (h.columns or {}).values() for c in cs}
     outcome = {c for c, role in (data.roles if data else {}).items() if role == "outcome"} & named
     if outcome:
+        # a column known only after the outcome, or barred as a predictor, is no rival account
+        barred = {c for c, known in data.known_before.items() if known is False} | {
+            c for k in data.constraints if k.get("kind") == "forbidden_column"
+            for c in k.get("columns") or []
+        }  # fmt: skip
         others = evidence_of(record, [k for k in leads(record) if k not in refs])
         for ref, item in others.items():
-            if not isinstance(item, dict) or not outcome & set(item.get("columns") or []):
+            columns = set(item.get("columns") or []) if isinstance(item, dict) else set()
+            if not outcome & columns or not columns - outcome or columns & barred:
                 continue
             p = (item.get("statistics") or {}).get("p_value")
             unknown.append(

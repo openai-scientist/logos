@@ -108,12 +108,20 @@ def test_a_hypothesis_grown_after_a_look_is_handed_with_its_numbers_and_what_is_
                "statistics": {"p_value": 2e-16, "label": "hypothesis, not tested"}}  # fmt: skip
     spend = {**finding, "id": "finding-s", "columns": ["spend", "y"],
              "statistics": {"p_value": 1e-5}}  # fmt: skip
+    later = {**spend, "id": "finding-l", "columns": ["followup", "y"]}
+    barred = {**spend, "id": "finding-b", "columns": ["leak", "y"]}
+    alone = {**spend, "id": "finding-y", "columns": ["y"]}
     record = MemoryRecord()
-    record.facts = {"findings": [finding, spend]}
+    record.facts = {"findings": [finding, spend, later, barred, alone]}
     h = SimpleNamespace(grounds=["finding-v"], chain=None, look="after", looked=["visits"],
                         prediction="< 0", sesoi=None,
                         columns={"x": ["visits"], "y": ["y"]})  # fmt: skip
-    standing = _standing(record, h, "unseen rows", SimpleNamespace(roles={"y": "outcome"}))
+    view = SimpleNamespace(roles={"y": "outcome"}, known_before={"followup": False},
+                           constraints=({"kind": "forbidden_column", "columns": ["leak"]},))
+    standing = _standing(record, h, "unseen rows", view)
+    # a column known only after the outcome, one barred, or the outcome alone is no rival
+    assert not any(u.startswith(("finding-l", "finding-b", "finding-y"))
+                   for u in standing["uncertainty"])  # fmt: skip
     # what else the handoff relates to the same outcome is named, to be weighed against it
     assert any(u.startswith("finding-s: the data handoff also relates spend, y") for u in
                standing["uncertainty"])  # fmt: skip

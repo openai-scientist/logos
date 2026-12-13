@@ -9,7 +9,7 @@ assistant's work. Code then decides what can be decided without a model:
 
 - a finding that cites nothing, or an id that is not on the record nor in the blind analysis, is
   rejected with why (kept, never in the way);
-- a ``support`` finding cites the card whose passage does not hold the claim;
+- a ``support`` finding cites the kept card or the data item whose support it disputes;
 - a ``claim`` finding reads what the ceiling rules say of its question (``code``);
 - a blocking finding says what clears it (``clear_when``), or it does not block;
 - each study the reviewer expected and the review does not hold is a ``missed_study`` finding
@@ -21,6 +21,7 @@ assistant's work. Code then decides what can be decided without a model:
 from __future__ import annotations
 
 import hashlib
+import re
 from collections.abc import Iterable
 
 from logos_data.record import StudyRecord
@@ -164,6 +165,11 @@ def _known(record: StudyRecord, blind: BlindReview | None, data: DataView | None
     return ids
 
 
+#: The addresses the context tools hand out and ``context_read`` reads back: a document, a
+#: decision or limitation of the record by its seq, an input pinned to the Run.
+CONTEXT_REF = re.compile(r"(record:\d+|doc:[0-9a-f]+|input:[0-9a-f-]{36}(@\d+)?)")
+
+
 def adjudicate(
     record: StudyRecord,
     findings: Iterable[Objection],
@@ -174,20 +180,23 @@ def adjudicate(
     """Each finding of the reviewer as code judges what it can check (see the module)."""
     known = _known(record, blind, data)
     cards = {c.id for c in current_cards(record)}
+    # a support finding may rest on a kept card or on what the data handoff computed
+    supports = cards | set(evidence_ids(record))
     questions = {q.id: q for q in record.items(Question)}  # type: ignore[attr-defined]
     out: list[Objection] = []
     for finding in findings:
         why = ""
-        unknown = [e for e in finding.evidence if e not in known]
+        unknown = [e for e in finding.evidence
+                   if e not in known and not CONTEXT_REF.fullmatch(e)]  # fmt: skip
         # a reference code cannot find (an absence named "gap:none", a column of data the study
         # does not hold) is set aside, not the finding: what it cites on the record still stands
-        evidence = [e for e in finding.evidence if e in known]
+        evidence = [e for e in finding.evidence if e not in unknown]
         if not finding.evidence:
             why = "it cites no evidence on the record"
         elif not evidence:
             why = f"it cites what is neither on the record nor in the blind analysis: {unknown}"
-        elif finding.check == "support" and not set(evidence) & cards:
-            why = "a support finding cites the card whose passage does not hold the claim"
+        elif finding.check == "support" and not set(evidence) & supports:
+            why = "a support finding cites neither a kept card nor a data item of the handoff"
         code = finding.code
         if finding.check == "claim" and finding.subject in questions:
             problems = rules.ceiling_problems(questions[finding.subject], data)
