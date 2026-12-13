@@ -313,6 +313,8 @@ def read_facts(record: QuestionRecord, topic: str, query: str | None, cursor: in
         "findings": facts.get("findings", []),
         "transformations": facts.get("transformations", []) + facts.get("features", []),
         "candidates": facts.get("candidates", []),
+        "patterns": facts.get("patterns", []),
+        "analyses": facts.get("analyses", []),
         "constraints": facts.get("data_constraints", []) + facts.get("limitations", []),
         "exposure": ([facts["seal"]] if facts.get("seal") else []) + facts.get("looks", []),
     }

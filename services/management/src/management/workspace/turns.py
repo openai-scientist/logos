@@ -503,9 +503,10 @@ def read_input_tool(context: WorkspaceContext) -> ToolSpec:
     ) -> Result:
         """Read a context ref (doc:, record:, input:…@version) or an object ID. In HWS a pinned
         DSW publication opens with a compact overview. Read dictionary, profile, findings,
-        transformations, candidates, constraints, or exposure by topic. Query narrows the topic
-        and cursor reads its next page. Use topic=publication to read the entire pinned object.
-        Use also to read additional refs, with errors returned for each unavailable item."""
+        analyses, patterns, transformations, candidates, constraints, or exposure by topic.
+        Query narrows the topic and cursor reads its next page. Use topic=publication to read the
+        entire pinned object. Use also to read additional refs, with errors returned for each
+        unavailable item."""
         if not also:
             data, ref = await one(object_id, topic, query, cursor)
             return Result(data, refs=[ref])

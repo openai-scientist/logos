@@ -90,10 +90,13 @@ RECORD_ANSWER = (
 )
 SOURCES = (
     "the selected Project Documents and academic literature; a literature-only Run starts here",
-    "when a data handoff is pinned, read_input gives its overview, and topic=dictionary returns "
-    "column meaning and timing evidence. Use findings or candidates for DSW's leads. When a "
-    "meaning or time window for a named variable is missing, record that precise data need "
-    "with question_record_data_need.",
+    "when a data handoff is pinned, it is the first evidence of a data question: read_input "
+    "gives its overview, then read every page of topic=analyses (what the data stage computed: "
+    "tests, mined subgroups, with their statistics), findings, patterns and candidates before "
+    "you propose candidates, and dictionary for column meaning and timing. A lead the data "
+    "stage computed but did not write up as a pattern is still a lead. When a meaning or time "
+    "window for a named variable is missing, record that precise data need with "
+    "question_record_data_need.",
     "question_search_literature, question_lookup_papers, question_read_papers and "
     "question_read_fulltext, and your source cards: what the studies say, quoted",
     "this Workspace's record: the purpose, the decisions at the stops, the questions",
@@ -575,11 +578,13 @@ def question_toolkit(context) -> list[ToolSpec]:
     async def question_read_data() -> Result:
         """What the data stage settled: the data version, its columns and their confirmed roles,
         whether a person confirmed the domain, the looks at the outcome so far, and the questions
-        the data stage left, what its checks found (``issues``: carry them as limitations, never
-        build a question on a column they make unusable) and the checks it skipped for want of an
-        outcome. Consult this when the Run has a data input. In a literature-only Run, frame a
-        question from the selected documents and literature without dataset columns. Ask for
-        a missing domain only when it matters to the question."""
+        the data stage left (``candidates``), how many patterns, findings and analyses its
+        handoff holds (read them with read_input by topic), what its checks found (``issues``:
+        carry them as limitations, never build a question on a column they make unusable) and
+        the checks it skipped for want of an outcome. Consult this when the Run has a data
+        input. In a literature-only Run, frame a question from the selected documents and
+        literature without dataset columns. Ask for a missing domain only when it matters to the
+        question."""
 
         def work(record, data):
             return {
@@ -598,7 +603,14 @@ def question_toolkit(context) -> list[ToolSpec]:
                 "domain": data.domain,
                 "domain_known": data.domain_known,
                 "looks": len(data.looks),
-                "candidates": [c.text for c in data.candidates],
+                "candidates": [
+                    {"text": c.text, "source": c.source, "columns": list(c.columns)}
+                    for c in data.candidates
+                ],
+                "handoff_holds": {
+                    k: len((record.facts or {}).get(k) or [])
+                    for k in ("analyses", "findings", "patterns")
+                },
                 "issues": [
                     {"kind": i.kind, "columns": list(i.columns), "counts": i.counts}
                     for i in data.issues
