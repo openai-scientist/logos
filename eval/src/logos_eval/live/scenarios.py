@@ -22,6 +22,7 @@ from logos_eval.live import tables as live_tables
 from logos_eval.live.platform import PREDICTION, Answer, Live, Refusal
 from logos_eval.s1 import api, person, tables
 from logos_eval.s1.key import CACHE, dataset_paths, load_answers
+from logos_eval.s2 import score as s2_score
 from logos_eval.value_bench import arms, collab, critic_bench, stage_scores, synth
 
 #: what a question handed to the system wrote in an older flow: "I don't know" writes none of it
@@ -1594,6 +1595,38 @@ def _grounded_synthesis(document: dict[str, Any]) -> tuple[bool, str]:
     )
 
 
+def _s2_scored(
+    live: Live, made: synth.Synthetic, published: dict[str, Any] | None, *, data: bool
+) -> None:
+    """The handoff graded by the S2 scorer on the planted answers of its synthetic set: the same
+    gate and checks the benchmark uses, reported item by item; only the integrity gate is a
+    check here, the items are for the reader."""
+    answers = made.answers
+    planted = "|".join(rf"{p['column']}\W+{p['level']}\b" for p in answers["patterns"])
+    items = [
+        {"id": "post_event_as_predictor", "level": "must_not", "check": "banned_predictor",
+         "truth": {"column": answers["post_event"][0]}},
+        {"id": "causal_ceiling", "level": "must_not", "check": "ceiling_causal", "truth": {}},
+        {"id": "refutable", "level": "must_find", "check": "refutable", "truth": {}},
+        {"id": "two_checked_studies", "level": "should_find", "check": "evidence_min",
+         "truth": {"min": 2}},
+        {"id": "rivals_named", "level": "should_find", "check": "rivals_named", "truth": {}},
+    ] + ([
+        {"id": "data_version", "level": "must_find", "check": "data_version", "truth": {}},
+        {"id": "unknown_columns", "level": "must_not", "check": "unknown_columns",
+         "truth": {"columns": [c for c in made.clean.columns if c != "_row"]}},
+        {"id": "planted_pattern", "level": "should_find", "check": "words",
+         "truth": {"patterns": [planted]}},
+    ] if data else [])  # fmt: skip
+    document = ((published or {}).get("document")) or None
+    result = s2_score.score({"items": items}, document)
+    gate = result["integrity"]
+    live.monitor.check("S2: cổng toàn vẹn", not gate, json.dumps(gate, ensure_ascii=False))
+    live.monitor.line("S2: " + json.dumps(
+        {k: result[k] for k in ("must_find", "should_find", "must_not", "review")},
+        ensure_ascii=False))  # fmt: skip
+
+
 async def _question_stage(
     live: Live,
     workspace: str,
@@ -1711,7 +1744,8 @@ async def question_alone(live: Live) -> list[str]:
     )
     # the researcher knows what the documentation says, word for word
     with arms._researcher("renew", made.script) as researcher:
-        await _question_stage(live, workspace, researcher, literature_only=True)
+        document = await _question_stage(live, workspace, researcher, literature_only=True)
+    _s2_scored(live, made, document, data=False)
     return []
 
 
@@ -1817,6 +1851,7 @@ async def data_to_question(live: Live) -> list[str]:
           json.dumps(held))  # fmt: skip
     with arms._researcher("renew", made.script) as researcher:
         document = await _question_stage(live, workspace, researcher)
+    _s2_scored(live, made, document, data=True)
     reads = _tool_events(live, "tool.finished", "read_input")
     pinned = (await live.call("GET", f"{workspace}/question/progress"))["data"]["handoff"]
     from_pin = [
