@@ -87,7 +87,7 @@ been read against them.
 | public data | 0 | the MVP datasets and the development topics | the held-out topics | the frozen keys |
 
 - **The harness is the researcher only**: it opens the table, seals, sends the request, answers and
-  approves. The agent verifies its work and asks for the publication (`data_request_publish`); one
+  approves. The agent verifies its work and asks for the publication (`data_request_handoff`); one
   that does not ask ends with `no_package`. Every write of the harness is kept and is a hard gate. On
   the scripted model the client stands in for the agent there, so such a run measures nothing.
 - **Generated tables** (`bench/generated.py`) use the generator of the value experiment unchanged, one

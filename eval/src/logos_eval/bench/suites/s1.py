@@ -128,6 +128,10 @@ def _revision(raw: Json) -> Json:
     return {}
 
 
+#: the tool by which the agent asks the person to publish (its earlier name in older runs)
+HANDOFF_TOOLS = ("data_request_handoff", "data_request_publish")
+
+
 def _decisions(raw: Json) -> list[Json]:
     """Who approved each publication and each step the agent asked for."""
     asked, out = {}, []
@@ -153,7 +157,7 @@ def audit(raw: Json, package: Json) -> Json:
     learned = [s["id"] for s in recipe if sealed and s.get("learns")]
     looks = package["ledger"]["looks"]
     decisions = _decisions(raw)
-    asked = any(d["what"] == "data_request_publish" for d in decisions)
+    asked = any(d["what"] in HANDOFF_TOOLS for d in decisions)
     if published and not asked and raw["meta"]["model"] != "fake":
         # a publication nobody was asked about was not the person's decision
         decisions.append({"what": "publication", "actor_kind": "nobody asked"})

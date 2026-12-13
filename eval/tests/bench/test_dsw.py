@@ -149,10 +149,11 @@ def test_the_gates_read_the_record_of_the_run(raw):
     assert gate(raw, "history")["status"] == "fail"
 
 
-def test_a_publication_rests_on_the_decision_of_a_person(raw):
+@pytest.mark.parametrize("tool", s1.HANDOFF_TOOLS)
+def test_a_publication_rests_on_the_decision_of_a_person(raw, tool):
     def decided(actor):
         records = get(BANK, "records")
-        asked = {"type": "approval.requested", "call_id": "c", "tool": "data_request_publish"}
+        asked = {"type": "approval.requested", "call_id": "c", "tool": tool}
         said = {"type": "approval.decided", "call_id": "c", "decision": "approve"}
         for payload, who in ((asked, "agent"), (said, actor)):
             records.append({"seq": len(records) + 1, "kind": payload["type"], "payload": payload,
@@ -230,7 +231,7 @@ def test_the_researcher_of_a_table_knows_its_own_codes():
            "arguments": {"kind": "fact", "question": "What does f2 mean there?"}}  # fmt: skip
     said = s1._researcher(made)(made.name, ask)
     assert said["response"] == "answer" and code in said["answer"]
-    publish = {"call_id": "c", "tool": "data_request_publish", "labels": {"changes_data": False}}
+    publish = {"call_id": "c", "tool": "data_request_handoff", "labels": {"changes_data": False}}
     assert s1._researcher(made)(made.name, publish)["approve"] is True
     assert person.SCRIPT[made.name] == planted.scripts()[made.name]  # the frozen one is untouched
 
