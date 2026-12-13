@@ -67,3 +67,41 @@ def test_explore_without_stream_answers_as_before(monkeypatch):
     monkeypatch.setattr(app, "_run_agent", run)
     body = TestClient(app.app).post("/explore", json=REQUEST).json()
     assert body == {"status": "error", "message": "bad key [lease]"}
+
+
+def test_explain_streams_the_explanation_then_returns_it(monkeypatch):
+    detail = {"result": "GBL averaged 80."}
+
+    def fake_detail(client, req, on_text=None):
+        assert on_text is not None
+        on_text(None)
+        on_text('{"result": ')
+        on_text(f'"GBL averaged 80." {LEASE}')
+        return detail
+
+    monkeypatch.setattr(app, "_detail", fake_detail)
+    monkeypatch.setitem(
+        __import__("sys").modules,
+        "data_formulator.agents.client_utils",
+        SimpleNamespace(Client=lambda *args: object()),
+    )
+    body = {
+        "question": "q",
+        "code": "result_df = df",
+        "rows": [],
+        "row_count": 0,
+        "columns": [],
+        "facts": {"rows_read": 1, "part": "all", "hidden_columns": [], "tables": []},
+        "gateway_base": "http://gateway/v1",
+        "lease": LEASE,
+        "model": "m",
+        "stream": True,
+    }
+    response = TestClient(app.app).post("/explain", json=body)
+    events = [json.loads(line) for line in response.text.splitlines()]
+    assert events[:3] == [
+        {"event": "text", "reset": True},
+        {"event": "text", "text": '{"result": '},
+        {"event": "text", "text": '"GBL averaged 80." '},
+    ]
+    assert events[-1] == {"event": "result", "data": {"explanation_detail": detail}}

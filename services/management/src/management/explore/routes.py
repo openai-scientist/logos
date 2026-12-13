@@ -950,6 +950,36 @@ async def read_step(
     return ok((await service.step_items_with_evidence(db, project_id, [step]))[0])
 
 
+@router.get("/sessions/{session_id}/steps/{step_id}/explanation/stream")
+async def stream_explanation(
+    project_id: UUID,
+    session_id: UUID,
+    step_id: UUID,
+    principal: Principal = Depends(require_active_principal),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> StreamingResponse:
+    """The detailed explanation as the model writes it: ``draft`` events with its JSON text
+    (``reset`` when it starts again), then ``done``; read the step for the saved explanation."""
+    await _reader(db, principal, project_id)
+    await _step(db, project_id, session_id, step_id)
+    writing = explanations.live.get(step_id)
+
+    async def events():
+        if writing is not None:
+            async for change in writing.follow():
+                if change is None:
+                    yield ": keepalive\n\n"
+                    continue
+                yield f"event: draft\ndata: {json.dumps(change, ensure_ascii=False)}\n\n"
+        yield "event: done\ndata: {}\n\n"
+
+    return StreamingResponse(
+        events(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no"},
+    )
+
+
 @router.post(
     "/sessions/{session_id}/steps/{step_id}/explain",
     status_code=202,

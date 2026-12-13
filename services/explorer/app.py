@@ -131,6 +131,9 @@ class ExplainRequest(BaseModel):
     gateway_base: str
     lease: str
     model: str
+    #: Reply as NDJSON: the explanation's JSON as the model writes it ({"event": "text"}), then
+    #: {"event": "result"} with what /explain returns otherwise, or {"event": "error"}.
+    stream: bool = False
 
 
 class MethodStep(BaseModel):
@@ -287,15 +290,18 @@ DETAIL_SYSTEM = (
 )
 
 
-def _detail(client: Any, req: ExplainRequest) -> dict[str, Any]:
+def _detail(client: Any, req: ExplainRequest, on_text: Any = None) -> dict[str, Any]:
     from data_formulator.agents.agent_code_explanation import CodeExplanationAgent
 
     concepts = CodeExplanationAgent(
         client=client, workspace=None, language_instruction=req.language or ""
     ).run([], req.code)
-    data = req.model_dump(exclude={"gateway_base", "lease", "model"})
+    data = req.model_dump(exclude={"gateway_base", "lease", "model", "stream"})
     data["concepts"] = concepts[0].get("concepts", []) if concepts else []
-    response = client.get_completion(
+    writer = client
+    if on_text is not None:
+        writer = _streamed(SimpleNamespace(get_completion=client.get_completion), on_text)
+    response = writer.get_completion(
         messages=[
             {"role": "system", "content": DETAIL_SYSTEM},
             {"role": "user", "content": json.dumps(data, ensure_ascii=False, default=str)},
@@ -387,14 +393,60 @@ def explain_result(req: ResultExplanationRequest) -> StreamingResponse:
 
 
 @app.post("/explain")
-def explain(req: ExplainRequest) -> dict[str, Any]:
+def explain(req: ExplainRequest) -> Any:
     from data_formulator.agents.client_utils import Client
 
+    if req.stream:
+        return _explain_stream(req)
     try:
         client = _SafeClient(Client("openai", req.model, req.lease, req.gateway_base))
         return {"explanation_detail": _detail(client, req)}
     except Exception:  # noqa: BLE001 - never leak provider errors or credentials
         raise HTTPException(502, detail={"code": "EXPLANATION_FAILED"}) from None
+
+
+def _explain_stream(req: ExplainRequest) -> StreamingResponse:
+    """/explain as NDJSON: the explanation's text as the model writes it, then the explanation."""
+    from data_formulator.agents.client_utils import Client
+
+    pieces: queue.Queue = queue.Queue()
+
+    def write() -> dict[str, Any]:
+        client = _SafeClient(Client("openai", req.model, req.lease, req.gateway_base))
+        return {"explanation_detail": _detail(client, req, pieces.put)}
+
+    future = _pool.submit(write)
+
+    def line(event: dict[str, Any]) -> str:
+        return json.dumps(jsonable_encoder(event), ensure_ascii=False) + "\n"
+
+    def events():
+        started = time.monotonic()
+        while not (future.done() and pieces.empty()):
+            if time.monotonic() - started > TIMEOUT_SECONDS:
+                break
+            try:
+                piece = pieces.get(timeout=0.1)
+            except queue.Empty:
+                continue
+            if piece is None:
+                yield line({"event": "text", "reset": True})
+            else:
+                yield line(
+                    {"event": "text", "text": piece.replace(req.lease, "") if req.lease else piece}
+                )
+        try:
+            result = future.result(timeout=max(0.0, TIMEOUT_SECONDS - (time.monotonic() - started)))
+        except Exception:  # noqa: BLE001 - never leak provider errors or credentials
+            yield line({"event": "error", "code": "EXPLANATION_FAILED"})
+            return
+        yield line({"event": "result", "data": result})
+
+    return StreamingResponse(
+        events(),
+        media_type="application/x-ndjson",
+        headers={"Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no"},
+    )
 
 
 def _frame(table: list[dict[str, Any]] | str) -> pd.DataFrame:
