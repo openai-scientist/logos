@@ -15,6 +15,7 @@ import json
 from typing import Any
 
 from logos_agent import Refused, Result, ToolSpec, tool
+from logos_execution.forks import variants
 
 from management.core.errors import APIError
 from management.workspace.execution import service
@@ -89,6 +90,12 @@ def execution_toolkit(context) -> list[ToolSpec]:
                     "level": m["level"], "primary": m.get("primary", True),
                     "rule": f.protocols[m["design_id"]].analysis.rule.said(),
                     "parts": f.parts(m["design_id"]),
+                    "forks": [{
+                        "id": v.id, "change": v.change, "by": "assistant" if v.kind == "agent"
+                        else "code", "why": v.why,
+                        "analysed": any(a.get("fork") == v.id and a.get("result")
+                                        for a in state.analyses),
+                    } for v in variants(f.protocols[m["design_id"]])],
                 } for m in f.members],
             },
             "runs": runs,
@@ -97,6 +104,8 @@ def execution_toolkit(context) -> list[ToolSpec]:
                 "opened_before": state.seal.get("opened_before"),
             },
             "deviations": [d.model_dump(mode="json") for d in state.deviations],
+            "analyses": [{k: a.get(k) for k in ("seq", "design", "part", "fork", "purpose",
+                          "failure", "reproduced")} for a in state.analyses],
             "read": state.reading is not None,
             "conclusions": sorted(state.conclusions),
             "package": None if state.package is None else {"stale": state.package.get("stale")},
@@ -184,4 +193,40 @@ def execution_toolkit(context) -> list[ToolSpec]:
             raise Refused(error.message) from error
         return _result({"recorded": found.model_dump(mode="json")})
 
-    return [execution_status, execution_reading, execution_run, execution_propose_deviation]
+    @tool(
+        reads_outcome=True, changes_data=False, decision=False,
+        title="Phân tích {design} trên phần {part}: {purpose}",
+    )  # fmt: skip
+    async def execution_analyse(
+        design: str, part: str, purpose: str, code: str, fork: str = ""
+    ) -> Result:
+        """Run your own Python analysis beside the locked one, in the sandbox (network off): a
+        fork of the plan that code does not run (name it in ``fork``), an error analysis, a
+        calibration, a subgroup. ``part``: development, or sealed once the researcher opened
+        it for a design that confirms there. The code reads table.parquet (the rows, the
+        development rows first), plan.json and runfn.py (the locked plan and run function:
+        ``runfn.build(config_id, seed)`` returns an unfitted estimator; fit only on the
+        training rows, never on the rows you score), and writes result.json:
+        {"items": [{"label", "estimate", "low", "high", "n"}], "notes"}. Only aggregates over
+        enough rows leave. It runs twice in fresh sandboxes; the record says whether the numbers
+        were the same. Its result is exploration: it never changes a conclusion."""
+        from management.workspace.execution.analyse import analyse
+
+        workspace, _ = await _state()
+        try:
+            done = await analyse(
+                context.app_state, workspace, design=design, part=part, purpose=purpose,
+                code=code, fork=fork or None, user_id=context.user_id,
+                actor_label=f"{context.role}:{context.model}",
+            )  # fmt: skip
+        except APIError as error:
+            raise Refused(error.message) from error
+        return _result({k: done[k] for k in ("seq", "result", "failure", "reproduced", "level")})
+
+    return [
+        execution_status,
+        execution_reading,
+        execution_run,
+        execution_propose_deviation,
+        execution_analyse,
+    ]

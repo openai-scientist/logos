@@ -96,6 +96,24 @@ def confirmable(monkeypatch):
 ROWS = 2000
 
 
+#: the assistant's code: the share of the positive class on the sealed rows, with a normal
+#: interval; the n of an item is its rows
+ANALYSIS = """
+import json, math
+import pandas as pd
+t = pd.read_parquet("table.parquet")
+plan = json.load(open("plan.json"))
+yes = t[plan["outcome"]].astype(str) == str(plan["positive_class"])
+p = float(yes.mean()); n = int(len(t)); se = math.sqrt(p * (1 - p) / n)
+items = [{"label": "share positive", "estimate": p, "low": p - 1.96 * se,
+          "high": p + 1.96 * se, "n": n}]
+json.dump({"items": items, "notes": "share positive"}, open("result.json", "w"))
+"""
+ONE_ROW = """
+import json
+json.dump({"items": [{"label": "one", "estimate": 1.0, "n": 1}]}, open("result.json", "w"))
+"""
+
 async def _family(harness, client, s, monkeypatch) -> tuple[dict, dict, str, list[dict]]:
     # enough sealed rows that the planned interval is narrower than the smallest effect
     monkeypatch.setattr(design_tests, "bank", lambda: bank(ROWS))
@@ -318,6 +336,14 @@ async def test_a_family_runs_confirms_once_is_read_together_and_packed(
         s.model.extend([
             [function_call("execution_status", {}, call_id="st")],
             [function_call("execution_reading", {"key": ""}, call_id="rd")],
+            # the assistant carries out a fork code does not run, writing the code itself
+            [function_call("execution_analyse",
+                           {"design": first, "part": "sealed", "purpose": "HC3 errors",
+                            "fork": "robust_standard_errors", "code": ANALYSIS},
+                           call_id="an")],
+            [function_call("execution_analyse",
+                           {"design": first, "part": "development", "purpose": "one row",
+                            "fork": "", "code": ONE_ROW}, call_id="small")],
             [function_call("execution_propose_deviation",
                            {"design": first, "what": "Report the calibration slope too",
                             "reason": "The team asked for calibration beside discrimination.",
@@ -331,6 +357,12 @@ async def test_a_family_runs_confirms_once_is_read_together_and_packed(
             if isinstance(item, dict) and item.get("type") == "function_call_output"
         }  # fmt: skip
         assert outputs["st"]["next"].startswith("The researcher writes a conclusion")
+        forks = {x["id"]: x for x in outputs["st"]["family"]["members"][0]["forks"]}
+        assert forks["robust_standard_errors"]["by"] == "assistant"
+        assert outputs["an"]["failure"] is None and outputs["an"]["reproduced"] is True
+        assert outputs["an"]["level"] == "exploration"
+        # an item over too few rows never leaves the sandbox
+        assert outputs["small"]["result"] is None and "fewer than" in outputs["small"]["failure"]
         assert {r["member"] for r in outputs["rd"]["readings"]} == {"H1", "H2"}
         assert all(r["rule"] for r in outputs["rd"]["readings"])
         rows = await records(harness, exec_ws["id"])
@@ -373,7 +405,9 @@ async def test_a_family_runs_confirms_once_is_read_together_and_packed(
         assert "Read the bootstrap seed from the standard" in report
         # the analyses a comparison of groups plans beside the main one are the assistant's
         assert "### The other analyses locked beside the main one" in report
-        assert "robust standard errors" in report and "the assistant carries it out" in report
+        assert "robust standard errors" in report and "Carried out by the assistant" in report
+        assert "### Analyses beside the plan (exploration)" in report
+        assert "research-package/analyses/" in "".join(archive.namelist())
         products = json.loads(archive.read("research-package/products.json"))
         assert {p["stage"] for p in products} >= {"data", "design", "execution"}
         crate = json.loads(archive.read("research-package/ro-crate-metadata.json"))

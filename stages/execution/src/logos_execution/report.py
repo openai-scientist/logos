@@ -107,6 +107,7 @@ def render(
     limitations: list[str],
     not_computed: list[str],
     forks: Iterable[ForkReading] = (),
+    analyses: Iterable[dict] = (),
 ) -> str:
     """The report as Markdown. ``protocols``: each design's locked Protocol by design id;
     ``conclusions``: the researcher's own conclusion by hypothesis id."""
@@ -256,6 +257,40 @@ def render(
                     "Holds",
                 ],
                 (_fork_row(f) for f in forks),
+            ),  # fmt: skip
+            "",
+        ]
+    done = [a for a in analyses if a.get("result")]
+    if done:
+        rows = []
+        for a in done:
+            for item in a["result"]["items"]:
+                low, high = item.get("low"), item.get("high")
+                ci = "" if low is None or high is None else f" [{_number(low)}, {_number(high)}]"
+                rows.append([
+                    f"#{a['seq']}", member_of.get(a["design"], a["design"]), a["part"],
+                    a.get("purpose") or "", item["label"], f"{_number(item['estimate'])}{ci}",
+                    str(item["n"]), "yes" if a.get("reproduced") else "**no**",
+                ])  # fmt: skip
+        out += [
+            "### Analyses beside the plan (exploration)",
+            "",
+            "Written by the assistant after the plan was locked, run in the sandbox on the rows "
+            "the family could read; each is a lead, not a conclusion. Its code is in "
+            "`analyses/`, and it was run twice in fresh sandboxes.",
+            "",
+            _table(
+                [
+                    "Analysis",
+                    "Hypothesis",
+                    "Rows",
+                    "Purpose",
+                    "Item",
+                    "Estimate",
+                    "n",
+                    "Same on a re-run",
+                ],
+                rows,
             ),  # fmt: skip
             "",
         ]

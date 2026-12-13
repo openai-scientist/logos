@@ -61,6 +61,8 @@ DEVIATION = "execution.deviation"
 READ = "execution.read"
 CONCLUSION = "execution.conclusion"
 PACKAGE = "execution.package"
+#: an analysis the assistant wrote beside the locked one (``analyse``)
+ANALYSIS = "execution.analysis"
 #: the sandbox slots the runs of every Workspace share in one process
 SLOTS = 4
 #: past a run's time budget, what a run may still take to write its end (reading, scoring, writing)
@@ -158,6 +160,8 @@ class State:
     interrupted: dict[tuple[str, str], dict[str, Any]] = field(default_factory=dict)
     #: the runs of the forks the code carries out, by (design, part, fork)
     forks: dict[tuple[str, str, str], dict[str, Any]] = field(default_factory=dict)
+    #: the assistant's analyses, in the order they ran
+    analyses: list[dict[str, Any]] = field(default_factory=list)
     seal: dict[str, Any] | None = None
     deviations: list[Deviation] = field(default_factory=list)
     reading: dict[str, Any] | None = None
@@ -213,6 +217,9 @@ async def state_of(db: AsyncSession, workspace: Workspace) -> State:
                 state.package = {**data, "object_id": row.object_id, "version": row.version}
             continue
         if not _mine(body, family):
+            continue
+        if row.kind == ANALYSIS:
+            state.analyses.append({**body, "seq": row.seq, "at": row.created_at.isoformat()})
             continue
         if body.get("fork"):
             fork_key = (body.get("design"), body.get("part"), body["fork"])
@@ -773,6 +780,24 @@ def _fork_readings(state: State, members: list[Member], readings) -> list:
     return out
 
 
+def _carried_out(state: State) -> list[ForkReading]:
+    """The forks as read, each one the assistant carried out pointing to its analysis."""
+    done_by = {
+        (a["design"], a["fork"]): a["seq"]
+        for a in state.analyses
+        if a.get("fork") and a.get("result")
+    }
+    out = []
+    for raw in (state.reading or {}).get("forks") or []:
+        f = ForkReading.model_validate(raw)
+        seq = done_by.get((f.design, f.fork))
+        if f.kind == "agent" and seq is not None:
+            f = f.model_copy(update={"why": f"Carried out by the assistant: analysis #{seq}, "
+                                            "an exploration (see below)."})  # fmt: skip
+        out.append(f)
+    return out
+
+
 async def conclude(
     app_state, workspace: Workspace, member: str, text: str, *, user_id: UUID
 ) -> dict[str, Any]:
@@ -897,7 +922,8 @@ async def assemble(app_state, workspace: Workspace, title: str, *, user_id: UUID
             conclusions={k: v["text"] for k, v in state.conclusions.items()},
             limitations=limitations,
             not_computed=state.reading["not_computed"],
-            forks=[ForkReading.model_validate(x) for x in state.reading.get("forks") or []],
+            forks=_carried_out(state),
+            analyses=state.analyses,
         )
         files: dict[str, bytes] = {
             "report.md": text.encode("utf-8"),
@@ -909,6 +935,13 @@ async def assemble(app_state, workspace: Workspace, title: str, *, user_id: UUID
         for (design, part), done in state.done.items():
             if "plan" in done:
                 files[f"plans/{design}-{part}.json"] = json.dumps(done["plan"], indent=2).encode()
+        for a in state.analyses:
+            files[f"analyses/{a['seq']}.json"] = json.dumps(
+                {k: a.get(k) for k in ("design", "member", "part", "fork", "purpose", "result",
+                 "failure", "reproduced", "level", "code_sha256", "table_sha256", "at")},
+                indent=2,
+            ).encode("utf-8")  # fmt: skip
+            files[f"analyses/{a['seq']}.py"] = str(a.get("code") or "").encode("utf-8")
         for (design, part, fork), done in state.forks.items():
             if "result" in done:
                 fork_name = fork.replace(":", "-")
