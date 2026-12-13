@@ -276,15 +276,15 @@ async def ask(
 ) -> StudyRecord:
     """Answer ``question`` and keep the answer as a cell of the Workspace. ``missing_values`` and
     ``keep_values``: values of a column the code must treat as missing, or keep."""
-    from logos_agent.config import AgentConfig, ConfigError
+    from management.workspace.data import formulator
 
     ensure_explore(workspace)
     settings = app_state.settings
     if not settings.explorer_url or not settings.model_gateway_enabled:
         raise APIError(503, "EXPLORER_OFF", "Exploration is not available on this server.")
     try:
-        model = AgentConfig.from_env().model
-    except ConfigError:
+        model = (await formulator.model(db, app_state)).model
+    except APIError:
         raise APIError(503, "EXPLORER_OFF", "No model is configured for the Workspaces.") from None
     sandbox = client_and_options(app_state)
     if sandbox is None:

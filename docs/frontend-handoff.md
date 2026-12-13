@@ -339,8 +339,9 @@ the CSRF header and a recent sign-in):
 | `POST /api/v1/admin/models/explore/test` | Body `{base_url?, model?, api_key?}`; answers `{ok, latency_ms, message}`. |
 | `GET /api/v1/admin/models/explore/credentials`, `POST .../explore/credentials/revoke` | Key history (no values) and revoke. |
 
-The explorer uses this model when it is saved (with a key in force); otherwise it falls back to the
-server's data-agent model, then the stage model. Research runs never need `explore`.
+Project Explore and the Workspace ask (its model gateway calls too) use this model when it is saved
+(with a key in force); otherwise they fall back to the server's data-agent model, then the stage
+model. Research runs never need `explore`.
 
 ## Workspaces, Runs and links (new routes)
 
