@@ -148,6 +148,7 @@ def _view(state: service.State, readable: bool | None) -> dict[str, Any]:
             for a in state.analyses
         ],  # fmt: skip
         "requests": state.requests,
+        "review": state.critique,
         "package": None
         if state.package is None
         else {k: state.package[k] for k in ("object_id", "version", "title", "stale", "sha256")},

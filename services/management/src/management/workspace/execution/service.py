@@ -66,6 +66,8 @@ ANALYSIS = "execution.analysis"
 #: the assistant's draft of a conclusion, for the researcher; a request to an earlier Workspace
 DRAFTED = "execution.conclusion_drafted"
 REQUEST = "execution.request"
+#: the independent reviewer's reading of the work, before the package (``critic``)
+CRITIQUE = "execution.critique"
 #: the sandbox slots the runs of every Workspace share in one process
 SLOTS = 4
 #: past a run's time budget, what a run may still take to write its end (reading, scoring, writing)
@@ -167,6 +169,17 @@ class State:
     analyses: list[dict[str, Any]] = field(default_factory=list)
     drafts: dict[str, dict[str, Any]] = field(default_factory=dict)
     requests: list[dict[str, Any]] = field(default_factory=list)
+    critique: dict[str, Any] | None = None
+
+    def basis(self) -> str:
+        """What a review reads: it is done again once any of it changed."""
+        return check.sha256(json.dumps({
+            "reading": self.reading, "conclusions": self.conclusions,
+            "deviations": [d.model_dump(mode="json") for d in self.deviations],
+            "analyses": [a["seq"] for a in self.analyses],
+            "requests": [q["seq"] for q in self.requests],
+        }, sort_keys=True, default=str))  # fmt: skip
+
     seal: dict[str, Any] | None = None
     deviations: list[Deviation] = field(default_factory=list)
     reading: dict[str, Any] | None = None
@@ -222,6 +235,9 @@ async def state_of(db: AsyncSession, workspace: Workspace) -> State:
                 state.package = {**data, "object_id": row.object_id, "version": row.version}
             continue
         if not _mine(body, family):
+            continue
+        if row.kind == CRITIQUE:
+            state.critique = {**body, "seq": row.seq}
             continue
         if row.kind == DRAFTED:
             state.drafts[body["member"]] = {**body, "seq": row.seq}
@@ -911,37 +927,62 @@ async def _products(db: AsyncSession, workspace: Workspace, state: State) -> lis
     return found
 
 
+def render(state: State, products: list[package.Product], title: str) -> str:
+    """The report: what the reviewer reads, and with its points, what the package holds."""
+    from logos_execution.family import Reading
+
+    f = state.family
+    assert f is not None and state.reading is not None
+    readings = [Reading.model_validate(r) for r in state.reading["readings"]]
+    limitations = [x for r in readings for x in r.reasons if r.level != "confirmation"]
+    # what Execution asked of an earlier Workspace stays open in this package
+    limitations += [
+        f"Asked of the {q['to']} Workspace and not part of this result: {q['what']} ({q['why']})"
+        for q in state.requests
+    ]
+    review = state.critique
+    if review is not None and review["state"] == "done":
+        limitations += [
+            f"An independent reviewer ({review['model']}) noted, on {p['on']}: {p['text']}"
+            for p in review["points"]
+        ]
+    elif review is not None:
+        limitations.append(f"Not independently reviewed: {review['reason']}")
+    return report.render(
+        title=title,
+        products=products,
+        protocols=f.protocols,
+        readings=readings,
+        deviations=state.deviations,
+        conclusions={k: v["text"] for k, v in state.conclusions.items()},
+        limitations=limitations,
+        not_computed=state.reading["not_computed"],
+        forks=_carried_out(state),
+        analyses=state.analyses,
+    )
+
+
 async def assemble(app_state, workspace: Workspace, title: str, *, user_id: UUID):
-    """The research package, as a committed object holding its files (text, no row of data)."""
+    """The research package, as a committed object holding its files (text, no row of data).
+    The independent reviewer reads the work first, once for what it is now (``critic``)."""
+    from management.workspace.execution import critic
+
+    async with study_reads(app_state, workspace.id) as db:
+        state = await state_of(db, workspace)
+    if state.reading is not None and (
+        state.critique is None or state.critique["basis"] != state.basis()
+    ):
+        await critic.review(app_state, workspace, user_id=user_id)
     async with study_writes(app_state, workspace.id) as db:
         held = await db.get(Workspace, workspace.id, with_for_update=True)
         state = await state_of(db, held)
         f = state.family
         if f is None or state.reading is None:
             raise APIError(409, "NOT_READ", "Read the results before assembling the package")
+        if state.critique is None or state.critique["basis"] != state.basis():
+            raise APIError(409, "NOT_REVIEWED", "The work changed since its review: review again")
         products = await _products(db, held, state)
-        from logos_execution.family import Reading
-
-        readings = [Reading.model_validate(r) for r in state.reading["readings"]]
-        limitations = [x for r in readings for x in r.reasons if r.level != "confirmation"]
-        # what Execution asked of an earlier Workspace stays open in this package
-        limitations += [
-            f"Asked of the {q['to']} Workspace and not part of this result: {q['what']} "
-            f"({q['why']})"
-            for q in state.requests
-        ]
-        text = report.render(
-            title=title,
-            products=products,
-            protocols=f.protocols,
-            readings=readings,
-            deviations=state.deviations,
-            conclusions={k: v["text"] for k, v in state.conclusions.items()},
-            limitations=limitations,
-            not_computed=state.reading["not_computed"],
-            forks=_carried_out(state),
-            analyses=state.analyses,
-        )
+        text = render(state, products, title)
         files: dict[str, bytes] = {
             "report.md": text.encode("utf-8"),
             "readings.json": json.dumps(state.reading["readings"], indent=2).encode("utf-8"),

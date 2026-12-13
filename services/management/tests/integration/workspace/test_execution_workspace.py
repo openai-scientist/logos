@@ -21,7 +21,8 @@ from types import SimpleNamespace
 from uuid import UUID
 
 import pytest
-from agents.testing import assistant_message, function_call
+from agents.testing import ScriptedModel, assistant_message, function_call
+from logos_agent import Role
 from logos_design.lifecycle import lock_hash
 from logos_design.model import Protocol
 
@@ -401,9 +402,23 @@ async def test_a_family_runs_confirms_once_is_read_together_and_packed(
                 headers=s.headers,
             )  # fmt: skip
             assert wrote.status_code == 201, wrote.text
+        # an independent reviewer reads the work once before the package; its point is a limit
+        reviewer = ScriptedModel([
+            [function_call("review_read", {}, call_id="rv")],
+            [function_call("review_point", {"on": "H1", "text": "The draft leans on one fork.",
+                                            "evidence": ["forks"]}, call_id="pt")],
+            [assistant_message("One point.")],
+        ])  # fmt: skip
+        reviewer.model = "independent-execution-reviewer"
+        harness.app.state.workspace_models = lambda role: (
+            reviewer if role == Role.CRITIC else s.model
+        )
         packed = await client.post(f"{base}/package", json={"title": "Campaign family"},
                                    headers=s.headers)  # fmt: skip
         assert packed.status_code == 201, packed.text
+        reviews = [r for r in await records(harness, exec_ws["id"])
+                   if r.kind == "execution.critique"]  # fmt: skip
+        assert [r.payload["state"] for r in reviews] == ["done"]
         files = set(packed.json()["data"]["files"])
         assert {"report.md", "ro-crate-metadata.json", "SHA256SUMS", "products.json"} <= files
         assert {f"protocols/{v['id']}.json" for v in views} <= files
@@ -424,6 +439,7 @@ async def test_a_family_runs_confirms_once_is_read_together_and_packed(
         assert "robust standard errors" in report and "Carried out by the assistant" in report
         assert "### Analyses beside the plan (exploration)" in report
         assert "Asked of the data Workspace and not part of this result" in report
+        assert "An independent reviewer (independent-execution-reviewer) noted, on H1" in report
         assert "research-package/analyses/" in "".join(archive.namelist())
         products = json.loads(archive.read("research-package/products.json"))
         assert {p["stage"] for p in products} >= {"data", "design", "execution"}
