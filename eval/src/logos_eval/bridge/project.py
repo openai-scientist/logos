@@ -44,6 +44,8 @@ INFORMATIONAL = (
     "leakage_signal",
     "leakage_reference",
 )
+#: of those, the ones that describe and never state a fault (a leakage signal may: a leak)
+DESCRIPTIONS = tuple(k for k in INFORMATIONAL if k != LEAKAGE)
 #: every file of a raw folder; a run that broke part-way lacks the later ones
 FILES = (
     "meta",  # what the harness chose: topic, file, sha256 of the upload, outcome, round, model
@@ -325,11 +327,22 @@ def _claims(
     }
     said: dict[str, dict[str, list[tuple[str, int | None]]]] = {name: {} for name in LABELS}
 
+    # a leakage signal on a column the contract forbids: the ban, settled on when the column is
+    # known and not on the outcome, confirms it
+    banned = _forbidden(published)
+    by_ban = {
+        f["id"]
+        for f in found.held.values()
+        if f["kind"] == LEAKAGE and (f.get("columns") or [None])[0] in banned
+    }
+
     def state(label: str, ids: Iterable[str], words: str, listed: int | None = None) -> None:
         for any_id in ids:
             i = found.latest(any_id)
-            # a check that found nothing, or judged nothing, states no fault
-            if i in found.held and found.held[i]["kind"] not in mapping.NOT_FINDINGS:
+            # a check that found nothing, or judged nothing, states no fault; nor does a
+            # description of the outcome (its class shares) a line of the label names
+            kind = found.held[i]["kind"] if i in found.held else None
+            if kind is not None and kind not in (*mapping.NOT_FINDINGS, *DESCRIPTIONS):
                 said[label].setdefault(i, []).append((words, listed))
 
     # the numbers an approved step acts on (the code -7 it re-encodes) belong to its findings
@@ -345,14 +358,6 @@ def _claims(
         for limit in _limitations(published)
         if len(limit.get("findings") or []) == 1
         for i in limit["findings"]
-    }
-    # a leakage signal on a column the contract forbids: the ban, settled on when the column is
-    # known and not on the outcome, confirms it
-    banned = _forbidden(published)
-    by_ban = {
-        f["id"]
-        for f in found.held.values()
-        if f["kind"] == LEAKAGE and (f.get("columns") or [None])[0] in banned
     }
     for i in sorted(by_ban):
         state("confirmatory", [i], banned[found.held[i]["columns"][0]])
@@ -425,6 +430,17 @@ def _claims(
             }
         )
     return claims, chain
+
+
+def _of_faults(limit: dict[str, Any], found: Findings) -> bool:
+    """Whether a limitation names a finding that may state a fault, not only a description of
+    the outcome (the metric settled on its class shares)."""
+    kinds = [
+        found.held[i]["kind"]
+        for any_id in limit.get("findings") or []
+        if (i := found.latest(any_id)) in found.held
+    ]
+    return any(k not in (*mapping.NOT_FINDINGS, *DESCRIPTIONS) for k in kinds)
 
 
 def lineage_raw_sha256(raw: dict[str, Any]) -> str | None:
@@ -513,7 +529,7 @@ def project(raw_dir: Path) -> dict[str, Any]:
         # checks not run) are read from the ledger, where their numbers are
         "report_text": "\n".join(
             [
-                *(limit["text"] for limit in limits if limit.get("findings")),
+                *(limit["text"] for limit in limits if _of_faults(limit, found)),
                 *(s["reason"] for s in _recipe(published) if s.get("state") == "approved"),
                 *dict.fromkeys(_forbidden(published).values()),
             ]
