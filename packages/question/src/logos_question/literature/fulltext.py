@@ -1,17 +1,19 @@
 """The methods and results of an open-access full text, fetched under network guards (ported
 unchanged in substance from the old hypothesis stage, where it read cards' full texts).
 
-Only the open-access address a source gave is asked, and only on a host of ``HOSTS``. Every
-request, each redirect hop too, is checked before it is sent: a host off the allowlist, a private,
-loopback or link-local address and a host that cannot be encoded are refused. A fetch that fails
+Only the open-access address a source gave is asked, on any public host: open copies sit in
+institutional repositories and publishers' sites far beyond a fixed list. Every request, each
+redirect hop too, is checked before it is sent: a host whose name resolves to a private, loopback,
+link-local or reserved address, an address in place of a name and a host that cannot be encoded
+are refused; ``allowed_hosts``, when given, narrows the hosts further. An ``http`` address a source
+gave is asked over ``https``. A fetch that fails
 for any reason gives nothing. Text that can be read (HTML, XML or plain text) is used, and a PDF
 when the caller gives the reader of its platform (``pdf_text``); without one a PDF counts as no
 full text. From a PDF's plain text the part from the first methods or results heading to the
 references is kept.
 
-Known limit: a host name is never resolved before the request, so an allowed name whose DNS
-answer points at a private address is not caught here. The allowlist names only public
-open-access hosts, which keeps that risk to the hosts themselves."""
+Known limit: the name is resolved by the guard and again by the connection, so a DNS answer that
+changes between the two (rebinding) is not caught here."""
 
 from __future__ import annotations
 
@@ -27,7 +29,8 @@ import httpx
 
 logger = logging.getLogger(__name__)
 
-#: The open-access hosts a full text is read from (a host or any subdomain of it).
+#: Well-known open-access hosts (a host or any subdomain of it), for a caller that narrows the
+#: hosts to them.
 HOSTS: tuple[str, ...] = (
     "europepmc.org", "ncbi.nlm.nih.gov", "arxiv.org", "biorxiv.org", "medrxiv.org", "plos.org",
     "plosone.org", "frontiersin.org", "mdpi.com", "biomedcentral.com", "springeropen.com",
@@ -60,7 +63,7 @@ def _on_allowlist(host: str, allowed: Collection[str]) -> bool:
     return any(host == a or host.endswith("." + a) for a in (h.lower().strip(".") for h in allowed))
 
 
-def check_request(url: httpx.URL, allowed: Collection[str]) -> None:
+def check_request(url: httpx.URL, allowed: Collection[str] | None) -> None:
     """Raise :class:`Refused` unless the request may be sent."""
     host = url.host.lower().strip(".")
     if url.scheme != "https":
@@ -80,8 +83,26 @@ def check_request(url: httpx.URL, allowed: Collection[str]) -> None:
         if not address.is_global:
             raise Refused("private, loopback or link-local address")
         raise Refused("an address, not an allowed host name")
-    if not _on_allowlist(host, allowed):
+    if allowed is not None and not _on_allowlist(host, allowed):
         raise Refused(f"host {host} is not an allowed open-access host")
+
+
+async def _addresses(host: str) -> list[str]:
+    found = await asyncio.get_running_loop().getaddrinfo(host, 443, type=0)
+    return [str(entry[4][0]) for entry in found]
+
+
+async def check_public(host: str, resolve: Callable[[str], Awaitable[list[str]]]) -> None:
+    """Raise :class:`Refused` unless every address ``host`` resolves to is public."""
+    try:
+        addresses = await resolve(host)
+    except OSError as exc:
+        raise Refused("host does not resolve") from exc
+    if not addresses:
+        raise Refused("host does not resolve")
+    for address in addresses:
+        if not ipaddress.ip_address(address.split("%")[0]).is_global:
+            raise Refused("host resolves to a private, loopback or link-local address")
 
 
 class _Sections(HTMLParser):
@@ -155,7 +176,8 @@ def plain_sections(text: str, max_chars: int) -> str:
 async def fetch_sections(
     url: str,
     *,
-    allowed_hosts: Collection[str] = HOSTS,
+    allowed_hosts: Collection[str] | None = None,
+    resolve: Callable[[str], Awaitable[list[str]]] = _addresses,
     max_bytes: int = MAX_BYTES,
     timeout_sec: float = TIMEOUT_SEC,
     max_chars: int = MAX_CHARS,
@@ -169,6 +191,11 @@ async def fetch_sections(
 
     async def guard(request: httpx.Request) -> None:
         check_request(request.url, allowed_hosts)
+        if allowed_hosts is None:
+            await check_public(request.url.host.lower().strip("."), resolve)
+
+    if url.startswith("http://"):
+        url = "https://" + url[len("http://") :]
 
     try:
         async with (

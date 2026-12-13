@@ -7,7 +7,7 @@ from __future__ import annotations
 from typing import Any, Literal
 
 from logos_data.record import StudyRecord
-from logos_question import cards, review, rules, synthesis
+from logos_question import cards, hypothesis_candidates, review, rules, synthesis
 from logos_question.data_view import DataView
 from logos_question.falsification import falsification, pair
 from logos_question.families import HYPOTHESES
@@ -165,6 +165,45 @@ def name_threats(
     return revise_question(record, data, question_id, threats=threats, rivals=rivals)
 
 
+def _grown_from(
+    record: StudyRecord, question_id: str, candidate_id: str, fields: dict[str, Any]
+) -> dict[str, Any]:
+    """The fields of a hypothesis grown from one of the question's exploratory candidates: what
+    the writer leaves out is taken from the candidate, and what the candidate cannot give (a
+    general theory, a predicted direction) is said in the hypothesis's limits, not invented."""
+    found = {c["id"]: c for c in hypothesis_candidates.view(record, question_id)}.get(candidate_id)
+    if found is None:
+        raise ValueError(
+            f"{candidate_id} is not a current exploratory candidate of this question: "
+            "read them with the question's candidates"
+        )
+    fields = dict(fields)
+    limits = list(fields.get("limits") or [])
+    fields["statement"] = str(fields.get("statement") or "").strip() or found["statement"]
+    chain = fields.get("chain") or {}
+    chain = chain.model_dump() if hasattr(chain, "model_dump") else dict(chain)
+    chain["mechanism"] = str(chain.get("mechanism") or "").strip() or found["mechanism"]
+    if not str(chain.get("theory") or "").strip():
+        limits.append(
+            "no general theory is stated: the hypothesis grows from an exploratory candidate"
+        )
+    fields["chain"] = chain
+    if not fields.get("grounds"):
+        fields["grounds"] = [r for r in found.get("refs") or [] if not cards.uncited(record, [r])]
+    if not fields["grounds"] and not chain.get("theory_grounds"):
+        limits.append("no kept study with a checked quote grounds it yet")
+    if not fields.get("columns") and found.get("columns"):
+        fields["columns"] = found["columns"]
+    if not fields.get("prediction") and not fields.get("refuted_if"):
+        fields["refuted_if"] = f"Refuted if this is not observed: {found['expected_observation']}"
+        limits.append(
+            "it predicts no direction: what would refute it is the candidate's expected observation"
+        )
+    fields["limits"] = limits
+    fields["based_on"] = list(dict.fromkeys([*fields.get("based_on", []), candidate_id]))
+    return fields
+
+
 def new_hypothesis(
     record: StudyRecord, data: DataView | None, *, question_id: str, **fields: Any
 ) -> Hypothesis:
@@ -177,6 +216,16 @@ def new_hypothesis(
     held = [h for h in hypotheses(record) if h.question == question_id]
     if len(held) >= most:
         raise ValueError(f"a {question.family} question holds at most {most} hypotheses")
+    if candidate := fields.pop("candidate", None):
+        fields = _grown_from(record, question_id, candidate, fields)
+    chain = fields.get("chain")
+    if isinstance(chain, dict) and not str(chain.get("theory", "")).strip() and not candidate:
+        raise ValueError(
+            "state the theory the hypothesis comes from, or grow it from an exploratory "
+            "candidate of the question (candidate_id)"
+        )
+    if not str(fields.get("statement") or "").strip():
+        raise ValueError("a hypothesis states what it expects (statement)")
     grounds = list(fields.pop("grounds", None) or [])
     chain = fields.get("chain")
     theory = list((chain or {}).get("theory_grounds", []) if isinstance(chain, dict) else

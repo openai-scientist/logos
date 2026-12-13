@@ -1642,6 +1642,16 @@ async def _question_stage(
         ),
         json.dumps(stages),
     )
+    full = stages.get("full_text") or {}
+    read = full.get("pass", 0) + full.get("exclude", 0)
+    unavailable = full.get("unavailable", 0)
+    # the phase's responsibility, not its trace: the reports owed a full text are read, a copy
+    # that cannot be had is the exception, not the rule
+    check(
+        "literature: đọc được toàn văn nhiều hơn số không lấy được",
+        read > 0 and read >= unavailable,
+        f"{read} đọc, {unavailable} không lấy được, {full.get('not_started', 0)} chưa làm",
+    )
     check(
         "literature: có truy vấn tìm bằng chứng trái chiều",
         any(s.get("trace", {}).get("purpose") == "counterevidence" for s in mapped["searches"]),
@@ -1667,6 +1677,12 @@ async def _question_stage(
           (document.get("document") or {}).get("outcome") or "không có gói")  # fmt: skip
     grounded, detail = _grounded_synthesis(document.get("document") or {})
     check("synthesis: có phát hiện gắn với đúng bản nguồn", grounded, detail)
+    handed = (document.get("document") or {}).get("hypotheses") or []
+    evidenced = [h for h in handed
+                 if h.get("grounds") or ((h.get("chain") or {}).get("theory_grounds"))]  # fmt: skip
+    check("hypothesis: có giả thuyết, mỗi giả thuyết có bằng chứng truy được",
+          bool(handed) and len(evidenced) == len(handed),
+          f"{len(handed)} giả thuyết, {len(evidenced)} có bằng chứng")  # fmt: skip
     leaked = synth.POST_EVENT in json.dumps(
         [(document.get("document") or {}).get("question"),
          (document.get("document") or {}).get("hypotheses")], ensure_ascii=False)  # fmt: skip

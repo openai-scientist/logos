@@ -26,6 +26,7 @@ async def fetch(handler, url="https://europepmc.org/article/1", **kw):
     text = await fetch_sections(
         url,
         allowed_hosts=kw.pop("allowed", ALLOWED),
+        resolve=kw.pop("resolve", _no_dns),
         max_bytes=kw.pop("max_bytes", 1_000_000),
         timeout_sec=5,
         max_chars=kw.pop("max_chars", 30_000),
@@ -33,6 +34,10 @@ async def fetch(handler, url="https://europepmc.org/article/1", **kw):
         pdf_text=kw.pop("pdf_text", None),
     )
     return text, seen
+
+
+async def _no_dns(host: str) -> list[str]:
+    raise AssertionError(f"an allowlist never resolves {host}")
 
 
 def page(request: httpx.Request) -> httpx.Response:
@@ -84,7 +89,7 @@ async def test_a_redirect_to_a_refused_host_is_never_requested(target: str):
 
 @pytest.mark.parametrize(
     "url",
-    ["https://evil.example.com/a", "http://europepmc.org/a", "https://127.0.0.1/a"],
+    ["https://evil.example.com/a", "https://127.0.0.1/a"],
 )
 async def test_a_first_request_off_the_allowlist_is_refused(url: str):
     text, seen = await fetch(page, url=url)
@@ -135,3 +140,41 @@ async def test_a_pdf_is_read_by_the_platform_reader_from_methods_to_the_referenc
     assert read == [b"%PDF-1.7"]
     assert text.startswith("2. Methods") and "0.3 points lower" in text
     assert "Smith 2020" not in text and "Introduction" not in text
+
+
+async def test_an_http_address_a_source_gave_is_asked_over_https():
+    text, seen = await fetch(page, url="http://europepmc.org/a")
+    assert seen == ["europepmc.org"] and text is not None
+
+
+def _dns(table: dict[str, list[str]]):
+    async def resolve(host: str) -> list[str]:
+        return table[host]
+
+    return resolve
+
+
+async def test_without_an_allowlist_any_public_repository_is_read():
+    resolve = _dns({"repository.example.edu": ["93.184.216.34"]})
+    text, seen = await fetch(
+        page, url="https://repository.example.edu/paper", allowed=None, resolve=resolve
+    )
+    assert seen == ["repository.example.edu"] and text is not None
+
+
+async def test_without_an_allowlist_a_name_resolving_inside_is_never_requested():
+    resolve = _dns(
+        {"repository.example.edu": ["93.184.216.34"], "inside.example.com": ["10.0.0.5"]}
+    )
+
+    def hop(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "repository.example.edu":
+            return httpx.Response(302, headers={"location": "https://inside.example.com/a"})
+        return page(request)
+
+    text, seen = await fetch(
+        hop, url="https://repository.example.edu/paper", allowed=None, resolve=resolve
+    )
+    assert text is None and seen == ["repository.example.edu"]
+    assert (await fetch(page, url="https://inside.example.com/a", allowed=None,
+                        resolve=resolve)) == (None, [])  # fmt: skip

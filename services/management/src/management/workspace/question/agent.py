@@ -427,10 +427,47 @@ def question_toolkit(context) -> list[ToolSpec]:
 
         return await apply_card("question_request_refocus", work)
 
-    async def defer_preview(question_id: str, reason: str) -> Result:
+    def deferral_of(record, question_id: str, candidate_id: str, reason: str):
+        """The question whose hypothesis is deferred, once the evidence is read and the
+        strongest candidate was tried: deferring is the exit when growing it failed, not a way
+        around the Hypothesis phase."""
+        selected = proposals.find_for_deferral(record, question_id)
+        order = [phase.key for phase in phases.PLAN.phases]
+        if order.index(phases.PLAN.current(record)) < order.index("hypothesis"):
+            raise ValueError(
+                "A hypothesis is deferred only in the Hypothesis phase, once Literature and "
+                "Synthesis are done: first try growing a candidate with "
+                "question_propose_hypothesis (candidate_id)."
+            )
+        tried = {c["id"] for c in hypothesis_candidates.view(record, selected.id)}
+        if candidate_id not in tried:
+            raise ValueError(
+                "Name the exploratory candidate you tried to grow into a hypothesis "
+                "(candidate_id), and say in the reason what stopped it."
+            )
+        if not reason.strip():
+            raise ValueError("Say what evidence or data is missing and who can provide it.")
+        return selected
+
+    async def refused_deferral(arguments) -> str | None:
+        """Why the deferral would be refused (too early, no candidate tried): refused at once,
+        with no card asked for a decision that cannot hold."""
+        async with study_reads(context.app_state, context.workspace_id) as db:
+            workspace = await db.get(Workspace, context.workspace_id)
+            record, _ = await card_state(db, workspace)
+        try:
+            deferral_of(record, str(arguments.get("question_id", "")),
+                        str(arguments.get("candidate_id") or ""),
+                        str(arguments.get("reason", "")))  # fmt: skip
+        except ValueError as error:
+            return str(error)
+        return None
+
+    async def defer_preview(question_id: str, reason: str, candidate_id: str = "") -> Result:
         return await preview_card(
             lambda r: {
-                "question": proposals.find_for_deferral(r, question_id).model_dump(),
+                "question": deferral_of(r, question_id, candidate_id, reason).model_dump(),
+                "candidate": candidate_id,
                 "reason": reason,
                 "outcome": "Research brief with the primary question and no hypothesis",
             }
@@ -441,18 +478,24 @@ def question_toolkit(context) -> list[ToolSpec]:
         changes_data=False,
         decision=True,
         preview=defer_preview,
+        refuses=refused_deferral,
         title="Carry the question forward without a hypothesis",
     )
-    async def question_defer_hypothesis(question_id: str, reason: str) -> Result:
-        """Ask the learner to keep the chosen RQ and finish with a research brief when a
-        hypothesis would require evidence or data the study does not yet have. Before asking,
-        try turning the strongest candidate into a prediction and a refutation criterion.
-        Describe the exact missing evidence and the step that would let you continue."""
+    async def question_defer_hypothesis(
+        question_id: str, reason: str, candidate_id: str = ""
+    ) -> Result:
+        """Ask the learner to keep the chosen RQ and finish with a research brief when even the
+        strongest candidate cannot be grown into a hypothesis. Only in the Hypothesis phase, and
+        only after trying question_propose_hypothesis with that ``candidate_id``. ``reason``:
+        the exact evidence or data missing, who can provide it (the data Workspace, the
+        researcher, a source) and the step that would let the hypothesis continue."""
+
+        arguments = {"question_id": question_id, "candidate_id": candidate_id, "reason": reason}
+        if why := await refused_deferral(arguments):
+            raise Refused(why)
 
         def work(record, _data, key):
-            selected = proposals.find_for_deferral(record, question_id)
-            if not reason.strip():
-                raise ValueError("Choose a primary question and say what evidence is needed.")
+            selected = deferral_of(record, question_id, candidate_id, reason)
             record.append(
                 Decision(
                     stop=framing.HYPOTHESIS_DEFERRED,
@@ -461,6 +504,7 @@ def question_toolkit(context) -> list[ToolSpec]:
                     by=str(context.user_id),
                     reason=reason,
                     approval_key=key,
+                    based_on=[candidate_id],
                 )
             )
             return selected
@@ -1456,10 +1500,11 @@ def question_toolkit(context) -> list[ToolSpec]:
     async def question_propose_hypothesis(
         question_id: str,
         form: Literal["effect", "performance", "structure", "equivalence"],
-        statement: str,
-        theory: str,
-        theory_grounds: list[str],
-        mechanism: str,
+        statement: str = "",
+        theory: str = "",
+        theory_grounds: list[str] | None = None,
+        mechanism: str = "",
+        candidate_id: str = "",
         prediction: str = "",
         refuted_if: str = "",
         secondary: list[str] | None = None,
@@ -1482,12 +1527,17 @@ def question_toolkit(context) -> list[ToolSpec]:
         "source"} only when the researcher gave the smallest effect that matters to the decision;
         never invent one. ``rival``: a rival explanation, with ``rival_prediction`` saying how
         its prediction differs. Code computes whether it is stated before or after its columns
-        were looked at."""
+        were looked at.
+        ``candidate_id``: grow the hypothesis from one of the question's exploratory candidates.
+        What you leave out (statement, mechanism, columns, what would refute it) is taken from
+        the candidate, and what it cannot give, a general theory or a predicted direction, is
+        carried in the hypothesis's limits: develop the strongest candidate this way rather than
+        defer, and sharpen it later with a new version."""
         columns = _json(columns_json, "columns_json")
         sesoi = _json(sesoi_json, "sesoi_json") if sesoi_json else None
         chain = {
             "theory": theory,
-            "theory_grounds": list(theory_grounds),
+            "theory_grounds": list(theory_grounds or []),
             "mechanism": mechanism,
             "secondary": list(secondary or []),
         }
@@ -1511,6 +1561,7 @@ def question_toolkit(context) -> list[ToolSpec]:
                 columns=columns,
                 grounds=list(grounds or []),
                 proposed_by=by,
+                candidate=candidate_id or None,
                 **optional,
             )
 

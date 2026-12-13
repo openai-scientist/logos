@@ -28,11 +28,12 @@ Prediction = Literal["> 0", "< 0", "!= 0", "≈ 0"]
 class Chain(BaseModel):
     """The reasoning a hypothesis is the last link of: a general ``theory`` with its checked
     sources (``theory_grounds``: kept cards), the ``mechanism`` by which it works here, and the
-    ``secondary`` predictions the theory also makes and nobody looked at yet."""
+    ``secondary`` predictions the theory also makes and nobody looked at yet. ``theory`` is left
+    empty only by a hypothesis grown from an exploratory candidate, which says so in its limits."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    theory: str = Field(min_length=1)
+    theory: str = ""
     theory_grounds: list[str] = []
     mechanism: str = Field(min_length=1)
     secondary: list[str] = []
