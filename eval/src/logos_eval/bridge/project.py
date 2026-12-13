@@ -190,7 +190,13 @@ def decided(published: dict[str, Any]) -> list[dict[str, Any]]:
             continue
         columns = [str(x) for x in c.get("columns") or []]
         value = c.get("value") if isinstance(c.get("value"), dict) else {}
-        line = lines.get(columns[0]) if columns else f"{c.get('rule')} ({value.get('reason')})"
+        why = value.get("reason")
+        line = (
+            lines[columns[0]]
+            if kind == "forbidden_column" and columns
+            else f"{', '.join(columns) + ': ' if columns else ''}{c.get('rule')}"
+            + (f" ({why})" if why else "")
+        )
         for column in columns or [None]:
             out.append(
                 {

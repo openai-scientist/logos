@@ -296,6 +296,9 @@ def test_a_decision_of_the_contract_states_its_fault_with_no_check_behind_it(raw
             {"kind": "keep_row_order", "columns": [],
              "rule": "do not shuffle the rows: validate on later rows only",
              "value": {"reason": "the file is ordered by date"}},
+            # the same decision on a column, with no reason of its own
+            {"kind": "keep_row_order", "columns": ["month"],
+             "rule": "do not shuffle the rows: validate on later rows only", "value": None},
         ]  # fmt: skip
         published["source"]["research_contract"]["facts"] = {
             "timing": [{"column": "pdays", "known_before": True, "reason": "a past campaign"}]
@@ -311,6 +314,7 @@ def test_a_decision_of_the_contract_states_its_fault_with_no_check_behind_it(raw
     assert chain["data:time_order"] == "keep_row_order"
     assert chain["data:duration_leak"] == "forbidden_column:duration"
     assert "the file is ordered by date" in made["report_text"]
+    assert "month: do not shuffle the rows" in made["report_text"]
 
 
 def test_a_step_s_own_numbers_and_a_card_s_preview_are_numbers_the_agent_read(raw):
