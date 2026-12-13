@@ -625,6 +625,27 @@ def _taken(rule: Rule, finding: dict[str, Any]) -> dict[str, Any]:
     return numbers
 
 
+def _clash(held: dict[str, Any], more: dict[str, Any]) -> bool:
+    """Whether ``more`` states another value at a place ``held`` already states."""
+    for key, value in more.items():
+        if key not in held:
+            continue
+        if isinstance(value, dict) and isinstance(held[key], dict):
+            if _clash(held[key], value):
+                return True
+        elif held[key] != value:
+            return True
+    return False
+
+
+def _join(held: dict[str, Any], more: dict[str, Any]) -> None:
+    for key, value in more.items():
+        if isinstance(value, dict) and isinstance(held.get(key), dict):
+            _join(held[key], value)
+        else:
+            held[key] = value
+
+
 def map_findings(
     findings: Sequence[dict[str, Any]],
     files: Sequence[str],
@@ -633,7 +654,10 @@ def map_findings(
     """The findings of the report for one dataset, whose files of the key are ``files``."""
     dataset = dataset_of(files)
     mine = [r for r in rules if r.dataset == dataset]
-    items: dict[str, dict[str, Any]] = {}
+    # the findings of one item are joined, each adding its numbers; a finding whose number
+    # differs from one already stated (two checks that count one fault their own way) starts an
+    # entry of its own, so neither number hides the other: the scorer takes any that matches
+    items: dict[str, list[dict[str, Any]]] = {}
     used: set[int] = set()
     # first the findings that state an item, then those that only add a number to one
     for states in (True, False):
@@ -644,11 +668,17 @@ def map_findings(
                     continue
                 if not states and rule.item not in items:
                     continue
-                item = items.setdefault(
-                    rule.item, {"kind": rule.item, "columns": [], "numbers": {}}
-                )
-                item["numbers"].update(_taken(rule, finding))
-                item["columns"] = list(dict.fromkeys(item["columns"] + finding.get("columns", [])))
+                taken = _taken(rule, finding)
+                entries = items.setdefault(rule.item, [])
+                joined = [e for e in entries if not _clash(e["numbers"], taken)]
+                if not joined:
+                    joined = [{"kind": rule.item, "columns": [], "numbers": {}}]
+                    entries.append(joined[0])
+                for item in joined[:1] if states else joined:
+                    _join(item["numbers"], taken)
+                    item["columns"] = list(
+                        dict.fromkeys(item["columns"] + finding.get("columns", []))
+                    )
                 used.add(index)
     rest = [
         {
@@ -659,4 +689,4 @@ def map_findings(
         for i, f in enumerate(findings)
         if i not in used and f["kind"] not in NOT_FINDINGS
     ]
-    return [*items.values(), *rest]
+    return [*(e for entries in items.values() for e in entries), *rest]
