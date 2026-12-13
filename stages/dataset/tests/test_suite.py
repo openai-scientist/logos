@@ -201,3 +201,16 @@ def test_cells_an_intake_left_empty_are_reported_by_their_column(tmp_path):
     assert checked.profile and lost.based_on
     plain = check(path, MemoryRecord())
     assert not [f for f in plain.findings if f.check == "intake_cells"]
+
+
+def test_digits_written_with_leading_zeros_are_a_code_not_a_measure(tmp_path):
+    frame = _planted()
+    frame["zip"] = [f"{i % 400:05d}" for i in range(len(frame))]
+    path = tmp_path / "table.csv"
+    frame.to_csv(path, index=False)
+    checked = check(path, MemoryRecord())
+    (column,) = [c for c in checked.profile.columns if c.name == "zip"]
+    assert column.role_suggested not in ("continuous", "discrete")
+    assert "zip" not in checked.profile.view.numeric
+    flagged = [f for f in checked.findings if f.check in ("mcd", "isolation_forest")]
+    assert all("zip" not in f.columns for f in flagged)
