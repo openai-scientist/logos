@@ -45,6 +45,7 @@ CATALOGUE: dict[str, tuple[str, tuple[str, ...]]] = {
     "rounding": ("Heaping on round numbers, floors and ceilings", ("rounding", "floor_ceiling")),
     "zero_inflation": ("Zeros that carry meaning", ("zero_inflation",)),
     "sparse_levels": ("Rare levels", ("sparse_levels", "rare_event")),
+    "label_variants": ("One label written several ways", ("label_variants",)),
     "collinearity": ("Duplicate columns or linear combinations", ("linear_combination",)),
     "clustering": ("Group structure", ("cluster_icc",)),
     "class_imbalance": ("Class imbalance", ("outcome_profile",)),

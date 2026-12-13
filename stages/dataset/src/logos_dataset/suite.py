@@ -46,7 +46,8 @@ from logos_data.numeric_anomalies import NINES, extreme_values, suspect_codes
 from logos_data.objects import DatasetVersion, Finding
 from logos_data.params import SUITE_VERSION, Params, screening_args, screening_table
 from logos_data.screening import cells, completeness, distribution, structure
-from logos_dataset import detectors, structured_text
+from logos_data.screening.model import shown_share
+from logos_dataset import detectors, recheck, structured_text
 from logos_dataset.facts import FACTS
 from logos_dataset.findings import CLEAR, NEEDS, from_found, make, no_role, skipped
 from logos_dataset.layers import frame_sha256
@@ -312,6 +313,44 @@ def _exact_duplicates(view: View, based_on: list[str]) -> list[Finding]:
             based_on=based_on,
         )
     ]
+
+
+def _label_variants(view: View, p: Params, based_on: list[str]) -> list[Finding]:
+    """Each text column of at most ``max_levels`` labels with a label written more than one way
+    (" East", "EAST", "east"): its rows in a spelling other than the label's most frequent one.
+    The labels are not named: a rare spelling can single out a row."""
+    read = [c for c in _texts(view) if c not in view.numeric]
+    found = []
+    for column in read:
+        cells = view.raw[column]
+        labels = cells.dropna().astype(str).map(recheck.spelled)
+        if not 0 < labels.nunique() <= p.max_levels:
+            continue
+        rows, groups = recheck.label_variants(cells)
+        if rows:
+            filled = int(labels.ne("").sum())
+            found.append(
+                make(
+                    "label_variants",
+                    "label_variant",
+                    [column],
+                    counts={
+                        "n_rows": filled,
+                        "n_labels": int(labels.nunique()),
+                        "n_spelled_apart": groups,
+                        "n_in_variants": rows,
+                    },  # fmt: skip
+                    statistics={
+                        "name": "variant_share",
+                        "value": shown_share(rows, filled, p.min_cell),
+                    },  # fmt: skip
+                    params={"max_levels": p.max_levels},
+                    based_on=based_on,
+                )
+            )
+    if not found and read:
+        found.append(make("label_variants", CLEAR, read, based_on=based_on))
+    return found
 
 
 def _scale_spread(view: View, p: Params, based_on: list[str]) -> list[Finding]:
@@ -1134,6 +1173,7 @@ def _table_checks(profile: Profile, version: DatasetVersion, p: Params) -> list[
     found += _guarded("missing_words", lambda: _missing_words(view, based_on))
     found += _guarded("exact_duplicates", lambda: _exact_duplicates(view, based_on))
     found += _guarded("scale_spread", lambda: _scale_spread(view, p, based_on))
+    found += _guarded("label_variants", lambda: _label_variants(view, p, based_on))
     found += _guarded(
         "structured_text",
         lambda: structured_text.candidates(view.raw, _texts(view), p, based_on),

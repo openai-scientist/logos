@@ -166,3 +166,23 @@ def test_the_same_file_and_settings_give_the_same_version_and_findings(tmp_path)
     assert first.profile.columns[0].based_on == second.profile.columns[0].based_on
     assert first.seal.id == second.seal.id
     assert [f.id for f in first.findings] == [f.id for f in second.findings]
+
+
+def test_a_label_written_several_ways_counts_its_other_spellings(tmp_path):
+    from logos_dataset.recheck import recheck
+
+    frame = _planted()
+    region = np.random.default_rng(5).choice(["east", "west", "north"], len(frame)).astype(object)
+    region[300:309] = " East"
+    region[309:323] = "WEST "
+    frame["region"] = region
+    checked = _run(tmp_path, frame, outcome="y", positive="yes", seal_text="none")
+    (variant,) = _of(checked, "label_variant")
+    assert variant.columns == ["region"]
+    assert variant.counts["n_in_variants"] == 23 and variant.counts["n_spelled_apart"] == 2
+    assert "East" not in str(variant.model_dump())  # no spelling leaves
+    fixed = frame.assign(region=frame["region"].str.strip().str.lower())
+    assert recheck(fixed, variant) == 0  # joined: nothing left to count
+    assert not [
+        f for f in checked.findings if f.kind == "label_variant" and f.columns != ["region"]
+    ]

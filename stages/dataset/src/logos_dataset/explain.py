@@ -265,6 +265,16 @@ def _exact_duplicates(f: Finding) -> tuple[str, str]:
     )
 
 
+def _label_variant(f: Finding) -> tuple[str, str]:
+    c = f.counts
+    return (
+        f"{count(c.get('n_spelled_apart'))} of the {count(c.get('n_labels'))} answers of "
+        f"{f.columns[0]} are written more than one way (case or spaces); "
+        f"{_of_rows(f, 'n_in_variants')} use a spelling other than the usual one.",
+        "Each spelling counts as an answer of its own unless they are joined.",
+    )
+
+
 def _scale_spread(f: Finding) -> tuple[str, str]:
     s = f.statistics
     return (
@@ -421,6 +431,7 @@ SENTENCES: dict[str, Sentence] = {
     "repeated_configuration": _repeated_configuration,
     "exact_duplicates": _exact_duplicates,
     "scale_spread": _scale_spread,
+    "label_variant": _label_variant,
     "sorted_by_outcome": _sorted_by_outcome,
     "outcome_profile": _outcome_profile,
     "outcome_association": _outcome_association,
@@ -496,6 +507,7 @@ READINGS: dict[str, tuple[str, ...]] = {
     "rounding": ("People rounded the value.", "The measure only comes in steps of five."),
     "rare_event": ("The event is rare in the population.", "The rows were selected that way."),
     "sparse_levels": ("The answers are rare but real.", "Some are other spellings of one answer."),
+    "label_variant": ("The spellings are one answer.", "They are different answers."),
     "mixed_types": ("The words are codes for a missing value.", "The column holds two measures."),
     "drift": (
         "What was measured or who answered changed over the collection.",

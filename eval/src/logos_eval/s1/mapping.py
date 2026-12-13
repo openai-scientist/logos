@@ -382,6 +382,7 @@ def _planted(dataset: str) -> tuple[Rule, ...]:
         rule("unit_mix", ("extreme_values",), "weight_kg", n_rows=("n_beyond",)),
         rule("broken_number", ("mixed_types",), "f4", n_rows=("n_minority",)),
         rule("label_spelling", ("sparse_levels",), "seg_b", n_rows=("n_in_sparse",)),
+        rule("label_spelling", ("label_variant",), "seg_b", n_rows=("n_in_variants",)),
         # the generator draws each column clean: another check on the column of a planted fault
         # states that fault, found another way (read in the first real run of the small tier).
         # ``structured_text_candidate`` is not one: it is raised on the clean segments too

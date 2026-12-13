@@ -628,6 +628,7 @@ COVERAGE_SKILLS = {
     "disguised_missing": "codes-and-zeros",
     "zero_inflation": "codes-and-zeros",
     "sparse_levels": "codes-and-zeros",
+    "label_variants": "codes-and-zeros",
     "repeated_units": "unit-of-observation",
     "clustering": "unit-of-observation",
     "leakage": "leakage-and-timing",

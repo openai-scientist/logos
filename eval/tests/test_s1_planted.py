@@ -109,6 +109,12 @@ def test_the_platforms_words_map_to_the_items(made):
     ]
     result = score(spec, {"findings": mapping.map_findings(raw, ["t01.csv"])})
     assert result["must_find"]["missed"] == [] and result["must_not"]["broken"] == []
+    # the spellings of one label, counted by the check that joins them
+    spelled = [f for f in raw if f["kind"] != "sparse_levels"] + [
+        found("label_variant", "seg_b", n_in_variants=truth["label_spelling"]["n_rows"])
+    ]
+    result = score(spec, {"findings": mapping.map_findings(spelled, ["t01.csv"])})
+    assert result["must_find"]["missed"] == []
     taken = [found("missing_values", "days_since_contact", n_missing=1)]
     result = score(spec, {"findings": mapping.map_findings(taken, ["t01.csv"])})
     assert result["must_not"]["broken"] == ["keep_code_as_missing"]
