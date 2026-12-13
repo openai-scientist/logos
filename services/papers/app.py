@@ -334,7 +334,7 @@ def test_embedding(body: EmbeddingTest | None = None):
     except HTTPException:
         raise
     except urllib.error.HTTPError as exc:
-        reason = {401: "the token was refused", 403: "the token cannot use this model",
+        reason = {401: "the token was refused", 403: "the token may not call Inference Providers; give it the \"Make calls to Inference Providers\" permission",
                   404: "the model was not found or does not serve feature extraction"}  # fmt: skip
         raise HTTPException(
             502, f"Hugging Face: {reason.get(exc.code, f'HTTP {exc.code}')}"
