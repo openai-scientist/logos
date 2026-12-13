@@ -1,0 +1,65 @@
+"""The facts a data Workspace hands on carry what its analyses computed, not only what its
+agent wrote up: a lead it computed but did not record as a pattern still reaches the next stage."""
+
+from logos_data.facts import facts
+from logos_data.objects import DatasetVersion, Finding, Pattern, Run
+from logos_data.record import MemoryRecord
+
+
+def _version() -> DatasetVersion:
+    return DatasetVersion(
+        raw_sha256="r", source="s", reader="csv", tier1_sha256="t", environment={}, rows=9,
+        columns=2,
+    )  # fmt: skip
+
+
+def test_the_handoff_carries_analyses_statistics_and_current_patterns_only():
+    record = MemoryRecord()
+    old = DatasetVersion(
+        raw_sha256="o", source="s", reader="csv", tier1_sha256="o", environment={}, rows=9,
+        columns=2,
+    )  # fmt: skip
+    record.append(old)
+    version = _version()
+    record.append(version)
+    mined = {"found": 2, "subgroups": [{"where": {"seg": "C"}, "rate": 0.6, "p_adjusted": 0.001}]}
+    run = Run(
+        command="mining.subgroups(...)", image="logos_dataset", execution_status="succeeded",
+        output_status="shown", output=mined, reads_outcome=True, sequence=1,
+        based_on=[version.id],
+    )  # fmt: skip
+    record.append(run)
+    record.append(Run(
+        command="before cleaning", image="logos_dataset", execution_status="succeeded",
+        output_status="shown", output={"x": 1}, sequence=0, based_on=[old.id],
+    ))  # fmt: skip
+    record.append(Run(
+        command="held back", image="logos_dataset", execution_status="succeeded",
+        output_status="withheld", output=None, sequence=2, based_on=[version.id],
+    ))  # fmt: skip
+    first = Pattern(
+        description="spend high", run=run.id, columns=["spend"], size=3, question="Why?",
+        reads_outcome=True, after_outcome=False, runs=1, looks=1, proposed_by="agent",
+    )  # fmt: skip
+    record.append(first)
+    record.append(Pattern(**{
+        **first.model_dump(exclude={"id"}), "version": 2, "based_on": [first.id],
+        "claim": "corrected",
+    }))  # fmt: skip
+    record.append(Pattern(
+        description="seg C", run=run.id, columns=["seg"], size=4, reads_outcome=True,
+        after_outcome=False, runs=1, looks=1, proposed_by="agent",
+    ))  # fmt: skip
+    record.append(Finding(
+        check="outcome_relation", check_version="1", kind="outcome_association",
+        columns=["seg", "y"], statistics={"p_value": 0.0003}, part="exploration",
+        reads_outcome=True, based_on=[version.id],
+    ))  # fmt: skip
+    handed = facts(record)
+    assert [a["command"] for a in handed["analyses"]] == ["mining.subgroups(...)"]
+    assert handed["analyses"][0]["output"] == mined
+    assert [p["description"] for p in handed["patterns"]] == ["spend high", "seg C"]
+    assert handed["patterns"][0]["claim"] == "corrected"
+    assert [c["text"] for c in handed["candidates"]] == ["Why?"]
+    (finding,) = handed["findings"]
+    assert finding["statistics"] == {"p_value": 0.0003} and finding["part"] == "exploration"

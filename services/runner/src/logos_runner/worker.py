@@ -1,9 +1,8 @@
 """The worker loop: claim a job from the Platform, read the data, compute, check, post.
 
 A loop runs one job at a time; ``run_concurrently`` runs several loops side by side, each with its
-own claim, file and result. A local runner opens the file where the researcher keeps it. A cloud
-runner (the Platform's service key) reads the stored file of the job from the Platform into a
-folder of its own for that job and removes it when the job ends."""
+own claim, file and result. It reads the stored file of the job from the Platform into a folder
+of its own for that job and removes it when the job ends."""
 
 from __future__ import annotations
 
@@ -24,7 +23,6 @@ from pydantic import ValidationError
 
 from logos_runner import __version__
 from logos_runner.bundle import bundle
-from logos_runner.datasets import DatasetList
 from logos_runner.disclosure import disclose
 from logos_runner.environment import recorded
 from logos_runner.firewall import TableNames, check
@@ -41,14 +39,9 @@ CLAIM_READ_TIMEOUT = 150.0
 
 
 def make_client(settings: Settings) -> httpx.Client:
-    headers = (
-        {SERVICE_KEY_HEADER: settings.service_key}
-        if settings.mode == "cloud"
-        else {"Authorization": f"Bearer {settings.token}"}
-    )
     return httpx.Client(
         base_url=settings.platform_url,
-        headers=headers,
+        headers={SERVICE_KEY_HEADER: settings.service_key},
         timeout=httpx.Timeout(30.0, read=CLAIM_READ_TIMEOUT),
     )
 
@@ -62,22 +55,11 @@ def _phase_error(error: Exception, phase: str) -> JobResult:
 
 
 class Worker:
-    """A local runner, given the list of its ``datasets``, opens each file where it is and applies
-    the dataset's disclosure level. With ``cloud`` set it has no list: it reads the stored file of
-    each job from the Platform and applies the level the job carries. ``client`` is shared by
-    the loops of ``run_concurrently``; ``httpx.Client`` is safe for that."""
+    """Reads the stored file of each job from the Platform and computes over it. ``client`` is
+    shared by the loops of ``run_concurrently``; ``httpx.Client`` is safe for that."""
 
-    def __init__(
-        self,
-        client: httpx.Client,
-        datasets: DatasetList | None = None,
-        sandbox: Sandbox | None = None,
-        *,
-        cloud: bool = False,
-    ) -> None:
+    def __init__(self, client: httpx.Client, sandbox: Sandbox | None = None) -> None:
         self.client = client
-        self.datasets = datasets
-        self.cloud = cloud
         self.sandbox = sandbox or DockerSandbox()
 
     def run_once(self) -> bool:
@@ -93,10 +75,7 @@ class Worker:
         except ValidationError as error:
             self._post(job_id, _phase_error(error, "claim"))
             return True
-        if self.cloud:
-            self._post(job_id, self._compute_cloud(job_id, request))
-        else:
-            self._post(job_id, self._compute_local(request))
+        self._post(job_id, self._compute(job_id, request))
         return True
 
     def run_forever(self, stop: Callable[[], bool] = lambda: False) -> None:
@@ -135,7 +114,7 @@ class Worker:
         if failed:
             raise failed[0]
 
-    def _compute_cloud(self, job_id: str, request: JobRequest) -> JobResult:
+    def _compute(self, job_id: str, request: JobRequest) -> JobResult:
         """Read the job's stored file from the Platform into a folder of this job, compute over
         it, and remove it."""
         ask = request.profile or request.table or request.bundle
@@ -153,18 +132,8 @@ class Worker:
                 return _phase_error(error, "claim")
             return self._on_file(request, path)
 
-    def _compute_local(self, request: JobRequest) -> JobResult:
-        """Open the registered file where it is; it is never copied or deleted."""
-        dataset = self.datasets.get(request.dataset_version_id) if self.datasets else None
-        if dataset is None:
-            return _failure("UnknownDataset in claim")
-        path = Path(dataset.path)
-        if not path.is_file():
-            return JobResult(status="snapshot_changed", runner_version=__version__)
-        return self._on_file(request, path)
-
     def _on_file(self, request: JobRequest, path: Path) -> JobResult:
-        """Compute, check and apply the dataset's disclosure level."""
+        """Compute, check, and keep what may leave the runner."""
         phase = "execute"
         tails: Tails = {}
         names: TableNames | None = None

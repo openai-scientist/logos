@@ -490,6 +490,8 @@ class Estimand(_Strict):
     direction: str | None = Field(default=None, exclude_if=_none)
     prediction: str | None = Field(default=None, exclude_if=_none)
     falsification: str | None = Field(default=None, exclude_if=_none)
+    #: a question handed on without a hypothesis: when it counts as answered
+    answered_when: str | None = Field(default=None, exclude_if=_none)
 
 
 class VariableRow(_Strict):

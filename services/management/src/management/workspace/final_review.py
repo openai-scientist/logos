@@ -255,6 +255,55 @@ def require_clear(findings: list[dict]) -> None:
         )
 
 
+async def review_report(db, workspace: Workspace) -> dict[str, Any] | None:
+    """The latest independent review of a data or question Workspace, as its agent and its tutor
+    read it: its id, version, state and findings (each with its answer, for a question); None
+    before any review."""
+    from logos_question import phases
+
+    from management.workspace.data import critic
+    from management.workspace.question import store
+
+    if workspace.kind == "data":
+        found = await critic.latest(db, workspace)
+        report = (
+            None
+            if found is None
+            else {
+                "review_id": found["object_id"],
+                "version": found["version"],
+                "state": found["state"],
+                "findings": found["critique"].get("disagreements", []),
+            }
+        )
+    else:
+        record = await store.load(db, workspace)
+        found = phases.critique_of(record)
+        answers = phases.resolutions(record, found) if found else {}
+        report = (
+            None
+            if found is None
+            else {
+                "review_id": found.id,
+                "version": 1,
+                "state": phases.critique_state(record),
+                "agreement": None
+                if found.agreement is None
+                else found.agreement.model_dump(mode="json"),
+                "findings": [
+                    {
+                        **item.model_dump(),
+                        "answer": answers[index].model_dump() if index in answers else None,
+                    }
+                    for index, item in enumerate(found.objections)
+                ],
+            }
+        )
+    if report is not None and report["state"] == "stale":
+        report["next"] = STALE_NEXT
+    return report
+
+
 def toolkit(context) -> list[ToolSpec]:
     from logos_question import phases, review
 
@@ -310,43 +359,7 @@ def toolkit(context) -> list[ToolSpec]:
             workspace = await db.get(Workspace, workspace_id)
         await _running_review(workspace)
         async with study_reads(app_state, workspace_id) as db:
-            if workspace.kind == "data":
-                found = await critic.latest(db, workspace)
-                report = (
-                    None
-                    if found is None
-                    else {
-                        "review_id": found["object_id"],
-                        "version": found["version"],
-                        "state": found["state"],
-                        "findings": found["critique"].get("disagreements", []),
-                    }
-                )
-            else:
-                record = await store.load(db, workspace)
-                found = phases.critique_of(record)
-                answers = phases.resolutions(record, found) if found else {}
-                report = (
-                    None
-                    if found is None
-                    else {
-                        "review_id": found.id,
-                        "version": 1,
-                        "state": phases.critique_state(record),
-                        "agreement": None
-                        if found.agreement is None
-                        else found.agreement.model_dump(mode="json"),
-                        "findings": [
-                            {
-                                **item.model_dump(),
-                                "answer": answers[index].model_dump() if index in answers else None,
-                            }
-                            for index, item in enumerate(found.objections)
-                        ],
-                    }
-                )
-        if report is not None and report["state"] == "stale":
-            report["next"] = STALE_NEXT
+            report = await review_report(db, workspace)
         return Result(report)
 
     @tool(

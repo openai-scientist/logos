@@ -54,13 +54,14 @@ from logos_question.objects import (
 )
 from pydantic import BaseModel
 
-from management.workspace import answer_check, objects, runs
+from management.core.config import get_settings
+from management.workspace import answer_check, intake, objects, runs
 from management.workspace import ask as ask_flow
 from management.workspace import context as context_engine
 from management.workspace.ask import Answered, Asked, AskPlan
 from management.workspace.models import Workspace
 from management.workspace.phases import PhaseAccess
-from management.workspace.question import intake, store
+from management.workspace.question import store
 from management.workspace.record import Actor, RecordMoved, study_reads, study_writes
 
 #: the stances a card may take
@@ -75,6 +76,7 @@ STOPS = frozenset(
         phases.GAP,
         phases.THEORY,
         phases.RIVALS,
+        phases.SESOI,
         ethics.ETHICS_REVIEW,
         ATTRIBUTE,
         ROW_ORDER,
@@ -83,6 +85,9 @@ STOPS = frozenset(
 
 
 #: Where the question agent looks before it asks what it could find itself.
+#: The stops whose decision is about one named item (a checklist item, a column, a hypothesis),
+#: never the study as a whole.
+NAMED = frozenset({phases.ETHICS, ATTRIBUTE, phases.SESOI})
 #: What the agent does with the researcher's own words at a stop.
 RECORD_ANSWER = (
     "the researcher answered in their own words: record it with question_record_answer, known "
@@ -90,10 +95,13 @@ RECORD_ANSWER = (
 )
 SOURCES = (
     "the selected Project Documents and academic literature; a literature-only Run starts here",
-    "when a data handoff is pinned, read_input gives its overview, and topic=dictionary returns "
-    "column meaning and timing evidence. Use findings or candidates for DSW's leads. When a "
-    "meaning or time window for a named variable is missing, record that precise data need "
-    "with question_record_data_need.",
+    "when a data handoff is pinned, it is the first evidence of a data question: read_input "
+    "gives its overview, then read every page of topic=analyses (what the data stage computed: "
+    "tests, mined subgroups, with their statistics), findings, patterns and candidates before "
+    "you propose candidates, and dictionary for column meaning and timing. A lead the data "
+    "stage computed but did not write up as a pattern is still a lead. When a meaning or time "
+    "window for a named variable is missing, record that precise data need with "
+    "question_record_data_need.",
     "question_search_literature, question_lookup_papers, question_read_papers and "
     "question_read_fulltext, and your source cards: what the studies say, quoted",
     "this Workspace's record: the purpose, the decisions at the stops, the questions",
@@ -121,7 +129,15 @@ def literature_of(app_state) -> LiteraturePort:
     """``app.state.question_literature`` when set (tests), else the open sources."""
     port = getattr(app_state, "question_literature", None)
     if port is None:
-        port = app_state.question_literature = build_literature(SearchSettings())
+        settings = get_settings()
+        keys = {
+            "openalex": settings.logos_openalex_api_key,
+            "semantic_scholar": settings.logos_semantic_scholar_api_key,
+        }
+        port = app_state.question_literature = build_literature(
+            SearchSettings(),
+            api_keys={name: key.get_secret_value() for name, key in keys.items() if key},
+        )
     return port
 
 
@@ -258,6 +274,13 @@ def phase_access(app_state, workspace: Workspace, actor: Actor) -> PhaseAccess:
     return PhaseAccess(run, note=note)
 
 
+class LeadNote(BaseModel):
+    """Why a lead of the data handoff is not pursued (``question_note_leads``)."""
+
+    lead: str
+    why: str
+
+
 def question_toolkit(context) -> list[ToolSpec]:
     actor = Actor("agent", context.user_id, f"{context.role}:{context.model}")
     by = f"agent:{context.role}"
@@ -355,11 +378,24 @@ def question_toolkit(context) -> list[ToolSpec]:
 
         return await preview_card(build)
 
+    async def refused_choice(arguments) -> str | None:
+        """A question that is not a current version is refused at once, naming the current one:
+        no card is asked for a choice that cannot hold."""
+        async with study_reads(context.app_state, context.workspace_id) as db:
+            workspace = await db.get(Workspace, context.workspace_id)
+            record, _ = await card_state(db, workspace)
+        try:
+            proposals.find(record, str(arguments.get("question_id", "")))
+        except ValueError as error:
+            return str(error)
+        return None
+
     @tool(
         reads_outcome=False,
         changes_data=False,
         decision=True,
         preview=choose_preview,
+        refuses=refused_choice,
         title="Choose the {selection_level} research question",
     )
     async def question_request_choose(
@@ -370,6 +406,8 @@ def question_toolkit(context) -> list[ToolSpec]:
         """Ask the researcher to select a working question for literature, or the primary
         question after synthesis. Explain why this question serves the stated purpose and what
         it leaves open. The researcher can decline and suggest a different question."""
+        if why := await refused_choice({"question_id": question_id}):
+            raise Refused(why)
         return await apply_card("question_request_choose", lambda r, d, key: proposals.choose(
             r, d, question_id, by=str(context.user_id), reason=reason, level=selection_level,
             approval_key=key,
@@ -430,10 +468,47 @@ def question_toolkit(context) -> list[ToolSpec]:
 
         return await apply_card("question_request_refocus", work)
 
-    async def defer_preview(question_id: str, reason: str) -> Result:
+    def deferral_of(record, question_id: str, candidate_id: str, reason: str):
+        """The question whose hypothesis is deferred, once the evidence is read and the
+        strongest candidate was tried: deferring is the exit when growing it failed, not a way
+        around the Hypothesis phase."""
+        selected = proposals.find_for_deferral(record, question_id)
+        order = [phase.key for phase in phases.PLAN.phases]
+        if order.index(phases.PLAN.current(record)) < order.index("hypothesis"):
+            raise ValueError(
+                "A hypothesis is deferred only in the Hypothesis phase, once Literature and "
+                "Synthesis are done: first try growing a candidate with "
+                "question_propose_hypothesis (candidate_id)."
+            )
+        tried = {c["id"] for c in hypothesis_candidates.view(record, selected.id)}
+        if candidate_id not in tried:
+            raise ValueError(
+                "Name the exploratory candidate you tried to grow into a hypothesis "
+                "(candidate_id), and say in the reason what stopped it."
+            )
+        if not reason.strip():
+            raise ValueError("Say what evidence or data is missing and who can provide it.")
+        return selected
+
+    async def refused_deferral(arguments) -> str | None:
+        """Why the deferral would be refused (too early, no candidate tried): refused at once,
+        with no card asked for a decision that cannot hold."""
+        async with study_reads(context.app_state, context.workspace_id) as db:
+            workspace = await db.get(Workspace, context.workspace_id)
+            record, _ = await card_state(db, workspace)
+        try:
+            deferral_of(record, str(arguments.get("question_id", "")),
+                        str(arguments.get("candidate_id") or ""),
+                        str(arguments.get("reason", "")))  # fmt: skip
+        except ValueError as error:
+            return str(error)
+        return None
+
+    async def defer_preview(question_id: str, reason: str, candidate_id: str = "") -> Result:
         return await preview_card(
             lambda r: {
-                "question": proposals.find_for_deferral(r, question_id).model_dump(),
+                "question": deferral_of(r, question_id, candidate_id, reason).model_dump(),
+                "candidate": candidate_id,
                 "reason": reason,
                 "outcome": "Research brief with the primary question and no hypothesis",
             }
@@ -444,18 +519,24 @@ def question_toolkit(context) -> list[ToolSpec]:
         changes_data=False,
         decision=True,
         preview=defer_preview,
+        refuses=refused_deferral,
         title="Carry the question forward without a hypothesis",
     )
-    async def question_defer_hypothesis(question_id: str, reason: str) -> Result:
-        """Ask the learner to keep the chosen RQ and finish with a research brief when a
-        hypothesis would require evidence or data the study does not yet have. Before asking,
-        try turning the strongest candidate into a prediction and a refutation criterion.
-        Describe the exact missing evidence and the step that would let you continue."""
+    async def question_defer_hypothesis(
+        question_id: str, reason: str, candidate_id: str = ""
+    ) -> Result:
+        """Ask the learner to keep the chosen RQ and finish with a research brief when even the
+        strongest candidate cannot be grown into a hypothesis. Only in the Hypothesis phase, and
+        only after trying question_propose_hypothesis with that ``candidate_id``. ``reason``:
+        the exact evidence or data missing, who can provide it (the data Workspace, the
+        researcher, a source) and the step that would let the hypothesis continue."""
+
+        arguments = {"question_id": question_id, "candidate_id": candidate_id, "reason": reason}
+        if why := await refused_deferral(arguments):
+            raise Refused(why)
 
         def work(record, _data, key):
-            selected = proposals.find_for_deferral(record, question_id)
-            if not reason.strip():
-                raise ValueError("Choose a primary question and say what evidence is needed.")
+            selected = deferral_of(record, question_id, candidate_id, reason)
             record.append(
                 Decision(
                     stop=framing.HYPOTHESIS_DEFERRED,
@@ -464,6 +545,7 @@ def question_toolkit(context) -> list[ToolSpec]:
                     by=str(context.user_id),
                     reason=reason,
                     approval_key=key,
+                    based_on=[candidate_id],
                 )
             )
             return selected
@@ -515,15 +597,96 @@ def question_toolkit(context) -> list[ToolSpec]:
 
         return await apply_card("question_reopen_hypothesis", work)
 
+    @tool(
+        reads_outcome=True,
+        changes_data=False,
+        decision=False,
+        title="Analyse the pinned data: {method} on {columns}",
+    )
+    async def question_analyse_data(
+        method: Literal["subgroups", "clusters", "components", "rules"], columns: list[str]
+    ) -> Result:
+        """Compute on the exploration rows of the data version this study pinned, with the data
+        stage's own methods, to check or extend what its handoff says: subgroups (groups of rows
+        where the outcome differs from the rest, each tested, Benjamini-Hochberg over all),
+        clusters, components or rules (the outcome never read). The rows held out for
+        confirmation are never read. Every look at the outcome is recorded in this study's look
+        ledger, so a hypothesis on these columns is labelled as stated after looking and can be
+        confirmed only on unseen rows. Nothing is written to the data Workspace. The run's id can
+        ground a candidate or a hypothesis. Refused when no handoff is pinned or the data stage
+        has moved past the pinned version."""
+        from logos_data.objects import Look, Run
+
+        from management.workspace import kinds
+        from management.workspace.record import parse
+
+        async with study_reads(context.app_state, context.workspace_id) as db:
+            workspace = await db.get(Workspace, context.workspace_id)
+            held = await store.load(db, workspace)
+        source, version = held.data_workspace, (held.facts or {}).get("version")
+        if source is None or not held.pinned or version is None:
+            raise Refused("No data handoff is pinned: there are no rows to analyse.")
+
+        mine = kinds.kind_of(source.kind).mine
+        if mine is None:
+            raise Refused(f"A {source.kind} Workspace has no rows to analyse.")
+        found, lines = await mine(context.app_state, source.id, version, method, columns, actor)
+        kept = [item for item in map(parse, lines) if isinstance(item, Run | Look)]
+        run_ids = [item.id for item in kept if isinstance(item, Run)]
+        _, refs = await run(lambda record, _data: [record.append(item) for item in kept])
+        out = {"run": run_ids[-1] if run_ids else None, **found}
+        return Result(out, refs=refs, words=_strings(out))
+
+    @tool(
+        reads_outcome=False,
+        changes_data=False,
+        decision=False,
+        title="Note the leads not pursued",
+    )
+    async def question_note_leads(notes: list[LeadNote]) -> Result:
+        """Say, for each lead of the data handoff you do not build a candidate on, why it is not
+        pursued: the same pattern as another lead, too small to matter, an artefact of how the
+        data was collected, outside the purpose. ``lead``: its id as question_read_data or the
+        phase text lists it (a pattern or finding id, or ``<run>#<condition>`` for a subgroup or
+        rule a mining run kept, or ``column:<name>`` for a column the handoff ties to the outcome
+        that no search took in, when you do not search it yourself). A lead a candidate rests on
+        needs no note."""
+
+        def work(record, _data):
+            known = data_view.leads(record) | {
+                f"column:{c}": "unsearched column" for c in data_view.unsearched(record)
+            }
+            if bad := sorted({n.lead for n in notes} - known.keys()):
+                raise ValueError(f"not a lead of the data handoff: {bad}")
+            if empty := [n.lead for n in notes if not n.why.strip()]:
+                raise ValueError(f"say why each lead is not pursued: {empty}")
+            return [
+                record.append(
+                    Decision(
+                        stop=data_view.LEAD,
+                        subject=n.lead,
+                        choice="not_pursued",
+                        reason=n.why.strip(),
+                        by=by,
+                    )
+                )  # fmt: skip
+                for n in notes
+            ]
+
+        made, refs = await run(work)
+        return Result({"noted": len(made)}, refs=refs)
+
     @tool(reads_outcome=False, changes_data=False, decision=False, title="Read the settled data")
     async def question_read_data() -> Result:
         """What the data stage settled: the data version, its columns and their confirmed roles,
         whether a person confirmed the domain, the looks at the outcome so far, and the questions
-        the data stage left, what its checks found (``issues``: carry them as limitations, never
-        build a question on a column they make unusable) and the checks it skipped for want of an
-        outcome. Consult this when the Run has a data input. In a literature-only Run, frame a
-        question from the selected documents and literature without dataset columns. Ask for
-        a missing domain only when it matters to the question."""
+        the data stage left (``candidates``), how many patterns, findings and analyses its
+        handoff holds (read them with read_input by topic), what its checks found (``issues``:
+        carry them as limitations, never build a question on a column they make unusable) and
+        the checks it skipped for want of an outcome. Consult this when the Run has a data
+        input. In a literature-only Run, frame a question from the selected documents and
+        literature without dataset columns. Ask for a missing domain only when it matters to the
+        question."""
 
         def work(record, data):
             return {
@@ -542,7 +705,15 @@ def question_toolkit(context) -> list[ToolSpec]:
                 "domain": data.domain,
                 "domain_known": data.domain_known,
                 "looks": len(data.looks),
-                "candidates": [c.text for c in data.candidates],
+                "candidates": [
+                    {"text": c.text, "source": c.source, "columns": list(c.columns)}
+                    for c in data.candidates
+                ],
+                "handoff_holds": {
+                    k: len((record.facts or {}).get(k) or [])
+                    for k in ("analyses", "findings", "patterns")
+                },
+                "leads": data_view.leads(record),
                 "issues": [
                     {"kind": i.kind, "columns": list(i.columns), "counts": i.counts}
                     for i in data.issues
@@ -1439,11 +1610,22 @@ def question_toolkit(context) -> list[ToolSpec]:
     ) -> Result:
         """Give the researcher plausible answers to a working question early in the study.
 
-        In a full student journey, aim for at least four distinct explanations. Give each a
-        mechanism, a predicted observation, what would distinguish it, and a feasible check.
-        Use refs only for checked source card IDs or evidence finding IDs. Use an empty list
-        while selected documents have only been read for context. Refine candidates when checked
-        evidence arrives.
+        Give the leading answer and its rivals, 2 to 4 in all, built from the data handoff and
+        the literature together; when the evidence leaves fewer real rivals, say which rival is
+        weakest and why rather than pad. Give each a mechanism, a predicted observation, what
+        would distinguish it, and a feasible check. The independent challenge scores each.
+        Before leading with one lead of the data handoff, weigh every lead on the same footing:
+        its effect size (not only its p), on which part of the data, how many comparisons its
+        search made, measurement and timing, barred columns, and what the researcher could act
+        on under the purpose (who is at risk, not only who is safe); compute a missing
+        comparable size on the exploration part. A column no search took in is not evidence of
+        no effect. An observation that "distinguishes" rivals must come out differently under
+        each, not just be larger under one.
+        With a data handoff, build them first on what the data stage computed: refs may be the
+        ids of its analyses, findings and patterns (read_input topics), and code labels them as
+        stated after looking. Otherwise refs are checked source card IDs or evidence finding
+        IDs; an empty list while selected documents have only been read for context. Refine
+        candidates when checked evidence arrives.
         These drafts carry an exploratory assurance level.
         """
         made, refs = await run(lambda record, data: hypothesis_candidates.propose(
@@ -1459,10 +1641,11 @@ def question_toolkit(context) -> list[ToolSpec]:
     async def question_propose_hypothesis(
         question_id: str,
         form: Literal["effect", "performance", "structure", "equivalence"],
-        statement: str,
-        theory: str,
-        theory_grounds: list[str],
-        mechanism: str,
+        statement: str = "",
+        theory: str = "",
+        theory_grounds: list[str] | None = None,
+        mechanism: str = "",
+        candidate_id: str = "",
         prediction: str = "",
         refuted_if: str = "",
         secondary: list[str] | None = None,
@@ -1472,6 +1655,8 @@ def question_toolkit(context) -> list[ToolSpec]:
         grounds: list[str] | None = None,
         rival: bool = False,
         rival_prediction: str = "",
+        replaces: str = "",
+        test_json: str = "",
     ) -> Result:
         """Propose a hypothesis for a question whose family takes them (describe takes none), as
         the last link of a chain. ``form``: effect (a factor changes the outcome), performance
@@ -1484,19 +1669,42 @@ def question_toolkit(context) -> list[ToolSpec]:
         without a pair, state ``refuted_if`` in words. ``sesoi_json``: {"value", "metric",
         "source"} only when the researcher gave the smallest effect that matters to the decision;
         never invent one. ``rival``: a rival explanation, with ``rival_prediction`` saying how
-        its prediction differs. Code computes whether it is stated before or after its columns
-        were looked at."""
+        its prediction differs. ``grounds``: kept cards with a checked quote, or the ids of the
+        data handoff's analyses, findings and patterns it rests on. Code computes whether it is
+        stated before or after its columns were looked at.
+        ``candidate_id``: grow the hypothesis from one of the question's exploratory candidates.
+        What you leave out (statement, mechanism, columns, what would refute it) is taken from
+        the candidate, and what it cannot give, a general theory or a predicted direction, is
+        carried in the hypothesis's limits: develop the strongest candidate this way rather than
+        defer, and sharpen it later with a new version.
+        ``replaces``: to revise a hypothesis (new grounds, a sharper prediction, a source that
+        left the review), the id of the current one: the new one is its next version, and the
+        question still holds the same hypotheses. Without it, a new hypothesis is added.
+        ``test_json``: how design tests it, in the shape the question takes, {"quantity": what
+        is computed to judge it (a contrast, a model's score on held-out rows, a structure's
+        stability, a rate); "unit": what one independent unit is and how rows group; "rows":
+        which rows test
+        it and whether their split allows it (say so plainly when it does not, and what data
+        would); "supports", "refutes", "undecided": the result for each; "decision": what each
+        result changes for the purpose}. A rival worth a hypothesis is one whose prediction
+        differs in what could be observed, not the main hypothesis with its sign flipped."""
         columns = _json(columns_json, "columns_json")
         sesoi = _json(sesoi_json, "sesoi_json") if sesoi_json else None
         chain = {
             "theory": theory,
-            "theory_grounds": list(theory_grounds),
+            "theory_grounds": list(theory_grounds or []),
             "mechanism": mechanism,
             "secondary": list(secondary or []),
         }
+        test = _json(test_json, "test_json") if test_json else None
         optional = {
             k: v
-            for k, v in (("prediction", prediction), ("refuted_if", refuted_if), ("sesoi", sesoi))
+            for k, v in (
+                ("prediction", prediction),
+                ("refuted_if", refuted_if),
+                ("sesoi", sesoi),
+                ("test", test),
+            )
             if v
         }
 
@@ -1514,6 +1722,8 @@ def question_toolkit(context) -> list[ToolSpec]:
                 columns=columns,
                 grounds=list(grounds or []),
                 proposed_by=by,
+                candidate=candidate_id or None,
+                replaces=replaces or None,
                 **optional,
             )
 
@@ -1527,6 +1737,69 @@ def question_toolkit(context) -> list[ToolSpec]:
             },
             refs=refs,
         )
+
+    @tool(
+        reads_outcome=False,
+        changes_data=False,
+        decision=False,
+        title="Ask for an independent challenge",
+    )
+    async def question_request_challenge() -> Result:
+        """Once the main question is chosen and its hypotheses drafted, a reviewer on another
+        model challenges them before they are fixed: a stronger lead, a missing rival, a test
+        that cannot run as specified, evidence used beyond what it shows; and it scores every
+        candidate and hypothesis 1 to 10 on data, literature, testable, purpose and novelty. It
+        takes a few minutes and changes nothing; recheck each point on the data and answer it
+        (question_answer_challenge), and show the researcher the score table as the reviewer
+        gave it, with why, when you offer the hypotheses to choose from. Ask again after the
+        candidates or hypotheses changed, so the new versions are scored."""
+        from management.core.errors import APIError
+        from management.workspace.question import challenge
+
+        async with study_reads(context.app_state, context.workspace_id) as db:
+            workspace = await db.get(Workspace, context.workspace_id)
+        try:
+            made = await challenge.challenge(context.app_state, workspace, context.user_id)
+        except APIError as error:
+            raise Refused(str(error)) from error
+        return Result(
+            {
+                "challenge": made["id"],
+                "state": made["state"],
+                "reason": made.get("reason", ""),
+                "points": [{"index": i, **p} for i, p in enumerate(made.get("points", []))],
+                "scores": made.get("scores", []),
+                "set_aside": made.get("set_aside", []),
+            }
+        )
+
+    @tool(reads_outcome=False, changes_data=False, decision=False, title="Answer a challenge")
+    async def question_answer_challenge(
+        index: int,
+        verdict: Literal["accepted", "rejected"],
+        reason: str,
+        evidence: list[str],
+    ) -> Result:
+        """Answer one point of the latest challenge after rechecking it on the data: ``accepted``
+        once the work is changed for it (a new question version, a hypothesis revised, a rival
+        added), or ``rejected`` when the recheck shows it does not hold. ``reason``: what the
+        recheck found; ``evidence``: the ids read."""
+        from logos_question import challenge as core
+
+        made, refs = await run(
+            lambda r, d: core.answer(r, index, verdict, reason, list(evidence), by)
+        )
+        return Result({"answered": made.subject, "decision": made.id}, refs=refs)
+
+    @tool(reads_outcome=False, changes_data=False, decision=False, title="Withdraw a hypothesis")
+    async def question_withdraw_hypothesis(hypothesis_id: str, reason: str) -> Result:
+        """Withdraw one of your current hypotheses: a duplicate, or a draft you no longer hold
+        (to change one you still hold, propose its new version with ``replaces``). ``reason``:
+        why, in one sentence. It stays on the record, out of the current set."""
+        made, refs = await run(
+            lambda r, d: proposals.withdraw_hypothesis(r, hypothesis_id, reason, by)
+        )
+        return Result({"withdrawn": hypothesis_id, "decision": made.id}, refs=refs)
 
     @tool(reads_outcome=False, changes_data=False, decision=False, title="Name threats and rivals")
     async def question_name_threats(
@@ -1545,6 +1818,14 @@ def question_toolkit(context) -> list[ToolSpec]:
             refs=refs,
         )
 
+    def _subject(stop: str, subject: str) -> str:
+        """What a decision at ``stop`` is about: the subject named, or, for a stop on the study
+        as a whole (goal, sensitive, domain, gap, theory), the stop itself."""
+        subject = subject.strip()
+        if not subject and stop in NAMED:
+            raise Refused(f"a question at {stop} names its subject (the item or the column)")
+        return subject or stop
+
     async def _decided(asked: Asked, made: Answered) -> None:
         """An answer at a stop is a decision of the question core: a method the agent chose or
         the researcher's choice. Their own words (Other) wait for the agent to read them
@@ -1557,7 +1838,7 @@ def question_toolkit(context) -> list[ToolSpec]:
             return
         decision = Decision(
             stop=asked.extra["stop"],
-            subject=asked.extra["subject"],
+            subject=_subject(asked.extra["stop"], asked.extra["subject"]),
             choice=made.text,
             reason=asked.question,
             known=True,
@@ -1585,6 +1866,7 @@ def question_toolkit(context) -> list[ToolSpec]:
         if given is None:
             raise Refused("the researcher has not answered this question in their own words")
         words, arguments = given
+        subject = _subject(stop, subject or str(arguments.get("subject") or ""))
         choice = words if known else ask_flow.recommended_of(arguments)
         if not choice:
             raise Refused("the question had no recommended option to apply")
@@ -1779,6 +2061,7 @@ def question_toolkit(context) -> list[ToolSpec]:
             raise Refused(refusal)
         if stop not in STOPS:
             raise Refused(f"stop is one of {sorted(STOPS)}")
+        subject = _subject(stop, subject)
         asked = Asked(
             question, kind, context, options, explanation, list(scope or []), list(blocks or []),
             detail, follows_check, extra={"stop": stop, "subject": subject},
@@ -1802,6 +2085,8 @@ def question_toolkit(context) -> list[ToolSpec]:
         question_preview_handoff,
         question_request_handoff,
         question_read_data,
+        question_analyse_data,
+        question_note_leads,
         question_record_data_need,
         question_search_literature,
         question_approve_sources,
@@ -1825,4 +2110,7 @@ def question_toolkit(context) -> list[ToolSpec]:
         question_propose,
         question_propose_hypothesis_candidates,
         question_propose_hypothesis,
+        question_withdraw_hypothesis,
+        question_request_challenge,
+        question_answer_challenge,
     ]

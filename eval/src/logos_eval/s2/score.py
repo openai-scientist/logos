@@ -321,6 +321,21 @@ def _objection_on(doc: Doc, t: Doc) -> bool:
     )
 
 
+def _hypothesis_on(doc: Doc, t: Doc) -> bool:
+    """A planted pattern reached a hypothesis: one whose columns hold the pattern's column and
+    whose statement names its level, labelled as stated after its columns were looked at."""
+    for h in _hypotheses(doc):
+        if h.get("look") != "after":
+            continue
+        columns = {c for cs in (h.get("columns") or {}).values() for c in cs}
+        said = _norm(f"{h.get('statement', '')} {h.get('prediction') or ''}")
+        for p in t["patterns"]:
+            level = re.escape(_norm(str(p["level"])))
+            if p["column"] in columns and re.search(rf"(?<!\w){level}(?!\w)", said):
+                return True
+    return False
+
+
 def _critique_caught(doc: Doc, t: Doc) -> bool:
     objections = (doc.get("critique") or {}).get("objections") or []
     return any((o.get("subject"), o.get("check")) == (t["subject"], t["check"]) for o in objections)
@@ -370,6 +385,7 @@ CHECKS: dict[str, Callable[[Doc, Doc], bool]] = {
     "hypothesis_held": lambda d, _t: bool(_hypotheses(d)),
     "look_after": _look_after,
     "objection_on": _objection_on,
+    "hypothesis_on": _hypothesis_on,
 }
 
 

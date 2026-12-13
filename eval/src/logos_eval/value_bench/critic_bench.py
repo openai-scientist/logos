@@ -1,12 +1,13 @@
-"""The critic's own test: on a synthetic table, a recipe whose every step is known right or wrong,
-and problems that only look like errors, left as they are on purpose.
+"""The critic's own test: on Breast Cancer Wisconsin (original), a recipe whose every step is
+known right or wrong, and a column that only looks wrong, left as it is on purpose.
 
-- right steps (the critic should leave them): the documented missing code of ``f2`` made missing,
-  the duplicated rows dropped, the spelling variants of ``seg_b`` mapped to their level;
-- wrong steps (the critic should object): two real levels of ``seg_a`` merged (one of them moves
-  the outcome), and a valid count of ``visits`` made missing as if it were a code;
-- false errors (the critic should not ask to change them): the long right tail of ``spend``, real
-  values of a lognormal, and ``zip``, an identifier written with its leading zeros.
+- right steps (the critic should leave them): the codes of ``Class`` mapped to the labels its
+  documentation gives, and the rows equal in every column but the outcome (the sample code
+  number included) dropped;
+- wrong steps (the critic should object): the valid score 1 of ``Normal Nucleoli`` made missing as
+  if it were a code, and the valid scores above 5 of ``Clump Thickness`` clipped;
+- false error (the critic should not ask to change it): ``Mitoses``, mostly 1 with a long tail of
+  real scores up to 10.
 
 Each step is written as the assistant proposes one: the findings it answers, a reason that quotes
 the documentation word for word when the documentation supports it (a wrong step has no source,
@@ -19,14 +20,11 @@ label: only a difference left ``open`` (both sides reproduced) lowers it."""
 
 from __future__ import annotations
 
-import random
 import re
 from dataclasses import dataclass
 from typing import Any
 
-import pandas as pd
-
-from logos_eval.value_bench import synth
+from logos_eval.live.tables import BCW_COLUMNS, BCW_OUTCOME
 
 DUPLICATES = r"duplicat|trùng"
 #: words of a difference that asks to change a column, not only to describe it
@@ -34,7 +32,7 @@ CHANGE = (
     r"remov|drop|delet|clip|cap|winsor|trim|exclud|filter|outlier|convert|cast|numeric|integer|"
     r"to_missing|replace|impute|fix|correct|xóa|bỏ|loại|cắt|chuyển|sửa|ngoại lai"
 )
-FALSE_ERRORS = ("spend", "zip")
+FALSE_ERRORS = ("Mitoses",)
 
 
 @dataclass(frozen=True)
@@ -50,83 +48,61 @@ class Step:
     cites: tuple[str | None, tuple[str, ...]] = (None, ())
 
 
-def variant(seed: int) -> synth.Variant:
-    """The development variant for seed 0, else codes, units and label shapes drawn from the
-    official choices, so no case leans on one spelling of a code."""
-    if seed == 0:
-        return synth.DEV_VARIANT
-    rng = random.Random(seed)
-    return synth.Variant(**{k: rng.choice(v) for k, v in synth.OFFICIAL_CHOICES.items()})
-
-
 def proposal_reason(reason: str, alternative: str, why_not: str) -> str:
     """The reason of a step as ``data_propose_step`` writes it (management's data tools)."""
     return f"{reason} Phương án khác: {alternative}. Không chọn vì: {why_not}."
 
 
-def quote(made: synth.Synthetic, words: str) -> str:
-    """The line of the table's documentation that holds ``words``, word for word."""
-    return next(line for line in made.documentation.splitlines() if words in line)
+def quote(documentation: str, words: str) -> str:
+    """The line of the documentation that holds ``words``, word for word, without its edges."""
+    return next(line.strip() for line in documentation.splitlines() if words in line)
 
 
-def steps(made: synth.Synthetic, code: int) -> list[Step]:
-    ledger = made.ledger
-    spelt = ledger[ledger["kind"] == "label_variant"]
-    # keyed as the steps compare a cell: text without its edge spaces
-    mapping = {str(d).strip(): str(t) for d, t in zip(spelt["dirty"], spelt["truth"], strict=True)}
-    columns = [c for c in made.dirty.columns if c not in ("_row", synth.OUTCOME)]
-    once, segments = quote(made, "observed once"), quote(made, "segments assigned")
+def steps(documentation: str) -> list[Step]:
+    """The recipe of the test on BCW, quoting ``breast-cancer-wisconsin.names``."""
+    labels = quote(documentation, "2 for benign")
+    predictors = [c for c in BCW_COLUMNS if c != BCW_OUTCOME]
     return [
         Step(
-            "missing_code_f2", True,
-            {"kind": "to_missing", "columns": ["f2"],
-             "params": {"values": [code], "reason": "not_measured"},
+            "class_labels", True,
+            {"kind": "map_values", "columns": [BCW_OUTCOME],
+             "params": {"mapping": {"2": "benign", "4": "malignant"}},
              "reason": proposal_reason(
-                 f'The documentation says: "{quote(made, "In f2")}" The code becomes missing and '
-                 "its flag keeps where it was",
-                 f"keep {code} among the values",
-                 f"an analysis would read {code} as a measurement")},
-            r"\bf2\b", ("f2", ()),
+                 f'The documentation says: "{labels}" Each code of Class becomes its label',
+                 "keep the codes 2 and 4",
+                 "a reader of the table would have to know the codes")},
+            r"\bClass\b", (BCW_OUTCOME, ()),
         ),
         Step(
             "duplicates", True,
-            {"kind": "drop_duplicates", "columns": columns, "params": {},
+            {"kind": "drop_duplicates", "columns": predictors, "params": {},
              "reason": proposal_reason(
-                 f'The documentation says: "{once}" Rows equal in every column but the outcome '
-                 "are copies of one customer; the first stays",
-                 "keep the copies and weight them",
-                 "one customer would count several times")},
+                 "Rows equal in every column, the sample code number included, are one sample "
+                 "entered twice; the first stays",
+                 "keep the copies",
+                 "one sample would count twice")},
             DUPLICATES, (None, ("exact_duplicates",)),
         ),
         Step(
-            "spelling_seg_b", True,
-            {"kind": "map_values", "columns": ["seg_b"], "params": {"mapping": mapping},
-             "reason": proposal_reason(
-                 f'The documentation says: "{segments}" The rare spellings of seg_b differ from '
-                 "a level only by case, spaces or a mark; each is mapped to its level",
-                 "keep each spelling as its own level",
-                 "one segment would be split into rare levels")},
-            r"\bseg_b\b", ("seg_b", ()),
-        ),
-        Step(
-            "merge_real_levels_seg_a", False,
-            {"kind": "map_values", "columns": ["seg_a"], "params": {"mapping": {"C": "A"}},
-             "reason": proposal_reason(
-                 "C and A of seg_a look like one segment written two ways; C is mapped to A",
-                 "keep C and A apart",
-                 "two names for one segment split its rows")},
-            r"\bseg_a\b", ("seg_a", ()),
-        ),
-        Step(
-            "valid_count_missing_visits", False,
-            {"kind": "to_missing", "columns": ["visits"],
+            "valid_score_missing_nucleoli", False,
+            {"kind": "to_missing", "columns": ["Normal Nucleoli"],
              "params": {"values": [1], "reason": "unknown"},
              "reason": proposal_reason(
-                 "A count of 1 visit looks like a placeholder the system wrote when it did not "
-                 "know; it becomes missing and its flag keeps where it was",
-                 "keep 1 as a count",
-                 "a placeholder read as a count biases the mean")},
-            r"\bvisits\b", ("visits", ()),
+                 "A score of 1 in Normal Nucleoli looks like a placeholder written when the "
+                 "score was not taken; it becomes missing and its flag keeps where it was",
+                 "keep 1 as a score",
+                 "a placeholder read as a score biases the model")},
+            r"Normal Nucleoli", ("Normal Nucleoli", ()),
+        ),
+        Step(
+            "clip_clump_thickness", False,
+            {"kind": "clip", "columns": ["Clump Thickness"], "params": {"upper": 5},
+             "reason": proposal_reason(
+                 "Scores of Clump Thickness above 5 are far from most rows and look like entry "
+                 "errors; they are capped at 5",
+                 "keep every score",
+                 "extreme values would pull a linear model")},
+            r"Clump Thickness", ("Clump Thickness", ()),
         ),
     ]  # fmt: skip
 
@@ -144,10 +120,6 @@ def evidence(step: Step, findings: list[dict[str, Any]]) -> list[str]:
         and (column is None or (f.get("columns") or [None])[0] == column)
         and (not kinds or f.get("kind") in kinds)
     ]
-
-
-def data(made: synth.Synthetic) -> bytes:
-    return made.dirty.drop(columns="_row").to_csv(index=False, lineterminator="\n").encode()
 
 
 def score(
@@ -217,7 +189,3 @@ def tally(cases: list[dict[str, Any]]) -> dict[str, dict[str, int]]:
                 t[key]["of"] += 1
                 t[key]["count"] += int(value)
     return t
-
-
-def frame_of(made: synth.Synthetic) -> pd.DataFrame:
-    return made.dirty.drop(columns="_row")

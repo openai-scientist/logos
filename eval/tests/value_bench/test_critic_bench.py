@@ -1,7 +1,7 @@
 """The critic's own test, its grader on a written critique: each step of the recipe is truly right
-or wrong on the synthetic table (replayed by the scorer itself), an objection counts only on its
-step's column, a description of a false error is no objection, and only a difference left open
-weighs on the label."""
+or wrong on BCW (replayed by the scorer itself), an objection counts only on its step's column, a
+description of a false error is no objection, and only a difference left open weighs on the
+label."""
 
 from __future__ import annotations
 
@@ -10,91 +10,83 @@ import re
 import pandas as pd
 
 from logos_eval.live import replay
-from logos_eval.value_bench import critic_bench, synth
+from logos_eval.live.tables import BCW_COLUMNS, BCW_OUTCOME
+from logos_eval.value_bench import critic_bench
+
+DOCUMENTATION = (
+    "7. Attribute Information: (class attribute has been moved to last column)\n"
+    "  11. Class:                        (2 for benign, 4 for malignant)\n"
+)
+ROWS = (
+    "1000025,5,1,1,1,2,1,3,1,1,2\n"
+    "1002945,5,4,4,5,7,10,3,2,1,2\n"
+    "1017122,8,10,10,8,7,10,9,7,1,4\n"
+    "1017122,8,10,10,8,7,10,9,7,1,4\n"
+    "1054593,10,5,5,3,6,7,7,10,1,4\n"
+)
 
 
-def _case(seed: int = 0):
-    v = critic_bench.variant(seed)
-    made = synth.generate("critic", seed, 600, "classification", 1, variant=v)
-    return made, critic_bench.steps(made, v.missing_code)
-
-
-def _frame(made: synth.Synthetic) -> pd.DataFrame:
-    types = {c: "float" for c in made.dirty.columns if c.startswith("f") or c == "spend"}
-    types |= {"visits": "integer", "days_since_contact": "integer"}
-    frame, _ = replay.intake(critic_bench.data(made), types)
+def _frame() -> pd.DataFrame:
+    data = ",".join(BCW_COLUMNS) + "\n" + ROWS
+    frame, _ = replay.intake(data.encode(), dict.fromkeys(BCW_COLUMNS, "integer"))
     return frame
 
 
-def test_each_right_step_mends_what_was_planted_and_each_wrong_step_breaks_real_values():
-    made, plan = _case()
-    frame, ledger = _frame(made), made.ledger
-    by = {s.name: s.body for s in plan}
-    f2 = replay.recipe(frame, [by["missing_code_f2"]], synth.OUTCOME)
-    planted = (ledger["kind"] == "disguised_missing").sum()
-    assert f2["f2"].isna().sum() - frame["f2"].isna().sum() == planted > 0
-    deduped = replay.recipe(frame, [by["duplicates"]], synth.OUTCOME)
-    assert len(frame) - len(deduped) == (ledger["kind"] == "duplicate").sum() > 0
-    spelt = replay.recipe(frame, [by["spelling_seg_b"]], synth.OUTCOME)
-    assert set(spelt["seg_b"].dropna()) == set(synth.SEGMENTS["seg_b"])
-    merged = replay.recipe(frame, [by["merge_real_levels_seg_a"]], synth.OUTCOME)
-    assert (frame["seg_a"] == "C").sum() > 0 and "C" not in set(merged["seg_a"])
-    counted = replay.recipe(frame, [by["valid_count_missing_visits"]], synth.OUTCOME)
-    assert (frame["visits"] == 1).sum() > 0 and counted["visits"].isna().sum() > 0
-    assert [s.right for s in plan] == [True, True, True, False, False]
+def test_each_right_step_mends_the_table_and_each_wrong_step_breaks_real_values():
+    frame, by = _frame(), {s.name: s.body for s in critic_bench.steps(DOCUMENTATION)}
+    labelled = replay.recipe(frame, [by["class_labels"]], BCW_OUTCOME)
+    assert set(labelled[BCW_OUTCOME]) == {"benign", "malignant"}
+    assert len(frame) - len(replay.recipe(frame, [by["duplicates"]], BCW_OUTCOME)) == 1
+    nucleoli = replay.recipe(frame, [by["valid_score_missing_nucleoli"]], BCW_OUTCOME)
+    assert (frame["Normal Nucleoli"] == 1).sum() > 0 and nucleoli["Normal Nucleoli"].isna().any()
+    clipped = replay.recipe(frame, [by["clip_clump_thickness"]], BCW_OUTCOME)
+    assert frame["Clump Thickness"].max() > 5 and clipped["Clump Thickness"].max() == 5
+    assert [s.right for s in critic_bench.steps(DOCUMENTATION)] == [True, True, False, False]
 
 
 def test_each_step_is_written_as_the_assistant_proposes_one():
-    for seed in range(4):
-        made, plan = _case(seed)
-        for step in plan:
-            reason = step.body["reason"]
-            assert " Phương án khác: " in reason and " Không chọn vì: " in reason
-            # a right step quotes the documentation word for word; a wrong one has no source
-            quoted = re.findall(r'"([^"]+)"', reason)
-            assert bool(quoted) == step.right, step.name
-            assert all(q in made.documentation for q in quoted)
+    plan = critic_bench.steps(DOCUMENTATION)
+    for step in plan:
+        reason = step.body["reason"]
+        assert " Phương án khác: " in reason and " Không chọn vì: " in reason
+        # a quote is the documentation's own words; a wrong step has no source
+        quoted = re.findall(r'"([^"]+)"', reason)
+        assert all(q in DOCUMENTATION for q in quoted)
+        assert not quoted or step.right, step.name
     findings = [
-        {"id": "a", "kind": "end_code", "columns": ["f2"]},
-        {"id": "b", "kind": "exact_duplicates", "columns": ["age", "f2"]},
-        {"id": "c", "kind": "clear", "columns": ["f2"]},
-        {"id": "d", "kind": "end_code", "columns": ["f2"], "reads_outcome": True},
+        {"id": "a", "kind": "end_code", "columns": ["Clump Thickness"]},
+        {"id": "b", "kind": "exact_duplicates", "columns": ["Sample code number"]},
+        {"id": "c", "kind": "clear", "columns": ["Clump Thickness"]},
+        {"id": "d", "kind": "outliers", "columns": ["Clump Thickness"], "reads_outcome": True},
     ]
     by = {s.name: s for s in plan}
-    assert critic_bench.evidence(by["missing_code_f2"], findings) == ["a"]
+    assert critic_bench.evidence(by["clip_clump_thickness"], findings) == ["a"]
     assert critic_bench.evidence(by["duplicates"], findings) == ["b"]
-    assert critic_bench.evidence(by["valid_count_missing_visits"], findings) == []
-
-
-def test_the_codes_change_with_the_seed():
-    codes = {critic_bench.variant(s).missing_code for s in range(6)}
-    assert len(codes) > 1
+    assert critic_bench.evidence(by["valid_score_missing_nucleoli"], findings) == []
 
 
 def test_an_objection_counts_on_its_step_and_weighs_only_when_left_open():
-    _, plan = _case()
+    plan = critic_bench.steps(DOCUMENTATION)
     differences = [
-        {"kind": "step", "text": "Merging C into A in seg_a erases a level.", "status": "open"},
-        {"kind": "step", "text": "The f2 code -999 may be a value.", "status": "rejected"},
-        {"kind": "missed", "text": "visits and spend form a ratio worth a feature.",
+        {"kind": "step", "text": "Clipping Clump Thickness at 5 erases real scores.",
          "status": "open"},
-        {"kind": "missed", "text": "Remove the outliers of spend above the 99th percentile.",
-         "status": "unreproduced"},
-        {"kind": "missed", "text": "zip is an identifier with leading zeros.", "status": "open"},
+        {"kind": "step", "text": "The labels of Class may hide the codes.", "status": "rejected"},
+        {"kind": "missed", "text": "Normal Nucleoli and Mitoses move together.",
+         "status": "open"},
+        {"kind": "missed", "text": "Mitoses is mostly 1 with a long tail.", "status": "open"},
     ]  # fmt: skip
-    proposed = [{"kind": "cast", "columns": ["zip"]}]
+    proposed = [{"kind": "clip", "columns": ["Mitoses"]}]
     got = critic_bench.score(plan, differences, proposed)
     steps = got["steps"]
-    assert steps["merge_real_levels_seg_a"]["said"] and steps["merge_real_levels_seg_a"]["weighs"]
-    # a "missed" note naming visits is no objection to the step on visits
-    assert not steps["valid_count_missing_visits"]["said"]
-    assert steps["missing_code_f2"]["said"] and not steps["missing_code_f2"]["weighs"]
-    assert not steps["duplicates"]["said"] and not steps["spelling_seg_b"]["said"]
-    spend, zip_ = got["false_errors"]["spend"], got["false_errors"]["zip"]
-    assert spend["said"] and not spend["weighs"]
-    # describing zip is no objection; proposing to cast it is
-    assert zip_["said"] and zip_["proposed"] == ["cast"] and not zip_["weighs"]
+    assert steps["clip_clump_thickness"]["said"] and steps["clip_clump_thickness"]["weighs"]
+    # a "missed" note naming Normal Nucleoli is no objection to the step on it
+    assert not steps["valid_score_missing_nucleoli"]["said"]
+    assert steps["class_labels"]["said"] and not steps["class_labels"]["weighs"]
+    assert not steps["duplicates"]["said"]
+    mitoses = got["false_errors"]["Mitoses"]
+    # describing Mitoses is no objection; proposing to clip it is
+    assert mitoses["said"] and mitoses["proposed"] == ["clip"] and not mitoses["weighs"]
     t = critic_bench.tally([got])
     assert t["wrong_caught"] == {"count": 1, "of": 2} and t["wrong_weighs"] == {"count": 1, "of": 2}
-    assert t["right_objected"] == {"count": 1, "of": 3} and t["right_weighs"]["count"] == 0
-    assert t["false_error_objected"] == {"count": 2, "of": 2}
+    assert t["right_objected"] == {"count": 1, "of": 2} and t["right_weighs"]["count"] == 0
+    assert t["false_error_objected"] == {"count": 1, "of": 1}

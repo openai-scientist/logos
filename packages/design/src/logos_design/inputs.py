@@ -26,7 +26,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from logos_design.model import Groups, Intercurrent, QuestionType, RowFilter, SesoiBasis
 
@@ -181,6 +181,25 @@ class Origin(_Doc):
 
 
 class HypothesisSpec(_Doc):
+    """One target of the design: a hypothesis, or (``kind="question"``) the question itself when
+    the question stage handed on none, as a describe or measure question does. A question makes
+    no prediction and names no refuting result: it says when it is answered (``answered_when``).
+    Its design is held to the same plan, seal and record as a hypothesis's."""
+
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+        json_schema_extra={
+            "if": {"properties": {"kind": {"const": "question"}}, "required": ["kind"]},
+            "then": {
+                "required": ["answered_when"],
+                "not": {"anyOf": [{"required": ["prediction"]}, {"required": ["falsification"]}]},
+            },
+            "else": {"required": ["prediction", "falsification"]},
+        },
+    )
+
+    kind: Literal["hypothesis", "question"] = "hypothesis"
     id: str = Field(min_length=1)
     statement: str = Field(min_length=5)
     question_type: QuestionType
@@ -190,8 +209,15 @@ class HypothesisSpec(_Doc):
     outcome: Outcome | None = None
     contrast: Contrast
     direction: Direction
-    prediction: str = Field(min_length=3, description="What the hypothesis expects to see")
-    falsification: str = Field(min_length=3, description="The result that would refute it")
+    prediction: str | None = Field(
+        default=None, min_length=3, description="What the hypothesis expects to see"
+    )
+    falsification: str | None = Field(
+        default=None, min_length=3, description="The result that would refute it"
+    )
+    answered_when: str | None = Field(
+        default=None, min_length=3, description="A question: when it counts as answered"
+    )
     summary_measure: str | None = Field(default=None, description="A metric of the standard")
     intercurrent: list[Intercurrent] = []
     confounders: list[Confounder] = []
@@ -203,6 +229,17 @@ class HypothesisSpec(_Doc):
     sesoi_suggestion: SesoiSuggestion | None = None
     origin: Origin
     mechanism: str | None = None
+
+    @model_validator(mode="after")
+    def _target(self) -> HypothesisSpec:
+        if self.kind == "hypothesis" and (self.prediction is None or self.falsification is None):
+            raise ValueError("a hypothesis names its prediction and the result that refutes it")
+        if self.kind == "question":
+            if self.prediction is not None or self.falsification is not None:
+                raise ValueError("a question makes no prediction: hand on a hypothesis instead")
+            if self.answered_when is None:
+                raise ValueError("a question says when it counts as answered (answered_when)")
+        return self
 
 
 # --- researcher and constraints ------------------------------------------------------------------

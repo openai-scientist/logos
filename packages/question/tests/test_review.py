@@ -7,7 +7,14 @@ from logos_data.record import MemoryRecord
 from logos_question import cards, phases, review, synthesis
 from logos_question.handoff import HandoffRefused, handoff
 from logos_question.literature import screening
-from logos_question.objects import FoundPaper, ProposedSources, Question, SourceCard
+from logos_question.objects import (
+    Chain,
+    FoundPaper,
+    Hypothesis,
+    ProposedSources,
+    Question,
+    SourceCard,
+)
 
 AGENT, PERSON = "agent:question", "person:dat"
 
@@ -219,9 +226,10 @@ def test_an_eligible_abstract_can_be_marked_insufficient_with_a_versioned_reason
 def test_scope_note_cannot_bypass_a_readable_report_at_handoff():
     record = MemoryRecord()
     review.write_protocol(record, include=["students"], by=PERSON, staged=True, kind="scoping")
-    record.append(Question(text="What is known about working students?", source="researcher",
-                           kind="describe", family="describe", ceiling="describe", main=True,
-                           chosen_by=PERSON, proposed_by=AGENT))  # fmt: skip
+    asked = record.append(Question(text="What is known about working students?",
+                                   source="researcher", kind="describe", family="describe",
+                                   ceiling="describe", main=True, chosen_by=PERSON,
+                                   proposed_by=AGENT))  # fmt: skip
     review.log_search(record, queries=["hours"], found=1, records=_found("p1"), errors=[], by=AGENT)
     _eligible(record)
     screening.batch(
@@ -241,6 +249,17 @@ def test_scope_note_cannot_bypass_a_readable_report_at_handoff():
         measure="Work", direction="supports", locator="Abstract", by=AGENT,
     )  # fmt: skip
     review.scope_note(record, reason=note, by=AGENT)
+    # a describe question holds its main hypothesis and a rival before it is handed
+    cited = record.append(_card(title="Working students"))
+    for statement, rival in (("Most students work.", False), ("Few students work.", True)):
+        record.append(Hypothesis(
+            question=asked.id, form="structure", statement=statement,
+            refuted_if="The share is on the other side of half.",
+            chain=Chain(theory="Cost of study", theory_grounds=[cited.id],
+                        mechanism="Fees push students to work"),
+            rival=rival, rival_prediction="Under half work" if rival else "",
+            look="before", proposed_by=AGENT,
+        ))  # fmt: skip
     package = handoff(record)
     assert package["evidence"]["synthesis"]["state"] == "grounded"
     assert package["evidence"]["gaps"] == []

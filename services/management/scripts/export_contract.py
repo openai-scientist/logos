@@ -120,7 +120,6 @@ def example_payloads() -> tuple[dict[str, Any], dict[str, Any]]:
         "dataset_version_id": "d1",
         "snapshot_sha256": "1" * 64,
         "card_sha256": "2" * 64,
-        "storage": "platform",
     }
     estimate = {
         "metric": "mean_difference",
@@ -161,7 +160,6 @@ def example_payloads() -> tuple[dict[str, Any], dict[str, Any]]:
             "n_exploration": 36,
             "n_confirmation": 84,
         },
-        "disclosure": "standard",
     }
     job_request = {
         "kind": "table",
@@ -327,20 +325,6 @@ def example_payloads() -> tuple[dict[str, Any], dict[str, Any]]:
             "name": "score",
             "summary": {"n_valid": 120, "n_missing": 0},
             "absent_codes": ["-9"],
-        },
-        "LocalDatasetRegistration": {
-            "name": "Workplace survey",
-            "original_filename": "data.csv",
-            "sha256": "1" * 64,
-            "size_bytes": 4096,
-            "row_count": 120,
-            "column_names": ["score"],
-            "disclosure": "strict",
-        },
-        "LocalDatasetRegistered": {
-            "dataset_id": "ds1",
-            "dataset_version_id": "d1",
-            "version_number": 1,
         },
         "JobRequest": job_request,
         "TableCall": {"op": "complete", "args": {"groups": [["score", "group"]]}},

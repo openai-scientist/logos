@@ -27,9 +27,8 @@ from logos_agent.context import ContextItem, ContextManifest, index_text
 from sqlalchemy import select
 
 from management.projects.models import ProjectFile
-from management.workspace import objects
+from management.workspace import intake, objects
 from management.workspace.models import StudyRecord, Workspace
-from management.workspace.question import intake
 from management.workspace.record import append_record, study_reads, study_writes
 
 ASSEMBLED = "context.assembled"

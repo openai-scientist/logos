@@ -8,17 +8,21 @@ from uuid import UUID
 import pytest
 from agents.testing import ScriptedModel, assistant_message, function_call
 from logos_agent import Refused, Role
+from logos_data.objects import PhaseEntered
 from logos_data.record import MemoryRecord
-from logos_question import review
+from logos_question import hypothesis_candidates, proposals, review
 from logos_question.cards import card, found_paper
 from logos_question.literature.models import Paper, SearchReport
 from logos_question.objects import Question
+from logos_question.phases import PLAN
 
 from management.workspace import answer_check
 from management.workspace import context as context_engine
+from management.workspace.models import Workspace
+from management.workspace.question import store
 from management.workspace.question.agent import Screening, question_toolkit
 from management.workspace.question.critic import _BlindNotes
-from management.workspace.record import append_record
+from management.workspace.record import Actor, append_record, study_writes
 from management.workspace.turns import WorkspaceContext
 from tests.helpers.harness import Harness
 from tests.integration.workspace.helpers import (
@@ -168,6 +172,37 @@ async def test_question_decision_is_applied_once_to_the_snapshot_previewed(harne
         assert "changed" in sent(s.model, "primary")
 
 
+async def test_a_choice_of_an_earlier_version_is_refused_naming_the_latest(harness: Harness):
+    async with harness.client() as client:
+        s = await study(harness, client)
+        ws = await workspace(client, s, kind="question", name="Research")
+        base = f"{s.base}/{ws['id']}"
+        proposed = await client.post(
+            f"{base}/question/questions", headers=s.headers,
+            json={"text": "What share of interviews describes renewal barriers?",
+                  "source": "researcher", "kind": "describe", "family": "describe",
+                  "why_it_matters": "Understand the barriers", "done_when": "Estimate the share"},
+        )  # fmt: skip
+        old = proposed.json()["data"]["id"]
+        revised = await client.patch(
+            f"{base}/question/questions/{old}", headers=s.headers,
+            json={"why_it_matters": "Plan the renewal calls"},
+        )  # fmt: skip
+        assert revised.status_code == 201, revised.text
+        new = revised.json()["data"]["id"]
+        harness.app.state.workspace_toolkits = None
+        s.model.extend([
+            [call("question_request_choose", "stale", question_id=old,
+                  reason="Guide the search", selection_level="working")],
+            [assistant_message("Use the latest version.")],
+        ])  # fmt: skip
+        session = await agent_session(client, s, ws["id"])
+        await turn(harness, client, s, ws["id"], session["id"], "Select the working question.")
+        assert not [r for r in await records(harness, ws["id"])
+                    if r.kind == "approval.requested"]  # no empty card  # fmt: skip
+        assert f"latest version of this question is {new}" in sent(s.model, "stale")
+
+
 async def test_researcher_can_reopen_a_deferred_hypothesis(harness: Harness):
     async with harness.client() as client:
         s = await study(harness, client)
@@ -196,14 +231,46 @@ async def test_researcher_can_reopen_a_deferred_hypothesis(harness: Harness):
         )
         assert chosen.status_code == 201, chosen.text
         s.model.extend([
+            [call("question_defer_hypothesis", "early", question_id=question,
+                  reason="No evidence yet.")],
+            [assistant_message("Read the evidence first.")],
+        ])  # fmt: skip
+        session = await agent_session(client, s, ws["id"])
+        await turn(harness, client, s, ws["id"], session["id"], "early")
+        assert not [r for r in await records(harness, ws["id"])
+                    if r.kind == "approval.requested"]  # refused before any card  # fmt: skip
+        assert "Hypothesis phase" in sent(s.model, "early")
+        async with study_writes(harness.app.state, UUID(ws["id"])) as db:
+            held = await db.get(Workspace, UUID(ws["id"]))
+            record = await store.load(db, held)
+            main = proposals.find_for_deferral(record, question)
+            (candidate,) = hypothesis_candidates.propose(record, None, main.id, [
+                hypothesis_candidates.CandidateInput(
+                    statement="Longer hours raise weekly visits",
+                    mechanism="Students who work days can come in the evening",
+                    expected_observation="More visits in the extended weeks",
+                    distinguishes="Unlike novelty, the rise lasts past the first weeks",
+                    check="Compare weekly visits before and after",
+                )], by="agent:test")  # fmt: skip
+            record.append(
+                PhaseEntered(
+                    plan="question",
+                    phase="hypothesis",
+                    from_phase=PLAN.current(record),
+                    by="test",
+                    number=1,
+                )
+            )
+            await store.flush(db, held, record, Actor("user", None, None))
+        s.model.extend([
             [call("question_defer_hypothesis", "defer", question_id=question,
+                  candidate_id=candidate.id,
                   reason="The comparison outcome still needs a definition.")],
             [assistant_message("Kept as a brief.")],
             [call("question_reopen_hypothesis", "reopen", question_id=question,
                   reason="The researcher provided weekly visit counts.")],
             [assistant_message("We can develop the hypothesis again.")],
         ])  # fmt: skip
-        session = await agent_session(client, s, ws["id"])
         approval_url = f"{base}/sessions/{session['id']}/approvals"
         for call_id in ("defer", "reopen"):
             await turn(harness, client, s, ws["id"], session["id"], call_id)
@@ -661,7 +728,8 @@ async def test_the_agent_asks_the_domain_and_the_answer_is_a_decision(harness: H
         ],
         "explanation": "only you know what the data is about",
     }
-    record = {"question": asked["question"], "stop": "domain", "subject": "data", "known": True}
+    # the subject left blank, as a model may: the question's own subject stands
+    record = {"question": asked["question"], "stop": "domain", "subject": "", "known": True}
     steps = [
         [function_call("ask_researcher", asked, call_id="q")],
         [function_call("question_record_answer", record, call_id="r")],
@@ -690,7 +758,8 @@ async def test_the_agent_asks_the_domain_and_the_answer_is_a_decision(harness: H
     ]
     decisions = [r.payload["data"] for r in rows if r.object_kind == "question.decision"]
     assert decisions == [
-        {**decisions[0], "stop": "domain", "choice": "a bank's phone campaign", "known": True}
+        {**decisions[0], "stop": "domain", "subject": "data", "choice": "a bank's phone campaign",
+         "known": True}
     ]
 
 

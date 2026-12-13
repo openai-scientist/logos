@@ -90,8 +90,13 @@ async def test_a_turn_with_a_tool_fills_the_workspace_record_in_order(harness: H
         "usage",
         "turn.finished",
     ]
-    # the ledger is the record's own line, not an event of the stream
-    shown = [r.payload for r in agent if r.kind != "exposure"]
+    # the ledger is the record's own line, not an event of the stream; the record adds the session
+    assert {r.payload["session_id"] for r in agent} == {sess["id"]}
+    shown = [
+        {k: v for k, v in r.payload.items() if k != "session_id"}
+        for r in agent
+        if r.kind != "exposure"
+    ]
     assert shown == [e for e in s.tee.sent if e["type"] != DELTA]
 
 

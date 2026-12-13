@@ -30,9 +30,10 @@ from jsonschema import Draft202012Validator
 from pydantic import BaseModel, ConfigDict, Field
 
 from logos_data.record import StudyRecord
-from logos_question import ethics, framing, hypothesis_candidates, review, synthesis
+from logos_question import challenge, ethics, framing, hypothesis_candidates, review, synthesis
 from logos_question.cards import current as current_cards
-from logos_question.data_view import DataView
+from logos_question.data_view import DataView, evidence_ids, evidence_of, leads
+from logos_question.falsification import PAIRS
 from logos_question.feasibility import (
     TIME_ORDERED,
     confirm_on,
@@ -58,7 +59,8 @@ from logos_question.phases import (
 )
 from logos_question.rules import ceiling_problems, chain_problems, set_problems
 
-HANDOFF_VERSION = "1.0.0"
+#: 1.1 states each hypothesis as a proposal, with its support and its uncertainty.
+HANDOFF_VERSION = "1.1.0"
 SCHEMA_ID = f"https://logos.local/schemas/question-handoff/{HANDOFF_VERSION}.json"
 #: The stop at which a person sends a request back to the data stage.
 REQUEST_BACK = "request_back"
@@ -96,6 +98,8 @@ class HandedQuestion(_Strict):
 
 class HandedHypothesis(_Strict):
     id: str
+    #: a hypothesis is a proposal until a later stage tests it, never a finding
+    status: Literal["proposed, not tested"] = "proposed, not tested"
     form: str
     reasoning: list[str]
     statement: str
@@ -114,6 +118,16 @@ class HandedHypothesis(_Strict):
     grounds: list[str]
     dag_reviewed_by: str | None
     limits: list[str]
+    #: what it rests on, each item with its own numbers: the data handoff's items and the
+    #: kept studies with their checked quote
+    support: list[dict[str, Any]]
+    #: how design tests it: the quantity, the unit, the rows, what supports, refutes or leaves it
+    #: undecided, and what each result changes for the purpose
+    test: dict[str, Any] | None = Field(default=None, exclude_if=lambda v: v is None)
+    #: the independent reviewer's score, 1 to 10 on each criterion, with what it read and why
+    score: dict[str, Any] | None = Field(default=None, exclude_if=lambda v: v is None)
+    #: what is not known about it, from those numbers and its look; none is judged here
+    uncertainty: list[str]
 
 
 class Considered(_Strict):
@@ -190,7 +204,7 @@ class Handoff(_Strict):
         json_schema_extra={"$id": SCHEMA_ID},
     )
 
-    schema_version: Literal["1.0.0"] = HANDOFF_VERSION
+    schema_version: Literal["1.1.0"] = HANDOFF_VERSION
     data_version: str | None
     outcome: Literal["handed", "stopped"]
     question: HandedQuestion | None
@@ -213,6 +227,10 @@ class Handoff(_Strict):
     intake: dict[str, Any] | None
     #: the levels it reaches (exploration, research, handoff), each by its conditions
     readiness: dict[str, Any]
+    #: whether the handoff level is reached: ready for experiment design as it stands; when not,
+    #: what holds it back, each blocking objection still open named (``not_ready``)
+    ready_for_design: bool
+    not_ready: list[str]
     limitations: list[str]
     data_constraints: list[dict[str, Any]] = Field(default_factory=list, exclude_if=lambda v: not v)
 
@@ -235,6 +253,90 @@ def _fields(model: type[BaseModel], item: Any, **given: Any) -> dict[str, Any]:
         name: given[name] if name in given else plain(getattr(item, name))
         for name in model.model_fields
     }
+
+
+#: What of a data item the handoff shows beside a hypothesis: its numbers, not its rows.
+_SHOWN = ("kind", "description", "columns", "counts", "statistics", "size", "part", "command")
+
+
+def testable(h: Any, question: Question) -> bool:
+    """A hypothesis design can test as handed: code wrote its refutation from a prediction on its
+    question's pair, or it is a rival that says how its prediction differs, or its question's
+    family has no pair a prediction reads (its refutation is then stated in words)."""
+    return (
+        h.prediction is not None
+        or (h.rival and bool(h.rival_prediction.strip()))
+        or question.family not in PAIRS
+    )
+
+
+def _standing(
+    record: StudyRecord, h: Any, where: str, data: DataView | None = None
+) -> dict[str, Any]:
+    """What ``h`` rests on, with the numbers, and what is not known about it: from its grounds,
+    its look and the size that matters, as the record holds them; and what else the data
+    handoff relates to its outcome that it does not rest on, which a reader weighs against it."""
+    theory = list(h.chain.theory_grounds) if h.chain else []
+    refs = list(dict.fromkeys([*h.grounds, *theory]))
+    found = evidence_of(record, refs)
+    cards = {c.id: c for c in current_cards(record)}
+    support: list[dict[str, Any]] = []
+    unknown: list[str] = []
+    for ref in refs:
+        if ref in found:
+            item = found[ref]
+            if isinstance(item, str):
+                support.append({"id": ref, "from": "data", "role": "suggested_it", "what": item})
+                unknown.append(f"{ref}: {item}")
+                continue
+            shown = {k: item[k] for k in _SHOWN if k in item}
+            # a result on the part the hypothesis was stated after is what it grew from, not a test
+            role = (
+                "suggested_it"
+                if h.look == "after" or item.get("part") != "confirmation"
+                else "tested_it"
+            )
+            support.append({"id": ref, "from": "data", "role": role, **shown})
+            stats = item.get("statistics") or {}
+            if (p := stats.get("p_value")) is not None:
+                rows = (item.get("counts") or {}).get("n_rows")
+                label = f" ({stats['label']})" if stats.get("label") else ""
+                unknown.append(f"{ref}: p {p} on {rows} rows of the {item.get('part')} part{label}")
+        elif ref in cards:
+            card = cards[ref]
+            # a study cited for the mechanism says why, not whether, this table shows it
+            role = "mechanism" if ref in theory else "related_study"
+            support.append({"id": ref, "from": "literature", "role": role, "title": card.title,
+                            "quote": card.quote})  # fmt: skip
+    if not support:
+        unknown.append("it rests on no data item and no kept study yet")
+    if h.look == "after":
+        unknown.append(
+            f"stated after {', '.join(h.looked) or 'its columns'} were looked at: what it grew "
+            f"from is not a test of it; it can be confirmed only on {where}"
+        )
+    if h.prediction is not None and h.sesoi is None:
+        unknown.append("no size of effect that matters is given: only its sign can refute it")
+    named = {c for cs in (h.columns or {}).values() for c in cs}
+    outcome = {c for c, role in (data.roles if data else {}).items() if role == "outcome"} & named
+    if outcome:
+        # a column known only after the outcome, or barred as a predictor, is no rival account
+        barred = {c for c, known in data.known_before.items() if known is False} | {
+            c for k in data.constraints if k.get("kind") == "forbidden_column"
+            for c in k.get("columns") or []
+        }  # fmt: skip
+        others = evidence_of(record, [k for k in leads(record) if k not in refs])
+        for ref, item in others.items():
+            columns = set(item.get("columns") or []) if isinstance(item, dict) else set()
+            if not outcome & columns or not columns - outcome or (columns - outcome) & barred:
+                continue
+            p = (item.get("statistics") or {}).get("p_value")
+            unknown.append(
+                f"{ref}: the data handoff also relates {', '.join(item.get('columns') or [])} "
+                f"to the outcome{f' (p {p})' if p is not None else ''}; this hypothesis does not "
+                "rest on it"
+            )
+    return {"support": support, "uncertainty": unknown}
 
 
 def _evidence(record: StudyRecord) -> Evidence:
@@ -334,7 +436,7 @@ def _unsound(
     problems = [f"{r}: cited, but its quote was not found in its source" for r in unchecked]
     problems += [
         f"{r}: cited, but the source is no longer eligible"
-        for r in sorted(set(used) - cards.keys())
+        for r in sorted(set(used) - cards.keys() - evidence_ids(record).keys())
     ]
     if data is not None:
         for role in TIME_ORDERED.get(chosen.family, ()):
@@ -351,10 +453,23 @@ def _unsound(
 def _left_open(record: StudyRecord) -> list[str]:
     """The blocking objections of the review still open at the handoff, each a limitation in the
     reviewer's words: the review finds limits, the researcher decides to hand on with them."""
-    return [
-        f"Open after the independent review (#{item['index']}): {item['text']}"
-        for item in open_blockers(record, include_stale=True)
+    blockers = open_blockers(record, include_stale=True)
+    out = [
+        f"Open after the independent review (#{item['index']}): {item['text']}" for item in blockers
     ]
+    # a finding that does not block still counts: one confirmed, or never answered, is a limit
+    # the study hands on with (a missed study, a screening the reviewer reads otherwise)
+    review_ = critique_of(record)
+    if review_ is not None and review_.state == "done":
+        answered = resolutions(record, review_)
+        held = {item["index"] for item in blockers}
+        out += [
+            f"Noted by the independent review (#{index}): {objection.text}"
+            for index, objection in enumerate(review_.objections)
+            if index not in held and objection.status == "open"
+            and (index not in answered or answered[index].outcome == "confirmed")
+        ]  # fmt: skip
+    return out
 
 
 def _condition(name: str, holds: bool, yes: str, no: str) -> dict[str, Any]:
@@ -382,6 +497,11 @@ def readiness(
     gaps = synthesis.gaps(record)
     found = critique_of(record)
     state = critique_state(record)
+    untestable = [
+        f"{h.id} has no prediction on its question's pair, so its refutation is only words"
+        for h in mine
+        if not testable(h, main[0])
+    ]
     repaired = bool(repair_note and found and found.state == "done" and found.basis_sha256)
     sensitive = sensitive_of(record)
     levels = [
@@ -411,8 +531,10 @@ def readiness(
                        "the main question's hypotheses are missing or lack their chain"),
         ]},
         {"level": "handoff", "conditions": [
-            _condition("testable_hypothesis", stop is not None or bool(mine),
-                       "the result names a hypothesis or stops", "no hypothesis ready for design"),
+            _condition("testable_hypothesis", stop is not None or (bool(mine) and not untestable),
+                       "the result names a hypothesis whose refutation code can apply, or stops",
+                       "no hypothesis ready for design: "
+                       + (", ".join(untestable) or "none is stated")),
             _condition("critique", state == "done" or repaired,
                         "review and repairs recorded" if repaired else "this version was reviewed",
                        "no independent critique of the current version"),
@@ -527,13 +649,32 @@ def handoff(
         else p.model_dump(include={"use", "users", "if_a", "if_b", "same_action", "by"}),
         ethics=ethics.checklist(record, [chosen] if chosen else questions, data),
         hypotheses=[
-            HandedHypothesis(**_fields(HandedHypothesis, h, confirm_on=confirm_on(h, data)))
+            HandedHypothesis(
+                **_fields(
+                    HandedHypothesis,
+                    h,
+                    status="proposed, not tested",
+                    confirm_on=(where := confirm_on(h, data)),
+                    score=None
+                    if (s := challenge.score_of(record, h.id)) is None
+                    else s.model_dump(),
+                    **_standing(record, h, where, data),
+                )
+            )
             for h in mine
         ],
         considered=considered,
         requests_back=requests,
         critique=critique,
-        readiness=readiness(record, data, repair_note=repair_note),
+        readiness=(ready := readiness(record, data, repair_note=repair_note)),
+        ready_for_design=ready["levels"][-1]["reached"],
+        not_ready=[
+            c["why"] for level in ready["levels"] for c in level["conditions"] if not c["holds"]
+        ]
+        + [
+            f"open blocking objection on {', '.join(b.get('evidence') or [])}: {b.get('text')}"
+            for b in open_blockers(record, include_stale=True)
+        ],
         intake=None
         if (given := intake_of(record)) is None
         else given.model_dump(include={"problem", "documents", "papers", "scope", "by"}),

@@ -1,7 +1,7 @@
 """The jobs that read the whole file for the data card: ``profile`` and ``count``.
 
 Both are pure functions of the request and the file, as ``execute`` is. They return aggregates
-only; the disclosure level of a local dataset is applied afterwards, in ``disclosure``."""
+only; what may leave the runner is kept afterwards, in ``disclosure``."""
 
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ from logos_tables.reading import Loaded, read_dataset
 from logos_tables.split import coarsest_unit, make_split
 
 from logos_runner import __version__
-from logos_runner.datasets import file_sha256
+from logos_runner.digest import file_sha256
 
 #: The 1st and 99th percentile of each numeric variable, by name. They stay in the runner: the
 #: ``standard`` level shows them in place of the minimum and the maximum.
@@ -63,7 +63,6 @@ def profile(request: JobRequest, path: Path) -> tuple[JobResult, Tails]:
             None if unit is None else frame[unit],
             frame,
         ),
-        disclosure=request.disclosure,
     )
     return JobResult(status="done", profile=profiled, runner_version=__version__), tails
 

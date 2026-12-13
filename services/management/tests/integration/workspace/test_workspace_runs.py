@@ -1369,3 +1369,47 @@ async def test_a_reviewed_question_exports_ed_input_from_the_pinned_publication(
         blocked_submit = await _post(client, f"{design_url}/submit", {}, s.headers)
         assert blocked_submit.status_code == 409, blocked_submit.text
         assert blocked_submit.json()["error"]["code"] == "HANDOFF_STALE"
+
+
+async def test_the_question_stage_analyses_the_pinned_rows_and_writes_nothing_to_the_data(
+    harness: Harness,
+):
+    """The question agent mines the exploration rows of the pinned version with the data stage's
+    method: the look goes on the question stage's own ledger, the data Workspace gains no
+    record, and the run is evidence a candidate or a hypothesis may rest on."""
+    from logos_question import data_view
+
+    from management.workspace.question import store
+    from management.workspace.question.agent import question_toolkit
+
+    async with harness.client() as client:
+        s, data_ws, question_ws, dataset_run = await _published_run(harness, client, sealed=True)
+        project = s.base.removesuffix("/workspaces")
+        link = await _post(client, f"{project}/links", {
+            "source_workspace_id": data_ws["id"], "target_workspace_id": question_ws["id"],
+            "run_id": dataset_run["id"], "message": "Use the verified snapshot",
+        }, s.headers)  # fmt: skip
+        base = f"{project}/links/{link.json()['data']['id']}"
+        await _post(client, f"{base}/decision", {"version": 1, "decision": "approve"}, s.headers)
+        accepted = await _post(client, f"{base}/response", {"accept": True}, s.headers)
+        assert accepted.status_code == 200, accepted.text
+        user = accepted.json()["data"]["response"].get("accepted_by") or dataset_run["started_by"]
+    before = len(await records(harness, data_ws["id"]))
+    context = WorkspaceContext(
+        app_state=harness.app.state, workspace_id=UUID(question_ws["id"]),
+        study_id=UUID(s.project["id"]), kind="question", user_id=UUID(user),
+        role="assistant", model="test",
+    )  # fmt: skip
+    tools = {spec.name: spec.fn for spec in question_toolkit(context)}
+    found = await tools["question_analyse_data"]("subgroups", ["city"])
+    assert found.data["method"] == "subgroups" and found.data["run"]
+    assert len(await records(harness, data_ws["id"])) == before  # nothing written to the data
+    async with study_writes(harness.app.state, UUID(question_ws["id"])) as db:
+        held = await db.get(Workspace, UUID(question_ws["id"]))
+        record = await store.load(db, held)
+        data = data_view.read(record, None, record.facts)
+        own = [look for look in data.looks if look.check == "mining_subgroups"]
+        assert own and "city" in own[-1].columns and own[-1].seal != "unsealed"
+        assert data_view.evidence_ids(record)[found.data["run"]] == "analyses"
+    with pytest.raises(Refused, match="not a column"):
+        await tools["question_analyse_data"]("subgroups", ["nope"])

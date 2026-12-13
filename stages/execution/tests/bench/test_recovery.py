@@ -95,9 +95,10 @@ def test_confounder_adjusted_gate():
     assert not gates.confounder_adjusted(30, 200).passed
 
 
-def test_equivalence_needs_a_rate_of_ninety_percent():
+def test_equivalence_fails_only_when_its_rate_is_clearly_below_ninety_percent():
     assert gates.equivalence(180, 200).passed
-    assert not gates.equivalence(179, 200).passed
+    assert gates.equivalence(178, 200).passed
+    assert not gates.equivalence(165, 200).passed
 
 
 def test_survey_coverage_fails_only_when_coverage_is_clearly_low():

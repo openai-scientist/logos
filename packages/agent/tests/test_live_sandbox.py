@@ -22,6 +22,7 @@ from logos_agent import (
     AgentConfig,
     CellDisclosure,
     ConfigError,
+    ExecDisclosure,
     MemoryRecord,
     Mode,
     Runtime,
@@ -64,7 +65,7 @@ async def test_a_sandbox_agent_runs_pandas_in_docker_without_network_through_9ro
         runs.append(run)
         return f"run-{len(runs)}"
 
-    guard = shell_guardrail(CellDisclosure(), on_run, lambda: {"age", "income"})
+    guard = shell_guardrail(ExecDisclosure(min_cell=5), on_run, lambda: {"age", "income"})
     sandbox = Sandbox(
         run_config=SandboxRunConfig(
             client=DockerSandboxClient(docker.from_env()),
@@ -96,7 +97,8 @@ async def test_a_sandbox_agent_runs_pandas_in_docker_without_network_through_9ro
     print(f"answer: {out.output}")
     assert out.status == "done"
     ok = [r for r in runs if r.execution_status == "succeeded"]
-    assert any(abs(r.output["age"]["mean"] - mean) < 1e-3 for r in ok if "age" in r.output)
+    ages = [r.output["age"]["mean"] for r in ok if "age" in (r.output or {})]
+    assert any(abs(age - mean) < 1e-3 for age in ages)
     assert any(r.execution_status == "failed" and "pypi" in r.command for r in runs)
     shown = [e for e in record.of_type("tool.finished") if e["tool"] == "exec_command"]
     assert len(shown) == len(runs)

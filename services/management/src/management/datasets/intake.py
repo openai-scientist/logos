@@ -8,7 +8,7 @@ it again from the raw file and checks the result against the recorded ``output_s
 is an integrity error). A raw file of the same bytes as one the project already took reuses that
 file's Intake instead of typing it again.
 
-A local file (kept on a runner) and a zip file get no Intake: the Platform does not read their data.
+A zip file gets no Intake: the Platform does not read its data.
 """
 
 import logging
@@ -119,7 +119,7 @@ async def prepare_intake(
     storage_key: str | None,
     sha256: str,
 ) -> IntakeResult | None:
-    """The Intake of a stored raw file, or None when there is none: the file is local or a zip,
+    """The Intake of a stored raw file, or None when there is none: the file is a zip,
     or the core cannot give back every cell of it (logged by kind, never by content)."""
     if storage_key is None or PurePosixPath(storage_key).suffix.lower() not in INTAKE_EXTENSIONS:
         return None
@@ -143,9 +143,7 @@ def intake_version(raw: DatasetVersion, result: IntakeResult, user_id: UUID) -> 
         version_number=raw.version_number,
         kind="intake",
         parent_version_id=raw.id,
-        storage="platform",
         storage_key=None,
-        disclosure="standard",
         original_filename=raw.original_filename,
         size_bytes=0,
         # No file of its own: the hash that names its data is the table's.

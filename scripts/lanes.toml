@@ -39,10 +39,10 @@ ignore = [
 
 # Files that tests read at run time: the graph cannot see them. path glob -> lanes ("project:dir").
 [data_deps]
-"services/management/contract/**" = ["management:tests/unit/research/contracts", "logos-experiment-design:tests/contract"]
+"services/management/contract/**" = ["management:tests/unit/research/contracts"]
 "eval/s1/**" = ["logos-eval:tests"]  # the frozen answer key
 "eval/fixtures/so2025/**" = ["logos-contract:tests", "logos-analysis:tests", "logos-hypothesis:tests/flow", "logos-execution:tests/data"]
-"stages/hypothesis/tests/fixtures/live/**" = ["logos-hypothesis:tests/unit", "logos-experiment-design:tests/contract"]
+"stages/hypothesis/tests/fixtures/live/**" = ["logos-hypothesis:tests/unit"]
 "packages/analysis/tests/fixtures/separation_level_*" = ["logos-recompute:tests"]
 "packages/recompute/tests/shared_tables/**" = ["logos-recompute:tests"]  # the tables both computations read
 "services/runner/sandbox/harness.py" = ["logos-runner:tests"]  # a test loads the harness by path
@@ -71,10 +71,6 @@ dir = "stages/dataset"
 
 [projects.logos-hypothesis]
 dir = "stages/hypothesis"
-
-[projects.logos-experiment-design]
-dir = "stages/experiment-design"
-shards = 2
 
 [projects.logos-writing]
 dir = "stages/writing"

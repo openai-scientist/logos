@@ -15,7 +15,7 @@ from logos_tables.reading import read_dataset
 from logos_tables.recipe import kept_words
 
 from logos_runner import __version__
-from logos_runner.datasets import file_sha256
+from logos_runner.digest import file_sha256
 
 
 def table(request: JobRequest, path: Path) -> tuple[JobResult, TableNames]:

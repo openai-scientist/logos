@@ -23,11 +23,10 @@ import json
 from collections.abc import Callable, Iterable
 from typing import Any
 
-from logos_contract import PLATFORM_DATASET, JobRequest, TableAsk, TableCall, TableRecipe
+from logos_contract import PLATFORM_DATASET, TableAsk, TableCall, TableRecipe
 from logos_contract.words import DIRECTION_WORDS
 from logos_engine.context import RunContext
 from logos_engine.harness import Actor, Workspace
-from logos_engine.publish import PlatformClosed, PlatformError
 from logos_tables.fdr import benjamini_hochberg
 from logos_tables.firewall import answer_screened
 from logos_tables.masks import as_missing
@@ -143,8 +142,8 @@ def _answers(
     ctx: RunContext, snapshot: dict[str, Any], argses: list[dict[str, Any]], op: str = OP
 ) -> list[dict[str, Any]]:
     """One answer per call of ``op`` (the scan unless named) with each of ``argses``, asked
-    together: in the engine for a file the Platform sent, otherwise from the researcher's runner.
-    Either way the output firewall has checked them."""
+    together, in the engine, on the file the Platform sent; the output firewall has checked
+    them."""
     primary = _primary(snapshot)
     info = dict(ctx.params.get("dataset") or {})
     sha256 = info.get("sha256") or primary.get("sha256")
@@ -161,27 +160,7 @@ def _answers(
         frame = read_dataset(held.path, ask.filename, ask.max_unpacked_bytes).frame
         kept = kept_words(ask.recipe.steps) if ask.recipe is not None else None
         return answer_screened(as_missing(stored(frame), kept), ask)
-    if info.get("storage") == "platform":
-        raise _NoAnswer("the Platform did not send the file of this dataset version")
-    version = info.get("dataset_version_id") or primary.get("dataset_version_id")
-    if not version or not sha256:
-        raise _NoAnswer("the run names no dataset version")
-    try:
-        result = ctx.run_job_blocking(
-            JobRequest(kind="table", dataset_version_id=version, snapshot_sha256=sha256, table=ask),
-            timeout_seconds=int(ctx.settings.exploration_job_timeout_seconds),
-        )
-    except PlatformClosed:
-        raise
-    except PlatformError as exc:
-        # a refusal the Platform names (its scan rules, a dataset it does not hold) means the read
-        # could not be made; an unreachable Platform names none and still stops the step
-        if exc.code is None:
-            raise
-        raise _NoAnswer(str(exc)) from exc
-    if result.status != "done" or not result.table or len(result.table) != len(argses):
-        raise _NoAnswer(result.error or f"the data host answered {result.status}")
-    return result.table
+    raise _NoAnswer("the Platform did not send the file of this dataset version")
 
 
 def _answer(ctx: RunContext, snapshot: dict[str, Any], args: dict[str, Any]) -> dict[str, Any]:

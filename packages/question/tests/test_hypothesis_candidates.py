@@ -212,3 +212,47 @@ def test_revisions_reject_other_questions_and_obsolete_predecessors_atomically()
     changed = proposals.revise_question(record, None, question.id, text="Why do grades fall?")
     assert candidates.view(record, changed.id) == []
     assert candidates.view(record, question.id) == []
+
+
+def _open_question(record):
+    return proposals.new_question(
+        record,
+        None,
+        text="Why do students work?",
+        family="other",
+        kind="other",
+        source="agent",
+        proposed_by="agent:test",
+    )
+
+
+def test_a_hypothesis_grows_from_a_candidate_and_says_what_the_candidate_cannot_give():
+    record = MemoryRecord()
+    question = _open_question(record)
+    (candidate,) = candidates.propose(record, None, question.id, [_input()], by="agent:test")
+    made = proposals.new_hypothesis(
+        record, None, question_id=question.id, form="effect", candidate=candidate.id,
+        proposed_by="agent:test",
+    )  # fmt: skip
+    assert made.statement == candidate.statement
+    assert made.chain.mechanism == candidate.mechanism and made.chain.theory == ""
+    assert candidate.expected_observation in made.refuted_if
+    assert candidate.id in made.based_on
+    assert any("no general theory" in limit for limit in made.limits)
+    assert any("predicts no direction" in limit for limit in made.limits)
+
+
+def test_without_a_candidate_a_hypothesis_still_states_its_theory():
+    record = MemoryRecord()
+    question = _open_question(record)
+    with pytest.raises(ValueError, match="theory"):
+        proposals.new_hypothesis(
+            record, None, question_id=question.id, form="effect", statement="Need drives work",
+            chain={"theory": "", "mechanism": "Costs", "theory_grounds": []},
+            refuted_if="No link", proposed_by="agent:test",
+        )  # fmt: skip
+    with pytest.raises(ValueError, match="not a current exploratory candidate"):
+        proposals.new_hypothesis(
+            record, None, question_id=question.id, form="effect", candidate="missing",
+            proposed_by="agent:test",
+        )  # fmt: skip
