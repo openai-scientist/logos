@@ -91,7 +91,7 @@ async def test_mixed_paper_document_citations_and_history(harness, monkeypatch):
     contents = {}
     retrieved, _ = _setup(harness, contents)
 
-    async def complete(_state, _model_value, system, prompt):
+    async def complete(_state, _model_value, system, prompt, on_text=None):
         if system.startswith("Verify each claim"):
             claims = json.loads(prompt)["claims"]
             return json.dumps(

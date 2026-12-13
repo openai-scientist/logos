@@ -57,7 +57,7 @@ def test_prose_keeps_a_citation_on_the_following_line():
 
 @pytest.mark.asyncio
 async def test_verification_rejects_contradiction_uncited_cell_and_inexact_quote(monkeypatch):
-    async def complete(*_args):
+    async def complete(*_args, **_kwargs):
         return json.dumps(
             {
                 "claims": [
@@ -113,7 +113,7 @@ async def test_verification_retry_is_bounded_and_cancellable(
 ):
     calls = 0
 
-    async def complete(*_args):
+    async def complete(*_args, **_kwargs):
         nonlocal calls
         calls += 1
         if calls == 1:
@@ -142,7 +142,7 @@ async def test_verification_retry_is_bounded_and_cancellable(
 async def test_verification_retry_stops_after_two_failures(monkeypatch):
     calls = 0
 
-    async def complete(*_args):
+    async def complete(*_args, **_kwargs):
         nonlocal calls
         calls += 1
         raise APIError(502, "PAPER_MODEL_ERROR", "failed", reason="provider_transient")
@@ -162,7 +162,7 @@ async def test_verification_progress_is_emitted_once_only_when_claims_are_checke
     events = []
     attempts = 0
 
-    async def complete(*_args):
+    async def complete(*_args, **_kwargs):
         nonlocal attempts
         attempts += 1
         if attempts == 1:
@@ -208,7 +208,7 @@ async def test_ambiguous_followup_requests_clarification_without_retrieval(monke
 
 @pytest.mark.asyncio
 async def test_table_context_source_identity_and_cross_paper_relation(monkeypatch):
-    async def complete(*args):
+    async def complete(*args, **_kwargs):
         data = json.loads(args[-1])
         assert data["claims"][0]["row"] == "Accuracy"
         assert data["claims"][0]["column"] == "Paper 1"
@@ -239,7 +239,7 @@ async def test_table_context_source_identity_and_cross_paper_relation(monkeypatc
 
 @pytest.mark.asyncio
 async def test_escaped_pipe_and_multiple_sentences_are_checked_as_one_cell(monkeypatch):
-    async def complete(*args):
+    async def complete(*args, **_kwargs):
         claims = json.loads(args[-1])["claims"]
         assert len(claims) == 1 and claims[0]["text"] == r"Uses A \| B. Then C [1]"
         return json.dumps({"claims": [{"id": 0, "status": "insufficient", "evidence": []}]})
@@ -256,7 +256,7 @@ async def test_escaped_pipe_and_multiple_sentences_are_checked_as_one_cell(monke
 
 @pytest.mark.asyncio
 async def test_canonical_row_labels_are_structural_but_factual_labels_are_not(monkeypatch):
-    async def complete(*_args):
+    async def complete(*_args, **_kwargs):
         return json.dumps(
             {
                 "claims": [

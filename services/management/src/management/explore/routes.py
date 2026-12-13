@@ -647,7 +647,11 @@ async def stream_ask(
             _running.pop(key, None)
 
     async def run() -> None:
-        tokens = ask_progress.bind(lambda event: queue.put_nowait(("progress", event)), disarm)
+        tokens = ask_progress.bind(
+            lambda event: queue.put_nowait(("progress", event)),
+            disarm,
+            lambda text: queue.put_nowait(("draft", {"text": text})),
+        )
         try:
             async with request.app.state.session_factory() as worker_db:
                 result = await ask_in_session(

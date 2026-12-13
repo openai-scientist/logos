@@ -47,7 +47,7 @@ async def _event_data(response: httpx.Response):
         yield "\n".join(data)
 
 
-async def _stream_text(response: httpx.Response) -> str:
+async def _stream_text(response: httpx.Response, on_text=None) -> str:
     pieces = []
     async for data in _event_data(response):
         data = data.strip()
@@ -84,6 +84,8 @@ async def _stream_text(response: httpx.Response) -> str:
                 if not isinstance(content, str):
                     raise ValueError("The model stream returned invalid answer text")
                 pieces.append(content)
+                if on_text is not None:
+                    on_text(content)
             if reason := choice.get("finish_reason"):
                 if reason != "stop":
                     raise ValueError("The model answer did not complete")
@@ -107,7 +109,8 @@ async def sources(db: AsyncSession, project_id: UUID, ids: list[UUID]):
     return found
 
 
-async def complete(state: Any, model: Any, system: str, prompt: str) -> str:
+async def complete(state: Any, model: Any, system: str, prompt: str, on_text=None) -> str:
+    """The model's answer; ``on_text`` gets each piece of it as the model writes it."""
     started = time.monotonic()
     try:
         async with (
@@ -133,7 +136,7 @@ async def complete(state: Any, model: Any, system: str, prompt: str) -> str:
             ) as response:
                 response.raise_for_status()
                 if "text/event-stream" in response.headers.get("content-type", "").lower():
-                    return await _stream_text(response)
+                    return await _stream_text(response, on_text)
                 # Some compatible providers return JSON even when streaming was requested.
                 await response.aread()
                 choice = response.json()["choices"][0]
@@ -142,14 +145,17 @@ async def complete(state: Any, model: Any, system: str, prompt: str) -> str:
                     "stop",
                 ):
                     raise ValueError("The model answer did not complete")
-                return _answer_text(choice["message"]["content"])
+                text = _answer_text(choice["message"]["content"])
+                if on_text is not None:
+                    on_text(text)
+                return text
     except (httpx.HTTPError, TimeoutError, ValueError, KeyError, IndexError, TypeError) as exc:
         response = getattr(exc, "response", None)
         status = response.status_code if response is not None else None
         if status in (400, 422) and "reasoning_effort" in payload:
             token = _paper_effort.set(False)
             try:
-                return await complete(state, model, system, prompt)
+                return await complete(state, model, system, prompt, on_text)
             finally:
                 _paper_effort.reset(token)
         ray = response.headers.get("cf-ray", "") if response is not None else ""
@@ -608,6 +614,7 @@ async def _answer(
                 else ""
             ),
             f"{context}Excerpts:\n{excerpts}\n\nQuestion: {question}",
+            on_text=ask_progress.draft,
         )
         logger.info(
             "Paper synthesis completed (duration_ms=%s)",

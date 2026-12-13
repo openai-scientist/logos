@@ -69,7 +69,7 @@ async def test_paper_answer_evidence_and_source_scope(harness, monkeypatch):
     async def model(*_args):
         return SimpleNamespace(model="test-model")
 
-    async def complete(*_args):
+    async def complete(*_args, **_kwargs):
         if _args[-2].startswith("Verify each claim"):
             claims = json.loads(_args[-1])["claims"]
             return json.dumps(

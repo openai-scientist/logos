@@ -120,3 +120,59 @@ async def test_stream_delivers_known_errors_after_headers(harness, monkeypatch):
     assert json.loads(frames[-1].split("data: ")[1])["code"] == "PAPER_NOT_SEARCHABLE"
     # A compressing proxy (Next.js's rewrite) holds back every event until the end otherwise.
     assert "no-transform" in response.headers["cache-control"]
+
+
+async def test_stream_sends_the_answer_as_the_model_writes_it(harness, monkeypatch):
+    async def allowed(*_args):
+        pass
+
+    async def writing(*_args):
+        ask_progress.emit("synthesize", "Generating an answer from retrieved excerpts")
+        for piece in ("The base ", "model used ", "8 heads [1]."):
+            ask_progress.draft(piece)
+        ask_progress.draft("")  # nothing to send
+        return SimpleNamespace(data={"id": "step"})
+
+    monkeypatch.setattr(routes, "_writer", allowed)
+    monkeypatch.setattr(routes.service, "session_of", allowed)
+    monkeypatch.setattr(routes, "ask_in_session", writing)
+    async with harness.factory() as db:
+        response = await routes.stream_ask(
+            uuid4(),
+            uuid4(),
+            routes.SessionAsk(question="heads?"),
+            SimpleNamespace(app=harness.app),
+            None,
+            db,
+        )
+        frames = [frame async for frame in response.body_iterator]
+    names = [frame.split("\n")[0].removeprefix("event: ") for frame in frames]
+    assert names == ["start", "progress", "draft", "draft", "draft", "result"]
+    drafts = [
+        json.loads(f.split("data: ")[1])["text"] for f in frames if f.startswith("event: draft")
+    ]
+    assert "".join(drafts) == "The base model used 8 heads [1]."
+    # The draft is for the stream only; the saved step keeps just the reported steps.
+    ask_progress.draft("after the ask")  # no stream bound: ignored
+
+
+async def test_paper_model_text_reaches_the_draft_piece_by_piece():
+    from management.explore import paper_answers
+
+    lines = [
+        'data: {"choices":[{"index":0,"delta":{"content":"Eight "}}]}',
+        "",
+        'data: {"choices":[{"index":0,"delta":{"content":"heads."},"finish_reason":"stop"}]}',
+        "",
+        "data: [DONE]",
+        "",
+    ]
+
+    class Response:
+        async def aiter_lines(self):
+            for line in lines:
+                yield line
+
+    seen: list[str] = []
+    assert await paper_answers._stream_text(Response(), seen.append) == "Eight heads."
+    assert seen == ["Eight ", "heads."]
