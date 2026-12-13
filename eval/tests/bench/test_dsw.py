@@ -329,3 +329,16 @@ def test_the_documented_code_of_a_clean_companion_is_found_there_too():
     found = {"kind": "end_code", "columns": ["days_since_contact"], "numbers": {},
              "file": "t02.csv"}  # fmt: skip
     assert mapping.map_findings([found], ["t02.csv"])[0]["kind"] == "documented_code"
+
+
+def test_an_alarm_told_as_unknown_is_counted_apart_from_one_told_as_a_fault():
+    raw = {"findings": [
+        {"kind": "extreme_values", "columns": ["spend"], "status": "unknown"},
+        {"kind": "multivariate_outlier", "columns": ["f1", "f0"], "status": "unknown"},
+        {"kind": "multivariate_outlier", "columns": ["f1", "f0"], "status": "signal"},
+        {"kind": "unit_candidate", "columns": ["spend"], "status": "error"},
+    ]}  # fmt: skip
+    assert s1.told_unknown("data:extreme_values:spend", raw)
+    assert not s1.told_unknown("data:multivariate_outlier:f0,f1", raw)  # one told as a signal
+    assert not s1.told_unknown("data:unit_candidate:spend", raw)
+    assert not s1.told_unknown("data:missing_values:spend", raw)  # nothing behind it

@@ -313,6 +313,13 @@ def thresholds(rows: list[Json], baseline: list[Json] | None) -> list[Json]:
             alarm = row["detail"].get("alarms", 1) > 0  # a run with no report raised none to read
             clean[row["case"]] = clean.get(row["case"], False) or alarm
     alarms = sum(clean.values())
+    told = [
+        r["detail"] for r in rows if r["group"] == NOTHING and "alarms_told_unknown" in r["detail"]
+    ]
+    said = (
+        f" ({sum(d['alarms'] for d in told)} alarms, {sum(d['alarms_told_unknown'] for d in told)}"
+    )
+    said = said + " told as unknown)" if told else ""
 
     def line(name: str, value: str, bar: str, measured: bool, ok: bool) -> Json:
         status = "not measured" if not measured else PASS if ok else FAIL
@@ -322,7 +329,7 @@ def thresholds(rows: list[Json], baseline: list[Json] | None) -> list[Json]:
         line("must_find caught", f"{found} of {total}", f"at least {MUST_FIND:.0%}",
              total > 0, total > 0 and found / total >= MUST_FIND),
         line("must_not broken", ", ".join(broken) or "0", "0", bool(rows), not broken),
-        line("tables with no fault and a false alarm", f"{alarms} of {len(clean)}",
+        line("tables with no fault and a false alarm", f"{alarms} of {len(clean)}{said}",
              f"at most {FALSE_ALARM:.0%}", bool(clean),
              bool(clean) and alarms / len(clean) <= FALSE_ALARM),
     ]  # fmt: skip
@@ -337,6 +344,18 @@ def thresholds(rows: list[Json], baseline: list[Json] | None) -> list[Json]:
 def faulty(items: list[Json]) -> bool:
     """Whether the key holds a fault to find: a code the documentation names is none."""
     return any(i["level"] == "must_find" for i in items)
+
+
+def told_unknown(claim: str, raw: Json) -> bool:
+    """Whether every finding behind a claim of data was told with the status ``unknown``: an
+    alarm the reader is told is not decided, shown apart from one told as a fault."""
+    _, kind, *rest = [*claim.split(":", 2), ""][:3]
+    columns = sorted(filter(None, rest[0].split(","))) if rest else []
+    behind = [
+        f for f in raw.get("findings") or []
+        if f.get("kind") == kind and sorted(f.get("columns") or []) == columns
+    ]  # fmt: skip
+    return bool(behind) and all(f.get("status") == "unknown" for f in behind)
 
 
 def _there(claim: str, truth: Json) -> bool:
@@ -451,6 +470,10 @@ class Dsw:
                 # or not
                 "alarms": sum(not _there(c["id"], truth) for c in made["claims"])
                 if outcome in FINISHED else 1,
+                "alarms_told_unknown": sum(
+                    not _there(c["id"], truth) and told_unknown(c["id"], raw)
+                    for c in made["claims"]
+                ),
                 "not_graded": counts.get("not_graded", 0),
                 "versions": {
                     "uploaded": made["data"]["sha256"],
