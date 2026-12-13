@@ -576,6 +576,7 @@ async def ask_in_session(
             before,
             extra_tables=list(zip(names[1:], reads[1:], strict=True)) or None,
             name=names[0],
+            on_text=ask_progress.draft if ask_progress.drafting() else None,
         )
         if answer.get("status") == "ok" and answer.get("code"):
             ask_progress.emit("code", "Analysis returned executable code")

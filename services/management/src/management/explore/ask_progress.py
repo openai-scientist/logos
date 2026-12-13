@@ -28,6 +28,11 @@ def reset(tokens) -> None:
     _draft.reset(tokens[3])
 
 
+def drafting() -> bool:
+    """Whether this ask streams its answer as it is written."""
+    return _draft.get() is not None
+
+
 def draft(text: str) -> None:
     """Text of the answer as the model writes it, for the stream only: the answer that is saved
     is the one checked afterwards, which may drop sentences the excerpts do not support."""

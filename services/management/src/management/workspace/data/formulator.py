@@ -22,7 +22,9 @@ from __future__ import annotations
 
 import base64
 import io
+import json
 import logging
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
@@ -123,6 +125,57 @@ async def model(db, app_state) -> Model:
     return stage
 
 
+async def explain(
+    app_state,
+    model: Model,
+    question: str,
+    refined_goal: Any,
+    rows: list[dict[str, Any]],
+    on_text: Callable[[str], None],
+) -> str | None:
+    """The explorer's plain-language explanation of ``rows``, each piece handed to ``on_text``
+    as the model writes it; None when it could not be written (the answer stands without it)."""
+    request = {
+        "question": question,
+        "refined_goal": refined_goal if isinstance(refined_goal, dict) else {},
+        "rows": rows,
+        "gateway_base": model.base_url,
+        "lease": model.api_key,
+        "model": model.model,
+    }
+    pieces: list[str] = []
+    try:
+        async with (
+            httpx.AsyncClient(
+                timeout=app_state.settings.explorer_timeout_seconds,
+                transport=getattr(app_state, "explorer_transport", None),
+            ) as client,
+            client.stream(
+                "POST",
+                f"{app_state.settings.explorer_url.rstrip('/')}/explain-result",
+                json=request,
+            ) as response,
+        ):
+            if response.status_code != 200:
+                return None
+            failed = False
+            async for line in response.aiter_lines():
+                if line.startswith("event: error"):
+                    failed = True
+                elif line.startswith("data:") and not failed:
+                    piece = json.loads(line[5:]).get("text")
+                    if isinstance(piece, str) and piece:
+                        piece = piece.replace(model.api_key, "[key]")
+                        pieces.append(piece)
+                        on_text(piece)
+            if failed:
+                return None
+    except (httpx.HTTPError, ValueError) as exc:
+        logger.warning("explanation stream failed: %s", type(exc).__name__)
+        return None
+    return "".join(pieces) or None
+
+
 #: The rows of a parent's answer Data Formulator is shown as a sample in a follow-up.
 SAMPLE_ROWS = 10
 
@@ -161,11 +214,14 @@ async def ask(
     *,
     extra_tables: list[tuple[str, Table]] | None = None,
     name: str = TABLE_NAME,
+    on_text: Callable[[str], None] | None = None,
 ) -> dict[str, Any]:
     """The explorer's answer to ``question`` over ``read``: status, code, rows, chart and the
     agent's ``dialog`` (to be kept server-side, never returned). A failed or timed-out call is an
     answer with status "error", not an exception. ``parent`` is a follow-up: the parent answer's
-    dialog and its result rows (the explorer re-runs the parent's script over ``read``)."""
+    dialog and its result rows (the explorer re-runs the parent's script over ``read``).
+    With ``on_text`` the result's explanation is asked for afterwards and handed to it piece by
+    piece as the model writes it (Explore's ask stream)."""
     settings = app_state.settings
     request = {
         "table": base64.b64encode(read.parquet).decode(),
@@ -175,6 +231,8 @@ async def ask(
         "lease": model.api_key,
         "model": model.model,
     }
+    if on_text is not None:
+        request["explain"] = False
     reads = [read]
     if extra_tables:
         reads.extend(table for _, table in extra_tables)
@@ -237,6 +295,10 @@ async def ask(
     else:
         # the explorer reads the result rows aloud: never for rows that are held back
         text = answer.get("explanation")
+        if on_text is not None and rows:
+            text = await explain(
+                app_state, model, question, answer.get("refined_goal"), rows, on_text
+            )
         if isinstance(text, str):
             explanation = tidy(text, EXPLANATION_CHARS) or None
     return {

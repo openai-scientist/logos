@@ -27,6 +27,7 @@ os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
 
 import anyio
 import numpy as np
+import httpx
 import pandas as pd
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import JSONResponse, StreamingResponse
@@ -68,6 +69,8 @@ class ExploreRequest(BaseModel):
     #: table, so the parent's result table is rebuilt here by that script, not sent.
     dialog: list[dict[str, Any]] | None = None
     data_sample: list[dict[str, Any]] | None = None
+    #: False when the caller asks /explain-result for the explanation itself, to stream it.
+    explain: bool = True
 
     @model_validator(mode="after")
     def validate_tables(self):
@@ -309,6 +312,74 @@ def _detail(client: Any, req: ExplainRequest) -> dict[str, Any]:
     return clean(detail)
 
 
+class ResultExplanationRequest(BaseModel):
+    question: str = Field(min_length=1)
+    refined_goal: dict[str, Any] = Field(default_factory=dict)
+    rows: list[dict[str, Any]] = Field(max_length=MAX_ROWS)
+    gateway_base: str
+    lease: str
+    model: str
+
+
+def _explanation_pieces(req: ResultExplanationRequest):
+    """The explanation's text as the model writes it (an OpenAI-compatible stream)."""
+    messages = _explain_messages(req.question, req.refined_goal, req.rows)
+    if messages is None:
+        return
+    with (
+        httpx.Client(timeout=EXPLAIN_SECONDS) as http,
+        http.stream(
+            "POST",
+            req.gateway_base.rstrip("/") + "/chat/completions",
+            headers={"Authorization": f"Bearer {req.lease}"},
+            json={
+                "model": req.model,
+                "messages": messages,
+                "max_tokens": EXPLAIN_TOKENS,
+                "stream": True,
+            },
+        ) as response,
+    ):
+        response.raise_for_status()
+        if "text/event-stream" not in response.headers.get("content-type", "").lower():
+            response.read()
+            yield str(response.json()["choices"][0]["message"]["content"] or "")
+            return
+        for line in response.iter_lines():
+            data = line[5:].strip() if line.startswith("data:") else ""
+            if not data or data == "[DONE]":
+                continue
+            for choice in json.loads(data).get("choices") or []:
+                if choice.get("index", 0) != 0:
+                    continue
+                piece = (choice.get("delta") or {}).get("content")
+                if isinstance(piece, str) and piece:
+                    yield piece
+
+
+@app.post("/explain-result")
+def explain_result(req: ResultExplanationRequest) -> StreamingResponse:
+    """The plain-language explanation of an answer's result, streamed as SSE ``data: {"text"}``
+    events while the model writes it; an ``error`` event ends a stream that failed, and the
+    caller keeps the answer without an explanation."""
+
+    def events():
+        try:
+            for piece in _explanation_pieces(req):
+                if req.lease:
+                    piece = piece.replace(req.lease, "")
+                yield f"data: {json.dumps({'text': piece}, ensure_ascii=False)}\n\n"
+        except Exception as exc:  # noqa: BLE001 - the explanation is optional; never leak why
+            log.warning("explanation stream failed: %s", type(exc).__name__)
+            yield 'event: error\ndata: {"code": "EXPLANATION_FAILED"}\n\n'
+
+    return StreamingResponse(
+        events(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no"},
+    )
+
+
 @app.post("/explain")
 def explain(req: ExplainRequest) -> dict[str, Any]:
     from data_formulator.agents.client_utils import Client
@@ -362,25 +433,34 @@ def _tidy(text: str, limit: int) -> str:
     return "\n".join(kept) if kept else (lines and next((x for x in lines if x), ""))[:limit]
 
 
-def _explain(
-    client: Any, req: ExploreRequest, refined: dict[str, Any], rows: list[dict]
-) -> str | None:
-    """One small model call over the question and the first result rows; None on any failure."""
+def _explain_messages(
+    question: str, refined: dict[str, Any], rows: list[dict]
+) -> list[dict[str, str]] | None:
+    """The explanation prompt over the question and the first result rows; None without rows."""
     shown = rows[:EXPLAIN_ROWS]
     if not shown:
         return None
     goal = refined.get("detailed_instruction") or refined.get("display_instruction") or ""
     user = (
-        f"Question: {req.question}\n"
+        f"Question: {question}\n"
         f"Refined goal: {str(goal)[:500]}\n"
         f"Columns: {', '.join(str(c) for c in shown[0])}\n"
         f"Result rows (first {len(shown)} of {len(rows)} returned):\n"
         f"{json.dumps(shown, default=str, ensure_ascii=False)}"
     )
-    messages = [
+    return [
         {"role": "system", "content": EXPLAIN_SYSTEM},
         {"role": "user", "content": user},
     ]
+
+
+def _explain(
+    client: Any, req: ExploreRequest, refined: dict[str, Any], rows: list[dict]
+) -> str | None:
+    """One small model call over the question and the first result rows; None on any failure."""
+    messages = _explain_messages(req.question, refined, rows)
+    if messages is None:
+        return None
     try:
         response = client.get_completion(
             messages=messages, max_tokens=EXPLAIN_TOKENS, timeout=EXPLAIN_SECONDS, num_retries=0
@@ -589,7 +669,7 @@ def _run_agent(req: ExploreRequest, root: str) -> dict[str, Any]:
                 got = result["content"]
                 got_rows = got["rows"][:MAX_ROWS]
                 got_columns = list(got_rows[0]) if got_rows else []
-                if not any(
+                if req.explain and not any(
                     _passes_through(frame, int(got["virtual"]["row_count"]), got_columns)
                     for frame in frames
                 ):
