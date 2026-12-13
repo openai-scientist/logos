@@ -27,10 +27,10 @@ def _question(text, family="effect", **extra):
     )
 
 
-def _hypothesis(question, statement, rival=False):
+def _hypothesis(question, statement, rival=False, form="effect"):
     return Hypothesis(
         question=question.id,
-        form="effect",
+        form=form,
         statement=statement,
         refuted_if="Inside the SESOI.",
         chain=Chain(
@@ -57,6 +57,16 @@ def _theory_citation(record):
             proposed_by="agent:q",
         )
     )
+
+
+def _described(record, question):
+    """What a describe question holds: a main hypothesis of what the description will show and a
+    rival with a different prediction, grounded on a kept card."""
+    _theory_citation(record)
+    return [
+        record.append(_hypothesis(question, "Most students work.", form="structure")),
+        record.append(_hypothesis(question, "Few students work.", rival=True, form="structure")),
+    ]
 
 
 def test_nothing_is_handed_before_a_person_chooses_the_main_question():
@@ -116,8 +126,11 @@ def test_a_hypothesis_grown_after_a_look_is_handed_with_its_numbers_and_what_is_
     h = SimpleNamespace(grounds=["finding-v"], chain=None, look="after", looked=["visits"],
                         prediction="< 0", sesoi=None,
                         columns={"x": ["visits"], "y": ["y"]})  # fmt: skip
-    view = SimpleNamespace(roles={"y": "outcome"}, known_before={"followup": False},
-                           constraints=({"kind": "forbidden_column", "columns": ["leak", "y"]},))
+    view = SimpleNamespace(
+        roles={"y": "outcome"},
+        known_before={"followup": False},
+        constraints=({"kind": "forbidden_column", "columns": ["leak", "y"]},),
+    )
     standing = _standing(record, h, "unseen rows", view)
     # a column known only after the outcome, one barred, or the outcome alone is no rival
     assert not any(u.startswith(("finding-l", "finding-b", "finding-y"))
@@ -138,12 +151,15 @@ def test_a_hypothesis_grown_after_a_look_is_handed_with_its_numbers_and_what_is_
     ]
 
 
-def test_a_describe_question_is_handed_with_no_hypothesis():
+def test_a_describe_question_is_handed_with_its_main_hypothesis_and_a_rival():
     record = MemoryRecord()
-    record.append(
+    question = record.append(
         _question("What share of students work?", "describe", main=True, chosen_by="person:dat")
     )
-    assert handoff(record)["hypotheses"] == []
+    with pytest.raises(HandoffRefused, match="a describe question holds 2 to 4 hypotheses"):
+        handoff(record)
+    held = _described(record, question)
+    assert [h["id"] for h in handoff(record)["hypotheses"]] == [h.id for h in held]
 
 
 def test_a_deferred_hypothesis_preserves_the_primary_question_in_a_brief():
@@ -205,7 +221,7 @@ def test_reopening_a_hypothesis_restores_handoff_requirements_and_keeps_decision
             by="person:dat",
         )
     )
-    with pytest.raises(HandoffRefused, match="1 to 3 hypotheses"):
+    with pytest.raises(HandoffRefused, match="2 to 4 hypotheses"):
         handoff(record)
 
     _theory_citation(record)
@@ -234,6 +250,7 @@ def test_changing_the_literature_invalidates_review_and_publication_without_edit
     record = MemoryRecord()
     question = record.append(_question("How many students work?", "describe", main=True,
                                       chosen_by="person:dat"))  # fmt: skip
+    _described(record, question)
     basis = phases.review_basis(record)
     record.append(Critique(state="done", on=[question.id], basis_sha256=basis))
     snapshot = handoff_api.publish(record, by="person:dat")
@@ -254,10 +271,12 @@ def test_published_handoff_keeps_the_verified_document(family):
         _theory_citation(record)
         record.append(_hypothesis(question, "Work lowers GPA."))
         record.append(_hypothesis(question, "Weak students work more.", rival=True))
+    else:
+        _described(record, question)
     snapshot = handoff_api.publish(record, by="person:dat")
     original = snapshot.document
     assert original == handoff(record)
-    assert len(original["hypotheses"]) == (2 if family == "effect" else 0)
+    assert len(original["hypotheses"]) == 2
     assert handoff_api.read_snapshot(snapshot) == original
     altered = {**original, "limitations": ["changed after publishing"]}
     with pytest.raises(HandoffRefused, match="hash"):
@@ -287,7 +306,7 @@ def test_a_question_that_claims_something_is_not_handed_without_its_hypothesis(f
         family=family, targets=targets,
         proposed_by="person:dat", main=True, chosen_by="person:dat",
     )  # fmt: skip
-    with pytest.raises(HandoffRefused, match="1 to 3 hypotheses"):
+    with pytest.raises(HandoffRefused, match="2 to 4 hypotheses"):
         handoff(record)
 
 
@@ -312,7 +331,10 @@ def test_a_stop_is_a_valid_result_handed_with_the_evidence_read():
     last = next(phase for phase in progress(record, None) if phase["key"] == "critique")
     assert {e["key"]: e["met"] for e in last["exit"]}["chosen"] is True
     assert last["handed"] is False  # handing on is its own action
-    record.append(_question("How many work?", "describe", main=True, chosen_by="person:dat"))
+    described = record.append(
+        _question("How many work?", "describe", main=True, chosen_by="person:dat")
+    )
+    _described(record, described)
     assert handoff(record)["outcome"] == "handed"  # a choice replaces the stop
 
 
@@ -381,6 +403,7 @@ def test_a_study_changed_after_its_review_is_handed_saying_so_unless_a_repair_wa
     record = MemoryRecord()
     question = record.append(_question("How many students work?", "describe", main=True,
                                       chosen_by="person:dat"))  # fmt: skip
+    _described(record, question)
     record.append(
         Critique(state="done", on=[question.id], basis_sha256=phases.review_basis(record))
     )

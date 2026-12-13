@@ -645,10 +645,14 @@ def question_toolkit(context) -> list[ToolSpec]:
         pursued: the same pattern as another lead, too small to matter, an artefact of how the
         data was collected, outside the purpose. ``lead``: its id as question_read_data or the
         phase text lists it (a pattern or finding id, or ``<run>#<condition>`` for a subgroup or
-        rule a mining run kept). A lead a candidate rests on needs no note."""
+        rule a mining run kept, or ``column:<name>`` for a column the handoff ties to the outcome
+        that no search took in, when you do not search it yourself). A lead a candidate rests on
+        needs no note."""
 
         def work(record, _data):
-            known = data_view.leads(record)
+            known = data_view.leads(record) | {
+                f"column:{c}": "unsearched column" for c in data_view.unsearched(record)
+            }
             if bad := sorted({n.lead for n in notes} - known.keys()):
                 raise ValueError(f"not a lead of the data handoff: {bad}")
             if empty := [n.lead for n in notes if not n.why.strip()]:
@@ -1603,9 +1607,17 @@ def question_toolkit(context) -> list[ToolSpec]:
     ) -> Result:
         """Give the researcher plausible answers to a working question early in the study.
 
-        Give the leading answer and the rival explanations the evidence leaves open, as many
-        as it leaves, not a set number. Give each a mechanism, a predicted observation, what
-        would distinguish it, and a feasible check.
+        Give the leading answer and its rivals, 2 to 4 in all, built from the data handoff and
+        the literature together; when the evidence leaves fewer real rivals, say which rival is
+        weakest and why rather than pad. Give each a mechanism, a predicted observation, what
+        would distinguish it, and a feasible check. The independent challenge scores each.
+        Before leading with one lead of the data handoff, weigh every lead on the same footing:
+        its effect size (not only its p), on which part of the data, how many comparisons its
+        search made, measurement and timing, barred columns, and what the researcher could act
+        on under the purpose (who is at risk, not only who is safe); compute a missing
+        comparable size on the exploration part. A column no search took in is not evidence of
+        no effect. An observation that "distinguishes" rivals must come out differently under
+        each, not just be larger under one.
         With a data handoff, build them first on what the data stage computed: refs may be the
         ids of its analyses, findings and patterns (read_input topics), and code labels them as
         stated after looking. Otherwise refs are checked source card IDs or evidence finding
@@ -1641,6 +1653,7 @@ def question_toolkit(context) -> list[ToolSpec]:
         rival: bool = False,
         rival_prediction: str = "",
         replaces: str = "",
+        test_json: str = "",
     ) -> Result:
         """Propose a hypothesis for a question whose family takes them (describe takes none), as
         the last link of a chain. ``form``: effect (a factor changes the outcome), performance
@@ -1663,7 +1676,15 @@ def question_toolkit(context) -> list[ToolSpec]:
         defer, and sharpen it later with a new version.
         ``replaces``: to revise a hypothesis (new grounds, a sharper prediction, a source that
         left the review), the id of the current one: the new one is its next version, and the
-        question still holds the same hypotheses. Without it, a new hypothesis is added."""
+        question still holds the same hypotheses. Without it, a new hypothesis is added.
+        ``test_json``: how design tests it, in the shape the question takes, {"quantity": what
+        is computed to judge it (a contrast, a model's score on held-out rows, a structure's
+        stability, a rate); "unit": what one independent unit is and how rows group; "rows":
+        which rows test
+        it and whether their split allows it (say so plainly when it does not, and what data
+        would); "supports", "refutes", "undecided": the result for each; "decision": what each
+        result changes for the purpose}. A rival worth a hypothesis is one whose prediction
+        differs in what could be observed, not the main hypothesis with its sign flipped."""
         columns = _json(columns_json, "columns_json")
         sesoi = _json(sesoi_json, "sesoi_json") if sesoi_json else None
         chain = {
@@ -1672,9 +1693,15 @@ def question_toolkit(context) -> list[ToolSpec]:
             "mechanism": mechanism,
             "secondary": list(secondary or []),
         }
+        test = _json(test_json, "test_json") if test_json else None
         optional = {
             k: v
-            for k, v in (("prediction", prediction), ("refuted_if", refuted_if), ("sesoi", sesoi))
+            for k, v in (
+                ("prediction", prediction),
+                ("refuted_if", refuted_if),
+                ("sesoi", sesoi),
+                ("test", test),
+            )
             if v
         }
 
@@ -1707,6 +1734,59 @@ def question_toolkit(context) -> list[ToolSpec]:
             },
             refs=refs,
         )
+
+    @tool(
+        reads_outcome=False,
+        changes_data=False,
+        decision=False,
+        title="Ask for an independent challenge",
+    )
+    async def question_request_challenge() -> Result:
+        """Once the main question is chosen and its hypotheses drafted, a reviewer on another
+        model challenges them before they are fixed: a stronger lead, a missing rival, a test
+        that cannot run as specified, evidence used beyond what it shows; and it scores every
+        candidate and hypothesis 1 to 10 on data, literature, testable, purpose and novelty. It
+        takes a few minutes and changes nothing; recheck each point on the data and answer it
+        (question_answer_challenge), and show the researcher the score table as the reviewer
+        gave it, with why, when you offer the hypotheses to choose from. Ask again after the
+        candidates or hypotheses changed, so the new versions are scored."""
+        from management.core.errors import APIError
+        from management.workspace.question import challenge
+
+        async with study_reads(context.app_state, context.workspace_id) as db:
+            workspace = await db.get(Workspace, context.workspace_id)
+        try:
+            made = await challenge.challenge(context.app_state, workspace, context.user_id)
+        except APIError as error:
+            raise Refused(str(error)) from error
+        return Result(
+            {
+                "challenge": made["id"],
+                "state": made["state"],
+                "reason": made.get("reason", ""),
+                "points": [{"index": i, **p} for i, p in enumerate(made.get("points", []))],
+                "scores": made.get("scores", []),
+                "set_aside": made.get("set_aside", []),
+            }
+        )
+
+    @tool(reads_outcome=False, changes_data=False, decision=False, title="Answer a challenge")
+    async def question_answer_challenge(
+        index: int,
+        verdict: Literal["accepted", "rejected"],
+        reason: str,
+        evidence: list[str],
+    ) -> Result:
+        """Answer one point of the latest challenge after rechecking it on the data: ``accepted``
+        once the work is changed for it (a new question version, a hypothesis revised, a rival
+        added), or ``rejected`` when the recheck shows it does not hold. ``reason``: what the
+        recheck found; ``evidence``: the ids read."""
+        from logos_question import challenge as core
+
+        made, refs = await run(
+            lambda r, d: core.answer(r, index, verdict, reason, list(evidence), by)
+        )
+        return Result({"answered": made.subject, "decision": made.id}, refs=refs)
 
     @tool(reads_outcome=False, changes_data=False, decision=False, title="Withdraw a hypothesis")
     async def question_withdraw_hypothesis(hypothesis_id: str, reason: str) -> Result:
@@ -2028,4 +2108,6 @@ def question_toolkit(context) -> list[ToolSpec]:
         question_propose_hypothesis_candidates,
         question_propose_hypothesis,
         question_withdraw_hypothesis,
+        question_request_challenge,
+        question_answer_challenge,
     ]

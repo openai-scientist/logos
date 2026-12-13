@@ -91,12 +91,12 @@ def test_a_hypothesis_gets_its_look_from_the_ledger_and_its_family_limit():
         proposals.new_hypothesis(
             record, data, question_id=effect.id, grounds=["sourcecard-x"], proposed_by=BY, **fields
         )
-    for i in range(2):
+    for i in range(3):
         proposals.new_hypothesis(
             record, data, question_id=effect.id, proposed_by=BY, rival=True,
             **{**fields, "statement": f"Rival {i}."},
         )  # fmt: skip
-    with pytest.raises(ValueError, match="at most 3"):
+    with pytest.raises(ValueError, match="at most 4"):
         proposals.new_hypothesis(record, data, question_id=effect.id, proposed_by=BY, **fields)
 
 
@@ -128,6 +128,14 @@ def test_a_hypothesis_is_revised_in_place_or_withdrawn_never_left_as_a_duplicate
         proposals.withdraw_hypothesis(record, twin.id, " ", BY)
     proposals.withdraw_hypothesis(record, twin.id, "A duplicate of the main one.", BY)
     assert [h.id for h in proposals.hypotheses(record)] == [sharper.id]
+    # the duplicate is gone; what is left is one main hypothesis, still owed its rival
+    (owed,) = rules.set_problems(effect, proposals.hypotheses(record))
+    assert owed.startswith("a effect question holds 2 to 4 hypotheses, not 1")
+    proposals.new_hypothesis(
+        record, data, question_id=effect.id, proposed_by=BY, rival=True,
+        rival_prediction="No drop once prior grades are held fixed",
+        **{**fields, "statement": "Weaker students work more."},
+    )  # fmt: skip
     assert rules.set_problems(effect, proposals.hypotheses(record)) == []
     with pytest.raises(ValueError, match="not a current hypothesis"):
         proposals.withdraw_hypothesis(record, twin.id, "again", BY)
@@ -340,6 +348,30 @@ def test_a_lead_on_a_column_no_search_took_in_says_so():
     # without any search there is no scope to speak of
     unsearched = data_view.leads(SimpleNamespace(facts={**facts, "analyses": []}))
     assert "search" not in unsearched["finding-v"]
+
+
+def test_a_column_the_data_stage_never_searched_stays_open_until_this_study_searches_it():
+    from types import SimpleNamespace
+
+    from logos_data.objects import Run
+
+    finding = {"id": "finding-v", "kind": "outcome_association", "columns": ["visits", "y"],
+               "reads_outcome": True, "params": {"level": 0.05},
+               "statistics": {"p_value": 1e-10}}  # fmt: skip
+    searched = {"id": "run-m", "command": "logos_dataset.mining.subgroups(columns=['spend'])"}
+    facts = {"roles": {"y": "outcome"}, "analyses": [searched], "findings": [finding]}
+
+    class Held(SimpleNamespace):
+        def items(self, kind):
+            return [r for r in self.runs if isinstance(r, kind)]
+
+    held = Held(facts=facts, runs=[])
+    # the handoff is input, not the answer: what it never searched is open for this study
+    assert data_view.unsearched(held) == ["visits"]
+    held.runs.append(Run(command="logos_dataset.mining.subgroups(columns=['visits', 'spend'])",
+                         image="i", execution_status="succeeded", output_status="shown",
+                         sequence=0))  # fmt: skip
+    assert data_view.unsearched(held) == []
 
 
 def test_a_directed_hypothesis_asks_the_researcher_how_large_an_effect_matters():

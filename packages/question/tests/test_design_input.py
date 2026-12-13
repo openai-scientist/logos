@@ -3,8 +3,9 @@ from datetime import UTC, datetime
 import pytest
 
 from logos_data.record import MemoryRecord
-from logos_question import design_input
+from logos_question import design_input, framing
 from logos_question.handoff import publish
+from logos_question.objects import Decision
 
 from .test_handoff import _hypothesis, _question, _theory_citation
 
@@ -77,8 +78,12 @@ def test_builds_the_ed_input_using_approved_statements_and_explicit_design_field
 
 def test_a_question_without_hypotheses_cannot_create_a_design_input():
     record = MemoryRecord()
-    record.append(_question("How many students work?", "describe", main=True,
-                            chosen_by="person:dat"))  # fmt: skip
+    question = record.append(_question("How many students work?", "describe", main=True,
+                                       chosen_by="person:dat"))  # fmt: skip
+    # a describe question holds hypotheses too: one is handed without them only when the
+    # researcher carries it on without, and design then has nothing to test
+    record.append(Decision(stop=framing.HYPOTHESIS_DEFERRED, subject=question.id,
+                           choice="deferred", reason="Counts first.", by="person:dat"))  # fmt: skip
     snapshot = publish(record, by="person:dat")
     with pytest.raises(design_input.InputRefused, match="requires at least one"):
         design_input.build(snapshot, {}, at=datetime(2026, 12, 10, tzinfo=UTC))

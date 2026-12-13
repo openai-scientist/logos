@@ -45,19 +45,16 @@ REQUIRED_ROLES: dict[str, tuple[str, ...]] = {
 }
 
 #: The fewest and the most hypotheses a question of the family holds: one main hypothesis and
-#: up to two from rival theories with a different prediction.
+#: one to three rivals with a different prediction, in the shape the question takes (what a
+#: description will show, which method does better, which structure holds, an effect).
+CANDIDATES = (2, 4)
 HYPOTHESES: dict[str, tuple[int, int]] = {
-    "describe": (0, 0),
-    "monitor": (0, 0),
-    "measure": (0, 0),
-    "explore": (0, 3),
-    "structure": (0, 0),
-    "compare": (1, 3),
-    "associate": (0, 3),
-    "predict": (1, 3),
-    "effect": (1, 3),
-    "other": (0, 3),
-}
+    family: CANDIDATES
+    for family in (
+        "describe", "monitor", "measure", "explore", "structure",
+        "compare", "associate", "predict", "effect", "other",
+    )
+}  # fmt: skip
 
 #: The strongest claim the family can carry before anything lowers it. ``effect`` starts at an
 #: adjusted association: a causal claim needs more (``rules.ceiling``).

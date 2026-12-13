@@ -91,6 +91,27 @@ def searched(facts: Mapping[str, Any]) -> set[str] | None:
     return found
 
 
+def unsearched(record: StudyRecord) -> list[str]:
+    """The columns a finding of the data handoff ties to the outcome that no subgroup or rule
+    search took in, neither the data stage's nor one this study ran (``question_analyse_data``):
+    what the handoff leaves unexamined, for the question stage to search or to say why not."""
+    from logos_data.objects import Run
+
+    facts = getattr(record, "facts", None) or facts_of(record)
+    scope = searched(facts)
+    if scope is None:
+        return []
+    outcome = {c for c, role in (facts.get("roles") or {}).items() if role == "outcome"}
+    mine = searched({"analyses": [{"command": r.command} for r in record.items(Run)]}) or set()
+    tied: set[str] = set()
+    for f in facts.get("findings") or []:
+        p_value = (f.get("statistics") or {}).get("p_value")
+        level = (f.get("params") or {}).get("level")
+        if f.get("reads_outcome") and p_value is not None and (level is None or p_value <= level):
+            tied |= set(f.get("columns") or [])
+    return sorted(tied - outcome - scope - mine)
+
+
 def leads(record: StudyRecord) -> dict[str, str]:
     """What the data handoff found, each item a lead the question stage answers for (id ->
     what it is): every pattern the data stage wrote, every finding whose test passed its own

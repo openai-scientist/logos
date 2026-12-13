@@ -39,10 +39,13 @@ GUIDE = (
     "The phases are steps done one after the other: work on the current phase, and finish it "
     "before the next. Read, look and compute freely in any phase, so you reason on everything "
     "the engines found; every look is recorded. Only the tools that write another phase's "
-    "outputs or decisions are refused here. When every minimum exit "
-    "condition holds, propose the next phase with `propose_phase_change` and a plain summary of "
-    "what was done: the researcher approves every change, and a condition past the minimum not "
-    "met is carried to the handoff as a limitation. A move forward with a minimum condition "
+    "outputs or decisions are refused here. A phase is done when it has carried out its "
+    "responsibility, not when its minimum holds: the minimum is what a move needs, the other "
+    "exit conditions are its work too. Work every exit condition as far as the evidence and "
+    "your tools allow, then propose the next phase with `propose_phase_change` and a plain "
+    "summary of what the phase produced and, for each condition still open, what was tried and "
+    "why more work now would not change it: the researcher approves every change, and an open "
+    "condition is carried to the handoff as a limitation. A move forward with a minimum condition "
     "open is refused: do the work, or ask the researcher what you need. If the researcher asks "
     "for the work of another phase, say which phase it belongs to and propose moving there "
     "(going back needs a reason). No phase changes by itself."
@@ -513,7 +516,12 @@ class PhasePlan:
             f"## Current phase: {now['phase'] + 1} of {len(progress)}, {now['name']} "
             f"({now['key']}), {now['state']}, decision {now['decision']}, "
             + (
-                "minimum met: you may propose the next phase"
+                (
+                    "minimum met; finish the open conditions below as far as the evidence "
+                    "allows before you propose the next phase"
+                    if any(not c["met"] for c in now["exit"])
+                    else "every condition met: propose the next phase"
+                )
                 if now["ready"]
                 else "minimum open: finish it before the next phase"
                 + (

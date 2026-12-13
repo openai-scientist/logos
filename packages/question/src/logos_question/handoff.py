@@ -30,7 +30,7 @@ from jsonschema import Draft202012Validator
 from pydantic import BaseModel, ConfigDict, Field
 
 from logos_data.record import StudyRecord
-from logos_question import ethics, framing, hypothesis_candidates, review, synthesis
+from logos_question import challenge, ethics, framing, hypothesis_candidates, review, synthesis
 from logos_question.cards import current as current_cards
 from logos_question.data_view import DataView, evidence_ids, evidence_of, leads
 from logos_question.falsification import PAIRS
@@ -121,6 +121,11 @@ class HandedHypothesis(_Strict):
     #: what it rests on, each item with its own numbers: the data handoff's items and the
     #: kept studies with their checked quote
     support: list[dict[str, Any]]
+    #: how design tests it: the quantity, the unit, the rows, what supports, refutes or leaves it
+    #: undecided, and what each result changes for the purpose
+    test: dict[str, Any] | None = Field(default=None, exclude_if=lambda v: v is None)
+    #: the independent reviewer's score, 1 to 10 on each criterion, with what it read and why
+    score: dict[str, Any] | None = Field(default=None, exclude_if=lambda v: v is None)
     #: what is not known about it, from those numbers and its look; none is judged here
     uncertainty: list[str]
 
@@ -650,6 +655,9 @@ def handoff(
                     h,
                     status="proposed, not tested",
                     confirm_on=(where := confirm_on(h, data)),
+                    score=None
+                    if (s := challenge.score_of(record, h.id)) is None
+                    else s.model_dump(),
                     **_standing(record, h, where, data),
                 )
             )

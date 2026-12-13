@@ -50,6 +50,25 @@ class Sesoi(BaseModel):
     source: str = Field(min_length=1)
 
 
+class TestPlan(BaseModel):
+    """How the design stage tests a hypothesis as handed, in the shape its question takes (an
+    effect, a comparison of methods, a structure, a description): what is computed to judge it
+    (``quantity``: a contrast, a model's score on held-out rows, a cluster's stability, a rate),
+    what one independent unit is and how rows group (``unit``), which rows test it and whether
+    the split allows it (``rows``), what result supports it, refutes it or leaves it undecided,
+    and what each changes for the purpose."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    quantity: str = Field(min_length=1)
+    unit: str = Field(min_length=1)
+    rows: str = Field(min_length=1)
+    supports: str = Field(min_length=1)
+    refutes: str = Field(min_length=1)
+    undecided: str = Field(min_length=1)
+    decision: str = ""
+
+
 class Question(Stored):
     """A question of the study: what it asks, why it matters, what answers it and how far its
     answer may go. ``targets`` names the columns by role (``families.REQUIRED_ROLES``); a question
@@ -97,6 +116,7 @@ class Hypothesis(Stored):
     looked: list[str] = []
     grounds: list[str] = []
     dag_reviewed_by: str | None = None
+    test: TestPlan | None = Field(default=None, exclude_if=lambda value: value is None)
     limits: list[str] = []
     proposed_by: str
 
@@ -482,6 +502,56 @@ class Agreement(BaseModel):
     disagreed: list[str] = []
 
 
+class ChallengePoint(BaseModel):
+    """One point of a challenge: the id it is on (a question, a hypothesis, a candidate), what is
+    wrong or missing, the ids of the record it rests on, and what the work should change."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    on: str = Field(min_length=1)
+    text: str = Field(min_length=1)
+    evidence: list[str] = Field(min_length=1)
+    change: str = ""
+
+
+#: What the independent reviewer scores a candidate or a hypothesis on, each 1 to 10.
+SCORED = ("data", "literature", "testable", "purpose", "novelty")
+
+
+class Score(BaseModel):
+    """The reviewer's score of one candidate or hypothesis (``on``), 1 to 10 on each of
+    ``SCORED``: how well the data handoff grounds it, how well the literature does, how cleanly
+    a design could refute it, how much its answer serves the researcher's purpose, and how much
+    it adds beyond the obvious reading; with the ids it read and why, in plain words."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    on: str = Field(min_length=1)
+    data: int = Field(ge=1, le=10)
+    literature: int = Field(ge=1, le=10)
+    testable: int = Field(ge=1, le=10)
+    purpose: int = Field(ge=1, le=10)
+    novelty: int = Field(ge=1, le=10)
+    evidence: list[str] = Field(min_length=1)
+    why: str = Field(min_length=1)
+
+
+class Challenge(Stored):
+    """An independent challenge of the chosen question, its leads, rivals and hypotheses before
+    they are fixed, by a model other than the assistant's (``done``), or ``not_independent`` with
+    its ``reason``. Each point is answered by a decision of the stop ``challenge``; a change made
+    for it does not undo it. ``set_aside``: points code did not keep, each with why."""
+
+    state: Literal["done", "not_independent", "failed"]
+    model: str | None = None
+    reason: str = ""
+    on: list[str]
+    points: list[ChallengePoint] = []
+    scores: list[Score] = []
+    set_aside: list[str] = []
+    text: str = ""
+
+
 class Critique(Stored):
     """The independent review of the questions and hypotheses in ``on`` (their ids when it ran):
     ``done`` by a model other than the assistant's, or ``not_independent`` (no critic model, or
@@ -582,6 +652,7 @@ for _cls in (
     EvidenceComparison,
     ExtractionLimit,
     Critique,
+    Challenge,
     BlindReview,
     Stopped,
     Purpose,
