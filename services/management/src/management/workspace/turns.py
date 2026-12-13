@@ -45,13 +45,13 @@ from logos_agent.events import FINISHED, PLAN_UPDATED, TOOL_STARTED, TURN_FINISH
 from logos_agent.events import VERSION as EVENTS_VERSION
 from logos_agent.framing import RULE as OUTSIDE_TEXT
 from logos_contract.language import DEFAULT_LANGUAGE, language_rule
-from sqlalchemy import select
+from sqlalchemy import or_, select
 
 from management.core.errors import APIError
 from management.core.telemetry import emit
 from management.projects.settings_service import effective_section
 from management.workspace import context as context_engine
-from management.workspace import evidence, kinds, objects, products
+from management.workspace import evidence, kinds, objects, products, tutor
 from management.workspace import phases as phase_service
 from management.workspace.ask import blocked_of, with_asked_back
 from management.workspace.data.agent import STUDY_RECORD, agent_toolkit, hanging_of
@@ -80,6 +80,11 @@ from management.workspace.skill_context import skill_source
 
 logger = logging.getLogger("management.workspace.turns")
 
+#: What every agent of a Workspace is told, the one at work and the tutor alike.
+INSTRUCTIONS_COMMON = (
+    "Use only your tools. You may read this Workspace's objects and the pinned versions of its "
+    "inputs, nothing else. " + OUTSIDE_TEXT
+)
 INSTRUCTIONS = (
     "You are the agent of one Workspace of a research Study. Use only your tools. You may read "
     "this Workspace's objects and the pinned versions of its inputs, nothing else. What you "
@@ -143,10 +148,21 @@ def budget_of(context: "WorkspaceContext") -> Callable[[], Awaitable[bool]]:
     return over
 
 
-def _session_records(query, design_session_id: UUID | None):
-    if design_session_id is None:
-        return query.where(StudyRecord.payload["design_id"].as_string().is_(None))
-    return query.where(StudyRecord.payload["session_id"].as_string() == str(design_session_id))
+def scoped(session: AgentSession) -> bool:
+    """Whether a session keeps to its own records: a design's conversation, or a researcher's
+    tutor. The other sessions of a Workspace share its records, its plan and its Run."""
+    return getattr(session, "design_id", None) is not None or session.role == Role.TUTOR
+
+
+def _session_records(query, own_session_id: UUID | None):
+    """The records of one scoped session, or (None) those of the Workspace's shared sessions."""
+    if own_session_id is None:
+        role = StudyRecord.payload["role"].as_string()
+        return query.where(
+            StudyRecord.payload["design_id"].as_string().is_(None),
+            or_(role.is_(None), role != Role.TUTOR.value),
+        )
+    return query.where(StudyRecord.payload["session_id"].as_string() == str(own_session_id))
 
 
 async def continuation(
@@ -155,7 +171,7 @@ async def continuation(
     text: str,
     running: frozenset[str] = frozenset(),
     *,
-    design_session_id: UUID | None = None,
+    own_session_id: UUID | None = None,
 ) -> str:
     """``text``, or ``text`` after a summary of the turn before when it ended ``incomplete`` or
     was ``interrupted`` (it started, never finished and is not among the ``running`` ones: its
@@ -166,7 +182,7 @@ async def continuation(
         StudyRecord.workspace_id == workspace_id,
         StudyRecord.kind.in_(("turn.started", "turn.finished", "tool.started", "tool.finished")),
     )
-    query = _session_records(query, design_session_id)
+    query = _session_records(query, own_session_id)
     async with study_reads(app_state, workspace_id) as db:
         rows = (await db.execute(query.order_by(StudyRecord.seq.desc()).limit(400))).all()
     rows.reverse()
@@ -308,8 +324,8 @@ class StudyRecordPort:
         payload = dict(event)
         if self.context.design_id is not None:
             payload["design_id"] = self.context.design_id
-            if self.context.session_id is not None:
-                payload["session_id"] = str(self.context.session_id)
+        if self.context.session_id is not None:
+            payload["session_id"] = str(self.context.session_id)
         async with study_writes(self.context.app_state, self.context.workspace_id) as db:
             row = await append_record(
                 db,
@@ -334,7 +350,12 @@ class StudyRecordPort:
                     db,
                     self.context.workspace_id,
                     kind=EXPOSURE,
-                    payload=exposure(event, self.context.scope, sealed),
+                    payload={
+                        **exposure(event, self.context.scope, sealed),
+                        **(
+                            {"session_id": payload["session_id"]} if "session_id" in payload else {}
+                        ),
+                    },
                     actor_kind="agent",
                     actor_user_id=self.context.user_id,
                     actor_label=f"{event.get('role')}:{event.get('model')}",
@@ -546,13 +567,13 @@ def memory_of(app_state, session_id: UUID) -> SQLAlchemySession:
 
 
 async def plan_of(
-    app_state, workspace_id: UUID, *, design_session_id: UUID | None = None
+    app_state, workspace_id: UUID, *, own_session_id: UUID | None = None
 ) -> list[dict[str, Any]]:
-    """The latest agent task list in the Workspace or in an individual design session."""
+    """The latest agent task list in the Workspace or in a scoped session."""
     query = select(StudyRecord.payload).where(
         StudyRecord.workspace_id == workspace_id, StudyRecord.kind == PLAN_UPDATED
     )
-    query = _session_records(query, design_session_id)
+    query = _session_records(query, own_session_id)
     async with study_reads(app_state, workspace_id) as db:
         payload = await db.scalar(query.order_by(StudyRecord.seq.desc()).limit(1))
     return list((payload or {}).get("steps") or [])
@@ -595,13 +616,17 @@ async def make_runtime(app_state, workspace: Workspace, session: AgentSession, u
     """``build_runtime``, with the data sandbox when the data Workspace runs its default
     toolkit: the sandbox's tables are read from the Study Record first. The runtime remembers
     the session's conversation and goes on with the Workspace's plan."""
-    design_scoped = getattr(session, "design_id", None) is not None
-    plan = await plan_of(
-        app_state, workspace.id, design_session_id=session.id if design_scoped else None
+    own = scoped(session)
+    tutor = session.role == Role.TUTOR
+    # a tutor keeps no plan: it explains the work, it does not do it
+    plan = (
+        None
+        if tutor
+        else await plan_of(app_state, workspace.id, own_session_id=session.id if own else None)
     )
     async with study_reads(app_state, workspace.id) as db:
         active_run = await open_run(db, workspace.id)
-        run_note = None if design_scoped else instructions_for(active_run)
+        run_note = None if own else instructions_for(active_run)
         in_run = active_run is not None
         scope = await scope_of(db, workspace)
         general = await effective_section(db, workspace.project_id, "general")
@@ -621,7 +646,11 @@ async def make_runtime(app_state, workspace: Workspace, session: AgentSession, u
     skills = await skill_source(app_state, workspace, actor)
     # the manifest of what the agent may read, assembled for this turn (``context``)
     shown = await context_engine.assembled(app_state, workspace.id) if kind.context else None
-    if workspace.kind != "data" or _kit(app_state, workspace) is not DEFAULT_TOOLKITS["data"]:
+    if (
+        tutor
+        or workspace.kind != "data"
+        or _kit(app_state, workspace) is not DEFAULT_TOOLKITS["data"]
+    ):
         return build_runtime(
             app_state, workspace, session, user_id, model=model, skills=skills, plan=plan,
             run_note=run_note, scope=scope, context_index=shown, language=language,
@@ -769,6 +798,12 @@ def build_runtime(
     context = _context(app_state, workspace, session, user_id, model, scope)
     kit = _kit(app_state, workspace)
     tools = [read_input_tool(context), *(kit(context) if kit else [])]
+    if role == Role.TUTOR:
+        return _tutor_runtime(
+            app_state, workspace, session, user_id, context, tools, model=model, skills=skills,
+            scope=scope, language=language, context_index=context_index,
+            model_settings=model_settings,
+        )  # fmt: skip
     saved_turn = getattr(session, "run_state", None)
     if workspace.kind == "data" and saved_turn and "data_request_publish" in saved_turn:
         handoff = next((t for t in tools if t.name == "data_request_handoff"), None)
@@ -875,6 +910,46 @@ def build_runtime(
     return runtime
 
 
+def _tutor_runtime(
+    app_state, workspace: Workspace, session: AgentSession, user_id: UUID, context, tools,
+    *, model, skills, scope, language, context_index, model_settings,
+) -> Runtime:  # fmt: skip
+    """The researcher's tutor (``tutor``): the tools of its kind that write nothing, the phase the
+    study is in, and no plan, Run, question card, settle hook or sandbox of the agent at work."""
+    if workspace.kind == "data" and _kit(app_state, workspace) is DEFAULT_TOOLKITS["data"]:
+        tools = [*tools, *agent_toolkit(context)]
+    kind = kinds.kind_of(workspace.kind)
+    if kind.context:
+        tools = [*tools, *context_engine.context_toolkit(context)]
+    tools = [*tools, tutor.review_tool(context)]
+    instructions = f"{INSTRUCTIONS_COMMON}\n\n{tutor.INSTRUCTIONS}"
+    if kind.context and context_index:
+        instructions = f"{instructions}\n\n{context_index}"
+    if (rule := language_rule(language)) is not None:
+        instructions = f"{instructions}\n\n{rule}"
+    phase = None
+    if kind.phases is not None:
+        actor = Actor("agent", user_id, f"{context.role}:{context.model}")
+        phase = phase_service.reader(app_state, workspace.id, actor)
+    return Runtime(
+        model=model,
+        tools=tutor.tools_of(workspace.kind, tools),
+        instructions=instructions,
+        record=StudyRecordPort(context),
+        disclosure=OpenDisclosure() if scope == OPEN else CellDisclosure(),
+        mode=Mode.TOGETHER,
+        role=Role.TUTOR,
+        skills=skills,
+        claim=claim_of(context),
+        budget=budget_of(context),
+        session=memory_of(app_state, session.id),
+        model_settings=model_settings
+        if model_settings is not None
+        else settings_for(app_state, Role.TUTOR),
+        phase=phase,
+    )
+
+
 @dataclass
 class _Running:
     task: asyncio.Task
@@ -902,7 +977,7 @@ class Turns:
         state: str | None = None,
         decisions: Mapping[str, Any] | None = None,
         turn_id: str | None = None,
-        design_scoped: bool = False,
+        own: bool = False,
     ) -> str:
         if self.busy(session_id):
             raise APIError(409, "SESSION_BUSY", "A turn of this session is already running")
@@ -916,7 +991,7 @@ class Turns:
                 text,
                 turn_id,
                 live,
-                design_session_id=session_id if design_scoped else None,
+                own_session_id=session_id if own else None,
             )
         else:
             events = runtime.resume_stream(state, **(decisions or {}))
@@ -933,10 +1008,10 @@ class Turns:
         turn_id: str,
         live,
         *,
-        design_session_id: UUID | None = None,
+        own_session_id: UUID | None = None,
     ):
         brief = await continuation(
-            app_state, workspace_id, text, live, design_session_id=design_session_id
+            app_state, workspace_id, text, live, own_session_id=own_session_id
         )
         async for event in runtime.stream(brief, turn_id=turn_id):
             yield event
