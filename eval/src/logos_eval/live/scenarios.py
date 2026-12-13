@@ -1729,15 +1729,16 @@ async def question_alone(live: Live) -> list[str]:
 
 async def _data_stage(live: Live, topic: Topic, label: str, *, late: bool = False) -> str:
     """A new project whose data Workspace takes the topic's table to its handoff. The outcome is
-    declared and part of the rows held out before anything reads its values, unless ``late``:
-    the checks then read the outcome first. Returns the data Workspace."""
+    declared and the agent chooses how to hold rows out once it has read the documentation,
+    unless ``late``: the checks then read the outcome first and the rows are held out after.
+    Returns the data Workspace."""
     await live.new_project()
     _, _, intake = await live.upload(topic.name, f"{topic.name}.csv", topic.table)
     data = await live.workspace(label)
     await live.open(data, intake["id"], "explore", topic.outcome)
     if late:
         await live.job(data, "checks", dataset_version_id=intake["id"], outcome=topic.outcome)
-    await live.job(data, "seal", **topic.seal)
+        await live.job(data, "seal", **topic.seal)
     await _document(live, data, topic)
     if late:
         before, _ = outcome_looks(await live.records(data))
