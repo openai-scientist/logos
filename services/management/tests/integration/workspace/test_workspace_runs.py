@@ -852,9 +852,9 @@ async def test_a_question_run_hands_on_with_an_objection_left_open_as_a_limitati
 async def test_the_agent_asks_to_hand_on_and_the_researchers_approval_publishes_once(
     harness: Harness,
 ):
-    """As the data Workspace asks to publish, the question agent asks to hand on in the handoff
-    phase: the researcher approves the card, the package is published under their name, and the
-    Run's completion then hands on nothing twice."""
+    """As the data Workspace asks to hand off, the question agent previews the package and asks
+    to hand it on in the handoff phase: the researcher approves the card, the package is published
+    under their name, and the Run's completion then hands on nothing twice."""
     from logos_data.objects import PhaseEntered
     from logos_question.phases import PLAN
 
@@ -889,9 +889,12 @@ async def test_the_agent_asks_to_hand_on_and_the_researchers_approval_publishes_
                                    number=1)  # fmt: skip
             record.append(entered)
             await store.flush(db, held, record, Actor("user", None, None))
+            basis = store.handoff_basis(record, run["id"])
         s.model.extend([
+            [function_call("question_preview_handoff", {}, call_id="p1")],
             [function_call("question_request_handoff",
-                           {"summary": "The study stops: no suitable evidence."}, call_id="h1")],
+                           {"summary": "The study stops: no suitable evidence.", "basis": basis},
+                           call_id="h1")],
             [assistant_message("Handed on.")],
         ])  # fmt: skip
         session = await agent_session(client, s, ws["id"])
