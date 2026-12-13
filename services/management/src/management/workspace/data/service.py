@@ -257,6 +257,8 @@ def seal(
         outcome=outcome,
         positive=positive,
         seal_text=text,
+        # read again with the cells the Intake could not read, or it is another data version
+        unreadable=version.reader_options.get("unreadable_by_column"),
     )
 
 

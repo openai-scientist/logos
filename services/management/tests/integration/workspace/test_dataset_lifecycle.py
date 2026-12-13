@@ -293,6 +293,11 @@ async def test_a_workspace_opens_from_an_intake_or_a_published_version_never_fro
         listed = await client.get(f"{s.base}/{ws['id']}/data/findings", headers=s.headers)
         lost = [f for f in listed.json()["data"] if f["check"] == "intake_cells"]
         assert [(f["columns"], f["counts"]["n_minority"]) for f in lost] == [(["score"], 3)]
+        # the seal reads the table again: the same data version, so the finding stands
+        await _job(harness, client, s, ws, "seal", {"method": "random", "fraction": 0.2})
+        listed = await client.get(f"{s.base}/{ws['id']}/data/findings", headers=s.headers)
+        still = [f for f in listed.json()["data"] if f["check"] == "intake_cells"]
+        assert [f["id"] for f in still] == [f["id"] for f in lost]
 
         explore = await _opened(client, s, intake["id"], name="Explore")
         published = await _published(harness, client, s, explore, 1)
