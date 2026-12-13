@@ -944,6 +944,11 @@ async def publish(
             earlier = await handoff_of(db, workspace.id, dataset.id)
             facts = await facts_of(db, workspace)
             facts["columns"] = version.column_names
+            facts["transformations"] = [
+                {"step": i, "kind": s.get("kind"), "columns": s.get("columns", []),
+                 "params": {k: v for k, v in (s.get("params") or {}).items() if k != "code"}}
+                for i, s in enumerate(recipe_of(revision.steps), start=1)
+            ]  # fmt: skip
             for key_name in ("roles", "confirmed", "known_before", "distinct"):
                 facts[key_name] = {
                     column: value

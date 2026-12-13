@@ -156,6 +156,7 @@ def program_check(table: pd.DataFrame, protocol: Protocol, design_id: str) -> di
     from logos_analysis.frame import prepare_part, row_variables
     from logos_analysis.program import run_program
     from logos_analysis.registry import Analysis, NotComputedError
+    from logos_tables.masks import number_text
 
     from management.workspace.design.handoff import experiment
 
@@ -174,6 +175,11 @@ def program_check(table: pd.DataFrame, protocol: Protocol, design_id: str) -> di
             complete_on=keep,
             keep=keep,
         )
+        if protocol.data.outcome_kind == "binary" and program.outcome:
+            event_column = program.outcome[0]
+            values = frame[event_column]
+            if pd.api.types.is_numeric_dtype(values) and not pd.api.types.is_bool_dtype(values):
+                frame[event_column] = values.map(number_text)
         ran = run_program(Analysis(row=program, frame=frame, levels={}, seed=1))
     except NotComputedError as error:
         return {"ok": False, "reason": _NOT_COMPUTED.get(error.reason, error.reason), "rows": 0}

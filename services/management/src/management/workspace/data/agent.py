@@ -1582,10 +1582,10 @@ def agent_toolkit(context) -> list[ToolSpec]:
         changes_data=False,
         decision=True,
         words=["published"],
-        title="Publish revision {revision}",
+        title="Hand off revision {revision}",
     )
-    async def data_request_publish(revision: int, summary: str) -> Result:
-        """Ask the researcher to publish Working Revision ``revision`` (its number is in
+    async def data_request_handoff(revision: int, summary: str) -> Result:
+        """Ask the researcher to hand off Working Revision ``revision`` (its number is in
         ``study_record``), the version the next stages build on, once Verify is done.
         ``summary``: in plain words, what the version did and the limits it carries; the
         researcher reads it on the card. A revision that is no longer the latest is refused. On
@@ -1648,7 +1648,7 @@ def agent_toolkit(context) -> list[ToolSpec]:
         data_eda,
         study_record,
         data_wait_for_critique,
-        data_request_publish,
+        data_request_handoff,
         data_propose_meaning,
         data_classify_finding,
         data_confirm_role,

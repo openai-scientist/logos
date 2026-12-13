@@ -1947,6 +1947,8 @@ async def test_a_plan_changed_while_the_agents_read_it_is_read_again(
 async def test_the_dry_run_runs_the_program_execution_will_run(harness: Harness):
     """A comparison of groups hands Execution a registered program: the dry run runs that very
     program on the twin, through Execution's registry, and keeps only whether it computes."""
+    from management.workspace.design.toolkit import design_toolkit
+
     async with harness.client() as client:
         s = await study(harness, client)
         data_ws = await _published_data(harness, client, s)
@@ -1979,3 +1981,31 @@ async def test_the_dry_run_runs_the_program_execution_will_run(harness: Harness)
         steps = [r.payload["step"] for r in await records(harness, design_ws["id"])
                  if r.kind == "design.dry_run_step"]  # fmt: skip
         assert "program" in steps
+
+        harness.app.state.workspace_toolkits = {"design": design_toolkit}
+        s.model.extend(
+            [
+                [function_call("design_read", {"design_id": view["id"]}, call_id="read-run")],
+                [assistant_message("I read the design and its dry run.")],
+            ]
+        )
+        asked = await client.post(
+            f"{url}/ask", json={"text": "What counts as an event?"}, headers=s.headers
+        )
+        assert asked.status_code == 202, asked.text
+        await settle(harness)
+        (output,) = [
+            item["output"]
+            for item in s.model.calls[-1].input
+            if isinstance(item, dict)
+            and item.get("call_id") == "read-run"
+            and item["type"] == "function_call_output"
+        ]
+        context = json.loads(json.loads(output)["design"])
+        assert context["outcome"] == {"column": "y", "kind": "binary", "positive_class": "yes"}
+        assert context["dry_run"]["data"] == {
+            "part": "exploration part",
+            "rows": 240,
+            "sealed_rows_untouched": 60,
+            "outcome_shuffled": True,
+        }

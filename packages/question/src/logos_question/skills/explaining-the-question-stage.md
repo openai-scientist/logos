@@ -12,9 +12,10 @@ question.
 
 ## At the final choice
 
-Put the candidate questions side by side, each with what it gains and what it costs, and ask
-one easy question: "Which one is closest to what you want to know?" Never pick for them. Ask
-them to say the chosen question again in their own words.
+Put the candidate questions side by side with scope, completion criteria and claim ceiling.
+Recommend a working candidate through `question_request_choose` so the researcher can approve or
+ask for a revision. Revisit it with the evidence matrix after synthesis and use the same tool to
+request the primary choice. Use the decision card when a choice affects the research record.
 
 ## Few stops
 

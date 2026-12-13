@@ -5,14 +5,21 @@ code sets the ceiling, refuses an ungrounded gap; the person's choice keeps the 
 import json
 from uuid import UUID
 
+import pytest
 from agents.testing import ScriptedModel, assistant_message, function_call
-from logos_agent import Role
+from logos_agent import Refused, Role
+from logos_data.record import MemoryRecord
+from logos_question import review
 from logos_question.cards import card, found_paper
 from logos_question.literature.models import Paper, SearchReport
 from logos_question.objects import Question
 
 from management.workspace import answer_check
 from management.workspace import context as context_engine
+from management.workspace.question.agent import Screening, question_toolkit
+from management.workspace.question.critic import _BlindNotes
+from management.workspace.record import append_record
+from management.workspace.turns import WorkspaceContext
 from tests.helpers.harness import Harness
 from tests.integration.workspace.helpers import (
     agent_session,
@@ -71,6 +78,319 @@ class Literature:
 
 def call(name: str, call_id: str, **arguments):
     return function_call(name, arguments, call_id=call_id)
+
+
+async def test_the_independent_screener_accepts_the_same_criterion_ids_as_the_lead():
+    record = MemoryRecord()
+    review.write_protocol(record, include=["Studies of work and grades"], by=BY)
+    paper = found_paper(PAPER)
+    review.log_search(record, queries=["grades"], found=1, records=[paper], errors=[], by=BY)
+    review.screen(record, card(
+        paper, included=True, reason="Matches", by=BY, quote=ABSTRACT,
+        criterion="Studies of work and grades",
+    ))  # fmt: skip
+    notes = _BlindNotes(record, "test")
+    tools = {item.name: item.fn for item in notes.tools(None)}
+    sample = await tools["critic_screening_sample"]()
+    assert sample.data["criterion_ids"] == {"include_1": "Studies of work and grades"}
+    await tools["critic_screen"](paper.id, True, "include_1", "Matches")
+    assert notes.screened[paper.id].criterion == "Studies of work and grades"
+
+
+async def test_question_decision_is_applied_once_to_the_snapshot_previewed(harness: Harness):
+    async with harness.client() as client:
+        s = await study(harness, client)
+        ws = await workspace(client, s, kind="question", name="Research")
+        base = f"{s.base}/{ws['id']}"
+        proposed = await client.post(
+            f"{base}/question/questions", headers=s.headers,
+            json={"text": "What share of interviews describes renewal barriers?",
+                  "source": "researcher", "kind": "describe", "family": "describe",
+                  "why_it_matters": "Understand the barriers", "done_when": "Estimate the share"},
+        )  # fmt: skip
+        assert proposed.status_code == 201, proposed.text
+        question = proposed.json()["data"]["id"]
+        harness.app.state.workspace_toolkits = None
+        s.model.extend([
+            [call("question_request_choose", "working", question_id=question,
+                  reason="Guide the search", selection_level="working")],
+            [assistant_message("Working question selected.")],
+            [call("question_request_choose", "primary", question_id=question,
+                  reason="Finalize the question", selection_level="primary")],
+            [assistant_message("The approval was checked.")],
+        ])  # fmt: skip
+        session = await agent_session(client, s, ws["id"])
+        approval_url = f"{base}/sessions/{session['id']}/approvals"
+        await turn(harness, client, s, ws["id"], session["id"], "Select the working question.")
+        requested = [
+            row.payload
+            for row in await records(harness, ws["id"])
+            if row.kind == "approval.requested" and row.payload.get("call_id") == "working"
+        ]
+        assert len(requested) == 1 and requested[0]["preview"]["proposed"]["id"] == question
+        approved = await client.post(
+            approval_url,
+            headers=s.headers,
+            json={"decisions": [{"call_id": "working", "approve": True}]},
+        )
+        assert approved.status_code == 202, approved.text
+        await settle(harness)
+        canvas = (await client.get(f"{base}/question/canvas")).json()["data"]
+        assert canvas["working_question_id"] == question
+        assert not any(
+            q["main"]
+            for q in (await client.get(f"{base}/question/progress")).json()["data"]["questions"]
+        )
+        await turn(harness, client, s, ws["id"], session["id"], "Select the primary question.")
+        edited = await client.post(
+            f"{base}/question/purpose",
+            headers=s.headers,
+            json={
+                "use": "Choose whom to recruit",
+                "if_a": "Recruit more",
+                "if_b": "Keep the sample",
+            },
+        )
+        assert edited.status_code == 201, edited.text
+        stale = await client.post(
+            approval_url,
+            headers=s.headers,
+            json={"decisions": [{"call_id": "primary", "approve": True}]},
+        )
+        assert stale.status_code == 202, stale.text
+        await settle(harness)
+        saved = [
+            row.payload["data"]
+            for row in await records(harness, ws["id"])
+            if row.object_kind == "question.decision"
+        ]
+        assert [d["choice"] for d in saved if d["stop"] == "choose"] == ["working"]
+        assert "changed" in sent(s.model, "primary")
+
+
+async def test_researcher_can_reopen_a_deferred_hypothesis(harness: Harness):
+    async with harness.client() as client:
+        s = await study(harness, client)
+        harness.app.state.workspace_toolkits = None
+        ws = await workspace(client, s, kind="question", name="Research")
+        base = f"{s.base}/{ws['id']}"
+        made = await client.post(
+            f"{base}/question/questions",
+            json={
+                "text": "Does extended library access change student visits?",
+                "source": "researcher",
+                "kind": "effect",
+                "family": "effect",
+                "why_it_matters": "Decide whether to run a pilot",
+                "unit": "students",
+                "done_when": "Compare the weekly visits",
+            },
+            headers=s.headers,
+        )
+        assert made.status_code == 201, made.text
+        question = made.json()["data"]["id"]
+        chosen = await client.post(
+            f"{base}/question/questions/{question}/choose",
+            json={"reason": "The pilot decision"},
+            headers=s.headers,
+        )
+        assert chosen.status_code == 201, chosen.text
+        s.model.extend([
+            [call("question_defer_hypothesis", "defer", question_id=question,
+                  reason="The comparison outcome still needs a definition.")],
+            [assistant_message("Kept as a brief.")],
+            [call("question_reopen_hypothesis", "reopen", question_id=question,
+                  reason="The researcher provided weekly visit counts.")],
+            [assistant_message("We can develop the hypothesis again.")],
+        ])  # fmt: skip
+        session = await agent_session(client, s, ws["id"])
+        approval_url = f"{base}/sessions/{session['id']}/approvals"
+        for call_id in ("defer", "reopen"):
+            await turn(harness, client, s, ws["id"], session["id"], call_id)
+            current = await records(harness, ws["id"])
+            pending = [
+                r
+                for r in current
+                if r.kind == "approval.requested" and r.payload.get("call_id") == call_id
+            ]
+            assert len(pending) == 1
+            assert not any(
+                r.object_kind == "question.decision"
+                and r.payload["data"].get("choice") == "reopened"
+                for r in current
+            )
+            approved = await client.post(
+                approval_url,
+                headers=s.headers,
+                json={"decisions": [{"call_id": call_id, "approve": True}]},
+            )
+            assert approved.status_code == 202, approved.text
+            await settle(harness)
+        decisions = [
+            r.payload["data"]
+            for r in await records(harness, ws["id"])
+            if r.object_kind == "question.decision"
+            and r.payload["data"].get("stop") == "hypothesis_deferred"
+        ]
+        assert [d["choice"] for d in decisions] == ["deferred", "reopened"]
+        assert decisions[0]["subject"] == decisions[1]["subject"]
+
+
+async def test_auto_question_turn_can_finish_without_advancing_the_workspace(harness: Harness):
+    async with harness.client() as client:
+        s = await study(harness, client, steps=[[assistant_message("One focused answer.")]])
+        harness.app.state.workspace_toolkits = None
+        ws = await workspace(client, s, kind="question")
+        agent = await agent_session(client, s, ws["id"], mode="auto")
+        turn_id = await turn(
+            harness,
+            client,
+            s,
+            ws["id"],
+            agent["id"],
+            text="Explain what a research question is, then stop.",
+        )
+        entries = [row for row in await records(harness, ws["id"])
+                   if row.payload.get("turn_id") == turn_id]  # fmt: skip
+        assert [row.payload["status"] for row in entries if row.kind == "turn.finished"] == ["done"]
+        assert not any(row.object_kind == "question.phaseentered" for row in entries)
+
+
+@pytest.mark.parametrize("policy", ["selected_only", "propose_first", None])
+async def test_search_respects_the_public_source_policy(harness: Harness, policy: str | None):
+    literature = harness.app.state.question_literature = Literature()
+    async with harness.client() as client:
+        s = await study(harness, client)
+        question = await workspace(client, s, kind="question")
+        intake = {"mode": "literature_only"}
+        if policy is not None:
+            intake["public_sources"] = policy
+        created = await client.post(
+            f"{s.base}/{question['id']}/runs", headers=s.headers,
+            json={"title": "Review", "question_intake": intake},
+        )  # fmt: skip
+        assert created.status_code == 201, created.text
+    context = WorkspaceContext(
+        app_state=harness.app.state,
+        workspace_id=UUID(question["id"]),
+        study_id=UUID(s.project["id"]),
+        user_id=UUID(created.json()["data"]["started_by"]),
+        kind="question",
+        role="assistant",
+        model="test",
+    )
+    tools = {t.name: t for t in question_toolkit(context)}
+    search = tools["question_search_literature"].fn
+    if policy == "selected_only":
+        with pytest.raises(Refused, match="selected"):
+            await search(["student work grades"])
+        assert not literature.asked
+        return
+    proposal = (await search(["student work grades"])).data
+    assert proposal["status"] == "awaiting_approval"
+    assert ABSTRACT not in json.dumps(proposal)
+    read = tools["question_read_papers"].fn
+    assert (await read()).data["total"] == 0
+    approve = tools["question_approve_sources"]
+    assert approve.labels.decision
+    await approve.fn(proposal["proposal"], ["p1"])
+    assert (await read()).data["total"] == 1
+
+
+async def test_a_selected_paper_can_be_screened_and_read_without_public_search(harness: Harness):
+    class PublicRegistry:
+        async def registered(self, doi):
+            pytest.fail(f"A selected-only review must not send {doi} to a public registry")
+
+    harness.app.state.question_literature = PublicRegistry()
+    async with harness.client() as client:
+        s = await study(harness, client)
+        project_files = f"/api/v1/projects/{s.project['id']}/files"
+        content = f"Work and grades\nDOI 10.1/local\n\nAbstract\n{ABSTRACT}\n\n{METHODS}"
+        files = []
+        for name in ("selected.txt", "other.txt"):
+            response = await client.post(
+                project_files, headers=s.headers, files={"file": (name, content, "text/plain")}
+            )
+            assert response.status_code == 201, response.text
+            files.append(response.json()["data"]["id"])
+        question = await workspace(client, s, kind="question")
+        root = f"{s.base}/{question['id']}"
+        created = await client.post(
+            f"{root}/runs", headers=s.headers,
+            json={"title": "Selected sources", "question_intake": {
+                "mode": "literature_only", "public_sources": "selected_only",
+                "documents": [{"file_id": files[0]}],
+            }},
+        )  # fmt: skip
+        assert created.status_code == 201, created.text
+        context = WorkspaceContext(
+            app_state=harness.app.state,
+            workspace_id=UUID(question["id"]),
+            study_id=UUID(s.project["id"]),
+            user_id=UUID(created.json()["data"]["started_by"]),
+            kind="question",
+            role="assistant",
+            model="test",
+        )
+        tools = {t.name: t.fn for t in question_toolkit(context)}
+        register = tools["question_register_document"]
+        with pytest.raises(Refused, match="no document"):
+            await register(files[1], "Work and grades")
+        with pytest.raises(Refused, match="metadata"):
+            await register(files[0], "A title missing from the source")
+        protocol = await tools["question_write_protocol"](
+            ["Work and grades"], review_kind="systematic"
+        )
+        assert protocol.data["criteria"] == {"include_1": "Work and grades"}
+        metadata = {"title": "Work and grades", "abstract": ABSTRACT, "doi": "10.1/local"}
+        registered = (await register(files[0], **metadata)).data
+        paper = registered["paper_id"]
+        assert registered["full_text_ready"] is True
+        queue = (await client.get(f"{root}/question/literature/work", headers=s.headers)).json()
+        assert queue["data"]["items"][0]["full_text_access"] == "read"
+        assert (await register(files[0], **metadata)).data["paper_id"] == paper
+        pending_abstract = await tools["question_read_papers"](screening_round="abstract")
+        assert pending_abstract.data["eligible"] == 0
+        for round_name in ("title", "abstract", "full_text"):
+            pending = await tools["question_read_papers"](screening_round=round_name)
+            assert [entry["id"] for entry in pending.data["papers"]] == [paper]
+            if round_name == "full_text":
+                read = await tools["question_read_fulltext"](paper)
+                assert "GPA 0.3 points lower" in read.data["text"]
+                assert read.data["url"] == files[0]
+            selection = {"paper_id": paper, "outcome": "pass", "criterion": "include_1",
+                         "reason": "Work and grades are addressed."}  # fmt: skip
+            result = await client.post(
+                f"{root}/question/screening",
+                headers=s.headers,
+                json={"round_name": round_name, "studies": [selection]},
+            )
+            assert result.status_code == 201, result.text
+        mapped = (await client.get(f"{root}/question/literature", headers=s.headers)).json()["data"]
+        assert mapped["screening"]["stages"]["full_text"]["pass"] == 1
+        assert [run["trace"]["purpose"] for run in mapped["searches"]] == ["selected_document"]
+        queue = await client.get(f"{root}/question/literature/work", headers=s.headers)
+        assert queue.status_code == 200
+        assert queue.json()["data"]["items"][0]["next_action"] == "extract"
+        kept = await tools["question_screen"]([
+            Screening(paper_id=paper, included=True, criterion="include_1", reason="Relevant study",
+                      quote="Students working over 20 hours had a GPA 0.3 points lower.",
+                      stance="supports")
+        ])  # fmt: skip
+        assert kept.data["refused"] == []
+        assert kept.data["cards"][0]["quote_checked"]
+        extraction = {
+            "paper_id": paper, "depth": "full_text",
+            "quote": "Students working over 20 hours had a GPA 0.3 points lower.",
+            "locator": "Results", "claim": "Longer work hours are associated with lower GPA",
+            "population": "Students", "measure": "GPA", "study_design": "Survey",
+            "direction": "supports",
+        }  # fmt: skip
+        saved = await tools["question_extract_finding"](**extraction)
+        assert (await tools["question_extract_finding"](**extraction)).data == saved.data
+        after = await client.get(f"{root}/question/literature/work", headers=s.headers)
+        assert after.json()["data"]["coverage"]["state"] == "grounded"
 
 
 async def test_the_agent_screens_grounds_a_gap_and_proposes_a_question(harness: Harness):
@@ -207,10 +527,21 @@ async def test_the_independent_review_is_blind_first_and_code_adjudicates_it(har
             headers=s.headers,
         )
         question = proposed.json()["data"]
+        async with harness.factory() as db:
+            gap_answer = await append_record(
+                db,
+                UUID(ws["id"]),
+                kind="ask.resolved",
+                payload={"summary": "The candidate question and gap", "answer": "candidate secret"},
+                actor_kind="user",
+                actor_user_id=UUID(s.session["user"]["id"]),
+            )
+            await db.commit()
         critic = ScriptedModel(
             [
                 # 1. blind: the brief and its own search, never the assistant's work
                 [call("critic_read_brief", "b1")],
+                [call("context_read", "blind_gap", item_id=f"record:{gap_answer.seq}")],
                 [call("critic_search_literature", "b3", queries=["clients subscribe"])],
                 [call("critic_expect", "b4", paper_id="p1", reason="the closest population")],
                 [call("critic_note", "b5", kind="rival", text="the season of the call")],
@@ -237,6 +568,8 @@ async def test_the_independent_review_is_blind_first_and_code_adjudicates_it(har
         assert done.status_code == 201, done.text
         critique = done.json()["data"]
         assert critique["state"] == "done" and critique["model"] == "critic-model", critique
+        assert "candidate secret" not in sent(critic, "blind_gap")
+        assert "blind review" in sent(critic, "blind_gap")
         found = [(o["check"], o.get("status", "open"), o.get("by", "critic"))
                  for o in critique["objections"]]  # fmt: skip
         assert found == [
@@ -613,13 +946,26 @@ async def test_a_package_frozen_at_facts_version_1_reads_through_the_pin(harness
         question = await workspace(client, s, kind="question", name="Câu hỏi")
     data_id, question_id = UUID(data["id"]), UUID(question["id"])
     async with harness.factory() as db:
-        await append_record(db, data_id, kind="object.created", payload={"data": {"facts": frozen}},
+        contract = {
+            "outcome": "renewed",
+            "positive_class": 0,
+            "dictionary": [
+                {"column": "renewed", "meaning": "0 represents renewal"},
+                {"column": "visits", "meaning": "Visits by renewed clients"},
+            ],
+            "limitations": [{"text": "Timing is unverified"}],
+            "readiness": {"level": "exploration"},
+        }
+        await append_record(db, data_id, kind="object.created",
+                            payload={"data": {"facts": frozen, "research_contract": contract}},
                             object_id="handoff-v1", object_kind="data.handoff", version=1,
                             actor_kind="agent", actor_user_id=None)  # fmt: skip
         db.add(WorkspaceInput(workspace_id=question_id, object_id="handoff-v1", version=1,
                               source_workspace_id=data_id))  # fmt: skip
         await db.commit()
-        record = await store.load(db, await db.get(Workspace, question_id))
+        record = await store.load(
+            db, await db.get(Workspace, question_id), capture_data_handoff=True
+        )
     assert record.pinned is True
     view = data_view.read(record, None, record.facts)
     (candidate,) = view.candidates
@@ -628,6 +974,25 @@ async def test_a_package_frozen_at_facts_version_1_reads_through_the_pin(harness
     after = Hypothesis.model_construct(look="after")
     assert feasibility.confirm_on(after, view) == "new data or a replication"
     assert feasibility.unseen_rows(view) == 0
+    overview = store.read_facts(record, "overview", None, 0)
+    assert overview["ref"] == "input:handoff-v1@1"
+    assert overview["outcome"] == {"column": "renewed", "positive_class": 0}
+    assert overview["readiness"] == "exploration"
+    assert overview["row_scope"] == {
+        "total_dataset_rows": 612,
+        "held_out_confirmation_rows": 122,
+        "unseen_confirmation_rows": 0,
+    }
+    assert overview["topics"]["dictionary"] == 2
+    assert overview["topics"]["constraints"] == 1
+    outcome_entry = store.read_facts(record, "dictionary", "renewed", 0)["items"]
+    assert outcome_entry == contract["dictionary"][:1]
+    record.facts = {**record.facts, "seal": {**seal, "late": False, "rows_seen": 0}}
+    assert store.read_facts(record, "overview", None, 0)["row_scope"] == {
+        "total_dataset_rows": 612,
+        "held_out_confirmation_rows": 122,
+        "unseen_confirmation_rows": 122,
+    }
 
 
 async def test_the_request_comes_first_and_the_phase_moves_once_the_researcher_approves(
@@ -665,7 +1030,7 @@ async def test_the_request_comes_first_and_the_phase_moves_once_the_researcher_a
             row = await db.get(AgentSession, UUID(sess["id"]))
         runtime = await make_runtime(harness.app.state, ws_row, row, row.created_by)
         now = await runtime.phase()
-        assert now.key == "context" and now.text.startswith("## Current phase: 1 of 6")
+        assert now.key == "context" and now.text.startswith("## Current phase: 1 of 7")
         assert "propose_phase_change" in runtime.specs
 
         await turn(harness, client, s, ws["id"], sess["id"])
@@ -726,6 +1091,7 @@ async def test_the_agent_looks_up_a_doi_reads_its_full_text_and_quotes_it(harnes
     quote = "GPA 0.3 points lower"
     steps = [
         [call("question_lookup_papers", "l1", dois=["10.1/open", "10.1/missing"])],
+        [call("question_read_papers", "a1", ids=["p3"])],
         [call("question_read_fulltext", "t1", paper_id="p3")],
         [call("question_read_fulltext", "t2", paper_id="p3")],  # kept: not fetched again
         [assistant_message("read")],
@@ -759,6 +1125,35 @@ async def test_the_agent_looks_up_a_doi_reads_its_full_text_and_quotes_it(harnes
     assert made.quote_checked  # a quote of the full text, not of the abstract, is checked
     text = sent(s.model, "t1")
     assert "<<outside:" in text and "0.3 points lower" in text
+    delivered = {r.payload["call_id"]: r.payload["refs"] for r in rows if r.kind == "tool.finished"}
+    assert delivered["a1"] == [{"kind": "literature.abstract", "id": "p3", "version": None}]
+    (page,) = delivered["t1"]
+    assert page == {"kind": "literature.full_text_excerpt", "id": "p3", "version": 1}
+    assert delivered["t2"] == []
+    assert any(r.kind == "tool.finished" and r.payload.get("call_id") == "t2"
+               and r.payload.get("repeated") for r in rows)  # fmt: skip
+
+
+async def test_fact_checker_cannot_cite_the_same_recorded_answer(monkeypatch):
+    from types import SimpleNamespace
+
+    from logos_agent import Result
+
+    from management.workspace.question.agent import _answer_holds
+    from management.workspace.record import Actor
+
+    quote = "One row is one customer."
+
+    async def read(*args, **kwargs):
+        return Result({"text": quote}, refs=[{"kind": "source"}])
+
+    monkeypatch.setattr(
+        "management.workspace.turns.read_input_tool", lambda _: SimpleNamespace(fn=read)
+    )
+    with pytest.raises(Refused, match="project document or the pinned data publication"):
+        await _answer_holds(
+            None, Actor("agent", None, None), [{"ref": "record:17", "quote": quote}]
+        )
 
 
 async def test_an_answer_of_fact_the_documents_contradict_is_checked_and_asked_again(

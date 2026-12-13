@@ -48,11 +48,14 @@ def normalise_arxiv_id(arxiv_id: str) -> str:
 
 
 def normalise_title(title: str) -> str:
-    folded = unicodedata.normalize("NFKD", title.lower()).encode("ascii", "ignore").decode()
-    # A hyphen is a word break: "clean-code" and "clean code" are one title (a real run showed it).
-    folded = re.sub(r"-", " ", folded)
-    folded = re.sub(r"[^a-z0-9\s]", "", folded)
-    return re.sub(r"\s+", " ", folded).strip()
+    normalized = unicodedata.normalize("NFKC", title.casefold()).replace("-", " ")
+    # Fold Latin accents without dropping letters or vowel signs from other scripts.
+    folded = "".join(
+        unicodedata.normalize("NFKD", char).encode("ascii", "ignore").decode() or char
+        for char in normalized
+        if char.isalnum() or char.isspace() or unicodedata.category(char).startswith("M")
+    )
+    return " ".join(folded.split())
 
 
 def title_key(title: str) -> str:
@@ -61,14 +64,14 @@ def title_key(title: str) -> str:
     return normalise_title(title).replace(" ", "")
 
 
-def make_paper_id(doi: str, arxiv_id: str, title: str) -> str:
+def make_paper_id(doi: str, arxiv_id: str, title: str, *, metadata: str = "") -> str:
     """Stable internal id: derived from DOI, else arXiv id, else normalised title."""
     if doi:
         basis = f"doi:{normalise_doi(doi)}"
     elif arxiv_id:
         basis = f"arxiv:{normalise_arxiv_id(arxiv_id)}"
     else:
-        basis = f"title:{normalise_title(title)}"
+        basis = f"title:{normalise_title(title)}" + (f":{metadata}" if metadata else "")
     return "p-" + hashlib.sha1(basis.encode("utf-8")).hexdigest()[:12]
 
 
@@ -95,6 +98,8 @@ class SourceRecord:
     #: What this source's own record said, kept when duplicates merge (None: not recorded).
     citations: int | None = None
     has_doi: bool | None = None
+    publication_type: str = ""
+    matched_by: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = {
@@ -107,6 +112,10 @@ class SourceRecord:
             out["citations"] = self.citations
         if self.has_doi is not None:
             out["has_doi"] = self.has_doi
+        if self.publication_type:
+            out["publication_type"] = self.publication_type
+        if self.matched_by:
+            out["matched_by"] = self.matched_by
         return out
 
 
@@ -208,6 +217,8 @@ class Paper:
                 retrieved_at=str(r.get("retrieved_at", "")),
                 citations=int(r["citations"]) if r.get("citations") is not None else None,
                 has_doi=bool(r["has_doi"]) if r.get("has_doi") is not None else None,
+                publication_type=str(r.get("publication_type", "")),
+                matched_by=str(r.get("matched_by", "")),
             )
             for r in data.get("source_records", [])
             if isinstance(r, dict)

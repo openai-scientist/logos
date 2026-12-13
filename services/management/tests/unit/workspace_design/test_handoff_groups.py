@@ -135,3 +135,30 @@ def test_a_family_hands_on_the_study_level_for_execution_to_share_by_holm():
     block = _family_block(p)
     assert block is not None
     assert block["alpha"] == 0.05 and block["alpha_planned_power"] == 0.025
+
+
+def test_dry_run_checks_numeric_binary_outcomes_on_only_the_two_approved_groups():
+    import pandas as pd
+
+    from management.workspace.design.run import program_check
+
+    groups = Groups(
+        a=[RowFilter(column="job", op="==", value="office")],
+        b=[RowFilter(column="job", op="==", value="manual")],
+        a_label="Office",
+        b_label="Manual",
+    )
+    protocol = _protocol(groups)
+    frame = pd.DataFrame({"job": ["office", "manual", "other"] * 40, "y": [0, 1] * 60})
+    for positive in (1, 1.0, 0):
+        binary = protocol.model_copy(
+            update={
+                "data": protocol.data.model_copy(update={"positive_class": positive}),
+            }
+        )
+        assert program_check(frame, binary, "d" * 36) == {
+            "ok": True,
+            "family": "two_proportion",
+            "metric": "difference_of_proportions",
+            "rows": 80,
+        }

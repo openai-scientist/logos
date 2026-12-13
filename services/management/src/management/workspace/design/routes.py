@@ -813,7 +813,11 @@ async def _create_from_input(
     """One design from one hypothesis of a document: the hypothesis pinned as its question, the
     researcher's own words its first decisions, the hypothesis stage's suggestions proposals."""
     hypothesis = doc.hypothesis(hid)
-    data = facts.with_outcome(data, hypothesis.outcome)
+    outcome = hypothesis.outcome
+    declared = doc.data.column(outcome.column) if outcome is not None else None
+    data = facts.with_outcome(
+        data, outcome, declared_binary=bool(declared and declared.kind == "binary")
+    )
     standard = load()
     offered = list(
         standard.metrics(data.outcome_kind).get("offered", [])

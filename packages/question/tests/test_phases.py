@@ -2,11 +2,13 @@ import pytest
 
 from logos_data.objects import PhaseEntered
 from logos_data.record import MemoryRecord
-from logos_question import data_view, ethics, phases
+from logos_question import data_view, ethics, phases, proposals, review
+from logos_question.literature import screening
 from logos_question.objects import (
     Chain,
     Critique,
     Decision,
+    FoundPaper,
     Gap,
     Handed,
     Hypothesis,
@@ -66,12 +68,12 @@ def _question(family, targets, ceiling, **extra):
     )
 
 
-def test_six_phases_start_at_context():
+def test_seven_phases_start_at_context_and_end_with_the_handoff():
     out = phases.progress(MemoryRecord(), None)
     assert [p["key"] for p in out] == [
-        "context", "question", "literature", "synthesis", "hypothesis", "critique"
+        "context", "question", "literature", "synthesis", "hypothesis", "critique", "handoff"
     ]  # fmt: skip
-    assert [p["phase"] for p in out] == list(range(6))
+    assert [p["phase"] for p in out] == list(range(7))
     assert out[0]["current"] and out[0]["state"] == "in_progress"
 
 
@@ -85,8 +87,8 @@ def test_each_phase_says_what_it_is_worth_and_names_the_outputs_of_the_brief():
                for p in phases.progress(MemoryRecord(), None)}  # fmt: skip
     assert outputs == {
         "context": ["Problem Statement", "Research Context", "Context Map"],
-        "question": ["Research Questions", "Question Type", "Completion Criteria",
-                     "Claim Ceiling"],
+        "question": ["Research Questions", "Exploratory Hypotheses", "Question Type",
+                     "Completion Criteria", "Claim Ceiling"],
         "literature": ["Literature Collection", "Screening Records", "Evidence Cards",
                        "Literature Map"],
         "synthesis": ["Evidence Matrix", "Research Gaps", "Theory Candidates",
@@ -94,6 +96,7 @@ def test_each_phase_says_what_it_is_worth_and_names_the_outputs_of_the_brief():
         "hypothesis": ["Hypothesis Records", "Conceptual Framework", "Falsification Criteria"],
         "critique": ["Independent Critique", "Readiness Assessment", "Research Brief",
                      "ED Handoff Package"],
+        "handoff": ["Published handoff"],
     }  # fmt: skip
     assert all(p["value"].strip() for p in phases.progress(MemoryRecord(), None))
 
@@ -116,33 +119,50 @@ def test_a_question_owes_its_type_when_it_is_answered_and_a_claim_within_its_cei
     record.append(_question("describe", {}, "describe"))
     assert _exit(record, "question") == {
         "candidates": True, "framed": True, "typed": True, "done_when": False,
-        "within_ceiling": True,
+        "within_ceiling": True, "working": True, "early_hypotheses": True,
     }  # fmt: skip
     record.append(_question("describe", {}, "causal", done_when="the share is known"))
     met = _exit(record, "question")
     assert met["within_ceiling"] is False  # a describe question cannot claim cause
 
 
-def test_the_agent_reads_its_phase_its_minimum_and_works_on_it_only():
+def test_a_scoped_review_records_its_working_choice_before_leaving_question():
+    record = MemoryRecord()
+    record.question_intake = {"mode": "literature_only"}
+    draft = record.append(_question("describe", {}, "describe", done_when="A supported rate"))
+    assert not _exit(record, "question")["working"]
+    proposals.choose(record, None, draft.id, by="person:dat", reason="In scope", level="working")
+    assert _exit(record, "question")["working"]
+    assert proposals.working_question(record).id == draft.id
+    assert not draft.main
+
+
+def test_the_agent_reads_its_phase_minimum_and_can_explore_across_phases():
     record = MemoryRecord()
     assert phases.PLAN.current(record) == "context"
     text = phases.PLAN.now_text(phases.progress(record, None))
-    assert text.startswith("## Current phase: 1 of 6, Context")
+    assert text.startswith("## Current phase: 1 of 7, Context")
     assert "minimum open: finish it before the next phase" in text
     assert "fail (minimum): the researcher said what the answer is for" in text
     assert "Why it matters: Know what problem the study serves" in text
     assert "- Problem Statement (open)" in text
     assert "search and screen studies" not in text  # the work of later phases is not shown
-    assert "work on the current phase" in text and "Read, look and compute freely" in text
+    assert "keep drafts across phases" in text
 
 
-def test_each_phase_owns_the_tools_of_its_work_and_marks_a_minimum():
-    owned = {name for p in phases.PLAN.phases for name in p.tools}
-    assert "question_screen" in phases.PLAN.tools_refused("context")
-    assert "question_screen" not in phases.PLAN.tools_refused("literature")
-    # reading and searching stay open in every phase
-    assert "question_search_literature" not in phases.PLAN.tools_refused("context")
-    assert owned == set(phases.PLAN.tools_refused("critique"))
+def test_research_access_is_open_while_formal_hypotheses_and_publication_are_gated():
+    research = {
+        "question_screen",
+        "question_search_literature",
+        "question_extract_finding",
+        "question_add_gap",
+        "question_propose",
+        "question_propose_hypothesis_candidates",
+    }
+    assert not research.intersection(phases.PLAN.tools_refused("context"))
+    assert not research.intersection(phases.PLAN.tools_refused("critique"))
+    assert "question_propose_hypothesis" in phases.PLAN.tools_refused("question")
+    assert "question_request_handoff" in phases.PLAN.tools_refused("context")
     for phase in phases.PLAN.phases:
         keys = {e.key for e in phase.exits}
         assert set(phases.MINIMUM[phase.key]) <= keys, phase.key
@@ -268,6 +288,18 @@ def test_only_the_latest_version_of_a_question_counts():
     assert all(_exit(record, "question").values())
 
 
+def test_a_literature_only_hypothesis_can_name_its_future_test_without_dataset_columns():
+    record = MemoryRecord()
+    record.question_intake = {"mode": "literature_only"}
+    q = record.append(_question("effect", {}, "explore", main=True, chosen_by="person:dat"))
+    record.append(Hypothesis(
+        question=q.id, form="effect", statement="Access increases weekly visits",
+        refuted_if="An assigned-access study estimates a non-positive difference.",
+        look="before", proposed_by="agent:q",
+    ))  # fmt: skip
+    assert _exit(record, "hypothesis")["measured"]
+
+
 def test_literature_keeps_only_checked_quotes_and_gaps_need_a_person():
     record = MemoryRecord()
     unchecked = record.append(
@@ -307,6 +339,41 @@ def test_literature_keeps_only_checked_quotes_and_gaps_need_a_person():
     assert met["gaps"] is True and met["grounded"] is False  # the first gap still rests on nothing
     assert met["novelty"] is False  # no gap says where it was searched
     assert met["gap_chosen"] is False
+
+
+@pytest.mark.parametrize("kind,assessed", [("rapid", True), ("systematic", False)])
+def test_full_text_is_assessed_at_the_depth_the_review_promised(kind, assessed):
+    record = MemoryRecord()
+    review.write_protocol(record, include=["Studies of work"], by="agent:q", kind=kind, staged=True)
+    papers = [FoundPaper(id=f"p{i}", title=f"Study {i}", abstract="Work outcomes") for i in (1, 2)]
+    review.log_search(record, queries=["work"], found=2, records=papers, errors=[], by="agent:q")
+    eligible = [
+        screening.ScreeningInput(
+            paper_id=paper.id, outcome="pass", criterion="include_1", reason="Addresses work"
+        )
+        for paper in papers
+    ]
+    for round_name in ("title", "abstract"):
+        screening.batch(record, round_name=round_name, items=eligible, by="agent:q")
+    review.scope_note(record, reason="The corpus is limited to two reports.", by="agent:q")
+    assert _exit(record, "literature")["assessment"] is False
+    if kind == "rapid":
+        review.screen(
+            record,
+            SourceCard(
+                paper="p1", title=papers[0].title, included=True, quote="Work outcomes",
+                quote_checked=True, criterion="Studies of work", reason="Addresses work",
+                proposed_by="agent:q",
+            ),
+        )  # fmt: skip
+    unavailable = [
+        item.model_copy(update={"outcome": "unavailable", "reason": "No accessible full text"})
+        for item in eligible
+    ]
+    screening.batch(record, round_name="full_text", items=unavailable[:1], by="agent:q")
+    assert _exit(record, "literature")["assessment"] is assessed
+    screening.batch(record, round_name="full_text", items=unavailable[1:], by="agent:q")
+    assert _exit(record, "literature")["assessment"] is True
 
 
 def _row(record, key):
@@ -426,3 +493,11 @@ def test_every_objection_of_the_critique_needs_the_researchers_answer():
     assert _exit(record, "critique")["resolved"] is True
     shown = _critique(record)["objections"]
     assert [o["answer"]["outcome"] for o in shown] == ["fixed", "limitation"]
+
+
+def test_final_review_is_available_when_the_run_reaches_review():
+    from logos_question.phases import PLAN
+
+    assert "run_final_review" in PLAN.tools_refused("literature")
+    assert "run_final_review" not in PLAN.tools_refused("critique")
+    assert "read_review_feedback" not in PLAN.tools_refused("handoff")

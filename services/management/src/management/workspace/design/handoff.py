@@ -16,6 +16,7 @@ from logos_contract.artifacts.experiment_design import AnalysisFamily, RowFilter
 from logos_contract.erp import DESIGN, PROTOCOL, ErpSection
 from logos_design.model import Protocol
 from logos_design.standard import load
+from logos_tables.masks import number_text
 
 HYPOTHESIS = "H1"
 
@@ -93,8 +94,11 @@ def experiment(protocol: Protocol, design_id: str) -> IndexedExperiment:
         if found.get("population"):
             derived["population"] = [RowFilter(**f) for f in found["population"]]  # type: ignore[union-attr]
     if protocol.question_type == "compare_groups" and protocol.data.outcome_kind == "binary":
-        if protocol.data.positive_class is not None:
-            derived["event_level"] = str(protocol.data.positive_class)
+        event = protocol.data.positive_class
+        if event is not None:
+            derived["event_level"] = (
+                number_text(event) if type(event) in (int, float) else str(event).strip()
+            )
     metric = a.primary_metric
     if family == AnalysisFamily.logistic_regression:
         metric = STANDARDIZED_RD

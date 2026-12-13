@@ -247,6 +247,8 @@ class PhasePlan:
     #: the phase before any move, from the record (the data Workspace: intake once it holds a
     #: data version); None: the first phase
     start: Callable[[Any], str] | None = None
+    cross_phase_tools: frozenset[str] = frozenset()
+    guidance: str = GUIDE
 
     def current(self, record: Any) -> str:
         """The phase of the last ``PhaseEntered`` of this plan; before any, ``start``."""
@@ -323,7 +325,7 @@ class PhasePlan:
             f"{here.name}. Finish it and propose the next phase, or propose going back with a "
             "reason."
             for name, names in owners.items()
-            if name not in here.tools
+            if name not in here.tools and name not in self.cross_phase_tools
         }
 
     def progress(self, rows: Mapping[str, Row], now: str) -> list[dict[str, Any]]:
@@ -349,9 +351,7 @@ class PhasePlan:
                 state = "done"
             else:
                 state = "in_progress"
-            ready = not row.applicable or all(
-                criteria[e.key].met for e in phase.exits if e.minimum
-            )
+            ready = not row.applicable or all(criteria[e.key].met for e in phase.exits if e.minimum)
             out.append(
                 {
                     "phase": number,
@@ -455,8 +455,11 @@ class PhasePlan:
         lines = [
             f"## Current phase: {now['phase'] + 1} of {len(progress)}, {now['name']} "
             f"({now['key']}), {now['state']}, decision {now['decision']}, "
-            + ("minimum met: you may propose the next phase" if now["ready"]
-               else "minimum open: finish it before the next phase"),
+            + (
+                "minimum met: you may propose the next phase"
+                if now["ready"]
+                else "minimum open: finish it before the next phase"
+            ),
             f"Why it matters: {now['value']}",
             f"Who does what: code {roles['code']}; you {roles['agent']}; the researcher "
             f"{roles['researcher']}.",
@@ -469,8 +472,9 @@ class PhasePlan:
             lines.append("Open from earlier phases: " + "; ".join(open_before))
         lines.append(
             "The phases, in order: "
-            + ", ".join(f"{p['phase'] + 1}. {p['name']} ({p['key']}, {p['state']})"
-                        for p in progress)  # fmt: skip
+            + ", ".join(
+                f"{p['phase'] + 1}. {p['name']} ({p['key']}, {p['state']})" for p in progress
+            )  # fmt: skip
         )
-        lines.append(GUIDE)
+        lines.append(self.guidance)
         return "\n\n".join(lines)

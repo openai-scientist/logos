@@ -488,6 +488,23 @@ async def open_session(
     return ok(session_item(row))
 
 
+@router.get(
+    "/{project_id}/workspaces/{workspace_id}/sessions/{session_id}",
+    response_model=ApiResponse[SessionItem],
+)
+async def read_session(
+    project_id: UUID,
+    workspace_id: UUID,
+    session_id: UUID,
+    principal: Principal = Depends(require_active_principal),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[SessionItem]:
+    """Read the owner's session status and current turn after reconnecting."""
+    await require_project_access(db, principal, project_id)
+    workspace = await _workspace(db, project_id, workspace_id)
+    return ok(session_item(await _session(db, workspace, session_id, principal.user.id)))
+
+
 @router.post(
     "/{project_id}/workspaces/{workspace_id}/sessions/{session_id}/turns",
     status_code=202,

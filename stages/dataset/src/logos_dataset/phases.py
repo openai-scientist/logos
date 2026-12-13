@@ -157,15 +157,18 @@ TOOLS: dict[str, tuple[str, ...]] = {
     "explore": ("data_add_pattern", "data_add_chart", "data_settle_metric"),
     # what the verification finds again is classified, rejected or kept where it is found: none of
     # these changes the recipe, so the study does not go back through Diagnose and Treat for it
-    "verify": ("data_classify_finding", "data_reject_finding", "data_keep_as_is"),
+    "verify": (
+        "data_classify_finding", "data_reject_finding", "data_keep_as_is", "run_final_review",
+    ),
     # a timing question still open is answered before the handoff, or carried as a limitation
-    "handoff": ("data_settle_timing", "data_request_publish"),
+    "handoff": ("data_settle_timing", "data_request_handoff", "run_final_review"),
 }  # fmt: skip
 
 PLAN = PhasePlan(
     name="data",
     # a Workspace that holds a data version starts at its intake; before, at choosing one
     start=lambda record: WITH_DATA if any(True for _ in record.items(DatasetVersion)) else FIRST,
+    cross_phase_tools=frozenset({"data_classify_finding", "data_reject_finding"}),
     phases=tuple(
         Phase(
             key,

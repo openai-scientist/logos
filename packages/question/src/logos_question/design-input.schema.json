@@ -288,6 +288,12 @@
           "title": "Unit Keys",
           "type": "array"
         },
+        "one_row_per_unit": {
+          "type": ["boolean", "null"],
+          "default": null,
+          "description": "Each unit has exactly one row (no repeated units)",
+          "title": "One Row Per Unit"
+        },
         "time_zero": {
           "anyOf": [
             {

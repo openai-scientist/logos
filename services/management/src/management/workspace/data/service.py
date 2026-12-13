@@ -212,12 +212,27 @@ def run_checks(
     )
 
 
+def _prepare_seal(record: WorkspaceRecord) -> Cleaning:
+    """Prepare a recipe opened by HTTP before its first look."""
+    work = (
+        _revising(record)
+        if record.steps is not None and _opened_version(record) is None
+        else cleaning(record)
+    )
+    if record.outcome and not any(
+        c.kind == "outcome" and c.columns == [record.outcome] and work.version.id in c.based_on
+        for c in record.items(Constraint)
+    ):
+        work.declare_outcome(record.outcome)
+    return work
+
+
 def seal(
     record: WorkspaceRecord, method: str, fraction: float | None, columns: list[str]
 ) -> dict[str, Any]:
     """Seal the latest data version and run the suite again, its outcome checks now on the
     exploration rows."""
-    version = latest(record)
+    version = _prepare_seal(record).version
     outcome = positive = None
     for c in record.items(Constraint):
         # the first column declared an outcome is the one the seal keeps the classes of
@@ -1199,7 +1214,7 @@ def seal_knowing(
 ) -> dict[str, Any]:
     """The agent's seal: when columns change along the file, a seal that does not keep the order
     needs ``why``, and leaves the limitation that the rows kept aside mix periods."""
-    drift = drifting(cleaning(record))
+    drift = drifting(_prepare_seal(record))
     out_of_order = bool(drift) and method in ("random", "by_group")
     if out_of_order and not why.strip():
         raise CleaningError(
